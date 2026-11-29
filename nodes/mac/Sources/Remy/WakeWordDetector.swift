@@ -34,12 +34,18 @@ final class Vosk: @unchecked Sendable {
     }
 
     static func directory() -> URL? {
-        let bundled = Bundle.main.resourceURL?.appendingPathComponent("Vosk", isDirectory: true)
-        let checkout = URL(fileURLWithPath: #filePath)
+        let bundle = Bundle.main
+        let bundled = bundle.resourceURL?.appendingPathComponent("Vosk", isDirectory: true)
+        #if DEBUG
+        let checkout = bundle.bundleURL.pathExtension == "app" ? nil : URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("build/vendor/Vosk", isDirectory: true)
-        return [bundled, checkout].compactMap { $0 }.first {
+        let candidates = [bundled, checkout]
+        #else
+        let candidates = [bundled]
+        #endif
+        return candidates.compactMap { $0 }.first {
             FileManager.default.fileExists(atPath: $0.appendingPathComponent("libvosk.dylib").path)
                 && FileManager.default.fileExists(atPath: $0.appendingPathComponent("model/am/final.mdl").path)
         }

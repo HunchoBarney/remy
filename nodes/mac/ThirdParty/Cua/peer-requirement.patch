@@ -1,0 +1,348 @@
+diff --git a/libs/cua-driver/rust/crates/cua-driver/src/serve.rs b/libs/cua-driver/rust/crates/cua-driver/src/serve.rs
+index fce88c4fd..902803eba 100644
+--- a/libs/cua-driver/rust/crates/cua-driver/src/serve.rs
++++ b/libs/cua-driver/rust/crates/cua-driver/src/serve.rs
+@@ -957,6 +957,8 @@ pub async fn run_serve(
+     }
+ 
+     let embedded = cua_driver_core::embedded_mode();
++    #[cfg(target_os = "macos")]
++    let peer_policy = platform_macos::peer_code::PeerPolicy::from_env().map_err(anyhow::Error::msg)?;
+     // Embedded endpoints are host-owned. The daemon must never unlink an
+     // arbitrary pre-existing path between the host's safety check and bind.
+     prepare_embedded_socket_path(socket_path, embedded)?;
+@@ -1011,6 +1013,14 @@ pub async fn run_serve(
+                     tracing::warn!("service connection rejected before request parsing: {error}");
+                     continue;
+                 }
++                #[cfg(target_os = "macos")]
++                if let Some(policy) = peer_policy.as_ref() {
++                    use std::os::fd::AsRawFd as _;
++                    if let Err(error) = policy.admit(stream.as_raw_fd()) {
++                        tracing::warn!("service connection rejected before request parsing: {error}");
++                        continue;
++                    }
++                }
+                 let trusted_host_connection =
+                     authenticate_embedded_host_connection(&stream).is_ok();
+                 let history_cli_executable_path = history_cli_executable_path(&stream).ok();
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/lib.rs b/libs/cua-driver/rust/crates/platform-macos/src/lib.rs
+index 6b847b452..7affce5a4 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/lib.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/lib.rs
+@@ -44,6 +44,8 @@ pub mod key_focus_guard;
+ #[cfg(target_os = "macos")]
+ mod permission_observation;
+ #[cfg(target_os = "macos")]
++pub mod peer_code;
++#[cfg(target_os = "macos")]
+ pub mod permissions;
+ #[cfg(target_os = "macos")]
+ pub mod pip;
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/peer_code.rs b/libs/cua-driver/rust/crates/platform-macos/src/peer_code.rs
+new file mode 100644
+index 000000000..1e5f6b436
+--- /dev/null
++++ b/libs/cua-driver/rust/crates/platform-macos/src/peer_code.rs
+@@ -0,0 +1,117 @@
++//! Code-signature admission for the embedded service socket.
++//!
++//! The uid check that every service connection passes lets any process the
++//! user runs drive the desktop under the host's privacy grants. An embedding
++//! host closes that by naming who may connect: with
++//! `CUA_DRIVER_PEER_REQUIREMENT` set, a peer is admitted only when its
++//! running code satisfies that code requirement, or when it satisfies
++//! `CUA_DRIVER_PROXY_REQUIREMENT` (the host's own `mcp --socket` proxy) and its
++//! parent satisfies the host requirement. Peers are identified by the audit
++//! token the kernel recorded at connect, never by a pid alone.
++
++use core_foundation::base::TCFType;
++use core_foundation::data::CFData;
++use security_framework::os::macos::code_signing::{Flags, GuestAttributes, SecCode, SecRequirement};
++use std::os::fd::RawFd;
++use std::str::FromStr;
++
++pub const PEER_REQUIREMENT_ENV: &str = "CUA_DRIVER_PEER_REQUIREMENT";
++pub const PROXY_REQUIREMENT_ENV: &str = "CUA_DRIVER_PROXY_REQUIREMENT";
++
++const SOL_LOCAL: libc::c_int = 0;
++const LOCAL_PEERTOKEN: libc::c_int = 0x006;
++
++#[derive(Clone, Debug)]
++pub struct PeerPolicy {
++    host: String,
++    proxy: Option<String>,
++}
++
++impl PeerPolicy {
++    /// The policy the embedding host configured, or None when it named no
++    /// requirement. A requirement that does not parse fails startup.
++    pub fn from_env() -> Result<Option<Self>, String> {
++        let read = |key: &str| std::env::var(key).ok().filter(|value| !value.trim().is_empty());
++        match read(PEER_REQUIREMENT_ENV) {
++            None if read(PROXY_REQUIREMENT_ENV).is_some() => {
++                Err(format!("{PROXY_REQUIREMENT_ENV} needs {PEER_REQUIREMENT_ENV}"))
++            }
++            None => Ok(None),
++            Some(host) => Self::new(&host, read(PROXY_REQUIREMENT_ENV).as_deref()).map(Some),
++        }
++    }
++
++    pub fn new(host: &str, proxy: Option<&str>) -> Result<Self, String> {
++        requirement(host)?;
++        if let Some(proxy) = proxy {
++            requirement(proxy)?;
++        }
++        Ok(Self { host: host.to_owned(), proxy: proxy.map(str::to_owned) })
++    }
++
++    /// Admits the process at the other end of a connected Unix socket.
++    pub fn admit(&self, fd: RawFd) -> Result<(), String> {
++        let token = peer_audit_token(fd)?;
++        let peer = code_for_audit_token(&token)?;
++        let host = requirement(&self.host)?;
++        if peer.check_validity(Flags::NONE, &host).is_ok() {
++            return Ok(());
++        }
++        let Some(proxy) = self.proxy.as_deref() else {
++            return Err("peer does not satisfy the host's code requirement".into());
++        };
++        peer.check_validity(Flags::NONE, &requirement(proxy)?)
++            .map_err(|_| "peer is neither the host nor the host's driver proxy".to_owned())?;
++        let pid = token[5] as libc::pid_t;
++        let parent = parent_pid(pid)?;
++        let mut attributes = GuestAttributes::new();
++        attributes.set_pid(parent);
++        let launcher = SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE)
++            .map_err(|error| format!("driver proxy's parent has no code identity: {error}"))?;
++        launcher.check_validity(Flags::NONE, &host)
++            .map_err(|_| "driver proxy was not started by the host".to_owned())?;
++        if parent_pid(pid)? != parent {
++            return Err("driver proxy changed parent during admission".into());
++        }
++        code_for_audit_token(&token)?
++            .check_validity(Flags::NONE, &requirement(proxy)?)
++            .map_err(|_| "driver proxy exited during admission".to_owned())
++    }
++}
++
++fn requirement(text: &str) -> Result<SecRequirement, String> {
++    SecRequirement::from_str(text).map_err(|error| format!("invalid code requirement {text:?}: {error}"))
++}
++
++fn peer_audit_token(fd: RawFd) -> Result<[u32; 8], String> {
++    let mut token = [0_u32; 8];
++    let mut length = std::mem::size_of_val(&token) as libc::socklen_t;
++    let status = unsafe {
++        libc::getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, token.as_mut_ptr().cast(), &mut length)
++    };
++    if status != 0 || length as usize != std::mem::size_of_val(&token) {
++        return Err(format!("peer audit token is unavailable: {}", std::io::Error::last_os_error()));
++    }
++    Ok(token)
++}
++
++fn code_for_audit_token(token: &[u32; 8]) -> Result<SecCode, String> {
++    let bytes: Vec<u8> = token.iter().flat_map(|word| word.to_ne_bytes()).collect();
++    let data = CFData::from_buffer(&bytes);
++    let mut attributes = GuestAttributes::new();
++    attributes.set_audit_token(data.as_concrete_TypeRef());
++    SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE)
++        .map_err(|error| format!("peer has no code identity: {error}"))
++}
++
++fn parent_pid(pid: libc::pid_t) -> Result<libc::pid_t, String> {
++    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
++    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
++    let read = unsafe {
++        libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size)
++    };
++    if read != size {
++        return Err("driver proxy's parent is unavailable".into());
++    }
++    Ok(info.pbi_ppid as libc::pid_t)
++}
+diff --git a/libs/cua-driver/rust/crates/platform-macos/tests/peer_code.rs b/libs/cua-driver/rust/crates/platform-macos/tests/peer_code.rs
+new file mode 100644
+index 000000000..068d0596f
+--- /dev/null
++++ b/libs/cua-driver/rust/crates/platform-macos/tests/peer_code.rs
+@@ -0,0 +1,178 @@
++#![cfg(target_os = "macos")]
++//! The embedded service socket admits only the host, or the host's own driver
++//! proxy. Each case connects a real, separately signed process.
++
++use platform_macos::peer_code::PeerPolicy;
++use std::io::Write as _;
++use std::os::fd::AsRawFd as _;
++use std::os::unix::net::UnixListener;
++use std::path::{Path, PathBuf};
++use std::process::Command;
++
++const HOST: &str = "com.karanvirkang.jarvis";
++
++const CLIENT_C: &str = r#"
++#include <spawn.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <sys/wait.h>
++#include <unistd.h>
++extern char **environ;
++int main(int argc, char **argv) {
++    if (argc == 4 && strcmp(argv[1], "--spawn") == 0) {
++        pid_t pid;
++        char *args[] = { argv[2], argv[3], NULL };
++        if (posix_spawn(&pid, argv[2], NULL, NULL, args, environ)) return 2;
++        int status;
++        waitpid(pid, &status, 0);
++        return WIFEXITED(status) ? WEXITSTATUS(status) : 3;
++    }
++    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
++    struct sockaddr_un addr = { .sun_family = AF_UNIX };
++    strncpy(addr.sun_path, argv[1], sizeof addr.sun_path - 1);
++    if (connect(fd, (struct sockaddr *)&addr, sizeof addr)) return 4;
++    char byte = 0;
++    return read(fd, &byte, 1) == 1 && byte == 'y' ? 0 : 1;
++}
++"#;
++
++struct Fixture {
++    dir: tempfile::TempDir,
++}
++
++impl Fixture {
++    fn new() -> Self {
++        let dir = tempfile::Builder::new().prefix("peer").tempdir_in("/tmp").unwrap();
++        let source = dir.path().join("client.c");
++        std::fs::write(&source, CLIENT_C).unwrap();
++        let status = Command::new("cc").arg("-o").arg(dir.path().join("client")).arg(&source).status().unwrap();
++        assert!(status.success());
++        Self { dir }
++    }
++
++    /// A copy of the client signed with `identifier`, ad-hoc or with a
++    /// throwaway identity in a throwaway keychain.
++    fn signed(&self, identifier: &str, identity: Option<&Identity>) -> PathBuf {
++        let path = self.dir.path().join(identifier);
++        std::fs::copy(self.dir.path().join("client"), &path).unwrap();
++        let mut codesign = Command::new("codesign");
++        codesign.args(["--force", "--identifier", identifier]);
++        match identity {
++            Some(identity) => codesign.arg("--keychain").arg(&identity.keychain).args(["--sign", &identity.name]),
++            None => codesign.args(["--sign", "-"]),
++        };
++        assert!(codesign.arg(&path).status().unwrap().success());
++        path
++    }
++
++    /// Runs `command`, which connects to a fresh socket, and returns whether
++    /// the policy admitted the connecting process.
++    fn admitted(&self, policy: &PeerPolicy, command: &[&Path]) -> bool {
++        let socket = self.dir.path().join("s.sock");
++        let _ = std::fs::remove_file(&socket);
++        let listener = UnixListener::bind(&socket).unwrap();
++        let mut child = Command::new(command[0]).args(&command[1..]).arg(&socket).spawn().unwrap();
++        let (mut stream, _) = listener.accept().unwrap();
++        let verdict = policy.admit(stream.as_raw_fd());
++        stream.write_all(if verdict.is_ok() { b"y" } else { b"n" }).unwrap();
++        let status = child.wait().unwrap();
++        assert_eq!(status.success(), verdict.is_ok(), "{verdict:?}");
++        verdict.is_ok()
++    }
++}
++
++fn host_only() -> PeerPolicy {
++    PeerPolicy::new(&format!("identifier \"{HOST}\""), None).unwrap()
++}
++
++fn host_and_proxy() -> PeerPolicy {
++    PeerPolicy::new(&format!("identifier \"{HOST}\""), Some("identifier \"cua-driver\"")).unwrap()
++}
++
++#[test]
++fn the_host_is_admitted() {
++    let fixture = Fixture::new();
++    let host = fixture.signed(HOST, None);
++    assert!(fixture.admitted(&host_only(), &[&host]));
++}
++
++#[test]
++fn another_process_of_the_same_user_is_refused() {
++    let fixture = Fixture::new();
++    let codex = fixture.signed("codex", None);
++    assert!(!fixture.admitted(&host_only(), &[&codex]));
++    assert!(!fixture.admitted(&host_and_proxy(), &[&codex]));
++}
++
++#[test]
++fn the_driver_proxy_is_admitted_only_when_the_host_started_it() {
++    let fixture = Fixture::new();
++    let host = fixture.signed(HOST, None);
++    let codex = fixture.signed("codex", None);
++    let proxy = fixture.signed("cua-driver", None);
++    assert!(fixture.admitted(&host_and_proxy(), &[&host, Path::new("--spawn"), &proxy]));
++    assert!(!fixture.admitted(&host_and_proxy(), &[&proxy]));
++    assert!(!fixture.admitted(&host_and_proxy(), &[&codex, Path::new("--spawn"), &proxy]));
++    assert!(!fixture.admitted(&host_only(), &[&host, Path::new("--spawn"), &proxy]));
++}
++
++#[test]
++fn a_proxy_requirement_needs_a_host_requirement_and_requirements_must_parse() {
++    assert!(PeerPolicy::new("not a requirement", None).is_err());
++    assert!(PeerPolicy::new(&format!("identifier \"{HOST}\""), Some("(")).is_err());
++}
++
++struct Identity {
++    keychain: PathBuf,
++    name: String,
++}
++
++/// A self-signed code-signing identity in a keychain file of its own, never
++/// added to the search list, so signing with it cannot touch the user's
++/// keychains or raise a dialog. Opt-in: CI sets CUA_DRIVER_THROWAWAY_IDENTITY_TESTS=1.
++fn throwaway_identity(dir: &Path) -> Option<Identity> {
++    if std::env::var("CUA_DRIVER_THROWAWAY_IDENTITY_TESTS").as_deref() != Ok("1") {
++        return None;
++    }
++    let name = "Peer Test Throwaway".to_owned();
++    let keychain = dir.join("throwaway.keychain-db");
++    let password = "throwaway";
++    let config = dir.join("openssl.cnf");
++    std::fs::write(&config, format!(
++        "[req]\ndistinguished_name = dn\nx509_extensions = ext\nprompt = no\n[dn]\nCN = {name}\n[ext]\nkeyUsage = critical, digitalSignature\nextendedKeyUsage = critical, codeSigning\nbasicConstraints = critical, CA:false\n"
++    )).unwrap();
++    let run = |program: &str, args: &[&str]| {
++        assert!(Command::new(program).current_dir(dir).args(args).status().unwrap().success(), "{program} {args:?}");
++    };
++    run("openssl", &["req", "-x509", "-newkey", "rsa:2048", "-sha256", "-days", "1", "-nodes",
++                     "-keyout", "key.pem", "-out", "cert.pem", "-config", "openssl.cnf"]);
++    run("openssl", &["pkcs12", "-export", "-legacy", "-out", "id.p12", "-inkey", "key.pem", "-in", "cert.pem",
++                     "-passout", &format!("pass:{password}")]);
++    let keychain_arg = keychain.to_str().unwrap();
++    run("security", &["create-keychain", "-p", password, keychain_arg]);
++    run("security", &["unlock-keychain", "-p", password, keychain_arg]);
++    run("security", &["import", "id.p12", "-k", keychain_arg, "-P", password, "-T", "/usr/bin/codesign"]);
++    run("security", &["set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", password, keychain_arg]);
++    Some(Identity { keychain, name })
++}
++
++#[test]
++fn a_binary_signed_by_the_same_identity_with_another_identifier_is_refused() {
++    let fixture = Fixture::new();
++    let Some(identity) = throwaway_identity(fixture.dir.path()) else {
++        eprintln!("skipped: set CUA_DRIVER_THROWAWAY_IDENTITY_TESTS=1 to mint a throwaway identity");
++        return;
++    };
++    let host = fixture.signed(HOST, Some(&identity));
++    let codex = fixture.signed("codex", Some(&identity));
++    let output = Command::new("codesign").args(["-d", "-r-"]).arg(&host).output().unwrap();
++    let text = String::from_utf8_lossy(&output.stdout).to_string() + &String::from_utf8_lossy(&output.stderr);
++    let designated = text.lines().find_map(|line| line.strip_prefix("designated => ")).unwrap().to_owned();
++    assert!(designated.contains("certificate leaf"), "{designated}");
++    let policy = PeerPolicy::new(&designated, None).unwrap();
++    assert!(fixture.admitted(&policy, &[&host]));
++    assert!(!fixture.admitted(&policy, &[&codex]));
++    let _ = Command::new("security").arg("delete-keychain").arg(&identity.keychain).status();
++}

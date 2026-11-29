@@ -1,0 +1,79 @@
+import CryptoKit
+import Foundation
+import Security
+import Testing
+@testable import Remy
+
+struct CuaDependencySealTests {
+    @Test func verifiesTheRunningCodeIdentity() {
+        #expect(CuaDependency.runningRequirement() != nil)
+    }
+
+    @Test func matchingThePlistHashDoesNotAuthorizeAnUnsealedDriver() throws {
+        let fileManager = FileManager.default
+        let directory = fileManager.temporaryDirectory.appending(path: UUID().uuidString)
+        let bundle = directory.appending(path: "CuaSealFixture.app")
+        let contents = bundle.appending(path: "Contents")
+        let bin = contents.appending(path: "MacOS")
+        let resources = contents.appending(path: "Resources")
+        try fileManager.createDirectory(at: bin, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: directory) }
+        try fileManager.createDirectory(at: resources, withIntermediateDirectories: true)
+        try fileManager.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: bin.appending(path: "CuaSealFixture"))
+
+        let driver = resources.appending(path: "cua-driver")
+        let plist = contents.appending(path: "Info.plist")
+        func stage(_ bytes: Data) throws -> String {
+            try bytes.write(to: driver)
+            let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            let info: [String: Any] = [
+                "CFBundleIdentifier": "com.karanvirkang.remy.cua-seal-fixture",
+                "CFBundleExecutable": "CuaSealFixture",
+                "CFBundlePackageType": "APPL",
+                "RemyCuaDriverSHA256": hash,
+                "RemyCuaPeerCheck": false,
+            ]
+            try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: plist)
+            return hash
+        }
+        func sign() throws {
+            let signer = Process()
+            signer.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+            signer.arguments = ["--force", "--sign", "-", "--options", "runtime", bundle.path]
+            try signer.run()
+            signer.waitUntilExit()
+            try #require(signer.terminationStatus == 0)
+        }
+
+        let originalDigest = try stage(Data("original fixture".utf8))
+        try sign()
+        var signedBundle: SecStaticCode?
+        try #require(SecStaticCodeCreateWithPath(bundle as CFURL, [], &signedBundle) == errSecSuccess)
+        let code = try #require(signedBundle)
+        var information: CFDictionary?
+        try #require(SecCodeCopySigningInformation(code, [], &information) == errSecSuccess)
+        let hash = try #require((information as? [String: Any])?[kSecCodeInfoUnique as String] as? Data)
+        let cdHash = hash.map { String(format: "%02x", $0) }.joined()
+        let requirement = try #require(CuaDependency.codeRequirement("cdhash H\"\(cdHash)\""))
+
+        let seal = try CuaDependency.verifiedBundle(bundle, for: requirement)
+        #expect(seal.sha256 == originalDigest)
+        #expect(!seal.peerCheck)
+        let replacementDigest = try stage(Data("changed fixture".utf8))
+        #expect(replacementDigest != originalDigest)
+        #expect(throws: DriverConnectionError.self) { try CuaDependency.verifiedBundle(bundle, for: requirement) }
+        try sign()
+        #expect(throws: DriverConnectionError.self) { try CuaDependency.verifiedBundle(bundle, for: requirement) }
+    }
+
+    @Test func onlyTheVerifiedBundleSuppliesPeerRequirements() {
+        let peer = "CUA_DRIVER_PEER_REQUIREMENT"
+        let proxy = "CUA_DRIVER_PROXY_REQUIREMENT"
+        let ambient = [peer: "ambient", proxy: "ambient"]
+        #expect(EmbeddedDaemon.daemonEnvironment(host: ambient)[peer] == nil)
+        #expect(EmbeddedDaemon.daemonEnvironment(host: ambient)[proxy] == nil)
+        let configured = EmbeddedDaemon.daemonEnvironment(host: ambient, peers: .init(host: "fixture-host", proxy: "fixture-proxy"))
+        #expect(configured[peer] == "fixture-host")
+        #expect(configured[proxy] == "fixture-proxy")
+    }
+}

@@ -6,9 +6,10 @@ needs only the 29 MB macOS framework, so this reads the zip's directory and the
 macOS members with HTTP range requests, writes a macOS-only xcframework, and
 checks the result against a pinned tree hash. The tree hash was taken from a
 copy extracted from the full zip after verifying LiveKit's published checksum
-(ZIP_SHA256 below).
+(ZIP_SHA256 below). Cached copies are re-hashed on every run.
 
-usage: fetch.py [dest]   (default build/vendor/WebRTC)
+usage: fetch.py [dest]                       (default build/vendor/WebRTC)
+       fetch.py --verify-framework <path>    check a staged LiveKitWebRTC.framework
 """
 import hashlib
 import os
@@ -24,7 +25,9 @@ VERSION = "150.7871.08"
 URL = f"https://github.com/livekit/webrtc-xcframework/releases/download/{VERSION}/LiveKitWebRTC.xcframework.zip"
 ZIP_SHA256 = "008dbf8187843ab708afa44b65b8041d8ce8da99e530608cd85aa6ea3551529a"
 TREE_SHA256 = "4ed82dc4e7ad18a5cea37a3a81cae95816edb4b30592b6144f2cb1176ba3f2e1"
+FRAMEWORK_TREE_SHA256 = "7a81b4a256c5afb04866ca28a161d9240dc7bc9bebec07b51aa71144f48adbe9"
 ROOT = "LiveKitWebRTC.xcframework/"
+CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 SLICE = ROOT + "macos-arm64_x86_64/LiveKitWebRTC.framework/"
 
 
@@ -99,26 +102,60 @@ def member_path(work, name):
     return path
 
 
+def build_path(arg):
+    """Refuse paths outside this checkout's build/ or the test temporary directory."""
+    path = os.path.realpath(arg)
+    for root in (os.path.join(CHECKOUT, "build"), os.path.realpath(tempfile.gettempdir())):
+        if path.startswith(root + os.sep):
+            return path
+    raise SystemExit(f"{arg} is outside {CHECKOUT}/build and the temporary directory")
+
+
 def tree_hash(root):
+    if not os.path.isdir(root) or os.path.islink(root):
+        raise SystemExit(f"WebRTC in {root} is not a regular directory. Refusing to use it.")
+
+    def fail(error):
+        raise error
+
     lines = []
-    for folder, dirs, files in os.walk(root):
+    for folder, dirs, files in os.walk(root, onerror=fail):
         dirs.sort()
         for entry in sorted(dirs + files):
             path = os.path.join(folder, entry)
-            rel = os.path.relpath(path, root)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
             if os.path.islink(path):
                 lines.append(f"L {rel} {os.readlink(path)}")
             elif os.path.isfile(path):
                 with open(path, "rb") as f:
                     lines.append(f"F {rel} {hashlib.sha256(f.read()).hexdigest()}")
+            elif not os.path.isdir(path):
+                raise SystemExit(f"WebRTC in {path} is not a regular file. Refusing to use it.")
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
 
 def main():
-    dest = sys.argv[1] if len(sys.argv) > 1 else "build/vendor/WebRTC"
-    stamp = os.path.join(dest, ".pinned")
-    if os.path.exists(stamp) and open(stamp).read().strip() == TREE_SHA256:
+    if sys.argv[1:2] == ["--verify-framework"]:
+        if len(sys.argv) != 3:
+            raise SystemExit("usage: fetch.py --verify-framework <path>")
+        arg = sys.argv[2]
+        if os.path.islink(os.path.normpath(arg)) or tree_hash(build_path(arg)) != FRAMEWORK_TREE_SHA256:
+            raise SystemExit(f"WebRTC in {arg} differs from the pinned build. Refusing to use it.")
         return
+    arg = sys.argv[1] if len(sys.argv) > 1 else os.path.join(CHECKOUT, "build/vendor/WebRTC")
+    dest = build_path(arg)
+    if os.path.islink(os.path.normpath(arg)):
+        raise SystemExit(f"WebRTC in {arg} is a symlink. Refusing to use it.")
+    stamp = os.path.join(dest, ".pinned")
+    if os.path.isfile(stamp):
+        with open(stamp) as file:
+            stamped = file.read().strip() == TREE_SHA256
+        if stamped:
+            got = tree_hash(os.path.join(dest, "LiveKitWebRTC.xcframework"))
+            if got != TREE_SHA256:
+                raise SystemExit(f"WebRTC in {dest} changed after it was fetched ({got}, pinned {TREE_SHA256}). "
+                                 "Inspect it, delete it and rerun.")
+            return
     remote = Remote(URL)
     members = central_directory(remote)
     work = os.path.realpath(tempfile.mkdtemp())
