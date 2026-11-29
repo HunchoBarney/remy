@@ -1,6 +1,5 @@
 import AppKit
 import ApplicationServices
-import AVFoundation
 import Carbon.HIToolbox
 import os
 import RemyBuddy
@@ -88,12 +87,14 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onStatus = { [weak self] state in self?.show(state) }
         place.onChange = { [weak self] place in self?.reportPlace(place) }
         brain.onConnected = { [weak self] up in
+            let signedInAgain = up && self?.needsSignIn == true
             if up {
                 self?.hasConnected = true
                 self?.needsSignIn = false
             }
             self?.refreshMenuStatus()
             self?.home.connected(up)
+            if signedInAgain { self?.refreshVoicePermission() }
             if !up {
                 self?.deviceJoins.disconnected()
                 self?.remoteConfirmations.disconnected()
@@ -142,7 +143,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) }
         voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
-        voice.onState = { [weak self] state in self?.show(state) }
+        voice.onState = { [weak self] state in
+            guard let self else { return }
+            if case .error = state, !self.voice.armed {
+                self.standbyIssue = Permission.microphone.granted ? "Microphone unavailable" : "Microphone access needed"
+            }
+            self.show(state)
+        }
         voice.onLevel = { [weak self] level in
             guard let self else { return }
             self.buddy.level = self.buddy.state == .listening ? level : 0
@@ -162,9 +169,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.brain.stopRun(run)
         }
         home.listen = { [weak self] in
-            guard let self, !self.paused else { return }
-            self.voice.listenNow()
+            guard let self, self.started else { return "Finish setting up Remy to talk." }
+            if let reason = self.startVoice() { return reason }
+            return self.voice.listenNow() ? nil : "The microphone isn't ready. Try again."
         }
+        home.permissionsChanged = { [weak self] in self?.refreshVoicePermission() }
         home.wake = { [weak self] in self?.wake.on ?? true }
         home.setWake = { [weak self] on in self?.setListening(on) }
         home.eyes = { [weak self] in self?.eyes.settings }
@@ -279,6 +288,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard status == .signedOut, !askedToSignIn else { return }
             askedToSignIn = true
             needsSignIn = true
+            voice.disarm()
+            show(.idle)
             onboarding.finish()
             brain.stop()
             onboarding = Onboarding(tv: tvPairing)
@@ -307,22 +318,44 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// The one place the microphone opens: never while paused, signed out of
     /// this Mac, or with Listen for "Hey Remy" off.
-    private func startVoice() {
-        guard !paused, movedSignInMessage == nil else { return }
-        guard wake.on else { return show(.idle) }
-        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
-            standbyIssue = "Microphone access needed"
-            show(.error("Remy needs the microphone. Allow it in System Settings → Privacy & Security."))
-            return
+    @discardableResult
+    private func startVoice(allowSpeechAuthorization: Bool = false) -> String? {
+        guard !paused else { return "Resume Remy to talk." }
+        guard movedSignInMessage == nil, !needsSignIn else { return "Sign in to talk to Remy." }
+        guard wake.on else {
+            show(.idle)
+            return "Turn on Listen for “Hey Remy” in Settings to talk."
         }
+        guard Permission.microphone.granted else {
+            if voice.armed { voice.disarm() }
+            standbyIssue = "Microphone access needed"
+            let message = "Allow Remy to use the microphone in Settings, then try again."
+            show(.error(message))
+            return message
+        }
+        guard !voice.armed else { return nil }
         do {
-            try voice.arm()
+            try voice.arm(allowSpeechAuthorization: allowSpeechAuthorization)
             standbyIssue = nil
             show(.idle)
+            return nil
         } catch {
             standbyIssue = "Microphone unavailable"
-            show(.error(error.localizedDescription))
+            Self.log.error("microphone arm failed: \(error.localizedDescription, privacy: .private)")
+            let message = "Remy couldn't start the microphone. Check that an input device is available, then try again."
+            show(.error(message))
+            return message
         }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        home.refreshPermissions()
+    }
+
+    private func refreshVoicePermission() {
+        guard started, !paused, wake.on, movedSignInMessage == nil, !needsSignIn else { return }
+        guard voice.armed != Permission.microphone.granted else { return }
+        startVoice()
     }
 
     private func show(_ state: RemyState) {
@@ -502,7 +535,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showListen()
         home.settingsChanged()
         if on {
-            if started { startVoice() }
+            if started { startVoice(allowSpeechAuthorization: true) }
             return
         }
         voice.disarm()

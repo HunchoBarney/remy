@@ -287,15 +287,30 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
     private let output = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: WakePhraseSpotter.sampleRate,
                                        channels: 1, interleaved: true)!
     private let listening = OSAllocatedUnfairLock(initialState: false)
+    private let available: @Sendable () -> Bool
+    private let makeSpotter: @Sendable (String) throws -> WakePhraseSpotter
     private var spotter: WakePhraseSpotter?
     private var spotterName = ""
     private var converter: AVAudioConverter?
     private var heard: (@MainActor (WakeEvent) -> Void)?
 
+    init(available: @escaping @Sendable () -> Bool = { Vosk.directory() != nil },
+         makeSpotter: @escaping @Sendable (String) throws -> WakePhraseSpotter = {
+             try WakePhraseSpotter(name: $0, vosk: Vosk.shared())
+         }) {
+        self.available = available
+        self.makeSpotter = makeSpotter
+    }
+
     /// The model loads on the detector's queue, so the first start returns
     /// before it's ready and audio heard meanwhile is skipped.
     func start(name: String, heard: @escaping @MainActor (WakeEvent) -> Void) throws {
-        guard Vosk.directory() != nil else { throw VoiceError("The wake-word engine is missing from this build.") }
+        try start(name: name, onFailure: { _ in }, heard: heard)
+    }
+
+    func start(name: String, onFailure: @escaping @MainActor @Sendable (String) -> Void,
+               heard: @escaping @MainActor (WakeEvent) -> Void) throws {
+        guard available() else { throw VoiceError("The wake-word engine is missing from this build.") }
         listening.withLock { $0 = true }
         queue.async {
             do {
@@ -303,14 +318,15 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
                 else {
                     self.spotter = nil
                     let loading = Date()
-                    self.spotter = try WakePhraseSpotter(name: name, vosk: try Vosk.shared())
+                    self.spotter = try self.makeSpotter(name)
                     self.spotterName = name
                     Self.log.notice("wake_word_ready seconds=\(Date().timeIntervalSince(loading), privacy: .public)")
                 }
                 self.converter = nil
                 self.heard = heard
             } catch {
-                Self.log.error("wake word unavailable: \(error.localizedDescription, privacy: .public)")
+                Self.log.error("wake word unavailable: \(error.localizedDescription, privacy: .private)")
+                Task { @MainActor in onFailure("Remy couldn't load the wake-word engine. Try restarting Remy.") }
             }
         }
     }
