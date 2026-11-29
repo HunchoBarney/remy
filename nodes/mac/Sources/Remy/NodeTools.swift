@@ -13,6 +13,7 @@ struct NodeResult: Sendable {
     var consent: String?
     var consentToken: String?
     var error: String?
+    var errorCode: String?
     /// The app another run is working in, and that run, when this call didn't start because of it.
     var busy: (app: String, run: String)?
     /// cua-driver's own verdict on a write ("confirmed" when it read the change back), so the brain knows which "done" needs a check.
@@ -27,6 +28,7 @@ struct NodeResult: Sendable {
         if let consent { out["consent"] = consent }
         if let consentToken { out["consent_token"] = consentToken }
         if let error { out["error"] = error }
+        if let errorCode { out["error_code"] = errorCode }
         if let busy { out["busy"] = ["app": busy.app, "run": busy.run] }
         if let effect { out["effect"] = effect }
         return out
@@ -89,11 +91,12 @@ final class NodeTools {
     private var snapshots: Set<String> = []
     /// The app each of those snapshots read, so a token names its app even when its element came without a frame.
     private var snapshotApps: [String: Int32] = [:]
+    private var readBindings: [String: CuaReadBinding] = [:]
     /// The last few reads Eyes made of the window he was looking at, newest
     /// last, so a badge he answers after Eyes read again still resolves. Any
     /// run may press their elements: he chose that element with his eyes, and
     /// a press still asks first exactly as it would from the run's own read.
-    private static var gazeReads: [(state: JSONValue, pid: Int, window: Int)] = []
+    private static var gazeReads: [(state: JSONValue, pid: Int, window: Int, session: String, socket: String)] = []
     /// Whether the agent cursor shows in the current cua-driver session.
     private var cursorShown: (session: String, connection: ObjectIdentifier, shown: Bool)?
     // MARK: cua-driver
@@ -104,6 +107,7 @@ final class NodeTools {
             if finished { throw RunEnded() }
             return connection
         }
+        let replacing = connection != nil
         let socket = try await CuaDaemonHost.shared.socket()
         if finished { throw RunEnded() }
         let fresh = CuaConnection()
@@ -111,6 +115,21 @@ final class NodeTools {
         if finished {
             await fresh.close()
             throw RunEnded()
+        }
+        if let connection, await connection.connected {
+            await fresh.close()
+            if finished { throw RunEnded() }
+            return connection
+        }
+        if replacing {
+            _ = advanceSession()
+            snapshots.removeAll()
+            snapshotApps.removeAll()
+            readBindings.removeAll()
+            labels.removeAll()
+            fields.removeAll()
+            pixels.removeAll()
+            latestRead.removeAll()
         }
         connection = fresh
         return fresh
@@ -121,6 +140,29 @@ final class NodeTools {
         guard let tools = try? await cua().tools() else { return [] }
         return tools.compactMap { tool -> [String: Any]? in
             guard let name = tool["name"]?.string, Self.passthrough.contains(name) else { return nil }
+            if name == "run_steps" {
+                var schema = tool["inputSchema"]?.object ?? [:]
+                var properties = schema["properties"]?.object ?? [:]
+                var steps = properties["steps"]?.object ?? [:]
+                steps["description"] = .string("Ordered {tool, args} steps in one exact window. Pass pid and window_id or a full element_token from a window read; later steps inherit that window.")
+                if var item = steps["items"]?.object, var fields = item["properties"]?.object,
+                   var action = fields["args"]?.object {
+                    action["description"] = .string("The action's arguments, as in a direct call. Use full element tokens, not role/name selectors or element indices.")
+                    fields["args"] = .object(action)
+                    if var tool = fields["tool"]?.object {
+                        tool["enum"] = .array(Self.batchable.sorted().map(JSONValue.string))
+                        fields["tool"] = .object(tool)
+                    }
+                    item["properties"] = .object(fields)
+                    item["additionalProperties"] = .bool(false)
+                    steps["items"] = .object(item)
+                }
+                properties["steps"] = .object(steps)
+                for field in ["app", "window", "foreground_fallback"] { properties[field] = nil }
+                schema["properties"] = .object(properties)
+                return ["name": name, "description": Self.batchDescription,
+                        "input_schema": JSONValue.object(schema).foundation]
+            }
             return ["name": name, "description": tool["description"]?.string ?? "",
                     "input_schema": tool["inputSchema"]?.foundation ?? ["type": "object"]]
         }
@@ -229,6 +271,8 @@ final class NodeTools {
             }
         } catch let taken as AppTaken {
             return NodeResult(ok: false, error: taken.errorDescription, busy: (taken.app, taken.run))
+        } catch let error as DriverConnectionError {
+            return Self.driverFailure(error)
         } catch {
             Self.log.error("tool_failed \(tool, privacy: .public) \(error.localizedDescription, privacy: .public)")
             return .failed(error.localizedDescription)
@@ -369,6 +413,12 @@ final class NodeTools {
         next.pixels.merge(pixels) { mine, _ in mine }
         next.latestRead.merge(latestRead) { mine, _ in mine }
         next.workingPID = next.workingPID ?? workingPID
+        if let connection, next.connection == nil {
+            next.connection = connection
+            next.session = session
+            next.readBindings.merge(readBindings) { mine, _ in mine }
+            self.connection = nil
+        }
     }
 
     /// Claims the app with `pid` for this run, so no other run acts in it; throws when another run holds it. The Mac's own tools claim nothing.
@@ -436,10 +486,23 @@ final class NodeTools {
     }
 
     /// Refuses a call whose pid and element token are in different apps, so the check can't read one app while the key lands in the other.
-    private func tokenMismatch(_ args: [String: JSONValue]) -> NodeResult? {
-        guard args["pid"] != nil, let token = args["element_token"], let owner = apps(of: ["element_token": token]).first,
-              !apps(of: ["pid": args["pid"] ?? .null]).contains(owner) else { return nil }
-        return .failed("That pid and element_token are in different apps. Give the token's own pid, or leave pid out.")
+    func bindRead(_ tool: String, _ args: [String: JSONValue]) throws -> [String: JSONValue] {
+        if let value = args["element_token"] {
+            guard let token = value.string, let snapshot = token.split(separator: ":").first,
+                  let binding = readBindings[String(snapshot)], binding.tokens.contains(token) else {
+                throw DriverConnectionError.toolRefused(tool: tool, code: "stale_element_token",
+                    detail: "Read that exact window with get_window_state and use a full token from its element rows.")
+            }
+            return try binding.bind(tool, args, session: session)
+        }
+        if let revision = args["ui_tree_revision"] {
+            guard let target = CuaWindowBinding(args), let read = latestRead[target.window],
+                  let binding = readBindings[read], binding.target == target, binding.revision == revision else {
+                throw DriverConnectionError.toolRefused(tool: tool, code: "stale_revision", detail: "")
+            }
+            return try binding.bind(tool, args, session: session)
+        }
+        return args
     }
 
     /// The apps a call acts in: its pid, its element token's app, its window's owner, or every running app its `app` names
@@ -707,11 +770,15 @@ final class NodeTools {
 
     /// This agent run is over: its windows are free, its cursor leaves the
     /// screen, and its cua-driver connection closes.
-    func finishRun() async {
+    func finishRun(keepSession: Bool = false) async {
         guard let run else { return }
         finished = true
         AppLocks.release(run.id)
         guard let connection else { return }
+        if keepSession {
+            await connection.setAgentCursorEnabled(false, session: session)
+            return
+        }
         _ = try? await connection.callResult("end_session", arguments: ["session": .string(session)], timeout: 5)
         await connection.close()
         self.connection = nil
@@ -1009,55 +1076,181 @@ final class NodeTools {
 
     // MARK: cua-driver passthrough
 
+    private static let batchDescription = "Run ordered {tool, args} actions in one exact window and optionally read it afterwards with observe: {}. Pass pid and window_id on the batch or first step, or use a full element_token from get_window_state. Use wait_for or expect for checks; actions stop on the first failure and are never replayed."
+
+    func boundBatch(_ args: [String: JSONValue]) throws -> (target: CuaWindowBinding, steps: [[String: JSONValue]], observe: [String: JSONValue]?, delay: Int) {
+        let invalid = DriverConnectionError.refused("Use 1–64 nested {tool, args} steps or checks targeting one exact window. For element actions, use a full element_token from get_window_state.")
+        guard Set(args.keys).isSubset(of: ["steps", "pid", "window_id", "delivery_mode", "delay_ms", "observe"]),
+              let list = args["steps"]?.array, (1...64).contains(list.count),
+              args["delivery_mode"] == nil || args["delivery_mode"] == .string("background"),
+              args["delay_ms"] == nil || (0...2_000).contains(args["delay_ms"]?.integer ?? -1) else { throw invalid }
+        var scope = CuaWindowBinding(args)
+        var steps: [[String: JSONValue]] = []
+        for value in list {
+            guard let step = value.object, let (name, input) = Self.batchStep(value),
+                  name != "move_cursor", !input.keys.contains(where: { $0.hasPrefix("_") }),
+                  ["role", "name", "label", "nth", "element_index", "session"].allSatisfy({ input[$0] == nil }),
+                  input["delivery_mode"] == nil || input["delivery_mode"] == .string("background") else { throw invalid }
+            let scopedInput = input["element_token"] == nil ? try scope?.bind(input) ?? input : input
+            var action = try bindRead(name, scopedInput)
+            scope = scope ?? CuaWindowBinding(action)
+            if scope == nil, name.isEmpty, let check = Self.checks(step).first { scope = CuaWindowBinding(check) }
+            guard let scope else { throw invalid }
+            _ = try scope.bind(args)
+            action = try scope.bind(action)
+            if action["delivery_mode"] == nil { action["delivery_mode"] = args["delivery_mode"] }
+            var prepared: [String: JSONValue] = name.isEmpty ? [:] : ["tool": .string(name), "args": .object(action)]
+            if let wait = step["wait_for"], wait != .null {
+                guard let check = wait.object else { throw invalid }
+                prepared["wait_for"] = .object(try scope.bind(check))
+            }
+            if let expect = step["expect"], expect != .null {
+                let checks = expect.array ?? [expect]
+                guard (1...4).contains(checks.count) else { throw invalid }
+                prepared["expect"] = .array(try checks.map {
+                    guard let check = $0.object else { throw invalid }
+                    return .object(try scope.bind(check))
+                })
+            }
+            guard !prepared.isEmpty else { throw invalid }
+            steps.append(prepared)
+        }
+        guard let scope else { throw invalid }
+        var observe: [String: JSONValue]?
+        if let request = args["observe"], request != .null, request != .bool(false) {
+            guard let options = request.object ?? (request == .bool(true) ? [:] : nil),
+                  ["session", "element_token", "screenshot_out_file"].allSatisfy({ options[$0] == nil }) else { throw invalid }
+            var bound = try scope.bind(options)
+            bound["include_screenshot"] = options["include_screenshot"] ?? .bool(false)
+            if bound["since"] == .null { bound["since"] = nil }
+            bound["tree_format"] = .string("both")
+            observe = bound
+        }
+        return (scope, steps, observe, args["delay_ms"]?.integer ?? 0)
+    }
+
+    private func runSteps(_ args: [String: JSONValue], approval: String?) async throws -> NodeResult {
+        let plan = try boundBatch(args)
+        let pid = Int32(plan.target.pid)
+        if pid == ProcessInfo.processInfo.processIdentifier { return .failed(Self.ownWindowRefusal) }
+        if Self.isPasswordManager([pid]) { return .failed(Self.passwordManagerRefusal) }
+        try claim(pid)
+        let originalConnection = connection
+        let lines = (CodeSurfaces.typed, CodeSurfaces.unsure)
+        var dispatching = false
+        defer { if !dispatching { (CodeSurfaces.typed, CodeSurfaces.unsure) = lines } }
+        var questions: [NodeResult] = []
+        var acted = false
+        for step in plan.steps {
+            guard let name = step["tool"]?.string, let action = step["args"]?.object else { continue }
+            if let stop = Self.pixelFocusRefusal(name, action) { return stop }
+            if CuaPolicy.typingTools.contains(name), focusedIsSecure(in: pid) || action["element_token"]?.string.flatMap({ fields[$0]?.secure }) == true {
+                return .failed("Refused: I never type passwords.")
+            }
+            let keys = CuaPolicy.keyNames(action)
+            let sends = CuaPolicy.typingTools.contains(name) || !keys.isDisjoint(with: ["return", "enter", "kp_enter", "cmd"])
+            if Self.focusTools.contains(name), sends, acted, action["element_token"] == nil {
+                return .failed("An earlier step may move focus. Give this step the field's element_token, or run it in its own call.")
+            }
+            acted = true
+            let label = stepLabel(name, action, pid: pid)
+            if let stop = await check(name, action, label: label, pid: pid, approval: approval) {
+                guard stop.consent != nil else {
+                    questions.forEach { consent.drop($0.consentToken) }
+                    return stop
+                }
+                questions.append(stop)
+            }
+        }
+        if questions.count > 1 {
+            questions.forEach { consent.drop($0.consentToken) }
+            return .failed("That batch has more than one press I'd ask about first. Run those steps one at a time.")
+        }
+        if let question = questions.first { return question }
+
+        let driver = try await cua()
+        let targetArgs = try plan.target.bind(["session": .string(session)])
+        if let originalConnection, driver !== originalConnection {
+            return try await reobserve("run_steps", targetArgs, code: "stale_revision", driver: driver)
+        }
+        for step in plan.steps {
+            if let name = step["tool"]?.string, let action = step["args"]?.object {
+                try await verifyReadSocket(name, action, driver: driver)
+            }
+        }
+        try Task.checkCancellation()
+        if finished { throw RunEnded() }
+        dispatching = true
+        workingPID = pid
+        let deadline = ContinuousClock.now + .seconds(60)
+        var report = ["run_steps: \(plan.steps.count)/\(plan.steps.count) steps ok"]
+        var writes = 0
+        for (index, step) in plan.steps.enumerated() {
+            if index > 0, plan.delay > 0 { try await Task.sleep(for: .milliseconds(plan.delay)) }
+            do {
+                try Task.checkCancellation()
+                guard !finished, connection === driver else { throw RunEnded() }
+                guard ContinuousClock.now < deadline else { throw DriverConnectionError.timedOut }
+                if let wait = step["wait_for"] { try await runBatchCheck("wait_for", wait, target: targetArgs, driver: driver) }
+                let name = step["tool"]?.string
+                if let name, let action = step["args"]?.object {
+                    try Task.checkCancellation()
+                    guard !finished, connection === driver else { throw RunEnded() }
+                    _ = try await driver.callResult(name, arguments: action.merging(targetArgs) { _, target in target })
+                    writes += 1
+                }
+                if let expect = step["expect"] { try await runBatchCheck("expect", expect, target: targetArgs, driver: driver) }
+                report.append("\(index + 1). \(name ?? "check") ok")
+            } catch {
+                if error is CancellationError || finished { throw error }
+                var failed: NodeResult
+                if let error = error as? DriverConnectionError, case .toolRefused(_, let code, _) = error,
+                   CuaReadBinding.reobserveCodes.contains(code) {
+                    failed = try await reobserve("run_steps", targetArgs, code: code, driver: driver)
+                } else if let error = error as? DriverConnectionError {
+                    failed = Self.driverFailure(error)
+                } else {
+                    failed = .failed(error.localizedDescription)
+                }
+                failed.error = "Step \(index + 1) failed; \(writes) action(s) already returned successfully. \(failed.error ?? "") Do not repeat the batch; inspect the window."
+                return failed
+            }
+        }
+        if let observe = plan.observe {
+            try Task.checkCancellation()
+            guard !finished, connection === driver else { throw RunEnded() }
+            if let read = try? await driver.callResult("get_window_state", arguments: Self.readArguments(observe.merging(targetArgs) { _, target in target }), timeout: 10),
+               CuaWindowBinding(pid: read.structured["pid"]?.integer, window: read.structured["window_id"]?.integer) == plan.target {
+                remember(read.structured, pid: plan.target.pid, window: plan.target.window)
+                report.append("observation: get_window_state ok (below)")
+                report.append(contentsOf: read.content.compactMap { $0["text"]?.string })
+            } else {
+                report.append("observation: get_window_state ERROR: no matching window read; observe the window before taking another action")
+            }
+        }
+        return NodeResult(text: String(report.joined(separator: "\n").prefix(20_000)))
+    }
+
+    private func runBatchCheck(_ key: String, _ check: JSONValue, target: [String: JSONValue], driver: CuaConnection) async throws {
+        let result = try await driver.callResult("run_steps", arguments: target.merging([
+            "steps": .array([.object([key: check])]),
+        ]) { $1 })
+        guard result.structured["ok"] == .bool(true) else { throw DriverConnectionError.refused("The batch's \(key) check did not hold.") }
+    }
+
     private func passthrough(_ tool: String, _ args: [String: JSONValue], approval: String?) async throws -> NodeResult {
         var args = Self.inBackground(args)
         adoptGazeRead(args)
         if let system = await systemKeys(tool, args) { return system }
+        if tool == "run_steps" { return try await runSteps(args, approval: approval) }
+        let originalConnection = connection
         args["session"] = .string(session)
-        if tool == "run_steps" {
-            var questions: [NodeResult] = []
-            var acted = false
-            let lines = (CodeSurfaces.typed, CodeSurfaces.unsure)
-            var batchRuns = false
-            defer { if !batchRuns { (CodeSurfaces.typed, CodeSurfaces.unsure) = lines } }
-            for step in args["steps"]?.array ?? [] {
-                guard let (name, stepArgs) = Self.batchStep(step) else {
-                    return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
-                }
-                let targets = stepArgs.merging(["wait_for": step["wait_for"], "expect": step["expect"]].compactMapValues { $0 }) { $1 }
-                try claimTargets(targets)
-                guard !name.isEmpty else { continue }
-                if let stop = Self.takesThePointer(stepArgs) { return stop }
-                if let foreign = foreignToken(stepArgs) { return foreign }
-                if let stop = tokenMismatch(stepArgs) { return stop }
-                let pid = target(stepArgs, args)
-                if touchesRemy(targets) { return .failed(Self.ownWindowRefusal) }
-                if let stop = Self.pixelFocusRefusal(name, stepArgs) { return stop }
-                if Self.isPasswordManager([pid].compactMap { $0 } + Self.checks(targets).flatMap(apps(of:))) { return .failed(Self.passwordManagerRefusal) }
-                let label = stepLabel(name, stepArgs, batch: args, pid: pid)
-                if CuaPolicy.typingTools.contains(name), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
-                let keys = CuaPolicy.keyNames(stepArgs)
-                let sends = CuaPolicy.typingTools.contains(name) || !keys.isDisjoint(with: ["return", "enter", "kp_enter", "cmd"])
-                if Self.focusTools.contains(name), sends, acted, stepArgs["element_token"] == nil {
-                    return .failed("An earlier step may move focus, so I can't check where this lands. Give it the field's element_token, or run it in its own call.")
-                }
-                acted = true
-                guard let stop = await check(name, stepArgs, label: label, pid: pid, approval: approval) else { continue }
-                guard stop.consent != nil else { return stop }
-                questions.append(stop)
-            }
-            if questions.count > 1 {
-                questions.forEach { consent.drop($0.consentToken) }
-                return .failed("That batch has more than one press I'd ask about first. Run those steps one at a time.")
-            }
-            if let question = questions.first { return question }
-            batchRuns = true
-        }
         if let stop = Self.takesThePointer(args) { return stop }
         if let foreign = foreignToken(args) { return foreign }
+        if args["element_index"] != nil { return .failed("Use a full element_token from get_window_state, not an element index.") }
+        args = try bindRead(tool, args)
         if !["list_apps", "list_windows", "clipboard_read", "clipboard_write"].contains(tool), touchesRemy(args) { return .failed(Self.ownWindowRefusal) }
         if let stop = Self.pixelFocusRefusal(tool, args) { return stop }
-        if let stop = tokenMismatch(args) { return stop }
         let targets = apps(of: args)
         if !["list_apps", "list_windows", "clipboard_read", "clipboard_write"].contains(tool),
            Self.isPasswordManager((targets.isEmpty ? [workingPID].compactMap { $0 } : targets) + Self.checks(args).flatMap(apps(of:))) {
@@ -1069,19 +1262,32 @@ final class NodeTools {
             return .failed(why)
         }
         let pid = target(args)
-        if CuaPolicy.typingTools.contains(tool), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
+        if CuaPolicy.typingTools.contains(tool), focusedIsSecure(in: pid) || args["element_token"]?.string.flatMap({ fields[$0]?.secure }) == true {
+            return .failed("Refused: I never type passwords.")
+        }
         if tool != "get_window_state" && !CuaPolicy.observationTools.contains(tool) {
             let token = args["element_token"]?.string
             let label = token.flatMap { labels[$0] } ?? (tool == "invoke_menu" ? args["path"]?.array?.last?.string : nil)
                 ?? (Self.focusTools.contains(tool) ? focusedLabel(in: pid) : nil)
             if let stop = await check(tool, args, label: label, pid: pid, approval: approval) { return stop }
         }
-        if let pid = args["pid"]?.integer { workingPID = Int32(pid) }
-        if tool == "get_window_state" && !CGPreflightScreenCaptureAccess() { args["include_screenshot"] = .bool(false) }
+        if let pid = args["pid"]?.integer.flatMap({ Int32(exactly: $0) }) { workingPID = pid }
+        if tool == "get_window_state" { args = Self.readArguments(args) }
+        let driver = try await cua()
+        if args["element_token"] != nil || args["ui_tree_revision"] != nil {
+            guard originalConnection == nil || driver === originalConnection else {
+                return try await reobserve(tool, args, code: "stale_revision", driver: driver)
+            }
+            try await verifyReadSocket(tool, args, driver: driver)
+        }
+        args["session"] = .string(session)
         let result: CuaToolResult
         do {
-            result = try await cua().callResult(tool, arguments: args)
+            result = try await driver.callResult(tool, arguments: args)
         } catch let error as DriverConnectionError {
+            if case .toolRefused(_, let code, _) = error, CuaReadBinding.reobserveCodes.contains(code) {
+                return try await reobserve(tool, args, code: code, driver: driver)
+            }
             guard tool == "type_text", case .toolRefused(_, "background_unavailable", _) = error,
                   let typed = try await typeAtField(args) else { throw error }
             return typed
@@ -1091,12 +1297,44 @@ final class NodeTools {
             Self.copied = Self.copied.filter { now - $0.at < Self.copiedLifetime } + [(result.content.compactMap { $0["text"]?.string }.joined(separator: "\n"), now)]
         }
         let read = Self.windowRead(tool, result.structured)
-        if let read { remember(read, pid: read["pid"]?.integer ?? args["pid"]?.integer, window: read["window_id"]?.integer ?? args["window_id"]?.integer) }
+        if let read, connection === driver, args["session"] == .string(session) {
+            remember(read, pid: read["pid"]?.integer ?? args["pid"]?.integer, window: read["window_id"]?.integer ?? args["window_id"]?.integer)
+        }
         var text = result.content.compactMap { $0["text"]?.string }.joined(separator: "\n")
         if let snapshot = read?["snapshot_id"]?.string, !text.contains(snapshot) {
             text = "Element tokens from this read are \(snapshot):<index>, like \(snapshot):1.\n" + text
         }
         return NodeResult(text: String(text.prefix(20_000)), effect: result.structured["effect"]?.string)
+    }
+
+    private static func driverFailure(_ error: DriverConnectionError) -> NodeResult {
+        if case .toolRefused(_, let code, _) = error {
+            return NodeResult(ok: false, error: error.localizedDescription, errorCode: code)
+        }
+        return .failed(error.localizedDescription)
+    }
+
+    private static func readArguments(_ input: [String: JSONValue]) -> [String: JSONValue] {
+        var args = input
+        if !CGPreflightScreenCaptureAccess() { args["include_screenshot"] = .bool(false) }
+        if args["tree_format"] == .string("markdown") || args["tree_format"] == nil && args["since"] != nil {
+            args["tree_format"] = .string("both")
+        }
+        return args
+    }
+
+    private func reobserve(_ tool: String, _ args: [String: JSONValue], code: String, driver: CuaConnection) async throws -> NodeResult {
+        try Task.checkCancellation()
+        guard !finished else { throw RunEnded() }
+        var failed = NodeResult(ok: false, error: "Cua refused \(tool) (\(code)). Inspect the exact window before planning a new action.", errorCode: code)
+        guard let scope = CuaWindowBinding(args), let target = try? scope.bind([:]),
+              let read = try? await driver.callResult("get_window_state", arguments: target.merging([
+                "session": .string(session), "include_screenshot": .bool(false),
+              ]) { $1 }, timeout: 5),
+              CuaWindowBinding(pid: read.structured["pid"]?.integer, window: read.structured["window_id"]?.integer) == scope else { return failed }
+        remember(read.structured, pid: scope.pid, window: scope.window)
+        failed.text = String(read.content.compactMap { $0["text"]?.string }.joined(separator: "\n").prefix(20_000))
+        return failed
     }
 
     /// Desktop scope would take the person's own pointer, so it's refused.
@@ -1144,12 +1382,11 @@ final class NodeTools {
         }
     }
 
-    /// The tools cua-driver 0.38.0 runs inside run_steps.
     private static let batchable: Set<String> = [
-        "click", "double_click", "right_click", "set_value", "type_text", "press_key", "hotkey", "scroll", "drag", "move_cursor",
+        "click", "double_click", "right_click", "set_value", "type_text", "press_key", "hotkey", "scroll", "drag",
     ]
 
-    /// One run_steps step as cua-driver 0.38.0 resolves it: {tool, args} or
+    /// One nested run_steps step: {tool, args} or
     /// {<tool>: args}, its aliases ("type", "press", "key"), a key name as
     /// the tool ("return"), and "triple_click". Each step then gets the
     /// checks its direct call would. An empty name is a step that only
@@ -1157,21 +1394,22 @@ final class NodeTools {
     private static func batchStep(_ step: JSONValue) -> (String, [String: JSONValue])? {
         guard let object = step.object else { return nil }
         let stepKeys: Set<String> = ["tool", "args", "wait_for", "expect", "timeout_ms"]
-        let actions = object.filter { key, value in
-            if stepKeys.contains(key) { return false }
-            if case .null = value { return false }
-            return true
-        }
+        let actions = object.filter { !stepKeys.contains($0.key) }
         var name: String, args: [String: JSONValue]
         switch (object["tool"], actions.count) {
-        case (nil, 0): return ("", [:])
-        case (nil, 1): (name, args) = (actions.first!.key, actions.first!.value.object ?? [:])
-        case (.string(let tool)?, 0): (name, args) = (tool, object["args"]?.object ?? [:])
+        case (nil, 0) where object["args"] == nil: return ("", [:])
+        case (nil, 1) where object["args"] == nil:
+            guard let action = actions.first, let arguments = action.value.object else { return nil }
+            (name, args) = (action.key, arguments)
+        case (.string(let tool)?, 0):
+            guard object["args"] == nil || object["args"]?.object != nil else { return nil }
+            (name, args) = (tool, object["args"]?.object ?? [:])
         default: return nil
         }
         let keys: Set<String> = ["return", "enter", "tab", "escape", "esc", "space", "backspace", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"]
         let aliases = ["key": "press_key", "keypress": "press_key", "type": "type_text", "set": "set_value",
-                       "hover": "move_cursor", "mouse_move": "move_cursor", "triple_click": "click"]
+                       "triple_click": "click"]
+        if name == "triple_click", args["count"] == nil { args["count"] = .number(3) }
         if name == "press" {
             name = args["key"] == nil ? "click" : "press_key"
         } else if keys.contains(name.lowercased()) {
@@ -1190,8 +1428,21 @@ final class NodeTools {
         for read in Self.gazeReads {
             guard let snapshot = read.state["snapshot_id"]?.string, !snapshots.contains(snapshot),
                   tokens.contains(where: { $0.hasPrefix(snapshot + ":") }) else { continue }
-            remember(read.state, pid: read.pid, window: read.window)
+            remember(read.state, pid: read.pid, window: read.window, readSession: read.session, socket: read.socket)
         }
+    }
+
+    private func verifyReadSocket(_ tool: String, _ args: [String: JSONValue], driver: CuaConnection) async throws {
+        if let token = args["element_token"]?.string, let snapshot = token.split(separator: ":").first {
+            guard let read = readBindings[String(snapshot)] else {
+                throw DriverConnectionError.toolRefused(tool: tool, code: "stale_element_token", detail: "")
+            }
+            if let socket = read.socket, await driver.boundSocket != socket {
+                throw DriverConnectionError.toolRefused(tool: tool, code: "stale_element_token", detail: "")
+            }
+        }
+        try Task.checkCancellation()
+        guard !finished, connection === driver else { throw RunEnded() }
     }
 
     /// Eyes' read of the window under his gaze: its pressable elements, or,
@@ -1199,9 +1450,12 @@ final class NodeTools {
     /// off it (only with Screen Recording already allowed). Reads only; it
     /// never raises a permission prompt.
     func gazeTargets(pid: Int32, window: Int) async -> [GazeTarget] {
+        guard let driver = try? await cua(), let socket = await driver.boundSocket else { return [] }
         let target: [String: JSONValue] = ["pid": .number(Double(pid)), "window_id": .number(Double(window)), "session": .string(session)]
-        guard let state = try? await cua().callResult("get_window_state", arguments: target.merging(["include_screenshot": .bool(false)]) { $1 }).structured else { return [] }
-        Self.gazeReads = Array((Self.gazeReads + [(state, Int(pid), window)]).suffix(4))
+        let readSession = session
+        guard let state = try? await driver.callResult("get_window_state", arguments: target.merging(["include_screenshot": .bool(false)]) { $1 }).structured,
+              connection === driver, session == readSession else { return [] }
+        Self.gazeReads = Array((Self.gazeReads + [(state, Int(pid), window, readSession, socket)]).suffix(4))
         remember(state, pid: Int(pid), window: window)
         let elements = GazeSnapper.targets(in: state)
         guard elements.count < 3, CGPreflightScreenCaptureAccess() else { return elements }
@@ -1237,15 +1491,21 @@ final class NodeTools {
         }
     }
 
-    func remember(_ state: JSONValue, pid: Int?, window: Int?) {
+    func remember(_ state: JSONValue, pid: Int?, window: Int?, readSession: String? = nil, socket: String? = nil) {
         if snapshots.count >= 5000 {
             snapshots.removeAll()
             snapshotApps.removeAll()
+            readBindings.removeAll()
         }
         if let snapshot = state["snapshot_id"]?.string {
             snapshots.insert(snapshot)
             if let pid = pid.flatMap({ Int32(exactly: $0) }) { snapshotApps[snapshot] = pid }
             if let window { latestRead[window] = snapshot }
+            if let target = CuaWindowBinding(pid: state["pid"]?.integer, window: state["window_id"]?.integer) {
+                let revision = state["ui_tree_revision"].flatMap { ($0.integer ?? -1) >= 0 ? $0 : nil }
+                readBindings[snapshot] = CuaReadBinding(target: target, session: readSession ?? session, revision: revision,
+                    tokens: Set((state["elements"]?.array ?? []).compactMap { $0["element_token"]?.string }), socket: socket)
+            }
         }
         let origin = state["window_bounds"].flatMap { bounds in
             bounds["x"]?.double.flatMap { x in bounds["y"]?.double.map { CGPoint(x: x, y: $0) } }
@@ -1296,10 +1556,7 @@ final class NodeTools {
             do {
                 return try await cuaCall("type_text", focus.merging(["text": .string(text)]) { $1 })
             } catch let error as DriverConnectionError {
-                switch error {
-                case .toolRefused, .refused: Self.log.notice("type_at_field_keys_failed \(error.localizedDescription, privacy: .public)")
-                default: throw error
-                }
+                guard case .toolRefused(_, "background_unavailable", _) = error else { throw error }
             }
         }
         let previous = Self.pasting

@@ -342,7 +342,7 @@ actor CuaConnection {
     private static let readOnlyTools: Set<String> = [
         "list_apps", "list_windows", "list_sessions", "get_window_state",
         "get_desktop_state", "get_browser_state", "get_accessibility_tree",
-        "get_session", "get_session_state", "get_config", "get_recording_state",
+        "get_session", "get_config", "get_recording_state",
         "get_agent_cursor_state", "get_cursor_position", "get_screen_size",
         "health_report", "check_permissions", "check_for_update",
         "clipboard_read", "verify_state", "page"

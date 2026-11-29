@@ -40,8 +40,7 @@ enum CuaSocketDirectory {
 /// the driver stays in this app's TCC responsibility chain (grants attribute
 /// to Remy, never a second CuaDriver identity). Owns the private socket
 /// and the liveness stdin pipe: EOF after host exit shuts the daemon down.
-/// Mirrors the driver's documented host contract (reference/cua-driver/
-/// embedding.mdx): spawn directly, never via LaunchServices.
+/// Mirrors the driver's EMBEDDING.md contract: spawn directly, never via LaunchServices.
 final class EmbeddedDaemon {
     private let executable: URL
     private let directory: String
@@ -116,7 +115,7 @@ final class EmbeddedDaemon {
         let daemon = Process()
         daemon.executableURL = executable
         daemon.arguments = ["serve", "--embedded", "--parent-liveness-stdio",
-                            "--no-permissions-gate", "--socket", socket,
+                            "--no-permissions-gate", "--no-automation-prompts", "--socket", socket,
                             "--host-bundle-id", CuaDependency.hostBundleID,
                             "--permission-mode", "standard",
                             "--grant", "existing-profile"]
@@ -200,6 +199,8 @@ actor CuaDaemonHost {
            FileManager.default.fileExists(atPath: socket) {
             return socket
         }
+        daemon?.stop()
+        daemon = nil
         let task = Task<String, Error> {
             if let mintOverride = self.mintOverride { return try await mintOverride() }
             let executable = CuaDependency.executable

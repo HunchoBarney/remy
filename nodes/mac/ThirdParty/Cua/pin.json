@@ -1,8 +1,10 @@
 {
-  "version": "0.38.0",
-  "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/cua-driver-rs-0.38.0-darwin-arm64.tar.gz",
-  "tarball_sha256": "5f71191c082ca07c9dfc13b7c9a6eec60a82818c245a93534cc0eb7911471d72",
-  "member": "cua-driver-rs-0.38.0-darwin-arm64/CuaDriver.app/Contents/MacOS/cua-driver",
+  "version": "0.68.0",
+  "source_revision": "cb4f8dbe279c9f815efdef888ec938fb89bab8d6",
+  "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.68.0/cua-driver-rs-0.68.0-darwin-arm64.tar.gz",
+  "tarball_sha256": "bfd2b1ea969906efa1449889dca2383d4b3937a12ed179920036a69fd25d1e08",
+  "member": "cua-driver-rs-0.68.0-darwin-arm64/CuaDriver.app/Contents/MacOS/cua-driver",
   "installed": "/Applications/CuaDriver.app/Contents/MacOS/cua-driver",
-  "sha256": "b4d974a9c1c92a700cd7be7ede987aea4a1e6835e37039ce3d628b71bd5f0ca8"
+  "sha256": "e83e9621fe3016168a5c7d2eb318e70c009e53cc7c59d6187a674211e8c02fc5",
+  "arm64_sha256": "fd76afdc7289a033b9bf7455902773a7a58107054c0e11ea76182060cfbdddf4"
 }

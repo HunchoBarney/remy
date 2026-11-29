@@ -2,6 +2,10 @@
 
 A menu-bar app and Remy's Mac node. "Hey Remy" is heard on the Mac by Vosk; GPT-Live (minted by jarvis-keys) hears the rest and talks back; every request goes to Remy's brain over one outbound WebSocket (authenticated with the Mac's jarvis-keys install token, registered on first launch, so there's no pairing step), and the brain's tool calls run here through the embedded cua-driver, AppleScript and EventKit. The deny list and the consequential-press check (`CuaPolicy`, `Consequence`, `TypedPayloadDeny`) run on the Mac whatever the brain asks. Its bundle id is `com.karanvirkang.remy`, signed with the self-signed "Jev Voice Local Dev" identity until the Developer ID build; the first install on a Mac that ran the old `com.karanvirkang.jarvis` Remy asks for its permissions once more (RELEASE.md). cua-driver runs as its child, so its access is Remy's.
 
+The embedded driver is [pinned to Cua Driver 0.68.0](ThirdParty/Cua/pin.json). The macOS ARM64 release archive contains a universal app executable: the pin records the archive hash, the unchanged executable hash and its ARM64 slice hash. Packaging verifies the upstream bytes before signing, then seals the signed helper's digest in Remy's Info.plist.
+
+Remy follows the [tagged embedding contract](https://github.com/trycua/cua/blob/cb4f8dbe279c9f815efdef888ec938fb89bab8d6/libs/cua-driver/rust/Skills/cua-driver/EMBEDDING.md): it starts `serve --embedded` directly with a private socket and a parent-liveness pipe, then uses `mcp --embedded` over stdio. It skips the driver's permissions gate and does not ask for Automation grants during driver actions. An exact window read supplies the scope for its element tokens and UI-tree revision. Remy checks nested batch actions locally and dispatches each write once; on a stale-read refusal it can refresh the same window, but never replays the action.
+
 ```sh
 make install                                   # build, sign with the local identity, replace ~/remy-local/Remy.app
 open ~/remy-local/Remy.app
