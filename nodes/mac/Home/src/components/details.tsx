@@ -73,27 +73,31 @@ function EventFacts({ e, compact }: { e: CalEvent; compact?: boolean }) {
 
 function Thread({ item, container, open, caret }: { item: FeedItem; caret?: number } & CardProps) {
   const client = useClient()
-  const { apps, errors, features } = useRemyState()
+  const { apps, errors, features, writing } = useRemyState()
   const app = apps.find((a) => a.slug === item.app)
   const replyable = item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised"
-  const [text, setText] = useState(item.draft ?? "")
-  const [drafting, setDrafting] = useState((item.kind === "waiting" || item.kind === "promised") && !item.draft)
+  const [text, setText] = useState(() => client.replyEdits.get(item.id) ?? item.draft ?? "")
+  const target = `feed-${item.id}`
+  const draftTarget = `draft-${item.id}`
+  const sending = writing[target]
+  const drafting = writing[draftTarget]
   useEffect(() => {
     if (open && features.includes("feed.detail") && !item.thread) client.send({ type: "feed.detail", item: item.id })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
-  useEffect(() => {
-    if (item.draft && drafting) { setText(item.draft); setDrafting(false) }
-  }, [item.draft, drafting])
-  const target = `feed-${item.id}`
-  const act = (action: "done" | "snooze" | "mute" | "rsvp", extra: { until?: number; answer?: "yes" | "no" | "maybe" } = {}) => { client.send({ type: "feed.act", item: item.id, action, ...extra }, target); close() }
+  const act = (action: "done" | "snooze" | "mute" | "rsvp", extra: { until?: number; answer?: "yes" | "no" | "maybe" } = {}) =>
+    client.write({ type: "feed.act", item: item.id, action, ...extra }, target, "feed")
   const tonight = new Date(clock()); tonight.setHours(18, 0, 0, 0)
   const tomorrow = new Date(clock()); tomorrow.setDate(tomorrow.getDate() + 1); tomorrow.setHours(9, 0, 0, 0)
   const name = app?.name ?? appName(item.app)
-  const send = () => {
-    client.send({ type: "feed.send", replies: [{ item: item.id, text: text.trim() }] }, "drafts")
-    toast(`Sent to ${item.from?.name ?? name}`, { description: name })
-    close()
+  const send = async () => {
+    await client.sendReplies([{ item: item.id, text: text.trim() }], target)
+  }
+  const edit = (text: string) => { client.replyEdits.set(item.id, text); setText(text) }
+  const draft = async () => {
+    const result = await client.write({ type: "feed.draft", items: [item.id] }, draftTarget, "feed")
+    const generated = result?.items?.find((row) => row.id === item.id)?.draft
+    if (generated) edit(generated)
   }
   const messages = item.thread ?? (item.from ? [{ from: item.from, at: item.at, text: item.snippet ?? item.title, app: item.app }] : [])
   const openApp = () => client.send({ type: "open", target: item.url ?? item.app })
@@ -111,22 +115,24 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
           {replyable && item.maybe_sent ? (
             <>
               <Button size="sm" className="rounded-full px-3.5" onClick={openApp}>Check in {name} <ArrowUpRight /></Button>
-              <Button size="sm" variant="ghost" className="rounded-full px-3" disabled={!text.trim()} onClick={send}>Send anyway</Button>
+              <Button size="sm" variant="ghost" className="rounded-full px-3" disabled={!text.trim() || sending} onClick={send}>{sending ? "Sending…" : "Send anyway"}</Button>
             </>
           ) : replyable ? (
-            <Button size="sm" className="rounded-full px-3.5" disabled={!text.trim() || drafting} onClick={send}>Send</Button>
+            <Button size="sm" className="rounded-full px-3.5" disabled={!text.trim() || drafting || sending} onClick={send}>{sending ? "Sending…" : "Send"}</Button>
           ) : item.kind === "invite" ? (
             <Button size="sm" className="rounded-full px-3.5" onClick={() => act("rsvp", { answer: "yes" })}>Accept</Button>
           ) : null}
           {!item.maybe_sent && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={openApp}>Open in {name} <ArrowUpRight /></Button>}
           <More>
-            <DropdownMenuItem onSelect={() => { act("done"); toast("Marked done") }}>Mark done</DropdownMenuItem>
+            <DropdownMenuItem onSelect={async () => { if (await act("done")) toast("Cleared from Inbox") }}>Mark done</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => act("snooze", { until: tonight.getTime() })}>Snooze until 6 PM</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => act("snooze", { until: tomorrow.getTime() })}>Snooze until tomorrow</DropdownMenuItem>
             {item.from && (
               <>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => { act("mute"); toast(`Muted ${item.from!.name}`, { action: { label: "Undo", onClick: () => client.send({ type: "feed.unmute", app: item.app, sender: item.from!.id ?? item.from!.name }, target) } }) }}>Mute {item.from.name}</DropdownMenuItem>
+                <DropdownMenuItem onSelect={async () => {
+                  if (await act("mute")) toast(`Muted ${item.from!.name}`, { action: { label: "Undo", onClick: () => client.send({ type: "feed.unmute", app: item.app, sender: item.from!.id ?? item.from!.name }, target) } })
+                }}>Mute {item.from.name}</DropdownMenuItem>
               </>
             )}
           </More>
@@ -156,16 +162,16 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
           {drafting ? (
             <div className="grid min-h-28 place-items-start rounded-card border px-3 py-2.5"><TextShimmer as="span" duration={1.4} className="text-body">Drafting</TextShimmer></div>
           ) : (
-            <DraftBox draft={{ app: item.app, to: item.from ? [item.from] : [], text }} text={text} onText={setText} maybeSent={item.maybe_sent} placeholder="Reply" caret={caret} />
+            <DraftBox draft={{ app: item.app, to: item.from ? [item.from] : [], text }} text={text} onText={(next) => { if (!client.state.writing[target]) edit(next) }} maybeSent={item.maybe_sent} placeholder="Reply" caret={caret} />
           )}
           {!drafting && (
-            <Button size="xs" variant="ghost" className="absolute top-1.5 right-1.5 rounded-full text-muted-foreground" onClick={() => { setDrafting(true); client.send({ type: "feed.draft", items: [item.id] }, "drafts") }}>
+            <Button size="xs" variant="ghost" className="absolute top-1.5 right-1.5 rounded-full text-muted-foreground" disabled={sending} onClick={draft}>
               <PenLine /> {text ? "Redraft" : "Draft"}
             </Button>
           )}
         </div>
       )}
-      <InlineError message={errors[target] ?? errors.drafts} onDismiss={() => { client.clearError(target); client.clearError("drafts") }} />
+      <InlineError message={errors[target] ?? errors[draftTarget]} onDismiss={() => { client.clearError(target); client.clearError(draftTarget) }} />
     </DetailCard>
   )
 }

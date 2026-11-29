@@ -113,7 +113,8 @@ export type BrainIn =
   | { type: "device.state"; states: DeviceState[] }
   | { type: "devices.link"; id: string; code?: string; url?: string; app_url?: string; expires_at?: number; error?: DeviceLinkError }
   | { type: "apps.connect"; id: string; url?: string; error?: ConnectError; name?: string }
-  | { type: "feed"; id?: string; items: FeedItem[]; partial?: string[]; failed?: { item: string; error: string }[] }
+  | { type: "feed"; id?: string; items?: FeedItem[]; partial?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
+  | { type: "run.reviewed"; id: string; run: string; undone: string[]; remaining: string[]; retryable: boolean }
   | ({ type: "place" } & Place)
   | ({ type: "weather"; id?: string } & Weather)
   | { type: "apps.catalog"; id: string; apps: CatalogApp[]; total: number; next?: string; categories?: CatalogCategory[] }
@@ -176,7 +177,7 @@ export type BrainOut =
   | { type: "suggestions.get"; id: string; shape?: 2 }
   | { type: "feed.detail"; id: string; item: string }
   | { type: "suggestion.feedback"; id: string; suggestion: string; less: "kind" | "rule" | null }
-  | { type: "run.review"; id: string; run: string; keep: boolean }
+  | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
   | { type: "weather.get"; id: string }
   | { type: "suggestion.act"; id: string; suggestion: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number; draft?: string }

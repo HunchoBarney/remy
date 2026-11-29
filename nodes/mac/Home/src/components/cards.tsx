@@ -143,10 +143,25 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
 /** A finished run that changed something: what changed, then keep it or undo all of it. */
 export function ReviewCard({ run }: { run: Run }) {
   const client = useClient()
+  const { writing, errors } = useRemyState()
+  const [failure, setFailure] = useState("")
+  const [canUndo, setCanUndo] = useState(true)
   const changes = run.changes ?? []
-  const review = (keep: boolean) => {
-    client.send({ type: "run.review", run: run.id, keep }, `run-${run.id}`)
-    if (!keep) toast(`Undid ${changes.filter((c) => c.activity).length} change${changes.filter((c) => c.activity).length === 1 ? "" : "s"}`, { description: run.title })
+  const target = `review-${run.id}`
+  const review = async (keep: boolean) => {
+    setFailure("")
+    if (keep) {
+      if (await client.write({ type: "run.review", run: run.id, keep }, target, "ok")) client.finishReview(run.id)
+      return
+    }
+    const result = await client.write({ type: "run.review", run: run.id, keep, receipt: true }, target, "run.reviewed", 60_000)
+    if (!result) return
+    if (result.undone.length) toast.success(`Undid ${result.undone.length} ${result.undone.length === 1 ? "change" : "changes"}`)
+    if (result.undone.length && !result.remaining.length) client.finishReview(run.id)
+    else {
+      setCanUndo(result.retryable)
+      setFailure(result.retryable ? "Some changes couldn't be undone. Try again." : "Remy can't undo the remaining changes.")
+    }
   }
   return (
     <div className="rounded-xl border bg-card px-3 py-2.5">
@@ -164,9 +179,10 @@ export function ReviewCard({ run }: { run: Run }) {
         ))}
       </ul>
       <div className="mt-2.5 ml-[30px] flex gap-1.5">
-        <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" onClick={() => review(true)}>Keep</Button>
-        <Button size="xs" variant="ghost" className="rounded-full px-3 text-muted-foreground active:scale-[0.97]" onClick={() => review(false)}><Undo2 /> Undo</Button>
+        <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" disabled={writing[target]} onClick={() => review(true)}>Keep</Button>
+        <Button size="xs" variant="ghost" className="rounded-full px-3 text-muted-foreground active:scale-[0.97]" disabled={!canUndo || writing[target]} onClick={() => review(false)}><Undo2 /> Undo</Button>
       </div>
+      <InlineError message={errors[target] ?? (failure || undefined)} />
     </div>
   )
 }
