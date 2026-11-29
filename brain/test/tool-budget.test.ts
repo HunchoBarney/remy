@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { run, setTracingDisabled } from "@openai/agents";
 import { buildAgent, Turn, type NodeLink } from "../src/agent.ts";
 import { keysClient } from "../src/keys.ts";
+import type { Location } from "../src/location.ts";
 
 setTracingDisabled(true);
 
@@ -20,9 +21,12 @@ function getTool(agent: ReturnType<typeof buildAgent>, name: string) {
   return found;
 }
 
-function fixture(request: string, options: Partial<NodeLink> = {}, limit?: string, others: NodeLink[] = [], pending?: Pick<Turn, "pending" | "pendingToken">) {
+function fixture(request: string, options: Partial<NodeLink> = {}, limit?: string, others: NodeLink[] = [], pending?: Pick<Turn, "pending" | "pendingToken">,
+  location?: Location, screenless = false) {
   const turn = new Turn(mac(options), request);
   turn.others = others;
+  turn.location = location;
+  turn.screenless = screenless;
   Object.assign(turn, pending);
   let body: { tools: { type: string; name?: string }[] } | undefined;
   const client = keysClient({ KEYS_URL: "https://keys.invalid", KEYS_TOKEN: "fixture", KEYS: { async fetch(request: Request) {
@@ -52,6 +56,41 @@ test("Screen Recording and unpaired TV stay within the gateway budget and finish
   assert.deepEqual(log.mock.calls.map((entry) => JSON.parse(entry.arguments[0])), [
     { event: "responses_tools_trimmed", offered: 33, sent: 32, limit: 32 },
   ]);
+});
+
+test("equivalent device catalogs reach the gateway as identical tool bytes after reconnect", async () => {
+  const first = { type: "object", properties: { z: { enum: ["last", "first"], type: "string" }, a: { type: "string" } }, required: ["z", "a"] };
+  const second = { required: ["z", "a"], properties: { a: { type: "string" }, z: { type: "string", enum: ["last", "first"] } }, type: "object" };
+  const device = (prefix: string) => mac({
+    device: prefix, prefix, kind: "windows",
+    tools: [{ name: "computer", description: "Fixture PC", input_schema: { type: "object", properties: {} } }],
+  });
+  const advertisements = (schema: unknown) => tools.map((t) => t.name === "click" ? { ...t, input_schema: schema } : t);
+  const pc = device("pc"), desk = device("desk");
+  const before = fixture("Open the browser", { tools: advertisements(first), phone: true, tvPaired: true }, "128", [pc, desk]);
+  const after = fixture("What's the score?", { tools: advertisements(second).reverse(), phone: true, tvPaired: true }, "128", [desk, pc]);
+  for (const example of [before, after]) await run(example.agent, example.turn.request);
+  assert.equal(JSON.stringify(after.body()?.tools), JSON.stringify(before.body()?.tools));
+  const names = after.body()!.tools.map((t) => t.name ?? t.type);
+  for (const name of ["confirm_pending", "click", "pc__computer", "desk__computer", "phone", "tv", "computer", "web_search"]) {
+    assert.ok(names.includes(name), name);
+  }
+  const click = after.body()!.tools.find((t) => t.name === "click") as { parameters?: unknown };
+  assert.deepEqual(click.parameters, first);
+});
+
+test("local search keeps its hosted location, and a screenless request still gets a distinct catalog", async () => {
+  const place = { city: "Oakland", region: "California", country: "US", tz: "America/Los_Angeles", source: "tz" } as const;
+  const nearby = fixture("Coffee near me", {}, "128", [], undefined, place);
+  const named = fixture("Coffee in Oakland", {}, "128");
+  const screenless = fixture("Coffee near me", {}, "128", [], undefined, place, true);
+  for (const example of [nearby, named, screenless]) await run(example.agent, example.turn.request);
+  const search = (example: ReturnType<typeof fixture>) => example.body()!.tools.find((t) => t.type === "web_search") as { user_location?: unknown };
+  assert.deepEqual(search(nearby).user_location, { type: "approximate", city: "Oakland", region: "California", country: "US", timezone: "America/Los_Angeles" });
+  assert.deepEqual(search(named).user_location, { type: "approximate", timezone: "UTC" });
+  assert.deepEqual(search(screenless), search(nearby));
+  assert.ok(!screenless.body()!.tools.some((t) => t.type === "computer" || t.name === "click"));
+  assert.ok(nearby.body()!.tools.some((t) => t.type === "computer"));
 });
 
 test("explicit TV and saved TV survive overflow; the config can retain the full catalog", () => {
