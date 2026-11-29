@@ -178,8 +178,9 @@ export class Accounts {
   leave(install: string, now = Date.now()): void {
     const row = this.sql.exec("SELECT home, rearm_key FROM sign_outs WHERE install = ? AND left_home = 0", install).toArray()[0];
     if (!row) return;
-    this.sql.exec("DELETE FROM homes WHERE install = ? AND home = ?", install, row.home);
-    if (row.rearm_key) this.sql.exec("INSERT OR REPLACE INTO sign_out_rearms (account, key, expires) VALUES (?, ?, ?)", row.home, row.rearm_key, now + SIGN_OUT_REARM_MS);
+    const home = String(row.home);
+    this.sql.exec("DELETE FROM homes WHERE install = ? AND home = ?", install, home);
+    if (row.rearm_key) this.sql.exec("INSERT OR REPLACE INTO sign_out_rearms (account, key, expires) VALUES (?, ?, ?)", home, String(row.rearm_key), now + SIGN_OUT_REARM_MS);
     this.sql.exec("UPDATE sign_outs SET left_home = 1 WHERE install = ?", install);
   }
 

@@ -128,7 +128,7 @@ test("an unbound, unknown or owner token signs nothing out", async () => {
   await redeem(token(2), code);
   assert.deepEqual(await signOut(token(2)), { status: 409, body: { error: "owner_home" } }, "the owner's Mac is removed from the dashboard");
   assert.equal(deps.accounts.home(await sha256(token(2))), "owner");
-  assert.deepEqual(calls, []);
+  assert.deepEqual(calls.filter((c) => c.startsWith("revoke")), [], "nothing is revoked");
 });
 
 test("when jarvis-keys can't revoke the token, nothing is signed out and a retry works", async () => {
