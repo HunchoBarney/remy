@@ -187,8 +187,9 @@ export class Accounts {
     const home = String(row.home);
     this.sql.exec("DELETE FROM homes WHERE install = ? AND home = ?", install, home);
     this.sql.exec("DELETE FROM relinks WHERE install = ? AND moved_to IS NULL", install);
-    const current = row.rearm_code !== null && this.sql.exec("SELECT 1 FROM accounts WHERE id = ? AND code = ? AND code_install = ? AND revoked_at IS NULL", home, row.rearm_code, install).toArray().length > 0;
-    if (current) this.sql.exec("INSERT OR REPLACE INTO sign_out_rearms (account, code, key, expires) VALUES (?, ?, ?, ?)", home, String(row.rearm_code), String(row.rearm_key), now + SIGN_OUT_REARM_MS);
+    const code = row.rearm_code as string | null;
+    const current = code !== null && this.sql.exec("SELECT 1 FROM accounts WHERE id = ? AND code = ? AND code_install = ? AND revoked_at IS NULL", home, code, install).toArray().length > 0;
+    if (current) this.sql.exec("INSERT OR REPLACE INTO sign_out_rearms (account, code, key, expires) VALUES (?, ?, ?, ?)", home, code, String(row.rearm_key), now + SIGN_OUT_REARM_MS);
     this.sql.exec("UPDATE sign_outs SET left_home = 1 WHERE install = ?", install);
   }
 
