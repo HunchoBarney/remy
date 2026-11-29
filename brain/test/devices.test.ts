@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
-import { ApprovalKeys, actionHash } from "../src/approval-keys.ts";
+import { APPROVAL_NONCES, ApprovalKeys, actionHash, approveMessage, registerMessage } from "../src/approval-keys.ts";
 import { DeviceKeys } from "../src/device-keys.ts";
 import { pays, remoteConfirm, remoteYes, type RemoteFields, type RemoteStep } from "../src/remote-approval.ts";
 import { RemoteUsage } from "../src/remote-usage.ts";
@@ -31,7 +31,7 @@ const PC_TOOLS = [
 /** Today's Mac once its node speaks the remote protocol. */
 const MAC = { kind: "mac", name: "Mac", remote: true };
 
-type Socket = { sent: any[]; closed: number[]; serializeAttachment(value: unknown): void; deserializeAttachment(): any; send(message: string): void; close(code: number): void };
+type Socket = { sent: any[]; closed: number[]; readyState: number; serializeAttachment(value: unknown): void; deserializeAttachment(): any; send(message: string): void; close(code: number): void };
 
 function socket(attachment: Record<string, unknown>): Socket {
   let state = structuredClone(attachment);
@@ -39,6 +39,7 @@ function socket(attachment: Record<string, unknown>): Socket {
   const closed: number[] = [];
   return {
     sent, closed,
+    get readyState() { return closed.length ? 3 : 1; },
     serializeAttachment: (value) => { state = structuredClone(value) as Record<string, unknown>; },
     deserializeAttachment: () => structuredClone(state),
     send: (message) => { sent.push(JSON.parse(message)); },
@@ -96,11 +97,365 @@ function home(script: (body: any) => unknown[], env: Record<string, unknown> = {
     await tell(ws, { type: "hello", tools: [], time_zone: "UTC", ...hello });
     return ws;
   };
-  return { instance, tell, settled, connect, bodies, stored, sockets, ctx, directory, keys };
+  return { instance, tell, settled, connect, bodies, stored, sockets, ctx, directory, keys, flush: () => Promise.allSettled(work) };
 }
 
 const calls = (ws: Socket) => ws.sent.filter((message) => message.type === "call");
 const replies = (ws: Socket) => ws.sent.filter((message) => message.type === "reply");
+
+const pcInstall = "local-payment-fixture";
+const localPrompt = "Pressing Pay spends money. Do you want Remy to press it?";
+const localAsking = { type: "asking", kind: "pay", approval: "windows_hello", prompt: localPrompt, app: "chrome.exe", host: "example.test" };
+const localArgs = { action: { type: "click", x: 7, y: 13 } };
+const toBase64Url = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("base64url");
+
+async function localSigner(alg: "rs256" | "es256" = "rs256") {
+  const scheme = alg === "rs256" ? { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }
+    : { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
+  const pair = await crypto.subtle.generateKey(scheme, true, ["sign", "verify"]);
+  const key = toBase64Url(await crypto.subtle.exportKey("spki", pair.publicKey));
+  const sign = async (message: string) => toBase64Url(await crypto.subtle.sign(scheme, pair.privateKey, new TextEncoder().encode(message)));
+  return { alg, key, sign };
+}
+
+async function localPaymentFixture(options: { flag?: string | null; kind?: "windows" | "mac"; keyed?: boolean; trusted?: boolean; alg?: "rs256" | "es256"; install?: boolean } = {}) {
+  const { flag = "on", kind = "windows", keyed = true, trusted = true, alg = "rs256", install = true } = options;
+  const env = flag === null ? {} : { WINDOWS_LOCAL_APPROVAL: flag };
+  const fixture = home(() => [], env);
+  const { instance, sockets, tell, ctx, directory } = fixture;
+  const installHash = await sha256(pcInstall);
+  const sql = memorySql();
+  const actual = new Directory({ storage: { sql } } as never, env as never);
+  const accounts = new Accounts(sql);
+  accounts.bind(installHash, "owner");
+  accounts.setKind(installHash, kind);
+  const devices = new DeviceKeys(sql);
+  if (keyed) devices.register(installHash, "fixture-possession-key");
+  const keys = new ApprovalKeys(sql);
+  const trust = async (signer: Awaited<ReturnType<typeof localSigner>>) => {
+    const nonce = keys.nonce(installHash, "register")!.nonce;
+    assert.ok(keys.spend(installHash, "register", nonce));
+    const { alg, key, sign } = signer;
+    const signature = await sign(registerMessage(nonce, installHash, alg, key));
+    const pending = await keys.hold(installHash, "owner", nonce, { alg, key, signature }, null);
+    assert.ok(pending && keys.trust(installHash, pending.keySha, "fixture"));
+  };
+  const signer = trusted ? await localSigner(alg) : undefined;
+  if (signer) await trust(signer);
+  Object.assign(directory, {
+    home: actual.home.bind(actual),
+    kindOf: async (...args: Parameters<typeof actual.kindOf>) => actual.kindOf(...args),
+    prepareLocalPayment: actual.prepareLocalPayment.bind(actual),
+    verifyLocalPayment: actual.verifyLocalPayment.bind(actual),
+    localPaymentCurrent: async (...args: Parameters<typeof actual.localPaymentCurrent>) => actual.localPaymentCurrent(...args),
+    discardLocalPayment: actual.discardLocalPayment.bind(actual),
+  });
+
+  const pc = socket({ home: "owner", ...(install ? { install: pcInstall, node: installHash } : {}), keyed,
+    conn: "local-pc", at: Date.now(), checked: Date.now() });
+  ctx.acceptWebSocket(pc);
+  await tell(pc, { type: "hello", device: { kind }, tools: PC_TOOLS, runs: true, time_zone: "UTC" });
+  const run = { turn: { abort: new AbortController() }, on: new Set(), from: "local-pc", node: installHash };
+  (instance as any).runs.set("local-run", run);
+  const link = await (instance as any).link(pc, "local-run", Date.now());
+  const next = () => {
+    const result: Promise<any> = link.call("computer", structuredClone(localArgs));
+    const sent = calls(pc).at(-1);
+    return { sent, result };
+  };
+  const until = async (condition: () => any) => {
+    for (let i = 0; i < 200; i++) {
+      const found = condition();
+      if (found) return found;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.fail("expected fixture event did not arrive");
+  };
+  const open = async (extra?: Record<string, unknown>) => {
+    const { sent, result } = next();
+    await tell(pc, { ...localAsking, id: sent.id, ...extra });
+    const card = await until(() => pc.sent.find(({ type, call }) => type === "confirm" && call === sent.id));
+    return { sent, result, card };
+  };
+  const answer = async (card: any, signing = signer!) => ({
+    type: "confirm.answer", id: card.id, yes: true, source: "tap", action: card.action,
+    signature: await signing.sign(approveMessage(card.id, card.approval.nonce, installHash, installHash, card.expires_at, card.action)),
+  });
+  const messages = (type: string) => pc.sent.filter((message) => message.type === type);
+  return { ...fixture, pc, sockets, actual, keys, devices, accounts, installHash, run, trust, signer, next, open, answer, until, messages,
+    keysStatus: (status: number) => { fixture.keys.status = status; },
+    close: () => { run.turn.abort.abort(); link.close(); } };
+}
+
+test("Windows Hello local payment hashes the original call and sends exactly one matching ack before clear", async (t) => {
+  const f = await localPaymentFixture();
+  t.after(f.close);
+  const { pc, tell, messages } = f;
+  assert.ok(messages("features")[0].types.includes("approval.local"));
+  const { sent, result, card } = await f.open({ prompt: "  Pressing Pay spends money.\tDo you want Remy to press it?  " });
+  const other = socket({ ...pc.deserializeAttachment(), conn: "other" });
+  f.ctx.acceptWebSocket(other);
+  const action = await actionHash({ target: f.installHash, tool: sent.tool, args: sent.args, prompt: localPrompt });
+  assert.notEqual(card.id, sent.id);
+  assert.ok(Number.isSafeInteger(card.expires_at) && card.expires_at > Date.now());
+  assert.match(card.approval.nonce, /^[\w-]{43}$/);
+  assert.deepEqual(card, { type: "confirm", id: card.id, call: sent.id, remote: false, tier: "payment", device: "pc", prompt: localPrompt,
+    target: f.installHash, action, expires_at: card.expires_at, approval: { nonce: card.approval.nonce, expires: card.expires_at, target: f.installHash, action } });
+  const answer = await f.answer(card);
+  await tell(other, answer);
+  assert.deepEqual(other.sent, [{ type: "confirm.cleared", id: card.id, outcome: "expired" }]);
+  await tell(other, { type: "result", id: sent.id, ok: true, text: "not this socket" });
+  await tell(pc, { type: "approval", id: sent.id, yes: true });
+  await tell(pc, { ...answer, id: sent.id });
+  await f.flush();
+  assert.deepEqual(messages("approval"), []);
+  await Promise.all([tell(pc, answer), tell(pc, answer)]);
+  await f.flush();
+  assert.deepEqual(pc.sent.filter((message) => message.type === "approval" || (message.type === "confirm.cleared" && message.id === card.id)), [
+    { type: "approval", id: sent.id, confirm: card.id, action, yes: true },
+    { type: "confirm.cleared", id: card.id, outcome: "yes" },
+  ]);
+  await tell(pc, { type: "result", id: sent.id, ok: true, text: "fixture only" });
+  assert.equal((await result).text, "fixture only");
+  const next = await f.open();
+  await tell(pc, answer);
+  await f.flush();
+  assert.equal(messages("approval").length, 1, "an answer to a cleared challenge cannot release the next call");
+  await tell(pc, { ...answer, id: next.card.id, action: next.card.action });
+  assert.equal((await next.result).ok, false, "a signature from the first nonce cannot answer the next card");
+  assert.equal(messages("approval").length, 1);
+});
+
+test("approval.local is opt-in and advertised only to admitted, possession-keyed Windows installs", async (t) => {
+  for (const opts of [{ flag: null }, { flag: "ON" }, { keyed: false }, { kind: "mac" as const }, { install: false }]) {
+    await t.test(JSON.stringify(opts), async (t) => {
+      const f = await localPaymentFixture({ ...opts, trusted: false });
+      t.after(f.close);
+      assert.ok(!f.messages("features")[0].types.includes("approval.local"));
+      if (opts.kind === "mac") return;
+      const { sent, result } = f.next();
+      await f.tell(f.pc, { ...localAsking, id: sent.id });
+      assert.equal((await result).ok, false);
+      assert.deepEqual(f.messages("confirm"), []);
+      assert.deepEqual(f.messages("approval"), []);
+      assert.deepEqual(f.messages("cancel"), [{ type: "cancel", id: sent.id }]);
+    });
+  }
+});
+
+test("Windows local payment refuses an unsigned, mismatched, expired, revoked or non-tap answer", async (t) => {
+  for (const scenario of [
+    { name: "plain No", change: { yes: false, signature: undefined, source: undefined, action: undefined }, outcome: "no" },
+    { name: "bare Yes", change: { signature: undefined, source: undefined, action: undefined } },
+    { name: "non-boolean Yes", change: { yes: "true" } },
+    { name: "tap without a signature", change: { signature: undefined } },
+    { name: "bad signature", change: { signature: "invalid-signature" } },
+    { name: "signed spoken Yes", change: { source: "spoken", quiet: true, final: true, speaker_verified: true } },
+    { name: "mismatched action", change: { action: "f".repeat(64) } },
+    { name: "expired card", expired: true, outcome: "expired" },
+    { name: "revoked admission", status: 403 },
+    { name: "unavailable admission", status: 503 },
+    { name: "no longer in home", unbound: true },
+    { name: "lost possession binding", unkeyed: true, outcome: "expired" },
+    { name: "spent nonce", spent: true },
+  ]) {
+    await t.test(scenario.name, async (t) => {
+      const f = await localPaymentFixture();
+      t.after(f.close);
+      const { card, result } = await f.open();
+      const valid = await f.answer(card);
+      if (scenario.expired) t.mock.method(Date, "now", () => card.expires_at);
+      if (scenario.status) f.keysStatus(scenario.status);
+      if (scenario.unbound) f.accounts.unbind(f.installHash);
+      if (scenario.unkeyed) f.pc.serializeAttachment({ ...f.pc.deserializeAttachment(), keyed: false });
+      if (scenario.spent) assert.ok(f.keys.spend(f.installHash, "approve", card.approval.nonce));
+      await f.tell(f.pc, { ...valid, ...scenario.change });
+      assert.equal((await result).ok, false);
+      assert.deepEqual(f.messages("approval"), []);
+      assert.equal(f.messages("confirm.cleared")[0].outcome, scenario.outcome ?? (f.pc.closed.length ? "expired" : "refused"));
+      await f.tell(f.pc, valid);
+      await f.flush();
+      assert.deepEqual(f.messages("approval"), []);
+    });
+  }
+});
+
+test("Windows local payment refuses a newly trusted key and a signature from the formerly pinned key", async (t) => {
+  const f = await localPaymentFixture();
+  t.after(f.close);
+  const replacement = await localSigner();
+  for (const useReplacement of [true, false]) {
+    await f.trust(f.signer!);
+    const { card, result } = await f.open();
+    const answer = await f.answer(card, useReplacement ? replacement : undefined);
+    await f.trust(replacement);
+    await f.tell(f.pc, answer);
+    assert.equal((await result).ok, false);
+    assert.deepEqual(f.messages("approval"), []);
+  }
+});
+
+test("Windows local payment rechecks D-1 trust after fresh admission returns", async (t) => {
+  const f = await localPaymentFixture();
+  t.after(f.close);
+  const { card, result } = await f.open();
+  const instance = f.instance as any;
+  const admitted = instance.admitted.bind(instance);
+  instance.admitted = async (ws: Socket, fresh?: boolean) => {
+    const permitted = await admitted(ws, fresh);
+    if (fresh) f.keys.forget([f.installHash]);
+    return permitted;
+  };
+  await f.tell(f.pc, await f.answer(card));
+  assert.equal((await result).ok, false);
+  assert.deepEqual(f.messages("approval"), []);
+});
+
+test("the Directory refuses modified original arguments and trust revoked during signature verification", async (t) => {
+  const f = await localPaymentFixture();
+  try {
+    const { card, result, sent } = await f.open();
+    const entry = (f.instance as any).localPayments.get(card.id);
+    const { signature } = await f.answer(card);
+    assert.equal(await f.actual.verifyLocalPayment({ ...entry.step, args: { action: { type: "click", x: 8, y: 13 } } }, signature), false);
+    const reachedVerify = Promise.withResolvers<void>();
+    const resumeVerify = Promise.withResolvers<void>();
+    const verify = crypto.subtle.verify.bind(crypto.subtle);
+    t.mock.method(crypto.subtle, "verify", async (...args: Parameters<typeof verify>) => {
+      reachedVerify.resolve();
+      await resumeVerify.promise;
+      return verify(...args);
+    });
+    const verifying = f.actual.verifyLocalPayment(entry.step, signature);
+    try {
+      await reachedVerify.promise;
+      f.keys.forget([f.installHash]);
+    } finally { resumeVerify.resolve(); }
+    assert.equal(await verifying, false);
+    await f.tell(f.pc, { type: "result", id: sent.id, ok: true });
+    assert.equal((await result).ok, false, "an early result cannot stand in for the signed hold");
+    assert.deepEqual(f.messages("approval"), []);
+  } finally { f.close(); }
+});
+
+test("a same-install sibling cannot start a local signed hold, and legacy local account/permission asks stay ordinary", async (t) => {
+  const f = await localPaymentFixture();
+  t.after(f.close);
+  const other = socket({ ...f.pc.deserializeAttachment(), conn: "sibling" });
+  f.ctx.acceptWebSocket(other);
+  for (const prompt of ["Allow access to the microphone?", "Remove this account?"]) {
+    const { sent, result } = f.next();
+    await f.tell(other, { ...localAsking, id: sent.id });
+    await f.tell(f.pc, { type: "asking", id: sent.id, kind: "other", prompt, app: "settings.exe" });
+    assert.ok(f.run.asking, "ordinary local questions still hold the call");
+    await f.tell(f.pc, { type: "result", id: sent.id, ok: true });
+    assert.equal((await result).ok, true);
+  }
+  assert.deepEqual(f.messages("confirm"), []);
+  assert.deepEqual(f.messages("approval"), []);
+});
+
+test("local payment fails closed when Stop, expiry, disconnect or re-verification races an answer", async (t) => {
+  for (const cancel of ["Stop", "expiry", "disconnect", "device-key reset", "admission revoked during verification"] as const) {
+    await t.test(cancel, async (t) => {
+      const f = await localPaymentFixture();
+      t.after(f.close);
+      const { card, result } = await f.open();
+      const entered = Promise.withResolvers<void>();
+      const continueVerification = Promise.withResolvers<void>();
+      f.directory.verifyLocalPayment = async (...args: Parameters<typeof f.actual.verifyLocalPayment>) => {
+        const valid = await f.actual.verifyLocalPayment(...args);
+        entered.resolve();
+        await continueVerification.promise;
+        return valid;
+      };
+      const answer = f.tell(f.pc, await f.answer(card));
+      try {
+        await entered.promise;
+        if (cancel === "Stop") await f.tell(f.pc, { type: "stop", run: "local-run" });
+        if (cancel === "expiry") t.mock.method(Date, "now", () => card.expires_at);
+        if (cancel === "disconnect") await f.instance.webSocketClose(f.pc as never);
+        if (cancel === "device-key reset") await f.instance.reverify(f.installHash);
+        if (cancel === "admission revoked during verification") f.keysStatus(403);
+      } finally {
+        continueVerification.resolve();
+      }
+      await answer;
+      await f.flush();
+      assert.equal((await result).ok, false);
+      assert.deepEqual(f.messages("approval"), []);
+      assert.ok(f.messages("confirm.cleared").length || f.messages("cancel").length);
+    });
+  }
+});
+
+test("slow issuance or Stop during issuance discards the nonce and cannot show a stale card", async (t) => {
+  for (const stop of [false, true]) {
+    await t.test(stop ? "Stop before the Directory returns" : "the four-second deadline passed", async (t) => {
+      const f = await localPaymentFixture();
+      t.after(f.close);
+      const prepared = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const discarded = Promise.withResolvers<string>();
+      const start = Date.now();
+      t.mock.method(Date, "now", () => start);
+      f.directory.prepareLocalPayment = async (step: Parameters<typeof f.actual.prepareLocalPayment>[0]) => {
+        const fields = await f.actual.prepareLocalPayment(step);
+        assert.ok(fields);
+        prepared.resolve();
+        await release.promise;
+        return fields;
+      };
+      f.directory.discardLocalPayment = (install: string, nonce: string) => {
+        f.actual.discardLocalPayment(install, nonce);
+        discarded.resolve(nonce);
+      };
+      const { sent, result } = f.next();
+      await f.tell(f.pc, { ...localAsking, id: sent.id });
+      try {
+        await prepared.promise;
+        if (stop) await f.tell(f.pc, { type: "stop", run: "local-run" });
+        else t.mock.method(Date, "now", () => start + 4000);
+      } finally {
+        release.resolve();
+      }
+      assert.equal((await result).ok, false);
+      assert.equal(f.keys.spend(f.installHash, "approve", await discarded.promise), false);
+      assert.deepEqual(f.messages("cancel"), [{ type: "cancel", id: sent.id }]);
+      assert.deepEqual(f.messages("confirm"), []);
+      assert.deepEqual(f.messages("approval"), []);
+    });
+  }
+});
+
+test("malformed holds, absent or non-Windows D-1 trust, nonce exhaustion and admission failure issue no card", async (t) => {
+  for (const scenario of [
+    { name: "unsigned payment hold", asking: { approval: undefined } },
+    { name: "wrong kind", asking: { kind: "other" } },
+    { name: "wrong approval marker", asking: { approval: "tap" } },
+    { name: "empty prompt", asking: { prompt: "\t\n" } },
+    { name: "oversize prompt", asking: { prompt: "x".repeat(301) } },
+    { name: "no trusted key", options: { trusted: false } },
+    { name: "key is not RS256", options: { alg: "es256" as const } },
+    { name: "nonce slots exhausted", before: (f: Awaited<ReturnType<typeof localPaymentFixture>>) => {
+      for (let i = 0; i < APPROVAL_NONCES; i++) assert.ok(f.keys.nonce(f.installHash, "approve"));
+    } },
+    { name: "jarvis-keys offline at issuance", before: (f: Awaited<ReturnType<typeof localPaymentFixture>>) => { f.keysStatus(503); } },
+    { name: "device key lost", before: (f: Awaited<ReturnType<typeof localPaymentFixture>>) => { f.devices.forget([f.installHash]); } },
+  ]) {
+    await t.test(scenario.name, async (t) => {
+      const f = await localPaymentFixture(scenario.options);
+      t.after(f.close);
+      scenario.before?.(f);
+      const { sent, result } = f.next();
+      await f.tell(f.pc, { ...localAsking, id: sent.id, ...scenario.asking });
+      assert.equal((await result).ok, false);
+      assert.equal(f.messages("cancel").length, 1);
+      assert.deepEqual(f.messages("confirm"), []);
+      assert.deepEqual(f.messages("approval"), []);
+    });
+  }
+});
 
 test("a hello without a device is today's Mac; {kind, name} is that device; an unknown kind is refused", () => {
   assert.deepEqual(deviceOf(undefined), { kind: "mac", name: "Mac" });

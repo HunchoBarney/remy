@@ -243,10 +243,11 @@ export class ApprovalKeys {
   }
 
   /** Whether a remote yes is the requester's trusted key's signature over this confirm's live nonce and the action's hash. */
-  async approve(requester: string, home: string, answer: { confirm: string; nonce: string; target: string; expires: number; action: string; signature: unknown }, now = Date.now()): Promise<boolean> {
+  async approve(requester: string, home: string, answer: { confirm: string; nonce: string; target: string; expires: number; action: string; signature: unknown }, now = Date.now(), keySha?: string): Promise<boolean> {
     if (!this.spend(requester, "approve", answer.nonce, now) || answer.expires < now || typeof answer.signature !== "string") return false;
     const key = this.trusted(requester, home);
-    return key !== null && verifyApproval(key.alg, key.key, answer.signature, approveMessage(answer.confirm, answer.nonce, requester, answer.target, answer.expires, answer.action));
+    return key !== null && (keySha === undefined || key.keySha === keySha)
+      && verifyApproval(key.alg, key.key, answer.signature, approveMessage(answer.confirm, answer.nonce, requester, answer.target, answer.expires, answer.action));
   }
 
   /**

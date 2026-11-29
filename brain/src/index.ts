@@ -13,7 +13,7 @@ import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
 import { cloudLabel, pays, remoteConfirm, remoteYes, remoteYesHome, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
-import { ApprovalKeys, fingerprint } from "./approval-keys.ts";
+import { actionHash, ApprovalKeys, fingerprint } from "./approval-keys.ts";
 import { billingAccounts, billingAction, billingEnabled, BillingHandoffs, type BillingAction, type BillingResult, billingSession, billingSite, type BillingView, fetchBilling, type Offer } from "./billing.ts";
 import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
 import { OwnerPasskeys } from "./passkeys.ts";
@@ -103,9 +103,10 @@ interface Env extends KeysEnv, BrainEnv, PushEnv {
   REMOTE_YES_HOMES?: string;
   REMOTE_YES_SPOKEN?: string;
   APPROVAL_KEYS?: string;
+  WINDOWS_LOCAL_APPROVAL?: string;
 }
 
-type Asking = { type: "asking"; id: string; prompt?: unknown; kind?: unknown; app?: unknown; host?: unknown };
+type Asking = { type: "asking"; id: string; prompt?: unknown; kind?: unknown; app?: unknown; host?: unknown; approval?: unknown };
 type ConfirmAnswer = { type: "confirm.answer"; id: string; yes: boolean; request?: string; action?: unknown; signature?: unknown; source?: unknown; quiet?: unknown; final?: unknown; speaker_verified?: unknown };
 const CLOUD_TARGET = "0".repeat(64);
 const remoteYesSource = (message: ConfirmAnswer, spoken: string | undefined) => message.source === "tap"
@@ -120,11 +121,30 @@ type RemoteHold = {
   finish(outcome: RemoteOutcome): void;
 };
 type CloudHold = { step: RemoteStep & RemoteFields; requester: WebSocket; run: string };
+type LocalPaymentStep = Pick<RemoteStep, "confirm" | "requester" | "target" | "home" | "tool" | "args" | "prompt" | "expires">;
+type LocalPaymentFields = { action: string; approval: NonNullable<RemoteFields["approval"]>; keySha: string };
+type LocalPaymentHold = {
+  socket: WebSocket;
+  step: LocalPaymentStep & LocalPaymentFields;
+  busy: boolean;
+  live(): boolean;
+  finish(outcome: RemoteOutcome): void;
+};
+type NodeCall = {
+  conn?: string;
+  node?: string;
+  remote?: true;
+  localWindows?: WebSocket;
+  payment?: true;
+  resolve(result: NodeResult): void;
+  asking(message: Asking): void;
+};
 
 const trustedSpeech = (message: { quiet?: unknown; final?: unknown }) => message.quiet === true && message.final === true;
 const remoteText = (value: unknown, limit: number) => typeof value === "string"
   ? [...value.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim()].slice(0, limit).join("")
   : "";
+const localPaymentAsk = (message: Asking, enabled: string | undefined) => message.approval !== undefined || (enabled === "on" && message.kind === "pay");
 
 /** Node → brain. */
 type Inbound =
@@ -213,6 +233,8 @@ const HISTORY_TTL_MS = 60 * 60 * 1000;
 const CALL_TIMEOUT_MS = 30_000;
 /** How long a device that runs a step may hold its call while it asks the person there for a yes. */
 const ASKING_MS = 5 * 60 * 1000;
+const LOCAL_CHALLENGE_MS = 4000;
+const LOCAL_PAYMENT_MS = 290_000;
 /** How long a run waits for another run to finish in the app it needs, and how often it looks. */
 const APP_WAIT_MS = 3 * 60 * 1000;
 const APP_POLL_MS = 1000;
@@ -513,6 +535,40 @@ export class Directory extends DurableObject<Env> {
     return this.remoteInHome(step) ? verdict : "refused";
   }
 
+  private localPaymentKey(step: LocalPaymentStep): string | undefined {
+    if (this.env.WINDOWS_LOCAL_APPROVAL !== "on" || step.requester !== step.target
+        || this.home(step.requester) !== step.home || this.accounts.pinned(step.requester) !== "windows"
+        || this.devices.key(step.requester) === null) return;
+    const key = this.approvals.trusted(step.requester, step.home);
+    if (key?.alg === "rs256") return key.keySha;
+  }
+
+  async prepareLocalPayment(step: LocalPaymentStep): Promise<LocalPaymentFields | null> {
+    const action = await actionHash(step);
+    const keySha = this.localPaymentKey(step);
+    const now = Date.now();
+    if (!keySha || step.expires <= now) return null;
+    const issued = this.approvals.nonce(step.requester, "approve", step.expires - now, now);
+    return issued && { action, keySha, approval: { nonce: issued.nonce, expires: issued.expires, target: step.target, action } };
+  }
+
+  async verifyLocalPayment(step: LocalPaymentStep & LocalPaymentFields, signature: unknown): Promise<boolean> {
+    if (step.expires <= Date.now() || step.approval.target !== step.target || step.approval.expires !== step.expires
+        || step.approval.action !== step.action || await actionHash(step) !== step.action
+        || !this.localPaymentCurrent(step)) return false;
+    const approved = await this.approvals.approve(step.requester, step.home, { confirm: step.confirm, ...step.approval, signature }, Date.now(), step.keySha);
+    return approved && this.localPaymentCurrent(step);
+  }
+
+  localPaymentCurrent(step: LocalPaymentStep & { keySha: string }): boolean {
+    const keySha = this.localPaymentKey(step);
+    return Boolean(keySha && keySha === step.keySha && step.expires > Date.now());
+  }
+
+  discardLocalPayment(install: string, nonce: string): void {
+    this.approvals.spend(install, "approve", nonce);
+  }
+
   /** A device link code for the signed-in install `by` to show (src/links.ts). */
   linkMint(by: string): Promise<{ code: string; expires: number } | { error: "no_account" | "rate_limited" }> {
     return this.links.mint(by);
@@ -748,8 +804,9 @@ export class Directory extends DurableObject<Env> {
  */
 export class Home extends DurableObject<Env> {
   /** The calls waiting on a node, each with the connection and install it went to: only that install may answer it, from the newer connection an iPhone's call was sent on after it reconnected. */
-  private calls = new Map<string, { conn?: string; node?: string; resolve: (result: NodeResult) => void; asking: (message: Asking) => void; remote?: true }>();
+  private calls = new Map<string, NodeCall>();
   private remoteHolds = new Map<string, RemoteHold>();
+  private localPayments = new Map<string, LocalPaymentHold>();
   private remoteWrites = new Map<CloudHold, AbortController>();
   private readonly remoteUsage = new RemoteUsage(this.ctx.storage.sql);
   /** Feed items whose reply is being sent, so a second tap can't send it again. */
@@ -1318,7 +1375,7 @@ export class Home extends DurableObject<Env> {
         ws.send(JSON.stringify({ type: "ready" }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         const billing = this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && billingAccounts(this.env).includes(before.home ?? "");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : []), ...(this.localPaymentSocket(ws) ? ["approval.local"] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
@@ -1331,6 +1388,8 @@ export class Home extends DurableObject<Env> {
       case "asking": {
         const call = this.calls.get(message.id);
         if (!call) break;
+        if (call.localWindows && call.localWindows !== ws && (call.payment
+            || (message.type === "asking" && localPaymentAsk(message, this.env.WINDOWS_LOCAL_APPROVAL)))) break;
         if (call.conn !== attached(ws).conn && (call.remote || call.node === undefined || call.node !== attached(ws).node)) {
           console.warn(JSON.stringify({ event: "result_refused", type: message.type }));
           break;
@@ -1735,6 +1794,8 @@ export class Home extends DurableObject<Env> {
         return this.ctx.waitUntil(this.forecast(ws, false));
       }
       case "confirm.answer": {
+        const local = this.localPayments.get(message.id);
+        if (local) return this.localPaymentAnswer(ws, message, local);
         const hold = this.remoteHolds.get(message.id);
         if (hold) return this.remoteAnswer(ws, message, hold);
         const archive = this.pendingConfirm;
@@ -2905,6 +2966,30 @@ export class Home extends DurableObject<Env> {
     hold.finish("yes");
   }
 
+  private localPaymentSocket(ws: WebSocket): boolean {
+    const { kind, registered, keyed, home, install, node, conn } = attached(ws);
+    return this.env.WINDOWS_LOCAL_APPROVAL === "on" && kind === "windows" && registered === "windows"
+      && keyed === true && Boolean(home && install && node && conn)
+      && ws.readyState < 2 && this.ctx.getWebSockets().includes(ws);
+  }
+
+  private async localPaymentAnswer(ws: WebSocket, message: ConfirmAnswer, hold: LocalPaymentHold): Promise<void> {
+    if (ws !== hold.socket) {
+      ws.send(JSON.stringify({ type: "confirm.cleared", id: message.id, outcome: "expired" }));
+      return;
+    }
+    if (!hold.live()) return hold.finish("expired");
+    if (message.yes === false) return hold.finish("no");
+    if (hold.busy) return;
+    if (message.yes !== true || message.source !== "tap" || message.action !== hold.step.action) return hold.finish("refused");
+    hold.busy = true;
+    const verified = await this.directory().verifyLocalPayment(hold.step, message.signature).catch(() => false);
+    if (!verified || !hold.live() || !(await this.admitted(ws, true))) return hold.finish("refused");
+    if (!hold.live()) return hold.finish("expired");
+    const current = await this.directory().localPaymentCurrent(hold.step).catch(() => false);
+    hold.finish(!hold.live() ? "expired" : current ? "yes" : "refused");
+  }
+
   private remoteActivity(step: RemoteStep & RemoteFields, run: string, where: string, now: number): void {
     console.log(JSON.stringify({ event: "remote_yes", requester: step.requester.slice(0, 12),
       target: step.target === CLOUD_TARGET ? "cloud" : step.target.slice(0, 12), action: step.action, home: step.home }));
@@ -2989,15 +3074,27 @@ export class Home extends DurableObject<Env> {
       }
       const call = crypto.randomUUID();
       const going = this.runs.get(id);
-      const abort = attachment.cancels || requester ? going?.turn.abort.signal : undefined;
+      const localWindows = !requester && attachment.kind === "windows" ? ws : undefined;
+      const abort = attachment.cancels || requester || (localWindows && this.localPaymentSocket(ws)) ? going?.turn.abort.signal : undefined;
       if (abort?.aborted) return resolve({ ok: false, error: "stopped" });
       let confirm: string | undefined;
       let relayStarted = false;
+      let local: LocalPaymentHold | undefined;
+      let localApproved = false;
+      const discard = (step: LocalPaymentStep, fields: LocalPaymentFields) => {
+        this.ctx.waitUntil(Promise.resolve().then(() => this.directory().discardLocalPayment(step.requester, fields.approval.nonce)).catch(() => {}));
+      };
+      const clearLocal = (outcome: RemoteOutcome) => {
+        if (!local || !this.localPayments.delete(local.step.confirm)) return;
+        if (outcome !== "yes") discard(local.step, local.step);
+        try { ws.send(JSON.stringify({ type: "confirm.cleared", id: local.step.confirm, outcome })); } catch {}
+      };
       const clear = (outcome: RemoteOutcome) => {
         if (!confirm || !this.remoteHolds.delete(confirm)) return;
         try { origin && origin.send(JSON.stringify({ type: "confirm.cleared", id: confirm, outcome })); } catch {}
       };
       const settle = (result: NodeResult) => {
+        clearLocal("expired");
         clear("expired");
         clearTimeout(timer);
         abort?.removeEventListener("abort", stopped);
@@ -3008,19 +3105,21 @@ export class Home extends DurableObject<Env> {
       const cancel = (result: NodeResult) => {
         if (!this.calls.has(call)) return;
         try {
-          if (attachment.cancels) ws.send(JSON.stringify({ type: "cancel", id: call }));
+          if (attachment.cancels || pending.payment) ws.send(JSON.stringify({ type: "cancel", id: call }));
         } catch {}
         settle(result);
       };
       const stopped = () => cancel({ ok: false, error: "stopped" });
       let timer = setTimeout(() => cancel({ ok: false, error: `${tool} took too long` }), CALL_TIMEOUT_MS);
       abort?.addEventListener("abort", stopped, { once: true });
-      this.calls.set(call, {
+      const pending: NodeCall = {
         conn: attachment.conn,
         node: attachment.node,
         ...(requester ? { remote: true as const } : {}),
+        localWindows,
         resolve: (result) => {
           finished = Date.now();
+          if (pending.payment && !localApproved && result.ok) return settle({ ok: false, error: "local approval did not finish" });
           settle(relayStarted && (!confirm || this.remoteHolds.has(confirm)) ? { ok: false, error: "remote approval did not finish" } : result);
         },
         asking: (message) => {
@@ -3079,6 +3178,65 @@ export class Home extends DurableObject<Env> {
             })().catch(() => finish("refused")));
             return;
           }
+          if (localWindows && (pending.payment || localPaymentAsk(message, this.env.WINDOWS_LOCAL_APPROVAL))) {
+            if (pending.payment) return;
+            pending.payment = true;
+            const received = Date.now();
+            const cutoff = received + LOCAL_CHALLENGE_MS;
+            const prompt = remoteText(message.prompt, 301);
+            const refused = () => cancel({ ok: false, error: "approval_key_required" });
+            if (message.kind !== "pay" || message.approval !== "windows_hello" || !prompt || [...prompt].length > 300
+                || !going || !attachment.node || !attachment.home || !this.localPaymentSocket(ws)) return refused();
+            const step: LocalPaymentStep = {
+              confirm: crypto.randomUUID(), requester: attachment.node, target: attachment.node, home: attachment.home,
+              tool, args, prompt, expires: received + LOCAL_PAYMENT_MS,
+            };
+            const live = () => {
+              const current = attached(ws);
+              return this.calls.get(call) === pending && this.runs.get(id) === going && !going.stopped && !going.replaced
+                && !going.turn.abort.signal.aborted && this.localPaymentSocket(ws) && current.node === step.requester
+                && current.home === step.home && current.conn === pending.conn && current.install === attachment.install
+                && Date.now() < step.expires;
+            };
+            clearTimeout(timer);
+            timer = setTimeout(refused, Math.max(0, cutoff - Date.now()));
+            going.asking = true;
+            this.ctx.waitUntil((async () => {
+              if (!(await this.admitted(ws, true)) || !live() || Date.now() >= cutoff) return refused();
+              const fields = await this.directory().prepareLocalPayment(step);
+              if (!fields) return refused();
+              if (!live() || Date.now() >= cutoff) {
+                discard(step, fields);
+                return refused();
+              }
+              local = { socket: ws, step: { ...step, ...fields }, busy: false,
+                live: () => this.localPayments.get(step.confirm) === local && live(),
+                finish: (outcome) => {
+                  if (this.localPayments.get(step.confirm) !== local) return;
+                  if (outcome !== "yes") {
+                    clearLocal(outcome);
+                    return cancel({ ok: false, error: "local payment was not approved" });
+                  }
+                  try {
+                    ws.send(JSON.stringify({ type: "approval", id: call, confirm: step.confirm, action: fields.action, yes: true }));
+                  } catch { return refused(); }
+                  localApproved = true;
+                  clearLocal("yes");
+                  going.asking = false;
+                  clearTimeout(timer);
+                  timer = setTimeout(() => cancel({ ok: false, error: `${tool} took too long` }), CALL_TIMEOUT_MS);
+                },
+              };
+              this.localPayments.set(step.confirm, local);
+              clearTimeout(timer);
+              timer = setTimeout(() => local?.finish("expired"), Math.max(0, step.expires - Date.now()));
+              ws.send(JSON.stringify({
+                type: "confirm", id: step.confirm, call, remote: false, tier: "payment", device: attachment.device ?? label,
+                prompt, target: step.target, action: fields.action, expires_at: step.expires, approval: fields.approval,
+              }));
+            })().catch(refused));
+            return;
+          }
           if (going?.asking) return;
           clearTimeout(timer);
           timer = setTimeout(() => cancel({ ok: false, error: `Nobody answered the question for the ${label}, so it didn't go ahead.` }), ASKING_MS);
@@ -3088,7 +3246,8 @@ export class Home extends DurableObject<Env> {
           if (going) going.status = last;
           send();
         },
-      });
+      };
+      this.calls.set(call, pending);
       ws.send(JSON.stringify({ type: "call", id: call, tool, args, ...(run ? { run: id, label: run.label, slot: run.slot } : {}), ...(from ? { from } : {}) }));
     });
     const status = (status: Status) => {
