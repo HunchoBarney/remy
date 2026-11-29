@@ -3452,7 +3452,8 @@ export class Home extends DurableObject<Env> {
     turn.local = (action) => this.local(action, here);
     turn.receipted = (action) => this.receipted(action);
     const cleanup: Cleanup | undefined = cloud
-      ? { scan: (progress, signal, scope) => this.readInbox(attachment.home, progress, signal, scope, cloud), undo: (app) => this.undoOffer(attachment.home, app || "gmail"),
+      ? { scan: (progress, signal, scope) => this.readInbox(attachment.home, progress, signal, scope, cloud),
+        compactPreviewConsent: remoteCloud, undo: (app) => this.undoOffer(attachment.home, app || "gmail"),
         targets: (scan) => unsubscribeTargets((tool, args) => cloud.execute(tool, args), scan) } : undefined;
     const model: ModelStats = { calls: 0, ms: 0, tiered: 0, usage: [] };
     const plans = {

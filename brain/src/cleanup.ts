@@ -191,7 +191,7 @@ const PHRASES: Record<Kind, (n: number) => string> = {
 };
 
 /** What he hears, and what his yes archives; nothing to archive when there's no clutter. */
-export function cleanupPlan(scan: Scan, kinds: Kind[] = DEFAULT_KINDS): { text: string; bulk?: Bulk } {
+export function cleanupPlan(scan: Scan, kinds: Kind[] = DEFAULT_KINDS, compactPreview = false): { text: string; bulk?: Bulk } {
   const chosen = KINDS.filter((kind) => kinds.includes(kind) && scan.kinds[kind].ids.length);
   const head = scan.inbox ? `Your inbox has ${counted(scan.inbox.total, "email")}, ${fmt(scan.inbox.unread)} unread.` : `I read ${counted(scan.scanned, "email")} in your inbox.`;
   if (scan.stopped && !scan.scanned) return { text: "I couldn't check any emails. No emails were changed." };
@@ -205,6 +205,13 @@ export function cleanupPlan(scan: Scan, kinds: Kind[] = DEFAULT_KINDS): { text: 
     ? ` Another ${scan.kinds.old.ids.length === 1 ? "automated email in Primary is" : `${fmt(scan.kinds.old.ids.length)} automated emails in Primary are`} over a year old; say if you want ${scan.kinds.old.ids.length === 1 ? "it" : "those"} cleared too.` : "";
   const kept = ` Mail from real people${scan.people ? ` (${fmt(scan.people)})` : ""}, starred and important mail and the rest of Primary stay put.`;
   if (!chosen.length) return { text: `${head}${partial} ${scan.stopped ? "I didn't find any clutter in the emails I checked." : "There's no clutter to clear."}${kept}${older}` };
+  const ids = chosen.flatMap((kind) => scan.kinds[kind].ids);
+  const unread = chosen.flatMap((kind) => scan.kinds[kind].unread);
+  const bulk = archive(ids, unread, scan.gmailAccount);
+  if (compactPreview) {
+    const categories = listed(chosen.map((kind) => kind === "updates" ? "older updates" : kind));
+    return { bulk, text: `I checked ${counted(scan.scanned, "email")} on Gmail's first page only. Personal, starred, important and Primary mail stays put. Archive and mark read ${counted(ids.length, "email")} (${categories})?` };
+  }
   const senders = new Map<string, Sender>();
   for (const kind of chosen) {
     for (const [domain, sender] of scan.kinds[kind].senders) {
@@ -220,10 +227,8 @@ export function cleanupPlan(scan: Scan, kinds: Kind[] = DEFAULT_KINDS): { text: 
   });
   const top = [...senders.values()].sort((a, b) => b.count - a.count).slice(0, 3)
     .map((sender) => `${[...sender.names].sort((a, b) => b[1] - a[1])[0][0]} (${fmt(sender.count)})`);
-  const ids = chosen.flatMap((kind) => scan.kinds[kind].ids);
-  const unread = chosen.flatMap((kind) => scan.kinds[kind].unread);
   const text = `${head}${partial} Of those, ${listed(parts)}. ${top.length === 1 ? `They're all from ${top[0]}` : `The biggest senders are ${listed(top)}`}.${kept}${older} ${ids.length === 1 ? "Archive it and mark it read?" : `Archive those ${fmt(ids.length)} and mark them read?`}`;
-  return { text, bulk: archive(ids, unread, scan.gmailAccount) };
+  return { text, bulk };
 }
 
 /** Archive and mark read `ids`, 1,000 at a time; undo puts them all back in the inbox, and the `unread` ones back to unread. */

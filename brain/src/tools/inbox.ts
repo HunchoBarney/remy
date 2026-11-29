@@ -15,6 +15,7 @@ export type UndoOffer = string | { question: string; action: AppAction; app: str
 /** What the tool needs from the home: a scan of the inbox (undefined when Gmail isn't connected), and the last cleanup undone. */
 export interface Cleanup {
   scan(progress: (step: string) => void, signal: AbortSignal, scope: InboxScope): Promise<Scan | undefined>;
+  compactPreviewConsent?: boolean;
   /** The newest bulk change to take back, in `app` (a toolkit slug) when given, else the last inbox cleanup: the question his yes answers, or why there's nothing. */
   undo(app?: string): Promise<UndoOffer>;
   /** The biggest newsletter senders and how each takes an unsubscribe; absent where the home can't send one. */
@@ -91,7 +92,7 @@ export function inboxTool(cleanup: Cleanup, turn: Turn): Tool {
         turn.abort.abort();
         throw new Error("needs consent");
       }
-      const plan = cleanupPlan(scan, kinds);
+      const plan = cleanupPlan(scan, kinds, scope === "preview" && cleanup.compactPreviewConsent);
       turn.actions.push(`Gmail inbox: read ${scan.scanned} emails${scan.stopped ? ` (stopped early: ${scan.stopped})` : ""}`);
       if (!plan.bulk) {
         turn.finalText = plan.text;

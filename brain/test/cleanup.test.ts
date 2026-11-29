@@ -576,6 +576,21 @@ test("a remote cleanup requires the signed card even for a clear typed approval"
   }
 });
 
+test("a remote first-page cleanup fits the signed card and archives only the preview", async () => {
+  const messages = Array.from({ length: 101 }, (_, i) => mail(`promo-${i}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS"]));
+  const fake = gmail(messages);
+  const home = cleanupHome(fake, { remote: true, requireKey: true, keyed: true });
+  await home.say({ type: "request", id: "remote-preview", text: "clean up my Gmail", via: "typed" });
+  const confirm = home.sent.find((message) => message.type === "confirm");
+  assert.ok(confirm?.approval, home.sent.find((message) => message.type === "reply")?.text);
+  assert.ok([...confirm.prompt].length <= 300);
+  assert.match(confirm.prompt, /100 emails on Gmail's first page only.*Archive and mark read 100 emails.*promotions/);
+  assert.ok(!fake.executed.some((call) => call.args.removeLabelIds));
+  await home.say({ type: "confirm.answer", id: confirm.id, yes: true, source: "tap", action: confirm.action, signature: "fixture-signature" });
+  assert.deepEqual(fake.executed.filter((call) => call.args.removeLabelIds).map((call) => call.args.messageIds),
+    [messages.slice(0, 100).map((message) => message.messageId)]);
+});
+
 test("durable archive approval refuses another device or a missing device key", async () => {
   const fake = gmail(SMALL);
   const home = cleanupHome(fake, { reask: true, requireKey: true, keyed: true });
