@@ -65,9 +65,21 @@ final class Voice {
     private let wakeWord = VoskWakeWordDetector()
     private let broker: HostedLiveSessions
     private var session: LiveSession?
-    private var armed = false
-    /// Bumped on disarm, so a wake the detector queued before then is dropped.
-    private var arming = 0
+    struct ArmLifetime {
+        private(set) var generation = 0
+        private(set) var armed = false
+
+        mutating func start() { armed = true }
+        mutating func stop() {
+            armed = false
+            generation += 1
+        }
+        func accepts(_ generation: Int) -> Bool { armed && self.generation == generation }
+    }
+
+    private var armLifetime = ArmLifetime()
+    var armed: Bool { armLifetime.armed }
+    private var wakeRevision = 0
     /// What Live heard since the last delegation, and where each of Live's own words ended.
     private var heard: [LiveTranscriptDelta] = []
     private var spoke: [Int] = []
@@ -110,7 +122,7 @@ final class Voice {
         self.broker = broker
     }
 
-    func arm() throws {
+    func arm(allowSpeechAuthorization: Bool = false) throws {
         guard !armed else { return }
         let detector = wakeWord
         let level = OSAllocatedUnfairLock(initialState: Double(0))
@@ -122,14 +134,22 @@ final class Voice {
             let rms = Self.rms(buffer)
             level.withLock { $0 = rms }
         }
-        try microphone.start()
-        try listenForWake()
+        do {
+            try microphone.start()
+            try listenForWake()
+        } catch {
+            disarm()
+            throw error
+        }
         RoomAudio.shared.start()
-        armed = true
+        armLifetime.start()
+        let generation = armLifetime.generation
         Task { [weak self] in
-            let ready = await StreamingMacTranscript.prepare()
+            guard let self, self.armLifetime.accepts(generation) else { return }
+            let ready = await StreamingMacTranscript.prepare(allowAuthorization: allowSpeechAuthorization)
+            guard self.armLifetime.accepts(generation) else { return }
             Self.log.notice("mac_transcript ready=\(ready, privacy: .public)")
-            self?.hearsOnMac = ready
+            self.hearsOnMac = ready
         }
         watchdog = Task { [weak self] in
             while !Task.isCancelled {
@@ -151,8 +171,8 @@ final class Voice {
     }
 
     func disarm() {
-        armed = false
-        arming += 1
+        armLifetime.stop()
+        hearsOnMac = false
         watchdog?.cancel()
         meter?.cancel()
         onMac?.cancel()
@@ -180,9 +200,12 @@ final class Voice {
 
     /// "Talk to Remy" in Home: as if the wake word was just heard. A
     /// conversation already open keeps going.
-    func listenNow() {
-        guard onMac == nil, session == nil || awaitingConfirm || gated else { return }
-        wake(at: ProcessInfo.processInfo.systemUptime)
+    func listenNow() -> Bool {
+        guard armed else { return false }
+        if onMac == nil, session == nil || awaitingConfirm || gated {
+            wake(at: ProcessInfo.processInfo.systemUptime)
+        }
+        return true
     }
 
     /// "Go to sleep": ends the conversation now; only the wake word listens.
@@ -206,9 +229,15 @@ final class Voice {
     // MARK: wake and session
 
     private func listenForWake() throws {
-        let arming = arming
-        try wakeWord.start(name: Self.name) { [weak self] event in
-            guard let self, self.arming == arming else { return }
+        let generation = armLifetime.generation
+        wakeRevision += 1
+        let revision = wakeRevision
+        try wakeWord.start(name: Self.name, onFailure: { [weak self] reason in
+            guard let self, self.armLifetime.accepts(generation), self.wakeRevision == revision else { return }
+            self.disarm()
+            self.onState?(.error(reason))
+        }) { [weak self] event in
+            guard let self, self.armLifetime.accepts(generation), self.wakeRevision == revision else { return }
             switch event {
             case .hit:
                 self.countWake(confirmed: false)
@@ -245,14 +274,14 @@ final class Voice {
         self.session = nil
         sessionReady = false
         heardAt.withLock { $0 = ProcessInfo.processInfo.systemUptime }
+        let generation = armLifetime.generation
         Task { [weak self] in
             _ = await session.close()
-            guard let self, self.armed, self.session == nil else { return }
+            guard let self, self.armLifetime.accepts(generation), self.session == nil else { return }
             do {
                 try self.microphone.start()
             } catch {
-                Self.log.error("microphone_restart_failed \(error.localizedDescription, privacy: .public)")
-                self.onState?(.error("The microphone stopped."))
+                self.microphoneFailed(error)
             }
         }
     }
@@ -530,15 +559,15 @@ final class Voice {
         wokeAt = nil
         microphone.relay.stop()
         onState?(state)
+        let generation = armLifetime.generation
         Task { [weak self] in
             _ = await closing?.close()
-            guard let self, self.armed, self.session == nil else { return }
+            guard let self, self.armLifetime.accepts(generation), self.session == nil else { return }
             do {
                 try self.microphone.start()
                 try self.listenForWake()
             } catch {
-                Self.log.error("microphone_restart_failed \(error.localizedDescription, privacy: .public)")
-                self.onState?(.error("The microphone stopped."))
+                self.microphoneFailed(error)
             }
         }
     }
@@ -575,9 +604,14 @@ final class Voice {
             try microphone.start()
             try listenForWake()
         } catch {
-            Self.log.error("microphone_restart_failed \(error.localizedDescription, privacy: .public)")
-            onState?(.error("The microphone stopped."))
+            microphoneFailed(error)
         }
+    }
+
+    private func microphoneFailed(_ error: Error) {
+        Self.log.error("microphone_restart_failed \(error.localizedDescription, privacy: .private)")
+        disarm()
+        onState?(.error("The microphone stopped. Try Talk to Remy again."))
     }
 
     /// Whole words only, so "not talking to your sister" isn't a dismissal.
