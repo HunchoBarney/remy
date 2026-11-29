@@ -8,6 +8,7 @@ import os
 final class RemyInstall: NSObject, NSApplicationDelegate {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "install")
     private static let handoffFlag = "--remy-install-handoff"
+    private static let finderRecovery = "If the installer opens again, use Finder to move just Remy.app to your Desktop and back to Applications, then open it."
     private static let fileManager = FileManager.default
     private static let systemApps = URL(filePath: "/Applications", directoryHint: .isDirectory)
     private static let home = fileManager.homeDirectoryForCurrentUser
@@ -43,7 +44,7 @@ final class RemyInstall: NSObject, NSApplicationDelegate {
         for folder in [Self.systemApps, Self.userApps] {
             if Self.fileManager.fileExists(atPath: folder.appending(component: name).path) {
                 Self.show("Remy is already in Applications",
-                          "Open the installed copy, or use Finder to replace it with this one.")
+                          "Open the installed copy, or use Finder to replace it with this one.\n\n\(Self.finderRecovery)")
                 return
             }
         }
@@ -72,7 +73,7 @@ final class RemyInstall: NSObject, NSApplicationDelegate {
         } catch {
             Self.log.error("Relaunch failed: \(error.localizedDescription, privacy: .private)")
             Self.show("Remy was copied, but couldn’t open",
-                      "Open Remy from \(folderName) in Finder. If macOS blocks it, choose Open Anyway for Remy in System Settings → Privacy & Security.")
+                      "Open Remy from \(folderName) in Finder. If macOS blocks it, choose Open Anyway for Remy in System Settings → Privacy & Security.\n\n\(Self.finderRecovery)")
         }
     }
 
