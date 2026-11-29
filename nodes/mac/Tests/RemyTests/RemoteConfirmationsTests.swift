@@ -134,4 +134,31 @@ final class RemoteConfirmationsTests: XCTestCase {
         XCTAssertNil(confirmations.current)
         XCTAssertEqual(sends, 1)
     }
+
+    func testExpiryReportsAnUnconfirmedAnswerAndCannotSendItAgain() {
+        let confirmations = RemoteConfirmations(isTap: { _ in true })
+        confirmations.presents = false
+        var time = Date(timeIntervalSince1970: 1)
+        confirmations.now = { time }
+        var answers = [String]()
+        confirmations.send = { message, _ in
+            if let id = message["id"] as? String { answers.append(id) }
+        }
+
+        XCTAssertTrue(confirmations.fromBrain(card("first")))
+        XCTAssertTrue(confirmations.fromBrain(card("second", expires: 120_000)))
+        confirmations.answer("first", yes: true)
+        time = Date(timeIntervalSince1970: 61)
+        XCTAssertTrue(confirmations.fromBrain(card("third", expires: 180_000)))
+
+        XCTAssertTrue(confirmations.notice?.contains("before Remy could confirm your answer") == true)
+        XCTAssertNil(confirmations.status)
+        XCTAssertEqual(confirmations.current?.id, "second")
+        confirmations.answer("first", yes: true)
+        confirmations.answer("second", yes: false)
+        XCTAssertEqual(answers, ["first"])
+        confirmations.dismissNotice()
+        confirmations.answer("second", yes: false)
+        XCTAssertEqual(answers, ["first", "second"])
+    }
 }
