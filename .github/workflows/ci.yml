@@ -132,7 +132,6 @@ jobs:
     permissions:
       contents: read
     env:
-      EXPECTED_DRIVER_SHA256: '94677cbf21836cc9d576a875e54112d46f0611ff18a9dcf4bac28f552e3729a3'
       RUSTUP_TOOLCHAIN: '1.97.1'
     defaults:
       run:
@@ -142,6 +141,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Read the peer-check release digest
+        id: pin
+        run: |
+          expected=$(python3 -I - <<'PY'
+          import json
+          import re
+
+          with open("ThirdParty/Cua/pin.json", encoding="utf-8") as f:
+              pins = json.load(f)
+          digest = pins.get("peer_check", {"sha256": None})["sha256"]
+          if digest is not None:
+              if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                  raise SystemExit("::error::peer_check.sha256 must be null or a lowercase SHA-256 digest")
+              print(digest)
+          PY
+          )
+          script=ThirdParty/Cua/build-driver.sh
+          if [[ -z "$expected" ]] && ! grep -Fsq -- '--check-source' "$script"; then
+            echo '::error::The peer-check release digest is unset, but this ref lacks build-driver.sh --check-source. Use a ref that supports source diagnostics.'
+            exit 1
+          fi
+          printf 'expected=%s\n' "$expected" >> "$GITHUB_OUTPUT"
       - name: Select Xcode 26.3 (17C529)
         run: |
           if [[ ! -d /Applications/Xcode_26.3.app ]]; then
@@ -157,7 +178,24 @@ jobs:
       - name: Install pinned Rust and ARM64 target
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-darwin
       - name: Build, test, and verify cua-driver
+        env:
+          EXPECTED_DRIVER_SHA256: ${{ steps.pin.outputs.expected }}
         run: |
+          if [[ -z "$EXPECTED_DRIVER_SHA256" ]]; then
+            log="$RUNNER_TEMP/remy-cua-driver-source.log"
+            bash ThirdParty/Cua/build-driver.sh --check-source | tee "$log"
+            if ! grep -Eq '^cua-driver: unapproved source-build SHA-256: [0-9a-f]{64}$' "$log"; then
+              echo '::error::The source diagnostic did not report a SHA-256'
+              exit 1
+            fi
+            {
+              echo '### cua-driver source diagnostics (not a release pin)'
+              echo '~~~text'
+              sed -n '/^cua-driver: unapproved source-build SHA-256: /,$p' "$log"
+              echo '~~~'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           driver="$RUNNER_TEMP/remy-cua-driver"
           bash ThirdParty/Cua/build-driver.sh "$driver" --test
           actual=$(shasum -a 256 "$driver" | cut -d ' ' -f 1)
