@@ -444,6 +444,7 @@ final class HomeLink {
         case "calendar.show" where HomeEventKit.isMac(message["calendar"] as? String):
             eventKit.show(calendar: message["calendar"] as? String ?? "", shown: message["shown"] as? Bool ?? true)
             sendCalendar(id: id)
+            Task { window.send(["type": "agenda", "items": await agenda()]) }
         case "tasks.create" where HomeEventKit.isMac(task?["list"] as? String):
             write(id, app: "Reminders") { try self.eventKit.addTask(task ?? [:]) }
         case "tasks.update" where HomeEventKit.isMac(task?["id"] as? String):
@@ -502,6 +503,7 @@ final class HomeLink {
             guard let self, self.window.webView != nil else { return }
             self.sendCalendar(id: nil)
             Task { await self.sendTasks(id: nil) }
+            Task { self.window.send(["type": "agenda", "items": await self.agenda()]) }
         }
     }
 
@@ -516,8 +518,11 @@ final class HomeLink {
         let end = calendar.date(byAdding: .day, value: 2, to: start)!
         var items: [[String: Any]] = []
         if EKEventStore.authorizationStatus(for: .event) == .fullAccess {
-            for event in store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: nil)) where !event.isAllDay {
-                var item: [String: Any] = ["id": event.calendarItemIdentifier, "kind": "event", "title": event.title ?? "Untitled",
+            let shown = eventKit.shownCalendars(in: store)
+            let events = shown.isEmpty ? [] : store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: shown))
+            for event in events where !event.isAllDay {
+                var item: [String: Any] = ["id": eventKit.eventID(event), "kind": "event", "title": event.title ?? "Untitled",
+                                           "calendar": HomeEventKit.prefix + event.calendar.calendarIdentifier,
                                            "at": ms(event.startDate), "end": ms(event.endDate)]
                 let location = event.location?.trimmingCharacters(in: .whitespaces) ?? ""
                 if let link = HomeEventKit.meetingLink(in: [event.url?.absoluteString, location, event.notes]) {

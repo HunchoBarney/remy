@@ -44,7 +44,7 @@ export interface Fact { id: string; kind: FactKind; text: string; at: number; so
 export interface Confirm { id: string; prompt: string; app?: string; kind: ConfirmKind; expires_at: number }
 /** label is the word voice uses for a run ("stop the desk one"); slot (0–7) is its cursor colour on the Mac, an index into agentColors. */
 export interface Run { id: string; title: string; label?: string; slot?: number; app: string; device: string; device_id?: string; step?: string; state: RunState; progress?: number; started_at?: number; stuck?: string; frame?: string; stage?: { n: number; of: number }; changes?: { app: string; text: string; activity?: string }[] }
-export interface AgendaItem { id: string; at: number; end?: number; title: string; kind: "event" | "reminder"; place?: string; link?: string }
+export interface AgendaItem { id: string; at: number; end?: number; title: string; kind: "event" | "reminder"; calendar?: string; place?: string; link?: string }
 export interface ActivityItem { id: string; at: number; app: string; text: string; undoable: boolean; undone?: boolean; afterYes?: boolean; proof?: { label: string; url: string }; verified?: boolean }
 export type SuggestionKind = "nudge" | "follow_up" | "offer" | "brief"
 export interface Suggestion { id: string; kind: SuggestionKind; title: string; detail?: string; why?: string; at: number; expires_at?: number; offer?: { label: string; request: string }; items?: { app: string; title: string; why: string; url?: string; due_at?: number }[]; rule?: { id: string; label: string }; source?: Message[]; files?: FileRef[]; draft?: Draft; related?: Related[]; event?: string; place?: { name: string; lat: number; lon: number } }
@@ -165,7 +165,7 @@ export type BrainOut =
   | { type: "calendar.get"; id: string; from: number; to: number }
   | { type: "tasks.get"; id: string }
   | { type: "tasks.create"; id: string; task: NewTask }
-  | { type: "tasks.update"; id: string; task: Task }
+  | { type: "tasks.update"; id: string; task: Pick<Task, "id" | "list" | "title"> & { due?: number | null; due_all_day?: boolean } }
   | { type: "tasks.complete"; id: string; task: string; done: boolean }
   | { type: "calendar.create"; id: string; event: NewEvent }
   | { type: "calendar.update"; id: string; event: CalEvent }

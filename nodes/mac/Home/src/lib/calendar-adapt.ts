@@ -1,4 +1,5 @@
-import type { NewEvent } from "@/bridge/types"
+import type { CalEvent, NewEvent } from "@/bridge/types"
+import type { DetailedCalendarEvent } from "@/components/calendar-types"
 
 type ColorName = "red" | "orange" | "yellow" | "green" | "blue" | "purple" | "gray"
 
@@ -27,6 +28,18 @@ export function conferenceProvider(url: string) {
 
 export const href = (link: string) => (/^https?:/.test(link) ? link : `https://${link}`)
 
-export function draftEvent(calendar: string, title: string, start: Date, end: Date, all_day?: boolean, place?: string, link?: string, notes?: string): NewEvent {
-  return { calendar, title: title.trim() || "New event", start: start.getTime(), end: end.getTime(), all_day: all_day || undefined, place: place || undefined, link: link || undefined, notes: notes || undefined }
+export function draftEvent(event: DetailedCalendarEvent, fallback: string): NewEvent {
+  return { calendar: event.calendarId ?? fallback, title: event.title.trim() || "New event", start: event.start.getTime(), end: event.end.getTime(), all_day: event.isAllDay || undefined, place: event.location || undefined, link: event.conference?.url || undefined, notes: event.description || undefined }
+}
+
+export function editEvent(event: DetailedCalendarEvent, before: CalEvent): CalEvent {
+  const { place, link, notes, ...fields } = draftEvent(event, before.calendar)
+  const sameLink = link === (before.link ? href(before.link) : undefined)
+  const update = { ...fields, id: before.id }
+  if (!before.calendar.startsWith("mac:")) return { ...update, place, link: sameLink ? before.link : link, notes }
+  return {
+    ...update,
+    ...(place !== before.place && { place: place ?? "" }),
+    ...(notes !== before.notes && { notes: notes ?? "" }),
+  }
 }

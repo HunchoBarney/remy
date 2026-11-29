@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import * as chrono from "chrono-node"
 import { ArrowUpRight, CalendarDays, Check, Plus } from "lucide-react"
@@ -47,7 +47,7 @@ function Row({ task, list }: { task: Task; list?: TaskList }) {
   const { errors } = useRemyState()
   const now = clock()
   const overdue = !task.done && task.due !== undefined && (task.due_all_day ? startOf(task.due) < startOf(now) : task.due < now)
-  const setDue = (date?: Date) => client.send({ type: "tasks.update", task: { ...task, due: date ? date.getTime() : undefined, due_all_day: true } }, `task-${task.id}`)
+  const setDue = (date?: Date) => client.send({ type: "tasks.update", task: { id: task.id, list: task.list, title: task.title, due: date?.getTime() ?? null, due_all_day: Boolean(date) } }, `task-${task.id}`)
   return (
     <PressRow label={task.title} detail={{ kind: "task", id: task.id }} className="items-center">
       <RowActions>
@@ -85,16 +85,17 @@ function Row({ task, list }: { task: Task; list?: TaskList }) {
 
 export function Tasks() {
   const client = useClient()
-  const { tasks: data, errors } = useRemyState()
+  const { tasks: data, errors, sent } = useRemyState()
   const [filter, setFilter] = useState<"today" | "upcoming" | "all">("today")
   const [source, setSource] = useState("")
   const [text, setText] = useState("")
   const [listId, setListId] = useState("")
+  const [adding, setAdding] = useState<{ previousReceipt?: number; due?: number; source?: string }>()
   const now = clock()
   const lists = data?.lists ?? []
   const byId = new Map(lists.map((l) => [l.id, l]))
   const writable = lists.filter((l) => l.writable)
-  const target = listId || writable.find((l) => l.default)?.id || writable[0]?.id
+  const target = writable.find((l) => l.id === listId) ?? writable.find((l) => l.default) ?? writable[0]
   const parsed = useMemo(() => (text.trim() ? chrono.parse(text, new Date(now), { forwardDate: true })[0] : undefined), [text, now])
   const sources = [...new Set(lists.map((l) => l.source))]
   const open = (data?.tasks ?? []).filter((t) => !source || byId.get(t.list)?.source === source)
@@ -104,25 +105,41 @@ export function Tasks() {
     return t.due !== undefined && startOf(t.due) > startOf(now)
   }).sort((a, b) => Number(Boolean(a.done)) - Number(Boolean(b.done)) || (a.due ?? Infinity) - (b.due ?? Infinity))
   const groups = order.map((g) => [g, shown.filter((t) => group(t, now) === g)] as const).filter(([, ts]) => ts.length)
+  const addError = errors["tasks-add"]
+  const receipt = sent["tasks-add"]
+  useEffect(() => {
+    if (!adding) return
+    if (receipt !== undefined && receipt !== adding.previousReceipt) {
+      const when = adding.due === undefined ? "all" : startOf(adding.due) <= startOf(clock()) ? "today" : "upcoming"
+      setFilter((current) => current === "all" ? current : when)
+      setSource((current) => current === adding.source ? current : "")
+      setText("")
+      setAdding(undefined)
+    } else if (addError) {
+      setAdding(undefined)
+    }
+  }, [adding, addError, receipt])
+
   const add = () => {
     const title = (parsed ? text.replace(parsed.text, "") : text).replace(/\s+/g, " ").trim()
-    if (!title || !target) return
-    client.send({ type: "tasks.create", task: { list: target, title, due: parsed?.start.date().getTime(), due_all_day: parsed ? !parsed.start.isCertain("hour") : undefined } }, "tasks-add")
-    setText("")
+    if (adding || !title || !target) return
+    const due = parsed?.start.date().getTime()
+    setAdding({ previousReceipt: receipt, due, source: target.source })
+    client.send({ type: "tasks.create", task: { list: target.id, title, due, due_all_day: parsed ? !parsed.start.isCertain("hour") : undefined } }, "tasks-add")
   }
   return (
     <div className="mx-auto w-full max-w-[720px] px-8 pt-2 pb-10">
       <div className="rounded-2xl border bg-card p-2 shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]">
-        <div className="flex items-center gap-2">
+        <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); add() }}>
           <Plus className="ml-1.5 size-4 shrink-0 text-muted-foreground" />
-          <input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} placeholder={target || !data ? "Add a task" : "No list to add to"} disabled={Boolean(data) && !target} aria-label="New task" className="h-8 min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-faint" />
+          <input value={text} onChange={(e) => setText(e.target.value)} placeholder={target || !data ? "Add a task" : "No list to add to"} disabled={Boolean(data) && !target} readOnly={Boolean(adding)} aria-label="New task" className="h-8 min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-faint" />
           {writable.length > 1 && (
-            <select value={target} onChange={(e) => setListId(e.target.value)} aria-label="List" className="h-7 max-w-[160px] rounded-md bg-muted px-2 text-[12px] text-muted-foreground outline-none">
+            <select value={target?.id} onChange={(e) => setListId(e.target.value)} disabled={Boolean(adding)} aria-label="List" className="h-7 max-w-[160px] rounded-md bg-muted px-2 text-[12px] text-muted-foreground outline-none">
               {writable.map((l) => <option key={l.id} value={l.id}>{l.source === "mac" || l.source === "remy" ? l.name : `${names[l.source] ?? l.source} · ${l.name}`}</option>)}
             </select>
           )}
-          <Button size="sm" className="h-7 rounded-full px-3 active:scale-[0.97]" disabled={!text.trim() || !target} onClick={add}>Add</Button>
-        </div>
+          <Button type="submit" size="sm" className="h-7 rounded-full px-3 active:scale-[0.97]" disabled={Boolean(adding) || !text.trim() || !target}>{adding ? "Adding…" : "Add"}</Button>
+        </form>
         <AnimatePresence initial={false}>
           {parsed && (
             <motion.p initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }} className="overflow-hidden pl-8 text-[11.5px] text-muted-foreground">
@@ -131,7 +148,7 @@ export function Tasks() {
           )}
         </AnimatePresence>
       </div>
-      <InlineError message={errors["tasks-add"]} onDismiss={() => client.clearError("tasks-add")} />
+      <InlineError message={addError} onDismiss={() => client.clearError("tasks-add")} />
 
       <div className="mt-5 flex flex-wrap items-center gap-2">
         <ToggleGroup type="single" size="sm" variant="outline" spacing={0} value={filter} onValueChange={(v) => v && setFilter(v as typeof filter)} aria-label="When">

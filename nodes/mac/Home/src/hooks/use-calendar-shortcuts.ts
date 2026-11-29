@@ -5,10 +5,12 @@ import {
   useCalendarEventActions,
 } from "@/components/calendar-provider";
 import type { CalendarContextValue } from "@/components/calendar-types";
+import type { ViewType } from "@/components/week-view-types";
 
 interface UseCalendarShortcutsOptions {
   /** Whether the shortcuts are active. Defaults to true */
   enabled?: boolean;
+  viewOnly?: boolean;
   /** Cmd+K / Ctrl+K, even from inside a text field: opens or closes a command menu */
   onToggleCommandMenu?: () => void;
   /** Cmd+/ (the Meta key, also on Windows and Linux): opens or closes the sidebar */
@@ -32,7 +34,7 @@ interface UseCalendarShortcutsOptions {
 }
 
 /** App actions some keys trigger. A key is claimed only when its action is given */
-type AppShortcutActions = Omit<UseCalendarShortcutsOptions, "enabled">;
+type AppShortcutActions = Omit<UseCalendarShortcutsOptions, "enabled" | "viewOnly">;
 
 /** Calendar actions the shortcuts trigger */
 type CalendarShortcutActions = Pick<
@@ -83,6 +85,10 @@ type ShortcutActions = CalendarShortcutActions &
 
 /** Keys 2-9: show that many days */
 const NUMBER_OF_DAYS_KEY = /^[2-9]$/;
+const VIEW_KEYS = new Map<string, ViewType>([
+  ["1", "day"], ["d", "day"], ["0", "week"], ["w", "week"],
+  ["m", "month"], ["y", "year"], ["a", "agenda"],
+]);
 
 /**
  * Shift+Cmd with these keys zooms the hours, by `KeyboardEvent.code`: Shift
@@ -99,7 +105,7 @@ const TYPING_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
 
 /** Dialogs, menus and lists whose own Escape closes them */
 const ESCAPE_LAYER_SELECTOR =
-  '[role="dialog"], [role="menu"], [role="listbox"], [data-slot="popover-content"]';
+  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="popover-content"]';
 
 /** Whether a key press is typed into a field: an input, a textarea, a select or editable content (single-key shortcuts skip those) */
 export function isTypingTarget(target: EventTarget | null): boolean {
@@ -209,6 +215,20 @@ function handleAppShortcut(
   return false;
 }
 
+function handleViewShortcut(e: KeyboardEvent, actions: CalendarShortcutActions): boolean {
+  if (e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) return false;
+  if (NUMBER_OF_DAYS_KEY.test(e.key)) {
+    e.preventDefault();
+    actions.setNumberOfDays(Number(e.key));
+    return true;
+  }
+  const view = VIEW_KEYS.get(e.key === "M" ? "" : e.key.toLowerCase());
+  if (!view) return false;
+  e.preventDefault();
+  actions.switchView(view);
+  return true;
+}
+
 /**
  * Handles one key press. Returns early on the first match, in the same
  * order the demo has always checked them.
@@ -267,23 +287,7 @@ function handleShortcut(
     return;
   }
 
-  if (e.key === "1" || e.key === "d" || e.key === "D") {
-    e.preventDefault();
-    actions.switchView("day");
-    return;
-  }
-
-  if (e.key === "0" || e.key === "w" || e.key === "W") {
-    e.preventDefault();
-    actions.switchView("week");
-    return;
-  }
-
-  if (NUMBER_OF_DAYS_KEY.test(e.key)) {
-    e.preventDefault();
-    actions.setNumberOfDays(Number(e.key));
-    return;
-  }
+  if (handleViewShortcut(e, actions)) return;
 
   if (e.key === "j" || e.key === "J" || e.key === "ArrowLeft") {
     e.preventDefault();
@@ -297,29 +301,10 @@ function handleShortcut(
     return;
   }
 
-  // Lowercase only: Shift+M is left free for app shortcuts
-  if (e.key === "m") {
-    e.preventDefault();
-    actions.switchView("month");
-    return;
-  }
-
-  if (e.key === "y" || e.key === "Y") {
-    e.preventDefault();
-    actions.switchView("year");
-    return;
-  }
-
   if (e.key === "c" || e.key === "C") {
     e.preventDefault();
     actions.addEventAtNextSlot();
     return;
-  }
-
-  // Cmd+A / Ctrl+A never get here, so they still select all
-  if (e.key === "a" || e.key === "A") {
-    e.preventDefault();
-    actions.switchView("agenda");
   }
 }
 
@@ -361,6 +346,7 @@ function handleShortcut(
  */
 export function useCalendarShortcuts({
   enabled = true,
+  viewOnly = false,
   onToggleCommandMenu,
   onToggleSidebar,
   onToggleContextPanel,
@@ -521,11 +507,19 @@ export function useCalendarShortcuts({
   React.useEffect(() => {
     if (!enabled) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (viewOnly) {
+        if (!e.defaultPrevented && !isComposingKey(e) &&
+            !document.querySelector(ESCAPE_LAYER_SELECTOR) &&
+            (e.target === document.body || (e.target instanceof Element && e.target.closest("[data-remy-calendar]")))) {
+          handleViewShortcut(e, actionsRef.current);
+        }
+        return;
+      }
       if (handleAppShortcut(e, actionsRef.current)) return;
       if (handleEditShortcut(e, actionsRef.current)) return;
       handleShortcut(e, actionsRef.current);
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [enabled]);
+  }, [enabled, viewOnly]);
 }
