@@ -61,11 +61,12 @@ export function Calendar<TEvent extends CalendarEvent = CalendarEvent>(
 
 interface CalendarShortcutsProps {
   enabled: boolean;
+  viewOnly?: boolean;
 }
 
 /** Turns on the single-key shortcuts. A component so the hook runs inside the provider */
-function CalendarShortcuts({ enabled }: CalendarShortcutsProps) {
-  useCalendarShortcuts({ enabled });
+export function CalendarShortcuts({ enabled, viewOnly }: CalendarShortcutsProps) {
+  useCalendarShortcuts({ enabled, viewOnly });
   return null;
 }
 

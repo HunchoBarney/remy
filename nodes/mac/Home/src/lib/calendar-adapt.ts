@@ -1,4 +1,5 @@
-import type { NewEvent } from "@/bridge/types"
+import type { AgendaItem, CalEvent, CalendarSource, NewEvent } from "@/bridge/types"
+import type { DetailedCalendarEvent } from "@/components/calendar-types"
 
 type ColorName = "red" | "orange" | "yellow" | "green" | "blue" | "purple" | "gray"
 
@@ -27,6 +28,38 @@ export function conferenceProvider(url: string) {
 
 export const href = (link: string) => (/^https?:/.test(link) ? link : `https://${link}`)
 
-export function draftEvent(calendar: string, title: string, start: Date, end: Date, all_day?: boolean, place?: string, link?: string, notes?: string): NewEvent {
-  return { calendar, title: title.trim() || "New event", start: start.getTime(), end: end.getTime(), all_day: all_day || undefined, place: place || undefined, link: link || undefined, notes: notes || undefined }
+export const canEditEventDescription = (id: string) => !id.startsWith("outlook:")
+
+export function draftEvent(event: DetailedCalendarEvent, fallback: string): NewEvent {
+  return { calendar: event.calendarId ?? fallback, title: event.title.trim() || "New event", start: event.start.getTime(), end: event.end.getTime(), all_day: event.isAllDay || undefined, place: event.location || undefined, link: event.conference?.url || undefined, notes: event.description || undefined }
+}
+
+export function editEvent(event: DetailedCalendarEvent, before: CalEvent): CalEvent {
+  const { place, link, notes, ...fields } = draftEvent(event, before.calendar)
+  const sameLink = link === (before.link ? href(before.link) : undefined)
+  const update = { ...fields, id: before.id }
+  if (!before.calendar.startsWith("mac:")) {
+    return { ...update, place, link: sameLink ? before.link : link, notes: canEditEventDescription(before.id) ? notes : before.notes }
+  }
+  return {
+    ...update,
+    ...(place !== before.place && { place: place ?? "" }),
+    ...(notes !== before.notes && { notes: notes ?? "" }),
+  }
+}
+
+export function timelineEvents(
+  calendar: { from: number; to: number; loading: boolean; calendars: CalendarSource[]; events: CalEvent[] } | null,
+  agenda: AgendaItem[],
+  start: number,
+  end: number,
+): CalEvent[] {
+  const visibility = new Map(calendar?.calendars.map((source) => [source.id, source.shown]))
+  if (calendar && calendar.from <= start && calendar.to >= end) {
+    const events = calendar.events.filter((event) => visibility.get(event.calendar) && event.start < end && event.end > start)
+    if (!calendar.loading || events.length) return events
+  }
+  return agenda.filter((item) => item.kind === "event" && (!item.calendar || visibility.get(item.calendar) !== false))
+    .map((item) => ({ id: item.id, calendar: item.calendar ?? "", title: item.title, start: item.at, end: item.end ?? item.at + 1_800_000, place: item.place, link: item.link }))
+    .filter((event) => event.start < end && event.end > start)
 }

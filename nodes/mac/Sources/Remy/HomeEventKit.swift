@@ -63,7 +63,7 @@ final class HomeEventKit {
                 let location = event.location?.trimmingCharacters(in: .whitespaces) ?? ""
                 if let link = Self.meetingLink(in: [event.url?.absoluteString, location, event.notes]) { item["link"] = link }
                 if !location.isEmpty, !location.contains("://") { item["place"] = location }
-                if let notes = event.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty { item["notes"] = notes }
+                if let notes = event.notes?.nilIfEmpty { item["notes"] = notes }
                 events.append(item)
             }
         }
@@ -74,6 +74,11 @@ final class HomeEventKit {
         var hidden = Set(defaults.stringArray(forKey: Self.hiddenKey) ?? [])
         if shown { hidden.remove(calendar) } else { hidden.insert(calendar) }
         defaults.set(hidden.sorted(), forKey: Self.hiddenKey)
+    }
+
+    func shownCalendars(in store: EKEventStore) -> [EKCalendar] {
+        let hidden = Set(defaults.stringArray(forKey: Self.hiddenKey) ?? [])
+        return store.calendars(for: .event).filter { !hidden.contains(Self.prefix + $0.calendarIdentifier) }
     }
 
     /// Adds or changes an event; returns the activity line for it.
@@ -103,10 +108,18 @@ final class HomeEventKit {
         event.startDate = Date(timeIntervalSince1970: start / 1000)
         event.endDate = Date(timeIntervalSince1970: end / 1000)
         event.isAllDay = fields["all_day"] as? Bool ?? false
-        let place = (fields["place"] as? String)?.nilIfEmpty
-        if place != nil || event.location?.contains("://") != true { event.location = place }
-        event.notes = (fields["notes"] as? String)?.nilIfEmpty
-        event.url = (fields["link"] as? String).flatMap { URL(string: $0.contains("://") ? $0 : "https://" + $0) }
+        if let place = fields["place"] as? String { event.location = place.nilIfEmpty }
+        if let notes = fields["notes"] as? String { event.notes = notes.nilIfEmpty }
+        if let link = fields["link"] as? String {
+            if link.isEmpty {
+                event.url = nil
+            } else {
+                guard let url = URL(string: link.contains("://") ? link : "https://" + link),
+                      let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
+                      let host = url.host, !host.isEmpty else { throw HomeError("That event link isn't a web address.") }
+                event.url = url
+            }
+        }
         do { try store.save(event, span: .thisEvent, commit: true) } catch { throw HomeError("Calendar didn't save it.") }
         return (id == nil ? "Added “" : "Changed “") + (event.title ?? "the event") + "” in " + event.calendar.title
     }
@@ -124,7 +137,7 @@ final class HomeEventKit {
     }
 
     /// "mac:<event id>@<start ms>": a repeating event shares one identifier, so the start picks the occurrence.
-    private func eventID(_ event: EKEvent) -> String {
+    func eventID(_ event: EKEvent) -> String {
         Self.prefix + (event.eventIdentifier ?? event.calendarItemIdentifier) + "@" + String(ms(event.startDate))
     }
 
@@ -200,12 +213,15 @@ final class HomeEventKit {
         }
         reminder.title = title
         if fields.keys.contains("notes") { reminder.notes = (fields["notes"] as? String)?.nilIfEmpty }
-        if let due = fields["due"] as? Double {
-            let date = Date(timeIntervalSince1970: due / 1000)
-            let allDay = fields["due_all_day"] as? Bool ?? false
-            reminder.dueDateComponents = Calendar.current.dateComponents(allDay ? [.year, .month, .day] : [.year, .month, .day, .hour, .minute], from: date)
-        } else {
-            reminder.dueDateComponents = nil
+        if let due = fields["due"] {
+            if due is NSNull {
+                reminder.dueDateComponents = nil
+            } else {
+                guard let millis = due as? Double, millis.isFinite else { throw HomeError("That due date isn't a date.") }
+                let date = Date(timeIntervalSince1970: millis / 1000)
+                let allDay = fields["due_all_day"] as? Bool ?? false
+                reminder.dueDateComponents = Calendar.current.dateComponents(allDay ? [.year, .month, .day] : [.year, .month, .day, .hour, .minute], from: date)
+            }
         }
         if let priority = fields["priority"] as? String {
             reminder.priority = priority == "high" ? 1 : priority == "medium" ? 5 : 9

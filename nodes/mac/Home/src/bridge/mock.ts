@@ -72,20 +72,20 @@ function seed(now: number) {
 
   const evening = daypart(now) === "evening"
   const agenda: AgendaItem[] = evening ? [
-    { id: "e3", at: now + 48 * MIN, end: now + 140 * MIN, title: "Dinner with Maya", kind: "event", place: "Nopa" },
+    { id: "e3", calendar: "mac:home", at: now + 48 * MIN, end: now + 140 * MIN, title: "Dinner with Maya", kind: "event", place: "Nopa" },
     { id: "r2", at: now + 160 * MIN, title: "Call Mom", kind: "reminder" },
     { id: "r3", at: now + 120 * MIN, title: "Put the bins out", kind: "reminder" },
-    { id: "e4", at: at(9, 30, 1), end: at(9, 45, 1), title: "Standup", kind: "event", place: "Zoom", link: "zoom.us/j/1201" },
-    { id: "e5", at: at(11, 0, 1), end: at(12, 0, 1), title: "Quarterly planning", kind: "event", place: "Office · Room 4B" },
-    { id: "e6", at: at(13, 0, 1), end: at(14, 0, 1), title: "Lunch with Jordan", kind: "event", place: "Souvla, Hayes St" },
+    { id: "e4", calendar: "google:karan@hey.com", at: at(9, 30, 1), end: at(9, 45, 1), title: "Standup", kind: "event", place: "Zoom", link: "zoom.us/j/1201" },
+    { id: "e5", calendar: "google:karan@hey.com", at: at(11, 0, 1), end: at(12, 0, 1), title: "Quarterly planning", kind: "event", place: "Office · Room 4B" },
+    { id: "e6", calendar: "google:karan@hey.com", at: at(13, 0, 1), end: at(14, 0, 1), title: "Lunch with Jordan", kind: "event", place: "Souvla, Hayes St" },
   ] : [
-    { id: "e1", at: now + 9 * MIN, end: now + 54 * MIN, title: "Remy design review", kind: "event", place: "Zoom", link: "zoom.us/j/8812" },
-    { id: "e2", at: now + 95 * MIN, end: now + 125 * MIN, title: "Lunch with Jordan", kind: "event", place: "Souvla, Hayes St" },
+    { id: "e1", calendar: "google:karan@hey.com", at: now + 9 * MIN, end: now + 54 * MIN, title: "Remy design review", kind: "event", place: "Zoom", link: "zoom.us/j/8812" },
+    { id: "e2", calendar: "google:karan@hey.com", at: now + 95 * MIN, end: now + 125 * MIN, title: "Lunch with Jordan", kind: "event", place: "Souvla, Hayes St" },
     { id: "r1", at: now + 150 * MIN, title: "Pick up dry cleaning", kind: "reminder" },
-    { id: "e3", at: now + 230 * MIN, end: now + 320 * MIN, title: "Dinner with Maya", kind: "event", place: "Nopa" },
+    { id: "e3", calendar: "mac:home", at: now + 230 * MIN, end: now + 320 * MIN, title: "Dinner with Maya", kind: "event", place: "Nopa" },
     { id: "r2", at: now + 290 * MIN, title: "Call Mom", kind: "reminder" },
-    { id: "e4", at: at(9, 30, 1), end: at(9, 45, 1), title: "Standup", kind: "event", place: "Zoom", link: "zoom.us/j/1201" },
-    { id: "e5", at: at(11, 0, 1), end: at(12, 0, 1), title: "Quarterly planning", kind: "event", place: "Office · Room 4B" },
+    { id: "e4", calendar: "google:karan@hey.com", at: at(9, 30, 1), end: at(9, 45, 1), title: "Standup", kind: "event", place: "Zoom", link: "zoom.us/j/1201" },
+    { id: "e5", calendar: "google:karan@hey.com", at: at(11, 0, 1), end: at(12, 0, 1), title: "Quarterly planning", kind: "event", place: "Office · Room 4B" },
   ]
 
   const activity: ActivityItem[] = [
@@ -773,7 +773,10 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "tasks", id: message.id, lists: d.lists, tasks: d.tasks }, 260)
       }
       case "tasks.update":
-        d.tasks = d.tasks.map((t) => (t.id === message.task.id ? message.task : t))
+        d.tasks = d.tasks.map((t) => {
+          const { id, due, due_all_day } = message.task
+          return t.id !== id || due === undefined ? t : { ...t, due: due ?? undefined, due_all_day: due === null ? undefined : due_all_day }
+        })
         return this.emit({ type: "tasks", id: message.id, lists: d.lists, tasks: d.tasks }, 200)
       case "tasks.complete":
         d.tasks = d.tasks.map((t) => (t.id === message.task ? { ...t, done: message.done } : t))
@@ -792,7 +795,12 @@ export class MockBrain implements Bridge {
       }
       case "calendar.update":
         if (!d.calendars.find((c) => c.id === message.event.calendar)?.writable) return this.emit({ type: "error", id: message.id, error: "That calendar is read-only." }, 200)
-        d.events = d.events.map((e) => (e.id === message.event.id ? message.event : e))
+        d.events = d.events.map((e) => {
+          const { id, place, link, notes, ...event } = message.event
+          if (e.id !== id) return e
+          const mac = e.calendar.startsWith("mac:")
+          return { ...e, ...event, place: mac && place === undefined ? e.place : place || undefined, link: mac && link === undefined ? e.link : link || undefined, notes: mac && notes === undefined ? e.notes : notes || undefined }
+        })
         return this.emitCalendar(message.id)
       case "calendar.delete":
         d.events = d.events.filter((e) => e.id !== message.event)
