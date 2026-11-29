@@ -6,6 +6,7 @@ asyncio thread as queued signals; nothing here opens a port or a pipe."""
 from __future__ import annotations
 
 import ctypes
+import re
 import threading
 import time
 from ctypes import wintypes
@@ -18,7 +19,7 @@ from PySide6.QtCore import QSize
 from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QIcon, QImage,
                            QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
-                               QPushButton, QSystemTrayIcon, QVBoxLayout, QWidget)
+                               QPushButton, QSizePolicy, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from . import config, cursor as look, theme
 from .surface import Rect, Surface
@@ -394,6 +395,20 @@ def format_fingerprint(fingerprint: str) -> str:
     return "-".join(fingerprint[i:i + 4] for i in range(0, len(fingerprint), 4)).upper()
 
 
+class _UpdateLabel(QLabel):
+    def __init__(self):
+        super().__init__(textFormat=Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def set_copy(self, text: str) -> None:
+        self.setAccessibleName(text)
+        self.setText(self.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, self.contentsRect().width()))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.set_copy(self.accessibleName())
+
+
 class HomeWindow(QWidget):
     """Remy's small window: whether this PC is connected, the sign-in code
     field when the brain says invite_required, this install's short ID, the
@@ -496,15 +511,17 @@ class HomeWindow(QWidget):
         self._ticker = QTimer(self, interval=1000)
         self._ticker.timeout.connect(self._tick)
 
-        self.update_banner = QFrame(objectName="card")
+        self.update_banner = QFrame(objectName="updateBanner")
         update_row = QHBoxLayout(self.update_banner)
         update_row.setContentsMargins(16, 12, 12, 12)
         update_row.setSpacing(12)
-        self.update_text = QLabel("", wordWrap=True)
-        self.update_text.setTextFormat(Qt.TextFormat.PlainText)
+        self.update_mark = QLabel()
+        self.update_mark.setFixedSize(18, 18)
+        self.update_text = _UpdateLabel()
         self._restart_update: Callable[[], None] | None = None
         self.update_action = QPushButton("Download")
         self.update_action.clicked.connect(self._on_update_action)
+        update_row.addWidget(self.update_mark)
         update_row.addWidget(self.update_text, 1)
         update_row.addWidget(self.update_action)
         self.update_banner.hide()
@@ -551,8 +568,30 @@ class HomeWindow(QWidget):
         footer.addWidget(self.sign_out)
         layout.addLayout(footer)
         self._restyle()
+        self._restyle_update()
         QGuiApplication.styleHints().colorSchemeChanged.connect(self._restyle)
         self.set_state("connecting", "")
+
+    def nativeEvent(self, event_type, message):
+        if (event_type == b"windows_generic_MSG" and wintypes.MSG.from_address(int(message)).message == 0x001A
+                and hasattr(self, "update_banner")):
+            self._restyle_update()
+        return super().nativeEvent(event_type, message)
+
+    def showEvent(self, event) -> None:
+        self._restyle_update()
+        super().showEvent(event)
+
+    def _restyle_update(self) -> None:
+        dark = theme.taskbar_dark()
+        p = theme.DARK if dark else theme.LIGHT
+        ink, paper = theme.DARK.bg, theme.PAPER
+        self.update_mark.setPixmap(theme.mark_pixmap(18, dark))
+        self.update_banner.setStyleSheet(
+            f"QFrame#updateBanner {{ background: {p.bg}; border: 1px solid {p.line}; border-radius: 14px; }}"
+            f"QLabel {{ color: {paper if dark else ink}; }}"
+            f"QPushButton {{ background: {paper if dark else ink}; color: {ink if dark else paper}; }}"
+            f"QPushButton:disabled {{ background: {p.sunken}; color: {p.fg3}; }}")
 
     def _restyle(self, *_scheme) -> None:
         p = self.palette_ = theme.current()
@@ -695,8 +734,8 @@ class HomeWindow(QWidget):
         self._restart_update = restart
         self.update_action.setText("Restart to update" if restart else "Download")
         self.update_action.setEnabled(True)
-        action = "install" if restart else "download"
-        self.update_text.setText(f"Remy {version} is ready to {action}." + (f" {notes}" if notes else ""))
+        first_sentence = re.split(r"(?<=[.!?])\s+", " ".join(notes.split()), maxsplit=1)[0]
+        self.update_text.set_copy(first_sentence or f"Remy {version} is ready.")
         self.update_banner.show()
         self.adjustSize()
 

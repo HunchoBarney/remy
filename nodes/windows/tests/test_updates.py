@@ -190,3 +190,34 @@ def test_restart_button_requires_person_input_and_falls_back_to_download(monkeyp
     assert opened == ["https://updates.heyremy.net/"]
     home.close()
     qt.processEvents()
+
+
+def test_banner_uses_tray_theme_and_keeps_one_sentence(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from remy_windows import theme, ui
+
+    qt = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(theme, "taskbar_dark", lambda: False)
+    home = ui.HomeWindow(CURRENT, None, None)
+    home.show()
+    home.set_update(NEXT, "More ways to work.\nA second sentence.", lambda: None)
+    qt.processEvents()
+    assert home.update_text.text() == "More ways to work."
+    assert not home.update_mark.pixmap().isNull()
+    assert "background: #1D1E22; color: #F5F5F7" in home.update_banner.styleSheet()
+
+    monkeypatch.setattr(theme, "taskbar_dark", lambda: True)
+    home._restyle_update()
+    assert "background: #1D1E22; border:" in home.update_banner.styleSheet()
+    assert "background: #F5F5F7; color: #1D1E22" in home.update_banner.styleSheet()
+    long_note = " ".join(["A long release note"] * 20) + "."
+    home.set_update(NEXT, long_note, lambda: None)
+    qt.processEvents()
+    assert home.update_text.accessibleName() == long_note
+    assert home.update_text.text().endswith("…")
+    home.set_update(NEXT, "  ")
+    assert home.update_text.text() == "Remy 0.2.0 is ready."
+    home.close()
+    qt.processEvents()
