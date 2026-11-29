@@ -6,8 +6,8 @@ import Security
 /// Signed with a Developer ID, Remy keeps them as SecItem items with the
 /// default access list: each item trusts Remy's designated requirement and
 /// its partition is Remy's Team ID, so every update signed by the same team
-/// reads them without a prompt and no other app can. The first read moves a
-/// token over from the stopgap below and deletes the stopgap item.
+/// reads them without a prompt and no other app can. Moving existing items
+/// is a separate release opt-in until the signed upgrade is verified.
 ///
 /// Without a Team ID (the self-signed local build), Apple's `security` tool
 /// creates and reads them, so their partition is `apple-tool:` and their
@@ -17,6 +17,7 @@ enum Keychain {
     static let service = "com.karanvirkang.remy.secrets"
     static let toolService = "com.karanvirkang.remy.node"
     private static let tool = URL(fileURLWithPath: "/usr/bin/security")
+    private static let itemLock = NSLock()
 
     /// The Team ID Remy is signed with, if any. A self-signed or ad-hoc build has none.
     static let teamID: String? = {
@@ -32,24 +33,50 @@ enum Keychain {
 
     static func read(_ account: String) -> String? {
         guard teamID != nil else { return toolRead(account) }
-        if let value = itemRead(account) { return value }
-        guard let legacy = toolRead(account) else { return nil }
-        if itemWrite(account, legacy) { _ = run(["delete-generic-password", "-s", toolService, "-a", account]) }
-        return legacy
+        return itemLock.withLock {
+            if let value = itemRead(account) { return value }
+            guard let legacy = toolRead(account) else { return nil }
+            let enabled = Bundle.main.object(forInfoDictionaryKey: "RemyMigrateLegacyKeychain") as? Bool == true
+            migrateLegacy(legacy, teamID: teamID, enabled: enabled, withoutUI: withoutKeychainUI, add: {
+                itemAdd(account, Data($0.utf8))
+            }, readBack: {
+                itemRead(account)
+            }, removeLegacy: {
+                _ = run(["delete-generic-password", "-s", toolService, "-a", account])
+            })
+            return legacy
+        }
+    }
+
+    static func migrateLegacy(
+        _ value: String, teamID: String?, enabled: Bool,
+        withoutUI: (() -> Bool) -> Bool,
+        add: @escaping (String) -> Bool, readBack: @escaping () -> String?, removeLegacy: () -> Void
+    ) {
+        guard enabled, let teamID, !teamID.isEmpty,
+              withoutUI({ add(value) && readBack() == value }) else { return }
+        removeLegacy()
     }
 
     @discardableResult
     static func write(_ account: String, _ value: String, replacing: Bool = true) -> Bool {
-        teamID == nil ? toolWrite(account, value, replacing: replacing) : itemWrite(account, value, replacing: replacing)
+        guard teamID != nil else { return toolWrite(account, value, replacing: replacing) }
+        return itemLock.withLock { itemWrite(account, value, replacing: replacing) }
     }
 
     static func delete(_ account: String) {
-        if teamID != nil { SecItemDelete(itemQuery(account) as CFDictionary) }
-        _ = run(["delete-generic-password", "-s", toolService, "-a", account])
+        itemLock.withLock {
+            if teamID != nil { SecItemDelete(itemQuery(account) as CFDictionary) }
+            _ = run(["delete-generic-password", "-s", toolService, "-a", account])
+        }
     }
 
     /// Every item Remy keeps, in both stores. For "Remove Remy…".
     static func deleteAll() -> [String] {
+        itemLock.withLock { deleteAllItems() }
+    }
+
+    private static func deleteAllItems() -> [String] {
         var failures: [String] = []
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
         for _ in 0..<32 {
@@ -79,17 +106,29 @@ enum Keychain {
         return value
     }
 
-    private static func itemWrite(_ account: String, _ value: String, replacing: Bool = true) -> Bool {
+    private static func itemWrite(_ account: String, _ value: String, replacing: Bool) -> Bool {
         guard !value.isEmpty else { return false }
         let data = Data(value.utf8)
         if replacing {
             let status = SecItemUpdate(itemQuery(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
             guard status == errSecItemNotFound else { return status == errSecSuccess }
         }
+        return itemAdd(account, data)
+    }
+
+    private static func itemAdd(_ account: String, _ data: Data) -> Bool {
         var item = itemQuery(account)
         item[kSecValueData as String] = data
         item[kSecAttrLabel as String] = "Remy"
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+
+    private static func withoutKeychainUI(_ operation: () -> Bool) -> Bool {
+        var allowed: DarwinBoolean = false
+        guard SecKeychainGetUserInteractionAllowed(&allowed) == errSecSuccess,
+              SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { return false }
+        defer { SecKeychainSetUserInteractionAllowed(allowed.boolValue) }
+        return operation()
     }
 
     private static func toolRead(_ account: String) -> String? {
