@@ -45,14 +45,18 @@ export function batchObservation(args: Record<string, unknown>, text: string | u
   if (header !== "run_steps: 1/1 steps ok" || !action?.startsWith("1. click ok") || (marker !== "observation: full read (no usable earlier read of this window to diff against) (below)"
     && marker !== "observation: get_window_state ok (below)")) return undefined;
   const step = steps[0];
-  if (!step || typeof step !== "object") return undefined;
+  if (!step || typeof step !== "object" || step.wait_for != null) return undefined;
   const click = step.tool === "click" ? step.args : step.click;
-  if (!click || typeof click !== "object") return undefined;
+  if (!click || typeof click !== "object" || click.x !== undefined || click.y !== undefined
+    || (click.pid === undefined) !== (click.window_id === undefined)) return undefined;
   const sameWindow = (target: Record<string, unknown>) =>
     (target.pid === undefined || target.pid === pid) && (target.window_id === undefined || target.window_id === window_id)
     && target.window === undefined && target.target === undefined && target.app === undefined && target.bundle_id === undefined;
   if (!sameWindow(args) || !sameWindow(click) || !sameWindow(observe as Record<string, unknown>)) return undefined;
-  return body.join("\n").trim() || undefined;
+  const [state, ...outline] = body;
+  const scope = /^window_id=(\d+) pid=(\d+) (?:size=\d+x\d+ )?elements=([1-9]\d*)(?: |$)/.exec(state ?? "");
+  if (!scope || Number(scope[1]) !== window_id || Number(scope[2]) !== pid || !outline.some((line) => line.trim())) return undefined;
+  return body.join("\n").trim();
 }
 
 export interface Verdict {

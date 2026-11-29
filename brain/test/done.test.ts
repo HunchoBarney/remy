@@ -117,7 +117,7 @@ test("a check that passes keeps the reply, and the checker sees the request and 
 test("a successful one-click batch reuses its own window observation, but still requires a goal check", async () => {
   const { node, calls } = mac();
   const next = node.call;
-  const observed = '- AXHeading "Project Atlas"';
+  const observed = 'window_id=77 pid=501 elements=1 snapshot_id=s00000002\n\n[1] AXHeading "Project Atlas"';
   node.call = async (tool, args) => {
     const result = await next(tool, args);
     return tool === "run_steps" ? { ok: true, text: `run_steps: 1/1 steps ok\n1. click ok\nobservation: get_window_state ok (below)\n${observed}` } : result;
@@ -139,12 +139,16 @@ test("a successful one-click batch reuses its own window observation, but still 
 test("a partial, failed, or different-window observation cannot skip a fresh read", async () => {
   const base = { pid: 501, window_id: 77, steps: [{ tool: "click", args: { element_token: "s1:4" } }], observe: { query: "Project Atlas" } };
   const header = "run_steps: 1/1 steps ok\n1. click ok\n";
-  const observed = '- AXHeading "Project Atlas"';
+  const observed = 'window_id=77 pid=501 elements=1 snapshot_id=s00000002\n\n[1] AXHeading "Project Atlas"';
   const done = "observation: get_window_state ok (below)\n" + observed;
   const request = "go back to Project Atlas";
   for (const [args, text, firstCheck] of [
     [base, header + done, true],
     [{ ...base, observe: { window_id: 78 } }, header + done, false],
+    [base, header + done.replace("window_id=77", "window_id=78"), false],
+    [{ ...base, steps: [{ click: { role: "AXLink", name: "Project Atlas" }, wait_for: { pid: 501, window_id: 78, text: "Projects" } }], observe: { pid: 501, window_id: 77 } }, header + done, false],
+    [{ ...base, steps: [{ click: { pid: 501, element_token: "s1:4" } }] }, header + done, false],
+    [{ ...base, steps: [{ click: { x: 100, y: 100 } }] }, header + done, false],
     [base, header + "observation: no change since latest (below)\n" + observed, false],
     [base, header + "observation: get_window_state ERROR: no window\n" + observed, false],
     [base, header + "observation: get_window_state ok (below)\n", false],
