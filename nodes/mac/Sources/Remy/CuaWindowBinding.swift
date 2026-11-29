@@ -33,6 +33,7 @@ struct CuaReadBinding {
     let session: String
     let revision: JSONValue?
     let tokens: Set<String>
+    let secureTokens: Set<String>
     let socket: String?
 
     static let revisionTools: Set<String> = [

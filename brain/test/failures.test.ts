@@ -79,6 +79,23 @@ const screenshots = (calls: [string, any][]) => calls.filter(([tool, args]) => t
 const busy = { ok: false, error: "Mail's Accessibility window is in use by another run.", busy: { app: "Mail", run: "other" } };
 const skipBusyWait = (home: InstanceType<typeof Home>) => home["waits"].set("other", "r");
 
+test("KAR-355: a lost batch reply is indeterminate, not a clean failure", async ({ mock }) => {
+  const sent: Record<string, unknown>[] = [];
+  const ws = {
+    deserializeAttachment: () => ({ device: "mac" }),
+    send: (data: string) => { sent.push(JSON.parse(data)); },
+  } as unknown as WebSocket;
+  const home = new Home({ storage: { sql: memorySql(), get: async () => undefined }, getWebSockets: () => [ws] } as never, {} as never);
+  const node = await home["link"](ws, "test-run", Date.now());
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const batch = node.call("run_steps", { steps: [{ click: { element_token: "fixture-token" } }] });
+  const read = node.call("get_window_state", { pid: 1, window_id: 2 });
+  mock.timers.tick(30_000);
+  assert.deepEqual(await batch, { ok: false, effect: "indeterminate", error: "run_steps took too long. Inspect the window; do not repeat the batch." });
+  assert.deepEqual(await read, { ok: false, error: "get_window_state took too long" });
+  assert.deepEqual(sent.map((message) => message.tool), ["run_steps", "get_window_state"]);
+});
+
 test("KAR-320: a screenshot that fails twice reruns the request without the screen, and a direct tool does it", async () => {
   const { reply, bodies, calls } = await request("open Safari", (n) => (n === 1 ? look : n === 2 ? said("Your screen looks blank.") : open({ app: "Safari", final: true })),
     (tool) => (tool === "computer" ? { ok: false, error: CUA_DOWN } : { ok: true, text: "Opened Safari." }));

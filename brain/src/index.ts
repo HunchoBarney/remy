@@ -2974,7 +2974,10 @@ export class Home extends DurableObject<Env> {
         settle(result);
       };
       const stopped = () => cancel({ ok: false, error: "stopped" });
-      let timer = setTimeout(() => cancel({ ok: false, error: `${tool} took too long` }), CALL_TIMEOUT_MS);
+      const timedOut = (error: string) => cancel(tool === "run_steps"
+        ? { ok: false, error: error + ". Inspect the window; do not repeat the batch.", effect: "indeterminate" }
+        : { ok: false, error });
+      let timer = setTimeout(() => timedOut(`${tool} took too long`), CALL_TIMEOUT_MS);
       abort?.addEventListener("abort", stopped, { once: true });
       this.calls.set(call, {
         conn: attachment.conn,
@@ -2996,7 +2999,7 @@ export class Home extends DurableObject<Env> {
               if (outcome === "yes") {
                 if (going) going.asking = false;
                 clearTimeout(timer);
-                timer = setTimeout(() => cancel({ ok: false, error: "remote step timed out" }), CALL_TIMEOUT_MS);
+                timer = setTimeout(() => timedOut("remote step timed out"), CALL_TIMEOUT_MS);
                 return;
               }
               settle({ ok: false, error: outcome === "approval_key_required" ? outcome : "remote step was not approved" });

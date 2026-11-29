@@ -297,11 +297,13 @@ final class BrainLink {
             let args = message["args"]?.object ?? [:]
             let run = message["run"]?.string
             let callSocket = socket
+            let started = ContinuousClock.now
             calls[id] = Task {
                 defer { if self.socket === callSocket, !Task.isCancelled { self.calls[id] = nil } }
                 guard self.socket === callSocket, !Task.isCancelled else { return }
-                let started = ContinuousClock.now
-                let result = await dispatchCall(tool, args, run: run, slot: message["slot"]?.integer ?? 0, label: message["label"]?.string ?? "Agent")
+                let result = await dispatchCall(tool, args, run: run, slot: message["slot"]?.integer ?? 0, label: message["label"]?.string ?? "Agent") {
+                    await $0.run($1, $2, batchDeadline: started + NodeTools.batchBudget)
+                }
                 guard self.socket === callSocket, !Task.isCancelled else { return }
                 let quiet = Self.isPrivate(tool, args)
                 if let image = result.image, !quiet { self.onFrame?(image, run) }

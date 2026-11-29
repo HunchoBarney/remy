@@ -78,7 +78,7 @@ final class NodeTools {
     /// Where those elements sit (screen points), in which window of which
     /// app, so a type cua-driver won't deliver by element can go to the
     /// field's position instead.
-    private var fields: [String: (pid: Int, window: Int, rect: CGRect, origin: CGPoint?, secure: Bool)] = [:]
+    private var fields: [String: (pid: Int, window: Int, rect: CGRect, origin: CGPoint?)] = [:]
     /// Where those elements sit in their window's screenshot pixels, the space of a pixel drag, so a drag is judged by
     /// what it drops on.
     private var pixels: [String: CGRect] = [:]
@@ -182,9 +182,12 @@ final class NodeTools {
 
     // MARK: dispatch
 
-    func run(_ tool: String, _ args: [String: JSONValue], onMinimized: ((Windows.MinimizedWindow) -> Void)? = nil) async -> NodeResult {
+    static let batchBudget = Duration.seconds(25)
+
+    func run(_ tool: String, _ args: [String: JSONValue], batchDeadline: ContinuousClock.Instant = .now + batchBudget,
+             onMinimized: ((Windows.MinimizedWindow) -> Void)? = nil) async -> NodeResult {
         guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
-        var result = await perform(tool, args, onMinimized: onMinimized)
+        var result = await perform(tool, args, batchDeadline: batchDeadline, onMinimized: onMinimized)
         if result.ok, Self.screenTools.contains(tool) || Self.passthrough.contains(tool),
            result.text?.contains("Mission Control") != true, MissionControl.isOpen {
             result.text = (result.text ?? "Done.") + MissionControl.coveringNote
@@ -196,14 +199,15 @@ final class NodeTools {
     /// Mission Control covers it.
     private static let screenTools: Set<String> = ["computer", "open_app", "open_url", "window", "scroll_page", "scroll_until"]
 
-    private func perform(_ tool: String, _ args: [String: JSONValue], onMinimized: ((Windows.MinimizedWindow) -> Void)?) async -> NodeResult {
+    private func perform(_ tool: String, _ args: [String: JSONValue], batchDeadline: ContinuousClock.Instant,
+                         onMinimized: ((Windows.MinimizedWindow) -> Void)?) async -> NodeResult {
         var args = args
         let agent = (args.removeValue(forKey: "agent")?.bool ?? false) || run != nil
         args.removeValue(forKey: "private")
         args.removeValue(forKey: "approved")
         let approval = args.removeValue(forKey: "approval")?.string
         let confirm = { [unowned self] (question: String) in self.confirm(question, step: tool, approval: approval) }
-        if tool != "run_steps", Self.passthrough.contains(tool) || ["computer", "scroll_page", "scroll_until"].contains(tool) {
+        if ["computer", "scroll_page", "scroll_until"].contains(tool) {
             await showAgentCursor(agent)
         }
         do {
@@ -280,7 +284,7 @@ final class NodeTools {
                 }
                 if await Roku.meant(tool, args, settings: settings) { return await Roku.run(tool, args, link: RokuHTTP(), settings: settings, confirm: confirm) }
                 return await TV.run(tool, args, tv: TVLink.shared, settings: settings, confirm: confirm)
-            case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args, approval: approval, agent: agent)
+            case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args, approval: approval, agent: agent, batchDeadline: batchDeadline)
             default: return .failed("This Mac has no tool called \(tool).")
             }
         } catch let taken as AppTaken {
@@ -1072,6 +1076,11 @@ final class NodeTools {
         return DriveCandidates.isSecure(role: role + " " + subrole, label: Self.label(of: element) ?? "")
     }
 
+    private func tokenTargetIsSecure(_ token: String?) -> Bool {
+        guard let token, let snapshot = token.split(separator: ":").first else { return false }
+        return readBindings[String(snapshot)]?.secureTokens.contains(token) == true
+    }
+
     /// An element's name: its title, description, help or placeholder; for text, a button or a link, the text it
     /// shows (a web link or a custom button often has nothing else). A text field's value is what's typed in it, never its name.
     private static func label(of element: AXUIElement, depth: Int = 0) -> String? {
@@ -1153,7 +1162,7 @@ final class NodeTools {
         return BatchPlan(target: scope, steps: steps, observe: observe, delay: args["delay_ms"]?.integer ?? 0)
     }
 
-    private func runSteps(_ args: [String: JSONValue], approval: String?, agent: Bool) async throws -> NodeResult {
+    private func runSteps(_ args: [String: JSONValue], approval: String?, agent: Bool, deadline: ContinuousClock.Instant) async throws -> NodeResult {
         let plan = try boundBatch(args)
         let pid = Int32(plan.target.pid)
         if pid == ProcessInfo.processInfo.processIdentifier { return .failed(Self.ownWindowRefusal) }
@@ -1166,9 +1175,11 @@ final class NodeTools {
         var questions: [NodeResult] = []
         var acted = false
         for step in plan.steps {
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline else { throw DriverConnectionError.timedOut }
             guard let name = step["tool"]?.string, let action = step["args"]?.object else { continue }
             if let stop = Self.pixelFocusRefusal(name, action) { return stop }
-            if CuaPolicy.typingTools.contains(name), focusedIsSecure(in: pid) || action["element_token"]?.string.flatMap({ fields[$0]?.secure }) == true {
+            if CuaPolicy.typingTools.contains(name), tokenTargetIsSecure(action["element_token"]?.string) || focusedIsSecure(in: pid) {
                 return .failed("Refused: I never type passwords.")
             }
             let keys = CuaPolicy.keyNames(action)
@@ -1193,9 +1204,13 @@ final class NodeTools {
         if let question = questions.first { return question }
 
         let driver = try await cua()
+        guard ContinuousClock.now < deadline else { throw DriverConnectionError.timedOut }
+        let call = { (tool: String, args: [String: JSONValue], timeout: TimeInterval) in
+            try await driver.callResult(tool, arguments: args, timeout: timeout, deadline: deadline)
+        }
         let targetArgs = try plan.target.bind(["session": .string(session)])
         if let originalConnection, driver !== originalConnection {
-            return try await reobserve("run_steps", targetArgs, code: "stale_revision", call: driver.callResult)
+            return try await reobserve("run_steps", targetArgs, code: "stale_revision", call: call)
         }
         await showAgentCursor(agent)
         for step in plan.steps {
@@ -1207,34 +1222,38 @@ final class NodeTools {
         if finished { throw RunEnded() }
         dispatching = true
         workingPID = pid
-        return try await executeBatch(plan, isCurrent: { connection === driver }, call: driver.callResult)
+        return try await executeBatch(plan, deadline: deadline, isCurrent: { connection === driver }, call: call)
     }
 
-    func executeBatch(_ plan: BatchPlan, isCurrent: () -> Bool = { true },
+    func executeBatch(_ plan: BatchPlan, deadline: ContinuousClock.Instant = .now + batchBudget,
+                      now: () -> ContinuousClock.Instant = { .now }, isCurrent: () -> Bool = { true },
                       call: (String, [String: JSONValue], TimeInterval) async throws -> CuaToolResult) async throws -> NodeResult {
         let targetArgs = try plan.target.bind(["session": .string(session)])
-        let deadline = ContinuousClock.now + .seconds(60)
+        func remaining(_ maximum: TimeInterval) throws -> TimeInterval {
+            try Task.checkCancellation()
+            guard !finished, isCurrent() else { throw RunEnded() }
+            let ms = (deadline - now()).milliseconds
+            guard ms > 0 else { throw DriverConnectionError.timedOut }
+            return min(maximum, Double(ms) / 1_000)
+        }
         var report = ["run_steps: \(plan.steps.count)/\(plan.steps.count) steps ok"]
         var writes = 0
         for (index, step) in plan.steps.enumerated() {
-            if index > 0, plan.delay > 0 { try await Task.sleep(for: .milliseconds(plan.delay)) }
             var pendingWrite = false
             var windows: [String] = []
             do {
-                try Task.checkCancellation()
-                guard !finished, isCurrent() else { throw RunEnded() }
-                guard ContinuousClock.now < deadline else { throw DriverConnectionError.timedOut }
+                if index > 0, plan.delay > 0 { try await Task.sleep(for: .seconds(try remaining(Double(plan.delay) / 1_000))) }
+                _ = try remaining(30)
                 if let wait = step["wait_for"] {
                     try await Self.runBatchCheck("wait_for", wait, target: plan.target) {
-                        try await call("run_steps", $0, 30)
+                        try await call("run_steps", $0, remaining(30))
                     }
                 }
                 let name = step["tool"]?.string
                 if let name, let action = step["args"]?.object {
-                    try Task.checkCancellation()
-                    guard !finished, isCurrent() else { throw RunEnded() }
+                    let timeout = try remaining(30)
                     pendingWrite = true
-                    let result = try await call(name, action.merging(targetArgs) { _, target in target }, 30)
+                    let result = try await call(name, action.merging(targetArgs) { _, target in target }, timeout)
                     pendingWrite = false
                     writes += 1
                     for item in (result.structured["new_windows"]?.array ?? []).prefix(4) {
@@ -1245,7 +1264,7 @@ final class NodeTools {
                 }
                 if let expect = step["expect"] {
                     try await Self.runBatchCheck("expect", expect, target: plan.target) {
-                        try await call("run_steps", $0, 30)
+                        try await call("run_steps", $0, remaining(30))
                     }
                 }
                 let hint = windows.isEmpty ? "" : "; possible new window: " + windows.joined(separator: ", ")
@@ -1256,7 +1275,9 @@ final class NodeTools {
                 if let error = error as? DriverConnectionError, case .toolRefused(_, let code, _) = error,
                    CuaReadBinding.reobserveCodes.contains(code) {
                     if code == "stale_revision" || code == "stale_element_token" { pendingWrite = false }
-                    failed = try await reobserve("run_steps", targetArgs, code: code, call: call)
+                    failed = try await reobserve("run_steps", targetArgs, code: code) {
+                        try await call($0, $1, remaining($2))
+                    }
                 } else if let error = error as? DriverConnectionError {
                     failed = Self.driverFailure(error)
                 } else {
@@ -1271,7 +1292,7 @@ final class NodeTools {
         if let observe = plan.observe {
             try Task.checkCancellation()
             guard !finished, isCurrent() else { throw RunEnded() }
-            if let read = try? await call("get_window_state", Self.readArguments(observe.merging(targetArgs) { _, target in target }), 10),
+            if let read = try? await call("get_window_state", Self.readArguments(observe.merging(targetArgs) { _, target in target }), remaining(10)),
                CuaWindowBinding(pid: read.structured["pid"]?.integer, window: read.structured["window_id"]?.integer) == plan.target {
                 if observe["include_accessibility_tree"] != .bool(false) {
                     remember(read.structured, pid: plan.target.pid, window: plan.target.window)
@@ -1293,11 +1314,12 @@ final class NodeTools {
         guard result.structured["ok"] == .bool(true) else { throw DriverConnectionError.refused("The batch's \(key) check did not hold.") }
     }
 
-    private func passthrough(_ tool: String, _ args: [String: JSONValue], approval: String?, agent: Bool) async throws -> NodeResult {
+    private func passthrough(_ tool: String, _ args: [String: JSONValue], approval: String?, agent: Bool,
+                             batchDeadline: ContinuousClock.Instant) async throws -> NodeResult {
         var args = Self.inBackground(args)
         adoptGazeRead(args)
         if let system = await systemKeys(tool, args) { return system }
-        if tool == "run_steps" { return try await runSteps(args, approval: approval, agent: agent) }
+        if tool == "run_steps" { return try await runSteps(args, approval: approval, agent: agent, deadline: batchDeadline) }
         let originalConnection = connection
         args["session"] = .string(session)
         if let stop = Self.takesThePointer(args) { return stop }
@@ -1320,7 +1342,7 @@ final class NodeTools {
             return .failed(why)
         }
         let pid = target(args)
-        if CuaPolicy.typingTools.contains(tool), focusedIsSecure(in: pid) || args["element_token"]?.string.flatMap({ fields[$0]?.secure }) == true {
+        if CuaPolicy.typingTools.contains(tool), tokenTargetIsSecure(args["element_token"]?.string) || focusedIsSecure(in: pid) {
             return .failed("Refused: I never type passwords.")
         }
         if tool != "get_window_state" && !CuaPolicy.observationTools.contains(tool) {
@@ -1331,6 +1353,7 @@ final class NodeTools {
         }
         if let pid = args["pid"]?.integer.flatMap({ Int32(exactly: $0) }) { workingPID = pid }
         if tool == "get_window_state" { args = Self.readArguments(args) }
+        await showAgentCursor(agent)
         let driver = try await cua()
         if args["element_token"] != nil || args["ui_tree_revision"] != nil {
             guard originalConnection == nil || driver === originalConnection else {
@@ -1556,33 +1579,37 @@ final class NodeTools {
             snapshotApps.removeAll()
             readBindings.removeAll()
         }
-        if let snapshot = state["snapshot_id"]?.string {
+        let elements = state["elements"]?.array ?? []
+        var secureTokens: Set<String> = []
+        let snapshot = state["snapshot_id"]?.string
+        if let snapshot {
             snapshots.insert(snapshot)
             if let pid = pid.flatMap({ Int32(exactly: $0) }) { snapshotApps[snapshot] = pid }
             if let window { latestRead[window] = snapshot }
-            if let target = CuaWindowBinding(pid: state["pid"]?.integer, window: state["window_id"]?.integer) {
-                let revision = state["ui_tree_revision"].flatMap { ($0.integer ?? -1) >= 0 ? $0 : nil }
-                readBindings[snapshot] = CuaReadBinding(target: target, session: readSession ?? session, revision: revision,
-                    tokens: Set((state["elements"]?.array ?? []).compactMap { $0["element_token"]?.string }), socket: socket)
-            }
         }
         let origin = state["window_bounds"].flatMap { bounds in
             bounds["x"]?.double.flatMap { x in bounds["y"]?.double.map { CGPoint(x: x, y: $0) } }
         }
-        for element in state["elements"]?.array ?? [] {
+        for element in elements {
             guard let token = element["element_token"]?.string else { continue }
             let label = [element["title"], element["label"], element["description"], element["name"]]
                 .compactMap { $0?.string }.first { !$0.isEmpty }
             if let label { labels[token] = label }
+            if element["subrole"]?.string?.lowercased().contains("secure") == true
+                || DriveCandidates.isSecure(role: element["role"]?.string ?? "", label: label ?? "") { secureTokens.insert(token) }
             if let pid, let window, let frame = element["frame"], let x = frame["x"]?.double, let y = frame["y"]?.double,
                let w = frame["w"]?.double, let h = frame["h"]?.double {
-                let secure = DriveCandidates.isSecure(role: element["role"]?.string ?? "", label: label ?? "")
-                fields[token] = (pid, window, CGRect(x: x, y: y, width: w, height: h), origin, secure)
+                fields[token] = (pid, window, CGRect(x: x, y: y, width: w, height: h), origin)
             }
             if let frame = element["screenshot_frame"], let x = frame["x"]?.double, let y = frame["y"]?.double,
                let w = (frame["w"] ?? frame["width"])?.double, let h = (frame["h"] ?? frame["height"])?.double {
                 pixels[token] = CGRect(x: x, y: y, width: w, height: h)
             }
+        }
+        if let snapshot, let target = CuaWindowBinding(state.object ?? [:]) {
+            let revision = state["ui_tree_revision"].flatMap { ($0.integer ?? -1) >= 0 ? $0 : nil }
+            readBindings[snapshot] = CuaReadBinding(target: target, session: readSession ?? session, revision: revision,
+                tokens: Set(elements.compactMap { $0["element_token"]?.string }), secureTokens: secureTokens, socket: socket)
         }
         if labels.count > 5000 { labels.removeAll() }
         if fields.count > 5000 { fields.removeAll() }
@@ -1610,7 +1637,7 @@ final class NodeTools {
             focus = window.merging(["x": .number((center.x - left) * pixelsWide / width),
                                     "y": .number((center.y - top) * pixelsHigh / height)]) { $1 }
         }
-        if field.secure || Self.secureField(pid: field.pid, at: center) { return .failed("Refused: I never type passwords.") }
+        if tokenTargetIsSecure(token) || Self.secureField(pid: field.pid, at: center) { return .failed("Refused: I never type passwords.") }
         focus["ui_tree_revision"] = args["ui_tree_revision"]
         if pixels {
             do {

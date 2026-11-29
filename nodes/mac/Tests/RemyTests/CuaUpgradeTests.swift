@@ -201,6 +201,48 @@ struct CuaUpgradeTests {
         #expect(result.effect == "indeterminate")
     }
 
+    @Test func batchDoesNotWriteAfterAWaitConsumesItsDeadline() async throws {
+        let tools = NodeTools()
+        sawWindow(tools)
+        let click = JSONValue.object(["element_token": token])
+        let plan = try tools.boundBatch(["steps": .array([
+            .object(["click": click]),
+            .object(["click": click, "wait_for": .object(["text": .string("ready")])]),
+        ])])
+        var now = ContinuousClock.now
+        let deadline = now + .seconds(25)
+        var calls: [String] = []
+        let result = try await tools.executeBatch(plan, deadline: deadline, now: { now }) { name, _, timeout in
+            calls.append(name)
+            if name == "click" {
+                #expect(timeout == 25)
+                now += .seconds(23)
+            } else {
+                #expect(timeout == 2)
+                now = deadline
+            }
+            return CuaToolResult(structured: .object(["ok": .bool(true)]), content: [])
+        }
+        #expect(calls == ["click", "run_steps"])
+        #expect(!result.ok)
+        #expect(result.effect == "partial")
+        #expect(result.error?.contains("Step 2 failed") == true)
+    }
+
+    @Test func aSecureSubroleWithNoFrameBlocksDirectAndBatchedTypingBeforeDispatch() async {
+        let tools = NodeTools()
+        tools.remember(.object([
+            "pid": .number(17), "window_id": .number(19), "snapshot_id": .string("s00000001"), "ui_tree_revision": .number(42),
+            "elements": .array([.object(["element_token": token, "role": .string("AXTextField"),
+                "subrole": .string("AXSecureTextField"), "title": .string("Entry")])]),
+        ]), pid: 17, window: 19)
+        let input: [String: JSONValue] = ["element_token": token, "text": .string("fixture")]
+        let direct = await tools.run("type_text", input)
+        let batch = await tools.run("run_steps", ["steps": .array([.object(["type_text": .object(input)])])])
+        #expect(!direct.ok && direct.error == "Refused: I never type passwords.")
+        #expect(!batch.ok && batch.error == direct.error)
+    }
+
     @Test func rejectsFlatOrDynamicActionsAndCrossWindowTargetsBeforeAnyDispatch() throws {
         let tools = NodeTools()
         sawWindow(tools)
