@@ -230,6 +230,7 @@ enum Account {
 
     enum RedeemError: Error {
         case invalid, usedUp, otherAccount, rateLimited, unreachable, replacementExpired, needsKey
+        case installRejected(Status)
 
         /// A link code from another device reads differently when it's spent or wrong.
         func message(link: Bool = false) -> String {
@@ -241,6 +242,7 @@ enum Account {
             case .unreachable: "Remy can't reach its home. Try again."
             case .replacementExpired: "This sign-in attempt expired. Try again with your new invite."
             case .needsKey: "This Mac needs an update before it can join with a code."
+            case .installRejected(let status): status.signInMessage ?? "Remy can't reach its home. Try again."
             }
         }
     }
@@ -323,6 +325,12 @@ enum Account {
         let headers = (try? await DeviceKey.redeemHeaders()) ?? [:]
         guard !Task.isCancelled else { throw .unreachable }
         guard let (status, reply) = await call("v1/account/redeem", method: "POST", body: body, headers: headers) else { throw .unreachable }
+        return try await redeemResponse(status, reply: reply)
+    }
+
+    static func redeemResponse(_ status: Int, reply: [String: Any]) async throws(RedeemError) -> Redeemed {
+        let account = accountStatus(status, reply: reply)
+        if account.needsReplacement { throw .installRejected(account) }
         switch status {
         case 202:
             guard let expires = reply["expires_at"] as? Double, expires.isFinite else { throw .unreachable }
@@ -471,6 +479,7 @@ final class Onboarding {
     @ObservationIgnored private var closeObserver: NSObjectProtocol?
     @ObservationIgnored private var start: (() -> Void)?
     @ObservationIgnored var onSignedIn: (() -> Void)?
+    @ObservationIgnored var onInstallRejected: ((Account.Status) -> Void)?
     @ObservationIgnored private var terminateObserver: NSObjectProtocol?
     /// Remy is quitting (its own relaunch, or macOS's Quit & Reopen), so first run picks up again at the next launch.
     @ObservationIgnored private var quitting = false
@@ -643,6 +652,11 @@ final class Onboarding {
                 }
             } catch {
                 guard !Task.isCancelled else { return }
+                if case .installRejected(let status) = error, let onInstallRejected {
+                    self.code = ""
+                    onInstallRejected(status)
+                    return
+                }
                 codeError = error.message(link: Account.isLinkCode(code))
             }
         }

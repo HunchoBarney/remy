@@ -29,6 +29,33 @@ final class OnboardingRecoveryTests: XCTestCase {
         XCTAssertTrue(Account.RedeemError.usedUp.message(link: true).contains("other device"))
     }
 
+    func testRedeemOnlyReopensRecoveryWhenTheActiveInstallIsExplicitlyRejected() async {
+        let onboarding = model()
+        onboarding.steps = [.signIn, .hello]
+        var rejected: [Account.Status] = []
+        onboarding.onInstallRejected = { rejected.append($0) }
+        let submit: (Int, String) async -> Void = { status, error in
+            onboarding.code = "ABCD1234"
+            await onboarding.redeem { _ async throws(Account.RedeemError) in
+                try await Account.redeemResponse(status, reply: ["error": error])
+            }
+        }
+
+        await submit(503, "unavailable")
+        await submit(401, "device_proof_invalid")
+        await submit(410, "used_up")
+        XCTAssertTrue(rejected.isEmpty)
+        XCTAssertEqual(onboarding.codeError, Account.RedeemError.usedUp.message())
+        XCTAssertEqual(onboarding.code, "ABCD1234")
+
+        await submit(401, "unknown_install")
+        await submit(410, "moved")
+        XCTAssertEqual(rejected, [.invalidated, .moved(nil)])
+        XCTAssertNil(onboarding.codeError)
+        XCTAssertTrue(onboarding.code.isEmpty)
+        XCTAssertEqual(onboarding.step, .signIn)
+    }
+
     func testFreshScreenRecordingGrantOffersRestartWithoutAdvancing() async throws {
         var accessibleInThisProcess = false
         let onboarding = model(check: { _ in accessibleInThisProcess }, fresh: { _ in true })

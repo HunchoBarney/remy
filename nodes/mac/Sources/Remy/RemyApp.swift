@@ -241,6 +241,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func wireOnboarding() {
         onboarding.apps.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
         onboarding.devices.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
+        recoveryOnboarding.onInstallRejected = { [weak self] in self?.requireSignIn($0) }
+        onboarding.onInstallRejected = recoveryOnboarding.onInstallRejected
     }
 
     /// A keyless install moves onto a token its device key signed in (`Relink`), then reconnects with it.
