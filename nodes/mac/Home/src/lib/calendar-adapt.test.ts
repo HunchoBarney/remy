@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import type { CalEvent } from "@/bridge/types"
 import type { DetailedCalendarEvent } from "@/components/calendar-types"
-import { editEvent } from "./calendar-adapt"
+import { canEditEventDescription, draftEvent, editEvent } from "./calendar-adapt"
 
 const before: CalEvent = {
   id: "mac:event",
@@ -42,5 +42,16 @@ describe("Calendar writes", () => {
     const changed = editEvent({ ...editor, id: remy.id, calendarId: remy.calendar, description: "Updated agenda" }, remy)
     expect(changed).toMatchObject({ calendar: "remy", link: before.link, place: before.place, notes: "Updated agenda" })
     expect(editEvent({ ...editor, id: remy.id, calendarId: remy.calendar, description: undefined }, remy).notes).toBeUndefined()
+  })
+
+  it("keeps existing Outlook previews read-only but lets a new Outlook event have a description", () => {
+    const outlook = { ...before, id: "outlook:event", calendar: "outlook:work", notes: "Preview of the original body" }
+    const changed = { ...editor, id: outlook.id, calendarId: outlook.calendar, description: "Replacement" }
+    expect(canEditEventDescription(outlook.id)).toBe(false)
+    expect(editEvent(changed, outlook).notes).toBe(outlook.notes)
+    expect(editEvent({ ...changed, description: undefined }, outlook).notes).toBe(outlook.notes)
+    const draft = { ...changed, id: "draft" }
+    expect(canEditEventDescription(draft.id)).toBe(true)
+    expect(draftEvent(draft, outlook.calendar).notes).toBe("Replacement")
   })
 })

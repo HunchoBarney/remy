@@ -28,6 +28,8 @@ export function conferenceProvider(url: string) {
 
 export const href = (link: string) => (/^https?:/.test(link) ? link : `https://${link}`)
 
+export const canEditEventDescription = (id: string) => !id.startsWith("outlook:")
+
 export function draftEvent(event: DetailedCalendarEvent, fallback: string): NewEvent {
   return { calendar: event.calendarId ?? fallback, title: event.title.trim() || "New event", start: event.start.getTime(), end: event.end.getTime(), all_day: event.isAllDay || undefined, place: event.location || undefined, link: event.conference?.url || undefined, notes: event.description || undefined }
 }
@@ -36,7 +38,9 @@ export function editEvent(event: DetailedCalendarEvent, before: CalEvent): CalEv
   const { place, link, notes, ...fields } = draftEvent(event, before.calendar)
   const sameLink = link === (before.link ? href(before.link) : undefined)
   const update = { ...fields, id: before.id }
-  if (!before.calendar.startsWith("mac:")) return { ...update, place, link: sameLink ? before.link : link, notes }
+  if (!before.calendar.startsWith("mac:")) {
+    return { ...update, place, link: sameLink ? before.link : link, notes: canEditEventDescription(before.id) ? notes : before.notes }
+  }
   return {
     ...update,
     ...(place !== before.place && { place: place ?? "" }),

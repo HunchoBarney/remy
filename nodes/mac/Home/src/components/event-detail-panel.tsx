@@ -64,6 +64,7 @@ import {
   getViewerTimeZone,
   toZonedWallClock,
 } from "@/lib/time-zones";
+import { canEditEventDescription } from "@/lib/calendar-adapt";
 import type {
   DetailedCalendarEvent,
   EventDetailClock,
@@ -664,7 +665,10 @@ export function EventDetailPanel<
 
       {/* At least one 35px row, empty or not */}
       <EventDetailGroup name="description" className="min-h-[51px]">
-        <EventDetailDescription event={event} onEventChange={onEventChange} />
+        <EventDetailDescription
+          event={event}
+          onEventChange={!isHome || canEditEventDescription(event.id) ? onEventChange : undefined}
+        />
       </EventDetailGroup>
 
       <EventDetailDivider />
