@@ -40,4 +40,15 @@ struct ListenForWakeTests {
         relay.capture(since: 12)
         #expect(relay.captured(from: 0) == fresh)
     }
+
+    @MainActor @Test func onlyExplicitBooleansCanChangeWakeSettings() throws {
+        let input = Data("[true,false,1,0,\"true\",null]".utf8)
+        let values = try #require(try JSONSerialization.jsonObject(with: input) as? [Any])
+        #expect(HomeLink.wakeSetting(values[0]) == true)
+        #expect(HomeLink.wakeSetting(values[1]) == false)
+        for value in values.dropFirst(2) {
+            #expect(HomeLink.wakeSetting(value) == nil)
+        }
+        #expect(HomeLink.wakeSetting(nil) == nil)
+    }
 }
