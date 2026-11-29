@@ -355,6 +355,24 @@ test("a same-install sibling cannot start a local signed hold, and legacy local 
   assert.deepEqual(f.messages("approval"), []);
 });
 
+test("the Windows unnamed-control wire kind stays ordinary, while unsigned pay stays closed", async (t) => {
+  const f = await localPaymentFixture();
+  t.after(f.close);
+  const ordinary = f.next();
+  await f.tell(f.pc, { type: "asking", id: ordinary.sent.id, kind: "other", app: "Notepad.exe" });
+  assert.ok(f.run.asking);
+  assert.deepEqual(f.messages("cancel"), []);
+  await f.tell(f.pc, { type: "result", id: ordinary.sent.id, ok: true });
+  assert.equal((await ordinary.result).ok, true);
+
+  const payment = f.next();
+  await f.tell(f.pc, { type: "asking", id: payment.sent.id, kind: "pay", app: "Notepad.exe" });
+  assert.equal((await payment.result).ok, false);
+  assert.deepEqual(f.messages("cancel"), [{ type: "cancel", id: payment.sent.id }]);
+  assert.deepEqual(f.messages("confirm"), []);
+  assert.deepEqual(f.messages("approval"), []);
+});
+
 test("local payment fails closed when Stop, expiry, disconnect or re-verification races an answer", async (t) => {
   for (const cancel of ["Stop", "expiry", "disconnect", "device-key reset", "admission revoked during verification"] as const) {
     await t.test(cancel, async (t) => {
