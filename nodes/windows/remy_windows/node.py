@@ -711,9 +711,9 @@ class Node:
         local = self._local_approvals[call.id] = LocalApproval(
             shown, loop.create_future(), asyncio.Event(), loop.time() + LOCAL_CHALLENGE_TIMEOUT_S)
         try:
-            await self._send({"type": "asking", "id": call.id, "prompt": shown, **asking_fields(question),
-                              "approval": "windows_hello"})
             async with asyncio.timeout_at(local.challenge_deadline):
+                await self._send({"type": "asking", "id": call.id, "prompt": shown, **asking_fields(question),
+                                  "approval": "windows_hello"})
                 await local.challenge.wait()
             return await asyncio.wait_for(local.answered, PROMPT_TIMEOUT_S)
         except TimeoutError:
