@@ -130,6 +130,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onRunStatus = { [weak self] message in self?.home.status(message) }
         brain.onRunEnded = { [weak self] id in
             guard let self else { return }
+            self.voice.cancelTurnTiming(id)
             if !self.home.isTyped(id) { self.voice.reply(to: id, text: "A newer request replaced this one.", quiet: true) }
             self.home.replaced(id: id)
         }
@@ -645,6 +646,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Stops every request running on this Mac, telling Home why.
     private func cancelLocalWork(_ why: String) {
+        voice.cancelTurnTiming()
         LocalConsent.shared.clear()
         laneGeneration += 1
         windowLaneGeneration &+= 1
@@ -691,6 +693,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func stopRun() {
         guard !paused else { return }
+        voice.cancelTurnTiming()
         voice.sleep()
         brain.stopRun()
         tools.stopScrolling()
