@@ -49,7 +49,7 @@ final class RemyInstall: NSObject, NSApplicationDelegate {
             let choice = Self.installedAlert(canOpen: verified).runModal()
             if verified && choice == .alertFirstButtonReturn {
                 do {
-                    try await Self.openInstalledCopy(existing)
+                    try await Self.openVerifiedInstalledCopy(existing, of: bundle.bundleURL, identifier: bundle.bundleIdentifier)
                 } catch {
                     Self.log.error("Opening installed Remy failed: \(error.localizedDescription, privacy: .private)")
                     Self.show("Couldn’t open installed Remy", "Open Remy from Applications in Finder. If macOS blocks it, check Privacy & Security in System Settings.\n\n\(Self.finderRecovery)")
@@ -124,6 +124,14 @@ final class RemyInstall: NSObject, NSApplicationDelegate {
               SecCodeCopyDesignatedRequirement(original, [], &requirement) == errSecSuccess, let requirement,
               SecStaticCodeCreateWithPath(destination as CFURL, [], &copy) == errSecSuccess, let copy else { return false }
         return SecStaticCodeCheckValidity(copy, flags, requirement) == errSecSuccess
+    }
+
+    static func openVerifiedInstalledCopy(_ destination: URL, of source: URL, identifier: String?,
+                                          open: (URL) async throws -> Void = openInstalledCopy) async throws {
+        guard matchesInstalledCopy(destination, of: source, identifier: identifier) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        try await open(destination)
     }
 
     private static func show(_ title: String, _ message: String) {
