@@ -17,6 +17,7 @@ enum LaneCommand: Equatable {
     case desktop(String)
     case open(String)
     case window(action: String, app: String)
+    case restoreMinimized
     case timer(seconds: Int)
 
     /// The words these commands open with, for the Mac's transcriber.
@@ -102,7 +103,7 @@ enum LaneCommand: Equatable {
     }
 
     /// `app`: the one app on this Mac a spoken name means, or nil.
-    static func match(_ said: String, scrolling: Bool, app: (String) -> String? = { _ in nil }) -> LaneCommand? {
+    static func match(_ said: String, scrolling: Bool, canRestoreMinimized: Bool = false, app: (String) -> String? = { _ in nil }) -> LaneCommand? {
         var text = " " + normalized(said) + " "
         for (said, meant) in [(" a little bit ", " a little "), (" some more ", " more "),
                               (" all the way to the top ", " to the top "), (" all the way up ", " to the top "),
@@ -110,6 +111,8 @@ enum LaneCommand: Equatable {
             text = text.replacingOccurrences(of: said, with: meant)
         }
         let words = text.split(separator: " ").joined(separator: " ")
+        let followup = words.hasPrefix("actually ") ? String(words.dropFirst("actually ".count)) : words
+        if canRestoreMinimized, ["pull it back up", "bring it back up", "restore it", "unminimize it"].contains(followup) { return .restoreMinimized }
         if let command = phrases[words] ?? (scrolling ? whileScrolling[words] : nil) { return command }
         let parts = words.split(separator: " ").map(String.init)
         if let number = desktop(parts) { return .desktop(number) }
