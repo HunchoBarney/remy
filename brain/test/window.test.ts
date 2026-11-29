@@ -614,6 +614,9 @@ test("feed.draft ignores marketing ids from an old Home, but still drafts a real
   sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", "items:gmail", Date.now(), JSON.stringify(ads.map((ad) => ({
     id: `gmail:${ad.messageId}`, app: "gmail", kind: "reply", title: ad.subject, at: Date.parse(ad.messageTimestamp),
   }))));
+  await say({ type: "feed.draft", id: "too-many", items: ["gmail:m1", ...Array.from({ length: 10 }, (_, i) => `gmail:other-${i}`)] });
+  assert.deepEqual(sent.pop(), { type: "error", id: "too-many", error: "Draft up to 10 replies at a time." });
+  assert.deepEqual(asked, []);
   await say({ type: "feed.draft", id: "old", items: ["gmail:cars", "gmail:kalshi"] });
   assert.deepEqual(asked, []);
   assert.deepEqual(sent.find((reply) => reply.id === "old").items.map((item: FeedItem) => item.id), ["gmail:m1"]);
