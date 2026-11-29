@@ -159,8 +159,20 @@ final class NodeTools {
                 }
                 properties["steps"] = .object(steps)
                 for field in ["app", "window", "foreground_fallback"] { properties[field] = nil }
+                if var observe = properties["observe"]?.object {
+                    observe["description"] = .string("Optional full accessibility read of the same exact window after the last step. Defaults to no screenshot; use {} to read with defaults.")
+                    properties["observe"] = .object(observe)
+                }
                 schema["properties"] = .object(properties)
                 return ["name": name, "description": Self.batchDescription,
+                        "input_schema": JSONValue.object(schema).foundation]
+            }
+            if name == "get_window_state", var schema = tool["inputSchema"]?.object,
+               var properties = schema["properties"]?.object {
+                properties["since"] = nil
+                schema["properties"] = .object(properties)
+                return ["name": name,
+                        "description": "Read the exact window's accessibility tree and optional screenshot. Pass pid and window_id. Use its full element tokens for actions; if a token goes stale, read the window again.",
                         "input_schema": JSONValue.object(schema).foundation]
             }
             return ["name": name, "description": tool["description"]?.string ?? "",
@@ -1235,7 +1247,9 @@ final class NodeTools {
             guard !finished, connection === driver else { throw RunEnded() }
             if let read = try? await driver.callResult("get_window_state", arguments: Self.readArguments(observe.merging(targetArgs) { _, target in target }), timeout: 10),
                CuaWindowBinding(pid: read.structured["pid"]?.integer, window: read.structured["window_id"]?.integer) == plan.target {
-                remember(read.structured, pid: plan.target.pid, window: plan.target.window)
+                if observe["include_accessibility_tree"] != .bool(false) {
+                    remember(read.structured, pid: plan.target.pid, window: plan.target.window)
+                }
                 report.append("observation: get_window_state ok (below)")
                 report.append(contentsOf: read.content.compactMap { $0["text"]?.string })
             } else {
@@ -1315,7 +1329,7 @@ final class NodeTools {
             Self.copied = Self.copied.filter { now - $0.at < Self.copiedLifetime } + [(result.content.compactMap { $0["text"]?.string }.joined(separator: "\n"), now)]
         }
         let read = Self.windowRead(tool, result.structured)
-        if let read, connection === driver, args["session"] == .string(session) {
+        if let read, connection === driver, args["session"] == .string(session), args["include_accessibility_tree"] != .bool(false) {
             remember(read, pid: read["pid"]?.integer ?? args["pid"]?.integer, window: read["window_id"]?.integer ?? args["window_id"]?.integer)
         }
         var text = result.content.compactMap { $0["text"]?.string }.joined(separator: "\n")
@@ -1507,6 +1521,9 @@ final class NodeTools {
     }
 
     func remember(_ state: JSONValue, pid: Int?, window: Int?, readSession: String? = nil, socket: String? = nil) {
+        if let snapshot = state["snapshot_id"]?.string, readBindings[snapshot] != nil,
+           state["ui_tree_revision"] == nil, state["tree_markdown"] == nil,
+           (state["elements"]?.array ?? []).isEmpty { return }
         if snapshots.count >= 5000 {
             snapshots.removeAll()
             snapshotApps.removeAll()

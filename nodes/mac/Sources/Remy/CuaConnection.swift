@@ -391,6 +391,7 @@ actor CuaConnection {
         if arguments["tree_format"] == nil || arguments["tree_format"] == .string("markdown") {
             result["tree_format"] = .string("both")
         }
+        result["since"] = nil
         return result
     }
 

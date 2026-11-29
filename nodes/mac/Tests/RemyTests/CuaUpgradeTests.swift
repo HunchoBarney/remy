@@ -48,8 +48,22 @@ struct CuaUpgradeTests {
             #expect(CuaConnection.argumentsForTool("get_window_state", args)["tree_format"] == .string("both"))
         }
         #expect(CuaConnection.argumentsForTool("get_window_state", [:])["full_output"] == .bool(true))
+        let reread = CuaConnection.argumentsForTool("get_window_state", ["since": .string("latest"), "max_elements": .number(40)])
+        #expect(reread["since"] == nil)
+        #expect(reread["max_elements"] == .number(40))
+        #expect(reread["full_output"] == nil)
         let tools = NodeTools()
         sawWindow(tools)
+        #expect(try tools.bindRead("click", ["element_token": token])["ui_tree_revision"] == .number(42))
+    }
+
+    @Test func screenshotRefreshOfAnExistingSnapshotDoesNotEraseItsTokensOrRevision() throws {
+        let tools = NodeTools()
+        sawWindow(tools)
+        tools.remember(.object([
+            "pid": .number(17), "window_id": .number(19), "snapshot_id": .string("s00000001"),
+            "screenshot_width": .number(320), "elements": .array([]),
+        ]), pid: 17, window: 19)
         #expect(try tools.bindRead("click", ["element_token": token])["ui_tree_revision"] == .number(42))
     }
 
