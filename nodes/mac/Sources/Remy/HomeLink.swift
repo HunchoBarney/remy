@@ -42,7 +42,8 @@ final class HomeLink {
     /// Home's turns and questions itself.
     private var brainSpeaks = false
     private var typed: Set<String> = []
-    private var asked: [String: (text: String, at: Int)] = [:]
+    private var asked: [String: (text: String, at: Int, noHistory: Bool)] = [:]
+    private var sessionChat: [(conversation: String, turns: [[String: Any]])] = []
     /// The brain's open question, and the run it holds up.
     private var question: (id: String, run: String, title: String)?
     private var voiceState = "standby"
@@ -97,10 +98,10 @@ final class HomeLink {
     /// A request on its way to the brain or the Mac's own lane, spoken or typed.
     func requested(id: String, text: String) {
         let at = asked[id]?.at ?? now
-        asked[id] = (text, at)
+        asked[id] = (text, at, false)
         update(run: id, ["title": text, "state": "running", "started_at": at])
-        guard !brainSpeaks else { return }
-        make(["type": "turn", "turn": turn(id: id, who: "you", text: text, at: at, via: typed.contains(id) ? "typed" : "voice")])
+        guard !brainSpeaks, !typed.contains(id) else { return }
+        make(["type": "turn", "turn": turn(id: id, who: "you", text: text, at: at, via: "voice")])
     }
 
     /// A command the Mac heard and ran itself, with no session: shown only
@@ -164,12 +165,33 @@ final class HomeLink {
         update(run: id, ["state": "stopped", "step": "Replaced", "stuck": NSNull()])
     }
 
-    func replied(id: String, text: String, state: String) {
-        typed.remove(id)
+    func replyWithoutHistory(id: String) {
+        if typed.contains(id) { asked[id]?.noHistory = true }
+    }
+
+    func replied(id: String, text: String, state: String, onMac: Bool = false) {
+        let wasTyped = typed.remove(id) != nil
         let request = asked.removeValue(forKey: id)
         let ended = state == "error" ? "failed" : state == "confirm" ? "waiting" : "done"
         if runs[id] != nil { update(run: id, ["state": ended, "stuck": NSNull()]) }
+        if wasTyped, let request, onMac || request.noHistory {
+            let conversation = "mac-local-" + id
+            let turns = [
+                turn(id: id, who: "you", text: request.text, at: request.at, via: "typed", conversation: conversation),
+                turn(id: id + ".remy", who: "remy", text: text, at: now, conversation: conversation),
+            ]
+            if sessionChat.count == 100 {
+                let evicted = sessionChat.removeFirst()
+                window.send(["type": "history.deleted", "turns": evicted.turns.compactMap { $0["id"] as? String }])
+            }
+            sessionChat.append((conversation, turns))
+            for turn in turns { window.send(["type": "turn", "turn": turn]) }
+            return
+        }
         guard !brainSpeaks else { return }
+        if wasTyped, let request {
+            make(["type": "turn", "turn": turn(id: id, who: "you", text: request.text, at: request.at, via: "typed")])
+        }
         make(["type": "turn", "turn": turn(id: id + ".remy", who: "remy", text: text, at: now)])
         let run = request.map { (id, $0.text) } ?? question.map { ($0.run, $0.title) }
         if let run, run.0 != id { update(run: run.0, ["title": run.1, "state": ended]) }
@@ -201,6 +223,12 @@ final class HomeLink {
     private func receive(_ message: [String: Any]) {
         guard let type = message["type"] as? String else { return }
         let id = message["id"] as? String ?? ""
+        if type == "history.delete", let conversation = message["conversation"] as? String, conversation.hasPrefix("mac-local-") {
+            let turns = sessionChat.first(where: { $0.conversation == conversation })?.turns ?? []
+            sessionChat.removeAll { $0.conversation == conversation }
+            window.send(["type": "history.deleted", "id": id, "turns": turns.compactMap { $0["id"] as? String }])
+            return
+        }
         if Self.toBrain.contains(type) || (brainSpeaks && type == "confirm.answer") {
             if type == "feed.act" || type == "confirm.answer" { typed.insert(id) }
             var message = message
@@ -255,11 +283,14 @@ final class HomeLink {
         case "window.drag":
             window.drag()
         case "open":
-            if let target = message["target"] as? String, let url = URL(string: target),
-               ["http", "https", "mailto"].contains(url.scheme?.lowercased()) {
-                NSWorkspace.shared.open(url)
+            let target = message["target"] as? String ?? ""
+            Task {
+                if await open(target) {
+                    ok(id)
+                } else {
+                    window.send(["type": "error", "id": id, "error": "Couldn't open that on this Mac."])
+                }
             }
-            ok(id)
         case "permission.request":
             let app = message["app"] as? String ?? ""
             if app == "Camera", let pane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
@@ -304,6 +335,9 @@ final class HomeLink {
         window.send(["type": "activity", "items": [Any]()])
         if let place { window.send(place) }
         made.forEach(window.send)
+        for entry in sessionChat {
+            for turn in entry.turns { window.send(["type": "turn", "turn": turn]) }
+        }
         runOrder.compactMap { runs[$0] }.forEach { window.send($0.merging(["type": "run"]) { $1 }) }
         Task { window.send(["type": "agenda", "items": await agenda()]) }
     }
@@ -319,10 +353,50 @@ final class HomeLink {
 
     private var now: Int { Int(Date().timeIntervalSince1970 * 1000) }
 
-    private func turn(id: String, who: String, text: String, at: Int, via: String? = nil) -> [String: Any] {
-        var turn: [String: Any] = ["id": id, "conversation": "mac", "at": at, "who": who, "text": text]
+    private func turn(id: String, who: String, text: String, at: Int, via: String? = nil, conversation: String = "mac") -> [String: Any] {
+        var turn: [String: Any] = ["id": id, "conversation": conversation, "at": at, "who": who, "text": text]
         if let via { turn["via"] = via }
         return turn
+    }
+
+    private func open(_ target: String) async -> Bool {
+        let target = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let workspace = NSWorkspace.shared
+        if let url = URL(string: target), let scheme = url.scheme?.lowercased() {
+            guard scheme == "mailto" || (["http", "https"].contains(scheme) && url.host?.isEmpty == false) else { return false }
+            return workspace.open(url)
+        }
+        guard !target.isEmpty, !target.contains("/"), !target.contains("\\"),
+              CuaPolicy.neverReason(text: target) == nil else { return false }
+        let app = target.lowercased()
+        let bundleID = switch app {
+        case "safari": "com.apple.Safari"
+        case "finder": "com.apple.finder"
+        case "calendar": "com.apple.iCal"
+        case "mail": "com.apple.mail"
+        case "messages": "com.apple.MobileSMS"
+        case "reminders": "com.apple.reminders"
+        case "slack": "com.tinyspeck.slackmacgap"
+        default: ""
+        }
+        let files = FileManager.default
+        let url = workspace.urlForApplication(withBundleIdentifier: bundleID)
+            ?? AppNames.running.first { $0.localizedName?.caseInsensitiveCompare(target) == .orderedSame }?.bundleURL
+            ?? files.urls(for: .applicationDirectory, in: [.systemDomainMask, .localDomainMask, .userDomainMask])
+                .lazy.flatMap { [$0, $0.appendingPathComponent("Utilities", isDirectory: true)] }
+                .map { $0.appendingPathComponent(target + ".app", isDirectory: true) }
+                .first { Bundle(url: $0)?.bundleIdentifier != nil }
+        if let url {
+            let opened = try? await workspace.openApplication(at: url, configuration: .init())
+            return opened?.isTerminated == false
+        }
+        let web = switch app {
+        case "gmail": "https://mail.google.com/"
+        case "googlecalendar", "google calendar": "https://calendar.google.com/"
+        case "slack": "https://app.slack.com/"
+        default: ""
+        }
+        return !web.isEmpty && URL(string: web).map { workspace.open($0) } == true
     }
 
     private func settings() -> [String: Any] {

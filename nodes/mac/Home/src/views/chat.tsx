@@ -1,7 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import { Ellipsis, Keyboard, Mic } from "lucide-react"
-import { toast } from "sonner"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
@@ -24,6 +23,7 @@ export function Chat() {
   const anchor = useRef<{ top: number; height: number } | null>(null)
   const last = turns[turns.length - 1]?.id
   const [doomed, setDoomed] = useState<string | null>(null)
+  const sections = new Set<string>()
 
   useLayoutEffect(() => {
     const el = scroller.current
@@ -49,7 +49,7 @@ export function Chat() {
     <div className="flex h-full min-h-0 flex-col">
       <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[680px] px-8 pt-2 pb-6">
-          {!loaded.history ? (
+          {!loaded.history && turns.length === 0 ? (
             connection === "offline" || errors.global ? (
               <div className="py-24 text-center text-[13px] text-muted-foreground">Offline</div>
             ) : (
@@ -67,7 +67,7 @@ export function Chat() {
             </div>
           ) : (
             <>
-              <div className="flex h-10 items-center justify-center">
+              {loaded.history && <div className="flex h-10 items-center justify-center">
                 {moreHistory ? (
                   <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={earlier} disabled={loadingHistory}>
                     {loadingHistory ? <TextShimmer as="span" duration={1.4}>Loading earlier</TextShimmer> : "Load earlier"}
@@ -75,24 +75,26 @@ export function Chat() {
                 ) : (
                   <span className="text-[11.5px] text-faint">Start of your history</span>
                 )}
-              </div>
+              </div>}
               <ol className="space-y-4">
                 {turns.map((turn, i) => {
                   const newDay = i === 0 || dayLabel(turns[i - 1].at) !== dayLabel(turn.at)
                   const newConversation = i === 0 || turns[i - 1].conversation !== turn.conversation
+                  const continued = sections.has(turn.conversation)
+                  sections.add(turn.conversation)
                   return (
                     <Fragment key={turn.id}>
                       {newConversation && (
                         <li className="group/conv flex items-center justify-center gap-1 pt-2 pb-1 text-[11.5px] font-medium text-faint">
-                          <span>{newDay ? `${dayLabel(turn.at)} · ` : ""}{clock(turn.at)}</span>
-                          <DropdownMenu>
+                          <span>{newDay ? `${dayLabel(turn.at)} · ` : ""}{clock(turn.at)}{turn.conversation.startsWith("mac-local-") ? " · This session" : continued ? " · Continued" : ""}</span>
+                          {!continued && <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                               <Button size="icon-xs" variant="ghost" aria-label="Conversation options" className="size-5 rounded-full text-faint opacity-0 transition-opacity group-hover/conv:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"><Ellipsis /></Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="center">
                               <DropdownMenuItem variant="destructive" onSelect={() => setDoomed(turn.conversation)}>Delete this conversation</DropdownMenuItem>
                             </DropdownMenuContent>
-                          </DropdownMenu>
+                          </DropdownMenu>}
                         </li>
                       )}
                       <motion.li initial={loaded.history ? { opacity: 0, y: 8 } : false} animate={{ opacity: 1, y: 0 }} transition={spring}>
@@ -147,11 +149,14 @@ export function Chat() {
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this conversation?</AlertDialogTitle>
-            <AlertDialogDescription>Remy also forgets what it learned from it.</AlertDialogDescription>
+            <AlertDialogDescription>{doomed?.startsWith("mac-local-") ? "This conversation is only on this Mac." : "Deletes all saved messages in this conversation and what Remy learned from them. Session-only messages stay."}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => { if (doomed) client.send({ type: "history.delete", conversation: doomed }, "global"); toast("Conversation deleted") }}>Delete</AlertDialogAction>
+            <AlertDialogAction variant="destructive" onClick={() => {
+              if (!doomed) return
+              client.send({ type: "history.delete", conversation: doomed }, "global")
+            }}>Delete</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

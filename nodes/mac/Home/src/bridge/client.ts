@@ -1,5 +1,6 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
+import { toast } from "sonner"
 import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, VoiceState, Tv, TvBrand, TvPairState } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
@@ -177,6 +178,7 @@ export class RemyClient {
 
   send(message: Write, target?: string) {
     const id = message.id ?? nextId()
+    if (message.type === "open") target = "open"
     if (target) {
       this.pending.set(id, target)
       if (message.type === "billing.open") this.billingPending.set(id, message.action)
@@ -186,6 +188,8 @@ export class RemyClient {
         setTimeout(() => {
           this.billingPending.delete(id)
           if (!this.pending.delete(id)) return
+          if (target === "open") return
+          if (target.startsWith("task-complete-")) return void toast.error("Couldn't confirm the task change.")
           this.set({ errors: { ...this.state.errors, [target]: "Remy didn't answer. Try again in a moment." } })
         }, ANSWER_MS)
       }
@@ -214,9 +218,9 @@ export class RemyClient {
   }
 
   completeTask(task: string, done: boolean) {
-    const t = this.state.tasks
-    if (t) this.set({ tasks: { ...t, tasks: t.tasks.map((x) => (x.id === task ? { ...x, done } : x)) } })
-    this.send({ type: "tasks.complete", task, done }, `task-${task}`)
+    const target = `task-complete-${task}`
+    if (Array.from(this.pending.values()).includes(target)) return
+    this.send({ type: "tasks.complete", task, done }, target)
   }
 
   /** Loads the merged calendars (connected apps, the Mac's own, and Remy's) for a range. */
@@ -273,8 +277,10 @@ export class RemyClient {
 
   loadEarlier() {
     if (this.state.loadingHistory || !this.state.moreHistory) return
+    const before = this.state.turns.find((turn) => turn.conversation !== "mac" && !turn.conversation.startsWith("mac-local-"))?.id
+    if (!before) return
     this.set({ loadingHistory: true })
-    this.send({ type: "history.get", before: this.state.turns[0]?.id, limit: 20 })
+    this.send({ type: "history.get", before, limit: 20 })
   }
 
   private receive(message: Inbound) {
@@ -298,7 +304,7 @@ export class RemyClient {
         const page = list(message.turns, [])
         const known = new Set(page.map((turn) => turn.id))
         const rest = s.turns.filter((turn) => !known.has(turn.id))
-        const turns = first ? [...page, ...rest].sort((a, b) => a.at - b.at) : [...page, ...rest]
+        const turns = first || rest.some((turn) => turn.conversation.startsWith("mac-local-")) ? [...page, ...rest].sort((a, b) => a.at - b.at) : [...page, ...rest]
         return this.set({ turns, moreHistory: message.more, loadingHistory: false, loaded: { ...s.loaded, history: true } })
       }
       case "turn": {
@@ -453,9 +459,10 @@ export class RemyClient {
         const target = this.pending.get(message.id) ?? "global"
         this.pending.delete(message.id)
         this.billingPending.delete(message.id)
+        if (target === "open") return void toast.error(message.error || "Couldn't open that.")
+        if (target.startsWith("task-complete-")) return void toast.error(message.error || "Couldn't change that task.")
         return this.set({ errors: { ...s.errors, [target]: message.error || "That didn't work. Try again in a moment." }, loadingHistory: false, catalog: target === "catalog" && s.catalog ? { ...s.catalog, loading: false } : s.catalog, tv: target === "tv" ? { ...s.tv, scanning: false, pairing: null } : s.tv })
       }
     }
   }
 }
-
