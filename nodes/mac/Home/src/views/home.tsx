@@ -43,7 +43,7 @@ function TaskRow({ t, source }: { t: Task; source: string }) {
       </RowActions>
       <span className={cn("min-w-0 flex-1 truncate text-body", t.done && "text-muted-foreground line-through decoration-faint")}>{t.title}</span>
       <SourceIcon source={source} mac="Reminders" className="size-3.5 opacity-70" />
-      <span className={cn("w-[58px] shrink-0 text-right text-small tabular", !t.done && t.due! < now ? "text-coral" : "text-muted-foreground")}>{t.due_all_day ? (t.due! < new Date(end).setHours(0, 0, 0, 0) ? "Overdue" : "Today") : timeOf(t.due!)}</span>
+      <span className={cn("min-w-[58px] shrink-0 text-right text-small whitespace-nowrap tabular", !t.done && t.due! < now ? "text-coral" : "text-muted-foreground")}>{t.due_all_day ? (t.due! < new Date(end).setHours(0, 0, 0, 0) ? "Overdue" : "Today") : timeOf(t.due!)}</span>
     </PressRow>
   )
 }
