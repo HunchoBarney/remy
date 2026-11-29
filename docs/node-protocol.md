@@ -92,8 +92,8 @@ A consequential step (send, pay, delete, quit, Terminal Return) needs a person's
 Each install holds a P-256 key that its hardware won't export: the Secure Enclave on the Mac and iPhone, and the TPM through the CNG Platform Crypto Provider on Windows. The node proves it holds that key on `/v1/node` and on redeem. The brain side is #141 (JARA-142).
 
 1. **Challenge.** `POST /v1/device/challenge` with `Authorization: Bearer <install token>` answers `{nonce, expires}`. Each nonce is single use and good for 60 s, and a nonce is valid only at the brain that issued it. An install may hold up to 8 live challenges, and past that it gets 429 `rate_limited` rather than losing an old one. A proof spends only the nonce it names, so neither a new challenge nor a bad proof voids another one.
-2. **Signature.** The node signs the UTF-8 bytes of `remy-device-v1\n<purpose>\n<nonce>\n<install>` with ECDSA P-256 over SHA-256. `purpose` is `node` or `redeem`, and `install` is the token's SHA-256 in lowercase hex.
-3. **Headers.** The proof goes on the `GET /v1/node` upgrade and on `POST /v1/account/redeem`:
+2. **Signature.** The node signs the UTF-8 bytes of `remy-device-v1\n<purpose>\n<nonce>\n<install>` with ECDSA P-256 over SHA-256. `purpose` is `node`, `redeem` or `sign_out`, and `install` is the token's SHA-256 in lowercase hex.
+3. **Headers.** The proof goes on the `GET /v1/node` upgrade, on `POST /v1/account/redeem` and on `POST /v1/account/sign-out`:
    - `X-Remy-Device-Key`: the base64url of the 65-byte uncompressed point `04‖X‖Y`. It can be left out once the key is registered.
    - `X-Remy-Device-Proof`: `<nonce>.<base64url of the 64-byte raw r‖s>`.
 4. **Registration happens only at sign-in on a new token.** A key registers only when a redeem binds an install token that was never in a home before and never signed in to an account. The redeem answers `{account, device_key: "registered"}`. A key that's sent on any other redeem answers `device_key: "relink_required"`, and a connect never registers a key. A failed redeem registers nothing.
@@ -101,7 +101,8 @@ Each install holds a P-256 key that its hardware won't export: the Secure Enclav
 6. **After registration.** The install is admitted only with a fresh proof from its key. Refusals are 401 `device_proof_required` (no proof sent), 401 `device_proof_invalid` (bad, spent, expired, or another key), and, once `DEVICE_KEYS` is `required`, 401 `device_key_required` (no registered key, so re-link). /v1/node answers in text and redeem as `{error}`. On `device_proof_invalid`, fetch a new challenge and retry once, then stop.
 7. **Removal and reset.** Removing an install, reissuing an account's code and revoking an account all drop the key. The dashboard's install list shows `deviceKey` and can reset a key (`POST /admin/installs/:sha256/device-key/reset`, binding only). After a reset the device re-links.
 8. **The flags.** `DEVICE_KEYS` stays unset until the Mac, PC and iPhone nodes send a key and the testers have re-linked. Until then, an install without a key is admitted on its token. Self re-link is off by default. It requires `DEVICE_RELINK_UNTIL`, a UTC cutoff within seven days, and closes at the cutoff or when `DEVICE_KEYS` is `required`. A move that already started can still finish with the same new token and proof.
-9. **Scope.** Only `/v1/node` and redeem are bound to the key. `GET /v1/account`, feedback, crash reports and jarvis-keys spend still accept the bare token. Binding those (short-lived, proof-bound jarvis-keys session tokens) is a KAR-286 follow-up.
+9. **Sign-out.** Off unless the brain's `ACCOUNT_SIGN_OUT` is `on`, which also adds `account.sign_out` to `features`; while it's off the route answers 404 `not_found`. `POST /v1/account/sign-out` with the install token, no body, and a fresh `sign_out` proof once the key is registered, signs that install out and no other: the install comes from the token alone. It answers 200 `{signed_out: true}`. The token is revoked at jarvis-keys first, and when that fails it answers 502 `keys_unavailable` with nothing changed. Then the install leaves its home, its device and approval keys and any unused re-link code go, and its sockets close with 4003 and its push token goes. A token with no account gets 403 `no_account`, and the owner's Mac gets 409 `owner_home` (the dashboard removes it). Afterwards the token reads 401 `unknown_install`. The node deletes its token and keeps its device key: when the account's invite was spent on this install, that invite redeems once more for 24 hours from a new token proving the same key, and from no other device.
+10. **Scope.** Only `/v1/node`, redeem and sign-out are bound to the key. `GET /v1/account`, feedback, crash reports and jarvis-keys spend still accept the bare token. Binding those (short-lived, proof-bound jarvis-keys session tokens) is a KAR-286 follow-up.
 
 Per platform:
 - **Mac and iPhone:** `SecureEnclave.P256.Signing.PrivateKey(accessControl: .privateKeyUsage, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)`, with its `dataRepresentation` kept in the Keychain. The public key is `publicKey.x963Representation` and the signature is `signature(for:).rawRepresentation`.
@@ -179,7 +180,7 @@ The iPhone app (an install registered as `ios`, tool prefix `iphone`; a hello th
 | Code | Meaning |
 |---|---|
 | 4000 | Replaced by a newer connection of the same install |
-| 4003 | Signed out: the install was revoked, removed by another of the home's devices, or is no longer bound to this home |
+| 4003 | Signed out: the install was revoked, signed itself out, was removed by another of the home's devices, or is no longer bound to this home |
 | 4401 | Re-verify: the install's device key was reset; connect again with a fresh proof |
 | 4400 | The hello named a device kind the brain doesn't know, or not the kind its install registered as |
 | 1013 | Too many hellos (rate limit, #108) |

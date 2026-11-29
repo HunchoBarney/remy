@@ -3,11 +3,15 @@ import ApplicationServices
 import Carbon.HIToolbox
 import os
 import RemyBuddy
+import SystemConfiguration
 
 @main
 @MainActor
 final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "app")
+    /// Home's Settings → Show Remy on screen, off.
+    private static let buddyHiddenKey = "buddy.hidden"
+    private static let signedOutKey = "account.signedOutHere"
     private static let pausedKey = "remy.paused"
 
     static func main() {
@@ -72,6 +76,15 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var listenItem = menuItem("Listen for “Hey Remy”", #selector(toggleListen))
     private lazy var recalibrateItem = menuItem("Recalibrate Eyes…", #selector(recalibrateEyes))
     private var paused = UserDefaults.standard.bool(forKey: RemyApp.pausedKey)
+    /// Signed out from Home's Settings: sign-in stays required, across relaunches, until this Mac signs in again.
+    private var signedOutHere: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.signedOutKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.signedOutKey) }
+    }
+    private let signOutIntent = SignOutIntent()
+    private static let signingOutMessage = "Finishing sign-out. Remy will ask you to sign in once it reaches its home."
+    /// Signed out or signing out: the microphone, the brain link and new work on this Mac stay closed.
+    private var held: Bool { signInProblem != nil || signOutIntent.pending }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.log.notice("launch mic=\(Permission.microphone.granted, privacy: .public) ax=\(Permission.accessibility.granted, privacy: .public) screen=\(Permission.screenRecording.granted, privacy: .public)")
@@ -157,7 +170,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buddy.onApprove = { [weak self] in self?.answer("Yes, go ahead.") }
         buddy.onDecline = { [weak self] in self?.answer("No, don't do that.") }
         buddy.onClick = { [weak self] in self?.home.window.show() }
-        buddy.show()
+        if !UserDefaults.standard.bool(forKey: Self.buddyHiddenKey) { buddy.show() }
         home.ask = { [weak self] id, text, receipt in self?.route(id: id, text: text, receipt: receipt) }
         home.answer = { [weak self] id, yes in self?.answer(yes ? "Yes, go ahead." : "No, don't do that.", id: id) }
         home.stop = { [weak self] run in
@@ -195,7 +208,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Task {
                 guard await self.tvPairing.handle(type, message) else { return }
                 self.home.settingsChanged()
-                if type == "tv.settings", !self.paused {
+                if type == "tv.settings", !self.paused, !self.held {
                     self.brain.stop()
                     self.brain.start()
                 }
@@ -207,7 +220,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard case .connected = state else { return }
             if !TVSettings(.standard).enabled {
                 UserDefaults.standard.set(true, forKey: "tv.enabled")
-                if !self.paused {
+                if !self.paused, !self.held {
                     self.brain.stop()
                     self.brain.start()
                 }
@@ -220,22 +233,63 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, on != self.paused else { return }
             self.togglePause()
         }
+        home.native = { [weak self] in
+            SettingsSnapshot(
+                mac: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "This Mac",
+                version: SettingsSnapshot.version(Bundle.main.infoDictionary ?? [:]),
+                login: OpenAtLogin.state,
+                crashReports: UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey),
+                floating: !UserDefaults.standard.bool(forKey: Self.buddyHiddenKey),
+                menuEvents: self?.nextEvent.on ?? true)
+        }
+        home.setNative = { [weak self] key, on in
+            guard let self else { return }
+            switch key {
+            case .login:
+                if OpenAtLogin.state == .approvalRequired { OpenAtLogin.openApprovalSettings() } else { try OpenAtLogin.set(on) }
+            case .crashReports: self.setCrashReports(on)
+            case .floating:
+                UserDefaults.standard.set(!on, forKey: Self.buddyHiddenKey)
+                if on { self.buddy.show() } else { self.buddy.hide() }
+            case .menuEvents: self.nextEvent.on = on
+            }
+        }
+        home.checkUpdates = { [weak self] in
+            guard let self, self.updates.available else { return false }
+            self.updates.checkForUpdates()
+            return true
+        }
+        home.exportLogs = { [weak self] in self?.diagnostics.exportLogs() }
+        home.signOut = { [weak self] in await self?.signOut() ?? .failed }
+        home.held = { [weak self] in self?.held ?? false }
+        home.remove = { Uninstaller.remove() }
         hotKey = HotKey(key: kVK_Space, modifiers: controlKey | optionKey) { [weak self] in self?.home.window.toggle() }
         Task { [weak self] in
-            var account = await Account.status()
-            guard let self, self.signInProblem == nil else { return }
-            if account.needsReplacement {
-                switch await Relink.recover() {
-                case .adopted: account = .signedIn
-                case .retry: account = .unknown
-                case .none:
-                    self.requireSignIn(account)
-                    return
-                }
+            guard let self else { return }
+            if self.signOutIntent.pending {
+                self.holdForSignOut()
+                await self.finishSignOut()
+            } else {
+                await self.setUp()
             }
-            if account == .signedOut { self.markSignInProblem(account) }
-            self.showSetup(account: account)
         }
+    }
+
+    private func setUp() async {
+        var account = await Account.status()
+        guard signInProblem == nil, !signOutIntent.pending else { return }
+        if account == .signedIn { signedOutHere = false } else if signedOutHere { account = .signedOut }
+        if account.needsReplacement {
+            switch await Relink.recover() {
+            case .adopted: account = .signedIn
+            case .retry: account = .unknown
+            case .none:
+                requireSignIn(account)
+                return
+            }
+        }
+        if account == .signedOut { markSignInProblem(account) }
+        showSetup(account: account)
     }
 
     private func showSetup(account: Account.Status) {
@@ -256,7 +310,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func startServices() {
-        guard started, !paused, signInProblem == nil else { return }
+        guard started, !paused, !held else { return }
         brain.start()
         startVoice()
     }
@@ -274,25 +328,25 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task {
             guard await Relink.runIfNeeded(code: { [weak self] in await self?.brain.relinkCode() }) else { return }
             brain.stop()
-            if !paused, signInProblem == nil { brain.start() }
+            if !paused, !held { brain.start() }
         }
     }
 
     private func signInAgain() {
-        guard signInProblem == nil, !checkingSignIn else { return }
+        guard !held, !checkingSignIn else { return }
         checkingSignIn = true
         Task {
             defer { checkingSignIn = false }
             switch await Relink.recover() {
             case .adopted:
                 brain.stop()
-                if !paused, signInProblem == nil { brain.start() }
+                if !paused, !held { brain.start() }
                 return
             case .retry: return
             case .none: break
             }
             let status = await Account.status()
-            guard signInProblem == nil, status.signInMessage != nil else { return }
+            guard !held, status.signInMessage != nil else { return }
             requireSignIn(status)
         }
     }
@@ -314,8 +368,61 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func clearSignInProblem() {
         signInProblem = nil
+        signedOutHere = false
+        home.accountChanged()
         recoveryItem.isHidden = true
         show(.idle)
+    }
+
+    /// Home's Settings → Sign Out. Remy holds the microphone, the brain link and local work closed from the first try; the
+    /// brain signs this Mac out and no other device, then its token goes and sign-in is required. When the answer is
+    /// unconfirmed, Remy stays held and asks again with the same token until it's certain, and only a definite refusal
+    /// lets it go on. Its device key stays, so its invite can sign it back in (docs/node-protocol.md).
+    private func signOut() async -> Account.SignOut {
+        guard !signOutIntent.pending else { return .unconfirmed }
+        holdForSignOut()
+        let result = await signOutIntent.begin()
+        switch result {
+        case .signedOut: signedOut()
+        case .unconfirmed: Task { await finishSignOut() }
+        case .ownerHome, .failed: await resumeAfterRefusedSignOut()
+        }
+        return result
+    }
+
+    /// Closes this Mac's own connection without a stop frame, so runs another device asked for go on; the brain stops this
+    /// install's own runs when it signs it out.
+    private func holdForSignOut() {
+        voice.disarm()
+        cancelLocalWork("You signed out before this request finished.")
+        brain.stop()
+        sentToBrain.removeAll()
+        local.removeAll()
+        show(.error(Self.signingOutMessage))
+    }
+
+    private func finishSignOut() async {
+        switch await signOutIntent.finish() {
+        case .signedOut: signedOut()
+        case .ownerHome, .failed:
+            Self.log.error("sign-out refused after an unconfirmed try")
+            await resumeAfterRefusedSignOut()
+            show(.error("Remy couldn't sign out. Try again in Settings."))
+        case .unconfirmed: break
+        }
+    }
+
+    private func resumeAfterRefusedSignOut() async {
+        if started { startServices() } else { await setUp() }
+    }
+
+    /// The signed-out hold is on disk before the intent goes, so no relaunch in between starts this Mac as signed in.
+    private func signedOut() {
+        Services.forgetInstallToken()
+        signedOutHere = true
+        signOutIntent.end()
+        home.accountChanged()
+        requireSignIn(.signedOut)
     }
 
     @objc private func recoverSignIn() {
@@ -336,6 +443,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @discardableResult
     private func startVoice(allowSpeechAuthorization: Bool = false) -> String? {
         guard !paused else { return "Resume Remy to talk." }
+        guard !signOutIntent.pending else { return Self.signingOutMessage }
         guard signInProblem == nil else { return "Sign in to talk to Remy." }
         guard wake.on else {
             show(.idle)
@@ -368,7 +476,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refreshVoicePermission() {
-        guard started, !paused, wake.on, signInProblem == nil else { return }
+        guard started, !paused, wake.on, !held else { return }
         guard voice.armed != Permission.microphone.granted else { return }
         startVoice()
     }
@@ -385,12 +493,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let state = buddy.state
         let standby = if !wake.on { "Not listening" } else if let standbyIssue { standbyIssue } else if started { "Say “Hey Remy”" } else { "Starting…" }
         statusLine.title = if paused { "Paused" }
+            else if signOutIntent.pending { "Signing out…" }
             else if signInProblem != nil { "Sign-in needed" }
             else if case .idle = state { standby }
             else if case .error = state, wake.on, let standbyIssue { standbyIssue }
             else { state.menuLine }
         connectionLine.title = hasConnected ? "Reconnecting…" : "Connecting…"
-        connectionLine.isHidden = paused || !started || brain.connected || signInProblem != nil
+        connectionLine.isHidden = paused || !started || brain.connected || held
     }
 
     private func buildMenu() {
@@ -479,11 +588,16 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.activate()
             alert.runModal()
         }
+        home.settingsChanged()
     }
 
     @objc private func toggleCrashReports() {
+        setCrashReports(!UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey))
+        home.settingsChanged()
+    }
+
+    private func setCrashReports(_ on: Bool) {
         let defaults = UserDefaults.standard
-        let on = !defaults.bool(forKey: CrashReportUploader.consentKey)
         defaults.set(on, forKey: CrashReportUploader.consentKey)
         if !on { defaults.removeObject(forKey: CrashReportUploader.installKey) }
     }
@@ -513,21 +627,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             voice.disarm()
             place.stop()
             eyes.pause()
-            LocalConsent.shared.clear()
-            laneGeneration += 1
-            windowLaneGeneration &+= 1
-            minimizedWindow = nil
-            let pending = laneTasks
-            laneTasks.removeAll()
-            for (id, lane) in pending {
-                lane.cancel()
-                home.replied(id: id, text: "Remy paused before this request finished.", state: "error", onMac: true)
-            }
-            tools.stopLocalWork()
+            cancelLocalWork("Remy paused before this request finished.")
             brain.stop(pausing: true)
             sentToBrain.removeAll()
             local.removeAll()
             show(.idle)
+        } else if signOutIntent.pending {
+            show(.error(Self.signingOutMessage))
         } else if let message = signInMessage {
             show(.error(message))
             recoverSignIn()
@@ -535,6 +641,21 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             startServices()
             refreshMenuStatus()
         }
+    }
+
+    /// Stops every request running on this Mac, telling Home why.
+    private func cancelLocalWork(_ why: String) {
+        LocalConsent.shared.clear()
+        laneGeneration += 1
+        windowLaneGeneration &+= 1
+        minimizedWindow = nil
+        let pending = laneTasks
+        laneTasks.removeAll()
+        for (id, lane) in pending {
+            lane.cancel()
+            home.replied(id: id, text: why, state: "error", onMac: true)
+        }
+        tools.stopLocalWork()
     }
 
     private func refreshPauseMenu() {
@@ -557,7 +678,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         voice.disarm()
-        if signInMessage == nil { show(.idle) }
+        if !held { show(.idle) }
     }
 
     /// The subtitle says why the mic dot is on, or how to reach Remy without it.
@@ -617,6 +738,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func route(id: String, text: String, lookingAt: Any? = nil, aside: String = "", speech: SpeechTrust? = nil, receipt: Bool = false) {
         guard !paused else { return }
         home.requested(id: id, text: text)
+        guard !held else {
+            home.replied(id: id, text: signOutIntent.pending ? Self.signingOutMessage : "Sign in to Remy to ask.", state: "error", onMac: true)
+            return
+        }
         guard let command = LaneCommand.match(text, scrolling: tools.scrolling, canRestoreMinimized: restorableWindow != nil, app: appNamed) else {
             windowLaneGeneration &+= 1
             minimizedWindow = nil
@@ -659,7 +784,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// for his "stop". Its id never goes to the brain, so no brain reply
     /// comes back for it.
     private func runOnMac(id: String, text: String) async -> LocalVoiceResult {
-        guard !Task.isCancelled, !paused,
+        guard !Task.isCancelled, !paused, !held,
               let command = LaneCommand.match(text, scrolling: tools.scrolling, canRestoreMinimized: restorableWindow != nil, app: appNamed) else { return .retryInLive }
         if case .keepScrolling = command { return .retryInLive }
         let (result, said) = await runLane(command, id: id, text: text, window: beginWindowLane(), shown: false)

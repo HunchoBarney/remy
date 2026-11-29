@@ -7,7 +7,19 @@ import EventKit
 /// prompts, and it hides when nothing starts within the hour.
 @MainActor
 final class NextEventItem: NSObject {
+    static let hiddenKey = "nextEvent.hidden"
     var openHome: (() -> Void)?
+
+    /// Off keeps it hidden: Home's Settings → Next event in the menu bar, for sharing a screen.
+    var on: Bool {
+        get { !defaults.bool(forKey: Self.hiddenKey) }
+        set {
+            defaults.set(!newValue, forKey: Self.hiddenKey)
+            refresh()
+        }
+    }
+
+    private let defaults: UserDefaults
 
     private let store = EKEventStore()
     private var item: NSStatusItem?
@@ -21,6 +33,11 @@ final class NextEventItem: NSObject {
         return formatter
     }()
 
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        super.init()
+    }
+
     func start() {
         observer = NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: store, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
@@ -33,7 +50,7 @@ final class NextEventItem: NSObject {
 
     private func refresh() {
         let now = Date()
-        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return hide() }
+        guard on, EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return hide() }
         let midnight = Calendar.current.startOfDay(for: now).addingTimeInterval(86_400)
         let today = store.events(matching: store.predicateForEvents(withStart: now, end: midnight, calendars: nil))
             .filter { !$0.isAllDay && $0.endDate > now }

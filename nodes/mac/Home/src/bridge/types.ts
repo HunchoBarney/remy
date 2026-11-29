@@ -82,7 +82,12 @@ export interface Tv { name: string; host: string; brand?: TvBrand }
 export interface TvSettings { on: boolean; tv?: Tv }
 /** Where a pairing is. The native side keeps re-checking through needs_debugging and waiting_for_allow, so each moves on by itself. */
 export type TvPairState = "connecting" | "needs_debugging" | "waiting_for_allow" | "needs_code" | "connected" | "failed"
-export interface Settings { hotkey: string; apps: AppPermission[]; wake?: { on: boolean }; eyes?: EyesSettings; tv?: TvSettings }
+export interface Account { name: string; home: string; mac: string }
+/** The installed build and the last update check. */
+export interface AppVersion { version: string; build: string }
+export type SettingKey = "login" | "crash_reports" | "floating" | "menu_events"
+/** login is "approval" while macOS still waits for the person's OK in Login Items, and "unavailable" when this copy can't be added. */
+export interface Settings { hotkey: string; apps: AppPermission[]; wake?: { on: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean }
 export type PlanId = "trial" | "standard" | "pro" | "max"
 export type BillingPlan = "remy" | "pro" | "max"
 export type BillingAction = "checkout" | "portal" | "site"
@@ -200,6 +205,11 @@ export type NodeOut =
   | { type: "quick.remove"; id: string; text: string }
   | { type: "pause"; id: string; on: boolean }
   | { type: "wake.settings"; id: string; on: boolean }
+  | { type: "settings.set"; id: string; key: SettingKey; on: boolean }
+  | { type: "update.check"; id: string }
+  | { type: "logs.export"; id: string }
+  | { type: "account.sign_out"; id: string; invite?: boolean }
+  | { type: "remy.remove"; id: string }
   | { type: "eyes.settings"; id: string; on: boolean }
   | { type: "eyes.calibrate"; id: string }
   | { type: "tv.settings"; id: string; on: boolean }

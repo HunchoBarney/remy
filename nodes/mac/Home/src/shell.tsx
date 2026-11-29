@@ -18,7 +18,7 @@ import { Chat } from "@/views/chat"
 import { Memory } from "@/views/memory"
 import { DevicesView } from "@/views/devices"
 import { Activity } from "@/views/activity"
-import { SettingsView } from "@/views/settings"
+import { type SettingsSection, SettingsView } from "@/views/settings"
 import { FeedbackDialog } from "@/components/feedback"
 import { DetailHost } from "@/components/details"
 import { PlanEvents } from "@/components/plan-sheet"
@@ -102,7 +102,7 @@ function useMotions(reduce: boolean) {
   }
 }
 
-function Sidebar({ view, go, native, collapsed }: { view: View; go: (view: View) => void; native: boolean; collapsed: boolean }) {
+function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (view: View) => void; openApps: () => void; native: boolean; collapsed: boolean }) {
   const client = useClient()
   const { tasks, feed, confirms } = useRemyState()
   const m = useMotions(Boolean(useReducedMotionConfig()))
@@ -152,7 +152,7 @@ function Sidebar({ view, go, native, collapsed }: { view: View; go: (view: View)
       <div className="mt-auto p-2">
         <AnimatePresence mode="wait" initial={false}>
           <motion.div key={collapsed ? "rail" : "full"} initial={{ opacity: 0 }} animate={{ opacity: 1, transition: m.show }} exit={{ opacity: 0, transition: m.hide }} className={cn(collapsed ? "flex flex-col items-center" : "w-[196px]")}>
-            <Status onApps={() => go("settings")} compact={collapsed} />
+            <Status onApps={openApps} compact={collapsed} />
           </motion.div>
         </AnimatePresence>
       </div>
@@ -167,6 +167,12 @@ export function Shell({ native }: { native: boolean }) {
   const { learning, connection, loaded, link, quick, settings, paused } = useRemyState()
   const { resolvedTheme, setTheme } = useTheme()
   const [view, setView] = useState<View>("home")
+  const [settingsOpen, setSettingsOpen] = useState<{ section?: SettingsSection; n: number }>({ n: 0 })
+  const openSettings = (section?: SettingsSection) => {
+    if (section) setSettingsOpen(({ n }) => ({ section, n: n + 1 }))
+    setView("settings")
+  }
+  useEffect(() => { if (view !== "settings") setSettingsOpen(({ n }) => ({ n })) }, [view])
   const [root, setRoot] = useState<HTMLElement | null>(null)
   const [palette, setPalette] = useState(false)
   const [feedback, setFeedback] = useState(false)
@@ -178,7 +184,7 @@ export function Shell({ native }: { native: boolean }) {
     if (!native) return
     const navigate = (event: Event) => {
       const { detail } = event as CustomEvent<{ type: "navigate"; view: View; section?: string }>
-      if (detail?.type === "navigate" && detail.view === "settings") setView("settings")
+      if (detail?.type === "navigate" && detail.view === "settings") openSettings(detail.section as SettingsSection | undefined)
     }
     window.addEventListener("remy:navigate", navigate)
     return () => window.removeEventListener("remy:navigate", navigate)
@@ -216,8 +222,8 @@ export function Shell({ native }: { native: boolean }) {
 
   return (
     <div ref={setRoot} className="relative isolate flex h-full min-h-0 bg-background text-foreground">
-      {(view === "home" || view === "devices") && <HomeDither />}
-      <Sidebar view={view} go={setView} native={native} collapsed={sidebar.collapsed} />
+      {(view === "home" || view === "devices" || view === "settings") && <HomeDither calm={view === "settings"} />}
+      <Sidebar view={view} go={setView} openApps={() => openSettings("apps")} native={native} collapsed={sidebar.collapsed} />
       {!native && (
         <span className="pointer-events-none absolute top-5 left-4 z-20 flex gap-2" aria-hidden>
           <span className="size-3 rounded-full bg-[#FF5F57] shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.12)]" />
@@ -254,7 +260,7 @@ export function Shell({ native }: { native: boolean }) {
               key={view}
               className={cn("absolute inset-0", view === "chat" ? "flex flex-col" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
-              {view === "home" && <Home go={setView} />}
+              {view === "home" && <Home go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
               {view === "calendar" && <CalendarView />}
               {view === "tasks" && <Tasks />}
               {view === "inbox" && <InboxView />}
@@ -262,7 +268,7 @@ export function Shell({ native }: { native: boolean }) {
               {view === "devices" && <DevicesView />}
               {view === "memory" && <Memory />}
               {view === "activity" && <Activity />}
-              {view === "settings" && <SettingsView go={setView} />}
+              {view === "settings" && <SettingsView key={settingsOpen.n} section={settingsOpen.section} go={setView} />}
             </div>
         </div>
       </main>

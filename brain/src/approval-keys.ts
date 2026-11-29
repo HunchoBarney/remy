@@ -203,12 +203,14 @@ export class ApprovalKeys {
    * trusted one, which keeps approving until the new key is trusted. Null when the algorithm, key or signature is wrong, or
    * the key is the install's device key.
    */
-  async hold(install: string, home: string, nonce: string, sent: { alg: unknown; key: unknown; signature: unknown }, deviceKey: string | null, now = Date.now()): Promise<PendingKey | null> {
+  async hold(install: string, home: string, nonce: string, sent: { alg: unknown; key: unknown; signature: unknown }, deviceKey: string | null, now = Date.now(), eligible = () => true): Promise<PendingKey | null> {
     const { alg, key, signature } = sent;
     if (!APPROVAL_ALGS.includes(alg as ApprovalAlg) || typeof key !== "string" || typeof signature !== "string") return null;
     if (!(await verifyApproval(alg as ApprovalAlg, key, signature, registerMessage(nonce, install, alg as ApprovalAlg, key)))) return null;
     if (await sameAsDeviceKey(alg as ApprovalAlg, key, deviceKey)) return null;
-    this.sql.exec("INSERT OR REPLACE INTO approval_pending (install, home, alg, key, key_sha, at) VALUES (?, ?, ?, ?, ?, ?)", install, home, alg as string, key, await sha256(key), now);
+    const keySha = await sha256(key);
+    if (!eligible()) return null;
+    this.sql.exec("INSERT OR REPLACE INTO approval_pending (install, home, alg, key, key_sha, at) VALUES (?, ?, ?, ?, ?, ?)", install, home, alg as string, key, keySha, now);
     console.log(JSON.stringify({ event: "approval_key_pending", install: install.slice(0, 12), alg }));
     return this.pending(install, now);
   }
@@ -228,7 +230,7 @@ export class ApprovalKeys {
    * Trusts another install's pending key in the same home on the word of `endorser`, whose own trusted key signs the
    * endorsement over a live endorse nonce: a person's yes on a device the home already trusts. Null otherwise.
    */
-  async endorse(endorser: string, home: string, sent: { install: unknown; key_sha256: unknown; nonce: unknown; signature: unknown }, now = Date.now()): Promise<TrustedKey | null> {
+  async endorse(endorser: string, home: string, sent: { install: unknown; key_sha256: unknown; nonce: unknown; signature: unknown }, now = Date.now(), eligible = () => true): Promise<TrustedKey | null> {
     const { install, key_sha256: keySha, nonce, signature } = sent;
     if (!this.spend(endorser, "endorse", nonce, now)) return null;
     if (typeof install !== "string" || typeof keySha !== "string" || typeof signature !== "string" || install === endorser) return null;
@@ -236,6 +238,7 @@ export class ApprovalKeys {
     const theirs = this.pending(install, now);
     if (!mine || theirs?.home !== home || theirs.keySha !== keySha) return null;
     if (!(await verifyApproval(mine.alg, mine.key, signature, endorseMessage(nonce as string, endorser, install, keySha)))) return null;
+    if (!eligible()) return null;
     return this.trust(install, keySha, endorser, now);
   }
 

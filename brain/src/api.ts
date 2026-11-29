@@ -33,6 +33,12 @@ export interface ApiDeps {
   usage?(): unknown;
   /** Signs out the nodes connected to a revoked account's home. */
   signOut?(home: string): Promise<void>;
+  /** Closes one install's sockets in its home (4003) after it signed itself out, and drops its push token and tools there. */
+  installSignedOut?(home: string, install: string): Promise<void>;
+  /** Whether a Mac may sign itself out (ACCOUNT_SIGN_OUT = "on"); off, the route signs nothing out. */
+  signOutEnabled?: boolean;
+  /** Has the Directory's alarm finish sign-outs that are still pending (finishSignOut) in a minute. */
+  retrySignOuts?(): Promise<void>;
   /** Tells a home that bind-owner added an install to it, of the kind it was registered as if any. */
   added?(home: string, install: string, kind: Kind | null): Promise<void>;
   /** Device links (src/links.ts): a 6-character code a signed-in device minted, redeemed where an invite would be. */
@@ -92,8 +98,9 @@ const ROOT_MS = 2 * 60 * 1000;
  * home isn't rooted again by a code, so its key stays pending for his passkey. Each root is announced to the home.
  */
 async function rootApproval(deps: ApiDeps, install: string, home: string, nonce: string, sent: Record<string, unknown>): Promise<"trusted" | "pending" | "invalid"> {
-  const held = await deps.approvals.hold(install, home, nonce, { alg: sent.alg, key: sent.key, signature: sent.signature }, deps.devices.key(install));
-  if (!held) return "invalid";
+  const eligible = () => !deps.accounts.retired(install);
+  const held = await deps.approvals.hold(install, home, nonce, { alg: sent.alg, key: sent.key, signature: sent.signature }, deps.devices.key(install), Date.now(), eligible);
+  if (!held || !eligible()) return "invalid";
   if (deps.approvals.rooted(home) || deps.approvals.locked(home) || !deps.approvals.trust(install, held.keySha, home === OWNER ? "owner_code" : "redeem")) return "pending";
   await notice(deps, home, `A new device can now approve purchases in your home (key ${fingerprint(held.keySha)}). If that wasn't you, remove it in Remy.`);
   return "trusted";
@@ -160,6 +167,29 @@ export function relinkOpen(until: string | undefined, keysRequired = false, now 
   return !keysRequired && cutoff > now && cutoff <= now + 7 * 86_400_000;
 }
 
+/**
+ * Finishes an install's own sign-out once its token is revoked, revoking it first when `revoked` is false (an alarm
+ * resuming one whose request didn't finish). Each step is safe to run again, and the sign-out is dropped only once its
+ * home has closed the install's sockets; false while it's still pending.
+ */
+export async function finishSignOut(deps: ApiDeps, install: string, revoked = false): Promise<boolean> {
+  const pending = deps.accounts.signingOut(install);
+  if (!pending) return true;
+  if (!revoked && (!deps.admission || (await revokeSigningOut(deps.admission, deps.accounts, install)) !== "revoked")) return false;
+  deps.accounts.leave(install);
+  deps.devices.forget([install]);
+  await dropApprovals(deps, [install]);
+  try {
+    await deps.installSignedOut?.(pending.home, install);
+  } catch {
+    console.error(JSON.stringify({ event: "sign_out_close_failed", install: install.slice(0, 12) }));
+    return false;
+  }
+  deps.accounts.signedOut(install);
+  console.log(JSON.stringify({ event: "account_signed_out", install: install.slice(0, 12) }));
+  return true;
+}
+
 /** Drops installs' approval keys, and tells the owner's devices when that locked his home. */
 async function dropApprovals(deps: ApiDeps, installs: string[]): Promise<void> {
   if (deps.approvals.forget(installs)) await notice(deps, OWNER, "Your home's last approval key was removed. Until you trust a device with your dashboard passkey, no new device can approve purchases.");
@@ -221,6 +251,24 @@ function grantFor(deps: ApiDeps, home: string | null): Grant {
   return { tier, plan, trialEndsAt: plan && account ? deps.trialEndsOf?.(account) ?? null : null, account };
 }
 
+const revoking = new WeakMap<Accounts, Map<string, Promise<"revoked" | "refused" | "unknown">>>();
+
+/**
+ * Revokes a signing-out install's token, one call at a time: its own request and the alarm share a call in flight, so
+ * one can't report a refusal while the other's revoke may still commit. "unknown" when the reply was lost.
+ */
+function revokeSigningOut(admission: InstallAdmin, accounts: Accounts, install: string): Promise<"revoked" | "refused" | "unknown"> {
+  let flights = revoking.get(accounts);
+  if (!flights) revoking.set(accounts, flights = new Map());
+  const flying = flights.get(install);
+  if (flying) return flying;
+  const flight = admission.revoke({ tokenHash: install })
+    .then((state) => (state.ok || state.error === "unknown_install" ? "revoked" as const : "refused" as const), () => "unknown" as const)
+    .finally(() => flights.delete(install));
+  flights.set(install, flight);
+  return flight;
+}
+
 /** Revokes installs at jarvis-keys by their hashes; how many it couldn't. One jarvis-keys never had counts as revoked. */
 export async function revokeAll(admission: InstallAdmin | undefined, installs: string[]): Promise<number> {
   if (!admission) return 0;
@@ -270,7 +318,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   const { pathname } = new URL(request.url);
   const method = request.method;
   const route = `${method} ${pathname}`;
-  if (!["GET /v1/account", "POST /v1/account/redeem", "POST /v1/device/challenge", "POST /v1/feedback", "POST /v1/crash-reports"].includes(route)) return null;
+  if (!["GET /v1/account", "POST /v1/account/sign-out", "POST /v1/account/redeem", "POST /v1/device/challenge", "POST /v1/feedback", "POST /v1/crash-reports"].includes(route)) return null;
   const token = bearer(request);
   if (!INSTALL_TOKEN.test(token)) return error(401, "unknown_install");
   const install = await sha256(token);
@@ -287,6 +335,36 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
     case "GET /v1/account": {
       const account = deps.accounts.account(install);
       return account ? json({ account, device_key: deps.devices.key(install) ? "registered" : "none" }) : error(404, "no_account");
+    }
+    case "POST /v1/account/sign-out": {
+      if (deps.accounts.signingOut(install)) return error(409, "signing_out");
+      if (!deps.signOutEnabled) return error(404, "not_found");
+      if (!deps.admission || !deps.retrySignOuts) return error(503, "unavailable");
+      const home = deps.accounts.home(install);
+      if (!home || !deps.accounts.account(install)) return error(403, "no_account");
+      if (home === OWNER) return error(409, "owner_home");
+      const checked = await deps.devices.check(install, "sign_out", sentProof(request), deps.deviceKeysRequired ?? false);
+      if ("refused" in checked) return error(401, checked.refused);
+      if (deps.accounts.home(install) !== home || !deps.accounts.account(install)) return error(403, "no_account");
+      if (!deps.accounts.beginSignOut(install, deps.devices.key(install))) return error(409, "signing_out");
+      try {
+        await deps.retrySignOuts();
+      } catch {
+        deps.accounts.abandonSignOut(install);
+        console.error(JSON.stringify({ event: "sign_out_retry_unscheduled", install: install.slice(0, 12) }));
+        return error(503, "unavailable");
+      }
+      const revoked = await revokeSigningOut(deps.admission, deps.accounts, install);
+      if (revoked === "unknown") {
+        console.error(JSON.stringify({ event: "sign_out_revoke_unknown", install: install.slice(0, 12) }));
+        return error(503, "unavailable");
+      }
+      if (revoked === "refused") {
+        deps.accounts.abandonSignOut(install);
+        return error(502, "keys_unavailable");
+      }
+      await finishSignOut(deps, install, true);
+      return json({ signed_out: true });
     }
     case "POST /v1/account/redeem": {
       const body = await readJSON(request, JSON_BYTES);
@@ -313,7 +391,8 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
           if ("waiting" in claimed) {
             const sent = claimed.ask && body.approval_key && typeof body.approval_key === "object" ? body.approval_key as Record<string, unknown> : undefined;
             const held = sent && claimed.ask
-              ? await deps.approvals.hold(install, claimed.ask.home, (sentProof(request).proof ?? "").split(".")[0], { alg: sent.alg, key: sent.key, signature: sent.signature }, deviceKey)
+              ? await deps.approvals.hold(install, claimed.ask.home, (sentProof(request).proof ?? "").split(".")[0], { alg: sent.alg, key: sent.key, signature: sent.signature }, deviceKey,
+                Date.now(), () => !deps.accounts.retired(install) && !deps.accounts.retired(claimed.ask!.by))
               : undefined;
             if (claimed.ask) await Promise.resolve(deps.askJoin?.(claimed.ask)).catch(() => console.error(JSON.stringify({ event: "join_ask_failed" })));
             return json({ waiting: true, expires_at: claimed.expires, fingerprint: claimed.fingerprint, ...(sent ? { approval_key: held ? "pending" : "invalid" } : {}) }, 202);
@@ -329,7 +408,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       if (needsRegisteredProof) return error(401, "device_key_required");
       let claimed = false;
       const claim = () => !key || !fresh || (claimed = deps.devices.register(install, key));
-      const redeemed = await deps.accounts.redeem(install, code, Date.now(), claim);
+      const redeemed = await deps.accounts.redeem(install, code, Date.now(), claim, key);
       if (!("account" in redeemed)) return error(redeemed.status, redeemed.error);
       const moved = deps.accounts.relinkRefusal(install);
       if (moved) return error(moved.status, moved.error);

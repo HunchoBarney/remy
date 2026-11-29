@@ -35,7 +35,7 @@ function useAwake() {
  * live effect fades in once the window is idle. It draws at most 12 frames a second, stops while the window is hidden
  * or in the background, and stays still under Reduce Motion.
  */
-export function HomeDither({ still, theme: forced, scale = 3.2 }: { still?: boolean; theme?: "light" | "dark"; scale?: number }) {
+export function HomeDither({ still, calm, theme: forced, scale = 3.2 }: { still?: boolean; calm?: boolean; theme?: "light" | "dark"; scale?: number }) {
   const reduce = Boolean(useReducedMotionConfig())
   const awake = useAwake()
   const { resolvedTheme } = useTheme()
@@ -55,7 +55,7 @@ export function HomeDither({ still, theme: forced, scale = 3.2 }: { still?: bool
     return () => cancelAnimationFrame(id)
   }, [on])
   return (
-    <div aria-hidden className="home-dither" data-live={(live && !reduce) || undefined} data-theme={theme}>
+    <div aria-hidden className="home-dither" data-live={(live && !reduce) || undefined} data-calm={calm || undefined} data-theme={theme}>
       <div className={cn("home-dither-band", still && "home-dither-raw")}>
       {((on && !reduce) || still) && (
         <Suspense fallback={null}>

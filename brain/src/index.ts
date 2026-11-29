@@ -17,7 +17,7 @@ import { ApprovalKeys, fingerprint } from "./approval-keys.ts";
 import { billingAccounts, billingAction, billingEnabled, BillingHandoffs, type BillingAction, type BillingResult, billingSession, billingSite, type BillingView, fetchBilling, type Offer } from "./billing.ts";
 import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
 import { OwnerPasskeys } from "./passkeys.ts";
-import { admin, type AdminVia, api, type ApiDeps, relinkOpen, revokeAll } from "./api.ts";
+import { admin, type AdminVia, api, type ApiDeps, finishSignOut, relinkOpen, revokeAll } from "./api.ts";
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
@@ -72,6 +72,8 @@ interface Env extends KeysEnv, BrainEnv, PushEnv {
   ADMIN_RATE?: { limit(options: { key: string }): Promise<{ success: boolean }> };
   /** "on" lets the dashboard put a Mac in the owner's home (owner-code, bind-owner); set it only for that, then unset it. */
   ADMIN_OWNER_GRANT?: string;
+  /** "on" lets a Mac sign itself out (POST /v1/account/sign-out) and shows Sign Out in its Settings; off by default. */
+  ACCOUNT_SIGN_OUT?: string;
   /** "on" lets a locked owner's home with no passkey add one, for 30 minutes from the first add (src/approval-keys.ts). */
   APPROVAL_RECOVERY?: string;
   /** Eye tracking for testers: unset (owner only), "windows", or "buttons". */
@@ -282,6 +284,8 @@ const MEMORY_PAGE = 200;
 const CALENDAR_DAYS = 7;
 /** How often the Directory drops request rollups past their 30 days. */
 const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000;
+/** How soon the Directory's alarm retries a sign-out that didn't finish. */
+const SIGN_OUT_RETRY_MS = 60 * 1000;
 /** A run with no finished step for this long is shown as stuck. */
 const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
@@ -309,7 +313,7 @@ const RATES = { window: { burst: 60, perMinute: 60 }, request: { burst: 10, perM
 export const CONTESTED_YES = "Two questions were waiting, so I didn't guess which one that yes was for. Tell me again what you'd like me to do.";
 /** What a node hears when it sends faster than RATES. */
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
-const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
+const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/sign-out$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
 /** The rate limiter's key for a caller: its IPv4 address, or the /64 its IPv6 address is in, since one client holds a whole /64. */
 export function limitKey(ip: string): string {
   const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
@@ -524,7 +528,8 @@ export class Directory extends DurableObject<Env> {
     if (!decided) return null;
     const pending = allowed && endorse ? this.approvals.pending(decided.install) : null;
     const endorsed = pending?.home === decided.home
-      && (await this.approvals.endorse(by, decided.home, { install: decided.install, key_sha256: pending.keySha, nonce: endorse!.nonce, signature: endorse!.signature })) !== null;
+      && (await this.approvals.endorse(by, decided.home, { install: decided.install, key_sha256: pending.keySha, nonce: endorse!.nonce, signature: endorse!.signature },
+        Date.now(), () => !this.accounts.retired(decided.install) && !this.accounts.retired(by))) !== null;
     return { ...decided, endorsed };
   }
 
@@ -644,9 +649,17 @@ export class Directory extends DurableObject<Env> {
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + PRUNE_EVERY_MS);
   }
 
-  /** Once a day while any request rollup is kept, drops what is past its 30 days (src/requests.ts). */
+  /**
+   * Once a day while any request rollup is kept, drops what is past its 30 days (src/requests.ts); and every minute while
+   * a Mac's sign-out hasn't finished, finishes it (src/api.ts finishSignOut).
+   */
   async alarm(): Promise<void> {
-    if (this.requests.prune()) await this.ctx.storage.setAlarm(Date.now() + PRUNE_EVERY_MS);
+    const deps = this.deps();
+    let pending = false;
+    for (const install of this.accounts.signOuts()) if (!(await finishSignOut(deps, install))) pending = true;
+    if (this.accounts.signOuts().length) pending = true;
+    const kept = this.requests.prune();
+    if (pending || kept) await this.ctx.storage.setAlarm(Date.now() + (pending ? SIGN_OUT_RETRY_MS : PRUNE_EVERY_MS));
   }
 
   milestone(home: string, kind: Milestone): void {
@@ -675,6 +688,7 @@ export class Directory extends DurableObject<Env> {
       inbox: this.inbox,
       cliToken: this.env.CLI_TOKEN,
       ownerGrant: this.env.ADMIN_OWNER_GRANT === "on",
+      signOutEnabled: this.env.ACCOUNT_SIGN_OUT === "on",
       approvalRecovery: this.env.APPROVAL_RECOVERY === "on",
       usage: () => this.spend.usage(caps(this.env)),
       admission: this.env.KEYS_ADMIN,
@@ -682,6 +696,11 @@ export class Directory extends DurableObject<Env> {
       signOut: async (home) => { await this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(); },
       added: (home, install, kind) => this.env.HOME.get(this.env.HOME.idFromName(home)).deviceAdded(install, kind),
       reverify: (home, install, retired) => this.env.HOME.get(this.env.HOME.idFromName(home)).reverify(install, retired),
+      installSignedOut: (home, install) => this.env.HOME.get(this.env.HOME.idFromName(home)).installSignedOut(install),
+      retrySignOuts: async () => {
+        const at = await this.ctx.storage.getAlarm();
+        if (at === null || at > Date.now() + SIGN_OUT_RETRY_MS) await this.ctx.storage.setAlarm(Date.now() + SIGN_OUT_RETRY_MS);
+      },
       links: this.links,
       askJoin: (ask) => this.env.HOME.get(this.env.HOME.idFromName(ask.home)).joinAsk(this.offer(ask)),
       setPlan: (id, plan) => {
@@ -1067,6 +1086,26 @@ export class Home extends DurableObject<Env> {
     return this.screenSweep();
   }
 
+  /**
+   * One of the home's installs signed itself out (POST /v1/account/sign-out): it's retired at this home's door first, so an
+   * upgrade the Worker already let through is refused, then its sockets close with 4003, its runs stop, and its push
+   * token, tools and last-seen entry go, as when another device removes it.
+   */
+  async installSignedOut(node: string): Promise<void> {
+    await this.ctx.storage.put(`retiredNode:${node}`, true);
+    for (const ws of this.ctx.getWebSockets()) {
+      if (attached(ws).node !== node) continue;
+      this.dropped(ws);
+      await this.signedOut(ws);
+    }
+    for (const run of this.runs.values()) if (run.node === node) run.turn.abort.abort();
+    const { [node]: _gone, ...kept } = (await this.ctx.storage.get<Record<string, Seen>>(NODES_SEEN)) ?? {};
+    await this.ctx.storage.put(NODES_SEEN, kept);
+    await this.ctx.storage.delete([toolsKey(node), pushKey(node)]);
+    await this.pushDevices();
+    await this.screenSweep();
+  }
+
   /** Signs one connection out (4003): its install's push token goes, every run its install asked for stops (an iPhone's from a socket already gone too), and its screens end. */
   private async signedOut(ws: WebSocket): Promise<void> {
     const { conn, node } = attached(ws);
@@ -1279,7 +1318,7 @@ export class Home extends DurableObject<Env> {
         ws.send(JSON.stringify({ type: "ready" }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         const billing = this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && billingAccounts(this.env).includes(before.home ?? "");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
