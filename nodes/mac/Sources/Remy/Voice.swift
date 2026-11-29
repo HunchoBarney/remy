@@ -33,8 +33,8 @@ final class Voice {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "voice")
     static let name = "Remy"
     /// This long with no word to or from Remy, the session stops hearing the room; the wake word takes over.
-    private static let listenFor: TimeInterval = 25
-    /// This long after the person last spoke to Remy, the session closes.
+    private static let listenFor: TimeInterval = 15
+    /// Close after this much total quiet, including the warm, locally gated interval.
     private static let standbyFor: TimeInterval = 20
     /// Said to someone else in the room: Live closes at once.
     private static let dismissals = ["not talking to you", "wasn't talking to you", "talking to someone else"]
@@ -512,7 +512,7 @@ final class Voice {
 
     /// After `listenFor` with no word to or from Remy the session stops hearing
     /// the room and the wake word takes over. It stays connected in Standby
-    /// until `standbyFor` after the person last spoke to Remy, so the next
+    /// until `standbyFor` of total quiet, so the next
     /// "Hey Remy" needs no new connection, unless it heard speech that wasn't
     /// for Remy in the meantime (a TV, people talking): then it closes now.
     private func closeIfIdle() {
