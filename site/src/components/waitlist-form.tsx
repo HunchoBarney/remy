@@ -113,7 +113,7 @@ export function WaitlistForm({ source }: { source: string }) {
           disabled={status === "sending"}
           className="pressable h-12 shrink-0 rounded-full bg-accent px-6 text-[15px] font-medium text-accent-fg hover:opacity-85 disabled:opacity-60"
         >
-          {status === "sending" ? "Sending…" : "Request an invite"}
+          {status === "sending" ? "Sending…" : "Request a beta invite"}
         </button>
       </div>
       <div className="wl-more" data-open={asking || undefined} inert={!asking}>

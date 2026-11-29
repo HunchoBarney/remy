@@ -16,6 +16,11 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import {
+  HomeProductShot,
+  landingShotPreloads,
+  landingShotSizes,
+} from "@/components/home-product-shot";
 import { type Demo, ScrollDemos } from "@/components/home/scroll-demos";
 import { FocusBeam } from "@/components/focus-beam";
 import { LaunchWaitlist } from "@/components/launch-waitlist";
@@ -28,6 +33,7 @@ import {
 import { Marquee } from "@/components/ui/marquee";
 import { WaitlistForm } from "@/components/waitlist-form";
 import { faqs } from "@/lib/content";
+import { devices } from "@/lib/devices";
 import {
   buildPageSeo,
   buildSoftwareApplicationJsonLd,
@@ -35,23 +41,25 @@ import {
 } from "@/lib/seo";
 import { siteConfig } from "@/site.config";
 import homeCss from "@/styles/home.css?url";
-
-const launchHeadline = "Remy runs your computers for you. Just say it.";
+const launchHeadline = "Three screens. Zero hands.";
 const launchSubhead =
-  'Say "Hey Remy" and it does the job on your Mac, in the background. It asks before it sends, deletes or buys anything. Windows PC and Fire TV are coming next.';
+  "We’re building one assistant for Mac, Windows PC and Fire TV, with an iPhone companion on the way. Mac and Windows are in invite beta.";
 
 export const Route = createFileRoute("/")({
   head: () => {
     const seo = buildPageSeo({
       title: launchHeadline,
-      titleSuffix: null,
       description: launchSubhead,
       path: "/",
     });
     return {
       ...seo,
       meta: [...seo.meta, { name: "theme-color", content: "#ffffff" }],
-      links: [...seo.links, { rel: "stylesheet", href: homeCss }],
+      links: [
+        ...seo.links,
+        { rel: "stylesheet", href: homeCss },
+        ...landingShotPreloads,
+      ],
       scripts: jsonLdScripts(buildSoftwareApplicationJsonLd()),
     };
   },
@@ -180,13 +188,13 @@ const DEMOS: Demo[] = [
   {
     id: "promise",
     agent: 1,
-    said: "Hey Remy, send Priya the deck from Downloads.",
-    title: "What you promised, before it slips",
+    said: "Hey Remy, find the deck and draft a reply to Priya.",
+    title: "Follow up on something you promised",
     app: "Gmail",
     steps: [
       "You told Priya you’d send the deck on Friday.",
-      "On Friday, Remy reminds you.",
-      "It attaches the deck and asks before it sends.",
+      "Ask Remy to find the deck and draft the reply.",
+      "Review the recipient and attachment before sending.",
     ],
   },
   {
@@ -220,9 +228,9 @@ const DEMOS: Demo[] = [
     title: "A text with your hands full",
     app: "Messages",
     steps: [
-      "Remy finds the right Eknoor, even when it mishears the name.",
-      "It reads the text back to you.",
-      "Say “send”, and it’s sent.",
+      "Remy prepares a message from your request.",
+      "Check the recipient and the text.",
+      "Approve it only if it’s right.",
     ],
   },
   {
@@ -337,6 +345,7 @@ function Home() {
         logo={{ label: "Remy", href: "/", icon: <Logo size={24} /> }}
         links={[
           { label: "How it works", href: "#demos" },
+          { label: "Devices", href: "/devices" },
           { label: "Apps", href: "#apps" },
           { label: "FAQ", href: "#faq" },
           { label: "Download", href: "/download" },
@@ -351,7 +360,13 @@ function Home() {
         <section className="h-hero" aria-labelledby="h-title">
           <HeroDither />
           <div className="h-hero-copy">
+            <p className="mb-2 text-sm font-semibold text-fg-muted">
+              The launch vision
+            </p>
             <h1 id="h-title">{launchHeadline}</h1>
+            <p className="h-sub">
+              <strong>Remy runs your computers for you.</strong>
+            </p>
             <p className="h-sub">{launchSubhead}</p>
             <div className="h-ctas">
               <a href="#waitlist" className="h-btn">
@@ -364,17 +379,52 @@ function Home() {
             </div>
           </div>
           <figure className="h-film">
-            <img
+            <HomeProductShot
               className="h-home"
-              src="/media/home-1082.webp"
-              srcSet="/media/home-480.webp 480w, /media/home-720.webp 720w, /media/home-1082.webp 1082w, /media/home-1623.webp 1623w, /media/home-2164.webp 2164w"
-              sizes="(max-width: 760px) calc(100vw - 32px), (max-width: 1128px) calc(100vw - 48px), 1080px"
-              width={2164}
-              height={1440}
-              alt="Remy’s Home window: a reply waiting for your yes, two emails waiting on you, today’s meetings and the weather."
-              fetchPriority="high"
+              sizes={landingShotSizes}
+              priority
             />
           </figure>
+        </section>
+
+        <section
+          id="devices"
+          aria-labelledby="h-devices-title"
+          className="mx-auto max-w-6xl px-5 py-16 md:px-6 md:py-24"
+        >
+          <h2 id="h-devices-title">One Remy, more screens.</h2>
+          <p className="h-lede">
+            Talk hands-free from across the room on your Mac today. Talking to
+            Remy away from your desk with the iPhone companion is coming soon.
+          </p>
+          <ul className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {devices.map(({ id, name, status, summary }) => (
+              <li key={id} className="min-w-0">
+                <Link
+                  to="/devices"
+                  hash={id}
+                  className="block h-full rounded-2xl border border-border bg-bg-raised p-5 no-underline hover:border-fg-muted"
+                >
+                  <span className="block text-xs font-semibold text-fg-muted">
+                    {status}
+                  </span>
+                  <span className="mt-1 block text-xl font-semibold">
+                    {name}
+                  </span>
+                  <span className="mt-2 block text-sm text-fg-muted">
+                    {summary}
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-8 text-center text-fg-muted">
+            Home puts your to-dos, the Needs you inbox and the Devices tab in
+            one place.{" "}
+            <Link to="/features" className="underline underline-offset-4">
+              Explore Home and voice
+            </Link>
+          </p>
         </section>
 
         <section className="h-said" aria-label="Things you can say">
@@ -403,15 +453,16 @@ function Home() {
         </section>
 
         <section id="demos" className="h-demos" aria-labelledby="h-demos-title">
-          <h2 id="h-demos-title">Say it. Watch it happen.</h2>
+          <h2 id="h-demos-title">Things you could ask Remy to do</h2>
+          <p className="h-lede">Illustrative examples from the Mac beta.</p>
           <ScrollDemos demos={DEMOS} />
         </section>
 
         <section className="h-agents" aria-labelledby="h-agents-title">
-          <h2 id="h-agents-title">Several things at once</h2>
+          <h2 id="h-agents-title">Keep using your Mac while Remy works</h2>
           <p className="h-lede">
-            Remy splits a job between agents, each with its own cursor. Yours
-            never moves.
+            Remy can work in the background with its own cursor without moving
+            yours.
           </p>
           <WhenNear
             className="h-presence"
@@ -422,7 +473,7 @@ function Home() {
         </section>
 
         <section className="h-who" aria-labelledby="h-who-title">
-          <h2 id="h-who-title">Made for a busy day on your Mac</h2>
+          <h2 id="h-who-title">Made for a busy day</h2>
           <ul className="h-cards">
             {PEOPLE.map((p) => (
               <li key={p.who} style={{ background: p.tint }}>
@@ -434,7 +485,10 @@ function Home() {
         </section>
 
         <section id="apps" className="h-works" aria-labelledby="h-works-title">
-          <h2 id="h-works-title">Works in the apps you already use</h2>
+          <h2 id="h-works-title">Ask Remy to work in apps you already use</h2>
+          <p className="h-lede">
+            What Remy can do depends on the app and how it’s connected.
+          </p>
           <ul className="h-logos">
             {APPS.map(([slug, name]) => (
               <li key={slug}>
@@ -466,8 +520,8 @@ function Home() {
         <section id="join" className="h-final" aria-labelledby="h-final-title">
           <h2 id="h-final-title">Request a beta invite</h2>
           <p className="h-lede">
-            A free private beta for a small group of Mac users on macOS 26 or
-            later. We’ll email you when there’s a spot.
+            Request a free beta invite for Mac or Windows. We’ll email you when
+            there’s a spot.
           </p>
           <div className="h-final-form">
             <WaitlistForm source="home" />
@@ -512,6 +566,7 @@ function Home() {
           <footer className="h-footer-wait">
             <nav aria-label="Footer">
               <Link to="/features">Features</Link>
+              <Link to="/devices">Devices</Link>
               <Link to="/faq">FAQ</Link>
               <Link to="/support">Support</Link>
               <Link to="/privacy">Privacy</Link>

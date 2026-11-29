@@ -16,7 +16,7 @@ export function SiteFooter() {
               {siteConfig.name}
             </p>
             <p className="mt-3 max-w-56 text-sm text-fg-muted">
-              A voice assistant for your Mac.
+              {siteConfig.tagline}
             </p>
           </div>
           {siteConfig.footer.map((group) => (
@@ -39,7 +39,7 @@ export function SiteFooter() {
           {/* Prerendered in one year, hydrated in the next: the mismatch is
               expected and harmless. */}
           <p suppressHydrationWarning>
-            &copy; {new Date().getFullYear()} {siteConfig.name}. For Mac.
+            &copy; {new Date().getFullYear()} {siteConfig.name}.
           </p>
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
             <CursorToggle className="inline-flex min-h-11 items-center gap-2 transition-colors hover:text-fg aria-pressed:text-fg" />

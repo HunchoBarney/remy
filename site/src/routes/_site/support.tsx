@@ -38,8 +38,8 @@ function Support() {
         <section>
           <h2 className="font-semibold">Something isn&rsquo;t working</h2>
           <p className="mt-2 text-fg-muted">
-            Tell us what you said, what Remy did and roughly when, so we can
-            find it.
+            If you&rsquo;re in the beta, you can reply to your invite. Tell us
+            the device, what you said, what Remy did and roughly when.
           </p>
         </section>
         <section>
@@ -55,8 +55,8 @@ function Support() {
         <section>
           <h2 className="font-semibold">Abuse or a security problem</h2>
           <p className="mt-2 text-fg-muted">
-            Tell us privately what you saw or found, and how to reproduce it. We
-            won&rsquo;t share who reported it. The{" "}
+            Tell us privately what you saw or found, and how to reproduce it.
+            We&rsquo;ll handle your report privately. The{" "}
             <Link to="/acceptable-use" className="underline underline-offset-3">
               acceptable use policy
             </Link>{" "}
@@ -66,7 +66,15 @@ function Support() {
         <section>
           <h2 className="font-semibold">Quick answers</h2>
           <p className="mt-2 text-fg-muted">
-            Most questions about listening, privacy and the beta are in the{" "}
+            Check{" "}
+            <Link to="/devices" className="underline underline-offset-3">
+              device availability
+            </Link>{" "}
+            and{" "}
+            <Link to="/download" className="underline underline-offset-3">
+              install steps
+            </Link>
+            . Questions about listening and privacy are in the{" "}
             <Link to="/faq" className="underline underline-offset-3">
               FAQ
             </Link>

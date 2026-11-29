@@ -50,7 +50,7 @@ const plans: Array<Plan & { yearly?: { total: number } }> = [
       "About 8\u00d7 Remy",
       "At least 600 big jobs a month",
       "Up to 8 at once",
-      "The fastest replies",
+      "More room for faster replies while waiting",
     ],
   },
 ];
@@ -64,12 +64,12 @@ const faqs = [
   {
     question: "What\u2019s a big job?",
     answer:
-      "A task Remy carries out on your Mac from start to finish, often across several apps, like sorting your inbox or booking a meeting. Every month, each plan covers at least the number of big jobs it lists. Quick questions and short commands take far less.",
+      "A task Remy carries out from start to finish, often across several apps, like sorting your inbox or booking a meeting. The numbers on the cards describe expected usage, not a fixed task cap. Quick questions and short commands use less of your allowance.",
   },
   {
     question: "How do I cancel?",
     answer:
-      "In Remy\u2019s Settings, in two clicks, at any time. Cancel during your 7-day trial and you\u2019re never charged.",
+      "Once paid plans open, cancel before the 7-day trial ends to avoid the first charge. Joining the waitlist or reserving a spot does not start a trial.",
   },
   {
     question: "Does my plan change what Remy sees?",
@@ -77,8 +77,8 @@ const faqs = [
       "No. Every plan handles your voice, your screen and your connected apps the same way, as the privacy policy describes.",
   },
   {
-    question: "Which Macs does Remy work on?",
-    answer: `Macs running ${siteConfig.macOS} or later.`,
+    question: "Which devices are in the beta?",
+    answer: `Macs with Apple silicon running ${siteConfig.macOS} or later, and supported Windows PCs. iPhone and Fire TV are coming soon.`,
   },
 ];
 
@@ -100,7 +100,7 @@ function Pricing() {
   return (
     <>
       <OdometerPricing
-        title={["Say", "it.", "Remy", "does", "it."]}
+        title={["Plans", "and", "pricing"]}
         subtitle="Paid plans aren’t open yet."
         plans={plans}
         cta={{ label: "Join the waitlist", href: "/#waitlist" }}
@@ -110,8 +110,12 @@ function Pricing() {
         <section className="border-t border-border pt-10">
           <h2 className="text-2xl font-semibold tracking-tight">Every plan</h2>
           <p className="mt-3 text-fg-muted">
-            Asks before it sends, deletes or buys anything. Works on Macs with{" "}
-            {siteConfig.macOS}.
+            Prices describe the upcoming paid plans. The current beta is free
+            for invited Mac and Windows testers. Check{" "}
+            <Link to="/devices" className="underline underline-offset-4">
+              device availability
+            </Link>
+            .
           </p>
         </section>
 
@@ -120,9 +124,9 @@ function Pricing() {
             When paid plans open
           </h2>
           <p className="mt-3 text-fg-muted">
-            Each paid plan will start with a 7-day free trial. Joining the
-            waitlist or reserving a spot doesn&rsquo;t start a trial or charge
-            you anything.
+            A 7-day free trial will require a card when you start it. Joining
+            the waitlist or reserving a spot doesn&rsquo;t take a card, start a
+            trial or charge you anything.
           </p>
         </section>
 

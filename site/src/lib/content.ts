@@ -47,11 +47,16 @@ export const faqs: ReadonlyArray<{ question: string; answer: string }> = [
   {
     question: "What is Remy?",
     answer:
-      "Remy is a voice assistant for your Mac. Say “Hey Remy” and what you need, and Remy does it in the apps you already use. From the mail, calendar and apps you connect, it keeps track of what’s due, what you’re waiting on and what you promised. It asks before it sends, pays or deletes.",
+      "Remy is a voice assistant for your devices. On Mac, say “Hey Remy” and ask for help with your apps. Home shows to-dos, jobs, and what needs your approval. Mac and Windows are in invite beta; the iPhone companion and Fire TV pairing are coming soon.",
   },
   {
-    question: "Which Macs does Remy run on?",
-    answer: `Remy needs a Mac running ${siteConfig.macOS} or later, a microphone, and an internet connection. Remy is Mac-only for now.`,
+    question: "Which devices can I use with Remy?",
+    answer: `The invite beta is on Apple silicon Macs running ${siteConfig.macOS} or later and on Windows. Windows 0.1.2 requires 64-bit Windows 10 (2004 or later) or Windows 11 and TPM 2.0. iPhone and Fire TV aren’t available to testers yet.`,
+  },
+  {
+    question: "Can I talk to Remy away from my Mac?",
+    answer:
+      "You can speak hands-free from across the room to Remy on your Mac. Invited Windows testers can talk to Remy on the PC itself. The iPhone companion is built but isn’t installable yet. Mac-to-PC control and Fire TV pairing aren’t offered in this beta.",
   },
   {
     question: "Is Remy always listening?",
@@ -66,12 +71,12 @@ export const faqs: ReadonlyArray<{ question: string; answer: string }> = [
   {
     question: "Does Remy take screenshots?",
     answer:
-      "Yes, while it’s doing something on your Mac. Each step sends a screenshot to OpenAI so Remy can see the screen, which is why Remy asks for Screen Recording permission. Screenshots aren’t saved to your chat history or memory.",
+      "For work that uses the Mac screen, Remy can send a screenshot to OpenAI so it knows where to click. That is why macOS asks for Screen Recording permission. Screenshots aren’t saved to your chat history or memory.",
   },
   {
     question: "Will Remy do things without asking?",
     answer:
-      "Remy does what you clearly asked for. Before anything with consequences, like sending, deleting or paying, it shows you exactly what it will do and waits for your yes.",
+      "For supported actions such as sending a draft in the Mac beta, Remy shows you what it wants to do and waits for your approval. Check the prompt before you approve.",
   },
   {
     question: "Does Remy remember things?",
@@ -91,6 +96,6 @@ export const faqs: ReadonlyArray<{ question: string; answer: string }> = [
   {
     question: "How do I get Remy?",
     answer:
-      "Request an invite. We’re letting people in a few at a time, and we’ll email you a download link when there’s a spot.",
+      "Request a beta invite for Mac or Windows, or join the launch waitlist. A waitlist reservation does not charge you or make iPhone or Fire TV available.",
   },
 ];

@@ -12,13 +12,13 @@ description: What Remy reads, where it goes, who processes it, how long it's kep
 
 Last updated 27 November 2026.
 
-Remy is a voice assistant for your Mac. Remy is operated by <Company /> ("we", "us"). To do what you ask, Remy hears you after you say "Hey Remy", looks at your screen while it works, and reads the mail, calendar and other apps you connect. This policy says exactly what goes where. Questions go to <SupportEmail />.
+Remy is a voice assistant. This draft covers the invite beta on Mac and Windows and the Remy website. The iPhone and Fire TV apps aren't available to testers yet. Remy is operated by <Company /> ("we", "us"). To do what you ask, Remy hears you after you say "Hey Remy", looks at your screen while it works, and reads the mail, calendar and other apps you connect. This policy says exactly what goes where. Questions go to <SupportEmail />.
 
 ## The short version
 
-- Remy listens for "Hey Remy" on your Mac. Nothing you say leaves your Mac until you say it.
+- On Mac and Windows, the wake phrase is recognised on the device. Voice is sent to OpenAI during a conversation, not while waiting for the wake phrase.
 - Remy reads your mail, calendar and other apps only after you connect them, and you can disconnect any of them at any time.
-- Remy asks before it sends, posts, deletes or pays.
+- For supported actions that require approval, Remy shows the request and waits for your reply or confirmation.
 - We don't sell your data, show you ads, or use your data to train AI models.
 - You can delete your chats, memories and connections in Remy, or ask us to delete everything.
 
@@ -26,15 +26,17 @@ Remy is a voice assistant for your Mac. Remy is operated by <Company /> ("we", "
 
 ### Your voice
 
-Remy recognises "Hey Remy" with a speech model that runs on your Mac. Until you say it, audio stays on your Mac and isn't kept. After the wake word, Remy streams your voice to OpenAI so it can understand and answer you, until the conversation goes quiet. Dictation ("type this") runs on your Mac. We don't keep recordings of your voice. The text of what you said and what Remy answered is kept as your chat history.
+On Mac and Windows, Remy recognises "Hey Remy" on the device. Until the wake phrase starts a conversation, the wake-word audio stays on the device and isn't kept. During a conversation, your voice goes to OpenAI so Remy can understand and answer you. Mac dictation ("type this") runs on your Mac. We don't keep recordings of your voice. The text of what you said and what Remy answered is kept as your chat history.
 
 ### Your screen
 
-When Remy does something on your Mac, it takes screenshots and reads the text macOS makes available to accessibility tools, so it can see where to click and type. Each screenshot goes to OpenAI for that step. Screenshots aren't saved to your chat history or memory.
+When Remy does something on your Mac, it takes screenshots and reads the text macOS makes available to accessibility tools, so it can see where to click and type. For screen-based work, Remy can send a screenshot to OpenAI for the step. Screenshots aren't saved to your chat history or memory.
+
+On a Windows PC, screen tasks can also send screenshots to Remy's service so it can work through the task. The Windows app keeps its install credentials in Windows Credential Manager.
 
 ### Mail, calendar and other connected apps
 
-When you connect an app such as Gmail, Google Calendar, Slack, Linear, GitHub or a to-do app, the sign-in happens on Composio's page, and Composio holds the access it grants. Remy then reads what it needs to help you: recent unread mail from other people, calendar invites and events, mentions, assigned issues, review requests and tasks. These reads make up Remy's Home and its reminders, and are kept for up to an hour before Remy reads again. Draft replies Remy writes are kept for 7 days. Remy sends, posts, changes or deletes something in a connected app only after your yes.
+When you connect an app such as Gmail, Google Calendar, Slack, Linear, GitHub or a to-do app, the sign-in happens on Composio's page, and Composio holds the access it grants. Remy then reads what it needs to help you: recent unread mail from other people, calendar invites and events, mentions, assigned issues, review requests and tasks. These reads make up Remy's Home and its reminders, and are kept for up to an hour before Remy reads again. Draft replies Remy writes are kept for 7 days. For supported connected-app actions that require approval, Remy shows the request and waits for your confirmation.
 
 ### What Remy remembers
 
@@ -61,7 +63,7 @@ If you request an invite, we keep your email address, the time, the page you use
 We use these companies to run Remy. Each processes data only to provide its service to us.
 
 - **OpenAI**: understanding and answering you, voice conversations, the screen steps and web search. Under its API terms, OpenAI doesn't train on this data by default and may keep it for up to 30 days to detect abuse.
-- **Cloudflare**: runs Remy's service, stores your chat history, memories, settings and Remy's own calendar and tasks, and hosts this website and the invite list.
+- **Cloudflare**: runs Remy's service, stores your chat history, memories, settings and Remy's own calendar and tasks, and hosts this website, invite list and launch waitlist.
 - **Composio**: connects Remy to the apps you choose and holds their sign-ins.
 - **Supermemory**: stores and searches what Remy remembers.
 - **MET Norway**: weather for your coordinates.
@@ -75,7 +77,7 @@ We don't sell or share your personal information for advertising, and we don't l
 | ------------------------------------------ | -------------------------------------------------------------------- |
 | Audio before "Hey Remy"                    | Not kept                                                             |
 | Voice recordings                           | Not kept by us; OpenAI may keep data up to 30 days                   |
-| Screenshots                                | Not kept after the step                                              |
+| Screenshots                                | Not in chat history or memory; provider retention applies            |
 | Chat history                               | Until you delete it                                                  |
 | The model's working copy of a conversation | 1 hour after your last request                                       |
 | Memories                                   | Until you tell Remy to forget them, or delete your account           |

@@ -17,9 +17,9 @@ const windowsInstaller = "RemySetup-0.1.2.exe";
 
 export const siteConfig = {
   name: "Remy",
-  tagline: "Say it. Remy does it.",
+  tagline: "Remy runs your computers for you.",
   description:
-    "Say “Hey Remy” and your Mac does the work, and Remy keeps track of what’s due, what you’re waiting on and what you promised, so nothing slips.",
+    "Remy is a voice assistant with an invite beta on Mac and Windows. The iPhone companion and Fire TV pairing are coming soon.",
   /** No trailing slash. Used for canonical URLs, the sitemap and social tags. */
   url: servedAt,
   domain: DOMAIN,
@@ -47,6 +47,7 @@ export const siteConfig = {
   },
   nav: [
     { label: "Features", href: "/features" },
+    { label: "Devices", href: "/devices" },
     { label: "Pricing", href: "/pricing" },
     { label: "FAQ", href: "/faq" },
     { label: "Support", href: "/support" },
@@ -56,6 +57,7 @@ export const siteConfig = {
       title: "Remy",
       links: [
         { label: "Features", href: "/features" },
+        { label: "Devices", href: "/devices" },
         { label: "Pricing", href: "/pricing" },
         { label: "Download", href: "/download" },
       ],

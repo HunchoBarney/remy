@@ -39,9 +39,10 @@ export function SiteHeader() {
         <div className="ml-auto flex items-center gap-3">
           <Link
             to="/download"
+            hash="invite"
             className="pressable rounded-full bg-accent px-4 py-1.5 text-sm font-medium text-accent-fg hover:opacity-85"
           >
-            Request an invite
+            Request a beta invite
           </Link>
           <button
             type="button"

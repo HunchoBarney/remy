@@ -1,3 +1,4 @@
+import { home as homeShot } from "../../../product-shots.json";
 import { useEffect, useRef } from "react";
 import type { Cue } from "@/components/home/scroll-demos";
 import { CuaCursor } from "@/components/remy/cua-cursor";
@@ -7,7 +8,7 @@ import { CuaCursor } from "@/components/remy/cua-cursor";
    hero they work the Home window at their own pace, reading cards and
    pressing its buttons. They pick spoken commands off the moving rows; in
    each demo the one agent whose task it is works the scene while the rest
-   step aside; they hop through the apps, all press Request an invite, and
+   step aside; they hop through the apps, all press Request a beta invite, and
    finally rest round Remy in the footer. Every move is a spring, so a new
    target keeps the speed a cursor already has, and a cursor in flight is
    pushed clear of the others so two never stack. Once a cursor lands it is
@@ -27,28 +28,25 @@ const AGENTS = [
 /* How long each agent lingers on a thing in the Home window, so the four
    keep their own pace. */
 const PACE = [950, 1350, 1150, 1550];
-/* What there is to work on in the Home window screenshot, in its own
-   2000 x 1331 pixels: left, top, right, bottom and corner radius. A press is
-   a button the agent clicks; the rest it reads. */
+/* Regions in the pinned Home gallery render: left, top, right, bottom and radius. */
 const HOME: { r: [number, number, number, number, number]; press?: boolean }[] =
   [
-    { r: [443, 406, 665, 447, 21], press: true },
-    { r: [676, 406, 1038, 447, 21], press: true },
-    { r: [1049, 406, 1266, 447, 21], press: true },
-    { r: [1277, 406, 1544, 447, 21], press: true },
-    { r: [1710, 500, 1792, 540, 20], press: true },
-    { r: [443, 266, 1949, 389, 24] },
-    { r: [443, 660, 1367, 842, 24] },
-    { r: [467, 781, 556, 820, 20], press: true },
-    { r: [1199, 875, 1323, 908, 17], press: true },
-    { r: [1199, 1011, 1323, 1044, 17], press: true },
-    { r: [1199, 1147, 1323, 1180, 17], press: true },
-    { r: [1411, 612, 1949, 1015, 24] },
-    { r: [1801, 1136, 1933, 1168, 16], press: true },
-    { r: [17, 226, 377, 272, 12], press: true },
-    { r: [17, 328, 377, 374, 12], press: true },
+    { r: [1947, 31, 2117, 76, 24] },
+    { r: [453, 278, 981, 326, 14] },
+    { r: [1053, 116, 2115, 201, 41] },
+    { r: [1050, 291, 2120, 414, 24] },
+    { r: [1048, 429, 2121, 546, 24] },
+    { r: [1048, 558, 2121, 643, 24] },
+    { r: [1049, 717, 2121, 907, 24] },
+    { r: [1049, 922, 1577, 1194, 21] },
+    { r: [1591, 923, 2122, 1196, 21] },
+    { r: [451, 1076, 973, 1363, 14] },
+    { r: [1050, 1204, 2121, 1255, 16] },
+    { r: [15, 244, 408, 296, 13], press: true },
+    { r: [15, 299, 408, 351, 13], press: true },
+    { r: [15, 521, 408, 572, 13], press: true },
   ];
-const INVITE = "Request an invite";
+const INVITE = "Request a beta invite";
 /* Logos on the spoken commands that have no tile in the app grid. */
 const NAMED: Record<string, string> = { apple: "macOS" };
 const REST_CLEAR =
@@ -425,11 +423,11 @@ export default function AgentCursors() {
       if (a.hit.parentElement !== film) film.appendChild(a.hit);
       const [l, t, r, b, rad] = HOME[n].r;
       Object.assign(a.hit.style, {
-        left: `${l / 20}%`,
-        top: `${(t / 1331) * 100}%`,
-        width: `${(r - l) / 20}%`,
-        height: `${((b - t) / 1331) * 100}%`,
-        borderRadius: `${(rad * img.clientWidth) / 2000}px`,
+        left: `${(l / homeShot.width) * 100}%`,
+        top: `${(t / homeShot.height) * 100}%`,
+        width: `${((r - l) / homeShot.width) * 100}%`,
+        height: `${((b - t) / homeShot.height) * 100}%`,
+        borderRadius: `${(rad * img.clientWidth) / homeShot.width}px`,
       });
       a.hit.setAttribute("data-on", "");
     };
@@ -542,7 +540,7 @@ export default function AgentCursors() {
       go: (s) => {
         const r = rect(document.querySelector(".h-home"));
         if (!r) return null;
-        const u = r.width / 2000;
+        const u = r.width / homeShot.width;
         const others = crew.filter(
           (b) => b !== a && !b.el.hasAttribute("data-away"),
         );

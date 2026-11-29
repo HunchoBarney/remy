@@ -26,6 +26,19 @@ Run from this folder with Node 22+ and pnpm through Corepack (`corepack pnpm …
 - **Invite requests**: `src/routes/api/waitlist.ts` writes to the D1 database `remy-waitlist` (schema in `migrations/`), behind a same-origin JSON check, a 5-per-minute per-IP limit and Turnstile. It stores the email, time, source page and consent version, never the IP.
 - **Security headers**: `src/lib/security-headers.ts` holds HSTS, Referrer-Policy, nosniff, Permissions-Policy and the CSP (same-origin scripts, each page's inline hydration hash, and Turnstile). Prerendered pages get them from `dist/client/_headers`, which `scripts/write-headers.mjs` writes after `vite build`; Worker responses get them from `src/server.ts`. A new third-party script or frame needs its origin added to the CSP.
 
+## Gallery product shots
+
+The Mac gallery export is the source of the homepage and default social card. Use the actual `nodes/mac/Home` bundle with its fixture bridge, never a redrawn window or owner data. `product-shots.json` pins the full app revision, source PNGs and generated files. The site build checks the published files against that manifest. The hero swaps between light and dark Home to match the visitor’s system; it doesn't change the page's light palette.
+
+1. Get the gallery owner's `home-light.png`, `home-dark.png` and capture recipe for the merged app revision. The first export is JARA-195's `renders/JARA-195/home-main-433dd2a/` in the Captain drive: build `nodes/mac/Home` at the pinned revision, load its mock bridge in standalone Chrome, and capture the window (1200×900 viewport, 2× scale, using the Home theme control). Reuse the pinned PNGs for a byte-identical input rather than recapturing the date-sensitive fixtures.
+2. If advancing the pin, update the revision, input hashes and dimensions. Check the Home cursor regions in `src/components/remy/agent-cursors.tsx` against the new layout.
+3. From `site/`, run `python -m pip install Pillow==12.2.0`, install `puppeteer-core@24.43.1` in a scratch directory (`npm install --prefix <scratch> puppeteer-core@24.43.1`), then run `python scripts/sync-product-shots.py <gallery-export> --chrome <chrome-executable> --puppeteer-core <scratch>/node_modules/puppeteer-core`. This verifies the source files, generates both responsive WebP sets and replaces the Home share card, and records their hashes. Remove the superseded versioned WebPs and run `pnpm build`. Pass along light/dark proof from the held preview.
+
+### Pending captures
+
+- **Settings (KAR-351 slice 4):** Once merged, capture the real Home bundle’s Settings → General (light/dark) and use the fixture Plan and usage state if a plan screenshot is needed. Use the merged SHA and input hashes. There is no Settings image on the site today; place an approved Settings image with the relevant feature or help copy, not in the Home hero. Do not reuse the design-only prototype.
+- **Menu bar (KAR-349):** After the AppKit menu merges, have the gallery and menu owners capture native light/dark menu states and a real state-change recording, with fixture accounts. Replace the `/features` menu section’s `menubar.{light,dark}.jpg` and `menubar-flow.*.mp4` together, including the Reduce Motion stills/variants. Keep static-first and verify the copy matches the new menu; the web stand-in is not source evidence.
+
 ## Secrets and data
 
 - `TURNSTILE_SECRET_KEY` is a Worker secret (`pnpm wrangler secret put TURNSTILE_SECRET_KEY`). Without it the Worker refuses invite requests. Never commit it.

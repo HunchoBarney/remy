@@ -34,7 +34,9 @@ const COLUMNS: { title: string; links: [string, string][] }[] = [
     links: [
       ["Demos", "#demos"],
       ["Features", "/features"],
-      ["Request an invite", "/#join"],
+      ["Devices", "/devices"],
+      ["Join the waitlist", "/#waitlist"],
+      ["Request a beta invite", "/#join"],
       ["Download", "/download"],
     ],
   },

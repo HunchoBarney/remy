@@ -8,7 +8,7 @@
   "packageManager": "pnpm@10.30.1",
   "scripts": {
     "dev": "vite dev",
-    "build": "vite build && node scripts/write-headers.mjs",
+    "build": "node scripts/verify-product-shots.mjs && vite build && node scripts/write-headers.mjs",
     "preview": "vite preview",
     "check": "fumadocs-mdx && wrangler types --env-file .dev.vars.example && tsc --noEmit && prettier --check .",
     "format": "prettier --write .",

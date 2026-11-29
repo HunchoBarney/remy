@@ -8,14 +8,15 @@ export const Route = createFileRoute("/_site/download")({
   head: () =>
     buildPageSeo({
       title: "Download",
-      description: `Remy is in a free private beta for Macs running ${siteConfig.macOS} or later. Invited testers download it here.`,
+      description:
+        "Install Remy for the free Mac and Windows invite beta. Find the Mac Open Anyway steps and Windows 0.1.2 checksum.",
       path: "/download",
     }),
   component: Download,
 });
 
 const needs = [
-  `A Mac running ${siteConfig.macOS} or later`,
+  `An Apple silicon Mac running ${siteConfig.macOS} or later`,
   "A microphone (the built-in one is fine)",
   "An internet connection",
   "Microphone, Accessibility and Screen Recording permission, which Remy asks for on first run",
@@ -31,8 +32,8 @@ function Download() {
           Download Remy
         </h1>
         <p className="mt-5 text-lg text-fg-muted md:text-xl">
-          Remy is in a free private beta. If you&rsquo;ve been invited, download
-          it here and sign in with the email your invite went to.
+          The Mac and Windows beta is free and invite-only. Use the Mac download
+          from your invite or get the verified Windows 0.1.2 installer here.
         </p>
         <div className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-3">
           {ready ? (
@@ -72,11 +73,78 @@ function Download() {
               : "Invited Mac testers get an email when the build is ready."}
           </span>
         </div>
+        <section
+          id="mac-install"
+          aria-labelledby="mac-install-title"
+          className="mt-8 scroll-mt-24 rounded-2xl border border-border bg-bg-raised p-5 text-sm text-fg-muted md:p-7"
+        >
+          <p className="font-medium">Mac · Invite beta</p>
+          <h2
+            id="mac-install-title"
+            className="mt-2 text-xl font-semibold text-fg"
+          >
+            Install Remy on Mac
+          </h2>
+          <p className="mt-3">
+            Use the download from your Remy invite. Open the disk image, drag
+            Remy to Applications, then open it from there.
+          </p>
+          <h3 className="mt-4 font-semibold text-fg">
+            If macOS says it can&rsquo;t verify Remy
+          </h3>
+          <ol className="mt-2 list-decimal space-y-2 pl-5">
+            <li>
+              When macOS blocks Remy, click <strong>Done</strong>.
+            </li>
+            <li>
+              Open <strong>System Settings › Privacy &amp; Security</strong>.
+              Scroll down and click <strong>Open Anyway</strong> next to Remy.
+            </li>
+            <li>
+              Enter your Mac password if asked, then click <strong>Open</strong>{" "}
+              in the final warning.
+            </li>
+          </ol>
+          <p className="mt-3">
+            Only do this for the copy from your Remy invite. If macOS says Remy
+            is damaged or could harm your Mac, stop and reply to your invite.
+            Read{" "}
+            <a
+              href="https://support.apple.com/en-us/102445"
+              className="underline underline-offset-4"
+            >
+              Apple&rsquo;s guide to safely opening apps
+            </a>
+            .
+          </p>
+          <p className="mt-3">
+            Once Remy opens, you&rsquo;ll find it in the menu bar. Allow
+            Microphone, Accessibility and Screen Recording when Remy asks.
+          </p>
+        </section>
         {windows.ready && (
-          <section className="mt-6 text-sm text-fg-muted">
-            <h2 className="font-semibold text-fg">
+          <section
+            id="windows-install"
+            aria-labelledby="windows-install-title"
+            className="mt-8 scroll-mt-24 rounded-2xl border border-border bg-bg-raised p-5 text-sm text-fg-muted md:p-7"
+          >
+            <p className="font-medium">Windows PC · Invite beta · 0.1.2</p>
+            <h2
+              id="windows-install-title"
+              className="mt-2 text-xl font-semibold text-fg"
+            >
               Before you install on Windows
             </h2>
+            <p className="mt-3">
+              Use a 64-bit Windows 10 PC (version 2004 or newer) or Windows 11
+              with TPM 2.0 and internet access.
+            </p>
+            <a
+              href={windows.url}
+              className="mt-3 inline-block font-medium text-fg underline underline-offset-4"
+            >
+              Download the verified Windows installer
+            </a>
             <p className="mt-2">
               The Windows beta is for invited testers only. Before opening the
               installer, run this in PowerShell from your Downloads folder:
@@ -99,13 +167,13 @@ function Download() {
           </section>
         )}
         <p className="mt-4 text-sm">
-          <Link to="/pricing" className="underline underline-offset-4">
-            See plans and pricing
+          <Link to="/devices" className="underline underline-offset-4">
+            See all device requirements and availability
           </Link>
         </p>
       </header>
 
-      <section>
+      <section id="invite" className="scroll-mt-24">
         <h2 className="text-2xl font-semibold tracking-tight">
           Not invited yet?
         </h2>
@@ -120,7 +188,7 @@ function Download() {
 
       <section className="mt-16">
         <h2 className="text-2xl font-semibold tracking-tight">
-          What you&rsquo;ll need
+          What you&rsquo;ll need on Mac
         </h2>
         <ul className="mt-5 space-y-3 text-fg-muted">
           {needs.map((need) => (
