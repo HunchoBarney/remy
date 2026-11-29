@@ -7,7 +7,13 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${REMY_EVAL_HOME:-$HOME/remy-eval}"
-APP="$OUT/Remy Eval.app"
+NAME="Remy Eval"
+BUNDLE_ID=com.karanvirkang.remy.eval
+if [ "${REMY_EVAL_VARIANT:-}" = cua68 ]; then
+  NAME="Remy Eval 0.68"
+  BUNDLE_ID=com.karanvirkang.remy.eval.cua68
+fi
+APP="$OUT/$NAME.app"
 cd "$HERE"
 [ -d build/vendor/WebRTC/LiveKitWebRTC.xcframework ] || python3 -I ThirdParty/WebRTC/fetch.py build/vendor/WebRTC
 ThirdParty/Cua/fetch.sh build/vendor
@@ -18,8 +24,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resourc
 cp .build/debug/Remy "$APP/Contents/MacOS/Remy"
 install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/Remy"
 cp Info.plist "$APP/Contents/Info.plist"
-plutil -replace CFBundleIdentifier -string com.karanvirkang.remy.eval "$APP/Contents/Info.plist"
-plutil -replace CFBundleName -string "Remy Eval" "$APP/Contents/Info.plist"
+plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$APP/Contents/Info.plist"
+plutil -replace CFBundleName -string "$NAME" "$APP/Contents/Info.plist"
 plutil -remove SUFeedURL "$APP/Contents/Info.plist" 2>/dev/null || true
 ditto build/vendor/WebRTC/LiveKitWebRTC.xcframework/macos-arm64_x86_64/LiveKitWebRTC.framework "$APP/Contents/Frameworks/LiveKitWebRTC.framework"
 ditto .build/debug/Sparkle.framework "$APP/Contents/Frameworks/Sparkle.framework"

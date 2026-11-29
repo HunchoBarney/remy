@@ -490,6 +490,9 @@ final class NodeTools {
     /// Refuses a call whose pid and element token are in different apps, so the check can't read one app while the key lands in the other.
     func bindRead(_ tool: String, _ args: [String: JSONValue]) throws -> [String: JSONValue] {
         if let value = args["element_token"] {
+            guard ["x", "y", "from_x", "from_y", "to_x", "to_y", "element_index"].allSatisfy({ args[$0] == nil }) else {
+                throw DriverConnectionError.refused("Choose the element token or the window coordinates, not both.")
+            }
             guard let token = value.string, let snapshot = token.split(separator: ":").first,
                   let binding = readBindings[String(snapshot)], binding.tokens.contains(token) else {
                 throw DriverConnectionError.toolRefused(tool: tool, code: "stale_element_token",

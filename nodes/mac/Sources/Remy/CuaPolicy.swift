@@ -179,7 +179,7 @@ enum CuaPolicy {
 
     /// The keys a press_key or hotkey call presses: its key, its keys or chord, and its modifiers, with ⌘ and ⌃ under one name each.
     static func keyNames(_ args: [String: JSONValue]) -> Set<String> {
-        let raw = [args["key"]?.string].compactMap { $0 } + (args["keys"]?.array ?? []).compactMap(\.string)
+        let raw = [args["key"]?.string, args["keys"]?.string].compactMap { $0 } + (args["keys"]?.array ?? []).compactMap(\.string)
             + (args["modifiers"]?.array ?? []).compactMap(\.string)
         return Set(raw.flatMap { $0.lowercased().split(whereSeparator: { $0 == "+" || $0 == " " }).map(String.init) }
             .map { ["command", "meta", "super"].contains($0) ? "cmd" : ["control", "ctl"].contains($0) ? "ctrl" : $0 })

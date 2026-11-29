@@ -29,6 +29,9 @@ struct CuaUpgradeTests {
         #expect(throws: DriverConnectionError.self) {
             try tools.bindRead("click", ["element_token": .string("s00000001:3")])
         }
+        #expect(throws: DriverConnectionError.self) {
+            try tools.bindRead("click", ["element_token": token, "x": .number(7), "y": .number(8)])
+        }
     }
 
     @Test func neverBorrowsARevisionFromAnotherSessionOrTarget() throws {
@@ -80,5 +83,30 @@ struct CuaUpgradeTests {
         ])
         #expect(!result.ok)
         #expect(result.consentToken != nil)
+    }
+
+    @Test func typedRefusalsKeepTheirCodesAndNeverRetryAnInput() {
+        for code in ["session_ended", "session_owned_by_other_transport", "target_changed", "stale_revision"] {
+            let reply = JSONValue.object([
+                "isError": .bool(true),
+                "structuredContent": .object(["status": .string("refused"), "refusal": .object([
+                    "code": .string(code), "message": .string("New wording with private content"),
+                ])]),
+            ])
+            let expected = DriverConnectionError.toolRefused(tool: "click", code: code, detail: "New wording with private content")
+            #expect(throws: expected) { try CuaConnection.decodeToolResult("click", arguments: [:], value: reply) }
+            #expect(!CuaConnection.transientReadFault(expected))
+        }
+        #expect(!CuaConnection.isReadOnly("run_steps", arguments: [:]))
+        #expect(!CuaConnection.isReadOnly("click", arguments: [:]))
+    }
+
+    @Test func unknownEffectsTakePrecedenceOverARefusalCode() {
+        let reply = JSONValue.object(["isError": .bool(true), "structuredContent": .object([
+            "effect": .string("indeterminate"), "refusal": .object(["code": .string("background_unavailable")]),
+        ])])
+        #expect(throws: CuaUncertainOutcome.self) {
+            try CuaConnection.decodeToolResult("type_text", arguments: [:], value: reply)
+        }
     }
 }

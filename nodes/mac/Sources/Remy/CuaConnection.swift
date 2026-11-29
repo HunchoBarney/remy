@@ -474,6 +474,10 @@ actor CuaConnection {
         let value = try await request("tools/call", params: .object([
             "name": .string(name), "arguments": .object(arguments)
         ]), timeout: timeout)
+        return try Self.decodeToolResult(name, arguments: arguments, value: value)
+    }
+
+    static func decodeToolResult(_ name: String, arguments: [String: JSONValue], value: JSONValue) throws -> CuaToolResult {
         if let body = value["structuredContent"],
            body["status"] == .string("partial") || ["partial", "indeterminate"].contains(body["effect"]?.string ?? "") || body["execution_state"] == .string("unknown") {
             throw CuaUncertainOutcome(tool: name, result: body)
@@ -501,7 +505,7 @@ actor CuaConnection {
         // The detector only appends window-change data to action results —
         // reads skip the text-block JSON probe, which otherwise decodes (and
         // brace-scans) every snapshot's tree_markdown for nothing.
-        let merged = Self.isReadOnly(name, arguments: arguments)
+        let merged = isReadOnly(name, arguments: arguments)
             ? body : Self.mergeWindowChanges(body, content: content)
         return CuaToolResult(structured: merged, content: content)
     }
