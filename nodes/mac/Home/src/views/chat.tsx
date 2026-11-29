@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
 import { Ellipsis, Keyboard, Mic } from "lucide-react"
+import { toast } from "sonner"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
@@ -17,7 +18,7 @@ import { spring, useClient, useRemyState } from "@/state"
 
 export function Chat() {
   const client = useClient()
-  const { turns, moreHistory, loadingHistory, loaded, voice, errors, connection } = useRemyState()
+  const { turns, moreHistory, loadingHistory, loaded, voice, errors, connection, writing } = useRemyState()
   const reduce = useReducedMotionConfig()
   const character = useCharacterState()
   const scroller = useRef<HTMLDivElement>(null)
@@ -25,6 +26,11 @@ export function Chat() {
   const last = turns[turns.length - 1]?.id
   const [doomed, setDoomed] = useState<string | null>(null)
   const sections = new Set<string>()
+  const remove = async () => {
+    if (!doomed) return
+    const result = await client.write({ type: "history.delete", conversation: doomed }, "chat-delete", "history.deleted")
+    if (result?.turns.length) toast.success("Conversation deleted")
+  }
 
   useLayoutEffect(() => {
     const el = scroller.current
@@ -143,6 +149,7 @@ export function Chat() {
           {connection !== "offline" && <InlineError message={errors["load-history"]} onRetry={() => client.loadHistory()} />}
           {connection !== "offline" && <InlineError message={errors["load-earlier"]} onRetry={earlier} />}
           <InlineError message={loaded.history ? errors.global : undefined} onDismiss={() => client.clearError("global")} />
+          <InlineError message={errors["chat-delete"]} onDismiss={() => client.clearError("chat-delete")} />
         </div>
       </div>
       <div className="mx-auto w-full max-w-[680px] px-8 pt-1 pb-5">
@@ -156,10 +163,7 @@ export function Chat() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => {
-              if (!doomed) return
-              client.send({ type: "history.delete", conversation: doomed }, "global")
-            }}>Delete</AlertDialogAction>
+            <AlertDialogAction variant="destructive" disabled={writing["chat-delete"]} onClick={remove}>Delete</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
