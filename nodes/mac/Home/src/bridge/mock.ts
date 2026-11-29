@@ -525,7 +525,7 @@ export class MockBrain implements Bridge {
     this.states = homeStates()
     if (mode === "empty") {
       this.devices = this.devices.filter((x) => x.this)
-      this.states = { mac: this.states.mac }
+      this.states = { mac: { ...this.states.mac, playing: undefined } }
       this.data.settings = { ...this.data.settings, tv: { on: false }, login: "approval", apps: this.data.settings.apps.map((a) => ({ ...a, granted: a.app === "Microphone" || a.app === "Accessibility" })) }
       this.data = { ...this.data, facts: [], older: [], turns: [], agenda: [], activity: [], runs: [], confirms: [], suggestions: [], quick: [], apps: [], feed: [], calendars: this.data.calendars.filter((c) => c.source === "remy"), events: [], lists: this.data.lists.filter((l) => l.source === "remy").map((l) => ({ ...l, default: true })), tasks: [] }
     }
@@ -584,7 +584,7 @@ export class MockBrain implements Bridge {
     switch (message.type) {
       case "hello":
         if (this.mode === "offline") {
-          this.emit({ type: "connection", state: "offline" }, 300)
+          this.emit({ type: "connection", state: "connecting" }, 300)
           this.emit({ type: "settings", settings: d.settings }, 0)
           this.emit({ type: "agenda", items: d.agenda }, 0)
           this.emit({ type: "activity", items: d.activity }, 0)
@@ -592,7 +592,7 @@ export class MockBrain implements Bridge {
           return
         }
         this.emit({ type: "connection", state: "online" }, 220)
-        this.emit({ type: "features", types: ["suggestion.feedback", "event.rsvp", "run.review", "usage.get", "devices.link", "device.control"] }, 0)
+        this.emit({ type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link"] }, 0)
         this.locate()
         this.emit({ type: "settings", settings: d.settings }, 60)
         this.emit({ type: "agenda", items: d.agenda }, 90)
@@ -612,7 +612,6 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "history", id: message.id, turns: d.older, more: false }, 650)
       case "devices.list":
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Remy can't reach its home to check your devices." }, 400)
-        this.emit({ type: "device.state", states: Object.values(this.states) }, 200)
         return this.emit({ type: "devices", id: message.id, devices: this.devices }, 200)
       case "device.control": {
         const cur = this.states[message.device_id] ?? { device_id: message.device_id }
