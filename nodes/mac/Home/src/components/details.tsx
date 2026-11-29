@@ -8,7 +8,7 @@ import type { CalEvent, FeedItem, Suggestion, Task } from "@/bridge/types"
 import { clock as timeOf, dayLabel, until } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { href } from "@/lib/calendar-adapt"
-import { morphId, openDetail, useDetail } from "@/lib/detail"
+import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
@@ -73,10 +73,11 @@ function EventFacts({ e, compact }: { e: CalEvent; compact?: boolean }) {
 
 function Thread({ item, container, open, caret }: { item: FeedItem; caret?: number } & CardProps) {
   const client = useClient()
-  const { apps, errors, features, writing } = useRemyState()
+  const detail = useDetail()
+  const { apps, errors, features, writing, replyEdits } = useRemyState()
   const app = apps.find((a) => a.slug === item.app)
   const replyable = item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised"
-  const [text, setText] = useState(() => client.replyEdits.get(item.id) ?? item.draft ?? "")
+  const text = replyEdits[item.id] ?? item.draft ?? ""
   const target = `feed-${item.id}`
   const draftTarget = `draft-${item.id}`
   const sending = writing[target]
@@ -85,20 +86,18 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
     if (open && features.includes("feed.detail") && !item.thread) client.send({ type: "feed.detail", item: item.id })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
-  const act = (action: "done" | "snooze" | "mute" | "rsvp", extra: { until?: number; answer?: "yes" | "no" | "maybe" } = {}) =>
-    client.write({ type: "feed.act", item: item.id, action, ...extra }, target, "feed")
+  const act = async (action: "done" | "snooze" | "mute" | "rsvp", extra: { until?: number; answer?: "yes" | "no" | "maybe" } = {}) => {
+    const result = await client.write({ type: "feed.act", item: item.id, action, ...extra }, target, "feed")
+    if (result) closeDetail(detail)
+    return result
+  }
   const tonight = new Date(clock()); tonight.setHours(18, 0, 0, 0)
   const tomorrow = new Date(clock()); tomorrow.setDate(tomorrow.getDate() + 1); tomorrow.setHours(9, 0, 0, 0)
   const name = app?.name ?? appName(item.app)
   const send = async () => {
     await client.sendReplies([{ item: item.id, text: text.trim() }], target)
   }
-  const edit = (text: string) => { client.replyEdits.set(item.id, text); setText(text) }
-  const draft = async () => {
-    const result = await client.write({ type: "feed.draft", items: [item.id] }, draftTarget, "feed")
-    const generated = result?.items?.find((row) => row.id === item.id)?.draft
-    if (generated) edit(generated)
-  }
+  const draft = () => client.write({ type: "feed.draft", items: [item.id] }, draftTarget, "feed")
   const messages = item.thread ?? (item.from ? [{ from: item.from, at: item.at, text: item.snippet ?? item.title, app: item.app }] : [])
   const openApp = () => client.send({ type: "open", target: item.url ?? item.app })
   return (
@@ -162,11 +161,11 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
           {drafting ? (
             <div className="grid min-h-28 place-items-start rounded-card border px-3 py-2.5"><TextShimmer as="span" duration={1.4} className="text-body">Drafting</TextShimmer></div>
           ) : (
-            <DraftBox draft={{ app: item.app, to: item.from ? [item.from] : [], text }} text={text} onText={(next) => { if (!client.state.writing[target]) edit(next) }} maybeSent={item.maybe_sent} placeholder="Reply" caret={caret} />
+            <DraftBox draft={{ app: item.app, to: item.from ? [item.from] : [], text }} text={text} onText={(next) => client.setReplyDraft(item.id, next)} maybeSent={item.maybe_sent} placeholder="Reply" caret={caret} />
           )}
-          {!drafting && (
+          {!drafting && !item.draft && replyEdits[item.id] === undefined && !item.maybe_sent && (
             <Button size="xs" variant="ghost" className="absolute top-1.5 right-1.5 rounded-full text-muted-foreground" disabled={sending} onClick={draft}>
-              <PenLine /> {text ? "Redraft" : "Draft"}
+              <PenLine /> Draft
             </Button>
           )}
         </div>

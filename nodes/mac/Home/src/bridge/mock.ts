@@ -836,12 +836,19 @@ export class MockBrain implements Bridge {
         return this.emitCalendar(message.id)
       }
       case "feed.send": {
+        const sent: string[] = []
+        const failed: { item: string; error: string }[] = []
         message.replies.forEach((r) => {
           const item = d.feed.find((f) => f.id === r.item)
+          if (!item || this.hidden.has(r.item) || !r.text.trim()) {
+            failed.push({ item: r.item, error: "That reply couldn't be sent." })
+            return
+          }
           this.hidden.add(r.item)
-          if (item) this.addActivity({ id: `a-${r.item}`, at: clock(), app: item.app === "slack" ? "Slack" : "Gmail", text: `Replied to ${item.from?.name ?? "them"}: “${r.text}”`, undoable: false, afterYes: true, verified: true, proof: { label: "View sent", url: item.url ?? item.app } })
+          sent.push(r.item)
+          this.addActivity({ id: `a-${r.item}`, at: clock(), app: item.app === "slack" ? "Slack" : "Gmail", text: `Replied to ${item.from?.name ?? "them"}: “${r.text}”`, undoable: false, afterYes: true, verified: true, proof: { label: "View sent", url: item.url ?? item.app } })
         })
-        return this.emit({ type: "feed", id: message.id, items: this.feedItems() }, 600)
+        return this.emit({ type: "feed", id: message.id, items: this.feedItems(), sent, failed }, 600)
       }
       case "apps.connect": {
         const known = (await loadCatalog()).apps.find((a) => a.s === message.slug)

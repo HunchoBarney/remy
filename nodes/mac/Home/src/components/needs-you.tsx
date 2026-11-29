@@ -144,11 +144,11 @@ const tomorrowAt9 = () => { const t = new Date(clock()); t.setDate(t.getDate() +
 /** Remy's reply, ready on the card: Send it, change it, or leave it for tomorrow. */
 function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
   const client = useClient()
-  const { errors, writing } = useRemyState()
+  const { errors, writing, replyEdits } = useRemyState()
   const to = item.from?.name ?? name
   const target = `feed-${item.id}`
   const drafting = item.draft === undefined && asked.has(item.id) && writing["auto-drafts"]
-  const draft = client.replyEdits.get(item.id) ?? item.draft
+  const draft = replyEdits[item.id] ?? item.draft
   const send = () => {
     if (draft?.trim()) void client.sendReplies([{ item: item.id, text: draft.trim() }], target)
   }
@@ -235,23 +235,16 @@ function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
 
 function Drafts({ items, onClose }: { items: FeedItem[]; onClose: () => void }) {
   const client = useClient()
-  const { errors, writing } = useRemyState()
-  const [text, setText] = useState<Record<string, string>>({})
+  const { errors, writing, replyEdits } = useRemyState()
   const [skip, setSkip] = useState<Record<string, boolean>>({})
-  const [sent, setSent] = useState<string[]>([])
-  const [unsure, setUnsure] = useState<string[]>([])
   const drafting = writing["bulk-draft"]
   const sending = writing["bulk-send"]
-  const visible = items.filter((i) => !sent.includes(i.id))
-  const chosen = visible.filter((i) => !skip[i.id] && !i.maybe_sent && !unsure.includes(i.id))
-  const draftText = (i: FeedItem) => text[i.id] ?? client.replyEdits.get(i.id) ?? i.draft ?? ""
+  const chosen = items.filter((i) => !skip[i.id] && !i.maybe_sent)
+  const draftText = (i: FeedItem) => replyEdits[i.id] ?? i.draft ?? ""
   const ready = chosen.every((i) => draftText(i).trim())
   const send = async () => {
     const result = await client.sendReplies(chosen.map((i) => ({ item: i.id, text: draftText(i).trim() })), "bulk-send")
-    if (!result) return
-    setSent((items) => [...items, ...(result.sent ?? [])])
-    setUnsure((items) => [...items, ...(result.failed ?? []).filter((entry) => entry.maybe_sent).map((entry) => entry.item)])
-    if (result.sent?.length === chosen.length) onClose()
+    if (result && chosen.every((i) => result.sent?.includes(i.id))) onClose()
   }
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !sending) onClose() }}>
@@ -260,18 +253,15 @@ function Drafts({ items, onClose }: { items: FeedItem[]; onClose: () => void }) 
           <DialogTitle>Review drafts</DialogTitle>
         </DialogHeader>
         <ul className="space-y-3">
-          {visible.map((i) => {
-            const mayHaveSent = i.maybe_sent || unsure.includes(i.id)
+          {items.map((i) => {
+            const mayHaveSent = i.maybe_sent
             return (
             <li key={i.id} className={cn("rounded-xl border p-3 transition-opacity duration-150", skip[i.id] && "opacity-50")}>
               <div className="flex items-center gap-2 text-[12px]">
                 <span className="min-w-0 flex-1 truncate"><span className="font-medium">{i.from?.name ?? i.app}</span> <span className="text-muted-foreground">· {i.title}</span></span>
                 <label className="flex shrink-0 items-center gap-1.5 text-muted-foreground"><Switch size="sm" disabled={sending || mayHaveSent} checked={!skip[i.id] && !mayHaveSent} onCheckedChange={(on) => setSkip({ ...skip, [i.id]: !on })} aria-label={`Send the reply to ${i.from?.name ?? i.app}`} /> Send</label>
               </div>
-              {drafting && !draftText(i) ? <Skeleton className="mt-2 h-16 rounded-md" /> : <Textarea value={draftText(i)} disabled={skip[i.id] || sending || mayHaveSent} onChange={(e) => {
-                client.replyEdits.set(i.id, e.target.value)
-                setText({ ...text, [i.id]: e.target.value })
-              }} className="mt-2 min-h-16 text-[13px]" aria-label={`Reply to ${i.from?.name ?? i.app}`} placeholder="Write a reply" />}
+              {drafting && replyEdits[i.id] === undefined && !i.draft ? <Skeleton className="mt-2 h-16 rounded-md" /> : <Textarea value={draftText(i)} disabled={skip[i.id] || sending || mayHaveSent} onChange={(e) => client.setReplyDraft(i.id, e.target.value)} className="mt-2 min-h-16 text-[13px]" aria-label={`Reply to ${i.from?.name ?? i.app}`} placeholder="Write a reply" />}
               {mayHaveSent && <p className="mt-2 text-small text-muted-foreground">Check the app before sending again.</p>}
             </li>
             )
@@ -330,7 +320,7 @@ const theirs = (f: FeedItem) => f.kind === "waiting" || f.kind === "promised"
 
 export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, full, cards }: { title?: string; limit?: number; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean }) {
   const client = useClient()
-  const { feed, apps, confirms, loaded, partial, connection, errors, writing } = useRemyState()
+  const { feed, apps, confirms, loaded, partial, connection, errors, writing, replyEdits } = useRemyState()
   const byApp = new Map(apps.map((a) => [a.slug, a]))
   const stale = apps.filter((a) => a.status !== "connected")
   const [tab, setTab] = useState<"you" | "waiting">("you")
@@ -345,8 +335,8 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
   const empty = items.length === 0 && confirms.length === 0
   const checkingApps = Boolean(onConnect) && empty && !loaded.apps
   const drafts = ranked.filter((i) => (i.kind === "reply" || i.kind === "mention") && draftable(i) && !i.maybe_sent)
-  const [review, setReview] = useState<FeedItem[] | null>(null)
-  const unasked = top.filter((i) => draftable(i) && i.draft === undefined && !asked.has(i.id)).map((i) => i.id)
+  const [review, setReview] = useState<string[] | null>(null)
+  const unasked = top.filter((i) => draftable(i) && i.draft === undefined && replyEdits[i.id] === undefined && !i.maybe_sent && !asked.has(i.id)).map((i) => i.id)
   useEffect(() => {
     if (!unasked.length || writing["auto-drafts"] || connection !== "online") return
     unasked.forEach((id) => asked.add(id))
@@ -356,8 +346,8 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
   const draftAll = () => {
     if (review || !drafts.length) return
     const batch = drafts.slice(0, DRAFT_BATCH)
-    setReview(batch)
-    const missing = batch.filter((i) => !i.draft && !client.replyEdits.has(i.id)).map((i) => i.id)
+    setReview(batch.map((i) => i.id))
+    const missing = batch.filter((i) => !i.draft && replyEdits[i.id] === undefined).map((i) => i.id)
     if (missing.length) void client.write({ type: "feed.draft", items: missing }, "bulk-draft", "feed")
   }
   useTriageKeys(Boolean(cards))
@@ -449,7 +439,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
         )}
       </div>
       <InlineError message={errors.drafts} onDismiss={() => client.clearError("drafts")} />
-      {review && <Drafts items={review.map((item) => feed.find((row) => row.id === item.id) ?? item)} onClose={() => setReview(null)} />}
+      {review && <Drafts items={review.flatMap((id) => feed.filter((row) => row.id === id))} onClose={() => setReview(null)} />}
     </Section>
   )
 }

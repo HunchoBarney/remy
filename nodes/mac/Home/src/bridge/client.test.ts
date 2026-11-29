@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "./client"
-import type { ActivityItem, Bridge, Inbound, Outbound } from "./types"
+import type { ActivityItem, Bridge, FeedItem, Inbound, Outbound } from "./types"
 
 function harness() {
   let push: (message: Inbound) => void = () => {}
@@ -12,11 +12,46 @@ function harness() {
 }
 
 const item = (id: string, at: number): ActivityItem => ({ id, at, app: "Calendar", text: id, undoable: true })
+const reply = (id: string): FeedItem => ({ id, at: 1, app: "gmail", title: id, kind: "reply" })
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
 describe("RemyClient", () => {
+  it("clears only confirmed edits and keeps stale snapshots from undoing send outcomes", async () => {
+    const { client, push, outbound } = harness()
+    const items = ["sent", "failed", "unsure"].map(reply)
+    push({ type: "feed", items })
+    for (const { id } of items) client.setReplyDraft(id, `Edited ${id}`)
+    const sending = client.sendReplies(items.map(({ id }) => ({ item: id, text: client.state.replyEdits[id] })), "bulk-send")
+    const id = outbound.at(-1)!.id
+    push({ type: "feed", id: "different-id", items })
+    expect(client.state.writing["bulk-send"]).toBe(true)
+    push({ type: "feed", id, sent: ["sent"], failed: [{ item: "failed", error: "Rejected" }, { item: "unsure", error: "Unconfirmed", maybe_sent: true }] })
+    await sending
+    push({ type: "feed", items })
+    expect(client.state.replyEdits).toEqual({ failed: "Edited failed", unsure: "Edited unsure" })
+    expect(client.state.feed.map((item) => [item.id, item.maybe_sent])).toEqual([["failed", undefined], ["unsure", true]])
+    expect(client.state.errors["bulk-send"]).toBe("Rejected")
+  })
+
+  it("keeps the edit and requires checking the app after a send times out", async () => {
+    const { client, push, outbound } = harness()
+    const items = [reply("reply")]
+    push({ type: "feed", items })
+    client.setReplyDraft("reply", "My edit")
+    const sending = client.sendReplies([{ item: "reply", text: "My edit" }], "feed-reply")
+    const id = outbound.at(-1)!.id
+    vi.advanceTimersByTime(75_000)
+    expect(await sending).toBeUndefined()
+    push({ type: "feed", items })
+    expect(client.state.feed[0]?.maybe_sent).toBe(true)
+    expect(client.state.replyEdits.reply).toBe("My edit")
+    push({ type: "feed", id, sent: ["reply"] })
+    expect(client.state.feed).toEqual([])
+    expect(client.state.replyEdits.reply).toBeUndefined()
+  })
+
   it("prepends a single activity item, replaces on items", () => {
     const { client, push } = harness()
     push({ type: "activity", items: [item("a", 1)] })

@@ -54,6 +54,7 @@ export interface RemyState {
   errors: Record<string, string>
   writing: Record<string, boolean>
   composerDraft: string
+  replyEdits: Record<string, string>
   /** When each target's latest write was answered with ok. */
   sent: Record<string, number>
 }
@@ -99,6 +100,7 @@ const initial: RemyState = {
   errors: {},
   writing: {},
   composerDraft: "",
+  replyEdits: {},
   sent: {},
 }
 
@@ -111,6 +113,7 @@ const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
 const CONNECT_MS = 5_000
 /** How long an action waits for its answer before it says so. */
 const ANSWER_MS = 15_000
+const SEND_UNCONFIRMED = "Sending wasn't confirmed. Check the app before sending again."
 
 function billingUrl(action: BillingAction, url: string): boolean {
   try {
@@ -127,7 +130,8 @@ export class RemyClient {
   private pending = new Map<string, string>()
   private writes = new Map<string, (message?: Inbound) => void>()
   private sending = new Set<string>()
-  readonly replyEdits = new Map<string, string>()
+  private sentReplies = new Set<string>()
+  private unsureReplies = new Set<string>()
   private reviewed = new Set<string>()
   private billingPending = new Map<string, BillingAction>()
   private awaitingHello = false
@@ -227,11 +231,14 @@ export class RemyClient {
         if (response && response.type !== "error" && response.type !== reply) return
         clearTimeout(timer)
         this.writes.delete(id)
-        const error = response?.type === "error" ? response.error : !response ? message.type === "feed.send"
-          ? "Sending wasn't confirmed. Check the app before sending again."
+        const timedOutSend = !response && message.type === "feed.send"
+        if (timedOutSend) for (const { item } of message.replies) if (!this.sentReplies.has(item)) this.unsureReplies.add(item)
+        const error = response?.type === "error" ? response.error : !response ? timedOutSend
+          ? SEND_UNCONFIRMED
           : "Remy didn't confirm the change. Try again in a moment." : undefined
         this.set({
           writing: { ...this.state.writing, [target]: false },
+          ...(timedOutSend ? { feed: this.feedWithReceipts(this.state.feed) } : {}),
           ...(error ? { errors: { ...this.state.errors, [target]: error } } : {}),
         })
         resolve(response?.type === reply ? response as Extract<Inbound, { type: T }> : undefined)
@@ -246,6 +253,10 @@ export class RemyClient {
 
   async sendReplies(replies: Extract<Write, { type: "feed.send" }>["replies"], target: string) {
     if (this.state.writing[target]) return
+    if (replies.some((reply) => this.sentReplies.has(reply.item))) {
+      this.fail(target, "A reply was already sent.")
+      return
+    }
     if (replies.some((reply) => this.sending.has(reply.item))) {
       this.fail(target, "A reply is already being sent.")
       return
@@ -257,8 +268,17 @@ export class RemyClient {
     const sent = new Set(result.sent ?? [])
     const confirmed = replies.filter((reply) => sent.has(reply.item)).length
     if (confirmed) toast.success(confirmed === 1 ? "Sent 1 reply" : `Sent ${confirmed} replies`)
-    if (confirmed !== replies.length) this.fail(target, result.failed?.[0]?.error ?? "Sending wasn't confirmed. Check the app before sending again.")
+    if (confirmed !== replies.length) this.fail(target, result.failed?.[0]?.error ?? SEND_UNCONFIRMED)
     return result
+  }
+
+  setReplyDraft(id: string, text: string) {
+    if (this.sending.has(id) || this.sentReplies.has(id)) return
+    this.set({ replyEdits: { ...this.state.replyEdits, [id]: text } })
+  }
+
+  private feedWithReceipts(items: FeedItem[]) {
+    return items.filter((item) => !this.sentReplies.has(item.id)).map((item) => this.unsureReplies.has(item.id) ? { ...item, maybe_sent: true as const } : item)
   }
 
   finishReview(run: string) {
@@ -612,11 +632,18 @@ export class RemyClient {
         return this.set({ link: { name: message.name, error: message.error, url: message.url, at: Date.now() } })
       case "feed": {
         if (message.id) this.pending.delete(message.id)
-        const sent = new Set(message.sent ?? [])
-        for (const id of sent) this.replyEdits.delete(id)
-        const unsure = new Set((message.failed ?? []).filter((failure) => failure.maybe_sent).map((failure) => failure.item))
+        const replyEdits = { ...s.replyEdits }
+        for (const id of message.sent ?? []) {
+          this.sentReplies.add(id)
+          this.unsureReplies.delete(id)
+          delete replyEdits[id]
+        }
+        for (const failure of message.failed ?? []) {
+          if (failure.maybe_sent && !this.sentReplies.has(failure.item)) this.unsureReplies.add(failure.item)
+        }
         return this.set({
-          feed: list(message.items, s.feed).filter((item) => !sent.has(item.id)).map((item) => unsure.has(item.id) ? { ...item, maybe_sent: true } : item),
+          feed: this.feedWithReceipts(list(message.items, s.feed)),
+          replyEdits,
           partial: list(message.partial, message.items ? [] : s.partial),
           loaded: { ...s.loaded, feed: s.loaded.feed || Array.isArray(message.items) },
         })

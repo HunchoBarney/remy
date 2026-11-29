@@ -745,6 +745,12 @@ test("feed.send sends exactly the person's words in each item's own thread, push
     await say({ type: "feed.get", id: "f1" });
     assert.deepEqual(sent.pop().items.map((item: { id: string }) => item.id), ["gmail:m1", `slack:C1:${ts}`]);
     executed.length = 0;
+    const reply = { item: "gmail:m1", text: "Don't send this rejected batch" };
+    await say({ type: "feed.send", id: "too-many", replies: Array.from({ length: 11 }, (_, i) => ({ ...reply, item: i === 0 ? reply.item : `gmail:other-${i}` })) });
+    assert.deepEqual(sent.pop(), { type: "error", id: "too-many", error: "Send up to 10 replies at a time." });
+    await say({ type: "feed.send", id: "duplicate", replies: [reply, reply] });
+    assert.deepEqual(sent.pop(), { type: "error", id: "duplicate", error: "Choose each reply only once." });
+    assert.deepEqual(executed, []);
     await say({ type: "feed.send", id: "s1", replies: [
       { item: "gmail:m1", text: "  Yes, still on!\nSee you at 7. " }, { item: `slack:C1:${ts}`, text: "Looking now" }, { item: "gmail:gone", text: "hi" },
     ] });
@@ -760,7 +766,7 @@ test("feed.send sends exactly the person's words in each item's own thread, push
         proof: { label: "Open in Slack", url: "https://acme.slack.com/archives/C1/p222333?thread_ts=111.000&cid=C1" } },
     ]);
     const answer = sent.pop();
-    assert.deepEqual([answer.type, answer.items, answer.failed], ["feed", [], [{ item: "gmail:gone", error: "That item can't be answered here." }]]);
+    assert.deepEqual([answer.type, answer.id, answer.sent, answer.items, answer.failed], ["feed", "s1", ["gmail:m1", `slack:C1:${ts}`], [], [{ item: "gmail:gone", error: "That item can't be answered here." }]]);
     await say({ type: "feed.send", id: "s2", replies: [{ item: "gmail:m1", text: "again" }] });
     assert.deepEqual(sent.pop(), { type: "error", id: "s2", error: "That item can't be answered here." });
   } finally {
@@ -1307,6 +1313,7 @@ test("a send whose outcome is unknown never posts twice: Remy checks the thread 
     assert.match(receipts[0].proof.url, /^https:\/\/acme\.slack\.com\/archives\/C1\/p\d+\?thread_ts=111\.000&cid=C1$/);
     assert.ok(!receipts[0].proof.url.includes(`p${other.replace(".", "")}`));
     let answer = sent.pop();
+    assert.deepEqual(answer.sent, [`slack:C1:${ts}`]);
     assert.deepEqual(answer.failed, [{ item: "gmail:m1", error: "Gmail didn't say whether it sent. Check Gmail before sending again.", maybe_sent: true }]);
     assert.deepEqual(answer.items.map((item: any) => [item.id, item.maybe_sent]), [["gmail:m1", true]]);
 

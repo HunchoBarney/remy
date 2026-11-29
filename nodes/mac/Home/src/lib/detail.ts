@@ -12,6 +12,10 @@ export function openDetail(next: Detail) {
   listeners.forEach((l) => l())
 }
 
+export function closeDetail(expected: Detail) {
+  if (current === expected) openDetail(null)
+}
+
 export const useDetail = () => useSyncExternalStore(subscribe, () => current)
 
 /** The mark a row and its detail card share, so the card grows out of the row and shrinks back into it. */
