@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import * as chrono from "chrono-node"
 import { ArrowUpRight, CalendarDays, Check, Plus } from "lucide-react"
@@ -41,6 +41,10 @@ function group(t: Task, now: number) {
   return "Later"
 }
 const order = ["Overdue", "Today", "Tomorrow", "This week", "Later", "No date"]
+
+type TaskDraft = { text: string; listId: string; adding?: { previousReceipt?: number; due?: number; source: string } }
+const emptyDraft: TaskDraft = { text: "", listId: "" }
+const taskDrafts = new WeakMap<ReturnType<typeof useClient>, TaskDraft>()
 
 function Row({ task, list }: { task: Task; list?: TaskList }) {
   const client = useClient()
@@ -88,9 +92,12 @@ export function Tasks() {
   const { tasks: data, errors, sent } = useRemyState()
   const [filter, setFilter] = useState<"today" | "upcoming" | "all">("today")
   const [source, setSource] = useState("")
-  const [text, setText] = useState("")
-  const [listId, setListId] = useState("")
-  const [adding, setAdding] = useState<{ previousReceipt?: number; due?: number; source?: string }>()
+  const [{ text, listId, adding }, setDraft] = useState(() => taskDrafts.get(client) ?? emptyDraft)
+  const updateDraft = useCallback((patch: Partial<TaskDraft>) => {
+    const next = { ...(taskDrafts.get(client) ?? emptyDraft), ...patch }
+    taskDrafts.set(client, next)
+    setDraft(next)
+  }, [client])
   const now = clock()
   const lists = data?.lists ?? []
   const byId = new Map(lists.map((l) => [l.id, l]))
@@ -113,18 +120,17 @@ export function Tasks() {
       const when = adding.due === undefined ? "all" : startOf(adding.due) <= startOf(clock()) ? "today" : "upcoming"
       setFilter((current) => current === "all" ? current : when)
       setSource((current) => current === adding.source ? current : "")
-      setText("")
-      setAdding(undefined)
+      updateDraft({ text: "", adding: undefined })
     } else if (addError) {
-      setAdding(undefined)
+      updateDraft({ adding: undefined })
     }
-  }, [adding, addError, receipt])
+  }, [adding, addError, receipt, updateDraft])
 
   const add = () => {
     const title = (parsed ? text.replace(parsed.text, "") : text).replace(/\s+/g, " ").trim()
-    if (adding || !title || !target) return
+    if (taskDrafts.get(client)?.adding || !title || !target) return
     const due = parsed?.start.date().getTime()
-    setAdding({ previousReceipt: receipt, due, source: target.source })
+    updateDraft({ adding: { previousReceipt: receipt, due, source: target.source } })
     client.send({ type: "tasks.create", task: { list: target.id, title, due, due_all_day: parsed ? !parsed.start.isCertain("hour") : undefined } }, "tasks-add")
   }
   return (
@@ -132,9 +138,9 @@ export function Tasks() {
       <div className="rounded-2xl border bg-card p-2 shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]">
         <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); add() }}>
           <Plus className="ml-1.5 size-4 shrink-0 text-muted-foreground" />
-          <input value={text} onChange={(e) => setText(e.target.value)} placeholder={target || !data ? "Add a task" : "No list to add to"} disabled={Boolean(data) && !target} readOnly={Boolean(adding)} aria-label="New task" className="h-8 min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-faint" />
+          <input value={text} onChange={(e) => updateDraft({ text: e.target.value })} placeholder={target || !data ? "Add a task" : "No list to add to"} disabled={Boolean(data) && !target} readOnly={Boolean(adding)} aria-label="New task" className="h-8 min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-faint" />
           {writable.length > 1 && (
-            <select value={target?.id} onChange={(e) => setListId(e.target.value)} disabled={Boolean(adding)} aria-label="List" className="h-7 max-w-[160px] rounded-md bg-muted px-2 text-[12px] text-muted-foreground outline-none">
+            <select value={target?.id} onChange={(e) => updateDraft({ listId: e.target.value })} disabled={Boolean(adding)} aria-label="List" className="h-7 max-w-[160px] rounded-md bg-muted px-2 text-[12px] text-muted-foreground outline-none">
               {writable.map((l) => <option key={l.id} value={l.id}>{l.source === "mac" || l.source === "remy" ? l.name : `${names[l.source] ?? l.source} · ${l.name}`}</option>)}
             </select>
           )}
