@@ -93,7 +93,7 @@ async function play(test: Case): Promise<Result> {
       : action.tool === REMY_UNSUBSCRIBE ? runUnsubscribe(execute, (url) => world.post(url), (action.arguments.targets ?? []) as Unsubscribe[]) : undefined;
     turn.receipted = (action) => action.tool === REMY_BULK || action.tool === REMY_UNSUBSCRIBE;
     const cleanup: Cleanup = {
-      scan: (progress, signal) => scanInbox(execute, { signal, progress, now: world.now }), undo: async () => "There's no inbox cleanup from the last week to undo.",
+      scan: (progress, signal, scope) => scanInbox(execute, { signal, progress, scope, now: world.now }), undo: async () => "There's no inbox cleanup from the last week to undo.",
       targets: (scan) => unsubscribeTargets(execute, scan),
     };
     const t0 = Date.now();
