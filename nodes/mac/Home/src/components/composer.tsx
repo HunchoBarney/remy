@@ -14,12 +14,12 @@ import { InlineError } from "./inline-error"
 
 export function Composer({ autoFocus, className }: { autoFocus?: boolean; className?: string }) {
   const client = useClient()
-  const { voice, errors, turns, feed, settings, writing, composerDraft: text } = useRemyState()
+  const { voice, errors, turns, feed, settings, paused, writing, composerDraft: text } = useRemyState()
   const { event } = useNextEvent()
   const [open, setOpen] = useState(false)
   const field = useRef<HTMLDivElement>(null)
   const area = useRef<HTMLTextAreaElement>(null)
-  const listening = voice.state === "listening"
+  const listening = !paused && voice.state === "listening"
 
   useEffect(() => {
     const el = area.current
@@ -37,11 +37,11 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
   ].filter(Boolean) as { id: string; label: string; Icon: LucideIcon; run: () => void }[])
   const recents = [...new Set(turns.filter((t) => t.who === "you").map((t) => t.text).reverse())].slice(0, 4)
   const starts = held.length || recents.length ? [] : ["Tidy my windows", "Start a 25-minute focus timer", "Play focus music"]
-  const show = open && !text && !listening && held.length + recents.length + starts.length > 0
+  const show = open && !paused && !text && !listening && held.length + recents.length + starts.length > 0
   const pick = (run: () => void) => { setOpen(false); run() }
 
   const sending = writing["composer-request"]
-  const send = (value = text) => client.submitDraft(value)
+  const send = (value = text) => { if (!paused) void client.submitDraft(value) }
 
   return (
     <Command loop shouldFilter={false} className={cn("h-auto overflow-visible rounded-none bg-transparent text-foreground", className)}>
@@ -74,18 +74,18 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
                 send()
               }
             }}
-            placeholder={listening ? "Listening…" : "Ask Remy"}
+            placeholder={paused ? "Resume Remy to ask" : listening ? "Listening…" : "Ask Remy"}
             className="block min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint"
           />
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button variant="ghost" size="icon-sm" aria-label="Talk to Remy" aria-pressed={listening} disabled={settings?.wake?.on === false} onClick={() => client.send({ type: "voice.start" }, "composer")} className={cn("rounded-full", listening && "bg-coral/12 text-coral hover:bg-coral/16")}>
+                <Button variant="ghost" size="icon-sm" aria-label="Talk to Remy" aria-pressed={listening} disabled={paused || settings?.wake?.on === false} onClick={() => client.send({ type: "voice.start" }, "composer")} className={cn("rounded-full", listening && "bg-coral/12 text-coral hover:bg-coral/16")}>
                   <Mic />
                 </Button>
               </TooltipTrigger>
               <TooltipContent>Talk to Remy</TooltipContent>
             </Tooltip>
-            <Button size="icon-sm" aria-label="Send" disabled={!text.trim() || listening || sending} onClick={() => send()} className="rounded-full transition-[opacity,transform] duration-150 active:scale-[0.96]">
+            <Button size="icon-sm" aria-label="Send" disabled={paused || !text.trim() || listening || sending} onClick={() => send()} className="rounded-full transition-[opacity,transform] duration-150 active:scale-[0.96]">
               <ArrowUp />
             </Button>
           </div>

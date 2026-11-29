@@ -80,7 +80,7 @@ document.getElementById("gallery").innerHTML=cases.map(c=>{
   +row(c.status,{kind:"status"})+(c.connection?row(c.connection,{kind:"status"}):"")+sep
   +row("Open Remy")+row("Settings…",{key:"⌘,"})+row("About Remy")+sep
   +row("Listen for “Hey Remy”",{check:c.voice?"✓":"",sub:c.paused?"":c.voice?"Keeps the mic dot on. Nothing leaves your Mac until you say it.":"Mic off. Open Remy with ⌃⌥Space."})
-  +row(c.paused?"Resume Remy":"Pause Remy")+row("Stop what Remy is doing")+sep
+  +row(c.paused?"Resume Remy":"Pause Remy")+row("Stop what Remy is doing",{kind:c.paused?"status":""})+sep
   +row("Open at Login",{check:c.login,sub:c.approve?"Approve in System Settings":""})
   +row("Support",{key:"▸"})+sep+row("Quit Remy",{key:"⌘Q"})
   +'</div></div><figcaption><b>'+c.name+'</b><span>'+c.note+'</span></figcaption></figure>'

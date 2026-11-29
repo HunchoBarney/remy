@@ -9,6 +9,7 @@ import RemyBuddy
 @MainActor
 final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "app")
+    private static let pausedKey = "remy.paused"
 
     static func main() {
         #if DEBUG
@@ -72,13 +73,14 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let wake = ListenForWake()
     private lazy var listenItem = menuItem("Listen for “Hey Remy”", #selector(toggleListen))
     private lazy var recalibrateItem = menuItem("Recalibrate Eyes…", #selector(recalibrateEyes))
-    private var paused = false
+    private var paused = UserDefaults.standard.bool(forKey: RemyApp.pausedKey)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.log.notice("launch mic=\(Permission.microphone.granted, privacy: .public) ax=\(Permission.accessibility.granted, privacy: .public) screen=\(Permission.screenRecording.granted, privacy: .public)")
         LegacyDefaults.migrateOnce()
         diagnostics.start()
         OpenAtLogin.turnOnOnce()
+        home.paused(paused)
         buildMenu()
         nextEvent.openHome = { [weak self] in self?.home.window.show() }
         nextEvent.start()
@@ -125,8 +127,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onReplyWithoutHistory = { [weak self] id in self?.home.replyWithoutHistory(id: id) }
         brain.onReply = { [weak self] id, text, state, _, quiet, brain in
             guard let self, !self.local.contains(id) else { return }
-            if !self.home.isTyped(id) { self.voice.reply(to: id, text: text, quiet: quiet, brain: brain) }
+            if !self.paused, !self.home.isTyped(id) { self.voice.reply(to: id, text: text, quiet: quiet, brain: brain) }
             self.home.replied(id: id, text: text, state: state)
+            guard !self.paused else { return }
             self.show(state == "confirm" ? .confirm(prompt: text) : state == "error" ? .error(text) : .done)
             if state != "confirm" { Task { await self.tools.endRun() } }
         }
@@ -153,12 +156,15 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.ask = { [weak self] id, text, receipt in self?.route(id: id, text: text, receipt: receipt) }
         home.answer = { [weak self] id, yes in self?.answer(yes ? "Yes, go ahead." : "No, don't do that.", id: id) }
         home.stop = { [weak self] run in
-            guard let self else { return }
+            guard let self, !self.paused else { return }
             guard let run else { return self.stopRun() }
             self.voice.cancelRequest(run)
             self.brain.stopRun(run)
         }
-        home.listen = { [weak self] in self?.voice.listenNow() }
+        home.listen = { [weak self] in
+            guard let self, !self.paused else { return }
+            self.voice.listenNow()
+        }
         home.wake = { [weak self] in self?.wake.on ?? true }
         home.setWake = { [weak self] on in self?.setListening(on) }
         home.eyes = { [weak self] in self?.eyes.settings }
@@ -211,8 +217,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let start = { [weak self] in
             guard let self, !self.started else { return }
             self.started = true
-            self.brain.start()
-            self.startVoice()
+            self.startServices()
         }
         Task { [weak self] in
             let steps = await Onboarding.steps()
@@ -222,6 +227,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 start()
             } else { self.onboarding.show(steps, start: start) }
         }
+    }
+
+    private func startServices() {
+        guard started, !paused, movedSignInMessage == nil else { return }
+        brain.start()
+        startVoice()
     }
 
     /// First run's steps that talk to the brain, over its socket.
@@ -350,7 +361,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(menuItem("Settings…", #selector(openSettings), key: ","))
         menu.addItem(menuItem("About Remy", #selector(showAbout)))
         menu.addItem(.separator())
-        showListen()
+        refreshPauseMenu()
         menu.addItem(listenItem)
         pauseItem.target = self
         menu.addItem(pauseItem)
@@ -447,23 +458,38 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The local kill switch: stops the run, the microphone and the brain link, whatever the cloud says.
     @objc private func togglePause() {
         paused.toggle()
-        pauseItem.title = paused ? "Resume Remy" : "Pause Remy"
-        showListen()
+        UserDefaults.standard.set(paused, forKey: Self.pausedKey)
+        refreshPauseMenu()
         home.paused(paused)
         if paused {
-            brain.stopRun()
-            place.stop()
-            brain.stop()
             voice.disarm()
+            place.stop()
             eyes.pause()
+            LocalConsent.shared.clear()
+            laneGeneration += 1
+            let pending = laneTasks
+            laneTasks.removeAll()
+            for (id, lane) in pending {
+                lane.cancel()
+                home.replied(id: id, text: "Remy paused before this request finished.", state: "error", onMac: true)
+            }
+            tools.stopLocalWork()
+            brain.stop(pausing: true)
+            sentToBrain.removeAll()
+            local.removeAll()
             show(.idle)
         } else if let message = movedSignInMessage {
             show(.error(message))
             recoverSignIn()
         } else {
-            brain.start()
-            startVoice()
+            startServices()
+            refreshMenuStatus()
         }
+    }
+
+    private func refreshPauseMenu() {
+        pauseItem.title = paused ? "Resume Remy" : "Pause Remy"
+        showListen()
     }
 
     /// "Listen for Hey Remy" on this Mac. Off closes the microphone and stops
@@ -492,6 +518,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func stopRun() {
+        guard !paused else { return }
         voice.sleep()
         brain.stopRun()
         tools.stopScrolling()
@@ -505,11 +532,14 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Requests the Mac runs itself, by delegation id: their brain replies, if any, are dropped.
     private var local: Set<String> = []
     private var sentToBrain: Set<String> = []
+    private var laneTasks: [String: Task<Void, Never>] = [:]
+    private var laneGeneration = 0
 
     /// A spoken request. While numbered badges are up, "next" steps through
     /// them here and a number goes to the brain as the target he picked;
     /// otherwise the request carries where he was looking.
     private func request(id: String, text: String, aside: String, trust: SpeechTrust) {
+        guard !paused else { return }
         switch eyes.reply(id: id, text: text) {
         case .next(let said)?:
             home.requested(id: id, text: text)
@@ -527,6 +557,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// A short command (scroll, Back, sleep, open an app) runs here at once;
     /// anything else goes to the brain.
     private func route(id: String, text: String, lookingAt: Any? = nil, aside: String = "", speech: SpeechTrust? = nil, receipt: Bool = false) {
+        guard !paused else { return }
         home.requested(id: id, text: text)
         guard let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else {
             local.remove(id)
@@ -537,13 +568,18 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if sentToBrain.remove(id) != nil { brain.stopRun(id) }
         local.insert(id)
+        guard laneTasks[id] == nil else { return }
         let typed = home.isTyped(id)
         if receipt { home.ok(id) }
-        Task {
+        let generation = laneGeneration
+        laneTasks[id] = Task {
+            guard !Task.isCancelled else { return }
             let (result, said) = await runLane(command, id: id, text: text)
+            guard !Task.isCancelled, laneGeneration == generation else { return }
             if !typed { voice.reply(to: id, text: said, quiet: result.ok && command != .sleep) }
             if command == .sleep {
-                try? await Task.sleep(for: .seconds(3))
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                guard laneGeneration == generation else { return }
                 voice.sleep()
             }
         }
@@ -559,6 +595,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !paused, let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else { return nil }
         if case .keepScrolling = command { return nil }
         let (result, said) = await runLane(command, id: id, text: text, shown: false)
+        guard !Task.isCancelled, !paused else { return nil }
         home.ranOnMac(id: id, text: text, reply: said, ok: result.ok)
         return result.ok
     }
@@ -601,14 +638,18 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         RequestLog.shared.write("lane", ["id": id, "text": text, "command": String(describing: command), "ok": result.ok, "ms": ms,
                                          "result": result.text ?? result.error ?? ""])
         let said = result.ok ? (result.text ?? "Done.") : "That didn't work: \(result.error ?? "unknown error")"
-        if shown { home.replied(id: id, text: said, state: result.ok ? "done" : "error", onMac: true) }
-        await tools.endRun()
+        if shown, !Task.isCancelled {
+            laneTasks[id] = nil
+            home.replied(id: id, text: said, state: result.ok ? "done" : "error", onMac: true)
+        }
+        if !Task.isCancelled { await tools.endRun() }
         return (result, said)
     }
 
     /// The buddy's Approve and Decline, and Home's Allow and Not now, answer
     /// the brain's question as if spoken.
     private func answer(_ text: String, id: String = "buddy-" + UUID().uuidString) {
+        guard !paused else { return }
         show(.thinking)
         brain.request(id: id, text: text)
     }
@@ -626,6 +667,7 @@ extension RemyApp: NSMenuItemValidation {
             return state != .unavailable
         case #selector(toggleCrashReports): item.state = UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey) ? .on : .off
         case #selector(checkForUpdates): return updates.canCheckForUpdates
+        case #selector(stopRun): return !paused
         default: break
         }
         return true

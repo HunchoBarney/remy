@@ -7,6 +7,7 @@ import os
 @MainActor
 final class BrainLink {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "brain")
+    private static let disconnectedMessage = "Remy lost its connection before it could confirm the result. Check what happened before trying again."
 
     /// Whether a tool call stays out of the request log and the live
     /// thumbnail: every phone call (its screen can hold codes and messages),
@@ -40,9 +41,9 @@ final class BrainLink {
 
     private let tools: NodeTools
     private var socket: URLSessionWebSocketTask?
+    private var connecting: Task<Void, Never>?
+    private var calls: [String: Task<Void, Never>] = [:]
     private var running = false
-    /// Bumped by each start, so a loop from before a pause/resume exits
-    /// instead of running a second socket beside the new one.
     private var generation = 0
     private var backoff = 1.0
     private var sentAt: [String: ContinuousClock.Instant] = [:]
@@ -66,17 +67,68 @@ final class BrainLink {
     func start() {
         guard !running else { return }
         running = true
+        backoff = 1
         generation += 1
         let generation = generation
-        Task { await connect(generation) }
+        connecting = Task { await connect(generation) }
     }
 
-    func stop() {
+    func stop(pausing: Bool = false) {
         let wasActive = running || connected || socket != nil
+        let socket = self.socket
+        let connecting = self.connecting
         running = false
-        socket?.cancel(with: .goingAway, reason: nil)
+        generation += 1
+        self.connecting = nil
+        disconnect(
+            message: pausing ? "Remy paused before this request finished." : Self.disconnectedMessage,
+            wasActive: wasActive,
+            closeSocket: !pausing
+        )
+        guard pausing, let socket else {
+            connecting?.cancel()
+            return
+        }
+        Self.closeAfterStop(send: { frame, done in socket.send(.string(frame), completionHandler: done) }, close: {
+            socket.cancel(with: .goingAway, reason: nil)
+            connecting?.cancel()
+        })
+    }
+
+    static func closeAfterStop(send: (String, @escaping @Sendable (Error?) -> Void) -> Void,
+                               close: @escaping @Sendable () -> Void, grace: Duration = .seconds(1)) {
+        let closing = OSAllocatedUnfairLock(initialState: false)
+        let finish: @Sendable () -> Void = {
+            let first = closing.withLock { closed in
+                if closed { return false }
+                closed = true
+                return true
+            }
+            if first { close() }
+        }
+        let deadline = Task {
+            do { try await Task.sleep(for: grace) } catch { return }
+            finish()
+        }
+        send(#"{"type":"stop"}"#) { _ in
+            deadline.cancel()
+            finish()
+        }
+    }
+
+    private func disconnect(message: String, wasActive: Bool = true, closeSocket: Bool = true) {
+        if closeSocket { socket?.cancel(with: .goingAway, reason: nil) }
         socket = nil
         connected = false
+        for call in calls.values { call.cancel() }
+        calls.removeAll()
+        answerRelink(nil)
+        acting = nil
+        for run in Array(runs.keys) { finish(run, keepQuestion: false) }
+        askers.removeAll()
+        ended.removeAll()
+        let pending = Array(sentAt.keys)
+        for id in pending { failRequest(id, message: message) }
         if wasActive { onConnected?(false) }
     }
 
@@ -87,6 +139,7 @@ final class BrainLink {
         Self.log.notice("request id=\(id, privacy: .public)")
         RequestLog.shared.write("request", ["id": id, "text": text, "aside_chars": aside.count])
         recordRequest(id)
+        let startedAt = sentAt[id]
         var message: [String: Any] = ["type": "request", "id": id, "text": text, "apps": AppNames.running.compactMap(\.localizedName)]
         message["via"] = speech == nil ? "typed" : "voice"
         if receipt { message["receipt"] = true }
@@ -110,8 +163,8 @@ final class BrainLink {
             message["time_zone"] = TimeZone.autoupdatingCurrent.identifier
         }
         send(message) { [weak self] in
-            self?.onReplyWithoutHistory?(id)
-            self?.onReply?(id, "I can't reach Remy's brain right now.", "error", 0, false, [])
+            guard let self, sentAt[id] == startedAt else { return }
+            failRequest(id, message: "Remy can’t connect right now. Try again.")
         }
         if local, connected {
             if case .provisional = speech { return }
@@ -141,13 +194,17 @@ final class BrainLink {
 
     func recordRequest(_ id: String) { sentAt[id] = .now }
 
+    private func failRequest(_ id: String, message: String) {
+        guard let started = sentAt.removeValue(forKey: id) else { return }
+        if runs[id] != nil { finish(id, keepQuestion: false) }
+        onReplyWithoutHistory?(id)
+        onReply?(id, message, "error", (ContinuousClock.now - started).milliseconds, false, [])
+    }
+
     /// Stops one agent run, or all of them, including requests whose first tool call hasn't arrived yet.
     func stopRun(_ run: String? = nil) {
         let stopping = run.map { Set([$0]) } ?? Set(sentAt.keys).union(runs.keys)
-        for id in stopping {
-            sentAt[id] = nil
-            finish(id, keepQuestion: false)
-        }
+        for id in stopping { finish(id, keepQuestion: false) }
         send(["type": "stop"].merging(run.map { ["run": $0] } ?? [:]) { $1 })
     }
 
@@ -155,19 +212,20 @@ final class BrainLink {
     func forward(_ message: [String: Any], failed: @escaping () -> Void) { send(message, failed: failed) }
 
     private func connect(_ generation: Int) async {
-        while running, generation == self.generation {
+        while isCurrent(generation) {
             do {
                 let token = try await Services.installToken()
-                guard generation == self.generation else { return }
+                guard isCurrent(generation) else { return }
                 var request = URLRequest(url: Services.brain.appending(path: "v1/node"))
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                 if let node = Services.pairedNodeToken { request.setValue(node, forHTTPHeaderField: "X-Remy-Node") }
                 for (name, value) in (try? await DeviceKey.connectHeaders(token: token)) ?? [:] { request.setValue(value, forHTTPHeaderField: name) }
-                guard generation == self.generation else { return }
+                guard isCurrent(generation) else { return }
                 let socket = URLSession.shared.webSocketTask(with: request)
                 self.socket = socket
                 socket.resume()
                 let tools = await self.tools.describeTools()
+                guard isCurrent(generation), self.socket === socket else { return }
                 let tv = TVSettings(.standard)
                 var hello: [String: Any] = ["type": "hello", "device": "mac", "remote_requester": true, "tools": tools, "time_zone": TimeZone.current.identifier,
                                             "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
@@ -195,22 +253,21 @@ final class BrainLink {
                 defer { pinger.cancel() }
                 try await receive(on: socket)
             } catch {
+                guard isCurrent(generation) else { return }
                 Self.log.error("brain_link \(error.localizedDescription, privacy: .public)")
-                if running, generation == self.generation,
-                   [401, 403].contains((socket?.response as? HTTPURLResponse)?.statusCode) || socket?.closeCode.rawValue == 4401 || socket?.response == nil {
+                if [401, 403].contains((socket?.response as? HTTPURLResponse)?.statusCode) || socket?.closeCode.rawValue == 4401 || socket?.response == nil {
                     onRefused?()
                 }
             }
-            guard generation == self.generation else { return }
-            answerRelink(nil)
-            finishRuns()
-            connected = false
-            socket = nil
-            guard running else { return }
-            onConnected?(false)
-            try? await Task.sleep(for: .seconds(backoff))
+            guard isCurrent(generation) else { return }
+            disconnect(message: Self.disconnectedMessage)
+            do { try await Task.sleep(for: .seconds(backoff)) } catch { return }
             backoff = min(backoff * 2, 30)
         }
+    }
+
+    private func isCurrent(_ generation: Int) -> Bool {
+        running && generation == self.generation && !Task.isCancelled
     }
 
     private func receive(on socket: URLSessionWebSocketTask) async throws {
@@ -236,15 +293,16 @@ final class BrainLink {
             onConnected?(true)
             Self.log.notice("brain_ready")
         case "call":
-            guard let id = message["id"]?.string, let tool = message["tool"]?.string else { return }
+            guard let id = message["id"]?.string, let tool = message["tool"]?.string, calls[id] == nil else { return }
             let args = message["args"]?.object ?? [:]
             let run = message["run"]?.string
             let callSocket = socket
-            Task {
-                guard self.socket === callSocket else { return }
+            calls[id] = Task {
+                defer { if self.socket === callSocket, !Task.isCancelled { self.calls[id] = nil } }
+                guard self.socket === callSocket, !Task.isCancelled else { return }
                 let started = ContinuousClock.now
                 let result = await dispatchCall(tool, args, run: run, slot: message["slot"]?.integer ?? 0, label: message["label"]?.string ?? "Agent")
-                guard self.socket === callSocket else { return }
+                guard self.socket === callSocket, !Task.isCancelled else { return }
                 let quiet = Self.isPrivate(tool, args)
                 if let image = result.image, !quiet { self.onFrame?(image, run) }
                 let ms = (ContinuousClock.now - started).milliseconds
@@ -280,6 +338,7 @@ final class BrainLink {
             onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false, brain)
         case "ended":
             guard let id = message["id"]?.string else { return }
+            sentAt[id] = nil
             finish(id)
             onRunEnded?(id)
         case "device.relink":
@@ -302,7 +361,7 @@ final class BrainLink {
         let target = run.map { runs[$0] ?? start($0, slot: slot, label: label) } ?? tools
         if let acting { onStatus?(.acting(device: acting.device, app: target.targetApp(tool, args) ?? "", step: acting.step)) }
         await ending?.value
-        guard socket === callSocket else { return .failed("The brain disconnected.") }
+        guard socket === callSocket, !Task.isCancelled else { return .failed("The brain disconnected.") }
         if let run, runs[run] !== target { return .failed("This request was stopped or ended.") }
         return await execute(target, tool, args)
     }
@@ -316,12 +375,6 @@ final class BrainLink {
         runs[run] = made
         if let asker = made.consent.asker(ofYes: run), let asked = askers.removeValue(forKey: asker) { asked.tools.handOff(to: made) }
         return made
-    }
-
-    /// The link dropped: every run's cursor leaves and its windows are free.
-    private func finishRuns() {
-        for run in Array(runs.keys) { finish(run) }
-        ended.removeAll()
     }
 
     /// One run is over: its windows are free and its cursor leaves the screen.

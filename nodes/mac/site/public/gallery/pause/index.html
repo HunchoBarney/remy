@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Remy for Mac — Pause</title>
+<style>
+  :root{color-scheme:light dark;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+  body{margin:0;background:light-dark(#f5f5f3,#141416);color:light-dark(#202023,#f2f2f3)}
+  main{width:min(100% - 36px,900px);margin:40px auto 56px}
+  h1{font-size:clamp(28px,4vw,40px);line-height:1.1;letter-spacing:-.035em;margin:0}
+  p{max-width:65ch}
+  .states{display:flex;flex-wrap:wrap;gap:16px;margin:24px 0}
+  figure{margin:0;padding:14px;background:light-dark(#fff,#222226);border:1px solid light-dark(#dedee1,#353539);border-radius:14px}
+  figcaption{font-size:13px;margin-top:8px}
+  img{display:block;max-width:100%;height:auto;border-radius:6px}
+</style>
+<main>
+  <h1>Pause Remy</h1>
+  <p>Before, Home said “Connecting…” after you paused. Now it shows “Paused,” keeps your draft, and turns off Talk and Send until you resume.</p>
+  <div class="states">
+    <figure><img src="pause-light.png" width="196" height="73" alt="Home sidebar shows Paused and 1 app healthy"><figcaption>Light</figcaption></figure>
+    <figure><img src="pause-dark.png" width="196" height="73" alt="Dark Home sidebar shows the same Paused status"><figcaption>Dark · Reduce Motion on</figcaption></figure>
+  </div>
+  <figure><img src="pause-home.png" width="1080" height="720" alt="Full Home window with a paused sidebar, preserved draft, and disabled mic and send controls"><figcaption>Home, paused with a draft</figcaption></figure>
+  <p>The Home screenshots use the built web bundle and a simulated native bridge. They show the UI, not whether the microphone closes on a physical Mac.</p>
+</main>
+</html>
