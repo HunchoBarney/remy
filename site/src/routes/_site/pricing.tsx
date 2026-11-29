@@ -15,7 +15,7 @@ const plans: Array<Plan & { yearly?: { total: number } }> = [
   {
     id: "remy",
     name: "Remy",
-    tagline: "For everyday life on your Mac.",
+    tagline: "For everyday life on your computer.",
     price: { monthly: remyPrices.remy.monthly, yearly: remyYearlyPrice },
     yearly: {
       total: remyYearlyPrice,
@@ -24,7 +24,6 @@ const plans: Array<Plan & { yearly?: { total: number } }> = [
     },
     popular: true,
     features: [
-      "200 Live voice minutes a month",
       "At least 60 big jobs a month",
       "Up to 4 things at once",
       "Say \u201cHey Remy\u201d and talk, hands\u2011free",
@@ -36,7 +35,6 @@ const plans: Array<Plan & { yearly?: { total: number } }> = [
     tagline: "For people who hand Remy most of their day.",
     price: { monthly: remyPrices.pro.monthly, yearly: remyPrices.pro.monthly },
     features: [
-      "700 Live voice minutes a month",
       "At least 300 big jobs a month",
       "Up to 6 things at once",
       "About 4\u00d7 Remy",
@@ -49,7 +47,6 @@ const plans: Array<Plan & { yearly?: { total: number } }> = [
     tagline: "For running Remy all day.",
     price: { monthly: remyPrices.max.monthly, yearly: remyPrices.max.monthly },
     features: [
-      "1,200 Live voice minutes a month",
       "At least 600 big jobs a month",
       "Up to 8 things at once",
       "About 8\u00d7 Remy",
