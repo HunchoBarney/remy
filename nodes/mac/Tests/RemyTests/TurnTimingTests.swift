@@ -4,6 +4,7 @@ import Testing
 
 struct TurnTimingTests {
     private func delta(_ text: String, _ start: Int, _ end: Int) -> LiveTranscriptDelta { LiveTranscriptDelta(text: text, startMs: start, endMs: end) }
+    private func delegation(_ id: String, _ offset: Int) -> LiveDelegation { LiveDelegation(id: id, offsetMs: offset) }
 
     /// "Hey Remy, open Safari" in one breath: the wake, Live's "On it.", the brain's reply and Remy saying it,
     /// written through the request log as one row with every span and token field.
@@ -17,12 +18,15 @@ struct TurnTimingTests {
         let none3 = log.heard(delta(" Safari.", 650, 1180))
         #expect(none3 == nil)
         log.spoke(delta("On it.", 1960, 2400), at: 101.95)
-        let none4 = log.delegated("d1", at: 102.0)
+        let none4 = log.delegated(delegation("d1", 2400), at: 102.0)
         #expect(none4 == nil)
         log.requested("d1", at: 102.0)
-        let brain = [["input": 5104, "cached": 4864, "cache_write": 128, "output": 38, "ms": 1490],
-                     ["input": 5390, "cached": 4992, "cache_write": 256, "output": 21, "ms": 820]]
-        log.replied("d1", brain: brain, at: 104.55)
+        let wire = try JSONDecoder().decode(JSONValue.self, from: Data("""
+        [{"input":5104,"cached":4864,"cache_write":128,"output":38,"ms":1490,"tier":"ultrafast"},
+         {"input":5390,"cached":0,"cache_write":256,"output":21,"ms":820}]
+        """.utf8))
+        let brain = try #require(wire.array).compactMap(BrainCallTiming.init(wire:))
+        #expect(log.replied("d1", brain: brain, at: 104.55) == nil)
         log.spoke(delta("Safari's open.", 5200, 5900), at: 105.18)
         log.spoke(delta(" Anything else?", 5900, 6500), at: 105.4)
         let finished = log.heard(delta("No thanks.", 9000, 9600))
@@ -50,10 +54,17 @@ struct TurnTimingTests {
         #expect(written["delegation_reply_ms"] as? Int == 2550)
         #expect(written["reply_speech_ms"] as? Int == 630)
         #expect(written["input_tokens"] as? Int == 10494)
-        #expect(written["cached_tokens"] as? Int == 9856)
+        #expect(written["cached_tokens"] as? Int == 4864)
         #expect(written["cache_write_tokens"] as? Int == 384)
         #expect(written["output_tokens"] as? Int == 59)
-        #expect((written["brain_calls"] as? [[String: Int]]) == brain)
+        let calls = try #require(written["brain_calls"] as? [[String: Any]])
+        #expect(calls.count == 2)
+        #expect(calls.first?["cached"] as? Int == 4864)
+        #expect(calls.first?["ms"] as? Int == 1490)
+        #expect(calls.first?["tier"] as? String == "ultrafast")
+        #expect(calls.first?["cache_miss"] as? Bool == false)
+        #expect(calls.last?["tier"] == nil)
+        #expect(calls.last?["cache_miss"] as? Bool == true)
     }
 
     /// "Hey Remy, open Messages" heard and run on the Mac: one row with no session, and no row after it.
@@ -108,34 +119,117 @@ struct TurnTimingTests {
 
         _ = log.heard(delta("Open", 9000, 9300))
         log.spoke(delta("On it.", 9900, 10300), at: 20)
-        _ = log.delegated("d1", at: 20.1)
+        _ = log.delegated(delegation("d1", 10300), at: 20.1)
         let none8 = log.heard(delta(" Safari.", 9300, 9700))
         #expect(none8 == nil)
-        log.replied("d1", brain: [], at: 21)
+        #expect(log.replied("d1", brain: [], at: 21) == nil)
         let secondRow = log.end()
         let second = try #require(secondRow)
         #expect(second["speech_audio_ms"] as? Int == 200)
     }
 
-    /// A request the brain is still working on stays one turn while the person keeps talking,
-    /// and a second delegation starts the next turn.
-    @Test func speechWhileTheBrainWorksStaysInTheTurnAndANewDelegationStartsTheNext() throws {
+    @Test func overlappingDelegationsKeepTheSlowReplyAndSixCalls() throws {
         var log = TurnLog()
-        _ = log.heard(delta("Find my flight.", 0, 800))
-        log.spoke(delta("On it.", 1300, 1700), at: 2)
-        _ = log.delegated("d1", at: 2.1)
-        let none6 = log.heard(delta("the one on Friday", 2500, 3300))
-        #expect(none6 == nil)
-        let firstRow = log.delegated("d2", at: 3.9)
-        let first = try #require(firstRow)
-        #expect(first["request"] as? String == "d1")
-        #expect(first["speech_audio_ms"] as? Int == 500)
-        log.replied("d1", brain: [["input": 1]], at: 4)
-        #expect(log.turn.replied == nil)
-        log.replied("d2", brain: [], at: 6.1)
-        let secondRow = log.end()
-        let second = try #require(secondRow)
-        #expect(second["delegation_reply_ms"] as? Int == 2200)
-        #expect(second["brain_calls"] == nil)
+        let call = try #require(BrainCallTiming(wire: .object(["input": .number(10), "cached": .number(8), "tier": .string("ultrafast")])))
+        _ = log.heard(delta("First request.", 0, 800))
+        log.spoke(delta("On it.", 1200, 1700), at: 99)
+        #expect(log.delegated(delegation("slow", 1700), at: 100) == nil)
+        log.requested("slow", at: 100.002)
+        #expect(log.heard(delta("Second request.", 7000, 7800)) == nil)
+        #expect(log.delegated(delegation("fast", 8100), at: 106.558) == nil)
+        log.requested("fast", at: 106.563)
+        #expect(log.replied("fast", brain: Array(repeating: call, count: 2), at: 110.906) == nil)
+        log.spoke(delta("Second result.", 12200, 13000), at: 111.502)
+        let fastRow = log.heard(delta("Another request.", 21700, 22300))
+        let slowRow = log.replied("slow", brain: Array(repeating: call, count: 6), at: 122.454)
+        let fast = try #require(fastRow)
+        let slow = try #require(slowRow)
+
+        #expect(fast["request"] as? String == "fast")
+        #expect(slow["request"] as? String == "slow")
+        #expect((fast["non_sample_timing"] as? [String: Int]) == ["delegation_request_ms": 5, "delegation_reply_ms": 4348])
+        #expect((slow["non_sample_timing"] as? [String: Int]) == ["delegation_request_ms": 2, "delegation_reply_ms": 22454])
+        #expect((fast["brain_calls"] as? [[String: Any]])?.count == 2)
+        #expect((slow["brain_calls"] as? [[String: Any]])?.count == 6)
+        #expect(slow["input_tokens"] as? Int == 60)
+        for row in [fast, slow] {
+            #expect(row["overlap"] as? Bool == true)
+            #expect(row["delegation_reply_ms"] == nil)
+            #expect(row["speech_audio_ms"] == nil)
+            #expect(row["reply_speech_ms"] == nil)
+        }
+        #expect(log.replied("slow", brain: [call], at: 123) == nil)
+        log.spoke(delta("Third result.", 23000, 24000), at: 124)
+        let thirdRow = log.end()
+        let third = try #require(thirdRow)
+        #expect(third["overlap"] == nil)
+        #expect(third["speech_audio_ms"] as? Int == 700)
+    }
+
+    @Test func detachedDelegationsSettleOnceByID() throws {
+        var log = TurnLog()
+        _ = log.delegated(delegation("cancelled", 1000), at: 1)
+        _ = log.delegated(delegation("reply", 2000), at: 2)
+        log.requested("cancelled", at: 2.2)
+        log.requested("cancelled", at: 2.3)
+        log.requested("reply", at: 2.4)
+        let cancelledRow = log.cancel("cancelled")
+        let cancelled = try #require(cancelledRow)
+        #expect(cancelled["request"] as? String == "cancelled")
+        #expect(cancelled["cancelled"] as? Bool == true)
+        #expect((cancelled["non_sample_timing"] as? [String: Int]) == ["delegation_request_ms": 1200])
+        #expect(log.cancel("cancelled") == nil)
+        #expect(log.replied("cancelled", brain: [], at: 2.8) == nil)
+
+        _ = log.delegated(delegation("unsent", 3000), at: 3)
+        #expect(log.end() == nil)
+        let unsent = log.cancelUnsent()
+        #expect(unsent.count == 1)
+        #expect(unsent.first?["request"] as? String == "unsent")
+        #expect(unsent.first?["cancelled"] as? Bool == true)
+        let replyRow = log.replied("reply", brain: [], at: 4)
+        let reply = try #require(replyRow)
+        #expect(reply["request"] as? String == "reply")
+        #expect((reply["non_sample_timing"] as? [String: Int]) == ["delegation_request_ms": 400, "delegation_reply_ms": 2000])
+        #expect(log.cancelAll().isEmpty)
+    }
+
+    @Test func lateSpeechFillsAMissingSpanButOverlappingAudioIsNotASample() throws {
+        var log = TurnLog()
+        _ = log.delegated(delegation("late", 1500), at: 1.5)
+        log.spoke(delta("On it.", 1600, 2000), at: 1.6)
+        _ = log.heard(delta("Late transcript.", 1000, 1200))
+        #expect(log.replied("late", brain: [], at: 2.1, quiet: true) == nil)
+        log.spoke(delta("Unrelated output.", 2100, 2800), at: 2.2)
+        let lateRow = log.heard(delta("Next request.", 3000, 3600))
+        let late = try #require(lateRow)
+        #expect(late["speech_audio_ms"] as? Int == 400)
+        #expect(late["reply_speech_ms"] == nil)
+
+        log.spoke(delta("Early ack.", 3400, 3800), at: 3.8)
+        let crossingRow = log.end()
+        let crossing = try #require(crossingRow)
+        #expect(crossing["speech_audio_ms"] == nil)
+        #expect(crossing["speech_overlap"] as? Bool == true)
+    }
+
+    @Test func backwardsUptimeNeverBecomesANegativeOrZeroSample() throws {
+        var log = TurnLog()
+        _ = log.woke(phraseEnded: 2, at: 1.9999, warm: false)
+        log.listening(at: 1.8)
+        log.decidedOnMac(at: 1.7)
+        let localRow = log.ranOnMac("local", speechEnded: 2.2, at: 1.6)
+        let row = try #require(localRow)
+        #expect(row.keys.sorted() == ["on_mac", "request", "warm"])
+
+        _ = log.delegated(delegation("remote", 1000), at: 5)
+        log.requested("remote", at: 4.9999)
+        #expect(log.replied("remote", brain: [], at: 7) == nil)
+        log.spoke(delta("Out of order.", 2000, 2400), at: 6.5)
+        let remoteRow = log.end()
+        let remote = try #require(remoteRow)
+        #expect(remote["delegation_request_ms"] == nil)
+        #expect(remote["delegation_reply_ms"] as? Int == 2000)
+        #expect(remote["reply_speech_ms"] == nil)
     }
 }

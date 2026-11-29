@@ -18,8 +18,8 @@ final class BrainLink {
 
     var onStatus: ((RemyState) -> Void)?
     /// `quiet`: a spoken stop already answered for this run, so its own reply isn't spoken.
-    /// `brain`: the reply's model calls, each with its input, cached, cache_write and output tokens and ms.
-    var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int, _ quiet: Bool, _ brain: [[String: Int]]) -> Void)?
+    /// `brain`: the reply's per-call timing, token counts and reported service tier.
+    var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int, _ quiet: Bool, _ brain: [BrainCallTiming]) -> Void)?
     var onReplyWithoutHistory: ((String) -> Void)?
     /// The brain ended a run without a reply: a newer request replaced it.
     var onRunEnded: ((_ id: String) -> Void)?
@@ -333,7 +333,7 @@ final class BrainLink {
                                               "brain_ms": message["ms"]?.integer ?? 0, "round_trip_ms": total,
                                               "actions": quiet ? [] : (message["actions"]?.array ?? []).compactMap(\.string)])
             finish(id)
-            let brain = (message["model"]?.array ?? []).compactMap { $0.object?.compactMapValues(\.integer) }
+            let brain = (message["model"]?.array ?? []).compactMap(BrainCallTiming.init(wire:))
             if message["history"]?.bool == false { onReplyWithoutHistory?(id) }
             onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false, brain)
         case "ended":

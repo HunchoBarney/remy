@@ -111,7 +111,7 @@ final class Voice {
     /// Wake checks in a row that heard no words at all.
     private var deafChecks = 0
     private var recoveredAt: TimeInterval = 0
-    /// The current turn's timings, written as one `turn` row when it ends.
+    /// The current speech turn and pending delegations, written as `turn` rows.
     private var turns = TurnLog()
     /// Apple's transcriber has its permission and model on this Mac.
     private var hearsOnMac = false
@@ -191,8 +191,8 @@ final class Voice {
     /// Puts the brain's answer to one delegation into the conversation for
     /// Live to say. A quiet answer (a scroll that worked) is context only.
     /// `brain`: the brain's model calls for it, kept in the turn's row.
-    func reply(to id: String, text: String, quiet: Bool = false, brain: [[String: Int]] = []) {
-        turns.replied(id, brain: brain, at: ProcessInfo.processInfo.systemUptime)
+    func reply(to id: String, text: String, quiet: Bool = false, brain: [BrainCallTiming] = []) {
+        record(turns.replied(id, brain: brain, at: ProcessInfo.processInfo.systemUptime, quiet: quiet))
         let delegated = working.remove(id) != nil
         lastActivity = ProcessInfo.processInfo.systemUptime
         session?.send(LiveAppend(kind: quiet ? .thinking : .commentary, content: text, delegationID: delegated ? id : nil))
@@ -216,13 +216,20 @@ final class Voice {
     }
 
     func cancelRequest(_ id: String) {
+        cancelTurnTiming(id)
         if requests.cancel(id) {
             working.remove(id)
             onSettledRequest?(id, nil, false)
         }
     }
 
+    func cancelTurnTiming(_ id: String? = nil) {
+        if let id { record(turns.cancel(id)) }
+        else { for row in turns.cancelAll() { record(row) } }
+    }
+
     private func resetRequests() {
+        for row in turns.cancelUnsent() { record(row) }
         for id in requests.reset() { onSettledRequest?(id, nil, false) }
     }
 
@@ -459,7 +466,7 @@ final class Voice {
         case .delegation(let delegation):
             lastActivity = now
             working.insert(delegation.id)
-            record(turns.delegated(delegation.id, at: now))
+            record(turns.delegated(delegation, at: now))
             onState?(.thinking)
             if let wokeAt { Self.log.notice("live_delegated after=\(self.since(wokeAt), privacy: .public)s") }
             let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
