@@ -63,7 +63,7 @@ test("each status names its request and start, and a step repeated three times w
   assert.deepEqual(sent.pop(), { type: "status", ...acting, id: "r1", started_at: 1000 });
   const calls = [1, 2, 3].map(() => link.call("click", { x: 10, y: 20 }));
   link.status(acting);
-  assert.deepEqual(sent.pop(), { type: "status", ...acting, id: "r1", started_at: 1000, stuck: "Repeating clicking Send without getting anywhere" });
+  assert.deepEqual(sent.pop(), { type: "status", ...acting, id: "r1", started_at: 1000, stuck: "Repeating clicking Send without getting anywhere, trying another way" });
   link.call("type", { text: "hi" });
   link.status({ ...acting, step: "Typing" });
   assert.equal(sent.pop().stuck, undefined);
