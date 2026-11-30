@@ -17,7 +17,6 @@ concurrency:
 
 permissions:
   contents: read
-  pull-requests: read
 
 env:
   COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
@@ -25,9 +24,12 @@ env:
 jobs:
   changes:
     name: changes
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, remy-pc]
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       test-isolation: ${{ steps.filter.outputs.test-isolation }}
       brain: ${{ steps.filter.outputs.brain }}
@@ -111,6 +113,8 @@ jobs:
         working-directory: brain
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -131,6 +135,8 @@ jobs:
         working-directory: admin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -150,6 +156,8 @@ jobs:
         working-directory: nodes/mac/Home
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -200,8 +208,10 @@ jobs:
       PYTHONFAULTHANDLER: '1'
       REMY_DESKTOP_TESTS: '0'
       REMY_TPM_TESTS: '0'
+      UV_NO_CACHE: '1'
     steps:
       - name: Verify the runner account
+        working-directory: .
         run: |
           if ([Security.Principal.WindowsIdentity]::GetCurrent().Name -ne "$env:COMPUTERNAME\remy-ci") {
             throw 'Windows tests require the dedicated remy-ci service account.'
@@ -209,13 +219,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: '0.12.9'
-          python-version: '3.12'
-          enable-cache: false
+      - name: Install pinned uv
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'uv-0.12.9.zip'
+          $dest = Join-Path $env:RUNNER_TEMP 'uv-0.12.9'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/astral-sh/uv/releases/download/0.12.9/uv-x86_64-pc-windows-msvc.zip' -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne 'ddbfcee1ac615a0499f6aa97b5ec8ebdf3ee4a7714a48055ec2ba0030e3cf810') {
+            throw 'The uv archive failed its SHA-256 check.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dest
+          $bin = (Get-ChildItem -Path $dest -Recurse -Filter 'uv.exe' | Select-Object -First 1).DirectoryName
+          if (-not $bin) { throw 'The verified archive did not contain uv.exe.' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin -Encoding utf8
       - name: Install locked dependencies
-        run: uv sync --locked
+        run: uv sync --locked --python 3.12 --managed-python
       - name: Run isolated Windows tests
         run: |
           $sandbox = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "remy-windows-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT")
