@@ -1,5 +1,5 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
-import { CACHE_WRITE_MULTIPLIERS, RESPONSES_BOUNDS, SERVICE_TIER_MULTIPLIERS, serviceTierMultiplier, type Config } from "./config.ts";
+import { CACHE_WRITE_MULTIPLIERS, RESPONSES_BOUNDS, SERVICE_TIER_MULTIPLIERS, responsesContextPrice, serviceTierMultiplier, type Config } from "./config.ts";
 import { billingUnavailable } from "./billing.ts";
 import type { BudgetScope, Denial, LedgerClient, Route } from "./ledger.ts";
 import { PAUSED } from "./ledger.ts";
@@ -823,9 +823,10 @@ export function createApp(deps: Deps) {
    * at the 12-hour rate when the request can write one and the 30-minute
    * rate otherwise (both above the plain input price), the capped
    * `max_output_tokens`, and with web search, each search's fee, its content
-   * and another pass over the input. Never less than RESPONSES_RESERVE_CENTS
-   * at that multiple. They pay the multiple of the tier OpenAI reports
-   * serving. The body and reserve multiplier are kept for the route.
+   * and another pass over the input. The total possible input determines the
+   * context price, then settlement uses OpenAI's reported input and tier.
+   * The hold is never less than RESPONSES_RESERVE_CENTS at its tier multiple.
+   * The body and reserve multiplier are kept for the route.
    */
   const prepareResponses = async (c: Context<Env>) => {
     const parsed = await readJSON(c, config.maxResponsesBytes);
@@ -844,13 +845,14 @@ export function createApp(deps: Deps) {
       ? Math.max(...Object.keys(SERVICE_TIER_MULTIPLIERS).map((tier) => serviceTierMultiplier(tier, reservedAt) ?? 1))
       : serviceTierMultiplier(serviceTier, reservedAt) ?? 1;
     const floor = config.prices.responsesReserveCents * reservedMultiplier;
-    const price = config.prices.responses[model];
     const searches = searchesWeb(request) ? RESPONSES_BOUNDS.webSearchCalls : 0;
     const bytes = (await c.req.arrayBuffer()).byteLength;
     const pass = Math.min(inputTokens(request.input, bytes) + searches * RESPONSES_BOUNDS.webSearchContentTokens,
       RESPONSES_BOUNDS.maxInputTokens);
+    const billableInput = (searches + 1) * pass;
+    const price = responsesContextPrice(model, config.prices.responses[model], billableInput);
     const write = CACHE_WRITE_MULTIPLIERS[writesLongCache(request) ? "12h" : "30m"];
-    const worst = reservedMultiplier * ((searches + 1) * pass * price.input * write + outputTokens(request) * price.output) / 1e6
+    const worst = reservedMultiplier * (billableInput * price.input * write + outputTokens(request) * price.output) / 1e6
       + searches * config.prices.webSearchCallCents;
     c.set("responses", { request: { ...request, model, service_tier: serviceTier }, reservedMultiplier });
     return { reserveCents: Math.max(floor, worst), comparisonHash: comparisonID === undefined ? undefined : await sha256Hex(comparisonID) };
@@ -900,7 +902,7 @@ export function createApp(deps: Deps) {
     const unsplitRate = CACHE_WRITE_MULTIPLIERS[writesLongCache(request) ? "12h" : "30m"];
     const writes = long * CACHE_WRITE_MULTIPLIERS["12h"] + short * CACHE_WRITE_MULTIPLIERS["30m"] + unsplit * unsplitRate;
     const output = usage ? tokens(usage.output_tokens) : (request.max_output_tokens as number);
-    const price = config.prices.responses[request.model];
+    const price = responsesContextPrice(request.model, config.prices.responses[request.model], input);
     const servedTier = typeof served === "string" && Object.hasOwn(SERVICE_TIER_MULTIPLIERS, served) ? served : undefined;
     const multiplier = serviceTierMultiplier(servedTier ?? request.service_tier, now()) ?? 1;
     if (servedTier !== undefined && multiplier > reservedMultiplier) {

@@ -555,7 +555,7 @@ describe("limits", () => {
   });
 
   it("charges Responses calls by each model's price for the tokens they used, cached input included", async () => {
-    const h = harness();
+    const h = harness({ GLOBAL_DAILY_CENTS: "1000" });
     h.setReply(() => Response.json({
       output: [], usage: { input_tokens: 1_000_000, input_tokens_details: { cached_tokens: 200_000 }, output_tokens: 100_000 },
     }));
@@ -564,8 +564,8 @@ describe("limits", () => {
     expect((await h.request("/v1/responses", { token: terraInstall.token, body: terra })).status).toBe(200);
     expect((await h.request("/v1/responses", { token: solInstall.token, body: sol })).status).toBe(200);
     const usage = await body(await h.admin("/admin/usage", "GET"));
-    expect(usage.top).toEqual([{ installID: solInstall.installID, cents: 262 }, { installID: terraInstall.installID, cents: 131 }]);
-    expect(usage.globalCents).toBe(393);
+    expect(usage.top).toEqual([{ installID: solInstall.installID, cents: 474 }, { installID: terraInstall.installID, cents: 131 }]);
+    expect(usage.globalCents).toBe(605);
   });
 
   it("allows gpt-6-luna by default, for the soft landing at 100% (KAR-296), at 10, 1 and 50 cents per million tokens", async () => {
@@ -592,21 +592,21 @@ describe("limits", () => {
     const spent = async () => Object.fromEntries((await body(await h.admin("/admin/usage", "GET"))).top
       .map((row: { installID: string; cents: number }) => [row.installID, row.cents]));
     const before = await spent();
-    expect(installs.map(({ installID }) => before[installID])).toEqual([262, 524, 524, 786]);
+    expect(installs.map(({ installID }) => before[installID])).toEqual([474, 948, 948, 1422]);
     h.advance(Date.UTC(2027, 2, 1, 8) - Date.UTC(2026, 10, 20, 12));
     const later = await h.signedIn();
     expect((await h.request("/v1/responses", { token: later.token, body: { ...sol, service_tier: "ultrafast" } })).status).toBe(200);
-    expect((await spent())[later.installID]).toBe(1572);
+    expect((await spent())[later.installID]).toBe(2844);
   });
 
   it("charges the service tier OpenAI reports serving, falling back to the requested one", async () => {
     const h = harness({ GLOBAL_DAILY_CENTS: "10000" });
     const usage = { input_tokens: 1_000_000, input_tokens_details: { cached_tokens: 200_000 }, output_tokens: 100_000 };
     const cases = [
-      { asked: "fast", served: "default", cents: 262 },
-      { asked: "auto", served: "priority", cents: 524 },
-      { asked: "ultrafast", served: "ultrafast", cents: 786 },
-      { asked: "fast", served: "scale", cents: 524 },
+      { asked: "fast", served: "default", cents: 474 },
+      { asked: "auto", served: "priority", cents: 948 },
+      { asked: "ultrafast", served: "ultrafast", cents: 1422 },
+      { asked: "fast", served: "scale", cents: 948 },
     ];
     const installs = [];
     for (const { asked, served, cents } of cases) {
@@ -621,13 +621,15 @@ describe("limits", () => {
   });
 
   it("prices a model from RESPONSES_CENTS_PER_MTOK and keeps the others' defaults", async () => {
-    const h = harness({ RESPONSES_CENTS_PER_MTOK: '{"gpt-6.2-sol":{"input":300,"cachedInput":30,"output":1200}}' });
+    const h = harness({
+      GLOBAL_DAILY_CENTS: "1000", RESPONSES_CENTS_PER_MTOK: '{"gpt-6.2-sol":{"input":300,"cachedInput":30,"output":1200}}',
+    });
     const terraInstall = await h.signedIn();
     const solInstall = await h.signedIn();
     expect((await h.request("/v1/responses", { token: terraInstall.token, body: terra })).status).toBe(200);
     expect((await h.request("/v1/responses", { token: solInstall.token, body: sol })).status).toBe(200);
     const usage = await body(await h.admin("/admin/usage", "GET"));
-    expect(usage.top).toEqual([{ installID: solInstall.installID, cents: 420 }, { installID: terraInstall.installID, cents: 150 }]);
+    expect(usage.top).toEqual([{ installID: solInstall.installID, cents: 780 }, { installID: terraInstall.installID, cents: 150 }]);
   });
 });
 
@@ -692,6 +694,52 @@ describe("kill switch", () => {
 });
 
 describe("Responses proxy", () => {
+  it.each([
+    { estimated: 271_999, input: 271_999, longHold: false, longCharge: false },
+    { estimated: 272_000, input: 272_000, longHold: false, longCharge: false },
+    { estimated: 272_001, input: 272_001, longHold: true, longCharge: true },
+    { estimated: 272_001, input: 271_999, longHold: true, longCharge: false },
+  ])("prices Sol with $estimated estimated and $input reported input tokens", async ({ estimated, input, longHold, longCharge }) => {
+    const h = harness({ INSTALL_DAILY_CENTS: "1000", GLOBAL_DAILY_CENTS: "1000" });
+    const { token } = await h.signedIn();
+    const request = { ...sol, instructions: "", service_tier: "fast", prompt_cache_options: { ttl: "12h" } };
+    const framing = Buffer.byteLength(JSON.stringify(request)) + RESPONSES_BOUNDS.overheadTokens;
+    request.instructions = "x".repeat(estimated - framing);
+    let held = 0;
+    h.setReply(() => {
+      held = h.local.usage(h.now()).globalCents;
+      return Response.json({ service_tier: "fast", usage: {
+        input_tokens: input, output_tokens: 1_000,
+        input_tokens_details: {
+          cached_tokens: 50_000, cache_write_tokens: 50_000,
+          cache_write_tokens_details: { ttl_30m_tokens: 30_000, ttl_12h_tokens: 20_000 },
+        },
+      } });
+    });
+    expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
+    const hold = longHold ? (estimated * 1_000 + 1_000 * 1_500) : (estimated * 500 + 1_000 * 1_000);
+    const inputCharge = (input - 100_000) * 200 + 50_000 * 10 + 30_000 * 250 + 20_000 * 500;
+    const charge = longCharge ? inputCharge * 2 + 1_000 * 1_500 : inputCharge + 1_000 * 1_000;
+    expect.soft(held).toBeCloseTo(2 * hold / 1e6, 6);
+    expect(h.local.usage(h.now()).globalCents).toBeCloseTo(2 * charge / 1e6, 6);
+  });
+
+  it("includes all possible search input in the Sol reservation band without multiplying the search fee", async () => {
+    const h = harness({ INSTALL_DAILY_CENTS: "500", WEB_SEARCH_CALL_CENTS: "2" });
+    const { token } = await h.signedIn();
+    const request = { ...sol, tools: [{ type: "web_search" }] };
+    const { overheadTokens, webSearchCalls, webSearchContentTokens } = RESPONSES_BOUNDS;
+    const perPass = Buffer.byteLength(JSON.stringify(request)) + overheadTokens + webSearchCalls * webSearchContentTokens;
+    let held = 0;
+    h.setReply(() => {
+      held = h.local.usage(h.now()).globalCents;
+      return Response.json({ output: [{ type: "web_search_call" }], usage: { input_tokens: 1_000, output_tokens: 0 } });
+    });
+    expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
+    expect(held).toBeCloseTo(((webSearchCalls + 1) * perPass * 500 + 1_000 * 1_500) / 1e6 + webSearchCalls * 2, 6);
+    expect(h.local.usage(h.now()).globalCents).toBeCloseTo(2.2, 6);
+  });
+
   it("forwards an allowed request with store off and output capped", async () => {
     const h = harness({ MAX_OUTPUT_TOKENS: "500" });
     const { installID, token } = await h.signedIn();
@@ -1342,24 +1390,23 @@ describe("reservations", () => {
 
   it("reserves each Responses call's worst case, so 8 installs x 7 concurrent Ultrafast calls can't pass the global cap (C-01)", async () => {
     const h = harness({ INSTALL_DAILY_CENTS: "100000" });
-    const release = gate(h, { input_tokens: 400_000, output_tokens: 4_000 }, "ultrafast");
+    const release = gate(h, { input_tokens: 240_000, output_tokens: 4_000 }, "ultrafast");
     const installs = [];
     for (let i = 0; i < 8; i++) installs.push(await h.signedIn());
-    const request = { ...sol, service_tier: "ultrafast", max_output_tokens: 4_000, input: [{ role: "user", content: "x".repeat(400_000) }] };
+    const request = { ...sol, service_tier: "ultrafast", max_output_tokens: 4_000, input: [{ role: "user", content: "x".repeat(240_000) }] };
     let finished = 0;
     const calls = installs.flatMap(({ token }) => Array.from({ length: 7 }, () =>
       Promise.resolve(h.request("/v1/responses", { token, body: request })).then((response) => { finished++; return response; })));
     await until(() => finished + h.calls.length === calls.length);
     release();
     const statuses = await Promise.all(calls.map(async (call) => (await call).status));
-    const oneCall = (3 * (400_000 * 200 + 4_000 * 1000)) / 1e6;
     const { globalCents } = await body(await h.admin("/admin/usage", "GET"));
-    expect(statuses.filter((status) => status === 200).length).toBeGreaterThan(0);
-    expect(globalCents).toBeLessThanOrEqual(500 + oneCall);
+    expect(statuses.filter((status) => status === 200)).toHaveLength(2);
+    expect(globalCents).toBeLessThanOrEqual(500);
   });
 
   it("refuses a call whose worst case alone passes the install's cap, before calling upstream", async () => {
-    const h = harness();
+    const h = harness({ INSTALL_DAILY_CENTS: "200" });
     const { token } = await h.signedIn();
     h.setReply(() => Response.json({ output: [], usage: { input_tokens: 1_000, output_tokens: 100 } }));
     const large = { ...sol, max_output_tokens: 4_000, input: [{ role: "user", content: "x".repeat(300_000) }] };
@@ -3121,8 +3168,8 @@ describe("prompt-cache writes and the Responses body (KAR-262)", () => {
     const { installID, token } = await h.signedIn();
     h.setReply(reply({ cache_write_tokens: 500_000, cache_write_tokens_details: { ttl_30m_tokens: 300_000, ttl_12h_tokens: 200_000 } }));
     expect((await h.request("/v1/responses", { token, body: sol })).status).toBe(200);
-    // 300k ordinary at 200, 200k read at 10, 300k 30m writes at 250, 200k 12h writes at 500, 100k output at 1000 (per MTok)
-    expect(await cents(h, installID)).toBe(60 + 2 + 75 + 100 + 100);
+    // Long-context rates: 300k ordinary at 400, 200k read at 20, 300k 30m writes at 500, 200k 12h writes at 1000, 100k output at 1500.
+    expect(await cents(h, installID)).toBe(120 + 4 + 150 + 200 + 150);
   });
 
   it("bills writes OpenAI doesn't split by lifetime at the rate the request asked for", async () => {
@@ -3130,10 +3177,10 @@ describe("prompt-cache writes and the Responses body (KAR-262)", () => {
     h.setReply(reply({ cache_write_tokens: 500_000 }));
     const breakpoint = { role: "developer", content: [{ type: "input_text", text: "rules", prompt_cache_breakpoint: { ttl: "12h" } }] };
     for (const [request, expected] of [
-      [sol, 60 + 2 + 125 + 100],
-      [{ ...sol, prompt_cache_options: { ttl: "30m" } }, 60 + 2 + 125 + 100],
-      [{ ...sol, prompt_cache_options: { ttl: "12h" } }, 60 + 2 + 250 + 100],
-      [{ ...sol, input: [breakpoint] }, 60 + 2 + 250 + 100],
+      [sol, 120 + 4 + 250 + 150],
+      [{ ...sol, prompt_cache_options: { ttl: "30m" } }, 120 + 4 + 250 + 150],
+      [{ ...sol, prompt_cache_options: { ttl: "12h" } }, 120 + 4 + 500 + 150],
+      [{ ...sol, input: [breakpoint] }, 120 + 4 + 500 + 150],
     ] as const) {
       const { installID, token } = await h.signedIn();
       expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
@@ -3149,7 +3196,7 @@ describe("prompt-cache writes and the Responses body (KAR-262)", () => {
       input_tokens_details: { cached_tokens: 600_000, cache_write_tokens: 900_000, cache_write_tokens_details: { ttl_30m_tokens: 0, ttl_12h_tokens: 900_000 } },
     } }));
     expect((await h.request("/v1/responses", { token, body: sol })).status).toBe(200);
-    expect(await cents(h, installID)).toBe(6 + 200);
+    expect(await cents(h, installID)).toBe(12 + 400);
   });
 
   it.each([["30m", 1.25], ["12h", 2.5]] as const)("forwards a nested %s breakpoint and holds and settles at its write rate", async (ttl, rate) => {
@@ -3170,7 +3217,7 @@ describe("prompt-cache writes and the Responses body (KAR-262)", () => {
   });
 
   it("reserves every input token as a cache write, at 2.5x when the request can write a 12-hour entry", async () => {
-    const h = harness({ INSTALL_DAILY_CENTS: "120" });
+    const h = harness({ INSTALL_DAILY_CENTS: "200" });
     h.setReply(() => Response.json({ output: [], usage: { input_tokens: 1_000, output_tokens: 100 } }));
     const large = { ...sol, max_output_tokens: 4_000, input: [{ role: "user", content: "x".repeat(300_000) }] };
     const breakpoint = { type: "input_text", text: "x".repeat(300_000), prompt_cache_breakpoint: { ttl: "12h" } };

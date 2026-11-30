@@ -50,7 +50,7 @@ export interface Config {
   };
 }
 
-/** Cents per million tokens: input, input served from OpenAI's prompt cache, and output (reasoning included). */
+/** Short-context Standard cents per million tokens: input, cached input, and output (reasoning included). */
 export interface ResponsesPrice { input: number; cachedInput: number; output: number }
 
 export const DEFAULT_RESPONSES_PRICES: Record<string, ResponsesPrice> = {
@@ -58,6 +58,11 @@ export const DEFAULT_RESPONSES_PRICES: Record<string, ResponsesPrice> = {
   "gpt-6.2-sol": { input: 200, cachedInput: 10, output: 1000 },
   "gpt-6-luna": { input: 10, cachedInput: 1, output: 50 },
 };
+
+export function responsesContextPrice(model: string, base: ResponsesPrice, inputTokens: number): ResponsesPrice {
+  if (model !== "gpt-6.2-sol" || inputTokens <= 272_000) return base;
+  return { input: base.input * 2, cachedInput: base.cachedInput * 2, output: base.output * 1.5 };
+}
 
 /**
  * The `service_tier` values Responses calls may ask for, each with what it
