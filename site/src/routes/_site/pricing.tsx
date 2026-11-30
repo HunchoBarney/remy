@@ -112,8 +112,10 @@ function Pricing() {
         <section className="border-t border-border pt-10">
           <h2 className="text-2xl font-semibold tracking-tight">Every plan</h2>
           <p className="mt-3 text-fg-muted">
-            Asks before it sends, deletes or buys anything. Works on Macs with
-            macOS 26. Check{" "}
+            Asks before it sends, deletes or buys anything. Works on your Mac
+            and Windows PC. iPhone and Fire TV when they launch, at no extra
+            cost. One plan covers all your devices, and they share its limits.
+            Check{" "}
             <Link to="/devices" className="underline underline-offset-4">
               device availability
             </Link>
