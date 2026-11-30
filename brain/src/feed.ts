@@ -27,6 +27,8 @@ export interface FeedItem {
   maybe_sent?: boolean;
   /** For "waiting": when he sent the message nobody has answered; for "promised": when he made the promise. */
   sent_at?: number;
+  /** For an invite, the title of his own event at the same time. */
+  clash?: string;
   /** Its place in the feed, 0 first: due, invites starting soon, people waiting on him, money, then the rest. */
   rank?: number;
   /** One short piece of evidence, at most 24 characters, such as "waiting 3 h" or "no reply 3 d". */
@@ -486,13 +488,20 @@ export const SOURCES: Record<string, {
       const data = await run("GOOGLECALENDAR_EVENTS_LIST", {
         calendarId: "primary", timeMin: new Date(now).toISOString(), timeMax: new Date(now + 14 * DAY).toISOString(), singleEvents: true, maxResults: 50,
       });
-      return list((data as any)?.items).filter((event) => event.status !== "cancelled" && !event.organizer?.self
-        && list(event.attendees).some((attendee) => attendee.self && attendee.responseStatus === "needsAction")).map((event) => ({
-        id: `googlecalendar:${event.id}`, app: "googlecalendar", kind: "invite",
-        from: event.organizer ? sender({ name: String(event.organizer.displayName || event.organizer.email), handle: event.organizer.email }) : undefined,
-        title: line(event.summary, 200) ?? "(no title)", at: time(event.created, now), due_at: time(event.start?.dateTime ?? event.start?.date, now),
-        url: event.htmlLink, ref: { event: String(event.id) },
-      }));
+      const events = list((data as any)?.items).filter((event) => event.status !== "cancelled");
+      const answer = (event: any) => list(event.attendees).find((attendee) => attendee.self)?.responseStatus;
+      const span = (event: any) => [time(event.start?.dateTime, NaN), time(event.end?.dateTime, NaN)];
+      const mine = events.filter((event) => event.organizer?.self || answer(event) === "accepted" || answer(event) === "tentative" || !list(event.attendees).length);
+      return events.filter((event) => !event.organizer?.self && answer(event) === "needsAction").map((event) => {
+        const [start, end] = span(event);
+        const clash = mine.find((other) => { const [from, to] = span(other); return from < end && to > start; });
+        return {
+          id: `googlecalendar:${event.id}`, app: "googlecalendar", kind: "invite",
+          from: event.organizer ? sender({ name: String(event.organizer.displayName || event.organizer.email), handle: event.organizer.email }) : undefined,
+          title: line(event.summary, 200) ?? "(no title)", at: time(event.created, now), due_at: time(event.start?.dateTime ?? event.start?.date, now),
+          url: event.htmlLink, ref: { event: String(event.id) }, ...(clash ? { clash: line(clash.summary, 80) ?? "(no title)" } : {}),
+        };
+      });
     },
   },
 };
