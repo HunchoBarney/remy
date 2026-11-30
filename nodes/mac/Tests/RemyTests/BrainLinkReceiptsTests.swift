@@ -12,8 +12,24 @@ struct BrainLinkReceiptsTests {
         func last(_ type: String) -> [String: Any]? { frames.last { $0["type"] as? String == type } }
     }
 
-    func link(receipts: Bool, connect: Bool = true) -> (BrainLink, Wire) {
-        let link = BrainLink(tools: NodeTools())
+    @MainActor
+    final class Timer {
+        private var pending: [(Duration, @MainActor () -> Void)] = []
+
+        func schedule(_ delay: Duration, _ fire: @escaping @MainActor () -> Void) {
+            pending.append((delay, fire))
+        }
+
+        func fire(after delay: Duration) -> Int {
+            let due = pending.filter { $0.0 == delay }
+            pending.removeAll { $0.0 == delay }
+            for (_, fire) in due { fire() }
+            return due.count
+        }
+    }
+
+    func link(receipts: Bool, connect: Bool = true, timer: Timer? = nil) -> (BrainLink, Wire) {
+        let link = BrainLink(tools: NodeTools(), scheduleReceiptTimer: timer?.schedule)
         let wire = Wire()
         link.frames = { wire.frames.append($0) }
         link.onReply = { id, text, state, _, _, _ in wire.replies.append((id, text, state)) }
@@ -58,11 +74,13 @@ struct BrainLinkReceiptsTests {
         #expect(wire.replies.isEmpty)
     }
 
-    @Test func aRequestThatNeverReachedASocketSettlesAsNotSent() async throws {
-        let (link, wire) = link(receipts: false, connect: false)
+    @Test func aRequestThatNeverReachedASocketSettlesAsNotSent() {
+        let timer = Timer()
+        let (link, wire) = link(receipts: false, connect: false, timer: timer)
         link.holdFor = .milliseconds(20)
         ask(link, "a", "open Notes")
-        try await Task.sleep(for: .milliseconds(300))
+        let fired = timer.fire(after: .milliseconds(20))
+        #expect(fired == 1)
         #expect(wire.frames.isEmpty)
         #expect(wire.replies.map(\.state) == ["error"])
         #expect(wire.replies.first?.text.contains("wasn’t sent") == true)
@@ -201,17 +219,20 @@ struct BrainLinkReceiptsTests {
         #expect(wire.replies.first?.text.hasPrefix(Self.warning) == true)
     }
 
-    @Test func noAnswerAfterAReconnectKeepsTodaysWarning() async throws {
-        let (link, wire) = link(receipts: true)
+    @Test func noAnswerAfterAReconnectKeepsTodaysWarning() throws {
+        let timer = Timer()
+        let (link, wire) = link(receipts: true, timer: timer)
         link.reconcileFor = .milliseconds(20)
         ask(link, "a", "send the report")
         let request = try #require(wire.last("request.reserve")?["request"] as? String)
         link.handle(receipt(request, "reserved"))
         ask(link, "b", "open Notes")
         link.disconnect(message: "lost", reconnecting: true)
-        try await Task.sleep(for: .milliseconds(300))
+        let fired = timer.fire(after: .milliseconds(20))
+        #expect(fired == 2)
         #expect(wire.replies.first { $0.id == "a" }?.text.hasPrefix(Self.warning) == true)
         #expect(wire.replies.first { $0.id == "b" }?.text.contains("wasn’t sent") == true)
+        #expect(wire.types == ["request.reserve", "request", "request.reserve"])
     }
 
     @Test func stopGoesByTheClientUUIDAndTheTextNeverFollows() throws {
@@ -244,16 +265,20 @@ struct BrainLinkReceiptsTests {
         #expect(wire.replies.map(\.id) == ["a"])
     }
 
-    @Test func aLiveConnectionThatNeverAnswersAsksForTheStatus() async throws {
-        let (link, wire) = link(receipts: true)
+    @Test func aLiveConnectionThatNeverAnswersAsksForTheStatus() throws {
+        let timer = Timer()
+        let (link, wire) = link(receipts: true, timer: timer)
         link.receiptFor = .milliseconds(20)
         ask(link, "a", "open Notes")
         let request = try #require(wire.last("request.reserve")?["request"] as? String)
-        try await Task.sleep(for: .milliseconds(300))
+        let first = timer.fire(after: .milliseconds(20))
+        #expect(first == 1)
         #expect(wire.last("request.status")?["request"] as? String == request)
         link.handle(receipt(request, "reserved"))
         #expect(wire.last("request")?["id"] as? String == request)
-        try await Task.sleep(for: .milliseconds(300))
+        let second = timer.fire(after: .milliseconds(20))
+        #expect(second == 1)
+        #expect(wire.types == ["request.reserve", "request.status", "request", "request.status"])
         link.handle(receipt(request, "unknown"))
         #expect(wire.replies.first?.text.contains("couldn’t confirm whether that request ran") == true)
     }
@@ -273,8 +298,9 @@ struct BrainLinkReceiptsTests {
         #expect(reviewed == "a")
     }
 
-    @Test func aRequestStillRunningAfterAReconnectKeepsItsReply() async throws {
-        let (link, wire) = link(receipts: true)
+    @Test func aRequestStillRunningAfterAReconnectKeepsItsReply() throws {
+        let timer = Timer()
+        let (link, wire) = link(receipts: true, timer: timer)
         link.reconcileFor = .milliseconds(20)
         ask(link, "a", "send the report")
         let request = try #require(wire.last("request.reserve")?["request"] as? String)
@@ -283,7 +309,8 @@ struct BrainLinkReceiptsTests {
         link.disconnect(message: "lost", reconnecting: true)
         open(link, receipts: true)
         link.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
-        try await Task.sleep(for: .milliseconds(300))
+        let fired = timer.fire(after: .milliseconds(20))
+        #expect(fired == 1)
         #expect(wire.replies.isEmpty)
         link.handle(.object(["type": .string("reply"), "id": .string("rr_1"), "text": .string("Sent."), "state": .string("done")]))
         #expect(wire.replies.map(\.id) == ["a"])
