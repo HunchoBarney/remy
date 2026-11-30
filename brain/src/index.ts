@@ -317,7 +317,7 @@ const RATES = { window: { burst: 60, perMinute: 60 }, request: { burst: 10, perM
 export const CONTESTED_YES = "Two questions were waiting, so I didn't guess which one that yes was for. Tell me again what you'd like me to do.";
 /** What a node hears when it sends faster than RATES. */
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
-const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/state$|v1\/account\/sign-out$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
+const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/sign-out$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
 /** The rate limiter's key for a caller: its IPv4 address, or the /64 its IPv6 address is in, since one client holds a whole /64. */
 export function limitKey(ip: string): string {
   const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
@@ -369,13 +369,15 @@ export default {
       return new Response(`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>Add a device to Remy</title><div style="font:17px -apple-system,system-ui,sans-serif;margin:3em auto;max-width:28em;padding:0 1em"><p>To add this device to your Remy home, open Remy on it and enter this code:</p><p style="font-size:2em;letter-spacing:.2em;font-weight:600">${code}</p><p><a href="remy://link?code=${code}">Open Remy</a></p><p style="color:#666">The device that showed you this code then asks you to allow it. The code works once, for 10 minutes.</p></div>`,
         { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" } });
     }
+    const accountState = pathname === "/v1/account/state" || pathname === "/v1/account/state/challenge";
+    if (accountState && env.ACCOUNT_STATE !== "on") return new Response("Not found\n", { status: 404 });
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName("directory"));
     if (pathname.startsWith("/admin/")) {
       const { success } = (await env.ADMIN_RATE?.limit({ key: limitKey(request.headers.get("cf-connecting-ip") ?? "") })) ?? { success: false };
       if (!success) return Response.json({ error: "rate_limited" }, { status: 429, headers: { "retry-after": "60" } });
       return directory.admin(request, "cli");
     }
-    if (DIRECTORY_ROUTES.test(pathname)) return directory.fetch(request);
+    if (accountState || DIRECTORY_ROUTES.test(pathname)) return directory.fetch(request);
     if (pathname !== "/v1/node") return new Response("Not found\n", { status: 404 });
     const home = (name: string) => env.HOME.get(env.HOME.idFromName(name));
     const found = await route(request, { checkInstall: installStatus(env), directory: { home: (install) => directory.home(install), proof: (install, sent) => directory.deviceProof(install, "node", sent) } });

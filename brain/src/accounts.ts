@@ -65,6 +65,7 @@ export class Accounts {
     sql.exec("CREATE TABLE IF NOT EXISTS owner_codes (code TEXT PRIMARY KEY, expires INTEGER NOT NULL, install TEXT)");
     sql.exec("CREATE TABLE IF NOT EXISTS relinks (install TEXT PRIMARY KEY, home TEXT NOT NULL, key TEXT NOT NULL, code TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, moved_to TEXT UNIQUE, at INTEGER, finished_at INTEGER)");
     sql.exec("CREATE TABLE IF NOT EXISTS sign_out_rearms (account TEXT PRIMARY KEY, code TEXT NOT NULL, key TEXT NOT NULL, expires INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS account_revoked_installs (install TEXT PRIMARY KEY)");
     sql.exec("CREATE TABLE IF NOT EXISTS sign_outs (install TEXT PRIMARY KEY, home TEXT NOT NULL, rearm_code TEXT, rearm_key TEXT, left_home INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, finished_at INTEGER)");
     try {
       sql.exec(`ALTER TABLE accounts ADD COLUMN code_install TEXT DEFAULT '${LEGACY}'`);
@@ -442,9 +443,14 @@ export class Accounts {
     return this.sql.exec("SELECT 1 FROM accounts WHERE id = ? AND revoked_at IS NOT NULL", id).toArray().length > 0;
   }
 
+  accountRevoking(install: string): boolean {
+    return this.sql.exec("SELECT 1 FROM account_revoked_installs WHERE install = ?", install).toArray().length > 0;
+  }
+
   /** Turns an account's code off and signs out every Mac on it. False when there's no such account. */
   revoke(id: string, now = Date.now()): boolean {
     if (!this.sql.exec("SELECT id FROM accounts WHERE id = ?", id).toArray().length) return false;
+    this.sql.exec("INSERT OR IGNORE INTO account_revoked_installs (install) SELECT install FROM homes WHERE home = ? UNION SELECT s.install FROM sign_ins s LEFT JOIN homes h ON h.install = s.install WHERE s.account = ? AND h.install IS NULL", id, id);
     this.sql.exec("UPDATE accounts SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?", now, id);
     this.sql.exec("DELETE FROM homes WHERE home = ?", id);
     this.sql.exec("DELETE FROM sign_out_rearms WHERE account = ?", id);

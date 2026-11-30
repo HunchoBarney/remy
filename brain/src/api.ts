@@ -320,7 +320,10 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   const { pathname } = new URL(request.url);
   const method = request.method;
   const route = `${method} ${pathname}`;
-  if (route === "GET /v1/account/state") return deps.accountStateIP ? accountState(request, deps, deps.accountStateIP) : null;
+  const stateChallenge = route === "POST /v1/account/state/challenge";
+  if (route === "GET /v1/account/state" || stateChallenge) {
+    return deps.accountStateIP ? accountState(request, deps, deps.accountStateIP, stateChallenge) : null;
+  }
   if (!["GET /v1/account", "POST /v1/account/sign-out", "POST /v1/account/redeem", "POST /v1/device/challenge", "POST /v1/feedback", "POST /v1/crash-reports"].includes(route)) return null;
   const token = bearer(request);
   if (!INSTALL_TOKEN.test(token)) return error(401, "unknown_install");

@@ -62,6 +62,12 @@ test("account state is off by default and a registered key proves only the new r
   assert.deepEqual(await bound.json(), { state: "bound", home_name: "Desk Rig " + "a".repeat(31) });
   assert.deepEqual(await (await call(token(1), undefined, sent))!.json(), { error: "device_proof_invalid" });
 
+  for (const status of [401, 403, 503]) {
+    deps.checkInstall = async () => status;
+    assert.deepEqual(await (await call(token(1), undefined, await proof("account_state")))!.json(), { state: "unavailable" });
+  }
+  deps.checkInstall = async () => 200;
+
   const checking = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   deps.admission!.getInstall = async () => { checking.resolve(); await release.promise; return live; };
@@ -76,6 +82,7 @@ test("authoritative gateway state distinguishes unknown from revoked and an outa
   const { accounts, deps, call } = fixture();
   const install = await sha256(token(1));
   let mode: "unknown" | "revoked" | "outage" = "unknown";
+  deps.checkInstall = async () => mode === "outage" ? 503 : 401;
   deps.admission!.getInstall = async (ref) => {
     assert.deepEqual(ref, { tokenHash: install });
     if (mode === "outage") throw new Error("unavailable");
@@ -148,4 +155,46 @@ test("the link mint retry time is the issuer's first slot, not the last mint", a
   for (let i = 0; i < LINKS_PER_HOUR; i++) assert.ok("code" in await links.mint(install, now + i * 1000));
   assert.deepEqual(await links.mint(install, now + 12_000, true), { error: "rate_limited", reset_at: now + 3_600_000 });
   assert.ok("code" in await links.mint(install, now + 3_600_000, true));
+});
+
+test("a keyed revoked install can learn it was revoked with a scoped challenge, but cannot use that nonce on other routes", async () => {
+  const { devices, deps, call } = fixture();
+  const install = await sha256(token(1));
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]) as CryptoKeyPair;
+  devices.register(install, Buffer.from(await crypto.subtle.exportKey("raw", pair.publicKey)).toString("base64url"));
+  deps.checkInstall = async () => 403;
+  deps.admission!.getInstall = async () => ({ ...live, revoked: true });
+  assert.equal((await call(token(1), undefined, {}, "/v1/device/challenge"))!.status, 401);
+  const challenge = () => call(token(1), undefined, {}, "/v1/account/state/challenge");
+  const issued = (await challenge())!;
+  assert.equal(issued.status, 200);
+  const { nonce } = await issued.json() as { nonce: string };
+  const proof = async (purpose: ProofPurpose) => {
+    const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, proofMessage(purpose, nonce, install));
+    return nonce + "." + Buffer.from(signature).toString("base64url");
+  };
+  assert.deepEqual(await devices.check(install, "node", { proof: await proof("node") }, false), { refused: "device_proof_invalid" });
+  const read = (await call(token(1), undefined, { [DEVICE_PROOF]: await proof("account_state") }))!;
+  assert.equal(read.status, 410);
+  assert.deepEqual(await read.json(), { state: "revoked" });
+  for (let i = 0; i < LIVE_CHALLENGES; i++) assert.equal((await challenge())!.status, 200);
+  assert.equal((await challenge())!.status, 429);
+  assert.ok(devices.challenge(install), "recovery challenges do not exhaust the legacy quota");
+});
+
+test("account revocation is unavailable while the Directory has removed the binding but gateway revocation has not finished", async () => {
+  const { accounts, deps, call } = fixture();
+  const install = await sha256(token(1));
+  const { account } = await accounts.invite({ name: "Desk" });
+  accounts.bind(install, account.id);
+  const replies = async () => {
+    const reply = (await call())!;
+    return [reply.status, await reply.json()];
+  };
+  assert.deepEqual(await replies(), [200, { state: "bound" }]);
+  assert.ok(accounts.revoke(account.id));
+  assert.equal(accounts.home(install), null);
+  assert.deepEqual(await replies(), [503, { state: "unavailable" }]);
+  deps.admission!.getInstall = async () => ({ ...live, revoked: true });
+  assert.deepEqual(await replies(), [410, { state: "revoked" }]);
 });
