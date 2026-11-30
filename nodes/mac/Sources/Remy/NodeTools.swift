@@ -68,6 +68,7 @@ final class NodeTools {
     let consent: LocalConsent
     /// This run stopped on a question to the person, so the run that carries his yes takes its window reads (`handOff`).
     private(set) var asked = false
+    var showRemyView: ((HomeWindow.View, @escaping () -> Bool) async -> NodeResult)?
 
     init(run: AgentRun? = nil, consent: LocalConsent = .shared) {
         self.run = run
@@ -168,7 +169,14 @@ final class NodeTools {
         do {
             switch tool {
             case "computer": return try await computer(args["action"] ?? .null, approval: approval)
-            case "open_app": return try await openApp(args["name"]?.string ?? "", background: args["background"]?.bool ?? false)
+            case "open_app":
+                let name = args["name"]?.string ?? ""
+                if Self.namesRemy(name) { return .failed(Self.ownWindowRefusal) }
+                return try await openApp(name, background: args["background"]?.bool ?? false)
+            case "remy_show_view":
+                guard let view = args["view"]?.string.flatMap(HomeWindow.View.init(rawValue:)) else { return .failed("Choose Remy Home, Settings, Chat, or Activity.") }
+                guard let showRemyView else { return .failed("Remy's window isn't available here.") }
+                return await showRemyView(view) { [weak self] in self?.finished == false }
             case "open_url":
                 return try await openURL(args["url"]?.string ?? "", app: args["app"]?.string, background: args["background"]?.bool ?? false, newTab: args["new_tab"]?.bool ?? false,
                                          approval: approval)
@@ -188,6 +196,10 @@ final class NodeTools {
             case "switch_desktop": return await Desktops.go(to: args["to"]?.string ?? "next")
             case "mission_control": return args["open"]?.bool == false ? await MissionControl.closeReport() : await MissionControl.open()
             case "window":
+                if Self.namesRemy(args["app"]?.string) || Self.namesRemy(args["other_app"]?.string)
+                    || (args["app"] == nil && NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier) {
+                    return .failed(Self.ownWindowRefusal)
+                }
                 let wait = args["wait_for_window"]?.bool == true
                 if args["action"]?.string == "side_by_side" {
                     return try Windows.sideBySide(left: args["app"]?.string, right: args["other_app"]?.string) { try claim($0) }
@@ -522,7 +534,12 @@ final class NodeTools {
         return .failed("That clicks to focus first, so I can't check where the key lands. Click the field in its own call, then send the key, or give it the field's element_token.")
     }
 
-    static let ownWindowRefusal = "Refused: Remy never reads or presses its own windows. Its questions are for the person to answer."
+    static let ownWindowRefusal = "Refused: Remy never reads or presses its own windows. Its questions are for the person to answer. Ask to show Remy Home, Settings, Chat or Activity instead."
+
+    private static func namesRemy(_ name: String?) -> Bool {
+        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        return ["remy", "remy home", "remy settings", "remy chat", "remy activity", Bundle.main.bundleIdentifier?.lowercased()].compactMap { $0 }.contains(name)
+    }
 
     /// Whether a call acts in or reads Remy's own windows (the Buddy's Approve, Home's composer), through its own target or
     /// its `wait_for`, `expect` and `observe` checks: a run that could press them could answer its own question.
@@ -1250,7 +1267,10 @@ final class NodeTools {
         }
         if let stop = Self.takesThePointer(args) { return stop }
         if let foreign = foreignToken(args) { return foreign }
-        if !["list_apps", "list_windows", "clipboard_read", "clipboard_write"].contains(tool), touchesRemy(args) { return .failed(Self.ownWindowRefusal) }
+        let ownWindowList = tool == "list_windows" && (Self.namesRemy(args["app"]?.string) || apps(of: args).contains(ProcessInfo.processInfo.processIdentifier))
+        if ownWindowList || (!["list_apps", "list_windows", "clipboard_read", "clipboard_write"].contains(tool) && touchesRemy(args)) {
+            return .failed(Self.ownWindowRefusal)
+        }
         if let stop = Self.pixelFocusRefusal(tool, args) { return stop }
         if let stop = tokenMismatch(args) { return stop }
         let targets = apps(of: args)
@@ -1580,6 +1600,7 @@ final class NodeTools {
             case .none: name = asked
             }
         }
+        if Self.namesRemy(name) { return .failed(Self.ownWindowRefusal) }
         if let why = CuaPolicy.neverReason(text: name) { return .failed(why) }
         if name.localizedCaseInsensitiveCompare("Mission Control") == .orderedSame { return await MissionControl.open() }
         if !background, MissionControl.isOpen, !(await MissionControl.close()) {
