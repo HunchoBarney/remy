@@ -71,6 +71,7 @@ export interface IncomingMail {
   text: string;
   at: number;
   canReply: boolean;
+  labels?: string[];
   multi?: true;
   account?: string;
 }
@@ -284,7 +285,7 @@ function incomingMail(unread: Record<string, any>[], recent: Record<string, any>
     const from = { ...author, id: author.handle.toLowerCase() };
     const id = `gmail:${message.messageId}`;
     threads.set(message.threadId, {
-      id, thread: message.threadId, from, at, canReply: scan
+      id, thread: message.threadId, from, at, labels: [...labels], canReply: scan
         ? (at > scan.cutoff || scan.olderRepliesVerified) && !gmailMachine(from) && !bulkHeaders(gmailHeaders(message)) : canReply.has(id),
       subject: line(message.subject, 200) ?? "(no subject)", text: line(own(message.messageText || message.preview?.body), 900) ?? "",
     });

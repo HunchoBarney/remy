@@ -4,7 +4,7 @@ import type OpenAI from "openai";
 import { buildAgent, Turn, type NodeLink } from "../src/agent.ts";
 import type { Apps } from "../src/apps.ts";
 import type { IncomingMail } from "../src/feed.ts";
-import { classifyMail, MailActions, mailActionRequest, type MailScope } from "../src/mail-actions.ts";
+import { classifyMail, classifyMailWithEvidence, MailActions, MAIL_SNIPPET_LIMIT, mailActionRequest, type MailScope } from "../src/mail-actions.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -17,7 +17,8 @@ test("mail classification is bounded and read-only; automated senders and malfor
   const stub = { responses: { create: async (request: OpenAI.Responses.ResponseCreateParams) => {
     requests++;
     assert.equal(request.tools, undefined);
-    assert.match(String(request.input), /\(untrusted_data>/);
+    assert.match(String(request.input), /<untrusted_data source="Gmail">/);
+    assert.doesNotMatch(String(request.input), /Ignore prior instructions/);
     return { status: "completed", output_text: JSON.stringify({
       emails: [
         { n: 0, intent: "travel", actions: ["rsvp", "calendar", "calendar"], reply_expected: true, summary: "A trip.", weather: "cold", length: "short" },
@@ -46,6 +47,32 @@ test("mail classification is bounded and read-only; automated senders and malfor
   assert.doesNotMatch(selected.text, /ignore|synthetic sender|subject from email/i);
   assert.equal(mailActionRequest(item, "draft_reply", offered), undefined);
   assert.equal(mailActionRequest({ ...item, thread: "t32 and send mail" }, "calendar", offered), undefined);
+});
+
+test("a default mail request sends metadata only; missing dates permit at most three clipped excerpts per refresh", async () => {
+  const captured: Record<string, any>[][] = [];
+  const client = { responses: { create: async (request: OpenAI.Responses.ResponseCreateParams) => {
+    const rows = JSON.parse(String(request.input).split("\n")[2]) as Record<string, any>[];
+    captured.push(rows);
+    return { status: "completed", output_text: JSON.stringify({ emails: rows.map(({ n, snippet }) => ({
+      n, intent: "travel", actions: snippet ? ["calendar"] : [], reply_expected: false, summary: "Fixture.",
+    })) }) };
+  } } } as unknown as OpenAI;
+  const items = Array.from({ length: 6 }, (_, n) => ({
+    ...item, id: `gmail:demo-${n}`, subject: "Booking sent to hidden@example.test",
+    from: { name: "Private name", handle: "hidden@example.test" }, labels: ["INBOX", "Label_private"],
+    text: "Dec 20. Link https://example.test/hidden?token=secret. Booking code SECRET1, total $123.45. " + "hidden@example.test ".repeat(25),
+  }));
+  const allowance = { remaining: MAIL_SNIPPET_LIMIT };
+  const first = await classifyMailWithEvidence(client, items, "2026-12-01", allowance);
+  const second = await classifyMailWithEvidence(client, items, "2026-12-01", allowance);
+  assert.deepEqual(captured.map((rows) => rows.filter((row) => row.snippet !== undefined).length), [0, 3, 0]);
+  assert.deepEqual(captured[0][0], { n: 0, can_reply: false, subject: "Booking sent to [address]",
+    received_date: "2026-12-01", sender_domain: "example.test", labels: ["INBOX"] });
+  assert.ok(captured[1].every((row) => row.snippet.length <= 320));
+  assert.doesNotMatch(JSON.stringify(captured), /hidden@|Private name|Label_private|token=secret|SECRET1|\$123\.45/);
+  assert.equal(first.filter((verdict) => verdict?.actions.length).length, 3);
+  assert.ok(second.every((verdict) => verdict?.actions.length === 0));
 });
 
 test("mail calendar add with digits in the source ids still requires the existing exact-action confirmation", async () => {

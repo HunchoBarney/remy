@@ -26,7 +26,7 @@ import { admin, type AdminVia, api, type ApiDeps, dropApprovals, finishSignOut, 
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
-import { classifyMail, MailActions, mailActionRequest, MAIL_RULE, type MailScope } from "./mail-actions.ts";
+import { classifyMailWithEvidence, MailActions, mailActionRequest, MAIL_RULE, MAIL_SNIPPET_LIMIT, type MailScope } from "./mail-actions.ts";
 import { composeMailFacts, passportConsent, passportFromFact, passportInput, passportNote, passportNumberInput, researchMail, type TravelProfile } from "./mail-research.ts";
 import { type Budget, failedReply, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats, transient } from "./keys.ts";
 import { type CacheFamily, PromptCache, type PromptCacheEnv } from "./prompt-cache.ts";
@@ -1607,7 +1607,8 @@ export class Home extends DurableObject<Env> {
       try {
         const client = (family: "mail" | "mail-research") => keysClient(this.env, link.install, undefined, undefined, this.budget(home), this.promptCache.for(link.node, family), { retry: false });
         const classifyBy = AbortSignal.timeout(20_000);
-        return await this.mail.check(items, now, (fresh) => classifyMail(client("mail"), fresh, localDay(now, timeZone), classifyBy), {
+        const evidence = { remaining: MAIL_SNIPPET_LIMIT };
+        return await this.mail.check(items, now, (fresh) => classifyMailWithEvidence(client("mail"), fresh, localDay(now, timeZone), evidence, classifyBy), {
           profile,
           lookup: (targets, consentedProfile) => researchMail(client("mail-research"), targets, consentedProfile, AbortSignal.timeout(30_000), this.env.WEB_SEARCH_SOURCES === "on")
             .catch((error) => {

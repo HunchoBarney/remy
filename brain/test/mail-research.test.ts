@@ -184,10 +184,12 @@ test("classification recovers only a null departure, never a conflicting or blan
   const item = { id: "gmail:demo", thread: "demo", from: { name: "Example airline" }, subject: "Your flight", at: 0,
     text: `Confirmed outbound flight on ${research.departureQuote} from YVR.`, canReply: false };
   const departures = [null, research.departure, "2026-12-04T18:00:00-08:00", ""];
-  const verdicts = await classifyMail(clientFor(() => ({ status: "completed", output_text: JSON.stringify({
-    emails: departures.map((departure, n) => ({ n, intent: "travel", actions: ["calendar"], reply_expected: false, summary: "Travel fixture.",
-      research: { ...research, departure } })),
-  }) })), departures.map(() => item), "2026-12-01");
+  const verdicts = await Promise.all(departures.map(async (departure) => (await classifyMail(clientFor(() => ({
+    status: "completed", output_text: JSON.stringify({
+      emails: [{ n: 0, intent: "travel", actions: ["calendar"], reply_expected: false, summary: "Travel fixture.",
+        research: { ...research, departure } }],
+    }),
+  })), [item], "2026-12-01", undefined, true))[0]));
   assert.deepEqual(verdicts.map((verdict) => verdict?.research?.departure), [research.departure, research.departure, null, null]);
   assert.ok(verdicts.every((verdict) => verdict?.research?.departureQuote === undefined));
 });

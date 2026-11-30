@@ -3,7 +3,7 @@ import type OpenAI from "openai";
 import { Feed } from "../src/feed.ts";
 import { sha256 } from "../src/homes.ts";
 import { keysClient, type Budget } from "../src/keys.ts";
-import { classifyMail, MailActions } from "../src/mail-actions.ts";
+import { classifyMail, classifyMailWithEvidence, MailActions, MAIL_SNIPPET_LIMIT } from "../src/mail-actions.ts";
 import { researchMail } from "../src/mail-research.ts";
 import { PromptCache } from "../src/prompt-cache.ts";
 import { candidates } from "../src/suggest.ts";
@@ -13,9 +13,12 @@ import { gradeMailSources } from "./mail-source-grades.ts";
 
 const live = process.argv.includes("--live");
 const missingSources = process.argv.includes("--missing-sources");
-if (live && missingSources) throw new Error("--missing-sources is an offline fixture lane.");
+const metadataOnly = process.argv.includes("--metadata-only");
+if (live && (missingSources || metadataOnly)) throw new Error("These fixture lanes are offline only.");
+const dateNotInSubject = new Set<string>(["flight", "invite", "bill"]);
 let cents = 0;
 let classifyCalls = 0;
+let snippetCount = 0;
 let researchCalls = 0;
 const budget: Budget = { check: async (held) => ({ held }), charge: (cost) => { cents += cost; } };
 const makeClient = async () => {
@@ -35,9 +38,10 @@ const model = {
       const { targets } = JSON.parse(input.split("\n")[1]) as { targets: { n: number }[] };
       return annotatedResearch(targets.map(({ n }) => ({ n, intent: "travel" as const })), missingSources);
     }
-    const given = JSON.parse(input.split("\n")[2]) as { n: number; subject: string }[];
-    return { status: "completed", output_text: JSON.stringify({ emails: given.map(({ n, subject }) => {
+    const given = JSON.parse(input.split("\n")[2]) as { n: number; subject: string; snippet?: string }[];
+    return { status: "completed", output_text: JSON.stringify({ emails: given.map(({ n, subject, snippet }) => {
       const test = MAIL_CASES.find((entry) => entry.subject === subject)!;
+      if (!snippet && dateNotInSubject.has(test.id)) return { n, intent: test.intent, actions: [], summary: subject, reply_expected: false, research: null };
       return { n, intent: test.intent, reply_expected: test.reply, weather: "unspecified", length: "unspecified",
         research: null, ...test.model };
     }) }) };
@@ -74,12 +78,19 @@ const client = {
   responses: { create: (request: OpenAI.Responses.ResponseCreateParamsNonStreaming, options?: { signal?: AbortSignal }) => {
     if (request.tools?.some((tool) => tool.type === "web_search")) {
       if (++researchCalls !== 1) throw new Error("Mail eval allows only one research request.");
-    } else if (++classifyCalls !== 1) throw new Error("Mail eval allows only one classification request.");
+    } else {
+      if (++classifyCalls > 2) throw new Error("Mail eval allows only one metadata call and one evidence call.");
+      const given = JSON.parse(String(request.input).split("\n")[2]) as { snippet?: string }[];
+      snippetCount += given.filter((row) => row.snippet !== undefined).length;
+      if (snippetCount > MAIL_SNIPPET_LIMIT || given.some((row) => (row.snippet?.length ?? 0) > 320)) throw new Error("Mail evidence cap exceeded");
+    }
     return transport.responses.create(request, options);
   } },
 } as unknown as OpenAI;
 let researchFailure: unknown;
-const found = await mail.check(feed.newMail(gmail), MAIL_NOW, (fresh) => classifyMail(client, fresh, MAIL_DAY, AbortSignal.timeout(25_000)), {
+const evidence = { remaining: MAIL_SNIPPET_LIMIT };
+const found = await mail.check(feed.newMail(gmail), MAIL_NOW, (fresh) => metadataOnly ? classifyMail(client, fresh, MAIL_DAY, AbortSignal.timeout(25_000))
+  : classifyMailWithEvidence(client, fresh, MAIL_DAY, evidence, AbortSignal.timeout(25_000)), {
   profile: MAIL_PROFILE,
   lookup: async (batch, profile) => {
     try {
@@ -121,16 +132,18 @@ const expectedCards = rows.filter((row) => row.expected);
 const shown = rows.filter((row) => row.after);
 const relevant = shown.filter((row) => row.expected).length;
 console.log(JSON.stringify({
-  lane: live ? "live" : missingSources ? "missing sources fixture" : "model fixture",
+  lane: live ? "live" : metadataOnly ? "metadata-only fixture" : missingSources ? "missing sources fixture" : "model fixture",
   messages: rows.length, before: rows.reduce((n, row) => n + row.beforeScore, 0),
   after: rows.reduce((n, row) => n + row.afterScore, 0), possible: rows.length * 2,
   cards: { shown: shown.length, relevant, expected: expectedCards.length,
     precision: shown.length ? relevant / shown.length : null, recall: expectedCards.length ? relevant / expectedCards.length : null },
   sources: { before: 0, verified, fallback, possible: sourcePossible },
-  calls: classifyCalls + researchCalls, classifyCalls, researchCalls, cents, centsPerEmail: cents / rows.length,
+  calls: classifyCalls + researchCalls, classifyCalls, snippetCount, researchCalls, cents, centsPerEmail: cents / rows.length,
 }));
 const flight = rows.find((row) => row.case === "flight")!.sourceGrades;
-if (rows.some((row) => row.afterScore !== 2 || row.sourceGrades.invalid.length)
+if (metadataOnly) {
+  if (classifyCalls !== 1 || snippetCount !== 0 || rows.some((row) => dateNotInSubject.has(row.case) !== !row.after && row.expected)) process.exitCode = 1;
+} else if (rows.some((row) => row.afterScore !== 2 || row.sourceGrades.invalid.length)
   || verified + fallback !== sourcePossible
   || (live ? !flight.verified.length : missingSources ? flight.verified.length !== 0 : verified !== sourcePossible)
-  || classifyCalls !== 1 || researchCalls !== 1) process.exitCode = 1;
+  || classifyCalls !== 2 || researchCalls !== 1) process.exitCode = 1;
