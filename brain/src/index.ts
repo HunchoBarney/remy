@@ -26,6 +26,8 @@ import { admin, type AdminVia, api, type ApiDeps, dropApprovals, finishSignOut, 
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
+import { classifyMail, MailActions, mailActionRequest, MAIL_RULE, type MailScope } from "./mail-actions.ts";
+import { composeMailFacts, passportConsent, passportFromFact, passportInput, passportNote, passportNumberInput, researchMail, type TravelProfile } from "./mail-research.ts";
 import { type Budget, failedReply, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats, transient } from "./keys.ts";
 import { type CacheFamily, PromptCache, type PromptCacheEnv } from "./prompt-cache.ts";
 import { type Admit, caps, type CallRefusal, INGEST_CENTS_PER_CHAR, landed, type PlanUsage, type Service, Spend } from "./spend.ts";
@@ -74,6 +76,7 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   SIMPLE_EFFORT?: string;
   /** The soft landing's model once a paid home's budget is used, over src/plans.ts LIGHT_MODEL. */
   LIGHT_MODEL?: string;
+  WEB_SEARCH_SOURCES?: string;
   /** admin.mjs's bearer token on the public URL, good only for its reads and the backfill; without it the public URL has no admin routes. */
   CLI_TOKEN?: string;
   /** Workers' rate limiter for admin calls on the public URL, keyed by the caller's IP; without it they're all refused. */
@@ -160,7 +163,7 @@ type Inbound =
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "feed.get"; id: string; kinds?: string[] }
   | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe" }
-  | { type: "feed.draft"; id: string; items: string[] }
+  | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.detail"; id: string; item: string }
   | { type: "feed.send"; id: string; replies: { item: string; text: string }[] }
   | { type: "feed.mutes"; id: string }
@@ -185,7 +188,7 @@ type Inbound =
   | { type: "tasks.create" | "tasks.update"; id: string; task: Record<string, unknown> }
   | { type: "tasks.complete"; id: string; task: Record<string, unknown>; done: boolean }
   | { type: "suggestions.get"; id: string; shape?: number }
-  | { type: "suggestion.act"; id: string; suggestion?: string; rule?: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number }
+  | { type: "suggestion.act"; id: string; suggestion?: string; rule?: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number; mail_action?: unknown }
   | { type: "suggestion.feedback"; id: string; suggestion: string; less: "rule" | "kind" | null }
   | { type: "catchup.get"; id: string; suggestion: string }
   | { type: "task.errand"; id: string; task: WindowTask }
@@ -217,7 +220,8 @@ type ScreenMessage =
 /** `kind` and `name`: what its hello said it is (src/devices.ts); `at`: when it connected; `cancels`: it speaks the device protocol (docs/node-protocol.md) and hears `cancel`. */
 /** `registered`: the kind the Directory registered its install as, checked at hello; iPhone-only behaviour (push, a run that outlives its socket) keys on it, never on the hello alone. */
 const WINDOW_LAYOUT_CAPABILITY = "window.layout.v1";
-interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+const MAIL_ACTIONS_CAPABILITY = "mail.actions.v1";
+interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; mailActions?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
@@ -927,6 +931,8 @@ export class Home extends DurableObject<Env> {
   private readonly facts = new SqlMemory(this.ctx.storage.sql);
   private readonly transcript = new Transcript(this.ctx.storage.sql);
   private readonly feed = new Feed(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work));
+  private readonly mail = new MailActions(this.ctx.storage.sql);
+  private passportAsked?: { node?: string; at: number };
   private readonly calendar = new Calendar(this.ctx.storage.sql);
   private readonly tasks = new Tasks(this.ctx.storage.sql);
   private readonly undos = new Undos(this.ctx.storage.sql);
@@ -1477,14 +1483,18 @@ export class Home extends DurableObject<Env> {
     const apps = await this.apps(home);
     const connected = apps ? (await apps.connected()).map((app) => app.slug) : [];
     const run: Execute | undefined = apps ? (tool, args) => apps.execute(tool, args) : undefined;
-    const found = candidates(run && reads ? (await this.feed.get(connected, run, undefined, timeZone, true, this.promiseReader(home))).items : [], now, timeZone);
+    const feed = run && reads ? (await this.feed.get(connected, run, undefined, timeZone, true, this.promiseReader(home))).items : [];
+    const found = candidates(feed, now, timeZone);
+    if (run && connected.includes("gmail")) found.push(...await this.checkMail(home, now, timeZone));
     let briefed: Candidate | undefined;
     if (day) {
       const { calendars, events } = await this.calendar.get(connected, run, startOfDay(day, timeZone), startOfDay(nextDay(day), timeZone), timeZone);
       const { forecast } = await this.weather.get(await this.placeForWindow(this.ctx.getWebSockets().find((ws) => attached(ws).kind === "mac")), timeZone);
       const app = (calendar: string) => calendars.find((source) => source.id === calendar)?.source ?? "remy";
       const less = this.suggestions.less();
-      const shown = found.filter(({ suggestion }) => allowed(settings, suggestion) && !this.suggestions.dealt(suggestion.id, now) && !this.suggestions.demoted(suggestion, less));
+      const mailActions = this.ctx.getWebSockets().some((ws) => attached(ws).mailActions);
+      const shown = found.filter(({ suggestion }) => this.visibleSuggestion(suggestion.rule.id, mailActions)
+        && allowed(settings, suggestion) && !this.suggestions.dealt(suggestion.id, now) && !this.suggestions.demoted(suggestion, less));
       briefed = brief(shown, events.map((event) => ({ ...event, app: app(event.calendar) })), forecast, now, timeZone);
     }
     const read = reads ? connected.filter((slug) => !this.feed.readFailed(slug)) : [];
@@ -1492,13 +1502,83 @@ export class Home extends DurableObject<Env> {
     const today = new Date(now).toLocaleDateString("en-CA", { timeZone });
     const said = await this.ctx.storage.get<{ day: string; count: number }>("spokenAlerts");
     const spoken = said?.day === today ? said : { day: today, count: 0 };
-    for (const suggestion of this.suggestions.found(found, now, read, briefed, (item) => this.feed.hidden(item))) {
+    const previousMail = read.includes("gmail") && sockets.length ? this.openSuggestions().filter((suggestion) => suggestion.mail_actions).map((suggestion) => suggestion.id) : [];
+    const fresh = this.suggestions.found(found, now, read, briefed, (item) => this.feed.hidden(item));
+    for (const suggestion of fresh) {
       console.log(JSON.stringify({ event: "suggested", rule: suggestion.rule.id, kind: suggestion.kind }));
-      const speak = sockets.length > 0 && spoken.count < SPOKEN_ALERTS_PER_DAY;
+      const recipients = sockets.filter((ws) => this.visibleSuggestion(suggestion.rule.id, attached(ws).mailActions === true));
+      const speak = !suggestion.mail_actions && recipients.length > 0 && spoken.count < SPOKEN_ALERTS_PER_DAY;
       if (speak) spoken.count++;
-      for (const ws of sockets) ws.send(JSON.stringify({ type: "suggestion", suggestion, ...(speak ? { speak: true } : {}) }));
+      for (const ws of recipients) ws.send(JSON.stringify({ type: "suggestion", suggestion, ...(speak ? { speak: true } : {}) }));
     }
     if (spoken.count !== (said?.day === today ? said.count : 0)) await this.ctx.storage.put("spokenAlerts", spoken);
+    if (previousMail.length) {
+      const suggestions = this.openSuggestions();
+      if (previousMail.some((id) => !suggestions.some((suggestion) => suggestion.id === id))) {
+        for (const socket of sockets) if (attached(socket).mailActions) socket.send(JSON.stringify({ type: "suggestions", suggestions }));
+      }
+    }
+    if (fresh.some((suggestion) => suggestion.mail_actions) && sockets.length) {
+      const snapshot = await this.feedNow(home, timeZone);
+      for (const socket of sockets) if (attached(socket).mailActions) socket.send(JSON.stringify({ type: "feed", ...snapshot }));
+    }
+  }
+
+  private mailEnabled(): boolean {
+    const settings = this.suggestions.settings();
+    return settings.on && settings.kinds.offer && !settings.muted.some((muted) => muted.id === MAIL_RULE.id);
+  }
+
+  private async checkMail(home: string | undefined, now: number, timeZone: string): Promise<Candidate[]> {
+    if (!this.mailEnabled()) return [];
+    const items = this.feed.newMail();
+    if (!items.length) return [];
+    const link = this.ctx.getWebSockets().map(attached).find((node) => node.mailActions && node.install && node.home === home);
+    const passport = (await this.facts.recall("passport country for travel", 40)).map((fact) => passportFromFact(fact.text)).find(Boolean);
+    const place = await this.ctx.storage.get<Place>("placeSet");
+    const fromCity = place?.city;
+    const profile: TravelProfile = { ...(passport ? { passport } : {}), ...(fromCity ? { fromCity } : {}) };
+    if (link?.install && !this.feed.readFailed("gmail")) {
+      try {
+        const client = (family: "mail" | "mail-research") => keysClient(this.env, link.install, undefined, undefined, this.budget(home), this.promptCache.for(link.node, family), { retry: false });
+        return await this.mail.check(items, now, (fresh) => classifyMail(client("mail"), fresh, localDay(now, timeZone), AbortSignal.timeout(20_000)), {
+          profile,
+          lookup: (targets, consentedProfile) => researchMail(client("mail-research"), targets, consentedProfile, AbortSignal.timeout(30_000), this.env.WEB_SEARCH_SOURCES === "on")
+            .catch((error) => {
+              console.warn(JSON.stringify({ event: "mail_sources_failed", error: error instanceof Error ? error.name : "error" }));
+              return targets.map((target) => composeMailFacts(target, consentedProfile));
+            }),
+        });
+      } catch (error) {
+        console.warn(JSON.stringify({ event: "mail_intents_failed", error: error instanceof Error ? error.name : "error" }));
+      }
+    }
+    return this.mail.candidates(items, now, profile);
+  }
+
+  private refreshingMail?: Promise<void>;
+
+  private async refreshMail(home: string | undefined, timeZone: string, ws: WebSocket): Promise<void> {
+    if (!attached(ws).install || !attached(ws).mailActions || !this.mailEnabled() || this.refreshingMail) return;
+    this.refreshingMail = (async () => {
+      const { apps, run } = await this.cloud(home);
+      if (!run || !apps.includes("gmail")) return;
+      const { items } = await this.feed.get(["gmail"], run, undefined, timeZone, true, this.promiseReader(home));
+      const now = Date.now();
+      const found = [...candidates(items, now, timeZone).filter(({ suggestion }) => suggestion.rule.id === "gmail.reply"),
+        ...await this.checkMail(home, now, timeZone)];
+      const read = this.feed.readFailed("gmail") ? [] : ["gmail"];
+      const fresh = this.suggestions.found(found, now, read, undefined, (item) => this.feed.hidden(item));
+      const sockets = this.ctx.getWebSockets().filter((socket) => attached(socket).suggestions);
+      for (const socket of sockets) socket.send(JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(socket) }));
+      if (fresh.length) {
+        const snapshot = await this.feedNow(home, timeZone);
+        for (const socket of sockets) if (attached(socket).mailActions) socket.send(JSON.stringify({ type: "feed", ...snapshot }));
+      }
+    })().catch((error) => {
+      console.warn(JSON.stringify({ event: "mail_refresh_failed", error: error instanceof Error ? error.name : "error" }));
+    }).finally(() => { this.refreshingMail = undefined; });
+    await this.refreshingMail;
   }
 
   private receiptSocket(ws: WebSocket): { install: string; generation: number } | null {
@@ -1622,6 +1702,7 @@ export class Home extends DurableObject<Env> {
           requestReceipts: attached(ws).requestReceipts === true || (this.env.REQUEST_RECEIPTS === "on" && before.keyed === true && Boolean(before.registeredKey)
             && before.receiptGeneration !== undefined && capabilities.includes(REQUEST_RECEIPTS_CAPABILITY)),
           windowLayout: device.kind === "mac" && capabilities.includes(WINDOW_LAYOUT_CAPABILITY),
+          mailActions: device.kind === "mac" && capabilities.includes(MAIL_ACTIONS_CAPABILITY),
           timeZone, ...(locationTimeZone ? { locationTimeZone } : {}),
           screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true, tv: message.tv === true, tvPaired: typeof message.tv_paired === "boolean" ? message.tv_paired : undefined,
           ...(typeof message.screens === "object" && message.screens !== null
@@ -1895,7 +1976,7 @@ export class Home extends DurableObject<Env> {
   /** A task's lookup while it's fresh: kept in storage for ERRAND_KEEP_MS, so a restart doesn't pay for it again. */
   private async errandFor(key: string): Promise<Errand | undefined> {
     const found = (await this.ctx.storage.get<Record<string, Errand>>("errands"))?.[key];
-    return found && Date.now() - found.checked_at < ERRAND_KEEP_MS ? found : undefined;
+    return found && (found.facts.length || found.options.length) && Date.now() - found.checked_at < ERRAND_KEEP_MS ? found : undefined;
   }
 
   /** The Home window's requests: the chat transcript, connected apps, the feed, confirms, the Memory page, the calendar and tasks. */
@@ -1997,7 +2078,7 @@ export class Home extends DurableObject<Env> {
         if (ids.length > DRAFTS_AT_ONCE) throw new Refusal(`Draft up to ${DRAFTS_AT_ONCE} replies at a time.`);
         const items = ids.map((id) => this.feed.item(String(id)))
           .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply && (item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised")));
-        await this.draftFeed(ws, items);
+        await this.draftFeed(ws, items, message.explicit === true);
         return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
       }
       case "feed.detail": {
@@ -2005,7 +2086,7 @@ export class Home extends DurableObject<Env> {
         if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
         const apps = await this.apps(home);
         if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
-        return send({ type: "feed.detail", id: message.id, item: await this.feed.detail(item, (tool, args) => apps.execute(tool, args), timeZone) });
+        return send({ type: "feed.detail", id: message.id, item: this.withMailReply(await this.feed.detail(item, (tool, args) => apps.execute(tool, args), timeZone)) });
       }
       case "feed.send": {
         const batch = Array.isArray(message.replies) ? message.replies : [];
@@ -2254,6 +2335,7 @@ export class Home extends DurableObject<Env> {
         const number = /^fact-(\d+)$/.exec(id)?.[1];
         const fact = number ? (await memory.recall("", Number.MAX_SAFE_INTEGER)).find((saved) => saved.id === Number(number)) : undefined;
         if (number && !fact) return send({ type: "error", id: message.id, error: "That memory has gone; refresh the page." });
+        if (passportInput(text) || (fact && passportInput(fact.text))) return send({ type: "error", id: message.id, error: "To save or change your passport country, say “Remember my passport country is [country].” Remy doesn't save passport numbers." });
         if (fact) {
           await memory.remember(text, fact.kind, [fact.id]);
         } else {
@@ -2386,13 +2468,17 @@ export class Home extends DurableObject<Env> {
         return send({ type: "error", id: message.id, error: undone.length || failed ? "Undid " + undone.length + " of " + changes.length + " changes; " + rest : "Remy can't undo that yet." });
       }
       case "suggestions.get":
-        if (message.shape === 2) ws.serializeAttachment({ ...(ws.deserializeAttachment() as Partial<Attachment> | null), suggestions: true });
-        return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions() });
+        if (message.shape === 2) {
+          ws.serializeAttachment({ ...(ws.deserializeAttachment() as Partial<Attachment> | null), suggestions: true });
+          this.ctx.waitUntil(this.refreshMail(home, timeZone, ws));
+        }
+        return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions(ws) });
       case "suggestion.act": {
         const suggestion = message.suggestion === undefined ? undefined : this.suggestions.get(String(message.suggestion));
+        if (suggestion && !this.visibleSuggestion(suggestion.rule.id, attached(ws).mailActions === true)) throw new Refusal("That email action is no longer available.");
         if (message.action === "never") {
           this.suggestions.mute(String(message.rule ?? suggestion?.rule.id ?? ""));
-          return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions() });
+          return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions(ws) });
         }
         if (!suggestion) return send({ type: "error", id: message.id, error: "That suggestion has gone." });
         if (message.action === "snooze") {
@@ -2400,10 +2486,27 @@ export class Home extends DurableObject<Env> {
           if (!Number.isFinite(until) || until <= Date.now()) throw new Refusal("Choose when it should come back.");
           this.suggestions.act(suggestion.id, "snooze", until);
         } else if (message.action === "accept" || message.action === "dismiss") {
+          if (message.action === "accept" && suggestion.mail_actions) {
+            const item = this.feed.newMail().find((one) => suggestion.id === `${MAIL_RULE.id}:${one.id}`);
+            const live = this.openSuggestions(ws).some((one) => one.id === suggestion.id);
+            const request = item && live ? mailActionRequest(item, message.mail_action, suggestion.mail_actions, this.mail.research(item.id, item.at)?.checkInAt) : undefined;
+            if (!request) throw new Refusal("That email action is no longer available.");
+            if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
+            if (request.scope.kind === "travel_profile") {
+              const already = this.passportAsked?.node === node && this.passportAsked && Date.now() - this.passportAsked.at < 10 * 60_000;
+              if (!already) this.passportAsked = { node, at: Date.now() };
+              await this.say(ws, message.id, request.scope.label, "typed", already ? "I'm waiting for your passport country in Chat."
+                : "Which country issued the passport you'll use? To save the country for future trips, say “Canada, remember it” (or your country). Say “not now” if you'd rather not save it. I don't need the number.", false);
+            } else await this.answer(ws, message.id, request.text, [], "typed", undefined, "", false, undefined, undefined, undefined, undefined, undefined, request.scope);
+            return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions(ws) });
+          }
+          if (message.action === "accept" && message.mail_action !== undefined) {
+            throw new Refusal("That email action is no longer available.");
+          }
           this.suggestions.act(suggestion.id, message.action);
           if (message.action === "accept" && suggestion.offer) await this.answer(ws, message.id, suggestion.offer.request, [], "typed");
         } else return send({ type: "error", id: message.id, error: "Unknown action." });
-        return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions() });
+        return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions(ws) });
       }
       case "catchup.get": {
         const suggestion = this.suggestions.get(String(message.suggestion ?? ""));
@@ -2435,6 +2538,7 @@ export class Home extends DurableObject<Env> {
           looking = (async () => {
             const place = requestLocation(macPlace, ipPlace, macPlace || ipPlace ? undefined : await this.ctx.storage.get<Place>("placeSet"), locationTimeZone);
             const value = await errand(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, task, Date.now(), timeZone, place);
+            if (!value.facts.length && !value.options.length) return value;
             const kept = await this.ctx.storage.get<Record<string, Errand>>("errands") ?? {};
             if (this.wiped) return value;
             for (const [key, one] of Object.entries(kept)) if (Date.now() - one.checked_at >= ERRAND_KEEP_MS) delete kept[key];
@@ -2456,7 +2560,7 @@ export class Home extends DurableObject<Env> {
       }
       case "suggestion.feedback":
         this.suggestions.feedback(String(message.suggestion ?? ""), message.less ?? null);
-        return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions() });
+        return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions(ws) });
       case "suggestions.settings": {
         const settings = this.suggestions.configure(message);
         await this.schedule();
@@ -2587,8 +2691,13 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Every live suggestion, best first, leaving out any whose feed item he has already dealt with. */
-  private openSuggestions() {
-    return this.suggestions.open(Date.now(), (item) => this.feed.hidden(item));
+  private openSuggestions(ws?: WebSocket) {
+    return this.suggestions.open(Date.now(), (item) => this.feed.hidden(item))
+      .filter((suggestion) => this.visibleSuggestion(suggestion.rule.id, !ws || attached(ws).mailActions === true));
+  }
+
+  private visibleSuggestion(rule: string, mailActions: boolean): boolean {
+    return mailActions ? rule !== "gmail.reply" : rule !== MAIL_RULE.id;
   }
 
   /** The connected apps, and a runner for the calendar's and tasks' own reads and writes; none without Composio. */
@@ -2845,13 +2954,22 @@ export class Home extends DurableObject<Env> {
   /** Requests waiting on an app's sign-in, by connection and app; memory only, so they never outlive this object. */
   private readonly resumes = new Map<string, Resume>();
 
+  private withMailReply(item: FeedItem): FeedItem {
+    if (item.app !== "gmail" || item.kind !== "reply") return item;
+    const reply_expected = this.mail.get(item.id, item.at)?.reply_expected ?? null;
+    return { ...item, reply_expected, ...(reply_expected === false ? { draft: undefined } : {}) };
+  }
+
   /** Drafts a reply or a nudge for each item that has none, in one model call, and keeps them; how many it drafted. */
-  private async draftFeed(ws: WebSocket, items: Kept[]): Promise<number> {
-    const wanted = items.filter((item) => !this.feed.draft(item) && !this.drafting.has(item.id)).slice(0, DRAFTS_AT_ONCE);
+  private async draftFeed(ws: WebSocket, items: Kept[], explicit = false): Promise<number> {
+    const { install, home } = attached(ws);
+    const wanted = items.filter((item) => {
+      const expected = this.withMailReply(item).reply_expected;
+      return expected !== false && (expected !== null || explicit) && !this.feed.draft(item) && !this.drafting.has(item.id);
+    }).slice(0, DRAFTS_AT_ONCE);
     if (!wanted.length) return 0;
     for (const item of wanted) this.drafting.add(item.id);
     try {
-      const { install, home } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
       const written = await drafts(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, wanted);
       for (const [i, draft] of written.entries()) if (draft) this.feed.keepDraft(wanted[i], draft);
       return written.filter(Boolean).length;
@@ -2866,7 +2984,8 @@ export class Home extends DurableObject<Env> {
     if (!apps) return { items: [], at: Date.now() };
     const connected = (await apps.connected()).map((app) => app.slug);
     const { items, partial } = await this.feed.get(connected, (tool, args) => apps.execute(tool, args), kinds, timeZone, false, this.promiseReader(home));
-    return { items, at: Date.now(), ...(partial.length ? { partial } : {}) };
+    return { items: items.filter((item) => item.app !== "gmail" || item.kind !== "reply" || this.mail.get(item.id, item.at)?.reply_expected !== false)
+      .map((item) => this.withMailReply(item)), at: Date.now(), ...(partial.length ? { partial } : {}) };
   }
 
   /** Turns deleted from the chat: what was learned from them goes, and so does the model's chat if they were in it. */
@@ -3772,10 +3891,10 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Answers a request without starting a run: what was said and the reply go to the chat and the conversation. */
-  private async say(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, reply: string): Promise<void> {
+  private async say(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, reply: string, modelHistory = true): Promise<void> {
     ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "you", via, text }) }));
     ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "remy", text: reply }) }));
-    await this.appendHistory([user(text), assistant(reply)]);
+    if (modelHistory) await this.appendHistory([user(text), assistant(reply)]);
     await this.schedule();
     this.receiptDone(id, "done");
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state: "done", ms: 0, actions: [] }));
@@ -3804,7 +3923,7 @@ export class Home extends DurableObject<Env> {
 
   /** Answers one request; says how it ended, or nothing when a newer request replaced it or it steered the runs going. */
   private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed", lookingAt?: unknown, aside = "", speechTrusted = false,
-    devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, work?: ReceiptWork, fresh?: { turn: string; until: number }, task?: string): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
+    devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, work?: ReceiptWork, fresh?: { turn: string; until: number }, task?: string, mailScope?: MailScope): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
     const started = Date.now();
     if (isReceiptRun(id) && (!work || this.receiptWork.get(id) !== work || attached(ws).node !== work.node
       || !this.receiptOpen(id) || work.abort.signal.aborted)) return;
@@ -3814,6 +3933,31 @@ export class Home extends DurableObject<Env> {
     const from = attached(ws).conn;
     /** Whether the question waiting for a yes was asked of this install; another device's yes or no never touches it. */
     const { node: install, registered } = attached(ws);
+    const passportPending = fresh === undefined && this.passportAsked?.node === install && this.passportAsked !== undefined && started - this.passportAsked.at < 10 * 60_000;
+    const passportPrivate = passportPending || passportInput(text);
+    if (!mailScope && passportNumberInput(text)) {
+      return void await this.say(ws, id, "Passport details withheld", via, "I don't need or save passport numbers. For travel checks, share only the issuing country.", false);
+    }
+    if (!fresh && !mailScope && (via === "typed" || (via === "voice" && speechTrusted))) {
+      const asked = passportPending && !this.waiting(ws);
+      const country = passportConsent(text, asked);
+      if (country) {
+        if (country === "declined") {
+          this.passportAsked = undefined;
+          return void await this.say(ws, id, "Passport country", via, "Okay. I didn't save a passport country.", false);
+        }
+        const { home, timeZone } = attached(ws);
+        const old = (await this.facts.recall("passport country for travel", 40)).filter((fact) => passportFromFact(fact.text)).map((fact) => fact.id);
+        if (work?.abort.signal.aborted || !this.receiptDispatch(id)) return;
+        this.passportAsked = undefined;
+        await this.facts.remember(passportNote(country), "person", old);
+        this.ctx.waitUntil(this.refreshMail(home, timeZone ?? "America/Los_Angeles", ws));
+        return void await this.say(ws, id, "Remember passport country", via, `I'll remember ${passportFromFact(passportNote(country))} as your passport country for travel.`, false);
+      }
+      if (asked && (passportInput(text) || passportConsent("Remember my passport country is " + text.trim(), false))) {
+        return void await this.say(ws, id, "Passport country", via, "I haven't saved a passport country. I only save it when you say “Canada, remember it” (with your country).", false);
+      }
+    }
     /** A fresh request (a finished sign-in's Finish it) never reads, answers or clears a question waiting on this install. */
     let mine = fresh === undefined && this.pendingNode === install;
     const owned = [...this.runs.values()].filter((run) => run.from === from || (registered === "ios" && install !== undefined && run.node === install));
@@ -3937,7 +4081,7 @@ export class Home extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "confirm.cleared", id: answered, outcome }));
     }
     const deletions = this.deletions;
-    const said = this.transcript.add({ who: "you", via, text });
+    const said = this.transcript.add({ who: "you", via, text: mailScope?.label ?? text });
     ws.send(JSON.stringify({ type: "turn", turn: said }));
     const changes: { app: string; text: string; activity: string }[] = [];
     const noted = (item: ActivityItem) => {
@@ -3949,10 +4093,11 @@ export class Home extends DurableObject<Env> {
       noted(item);
       pushed?.(item);
     };
-    const turn = new Turn(link, text, work?.abort);
+    const turn = new Turn(link, text, work?.abort, mailScope);
     const canDispatch = isReceiptRun(id) ? () => !turn.abort.signal.aborted && !turn.uncertain && this.receiptDispatch(id) : undefined;
     turn.canDispatch = canDispatch;
     if (work) work.close = link.close;
+    turn.passportPrivate = passportPrivate;
     turn.openApps = apps;
     turn.resumable = task === undefined;
     const progress: RunBudget = { handoff: isHandoff(text), steps: 0, ...approvedBudget };
@@ -4070,7 +4215,7 @@ export class Home extends DurableObject<Env> {
     const weatherPlace = turn.location && "lat" in turn.location ? turn.location : undefined;
     const weatherZone = weatherPlace?.tz ?? timeZone;
     const forecast = weatherPlace && WEATHER.test(text) ? this.weather.get(weatherPlace, weatherZone).then(({ forecast }) => forecast) : undefined;
-    const lane = !approvedCleanup && !turn.pending && !background && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
+    const lane = !mailScope && !approvedCleanup && !turn.pending && !background && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
     let simple: string | undefined;
     if (lane === "weather") {
       const weather = await forecast;
@@ -4082,7 +4227,7 @@ export class Home extends DurableObject<Env> {
         });
     }
     const recalled = Date.now();
-    const facts = approvedCleanup || simple || turn.abort.signal.aborted ? "" : await memory.context(text);
+    const facts = mailScope || passportPrivate || approvedCleanup || simple || turn.abort.signal.aborted ? "" : await memory.context(text);
     const memoryMs = Date.now() - recalled;
     const weather = simple ? undefined : await forecast;
     let learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
@@ -4124,8 +4269,9 @@ export class Home extends DurableObject<Env> {
         const client = clientFor("agent");
         const agent = buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup);
         turn.abort.signal.throwIfAborted();
-        const input = [...history, system(notes), user(text)];
-        const check = windowCheck(clientFor("judge"), this.env.MODEL, turn, goal(history, text));
+        const context = mailScope ? [] : history;
+        const input = [...context, system(notes), user(text)];
+        const check = windowCheck(clientFor("judge"), this.env.MODEL, turn, goal(context, text));
         const attempt = (agent: Agent, asked: AgentInputItem[]) =>
           checkedRun(turn, async (input) => {
             const result = await runner.run(agent, input, { signal: turn.abort.signal, maxTurns: 40 });
@@ -4225,6 +4371,7 @@ export class Home extends DurableObject<Env> {
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}, with what its tools reported: ${untrusted(link.device, turn.actions.join("; "))}`));
     const kept = turn.private ? masked(reply) : reply;
     const told = state === "done" && turn.finalText !== undefined ? `I read out what the ${link.device}'s tool reported: ${untrusted(link.device, kept)}` : kept;
+    const passportExchange = passportPrivate || passportInput(told);
     items.push(assistant(told));
     const deleted = this.deletions !== deletions;
     if (this.transcript.get(said.id)) {
@@ -4232,7 +4379,8 @@ export class Home extends DurableObject<Env> {
         ? { who: "remy", text: "Local answer not saved." }
         : { who: "remy", text: kept, actions: turn.actions, ranOn: turn.ranOn, ...(state === "done" && !turn.private ? { sources: turn.sources } : {}) });
       ws.send(JSON.stringify({ type: "turn", turn: turn.location ? { ...answered, text: kept, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}) } : answered }));
-      if (state === "done" && !turn.abort.signal.aborted && learning && !turn.location && !turn.private && !deleted && !turn.forgotAll && !turn.forgotten.length) {
+      if (state === "done" && !turn.abort.signal.aborted && learning && !mailScope && !passportExchange
+        && !turn.location && !turn.private && !deleted && !turn.forgotAll && !turn.forgotten.length) {
         const exchange = memory.learn(`user: ${text}\nassistant: ${told}`, timeZone, turn.remembered);
         if (exchange) this.transcript.learned([said.id, answered.id], exchange);
       }
@@ -4278,8 +4426,8 @@ export class Home extends DurableObject<Env> {
     if (turn.asksForget) await this.ctx.storage.put("forgetAsked", { ...turn.asksForget, at: Date.now() });
     else if (turn.forgetAsked) await this.ctx.storage.delete("forgetAsked");
     if (turn.forgotAll || deleted) await this.ctx.storage.put({ history: [], historyAt: Date.now() });
-    else if (!turn.location || turn.forgotten.length) {
-      await this.appendHistory(turn.location ? [] : items, (item) => !mentionsForgotten(itemText(item), turn.forgotten));
+    else if ((!turn.location && !passportExchange) || turn.forgotten.length) {
+      await this.appendHistory(turn.location || passportExchange ? [] : items, (item) => !mentionsForgotten(itemText(item), turn.forgotten));
     }
     await this.schedule();
     const ms = Date.now() - started;
@@ -4296,7 +4444,7 @@ export class Home extends DurableObject<Env> {
     if (plan) await this.planned(attachment.home!, state !== "error" && !turn.abort.signal.aborted && (background || turn.actions.length >= TASK_STEPS), attachment.install);
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
-    return { state, deleted };
+    return passportExchange ? undefined : { state, deleted };
   }
 }
 

@@ -24,12 +24,13 @@ export function site(url: string): string {
 }
 
 /** An https page address without OpenAI's tracking parameter, or undefined for anything else. */
-export function page(url: unknown): string | undefined {
+export function page(url: unknown, ignoreTextFragment = false): string | undefined {
   if (typeof url !== "string") return undefined;
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== "https:") return undefined;
     if (parsed.searchParams.get("utm_source") === "openai") parsed.searchParams.delete("utm_source");
+    if (ignoreTextFragment) parsed.hash = parsed.hash.slice(1).replace(/:~:text=.*$/, "");
     return parsed.toString();
   } catch {
     return undefined;
@@ -38,7 +39,7 @@ export function page(url: unknown): string | undefined {
 
 /**
  * The pages behind a run's answer: the url_citation annotations on its reply, else the pages its web searches read
- * (`web_search_call.action.sources`, which the gateway returns only once it allows that include). Pass only this run's new items.
+ * (`web_search_call.action.sources`, which the gateway returns only once it allows that include) or opened. Pass only this run's new items.
  */
 export function sourcesOf(items: AgentInputItem[], checkedAt: number): Source[] {
   const { cited, searched } = pagesOf(items);
@@ -47,7 +48,7 @@ export function sourcesOf(items: AgentInputItem[], checkedAt: number): Source[] 
 }
 
 /** Every https page a run's reply cited and every page its web searches read, each list without repeats. */
-export function pagesOf(items: AgentInputItem[]): { cited: string[]; searched: string[] } {
+export function pagesOf(items: unknown[], ignoreTextFragment = false): { cited: string[]; searched: string[] } {
   const cited: unknown[] = [];
   const searched: unknown[] = [];
   for (const item of items as any[]) {
@@ -58,8 +59,11 @@ export function pagesOf(items: AgentInputItem[]): { cited: string[]; searched: s
       }
     }
     const call = item?.type === "hosted_tool_call" ? item.providerData : item;
-    if (call?.type === "web_search_call" && Array.isArray(call.action?.sources)) for (const found of call.action.sources) searched.push(found?.url);
+    if (call?.type !== "web_search_call" || item.status !== "completed") continue;
+    const action = call.action;
+    if (action?.type === "search" && Array.isArray(action.sources)) for (const found of action.sources) searched.push(found?.url);
+    if (action?.type === "open_page" || action?.type === "find_in_page") searched.push(action.url);
   }
-  const pages = (urls: unknown[]) => [...new Set(urls.map(page).filter((url): url is string => Boolean(url)))];
+  const pages = (urls: unknown[]) => [...new Set(urls.map((url) => page(url, ignoreTextFragment)).filter((url): url is string => Boolean(url)))];
   return { cited: pages(cited), searched: pages(searched) };
 }

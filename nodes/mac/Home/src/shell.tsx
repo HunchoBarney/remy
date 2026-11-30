@@ -265,7 +265,7 @@ export function Shell({ native }: { native: boolean }) {
               {view === "home" && <Home go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
               {view === "calendar" && <CalendarView />}
               {view === "tasks" && <Tasks />}
-              {view === "inbox" && <InboxView />}
+              {view === "inbox" && <InboxView onChat={() => setView("chat")} />}
               {view === "chat" && <Chat />}
               {view === "devices" && <DevicesView />}
               {view === "memory" && <Memory />}

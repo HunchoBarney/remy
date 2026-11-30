@@ -29,16 +29,29 @@ jobs:
     runs-on: [self-hosted, remy-pc]
     timeout-minutes: 5
     outputs:
+      test-isolation: ${{ steps.filter.outputs.test-isolation }}
       brain: ${{ steps.filter.outputs.brain }}
       admin: ${{ steps.filter.outputs.admin }}
       home: ${{ steps.filter.outputs.home }}
       jarvis-keys: ${{ steps.filter.outputs.jarvis-keys }}
+      release-version: ${{ steps.filter.outputs.release-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
       - id: filter
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           filters: |
+            test-isolation:
+              - '**/{[Tt]est,[Tt]ests,__tests__,[Ss]pec,[Ss]pecs,e2e}/**/*.{swift,ts,tsx,mts,cts,js,jsx,mjs,cjs,py}'
+              - '**/*[Tt]est{,s}.swift'
+              - '**/*{[Tt]est,[Ss]pec,e2e}*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,py}'
+              - '**/conftest.py'
+              - 'scripts/ci/*test-isolation*'
+              - 'scripts/ci/fixtures/test-isolation/**'
+              - '.github/workflows/ci.yml'
             brain:
               - 'brain/**'
               - '.github/workflows/ci.yml'
@@ -51,6 +64,35 @@ jobs:
             jarvis-keys:
               - 'jarvis-keys/**'
               - '.github/workflows/ci.yml'
+            release-version:
+              - 'nodes/mac/Info.plist'
+              - 'nodes/mac/CHANGELOG.md'
+              - 'nodes/mac/Makefile'
+              - 'nodes/windows/pyproject.toml'
+              - 'nodes/windows/CHANGELOG.md'
+              - 'nodes/windows/packaging/build.ps1'
+              - 'nodes/windows/tests/test_release_build.py'
+              - 'scripts/ci/*release-version.py'
+              - '.github/workflows/ci.yml'
+
+  release-version:
+    name: release-version
+    needs: changes
+    if: needs.changes.outputs.release-version == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, remy-pc]
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: py -3.13 -I -B scripts/ci/test-release-version.py -v
+      - run: py -3.13 -I -B scripts/ci/check-release-version.py pr "$env:PR_BASE"
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
 
   brain:
     name: brain
@@ -153,6 +195,22 @@ jobs:
       - run: swift --version
       - run: make vendor
       - run: swift test
+
+  test-isolation:
+    name: test-isolation
+    needs: changes
+    if: needs.changes.outputs.test-isolation == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, remy-pc]
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: py -3.13 -I -B scripts/ci/test-test-isolation.py -v
+      - run: py -3.13 -I -B scripts/ci/check-test-isolation.py
 
   source-pins:
     name: source-pins

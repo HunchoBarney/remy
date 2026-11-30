@@ -1,0 +1,29 @@
+let first = UserDefaults
+    .standard
+let second = FileManager.default.homeDirectoryForCurrentUser
+let third = NSHomeDirectory()
+let fourth = "~/Library/Logs"
+let fifth = #"/Users/example/Library/Logs"#
+let sixth = try FileManager.default.url(
+    for: .applicationSupportDirectory,
+    in: .userDomainMask,
+    appropriateFor: nil,
+    create: false)
+let seventh = NSSearchPathForDirectoriesInDomains(
+    .libraryDirectory,
+    .userDomainMask,
+    true)
+RequestLog.shared.write("reply", [:])
+RequestLog().write("reply", [:])
+let policy = CuaPolicy.policyFile
+let diagnostics = Diagnostics.directory
+let eyes = Eyes(defaults: privateDefaults)
+let onboarding = Onboarding(check: { Fake(defaults: privateDefaults).ready })
+let uploader = Diagnostics()
+let eyesWithOnlyFile = Eyes(file: temporary)
+let eyesWithNeither = Eyes()
+let interpolatedHome = "\(NSHomeDirectory())"
+let raw = ##"\##(render("prefix", UserDefaults.standard))"##
+let formatted = """
+\(ProcessInfo.processInfo.environment["HOME"] ?? "")
+"""

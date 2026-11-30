@@ -2,8 +2,9 @@ import { tool, type Tool } from "@openai/agents";
 import { FINAL, type Turn } from "../agent.ts";
 import { FACT_KINDS, type Fact, type FactKind, type Memory, SECRETS } from "../memory.ts";
 import { untrusted } from "../untrusted.ts";
+import { passportInput } from "../mail-research.ts";
 
-export const MEMORY_GUIDE = `Memory: you remember facts across conversations; the ones that matter for this request come with it, each with its id. When the person tells you something worth keeping about themselves (a preference, a person, a place such as home or work, a routine) or says "remember", call remember with one short fact in the third person ("His sister is Priya."). If it updates a fact you already have, pass that fact's id in replaces. "Forget that" or "forget X" is forget with the ids of the facts it means; "forget everything about X" is forget with about: X, which also drops what you learned about X from conversations. Forget asks the person first; when they say "yes, forget it", call forget again and what they confirmed is forgotten. "What do you remember about me" is recall, then say the facts in a sentence or two. Before you ask him anything about himself (his home airport, citizenship, car, a preference), look in the facts that came with the request and recall; ask only when you don't have it, ask once, and remember his answer. Never remember passwords, codes or card numbers.`;
+export const MEMORY_GUIDE = `Memory: you remember facts across conversations; the ones that matter for this request come with it, each with its id. When the person tells you something worth keeping about themselves (a preference, a person, a place such as home or work, a routine) or says "remember", call remember with one short fact in the third person ("His sister is Priya."). If it updates a fact you already have, pass that fact's id in replaces. "Forget that" or "forget X" is forget with the ids of the facts it means; "forget everything about X" is forget with about: X, which also drops what you learned about X from conversations. Forget asks the person first; when they say "yes, forget it", call forget again and what they confirmed is forgotten. "What do you remember about me" is recall, then say the facts in a sentence or two. Before you ask him anything about himself (his home airport, car, a preference), look in the facts that came with the request and recall; ask only when you don't have it, ask once, and remember his answer. Passport country is opt-in: ask for the country only when needed and have him say “Remember my passport country is [country]” if he wants it saved. Never ask for or remember a passport number, password, code or card number.`;
 
 const kinds = (fact: Fact) => `#${fact.id} ${fact.kind}: ${fact.text}`;
 
@@ -41,6 +42,7 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
       strict: false,
       execute: async (args: any) => {
         if (SECRETS.test(args.fact)) return "Not saved: Remy doesn't remember secrets.";
+        if (turn.passportPrivate || passportInput(turn.request) || passportInput(String(args.fact))) return "Not saved: ask the person to explicitly say “Remember my passport country is [country].” Never save the number.";
         if (turn.private) return "Not saved: nothing is remembered from a request that read his iPhone.";
         if (turn.location && turn.location.source !== "set") return "Not saved: inferred device locality is only used for the current request.";
         if (turn.learning === false && !ASKED.test(turn.request)) return "Not saved: the person turned memory learning off, so save only what they ask you to remember.";

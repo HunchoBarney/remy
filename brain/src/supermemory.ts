@@ -1,4 +1,5 @@
 import { type Fact, type FactKind, factsNote, type Memory, type MemoryItem, mentionsForgotten, SECRETS, type SqlMemory } from "./memory.ts";
+import { passportFromFact } from "./mail-research.ts";
 
 /** The day `at` falls on in `timeZone`, as YYYY-MM-DD. */
 export function localDay(at: number, timeZone: string): string {
@@ -141,7 +142,7 @@ export class SupermemoryMemory implements Memory {
       "SELECT id, kind, text FROM facts WHERE id NOT IN (SELECT fact FROM supermemory_facts) ORDER BY id").toArray();
     for (const fact of unsynced) {
       const id = Number(fact.id);
-      if (this.sending.has(id)) continue;
+      if (this.sending.has(id) || passportFromFact(String(fact.text))) continue;
       this.sending.add(id);
       this.write(async () => {
         try {
@@ -202,7 +203,7 @@ export class SupermemoryMemory implements Memory {
       return gone;
     }
     for (let i = 0; i < gone.length; i += 100) this.delete("/document", { ids: gone.slice(i, i + 100).map((fact) => `fact-${fact.id}`) });
-    for (const fact of gone) this.delete("/memories/semantic", { query: fact.text, dryRun: false });
+    for (const fact of gone) if (!passportFromFact(fact.text)) this.delete("/memories/semantic", { query: fact.text, dryRun: false });
     this.dropExchanges(gone.map((fact) => fact.text), gone.map((fact) => fact.id));
     return gone;
   }
