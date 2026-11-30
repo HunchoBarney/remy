@@ -28,9 +28,81 @@ struct AddressedTests {
         #expect(Addressed.split(interrupted, offsetMs: 3000, liveSpoke: [1200, 2000]) == ("Open Safari", "is she coming"))
     }
 
+    /// KAR-353 (06:40Z): "Minimize" said as Remy finished talking went to the aside, so the brain got only "Cappy" and opened Capy.
+    @Test func aCommandVerbCutJustBeforeAnAppNameStaysWithIt() {
+        let said = heard([("we were talking about the game", 0, 1600), (" Minimize", 2200, 2700), (" Cappy.", 3000, 3400)])
+        #expect(Addressed.split(said, offsetMs: 3800, liveSpoke: [2900]) == ("Minimize Cappy.", "we were talking about the game"))
+        #expect(LaneCommand.match("Minimize Cappy.", scrolling: false) { AppNames.match($0, among: ["Capy", "Safari"]) == .one("Capy") ? "Capy" : nil }
+            == .window(action: "minimize", app: "Capy"))
+        let apart = heard([("Minimize", 0, 500), (" Cappy", 5000, 5400)])
+        #expect(Addressed.split(apart, offsetMs: 5800, liveSpoke: []) == ("Cappy", "Minimize"))
+        let longer = heard([("Minimize", 0, 500), (" the game is on tonight", 1800, 3000)])
+        #expect(Addressed.split(longer, offsetMs: 3400, liveSpoke: [1000]) == ("the game is on tonight", "Minimize"))
+        let refused = heard([("don't close", 0, 800), (" Safari", 2200, 2600)])
+        #expect(Addressed.split(refused, offsetMs: 3000, liveSpoke: [2000]).request == "Safari", "a refusal is never turned into the command")
+        let never = heard([("don't ever close", 0, 800), (" Safari", 1200, 1600)])
+        #expect(Addressed.split(never, offsetMs: 2000, liveSpoke: [1000]).request == "Safari")
+        let split = heard([("never", 0, 300), (" minimize", 400, 800), (" Safari", 1200, 1600)])
+        #expect(Addressed.split(split, offsetMs: 2000, liveSpoke: [1000]).request == "Safari", "a refusal in its own fragment")
+        let even = heard([("don't even", 0, 400), (" minimize", 500, 900), (" Safari", 1200, 1600)])
+        #expect(Addressed.split(even, offsetMs: 2000, liveSpoke: [1000]).request == "Safari", "a refusal a word back")
+        let avoid = heard([("avoid", 0, 300), (" open", 400, 700), (" Safari", 1200, 1600)])
+        #expect(Addressed.split(avoid, offsetMs: 2000, liveSpoke: [1000]).request == "Safari")
+        let ever = heard([("never, ever", 0, 400), (" minimize", 500, 900), (" Safari", 1200, 1600)])
+        #expect(Addressed.split(ever, offsetMs: 2000, liveSpoke: [1000]).request == "Safari", "a refusal with a comma")
+        for refusal in ["you shouldn't", "you shouldn\u{2019}t", "we can't", "I wouldnt", "you cannot"] {
+            let contraction = heard([(refusal, 0, 400), (" minimize", 500, 900), (" Safari", 1200, 1600)])
+            #expect(Addressed.split(contraction, offsetMs: 2000, liveSpoke: [1000]).request == "Safari", "any n't refusal: \(refusal)")
+        }
+        let far = heard([("don't for any reason", 0, 600), (" minimize", 700, 1000), (" Safari", 1200, 1600)])
+        #expect(Addressed.split(far, offsetMs: 2000, liveSpoke: [1000]).request == "Safari", "a refusal anywhere in the clause")
+        let earlier = heard([("No! Okay", 0, 600), (" minimize", 700, 1000), (" Safari", 1200, 1600)])
+        #expect(Addressed.split(earlier, offsetMs: 2000, liveSpoke: [1000]).request == "minimize Safari", "a refusal in an earlier sentence doesn't count")
+        let period = heard([("No. Okay", 0, 600), (" minimize", 700, 1000), (" Safari", 1200, 1600)])
+        #expect(Addressed.split(period, offsetMs: 2000, liveSpoke: [1000]).request == "Safari", "a period may sit inside a name, so it never ends the clause")
+        for title in ["Don't, Dr. Lee,", "Don't, Mr. J. Lee,", "Don't do it, e.g. Lee", "No, St. Louis!", "Don't, Cmdr. Lee,", "Don't, Lee Jr. and co."] {
+            let named = heard([(title, 0, 600), (" minimize", 700, 1000), (" Safari.", 1200, 1600)])
+            #expect(Addressed.split(named, offsetMs: 2000, liveSpoke: [1000]).request == "Safari.", "a period inside a name isn't a clause boundary: \(title)")
+        }
+        let quit = heard([("I said", 0, 500), (" quit", 600, 900), (" Safari", 1200, 1600)])
+        #expect(Addressed.split(quit, offsetMs: 2000, liveSpoke: [1000]).request == "Safari", "room speech never supplies a quit")
+    }
+
     @Test func aRequestAcrossAShortPauseStaysWholeAndLaterSpeechWaits() {
         let request = heard([("Open Safari", 0, 900), (" and search for flights to Denver", 2600, 4800), (" mom, one sec", 5600, 6400)])
         #expect(Addressed.split(request, offsetMs: 5200, liveSpoke: [9000]) == ("Open Safari and search for flights to Denver", ""))
+    }
+
+    @Test func theRequestStartsAtItsFirstFragmentAfterTheCut() {
+        let room = heard([("we should get going", 0, 900), (" yes", 6000, 6300)])
+        #expect(Addressed.request(room, offsetMs: 10_000, liveSpoke: []).startMs == 6000, "after a pause")
+        let spoken = heard([("uh huh", 0, 300), (" yes", 1500, 1800)])
+        #expect(Addressed.request(spoken, offsetMs: 10_000, liveSpoke: [1000]).startMs == 1500, "after Live spoke")
+        #expect(Addressed.request(heard([("yes", 200, 400)]), offsetMs: 10_000, liveSpoke: []).startMs == 200)
+        #expect(Addressed.request([], offsetMs: 10_000, liveSpoke: []).startMs == nil)
+        let named = heard([("okay", 0, 300), (" Hey Remy, yes", 1200, 2000)])
+        #expect(Addressed.request(named, offsetMs: 10_000, liveSpoke: []).startMs == 1200, "past the wake phrase, as the dispatched words are")
+        let apart = heard([("okay", 0, 300), (" Hey Remy,", 1200, 1700), (" yes", 1800, 2000)])
+        #expect(Addressed.request(apart, offsetMs: 10_000, liveSpoke: []) == ("yes", "okay", 1800))
+        let joined = heard([("Minimize", 0, 500), (" Cappy", 1200, 1600)])
+        #expect(Addressed.request(joined, offsetMs: 2000, liveSpoke: [1000]) == ("Minimize Cappy", "", 0), "a verb taken back starts it")
+    }
+
+    /// #297 review: consent binds to the first words the settled request kept, a fragment that arrived after the delegation
+    /// included, and to no question when Remy never saw those words heard.
+    @Test func consentBindsToTheSettledRequestsFirstWords() {
+        let late = VoiceRequest(id: "late", offsetMs: 1000, fragments: heard([("yes", 1100, 1300)]), spokenThrough: [], readyAt: .now)
+        #expect(late.openAtStart([1100: ["card"]], delegated: ["card"]) == ["card"], "a first fragment that arrived after the delegation")
+        #expect(late.openAtStart([1100: ["card"]], delegated: []).isEmpty, "a card opened after Live delegated it")
+        #expect(late.openAtStart([:], delegated: ["card"]).isEmpty, "no snapshot, no question")
+        let none = VoiceRequest(id: "none", offsetMs: 1000, fragments: [], spokenThrough: [], readyAt: .now)
+        #expect(none.openAtStart([1000: ["card"]], delegated: ["card"]).isEmpty)
+        let recut = VoiceRequest(id: "recut", offsetMs: 3000, fragments: heard([("okay", 0, 300), (" yes", 2000, 2300)]), spokenThrough: [1500], readyAt: .now)
+        #expect(recut.openAtStart([0: [], 2000: ["card"]], delegated: ["card"]) == ["card"], "the yes after Live spoke, not the room's okay before the card")
+        let named = VoiceRequest(id: "named", offsetMs: 3000, fragments: heard([("okay", 0, 300), (" Hey Remy, yes", 1200, 2000)]), spokenThrough: [], readyAt: .now)
+        #expect(named.openAtStart([0: [], 1200: ["card"]], delegated: ["card"]) == ["card"], "the yes after the wake phrase, not the room's okay")
+        let early = VoiceRequest(id: "early", offsetMs: 3000, fragments: heard([("yes", 0, 300), (" send it", 600, 900)]), spokenThrough: [], readyAt: .now)
+        #expect(early.openAtStart([0: [], 600: ["card"]], delegated: ["card"]).isEmpty, "a yes begun before the card stays bound to before it")
     }
 
     @Test func nothingLeftAfterTheCutKeepsEverything() {

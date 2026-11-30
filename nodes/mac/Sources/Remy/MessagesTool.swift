@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import os
 
 /// Messages: read a chat, and send a text only after the person's yes. A
 /// name means that person's one-on-one chat; a group chat only when the
@@ -18,42 +19,65 @@ import Foundation
 enum MessagesTool {
     static let names: Set<String> = ["messages_read", "messages_send"]
     private static let bundle = "com.apple.MobileSMS"
+    private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "messages")
+    /// How long a send waits for a Messages that wasn't running to start, before it asks.
+    private static let launchWait: Duration = .seconds(4)
     /// Whether a send may ask macOS for Automation of Messages the first
     /// time. The debug harness turns it off so a run never raises a prompt.
     static var asksForAutomation = true
 
     private struct Row { let element: AXUIElement; let title: String; let group: Bool }
     private enum Found { case chat(title: String, group: Bool, new: Bool), ask(String) }
-    private enum Recipient { case person(name: String, names: [String], handles: [String]), ask(String) }
-    private enum Scripted { case sent, refused, unknown }
+    enum Recipient { case person(name: String, names: [String], handles: [String]), ask(String) }
+    /// Texts the script route couldn't send, by handles and words, and when. The window asked about them instead, so
+    /// his yes to that question replays the send straight to the window, not back into the script's question.
+    private static var refused: [String: ContinuousClock.Instant] = [:]
 
-    static func run(_ tool: String, _ args: [String: JSONValue], confirm: (String) -> NodeResult?,
+    /// A send to a named person asks first without waiting on Messages' window: Contacts names the person,
+    /// and Messages only has to be running to say whether Remy may script it. Each phase's time goes to the
+    /// log (KAR-353: a cold Messages, its window and the sidebar read took 15.7 s of a 32 s send).
+    /// `confirm` asks with the question he hears and the send it stands for (the handles or chat, and the words), so his
+    /// yes releases only that exact send.
+    /// `live` is false once the request was stopped or ended: nothing is sent or typed after that.
+    static func run(_ tool: String, _ args: [String: JSONValue], confirm: (_ question: String, _ send: String) -> NodeResult?,
+                    live: () -> Bool = { true },
                     script: (String, [String]) async -> AppIntegrations.ScriptOutcome,
                     pressReturn: (Int32, Int) async throws -> Void) async -> NodeResult {
+        let started = ContinuousClock.now
+        var phases: [String] = []
+        var since = started
+        let mark = { (phase: String) in
+            phases.append("\(phase)=\((ContinuousClock.now - since).milliseconds)")
+            since = .now
+        }
+        defer { log.notice("\(tool, privacy: .public) \(phases.joined(separator: " "), privacy: .public) total=\((ContinuousClock.now - started).milliseconds, privacy: .public)") }
         let asked = args["chat"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = args["text"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if tool == "messages_send", text.isEmpty { return .failed("What should the message say?") }
+        if tool == "messages_send", !asked.isEmpty, args["group"]?.bool != true {
+            let shown = runningWindow()
+            let onScreen = shown.flatMap(openChat)
+            let recent = shown.map { rows(in: $0).filter { !$0.group }.map(\.title) } ?? []
+            mark("window")
+            let scriptable = Task { await mayScript() }
+            let found = await recipient(asked, onScreen: onScreen, recent: recent)
+            mark("contacts")
+            if case .person = found {} else { scriptable.cancel() }
+            let done = await scripted(text, to: found, scriptable: { await scriptable.value }, live: live, confirm: confirm, script: script)
+            mark("automation")
+            if let done { return done }
+        }
         guard let (pid, window) = await messagesWindow() else { return .failed("Messages didn't open a window.") }
+        mark("open")
         let onScreen = openChat(window)
         guard let chat = asked.isEmpty ? onScreen : asked else {
             return .failed("Which chat? Say the person's name, or open their chat in Messages.")
         }
         let wantsGroup = args["group"]?.bool == true || (asked.isEmpty && isGroup(chat))
-        let text = args["text"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if tool == "messages_send", text.isEmpty { return .failed("What should the message say?") }
-        var confirmed: [String] = []
-        if tool == "messages_send", !wantsGroup {
-            switch await recipient(chat, onScreen: onScreen, recent: rows(in: window).filter { !$0.group }.map(\.title)) {
-            case .ask(let question)?: return .failed(question)
-            case .person(let name, let names, let handles)?:
-                guard mayScript() else { break }
-                if let stop = confirm("Send “\(text)” to \(name), one-on-one, in Messages?") { return stop }
-                confirmed = names
-                switch await send(text, to: handles, script) {
-                case .sent: return NodeResult(text: "Sent “\(text)” to \(name).")
-                case .unknown: return .failed("Messages didn't say whether “\(text)” went to \(name), so check Messages before sending it again.")
-                case .refused: break
-                }
-            case nil: break
-            }
+        if tool == "messages_send", !wantsGroup, asked.isEmpty {
+            let found = await recipient(chat, onScreen: onScreen, recent: rows(in: window).filter { !$0.group }.map(\.title))
+            mark("contacts")
+            if let done = await scripted(text, to: found, scriptable: mayScript, live: live, confirm: confirm, script: script) { return done }
         }
         let title: String, group: Bool, new: Bool
         switch await find(chat, group: wantsGroup, in: window) {
@@ -76,13 +100,18 @@ enum MessagesTool {
         guard draft.isEmpty else { return .failed("There's already unsent text in the chat with \(who), so I left it alone.") }
         let question = new ? "Start a new chat with \(title) and send “\(text)”?"
             : person ? "Send “\(text)” to \(title), one-on-one, in Messages?" : "Send “\(text)” to \(who) in Messages?"
-        if !confirmed.contains(where: { same(title, $0) }), let stop = confirm(question) { return stop }
+        if let stop = confirm(question, "window|\(title)|\(group)|\(new)|\(text)") { return stop }
+        guard live() else { return .failed("This request was stopped, so nothing was sent.") }
         AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, text as CFTypeRef)
         guard string(field, kAXValueAttribute) == text else {
             AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, "" as CFTypeRef)
             return .failed("Messages didn't take the text, so nothing was sent.")
         }
         guard let windowID = windowNumber(pid: pid, window: window) else { return .failed("I can't find the Messages window to send from.") }
+        guard live() else {
+            AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, "" as CFTypeRef)
+            return .failed("This request was stopped, so nothing was sent.")
+        }
         do { try await pressReturn(pid, windowID) } catch { return .failed("Messages didn't take the Return key: \(error.localizedDescription)") }
         for _ in 0..<20 {
             try? await Task.sleep(for: .milliseconds(150))
@@ -94,6 +123,42 @@ enum MessagesTool {
     }
 
     // MARK: the scripting route
+
+    /// A text to the person Contacts found, through Messages' AppleScript: nil leaves it to the window (no person, or
+    /// Messages can't be scripted or refused the send). His yes releases these words to this contact's own numbers and
+    /// emails, and the Mac picks which one (their existing one-on-one chat, else their first handle), so a chat list that
+    /// fills in between the question and his yes keeps one question. Approval never carries from this route to the
+    /// window: if the script can't send, the window asks again for the chat it finds.
+    static func scripted(_ text: String, to found: Recipient?, scriptable: () async -> Bool, live: () -> Bool,
+                         confirm: (String, String) -> NodeResult?,
+                         script: (String, [String]) async -> AppIntegrations.ScriptOutcome) async -> NodeResult? {
+        switch found {
+        case .ask(let question)?: return .failed(question)
+        case .person(let name, _, let handles)?:
+            let key = "\(handles.joined(separator: ","))|\(text)"
+            refused = refused.filter { ContinuousClock.now - $0.value < LocalConsent.questionLifetime }
+            if refused[key] != nil { return nil }
+            guard await scriptable() else {
+                refused[key] = .now
+                return nil
+            }
+            guard live() else { return .failed("This request was stopped, so nothing was sent.") }
+            guard let first = handles.first else { return nil }
+            var chats: [String] = []
+            if case .done(let list) = await script(chatIDsScript, []) { chats = list.components(separatedBy: ", ") }
+            let target = directChat(for: handles, among: chats).map { ["chat", $0] } ?? ["participant", participantHandle(first)]
+            if let stop = confirm("Send “\(text)” to \(name), one-on-one, in Messages?", "script|\(handles.joined(separator: ","))|\(text)") { return stop }
+            guard live() else { return .failed("This request was stopped, so nothing was sent.") }
+            switch await script(sendScript, [text] + target) {
+            case .done: return NodeResult(text: "Sent “\(text)” to \(name).")
+            case .timedOut: return .failed("Messages didn't say whether “\(text)” went to \(name), so check Messages before sending it again.")
+            case .failed:
+                refused[key] = .now
+                return nil
+            }
+        case nil: return nil
+        }
+    }
 
     /// The person a send goes to, with the numbers and emails Contacts has
     /// for them: a phone number or email as it is, the chat on screen when
@@ -115,11 +180,26 @@ enum MessagesTool {
         return .person(name: shown ?? person.display, names: person.names + (shown.map { [$0] } ?? []), handles: person.phones + person.emails)
     }
 
-    /// Whether Remy may send Apple Events to Messages. When macOS hasn't
-    /// asked yet, it asks in the background and this send takes the window:
+    /// Whether Remy may send Apple Events to Messages. macOS answers only
+    /// while Messages runs, so a Messages that isn't running is started in
+    /// the background, for at most `launchWait`. When macOS hasn't asked
+    /// yet, it asks in the background and this send takes the window:
     /// waiting on the person's answer would outlast the brain's call.
-    private static func mayScript() -> Bool {
-        let status = AEDeterminePermissionToAutomateTarget(NSAppleEventDescriptor(bundleIdentifier: bundle).aeDesc, typeWildCard, typeWildCard, false)
+    private static func mayScript() async -> Bool {
+        let target = NSAppleEventDescriptor(bundleIdentifier: bundle)
+        var status = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false)
+        if status == OSStatus(procNotFound), let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = false
+            let deadline = ContinuousClock.now + launchWait
+            NSWorkspace.shared.openApplication(at: url, configuration: configuration, completionHandler: nil)
+            repeat {
+                status = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false)
+                if status != OSStatus(procNotFound) || Task.isCancelled { break }
+                try? await Task.sleep(for: .milliseconds(100))
+            } while ContinuousClock.now < deadline
+        }
+        guard !Task.isCancelled else { return false }
         if status == noErr { return true }
         guard status == OSStatus(errAEEventWouldRequireUserConsent), asksForAutomation else { return false }
         Task.detached {
@@ -149,24 +229,6 @@ enum MessagesTool {
         end run
         """
 
-    /// The person's existing one-on-one chat, else a new iMessage to their
-    /// first handle. A script that errors never sent, so the window can try;
-    /// one that ran out of time may have, so it isn't tried again.
-    private static func send(_ text: String, to handles: [String], _ script: (String, [String]) async -> AppIntegrations.ScriptOutcome) async -> Scripted {
-        guard case .done(let list) = await script(chatIDsScript, []), let first = handles.first else { return .refused }
-        var tries: [[String]] = []
-        if let id = directChat(for: handles, among: list.components(separatedBy: ", ")) { tries.append([text, "chat", id]) }
-        tries.append([text, "participant", participantHandle(first)])
-        for arguments in tries {
-            switch await script(sendScript, arguments) {
-            case .done: return .sent
-            case .timedOut: return .unknown
-            case .failed: continue
-            }
-        }
-        return .refused
-    }
-
     /// The one-on-one chat id ("any;-;+15035550100") for one of these handles,
     /// iMessage before RCS before SMS.
     static func directChat(for handles: [String], among ids: [String]) -> String? {
@@ -177,14 +239,13 @@ enum MessagesTool {
             .min { rank[parts($0)[0]] ?? 3 < rank[parts($1)[0]] ?? 3 }
     }
 
-    /// The same email ignoring case, or the same phone number however it's written.
-    /// Two numbers that both carry a country code must match exactly.
+    /// The same email ignoring case, or the same full phone number however it's written (JARA-116): both must come to
+    /// the same number with its country code, where a number without one counts only as a ten-digit North American one.
+    /// Never a match on the last digits alone.
     static func sameHandle(_ a: String, _ b: String) -> Bool {
         if a.contains("@") || b.contains("@") { return a.lowercased() == b.lowercased() }
-        let x = participantHandle(a), y = participantHandle(b)
-        guard x.filter(\.isNumber).count >= 7, y.filter(\.isNumber).count >= 7 else { return false }
-        if x.hasPrefix("+"), y.hasPrefix("+") { return x == y }
-        return x.count >= 10 && y.count >= 10 ? x.suffix(10) == y.suffix(10) : x == y
+        let x = participantHandle(a)
+        return x.hasPrefix("+") && x.filter(\.isNumber).count >= 8 && x == participantHandle(b)
     }
 
     /// A handle as Messages addresses it: an email as it is; a phone number
@@ -351,6 +412,9 @@ enum MessagesTool {
         }
         return nil
     }
+
+    /// Messages' window when Messages already runs; nil rather than starting it.
+    private static func runningWindow() -> AXUIElement? { windows().first }
 
     private static func windows() -> [AXUIElement] {
         guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first else { return [] }

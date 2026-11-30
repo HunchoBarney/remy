@@ -12,6 +12,15 @@ final class BrainLink {
     static let receiptsCapability = "request.receipts.v1"
     static let windowLayoutCapability = "window.layout.v1"
     static let mailActionsCapability = "mail.actions.v1"
+    /// This Mac puts a consent_tier on every question, so the brain never falls back to its tierless legacy rules.
+    static let consentTiersCapability = "consent.tiers.v1"
+
+    /// A result as the brain reads it. A brain that doesn't hold unsure results gets exactly what main's Mac sent for that
+    /// write: done for a minimize the window accepted, else a failure, so its own checks behave as they do today.
+    static func wire(_ result: NodeResult, readsUnsure: Bool) -> [String: Any] {
+        guard result.unsure, !readsUnsure else { return result.json }
+        return (result.legacyDone.map { NodeResult(text: $0) } ?? .failed(result.error ?? "")).json
+    }
 
     /// Whether a tool call stays out of the request log and the live
     /// thumbnail: every phone call (its screen can hold codes and messages),
@@ -40,6 +49,8 @@ final class BrainLink {
     /// signed in, or its account moved to another Mac.
     var onRefused: (() -> Void)?
     private(set) var connected = false
+    /// The brain said it holds an unsure result as unconfirmed and never runs it again (KAR-353).
+    private var readsUnsure = false
     /// The brain's answer to this socket's `device.relink`, while one is waiting.
     private var relinking: CheckedContinuation<Relink.Code, Never>?
 
@@ -160,6 +171,7 @@ final class BrainLink {
         if closeSocket { socket?.cancel(with: .goingAway, reason: nil) }
         socket = nil
         connected = false
+        readsUnsure = false
         negotiated = false
         receipts = false
         for call in calls.values { call.cancel() }
@@ -465,7 +477,7 @@ final class BrainLink {
                 var hello: [String: Any] = ["type": "hello", "device": "mac", "remote_requester": true, "tools": tools, "time_zone": TimeZone.current.identifier,
                                             "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
                                             "tv": tv.enabled, "tv_paired": tv.host != nil || tv.service != nil,
-                                            "capabilities": [Self.receiptsCapability, Self.windowLayoutCapability, Self.mailActionsCapability]]
+                                            "capabilities": [Self.receiptsCapability, Self.windowLayoutCapability, Self.mailActionsCapability, Self.consentTiersCapability]]
                 if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
                 send(hello)
                 let ponged = OSAllocatedUnfairLock(initialState: true)
@@ -534,6 +546,7 @@ final class BrainLink {
         case "ready":
             backoff = 1
             connected = true
+            readsUnsure = message["reads_unsure"]?.bool == true
             onConnected?(true)
             Self.log.notice("brain_ready")
         case "call":
@@ -548,14 +561,15 @@ final class BrainLink {
                 let result = await dispatchCall(tool, args, run: run, slot: message["slot"]?.integer ?? 0, label: message["label"]?.string ?? "Agent")
                 guard self.socket === callSocket, !Task.isCancelled else { return }
                 let quiet = Self.isPrivate(tool, args)
+                let personal = MessagesTool.names.contains(tool) || MailTool.names.contains(tool)
                 if let image = result.image, !quiet { self.onFrame?(image, run) }
                 let ms = (ContinuousClock.now - started).milliseconds
                 Self.log.notice("tool \(tool, privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
                 let argsText = (try? JSONSerialization.data(withJSONObject: JSONValue.object(args).foundation ?? [:]))
                     .flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                RequestLog.shared.write("tool", ["tool": tool, "args": quiet ? "private" : String(argsText.prefix(400)), "ok": result.ok, "ms": ms,
-                                                 "result": quiet ? "private" : String((result.text ?? result.error ?? result.consent ?? (result.image == nil ? "" : "screenshot")).prefix(300))])
-                send(["type": "result", "id": id].merging(result.json) { $1 })
+                RequestLog.shared.write("tool", ["tool": tool, "args": quiet || personal ? "private" : String(argsText.prefix(400)), "ok": result.ok, "ms": ms,
+                                                 "result": quiet || personal ? "private" : String((result.text ?? result.error ?? result.consent ?? (result.image == nil ? "" : "screenshot")).prefix(300))])
+                send(["type": "result", "id": id].merging(Self.wire(result, readsUnsure: self.readsUnsure)) { $1 })
             }
         case "status":
             if let id = message["id"]?.string { takeSlot(message["slot"]?.integer, for: id) }

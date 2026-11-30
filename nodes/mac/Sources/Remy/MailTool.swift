@@ -10,7 +10,7 @@ enum MailTool {
     private static let unit = "\u{1F}", record = "\u{1E}"
 
     static func run(_ tool: String, _ args: [String: JSONValue], _ integrations: AppIntegrations,
-                    confirm: (String) -> NodeResult?) async -> NodeResult {
+                    confirm: (_ question: String, _ send: String) -> NodeResult?) async -> NodeResult {
         let count = min(max(args["count"]?.integer ?? 10, 1), 25)
         switch tool {
         case "mail_inbox":
@@ -48,10 +48,20 @@ enum MailTool {
             return NodeResult(text: "Drafted a reply as draft \(draft): \(described). It's open in Mail. Ask before sending it.")
         default:
             guard let draft = args["draft_id"]?.integer.map(String.init) ?? args["draft_id"]?.string else { return .failed("Which draft?") }
-            guard let described = await describe(integrations, draft) else { return .failed("There's no open draft \(draft) in Mail any more.") }
-            if let stop = confirm("Send the email \(described)?") { return stop }
-            guard await integrations.script(sendScript, [draft]) == "sent" else { return .failed("Mail didn't send it; the draft is still open.") }
-            return NodeResult(text: "Sent the email \(described).")
+            guard let whole = await integrations.script(describeScript, [draft]), let described = described(whole) else {
+                return .failed("There's no open draft \(draft) in Mail any more.")
+            }
+            if let stop = confirm("Send the email \(described)?", "\(draft)|\(whole)") { return stop }
+            let snapshot = FileManager.default.temporaryDirectory.appendingPathComponent("remy-mail-\(UUID().uuidString)")
+            guard FileManager.default.createFile(atPath: snapshot.path, contents: Data(whole.utf8), attributes: [.posixPermissions: 0o600]) else {
+                return .failed("Mail didn't send it; the draft is still open.")
+            }
+            defer { try? FileManager.default.removeItem(at: snapshot) }
+            switch await integrations.script(sendScript, [draft, snapshot.path]) {
+            case "sent": return NodeResult(text: "Sent the email \(described).")
+            case "changed": return .failed("The draft changed after you approved it, so I didn't send it. Ask me again to send what's there now.")
+            default: return .failed("Mail didn't send it; the draft is still open.")
+            }
         }
     }
 
@@ -112,11 +122,19 @@ enum MailTool {
 
     /// "to Alex <alex@x.com>, “Re: Dinner”, saying “I'll be there at 7”".
     private static func describe(_ integrations: AppIntegrations, _ draft: String) async -> String? {
-        guard let output = await integrations.script(describeScript, [draft]), !output.isEmpty else { return nil }
+        await integrations.script(describeScript, [draft]).flatMap(described)
+    }
+
+    /// The draft as he hears it, from one read of describeScript: To, Cc and Bcc, subject and the start of its words.
+    private static func described(_ output: String) -> String? {
         let fields = output.components(separatedBy: unit)
-        guard fields.count == 3 else { return nil }
+        guard !output.isEmpty, fields.count >= 3 else { return nil }
         let said = newPart(of: fields[2])
-        return "to \(fields[0].isEmpty ? "nobody yet" : fields[0]), “\(fields[1])”, saying “\(said.prefix(160))\(said.count > 160 ? "…" : "")”"
+        let files = fields.count > 6 ? fields[6].components(separatedBy: record).dropFirst().filter { !$0.isEmpty } : []
+        let copied = [(3, "copying"), (4, "blind-copying"), (5, "from")].compactMap { index, how in
+            fields.count > index && !fields[index].isEmpty ? ", \(how) \(fields[index])" : nil
+        }.joined() + (files.isEmpty ? "" : ", attaching \(files.joined(separator: ", "))")
+        return "to \(fields[0].isEmpty ? "nobody yet" : fields[0])\(copied), “\(fields[1])”, saying “\(said.prefix(160))\(said.count > 160 ? "…" : "")”"
     }
 
     /// argv: count, unread only, query. Rows of id, sender, subject, seconds from now, read.
@@ -211,13 +229,11 @@ enum MailTool {
         """
 
     /// argv: draft id. Recipients, subject and content of that open draft.
-    static let describeScript = """
-        on run argv
-            set theID to (item 2 of argv) as integer
+    /// The AppleScript handler both scripts read a draft with: To (names and addresses), subject, words, Cc, Bcc, From
+    /// and the attachments (their count, then each file name, separated by character id 30), separated by character id 31, with every return as a linefeed so the text reads back the same through osascript.
+    private static let describeHandler = """
+        on described(o)
             tell application id "com.apple.mail"
-                set found to (outgoing messages whose id is theID)
-                if found is {} then return ""
-                set o to item 1 of found
                 set people to {}
                 repeat with r in to recipients of o
                     set theName to name of r
@@ -227,22 +243,69 @@ enum MailTool {
                         set end of people to theName & " <" & address of r & ">"
                     end if
                 end repeat
+                set copied to {}
+                repeat with r in cc recipients of o
+                    set end of copied to address of r
+                end repeat
+                set hidden to {}
+                repeat with r in bcc recipients of o
+                    set end of hidden to address of r
+                end repeat
+                set files to {}
+                try
+                    repeat with a in (every attachment of content of o)
+                        set end of files to ((file name of a) as text)
+                    end repeat
+                end try
+                set AppleScript's text item delimiters to (character id 30)
+                set attached to ((count of files) as text) & (character id 30) & (files as text)
+                set fromText to ""
+                try
+                    set fromText to (sender of o) as text
+                end try
                 set AppleScript's text item delimiters to ", "
-                return (people as text) & (character id 31) & (subject of o) & (character id 31) & (content of o)
+                set whole to (people as text) & (character id 31) & (subject of o) & (character id 31) & (content of o) & (character id 31) & (copied as text) & (character id 31) & (hidden as text) & (character id 31) & fromText & (character id 31) & attached & (character id 31)
             end tell
-        end run
+            set AppleScript's text item delimiters to return
+            set parts to text items of whole
+            set AppleScript's text item delimiters to linefeed
+            return parts as text
+        end described
+
         """
 
-    /// argv: draft id. Sends that open draft.
-    static let sendScript = """
+    /// argv: draft id. The open draft as `described` reads it, or "" when there's none.
+    static let describeScript = describeHandler + """
         on run argv
             set theID to (item 2 of argv) as integer
             tell application id "com.apple.mail"
                 set found to (outgoing messages whose id is theID)
                 if found is {} then return ""
-                if send (item 1 of found) then return "sent"
-                return ""
+                set o to item 1 of found
             end tell
+            return my described(o)
+        end run
+        """
+
+    /// argv: draft id, and a private file holding the draft as describeScript read it when he approved (a long body
+    /// doesn't fit in argv). Sends that open draft only when it still reads exactly the same in this one run, else
+    /// answers "changed".
+    static let sendScript = describeHandler + """
+        on run argv
+            set theID to (item 2 of argv) as integer
+            set approved to read (POSIX file (item 3 of argv)) as «class utf8»
+            tell application id "com.apple.mail"
+                set found to (outgoing messages whose id is theID)
+                if found is {} then return ""
+                set o to item 1 of found
+            end tell
+            considering case
+                if my described(o) is not approved then return "changed"
+            end considering
+            tell application id "com.apple.mail"
+                if send o then return "sent"
+            end tell
+            return ""
         end run
         """
 }

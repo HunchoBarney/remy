@@ -82,6 +82,9 @@ final class Voice {
     private var wakeRevision = 0
     /// What Live heard since the last delegation, and where each of Live's own words ended.
     private var heard: [LiveTranscriptDelta] = []
+    /// The consent questions open when each fragment in `heard` arrived, by its start.
+    private var openWhenHeard: [Int: Set<String>] = [:]
+    private var openAtDelegation: [String: Set<String>] = [:]
     private var spoke: [Int] = []
     private var speech: [Range<Int>] = []
     private var captureStart: TimeInterval?
@@ -365,6 +368,8 @@ final class Voice {
         wokeAt = moment
         retriedStart = false
         heard = []
+        openWhenHeard = [:]
+        openAtDelegation = [:]
         spoke = []
         speech = []
         resetRequests()
@@ -509,6 +514,7 @@ final class Voice {
         switch event {
         case .inputTranscript(let delta):
             record(turns.heard(delta))
+            openWhenHeard[delta.startMs] = LocalConsent.shared.openTokens
             let consumed = requests.consume(delta) { id, fragments in
                 Task { [weak self] in
                     do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
@@ -537,11 +543,14 @@ final class Voice {
         case .delegation(let delegation):
             lastActivity = now
             working.insert(delegation.id)
+            let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
+            let start = Addressed.request(mine, offsetMs: delegation.offsetMs, liveSpoke: spoke).startMs
+            LocalConsent.shared.speechBegan(run: delegation.id, openAtStart: start.flatMap { openWhenHeard[$0] } ?? [])
+            openAtDelegation[delegation.id] = LocalConsent.shared.openTokens
             let relayed = microphone.relay.stats
             record(turns.delegated(delegation, at: now, speechEnded: relayed.spoken > 0 ? now - relayed.quiet : nil))
             onState?(.thinking)
             if let wokeAt { Self.log.notice("live_delegated after=\(self.since(wokeAt), privacy: .public)s") }
-            let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
             let readyAt = ContinuousClock.now + .milliseconds(Int(Self.trailing * 1000))
             requests.append(VoiceRequest(id: delegation.id, offsetMs: delegation.offsetMs, fragments: mine, spokenThrough: spoke, readyAt: readyAt))
             heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
@@ -575,6 +584,8 @@ final class Voice {
 
     private func finishRequest(_ id: String) {
         requests.dispatch(id, at: .now) { request, text, aside, alreadySent in
+            LocalConsent.shared.speechBegan(run: id, openAtStart: request.openAtStart(openWhenHeard, delegated: openAtDelegation.removeValue(forKey: id) ?? []))
+            openWhenHeard = openWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
             let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.fragments, speech)
             if alreadySent {
                 onSettledRequest?(id, text, quiet)
@@ -633,6 +644,8 @@ final class Voice {
         gated = false
         resetRequests()
         heard = []
+        openWhenHeard = [:]
+        openAtDelegation = [:]
         spoke = []
         speech = []
         captureStart = nil
