@@ -1,0 +1,137 @@
+# Remy credential service. Secrets (OPENAI_API_KEY, TYPESAFE_API_KEY,
+# ADMIN_TOKEN) are set with `wrangler secret put`, never in this file.
+name = "jarvis-keys"
+main = "src/worker.ts"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[[durable_objects.bindings]]
+name = "LEDGER"
+class_name = "LedgerObject"
+
+[[durable_objects.bindings]]
+name = "LIVE_METER"
+class_name = "LiveMeter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["LedgerObject"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["LiveMeter"]
+
+# Crash reports (KAR-110). Create the bucket and its 90-day expiry before deploying:
+#   wrangler r2 bucket create remy-crash-reports
+#   wrangler r2 bucket lifecycle add remy-crash-reports expire-90-days --expire-days 90 -y
+[[r2_buckets]]
+binding = "CRASH_REPORTS"
+bucket_name = "remy-crash-reports"
+
+# Requests per network per minute across /v1 (the Stripe webhook excluded).
+# Workers Rate Limiting: free, per Cloudflare location, best effort.
+[[ratelimits]]
+name = "IP_LIMITER"
+namespace_id = "1071"
+simple = { limit = 300, period = 60 }
+
+# Operator alerts (KAR-107), emailed from ALERT_FROM to the ALERT_EMAIL secret.
+# Free while ALERT_EMAIL is a verified Email Routing destination address;
+# until then each alert is only logged.
+[[send_email]]
+name = "ALERTS"
+
+# Every five minutes: email today's spend warning (LIVE_WARN_FRACTION of
+# GLOBAL_DAILY_CENTS), the cap, and failing Stripe webhooks, once a day each.
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Every value below is optional; these are the defaults in src/config.ts.
+# Change one with `wrangler deploy --var NAME:value` or edit it here.
+[vars]
+PAUSED = "0"
+LIVE_MODEL = "gpt-live-1.1"
+RESPONSES_MODELS = "gpt-6.1-terra,gpt-6.2-sol,gpt-6-luna"
+JEV_MODELS = "jev-latest,jev-1.14.0"
+INSTALL_DAILY_CENTS = "100"
+# Set by Remy CEO for about 20 member testers, the owner and his ~$15 eval runs.
+# A member install (tier set by the brain) on no plan, a free beta tester, may
+# spend 300¢ a day and 4,000¢ a month; the owner's developer install has no per-install cap, only the global one.
+MEMBER_DAILY_CENTS = "300"
+MEMBER_MONTHLY_CENTS = "4000"
+# A member on a plan instead gets that plan's caps (Remy CEO, provisional until
+# KAR-279): a backstop above the brain's plan budgets against a bug or abuse,
+# never a wall a legitimate user hits. A plan this leaves out gets the no-plan caps.
+# The 7-day trial's monthlyCents covers the whole trial: its $3 AI budget plus
+# 90 Live minutes at 5¢, so Live can't carry it past that (KAR-295).
+MEMBER_PLAN_CAPS = '{"standard":{"dailyCents":1000,"monthlyCents":2800},"pro":{"dailyCents":2500,"monthlyCents":10000},"max":{"dailyCents":5000,"monthlyCents":20000},"trial":{"dailyCents":300,"monthlyCents":800}}'
+# Live minutes a month for each plan the brain puts a member install on
+# (setTier(install, "member", plan), remy#113); no plan is standard, and the
+# trial's are for the whole trial. The numbers may still move (JARA-169), so
+# they live here rather than in TIERS.
+MEMBER_PLAN_LIVE_MINUTES = '{"standard":200,"pro":700,"max":1200,"trial":90}'
+# A trial lasts this many days unless the brain passes trialEndsAt.
+TRIAL_DAYS = "7"
+# One "Add more this month" (addTopup, KAR-296) adds these for its UTC month:
+# 30 Live minutes, and 700¢ on the monthly cap for its $5 of AI budget and the
+# minutes. An install can have TOPUP_MAX_PER_MONTH of them a month.
+TOPUP_LIVE_MINUTES = "30"
+TOPUP_BACKSTOP_CENTS = "700"
+TOPUP_MAX_PER_MONTH = "10"
+GLOBAL_DAILY_CENTS = "3500"
+# Past the sign-in gate, only signed-in accounts with no plan or tier would
+# draw on this pool, and they're refused first with 403 not_admitted; it stays
+# 0 behind that gate (Remy CEO, 2026-11-28).
+ANONYMOUS_DAILY_CENTS = "0"
+LIVE_METERING = "1"
+TIERS = '{"jarvis":{"liveMinutes":200,"tasks":60,"priceUSD":30},"pro":{"liveMinutes":700,"tasks":300,"priceUSD":100},"trial":{"liveMinutes":60,"tasks":20,"priceUSD":0},"member":{"liveMinutes":200,"tasks":60,"priceUSD":0},"none":{"liveMinutes":0,"tasks":0,"priceUSD":0},"developer":{"liveMinutes":null,"tasks":null,"priceUSD":0}}'
+# Accounts with no trial, plan or tier of their own get 403 not_admitted on
+# Live, Responses and Jev (KAR-213, README "Launch switches" step 3).
+# Installs that aren't signed in and have no member or developer tier from the
+# brain get no hosted AI at all, whatever this says: 401 sign_in_required.
+DEFAULT_TIER = "none"
+# Set by scripts/stripe-setup.sh; billing stays off until both prices and the
+# STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET secrets are set, and the key's
+# mode (sk_test_/rk_test_ or sk_live_/rk_live_) matches STRIPE_MODE.
+STRIPE_MODE = "test"
+STRIPE_PRICE_JARVIS = "price_1UeNOSA36K5WxXmODppcz8yj"
+STRIPE_PRICE_PRO = "price_1UeNPIA36K5WxXmOPERKDcZ4"
+STRIPE_PORTAL_CONFIGURATION = "bpc_1UeNPNA36K5WxXmOg5LEseng"
+# The "Remy Worker" Web application OAuth client; its secret is GOOGLE_CLIENT_SECRET.
+GOOGLE_CLIENT_ID = "548707807132-2c7v5qe23cee97s8s6rq45n214nf865f.apps.googleusercontent.com"
+LIVE_WARN_FRACTION = "0.8"
+LIVE_ACTIVE_CENTS_PER_MINUTE = "5"
+CAP_GRACE_SECONDS = "60"
+# Must be on a zone with Email Routing enabled.
+ALERT_FROM = "remy-alerts@gokayakusa.com"
+
+[env.billing-test]
+name = "jarvis-keys-billing-test"
+workers_dev = true
+preview_urls = false
+
+[[env.billing-test.durable_objects.bindings]]
+name = "LEDGER"
+class_name = "LedgerObject"
+
+[[env.billing-test.durable_objects.bindings]]
+name = "LIVE_METER"
+class_name = "LiveMeter"
+
+[[env.billing-test.durable_objects.bindings]]
+name = "BILLING_ACCOUNTS"
+class_name = "BillingAccount"
+
+[[env.billing-test.migrations]]
+tag = "v1"
+new_sqlite_classes = ["LedgerObject", "LiveMeter", "BillingAccount"]
+
+[env.billing-test.triggers]
+crons = []
+
+[env.billing-test.vars]
+STRIPE_MODE = "test"
+DEFAULT_TIER = "none"
+ANONYMOUS_DAILY_CENTS = "0"
+LIVE_METERING = "1"
+MEMBER_PLAN_CAPS = '{"standard":{"dailyCents":1000,"monthlyCents":2800},"pro":{"dailyCents":2500,"monthlyCents":10000},"max":{"dailyCents":5000,"monthlyCents":20000},"trial":{"dailyCents":300,"monthlyCents":800}}'
