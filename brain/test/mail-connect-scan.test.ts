@@ -55,3 +55,23 @@ test("an interrupted running scan is retryable instead of spinning after a worke
   await frame.work;
   assert.equal((await scan.status())?.state, "done");
 });
+
+test("cancel stops the active scan and leaves deletion to the caller", async () => {
+  const storage = store();
+  const scan = new MailConnectScan(storage);
+  const frames: MailScanFrame[] = [];
+  let signal: AbortSignal | undefined;
+  const started = Promise.withResolvers<void>();
+  const running = scan.start("outlook", 1, async (active) => {
+    signal = active;
+    started.resolve();
+    return new Promise(() => {});
+  }, (frame) => frames.push(frame));
+  await started.promise;
+  await scan.cancel();
+  assert.equal(signal?.aborted, true);
+  assert.deepEqual(frames.map((frame) => frame.state), ["running"]);
+  assert.deepEqual(await storage.get("mailConnectScan"), running.frame);
+  await scan.clear();
+  assert.equal(await scan.status(), undefined);
+});

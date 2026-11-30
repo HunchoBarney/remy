@@ -722,14 +722,14 @@ export class Feed {
       const result = Array.isArray(found) ? items : { ...found, items, ...(mail ? { mail } : {}),
         ...(app === "outlook" && prefix ? { mailAnswered: Object.fromEntries(Object.entries(found.mailAnswered ?? {})
           .map(([id, at]) => [prefix + id.slice(app.length + 1), at])) } : {}) };
-      this.keepCache(app, key, complete ? now : this.now(), result);
+      if (!deadline?.aborted) this.keepCache(app, key, complete ? now : this.now(), result);
       console.log(JSON.stringify({ event: "feed_read", app, items: items.length, no_snippet: items.filter((item) => !item.snippet).length,
         direct: items.filter((item) => item.title === "Direct message").length, promised: items.filter((item) => item.kind === "promised").length }));
       return result;
     }).catch((error) => {
       console.error(JSON.stringify({ event: "feed_failed", app, stage: "read", ...feedFailure(error) }));
       const failed = { items: [], incomplete: true as const };
-      this.keepCache(app, key, this.now(), failed);
+      if (!deadline?.aborted) this.keepCache(app, key, this.now(), failed);
       return failed;
     }).finally(() => this.reading.delete(key));
     this.reading.set(key, reading);

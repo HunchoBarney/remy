@@ -29,10 +29,14 @@ export class MailConnectScan {
 
   constructor(private readonly storage: Pick<DurableObjectStorage, "get" | "put" | "delete">, private readonly now = Date.now) {}
 
-  async clear(): Promise<void> {
+  async cancel(): Promise<void> {
     const running = this.running;
     running?.stop.abort();
-    await running?.work;
+    await running?.work.catch(() => {});
+  }
+
+  async clear(): Promise<void> {
+    await this.cancel();
     await this.storage.delete(KEY);
   }
 

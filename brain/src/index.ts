@@ -1509,7 +1509,7 @@ export class Home extends DurableObject<Env> {
     const audit = connectorRemoval("admin.account.revoke");
     this.wiped = true;
     this.resumes.clear();
-    await this.mailConnectScan.clear();
+    await this.mailConnectScan.cancel();
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
     for (const run of this.runs.values()) run.turn.abort.abort();
     await (await this.apps(home, false))?.disconnectAll(audit);
@@ -2240,6 +2240,7 @@ export class Home extends DurableObject<Env> {
       case "scan.retry": {
         if (!this.outlookMailEnabled() || !home || !attached(ws).scanProgress) return send({ type: "ok", id: message.id });
         const current = await this.mailConnectScan.status();
+        if (this.wiped) return send({ type: "ok", id: message.id });
         if (message.type === "scan.status") return send(current ? { ...current, id: message.id } : { type: "ok", id: message.id });
         if (!current?.retry || current.scan !== message.scan) throw new Refusal("That mail scan is no longer available. Reconnect Outlook to try again.");
         return send({ ...this.startOutlookScan(home, current.connected_at), id: message.id });

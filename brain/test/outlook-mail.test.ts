@@ -61,10 +61,12 @@ test("the historical scan scopes older mail to bookings and flagged threads", as
       message("old-answer", 20, { conversationId: "thread_old-replied" }),
     ] };
     if (!String(args.filter).includes("flag/flagStatus")) return { value: [] };
-    if (args.folder === "archive") return { value: [message("old-booking", 50, { subject: "Flight booking", isRead: true })] };
+    if (args.folder === "archive") return { value: [
+      message("old-booking", 50, { subject: "Flight booking", isRead: true, from: person("no-reply@example.com") }),
+    ] };
     return { value: [
       message("old-replied", 30, { flag: { flagStatus: "flagged" } }),
-      message("old-pending", 121, { flag: { flagStatus: "flagged" } }),
+      message("old-pending", 121, { flag: { flagStatus: "flagged" }, isRead: true }),
       message("old-unmatched", 30), message("too-old", 181, { subject: "Flight booking" }),
     ] };
   }, now, { olderDays: 180 });
@@ -181,4 +183,27 @@ test("Outlook Home and suggestions share one cached scan, partitioned by active 
   assert.equal(await feed.scanMail([second]), false);
   assert.equal(inboxReads, 3);
   assert.deepEqual((await show([second])).items.map(({ id }) => id), [`outlook:${second.key}:new-mail`]);
+});
+
+test("a cancelled Outlook scan cannot cache a late mailbox response", async () => {
+  const feed = new Feed(memorySql(), () => {}, () => now);
+  const stop = new AbortController();
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const source: MailSource = { app: "outlook", account: "a", key: "a".repeat(64), multi: false,
+    run: async (_, args) => {
+      if (args.folder !== "inbox" || String(args.filter).includes("flag/flagStatus")) return { value: [] };
+      started.resolve();
+      await release.promise;
+      return { value: [message("late", 1)] };
+    },
+  };
+  const scan = feed.scanMail([source], stop.signal);
+  await started.promise;
+  stop.abort();
+  release.resolve();
+  assert.equal(await scan, true);
+  assert.equal(feed.mailScanState([source]).incomplete, false);
+  assert.equal(await feed.scanMail([source]), false);
+  assert.deepEqual(feed.newMail([source]).map(({ id }) => id), [`outlook:${source.key}:late`]);
 });
