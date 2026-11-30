@@ -68,8 +68,7 @@ const faqs = [
   },
   {
     question: "How do I leave the waitlist?",
-    answer:
-      "Open the private leave link you got when you joined. It deletes your entry and any reservation. You can also email our support inbox (address pending). If we\u2019ve sent you a launch update, you can use its unsubscribe link to stop those emails. Unsubscribing from email does not by itself delete your waitlist data.",
+    answer: `Open the private leave link you got when you joined. It deletes your entry and any reservation. You can also email ${siteConfig.supportEmail ?? "our support inbox (address pending)"}. If we\u2019ve sent you a launch update, you can use its unsubscribe link to stop those emails. Unsubscribing from email does not by itself delete your waitlist data.`,
   },
   {
     question: "Does my plan change what Remy sees?",

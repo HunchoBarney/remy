@@ -24,7 +24,11 @@ export const siteConfig = {
   url: servedAt,
   domain: DOMAIN,
   company: COMPANY,
-  supportEmail: `support@${DOMAIN}`,
+  /** The public support inbox, shown and linked on every page that offers
+   * email help. Null until the owner approves one; until then those pages
+   * show "Pending: public support inbox". Set it (for example
+   * `support@${DOMAIN}`) and every page picks it up. */
+  supportEmail: null as string | null,
   privacyEmail: `privacy@${DOMAIN}`,
   /** Public Turnstile site key for the waitlist (the secret is a Worker
    * secret). VITE_TURNSTILE_SITE_KEY overrides it. */
