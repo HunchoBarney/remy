@@ -18,6 +18,20 @@ enum FocusedTyping {
         reachedWindow && !roles.contains("AXWebArea")
     }
 
+    private static let pasteTitles: [String: Set<String>] = [
+        "Edit": ["Paste"], "Édition": ["Coller"], "Bearbeiten": ["Einsetzen", "Einfügen"], "Editar": ["Pegar", "Colar"],
+        "Modifica": ["Incolla"], "編集": ["ペースト"], "编辑": ["粘贴"], "編輯": ["貼上"], "편집": ["붙여넣기"],
+    ]
+
+    static func isEditMenu(_ title: String) -> Bool { pasteTitles[title] != nil }
+
+    static func isPasteItem(edit: String, title: String?, identifier: String?, key: String?, modifiers: Int?) -> Bool {
+        guard key?.lowercased() == "v", modifiers == 0, let titles = pasteTitles[edit] else { return false }
+        return identifier == "paste:" || title.map { titles.contains($0) } == true
+    }
+
+    static func mayUsePasteChord(accessory: Bool, menuBarAbsent: Bool) -> Bool { accessory && menuBarAbsent }
+
     @MainActor
     static func deliver(
         tryAX: Bool, ax: () -> Attempt, fallback: () async -> Attempt,

@@ -75,6 +75,18 @@ struct FocusedTypingTests {
         #expect(!FocusedTyping.isNative(roles: ["AXTextArea", "AXGroup"], reachedWindow: false))
     }
 
+    @Test func pasteNeedsBothARecognizedActionAndItsExactShortcut() {
+        #expect(FocusedTyping.isPasteItem(edit: "Edit", title: "Paste", identifier: nil, key: "V", modifiers: 0))
+        #expect(FocusedTyping.isPasteItem(edit: "Édition", title: "Coller", identifier: nil, key: "v", modifiers: 0))
+        #expect(!FocusedTyping.isPasteItem(edit: "Edit", title: "Archive", identifier: nil, key: "V", modifiers: 0))
+        #expect(!FocusedTyping.isPasteItem(edit: "File", title: "Paste", identifier: nil, key: "V", modifiers: 0))
+        #expect(!FocusedTyping.isPasteItem(edit: "Edit", title: "Paste", identifier: nil, key: "V", modifiers: 1))
+        #expect(!FocusedTyping.isPasteItem(edit: "Edit", title: nil, identifier: nil, key: "V", modifiers: 0))
+        #expect(!FocusedTyping.mayUsePasteChord(accessory: false, menuBarAbsent: true))
+        #expect(!FocusedTyping.mayUsePasteChord(accessory: true, menuBarAbsent: false))
+        #expect(FocusedTyping.mayUsePasteChord(accessory: true, menuBarAbsent: true))
+    }
+
     @MainActor @Test func keystrokesKeepEveryGraphemeAndItsOrder() async {
         let text = String(repeating: "a👨‍👧 e\u{301}", count: 6)
         var chunks: [String] = []

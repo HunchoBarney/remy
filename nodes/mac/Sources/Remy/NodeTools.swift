@@ -1118,6 +1118,21 @@ final class NodeTools {
             CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) ? " " : $0
         }))
         guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return .failed("What should I type?") }
+        let hid = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"))
+        guard hid != 0 else { return .failed("I couldn't detect keyboard or mouse activity safely, so I didn't type.") }
+        defer { IOObjectRelease(hid) }
+        guard let inputAtStart = FocusedTyping.lastPhysicalInput(hid) else {
+            return .failed("I couldn't detect keyboard or mouse activity safely, so I didn't type.")
+        }
+        var interrupted = false
+        guard let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel], handler: { event in
+            if event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) == 0 { interrupted = true }
+        }) else { return .failed("I couldn't monitor the focus safely, so I didn't type.") }
+        defer { NSEvent.removeMonitor(monitor) }
+        func inputUnchanged() -> Bool {
+            !interrupted && !finished && !Task.isCancelled
+                && (FocusedTyping.lastPhysicalInput(hid).map { $0.overlaps(inputAtStart) } == true)
+        }
         guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
             return .failed("I couldn't identify a focused text field.")
         }
@@ -1173,21 +1188,6 @@ final class NodeTools {
             }
         }
         if let stop = await check("type_text", ["text": .string(text)], label: label, pid: pid, approval: approval) { return stop }
-        let hid = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"))
-        guard hid != 0 else { return .failed("I couldn't detect keyboard or mouse activity safely, so I didn't type.") }
-        defer { IOObjectRelease(hid) }
-        guard let inputAtStart = FocusedTyping.lastPhysicalInput(hid) else {
-            return .failed("I couldn't detect keyboard or mouse activity safely, so I didn't type.")
-        }
-        var interrupted = false
-        guard let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel], handler: { event in
-            if event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) == 0 { interrupted = true }
-        }) else { return .failed("I couldn't monitor the focus safely, so I didn't type.") }
-        defer { NSEvent.removeMonitor(monitor) }
-        func inputUnchanged() -> Bool {
-            !interrupted && !finished && !Task.isCancelled
-                && (FocusedTyping.lastPhysicalInput(hid).map { $0.overlaps(inputAtStart) } == true)
-        }
         func sameWindow() -> Bool {
             frontWindow().map { CFEqual($0, axWindow) } == true && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
                 && inputUnchanged()
@@ -1298,7 +1298,7 @@ final class NodeTools {
                     && ContinuousClock.now < deadline && CGEventSource.flagsState(.hidSystemState).intersection(blockedModifiers).isEmpty
                     && inputUnchanged()
             }
-            let menu = Self.pasteItem(in: app)
+            let menu = Self.pasteItem(in: app, accessory: front.activationPolicy == .accessory)
             let source = CGPreflightPostEventAccess() ? CGEventSource(stateID: .privateState) : nil
             if case .unavailable = menu { return .unavailable }
             if terminal {
@@ -1372,23 +1372,34 @@ final class NodeTools {
 
     private enum PasteItem { case item(AXUIElement), missing, unavailable }
 
-    private static func pasteItem(in app: AXUIElement) -> PasteItem {
+    private static func pasteItem(in app: AXUIElement, accessory: Bool) -> PasteItem {
         var value: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute as CFString, &value)
-        if result == .attributeUnsupported || result == .noValue { return .missing }
+        if result == .noValue || (result == .success && value == nil) {
+            var attributes: CFArray?
+            guard AXUIElementCopyAttributeNames(app, &attributes) == .success, attributes != nil else { return .unavailable }
+            return FocusedTyping.mayUsePasteChord(accessory: accessory, menuBarAbsent: true) ? .missing : .unavailable
+        }
         guard result == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return .unavailable }
         let bar = value as! AXUIElement
+        var children: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(bar, kAXChildrenAttribute as CFString, &children) == .success,
+              let top = children as? [AXUIElement] else { return .unavailable }
+        if FocusedTyping.mayUsePasteChord(accessory: accessory, menuBarAbsent: top.isEmpty) { return .missing }
+        let editMenus = top.compactMap { node -> (AXUIElement, String)? in
+            guard let title = attribute(node, kAXTitleAttribute), FocusedTyping.isEditMenu(title) else { return nil }
+            return (node, title)
+        }
+        guard editMenus.count == 1, let (edit, editTitle) = editMenus.first else { return .unavailable }
         let deadline = ContinuousClock.now + .seconds(2)
-        var queue = [bar]
+        var queue = [edit]
         var paste: AXUIElement?
-        var sawMenuItem = false
         var scanned = 0
         while let item = queue.popLast() {
             scanned += 1
             guard scanned <= 400, ContinuousClock.now < deadline,
                   let role = attribute(item, kAXRoleAttribute) else { return .unavailable }
             if role == kAXMenuItemRole {
-                sawMenuItem = true
                 var shortcut: CFTypeRef?
                 let status = AXUIElementCopyAttributeValue(item, kAXMenuItemCmdCharAttribute as CFString, &shortcut)
                 if status == .success {
@@ -1397,7 +1408,9 @@ final class NodeTools {
                         var raw: CFTypeRef?
                         guard AXUIElementCopyAttributeValue(item, kAXMenuItemCmdModifiersAttribute as CFString, &raw) == .success,
                               let modifiers = raw as? NSNumber else { return .unavailable }
-                        if modifiers.intValue == 0 {
+                        if FocusedTyping.isPasteItem(edit: editTitle, title: attribute(item, kAXTitleAttribute),
+                                                     identifier: attribute(item, kAXIdentifierAttribute), key: key,
+                                                     modifiers: modifiers.intValue) {
                             guard paste == nil else { return .unavailable }
                             paste = item
                         }
@@ -1413,7 +1426,7 @@ final class NodeTools {
                 return .unavailable
             }
         }
-        guard let paste else { return sawMenuItem ? .unavailable : .missing }
+        guard let paste else { return .unavailable }
         AXUIElementSetMessagingTimeout(paste, 0.3)
         return pasteEnabled(paste) ? .item(paste) : .unavailable
     }
@@ -1438,27 +1451,27 @@ final class NodeTools {
     private static func idleTerminal(_ bundle: String?, pid: Int32) -> Bool {
         guard bundle == "com.apple.Terminal" else { return false }
         let target = NSAppleEventDescriptor(processIdentifier: pid)
-        guard AEDeterminePermissionToAutomateTarget(target.aeDesc, kAECoreSuite, kAEGetData, false) == noErr else { return false }
+        guard AEDeterminePermissionToAutomateTarget(target.aeDesc, AEEventClass(kAECoreSuite), AEEventID(kAEGetData), false) == noErr else { return false }
         func spec(_ type: OSType, _ form: OSType, _ key: NSAppleEventDescriptor, in parent: NSAppleEventDescriptor) -> NSAppleEventDescriptor? {
             let record = NSAppleEventDescriptor.record()
-            record.setDescriptor(NSAppleEventDescriptor(typeCode: type), forKeyword: keyAEDesiredClass)
-            record.setDescriptor(NSAppleEventDescriptor(enumCode: form), forKeyword: keyAEKeyForm)
-            record.setDescriptor(key, forKeyword: keyAEKeyData)
-            record.setDescriptor(parent, forKeyword: keyAEContainer)
-            return record.coerce(toDescriptorType: typeObjectSpecifier)
+            record.setDescriptor(NSAppleEventDescriptor(typeCode: type), forKeyword: AEKeyword(keyAEDesiredClass))
+            record.setDescriptor(NSAppleEventDescriptor(enumCode: form), forKeyword: AEKeyword(keyAEKeyForm))
+            record.setDescriptor(key, forKeyword: AEKeyword(keyAEKeyData))
+            record.setDescriptor(parent, forKeyword: AEKeyword(keyAEContainer))
+            return record.coerce(toDescriptorType: DescType(typeObjectSpecifier))
         }
-        guard let root = NSAppleEventDescriptor(descriptorType: typeNull, data: nil),
-              let window = spec(cWindow, formAbsolutePosition, NSAppleEventDescriptor(int32: 1), in: root),
-              let tab = spec(cProperty, formPropertyID, NSAppleEventDescriptor(typeCode: 0x74636E74), in: window),
-              let busy = spec(cProperty, formPropertyID, NSAppleEventDescriptor(typeCode: 0x62757379), in: tab) else { return false }
-        let event = NSAppleEventDescriptor(eventClass: kAECoreSuite, eventID: kAEGetData, targetDescriptor: target,
+        guard let root = NSAppleEventDescriptor(descriptorType: DescType(typeNull), data: nil),
+              let window = spec(OSType(cWindow), OSType(formAbsolutePosition), NSAppleEventDescriptor(int32: 1), in: root),
+              let tab = spec(OSType(cProperty), OSType(formPropertyID), NSAppleEventDescriptor(typeCode: 0x74636E74), in: window),
+              let busy = spec(OSType(cProperty), OSType(formPropertyID), NSAppleEventDescriptor(typeCode: 0x62757379), in: tab) else { return false }
+        let event = NSAppleEventDescriptor(eventClass: AEEventClass(kAECoreSuite), eventID: AEEventID(kAEGetData), targetDescriptor: target,
                                            returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
-        event.setParam(busy, forKeyword: keyDirectObject)
+        event.setParam(busy, forKeyword: AEKeyword(keyDirectObject))
         let options = NSAppleEventDescriptor.SendOptions(rawValue: UInt(kAEWaitReply | kAENeverInteract | kAEDoNotPromptForUserConsent))
         guard let reply = try? event.sendEvent(options: options, timeout: 1),
-              (reply.paramDescriptor(forKeyword: keyErrorNumber)?.int32Value ?? 0) == 0,
-              let value = reply.paramDescriptor(forKeyword: keyDirectObject) else { return false }
-        return value.descriptorType == typeFalse || (value.descriptorType == typeBoolean && !value.booleanValue)
+              (reply.paramDescriptor(forKeyword: AEKeyword(keyErrorNumber))?.int32Value ?? 0) == 0,
+              let value = reply.paramDescriptor(forKeyword: AEKeyword(keyDirectObject)) else { return false }
+        return value.descriptorType == DescType(typeFalse) || (value.descriptorType == DescType(typeBoolean) && !value.booleanValue)
     }
 
     private static func typingValue(_ field: AXUIElement) -> String? {
