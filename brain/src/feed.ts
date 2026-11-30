@@ -678,7 +678,12 @@ export class Feed {
       const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
       if (cached && now - Number(cached.at) < FEED_CACHE_MS) {
         const found = JSON.parse(String(cached.value)) as AppRead;
-        if (!Array.isArray(found) && !Array.isArray(found?.items)) throw new TypeError("Invalid cached feed");
+        const items = Array.isArray(found) ? found : found?.items;
+        if (!Array.isArray(items) || items.some((item) => !item || typeof item.id !== "string" || item.app !== app
+          || typeof item.title !== "string" || !Number.isFinite(item.at)
+          || (item.due_at !== undefined && (!Number.isFinite(item.due_at) || Math.abs(item.due_at) > 8.64e15)))) {
+          throw new TypeError("Invalid cached feed");
+        }
         if (!incompleteRead(found) || now - Number(cached.at) < FEED_RETRY_MS) return found;
       }
     } catch (error) {

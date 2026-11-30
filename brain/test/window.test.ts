@@ -135,6 +135,15 @@ test("a Gmail cache failure cannot make the Home feed lose healthy cards", async
   assert.doesNotMatch(JSON.stringify(events), /sam@example|fixture cache failure/);
 });
 
+test("an invalid cached Gmail entry is refreshed without dropping healthy cards", async () => {
+  const sql = memorySql();
+  const feed = new Feed(sql, () => {}, () => NOW);
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", "items:gmail:v3", NOW, '{"items":[null]}');
+  const result = await feed.get(["gmail", "github"], async (tool) => DATA[tool]);
+  assert.deepEqual(result.items.map((item) => item.app).sort(), ["github", "gmail"]);
+  assert.deepEqual(result.partial, []);
+});
+
 test("an app's read is reused for an hour, a slow app comes back as partial, and hidden items stay hidden until they're due", async () => {
   let now = NOW;
   let calls = 0;
