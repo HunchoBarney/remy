@@ -14,7 +14,7 @@ export const CHALLENGE_MS = 60 * 1000;
 /** Live challenges an install may hold at once; past that it's refused a new one rather than losing an old one. */
 export const LIVE_CHALLENGES = 8;
 /** What a proof is for, signed into it so a proof for one never works for the other. */
-export type ProofPurpose = "node" | "redeem" | "sign_out";
+export type ProofPurpose = "node" | "redeem" | "sign_out" | "account_state";
 /** The two headers a proof travels in: the install's public key, and `<nonce>.<signature>`. */
 export const DEVICE_KEY = "x-remy-device-key";
 export const DEVICE_PROOF = "x-remy-device-proof";
@@ -53,16 +53,26 @@ export class DeviceKeys {
   constructor(private readonly sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS device_keys (install TEXT PRIMARY KEY, key TEXT NOT NULL, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS device_nonces (nonce TEXT PRIMARY KEY, install TEXT NOT NULL, expires INTEGER NOT NULL)");
+    try {
+      sql.exec("ALTER TABLE device_nonces ADD COLUMN purpose TEXT");
+    } catch (error) {
+      if (!/duplicate column/i.test(String(error))) throw error;
+    }
   }
 
   /** A new challenge for an install (by its token's SHA-256); null while it holds LIVE_CHALLENGES already. */
-  challenge(install: string, now = Date.now()): { nonce: string; expires: number } | null {
+  challenge(install: string, now = Date.now(), purpose: "account_state" | null = null): { nonce: string; expires: number } | null {
     this.sql.exec("DELETE FROM device_nonces WHERE expires < ?", now);
-    if (Number(this.sql.exec("SELECT COUNT(*) AS n FROM device_nonces WHERE install = ?", install).toArray()[0]?.n ?? 0) >= LIVE_CHALLENGES) return null;
+    if (Number(this.sql.exec("SELECT COUNT(*) AS n FROM device_nonces WHERE install = ? AND purpose IS ?", install, purpose).toArray()[0]?.n ?? 0) >= LIVE_CHALLENGES) return null;
     const nonce = b64url(crypto.getRandomValues(new Uint8Array(32)));
     const expires = now + CHALLENGE_MS;
-    this.sql.exec("INSERT INTO device_nonces (nonce, install, expires) VALUES (?, ?, ?)", nonce, install, expires);
+    this.sql.exec("INSERT INTO device_nonces (nonce, install, expires, purpose) VALUES (?, ?, ?, ?)", nonce, install, expires, purpose);
     return { nonce, expires };
+  }
+
+  challengeReset(install: string, purpose: "account_state" | null = null): number | undefined {
+    const expires = this.sql.exec("SELECT MIN(expires) AS first FROM device_nonces WHERE install = ? AND purpose IS ?", install, purpose).toArray()[0]?.first;
+    return typeof expires === "number" ? expires + 1 : undefined;
   }
 
   /** The key an install registered, if it has. */
@@ -84,7 +94,7 @@ export class DeviceKeys {
     const stored = this.key(install);
     if (!sent.proof) return stored ? refuse("device_proof_required") : required ? refuse("device_key_required") : {};
     const [nonce = "", signature = "", extra] = sent.proof.split(".");
-    const live = this.sql.exec("SELECT expires FROM device_nonces WHERE nonce = ? AND install = ?", nonce, install).toArray()[0];
+    const live = this.sql.exec("SELECT expires FROM device_nonces WHERE nonce = ? AND install = ? AND (purpose IS NULL OR purpose = ?)", nonce, install, purpose).toArray()[0];
     if (live) this.sql.exec("DELETE FROM device_nonces WHERE nonce = ?", nonce);
     if (extra !== undefined || !live || Number(live.expires) < now) return refuse("device_proof_invalid");
     if (stored && sent.key && sent.key !== stored) return refuse("device_proof_invalid");

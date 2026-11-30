@@ -17,6 +17,7 @@ import { ApprovalKeys, fingerprint } from "./approval-keys.ts";
 import { billingAccounts, billingAction, billingEnabled, BillingHandoffs, type BillingAction, type BillingResult, billingSession, billingSite, type BillingView, fetchBilling, type Offer } from "./billing.ts";
 import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
 import { OwnerPasskeys } from "./passkeys.ts";
+import { retryWindow } from "./account-state.ts";
 import { admin, type AdminVia, api, type ApiDeps, finishSignOut, relinkOpen, revokeAll } from "./api.ts";
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
@@ -76,6 +77,7 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   ADMIN_OWNER_GRANT?: string;
   /** "on" lets a Mac sign itself out (POST /v1/account/sign-out) and shows Sign Out in its Settings; off by default. */
   ACCOUNT_SIGN_OUT?: string;
+  ACCOUNT_STATE?: string;
   /** "on" lets a locked owner's home with no passkey add one, for 30 minutes from the first add (src/approval-keys.ts). */
   APPROVAL_RECOVERY?: string;
   /** Eye tracking for testers: unset (owner only), "windows", or "buttons". */
@@ -367,13 +369,15 @@ export default {
       return new Response(`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>Add a device to Remy</title><div style="font:17px -apple-system,system-ui,sans-serif;margin:3em auto;max-width:28em;padding:0 1em"><p>To add this device to your Remy home, open Remy on it and enter this code:</p><p style="font-size:2em;letter-spacing:.2em;font-weight:600">${code}</p><p><a href="remy://link?code=${code}">Open Remy</a></p><p style="color:#666">The device that showed you this code then asks you to allow it. The code works once, for 10 minutes.</p></div>`,
         { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" } });
     }
+    const accountState = pathname === "/v1/account/state" || pathname === "/v1/account/state/challenge";
+    if (accountState && env.ACCOUNT_STATE !== "on") return new Response("Not found\n", { status: 404 });
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName("directory"));
     if (pathname.startsWith("/admin/")) {
       const { success } = (await env.ADMIN_RATE?.limit({ key: limitKey(request.headers.get("cf-connecting-ip") ?? "") })) ?? { success: false };
       if (!success) return Response.json({ error: "rate_limited" }, { status: 429, headers: { "retry-after": "60" } });
       return directory.admin(request, "cli");
     }
-    if (DIRECTORY_ROUTES.test(pathname)) return directory.fetch(request);
+    if (accountState || DIRECTORY_ROUTES.test(pathname)) return directory.fetch(request);
     if (pathname !== "/v1/node") return new Response("Not found\n", { status: 404 });
     const home = (name: string) => env.HOME.get(env.HOME.idFromName(name));
     const found = await route(request, { checkInstall: installStatus(env), directory: { home: (install) => directory.home(install), proof: (install, sent) => directory.deviceProof(install, "node", sent) } });
@@ -516,8 +520,8 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** A device link code for the signed-in install `by` to show (src/links.ts). */
-  linkMint(by: string): Promise<{ code: string; expires: number } | { error: "no_account" | "rate_limited" }> {
-    return this.links.mint(by);
+  linkMint(by: string) {
+    return this.links.mint(by, undefined, this.env.ACCOUNT_STATE === "on");
   }
 
   /**
@@ -681,6 +685,7 @@ export class Directory extends DurableObject<Env> {
   private deps(): ApiDeps {
     return {
       checkInstall: installStatus(this.env),
+      ...(this.env.ACCOUNT_STATE === "on" ? { accountStateIP: (request: Request) => sha256(limitKey(request.headers.get("cf-connecting-ip") ?? "")) } : {}),
       accounts: this.accounts,
       devices: this.devices,
       deviceKeysRequired: this.env.DEVICE_KEYS === "required",
@@ -2002,7 +2007,8 @@ export class Home extends DurableObject<Env> {
       }
       case "devices.link": {
         const minted = node && this.env.BRAIN_URL ? await this.directory().linkMint(node).catch(() => ({ error: "unavailable" as const })) : { error: "unavailable" as const };
-        if ("error" in minted) return send({ type: "devices.link", id: message.id, error: minted.error });
+        if ("error" in minted) return send({ type: "devices.link", id: message.id, error: minted.error,
+          ...("reset_at" in minted && minted.reset_at !== undefined ? retryWindow(minted.reset_at) : {}) });
         return send({ type: "devices.link", id: message.id, code: minted.code, url: `${this.env.BRAIN_URL}/link/${minted.code}`, app_url: `remy://link?code=${minted.code}`, expires_at: minted.expires });
       }
       case "devices.join.answer": {

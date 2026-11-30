@@ -595,3 +595,23 @@ test("minting a code, answering a join and removing a device need a keyed socket
   await tell(keyed, { type: "devices.link", id: "k5" });
   assert.equal(last(keyed, "devices.link").code, "K7Q2XP");
 });
+
+test("the disabled account state routes return legacy 404 before Worker Directory dispatch", async () => {
+  let resolves = 0;
+  let calls = 0;
+  const env = { DIRECTORY: {
+    idFromName: () => { resolves++; return "directory"; },
+    get: () => ({ fetch: () => { calls++; return new Response("fixture"); } }),
+  } };
+  for (const [path, method] of [["state", "GET"], ["state/challenge", "POST"]]) {
+    const request = new Request("https://brain/v1/account/" + path, { method });
+    const legacy = await worker.fetch(request, env as never);
+    assert.equal(legacy.status, 404);
+    assert.equal(await legacy.text(), "Not found\n");
+  }
+  assert.equal(resolves, 0);
+  assert.equal(calls, 0);
+  const enabled = await worker.fetch(new Request("https://brain/v1/account/state"), { ...env, ACCOUNT_STATE: "on" } as never);
+  assert.equal(await enabled.text(), "fixture");
+  assert.equal(calls, 1);
+});
