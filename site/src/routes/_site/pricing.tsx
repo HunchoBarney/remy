@@ -16,11 +16,12 @@ const plans: Array<Plan & { yearly?: { total: number } }> = [
     id: "remy",
     name: "Remy",
     tagline: "For everyday life on your computer.",
-    price: { monthly: remyPrices.remy.monthly, yearly: remyYearlyPrice },
+    price: { monthly: remyPrices.remy.monthly, yearly: remyYearlyPrice / 12 },
     yearly: {
       total: remyYearlyPrice,
-      billed: "Billed yearly",
+      billed: `Billed $${remyYearlyPrice} yearly`,
       badge: "2 months free",
+      period: "a month",
     },
     popular: true,
     features: [
@@ -88,7 +89,7 @@ export const Route = createFileRoute("/_site/pricing")({
       title: "Remy pricing: voice assistant plans",
       titleSuffix: null,
       description:
-        "See the upcoming Remy, Remy Pro and Remy Max plans. Join the waitlist to reserve a spot without paying.",
+        "Remy, Remy Pro and Remy Max plans start at $30 a month. Try Remy free for 7 days, and cancel before day 8 to pay nothing.",
       path: "/pricing",
       image: pricingImage,
     }),
@@ -101,18 +102,18 @@ function Pricing() {
   return (
     <>
       <OdometerPricing
-        title={["Plans", "and", "pricing"]}
-        subtitle="Paid plans aren’t open yet."
+        title={["Say", "it.", "Remy", "does", "it."]}
+        subtitle="Try Remy free for 7 days."
         plans={plans}
-        cta={{ label: "Join the waitlist", href: "/#waitlist" }}
+        cta={{ label: "Start free trial", href: "/billing" }}
       />
 
       <div className="mx-auto max-w-3xl px-5 pb-16 md:px-6 md:pb-24">
         <section className="border-t border-border pt-10">
           <h2 className="text-2xl font-semibold tracking-tight">Every plan</h2>
           <p className="mt-3 text-fg-muted">
-            Prices describe the upcoming paid plans. The current beta is free
-            for invited Mac and Windows testers. Check{" "}
+            Asks before it sends, deletes or buys anything. Works on Macs with
+            macOS 26. Check{" "}
             <Link to="/devices" className="underline underline-offset-4">
               device availability
             </Link>
@@ -122,14 +123,13 @@ function Pricing() {
 
         <section className="mt-12">
           <h2 className="text-2xl font-semibold tracking-tight">
-            When paid plans open
+            The free trial
           </h2>
           <p className="mt-3 text-fg-muted">
-            Paid plans aren&rsquo;t available yet. Any trial or subscription
-            will require a separate signup. We&rsquo;ll show you the price,
-            trial and cancellation terms before you decide. Joining the waitlist
-            or reserving a spot does not take a card, start a trial or charge
-            you.
+            Free for 7 days. We ask for a card so nothing stops if you stay.
+            We&rsquo;ll email you 2 days before your trial ends, and you can
+            cancel in Settings in two clicks. The trial works the same on every
+            plan, and the plan you pick starts on day 8.
           </p>
         </section>
 
