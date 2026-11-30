@@ -12,7 +12,68 @@ registerHooks({
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
     : next(specifier, context),
 });
-const { Home } = await import("../src/index.ts");
+const { default: worker, Home } = await import("../src/index.ts");
+test("a device push drops stale sockets without skipping a healthy device", async (t) => {
+  const sent: Record<string, unknown[]> = { closed: [], rejected: [], live: [] };
+  const closes: number[] = [];
+  const socket = (conn: string) => ({
+    readyState: 1,
+    deserializeAttachment: () => ({ conn, home: "owner", node: conn, kind: "mac" }),
+    close: (code: number) => { closes.push(code); },
+    send(message: string) {
+      if (this.readyState >= 2 || conn === "rejected") throw new TypeError("Can't call WebSocket send() after close().");
+      sent[conn].push(JSON.parse(message));
+    },
+  });
+  const closed = socket("closed"), rejected = socket("rejected"), live = socket("live");
+  const pushes: Promise<unknown>[] = [];
+  const ctx = { storage: { sql: memorySql(), get: async () => undefined }, getWebSockets: () => [closed, rejected, live], waitUntil: (p: Promise<unknown>) => pushes.push(p) };
+  const home = new Home(ctx as never, {} as never) as any;
+  home.deviceList = async () => { closed.readyState = 3; return []; };
+  const dropped: unknown[] = [];
+  home.dropped = (ws: unknown) => { dropped.push(ws); if (ws === rejected) throw new Error("fixture cleanup failure"); };
+  const warnings = t.mock.method(console, "warn", () => {});
+  const logs = t.mock.method(console, "log", () => {});
+
+  await home.pushDevices();
+  await home.webSocketClose(rejected, 1011, "fixture reason that must not be logged", true);
+  await Promise.all(pushes);
+  assert.deepEqual(sent, { closed: [], rejected: [], live: [{ type: "devices", devices: [] }, { type: "devices", devices: [] }] });
+  assert.deepEqual(dropped, [closed, rejected]);
+  assert.deepEqual(closes, [1011]);
+  assert.deepEqual(warnings.mock.calls.map(({ arguments: [message] }) => JSON.parse(message)).filter((event) => event.event === "socket_push_pruned")
+    .map(({ close_code }) => close_code), [null, 1011]);
+  assert.ok(logs.mock.calls.some(({ arguments: [message] }) => {
+    const event = JSON.parse(message);
+    return event.event === "socket_closed" && event.code === 1011 && !("reason" in event);
+  }));
+});
+
+test("the app sign-in callback returns its page and updates healthy sockets when one closes", async (t) => {
+  const listed = [{ slug: "gmail", name: "Gmail", status: "connected" }];
+  const sent: unknown[] = [];
+  const attachment = { home: "owner", kind: "mac" };
+  const dead = { readyState: 1, deserializeAttachment: () => ({ ...attachment, conn: "old" }), send() { throw new TypeError("Can't call WebSocket send() after close()."); } };
+  const live = { readyState: 1, deserializeAttachment: () => ({ ...attachment, conn: "new" }), send: (message: string) => sent.push(JSON.parse(message)) };
+  const ctx = { storage: { sql: memorySql(), get: async () => "fixture-key" }, getWebSockets: () => [dead, live] };
+  const home = new Home(ctx as never, {} as never) as any;
+  home.apps = async () => ({ list: async () => { dead.readyState = 3; return listed; } });
+  const logs = t.mock.method(console, "log", () => {});
+  t.mock.method(console, "warn", () => {});
+  const request = new Request("https://brain.test/v1/apps/connected?home=owner&key=fixture-key");
+  const response = await worker.fetch(request, { HOME: { idFromName: () => "owner", get: () => home } } as never);
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /close this tab/i);
+  assert.deepEqual(sent, [{ type: "apps", apps: listed }]);
+  assert.ok(logs.mock.calls.some(({ arguments: [message] }) => JSON.parse(message).event === "apps_connected"));
+
+  const unavailable = await worker.fetch(request, { HOME: { idFromName: () => "owner", get: () => ({
+    appsConnected: async () => { throw new Error("fixture callback unavailable"); },
+  }) } } as never);
+  assert.equal(unavailable.status, 200);
+  assert.match(await unavailable.text(), /close this tab/i);
+});
+
 
 test("a hello bigger than a WebSocket attachment keeps its tools and readies the node", async () => {
   const stored = new Map<string, unknown>();

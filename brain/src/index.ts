@@ -432,8 +432,11 @@ export default {
     if (pathname === "/") return new Response("Remy brain\n");
     if (pathname === "/v1/apps/connected") {
       const name = url.searchParams.get("home") ?? "";
-      if (name === OWNER || ACCOUNT.test(name) || /^install:[0-9a-f]{64}$/.test(name)) await env.HOME.get(env.HOME.idFromName(name)).appsConnected(url.searchParams.get("key") ?? "");
-      return new Response("<!doctype html><meta charset=utf-8><title>Remy</title><p style=\"font:16px -apple-system,sans-serif;margin:3em\">Connected. You can close this tab.</p>",
+      if (name === OWNER || ACCOUNT.test(name) || /^install:[0-9a-f]{64}$/.test(name)) {
+        try { await env.HOME.get(env.HOME.idFromName(name)).appsConnected(url.searchParams.get("key") ?? ""); }
+        catch { console.warn(JSON.stringify({ event: "apps_callback_failed" })); }
+      }
+      return new Response("<!doctype html><meta charset=utf-8><title>Remy</title><p style=\"font:16px -apple-system,sans-serif;margin:3em\">Sign-in returned. You can close this tab and check the connection in Remy.</p>",
         { headers: { "content-type": "text/html; charset=utf-8" } });
     }
     const linked = /^\/link\/([^/]+)$/.exec(pathname);
@@ -964,6 +967,7 @@ export class Home extends DurableObject<Env> {
   private readonly undos = new Undos(this.ctx.storage.sql);
   /** The receipt each delete the window asked about gets once it's approved. */
   private readonly receipts = new WeakMap<AppAction, Ask["receipt"]>();
+  private readonly prunedPushSockets = new WeakSet<WebSocket>();
   private readonly weather = new Weather(this.ctx.storage);
   private readonly quick = new Quick(this.ctx.storage.sql);
   private readonly suggestions = new Suggestions(this.ctx.storage.sql);
@@ -1051,8 +1055,16 @@ export class Home extends DurableObject<Env> {
     this.tasks.invalidate(undefined, true);
     let listed: AppStatus[] | undefined;
     for (const ws of this.ctx.getWebSockets()) {
-      const apps = await this.apps(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home);
-      if (apps) ws.send(JSON.stringify({ type: "apps", apps: (listed = await apps.list()) }));
+      if (this.prunedPushSockets.has(ws)) continue;
+      const apps = await this.apps(attached(ws).home);
+      if (!apps) continue;
+      const fresh = await apps.list().catch(() => {
+        console.warn(JSON.stringify({ event: "apps_callback_refresh_failed" }));
+        return undefined;
+      });
+      if (!fresh) continue;
+      listed = fresh;
+      this.pushToSocket(ws, JSON.stringify({ type: "apps", apps: fresh }));
     }
     if (listed) this.offerResumes(listed);
   }
@@ -1084,11 +1096,12 @@ export class Home extends DurableObject<Env> {
       if (!app) continue;
       const ws = this.socketOf(resume.conn);
       if (!ws || ws.readyState !== WebSocket.OPEN) { this.resumes.delete(key); continue; }
-      resume.offer = crypto.randomUUID();
+      const offer = crypto.randomUUID();
+      if (!this.pushToSocket(ws, JSON.stringify({ type: "resume", offer, app: app.slug, name: app.name, ...(app.account ? { account: app.account } : {}), request: resume.request, expires_at: resume.at + RESUME_MS }))) continue;
+      resume.offer = offer;
       resume.name = app.name;
       resume.account = app.account;
       console.log(JSON.stringify({ event: "apps_resume_offered", app: resume.slug }));
-      ws.send(JSON.stringify({ type: "resume", offer: resume.offer, app: app.slug, name: app.name, ...(app.account ? { account: app.account } : {}), request: resume.request, expires_at: resume.at + RESUME_MS }));
     }
   }
 
@@ -2713,7 +2726,8 @@ export class Home extends DurableObject<Env> {
   private async deviceList(home: string, gone?: WebSocket): Promise<HomeDevice[]> {
     const installs = await this.directory().homeInstalls(home);
     const seen = (await this.ctx.storage.get<Record<string, Seen>>(NODES_SEEN)) ?? {};
-    const online = new Set(this.ctx.getWebSockets().filter((ws) => ws !== gone).map((ws) => attached(ws)).filter((it) => it.kind && it.node).map((it) => it.node));
+    const online = new Set(this.ctx.getWebSockets().filter((ws) => ws !== gone && !this.prunedPushSockets.has(ws) && !(ws.readyState >= 2))
+      .map((ws) => attached(ws)).filter((it) => it.kind && it.node).map((it) => it.node));
     return installs.map(({ install, at, kind }) => {
       const known = seen[install];
       const said = known?.kind ?? (kind as Kind | null) ?? undefined;
@@ -2722,14 +2736,29 @@ export class Home extends DurableObject<Env> {
     });
   }
 
+  private pushToSocket(ws: WebSocket, frame: string): boolean {
+    if (this.prunedPushSockets.has(ws)) return false;
+    if (!(ws.readyState >= 2) && this.ctx.getWebSockets().includes(ws)) {
+      try { ws.send(frame); return true; } catch {}
+    }
+    this.prunedPushSockets.add(ws);
+    const closeCode = ws.readyState >= 2 ? null : 1011;
+    console.warn(JSON.stringify({ event: "socket_push_pruned", close_code: closeCode }));
+    try { this.dropped(ws); } catch { console.warn(JSON.stringify({ event: "socket_push_cleanup_failed" })); }
+    if (closeCode !== null) {
+      try { ws.close(closeCode, "push failed"); } catch {}
+    }
+    return false;
+  }
+
   /** Sends every device the home's list as it now stands; `gone` is a socket that is closing, `except` one answered already. */
   private async pushDevices(gone?: WebSocket, except?: WebSocket): Promise<void> {
-    const sockets = this.ctx.getWebSockets().filter((ws) => ws !== gone && attached(ws).kind);
+    const sockets = this.ctx.getWebSockets().filter((ws) => ws !== gone && !this.prunedPushSockets.has(ws) && attached(ws).kind);
     const home = sockets.map((ws) => attached(ws).home).find(Boolean);
     if (!home) return;
     const devices = await Promise.resolve().then(() => this.deviceList(home, gone)).catch(() => null);
     if (!devices) return;
-    for (const ws of sockets) if (ws !== except) ws.send(JSON.stringify({ type: "devices", devices: mine(devices, attached(ws).node) }));
+    for (const ws of sockets) if (ws !== except) this.pushToSocket(ws, JSON.stringify({ type: "devices", devices: mine(devices, attached(ws).node) }));
   }
 
   private pcJoinKey(ws: WebSocket): string | undefined {
@@ -2742,7 +2771,7 @@ export class Home extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       if (attached(ws).node !== ask.by || !attached(ws).kind) continue;
       if (PC_JOIN_ID.test(ask.link) && (!pcKey || this.pcJoinKey(ws) !== pcKey || attached(ws).home !== ask.home)) continue;
-      ws.send(JSON.stringify(joinMessage(ask)));
+      this.pushToSocket(ws, JSON.stringify(joinMessage(ask)));
     }
   }
 
@@ -2753,7 +2782,7 @@ export class Home extends DurableObject<Env> {
     const asks = await Promise.resolve().then(() => this.directory().linkAsks(node, pcKey)).catch(() => [] as JoinOffer[]);
     for (const ask of asks) {
       if (PC_JOIN_ID.test(ask.link) && (!pcKey || this.pcJoinKey(ws) !== pcKey || attached(ws).home !== ask.home)) continue;
-      ws.send(JSON.stringify(joinMessage(ask)));
+      this.pushToSocket(ws, JSON.stringify(joinMessage(ask)));
     }
     await this.pushDevices();
   }
@@ -3156,8 +3185,12 @@ export class Home extends DurableObject<Env> {
     ws?.send(JSON.stringify({ type: "history.deleted", turns: removed.turns.map((turn) => turn.id) }));
   }
 
-  async webSocketClose(ws: WebSocket): Promise<void> {
-    this.dropped(ws);
+  async webSocketClose(ws: WebSocket, code?: number, _reason?: string, wasClean?: boolean): Promise<void> {
+    if (code !== undefined) console.log(JSON.stringify({ event: "socket_closed", code, clean: wasClean === true }));
+    if (!this.prunedPushSockets.has(ws)) {
+      this.prunedPushSockets.add(ws);
+      this.dropped(ws);
+    }
     const { node, kind } = attached(ws);
     if (!node || !kind) return;
     const seen = await this.ctx.storage.get<Record<string, Seen>>(NODES_SEEN);
