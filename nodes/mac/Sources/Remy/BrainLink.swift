@@ -450,7 +450,7 @@ final class BrainLink {
 
     func handle(_ message: JSONValue) {
         var message = message
-        if case .object(var fields) = message, !localOf.isEmpty {
+        if case .object(var fields) = message, !localOf.isEmpty, fields["type"]?.string != "request.receipt" {
             for key in ["id", "run"] { if let run = fields[key]?.string, let id = localOf[run] { fields[key] = .string(id) } }
             message = .object(fields)
         }
