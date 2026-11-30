@@ -74,7 +74,7 @@ export interface Ran {
 }
 
 /** Spoken when the check fails a second time, or can't look: never a claim that it worked. */
-export const UNCONFIRMED = "I did that, but I couldn't confirm it worked, so please check it.";
+export const UNCONFIRMED = "I did that, but I couldn't read it back to confirm it worked. Want me to bring it up so you can see?";
 
 /** A reply that owns up to not finishing, or asks something, claims nothing to check. */
 const HEDGED = /\b(couldn'?t|could not|can'?t|cannot|unable|(didn'?t|did not|isn'?t|is not|wasn'?t|was not) (work|working|able|find|go through|confirm|confirmed)|not sure|failed|no luck|not (yet )?(done|confirmed|working))\b/i;

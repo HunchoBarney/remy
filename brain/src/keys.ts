@@ -80,9 +80,9 @@ export function transient(error: unknown): boolean {
 
 /** The one sentence a failed run ends on: what failed and what to do, never the error's own text. */
 export function failedReply(error: unknown, acted: boolean): string {
-  if (acted) return "Something went wrong partway through, so check what changed before you try again.";
+  if (acted) return "Something went wrong partway through. Ask me to finish it and I'll look at what's already done first, so nothing happens twice.";
   if (transient(error)) return "I couldn't finish that because my model didn't answer. Try again in a moment.";
-  if (error instanceof Error && error.name === "MaxTurnsExceededError") return "I couldn't finish that because it took too many steps. Try asking for one part at a time.";
+  if (error instanceof Error && error.name === "MaxTurnsExceededError") return "That took more steps than I take in one go, so I stopped. Say \"keep going\" and I'll carry on from where I got to.";
   return "I couldn't finish that because something went wrong on my side. Try again in a moment.";
 }
 

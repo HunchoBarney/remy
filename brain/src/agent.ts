@@ -77,6 +77,25 @@ export interface NodeLink {
   status(status: Status): void;
   /** A receipt for the Home window's Activity. */
   activity?(item: ActivityItem): void;
+  /** Why the run looks stuck right now (no step finished for a while, or the same step three times), if it does. */
+  stuck?(): string | undefined;
+}
+
+/** Said to the model once per stuck spell, before its next call: change route rather than wait or hand it back. */
+export const stuckNote = (stuck: string) => `This run looks stuck (${stuck}). Don't repeat what you were doing. Try a different route now: the app's own cloud tool, `
+  + "a direct page or setting, or another tool. If nothing else can get there, stop and say plainly what's blocking, what you tried and the one step that's his.";
+
+/** The run's input filter: `cacheable`, plus the stuck note once each time the run starts to look stuck. */
+export function steering(stuck: () => string | undefined) {
+  let steered: string | undefined;
+  return (args: Parameters<typeof cacheable>[0]) => {
+    const data = cacheable(args);
+    const now = stuck();
+    if (now === steered) return data;
+    steered = now;
+    if (!now) return data;
+    return { ...data, input: [...data.input, system(stuckNote(now))] };
+  };
 }
 
 /**
@@ -282,18 +301,30 @@ export const SCREENSHOT_RETRY_MS = 300;
 /** A screen action's error that means the screen can't be used at all, not that one click missed. */
 const SCREEN_BROKEN = /Screen Recording|Accessibility|Cua Driver|before connecting|driver/i;
 
-/** What the person hears when the screen failed: what broke and what to do, from the node's error, never the error itself. */
-export function screenTrouble(error: string): string {
+/** The exact Settings page for a missing screen permission, which the Mac's open tool can bring up; the switch itself stays his. */
+export function screenPane(error: string): string | undefined {
+  if (/Screen Recording/i.test(error)) return "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+  if (/Accessibility/i.test(error)) return "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+  return undefined;
+}
+
+/** What the person hears when the screen failed: what broke and what to do, from the node's error, never the error itself; `opened` once Remy opened the setting for him. */
+export function screenTrouble(error: string, opened = false): string {
+  const which = /Screen Recording/i.test(error) ? "Screen Recording" : /Accessibility/i.test(error) ? "Accessibility" : undefined;
+  if (which && opened) return `I can't ${which === "Screen Recording" ? "see your screen" : "control the screen"} because Remy doesn't have ${which}. I've opened that setting: switch Remy on there, which only you can do, and I'll carry on.`;
   if (/Screen Recording/i.test(error)) return "I can't see your screen because Remy doesn't have Screen Recording. Turn it on in System Settings, Privacy & Security, Screen Recording.";
   if (/Accessibility/i.test(error)) return "I can't control the screen because Remy doesn't have Accessibility. Turn it on in System Settings, Privacy & Security, Accessibility.";
   if (/Cua Driver|before connecting|driver/i.test(error)) return "I can't control the screen right now because Remy's screen helper didn't start. Quit and reopen Remy, then try again.";
   return "I couldn't use the screen just now. Try again in a moment.";
 }
 
-/** The note for the run that tries again without the screen: other tools if they can, else exactly `trouble`. */
-export function screenlessNote(turn: Turn, trouble: string): string {
+/** The note for the run that tries again without the screen: other tools if they can, else open the missing permission's page and say exactly why. */
+export function screenlessNote(turn: Turn, error: string): string {
   const done = turn.actions.length ? ` What was already done this turn: ${untrusted(turn.node.device, turn.actions.join("; "))}. Don't repeat a step that worked.` : "";
-  return `The screen can't be used this turn, so there are no screenshots, clicks or screen reads.${done} Do the request with the Mac's other tools if they can do it. If they can't, reply with exactly this sentence and nothing else: ${trouble}`;
+  const pane = turn.node.device === "mac" ? screenPane(error) : undefined;
+  const fallback = pane ? `open ${pane} with the open tool (background: false), then reply with exactly this sentence and nothing else: ${screenTrouble(error, true)} If that page doesn't open, reply with exactly this instead: ${screenTrouble(error)}`
+    : `reply with exactly this sentence and nothing else: ${screenTrouble(error)}`;
+  return `The screen can't be used this turn, so there are no screenshots, clicks or screen reads.${done} Do the request with the Mac's other tools if they can do it. If they can't, ${fallback}`;
 }
 
 /** GPT-6.2's computer tool, executed by the node through cua-driver's desktop scope. */

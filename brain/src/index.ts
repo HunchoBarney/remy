@@ -1,7 +1,7 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
-import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, type Status, Turn } from "./agent.ts";
+import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
 import { type ActivityItem, type AppAction, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
@@ -2291,7 +2291,7 @@ export class Home extends DurableObject<Env> {
     console.log(JSON.stringify({ event: "bulk_undone", app: action.arguments.app, ok: result.ok, ...(result.unsure ? { unsure: true } : {}) }));
     if (!result.ok) {
       this.undos.keep(id, action);
-      return result.unsure ? { ok: false, unsure: true, text: "The app didn't say whether everything went back. Check it, then ask me again." }
+      return result.unsure ? { ok: false, unsure: true, text: "The app didn't say whether everything went back. Want me to look?" }
         : { ok: false, text: "The app didn't take it, so not everything went back. Ask me again in a moment." };
     }
     this.undos.undone(undefined, id);
@@ -2977,9 +2977,9 @@ export class Home extends DurableObject<Env> {
     const watching = () => {
       if (watch || closed) return;
       watch = setInterval(() => {
-        if (stuck || Date.now() - finished < STUCK_MS) return;
+        if (stuck || this.runs.get(id)?.asking || Date.now() - finished < STUCK_MS) return;
         const minutes = Math.max(1, Math.round((Date.now() - finished) / 60_000));
-        stuck = what() ? `Stuck on ${what()} for ${minutes} min` : `No progress for ${minutes} min`;
+        stuck = what() ? `No progress on ${what()} for ${minutes} min, trying another way` : `No progress for ${minutes} min, trying another way`;
         send();
       }, 15_000);
     };
@@ -3105,7 +3105,7 @@ export class Home extends DurableObject<Env> {
       last = status;
       finished = Date.now();
       const looping = recent.length === 3 && recent.every((key) => key === recent[0]);
-      stuck = looping && what() ? `Repeating ${what()} without getting anywhere` : undefined;
+      stuck = looping && what() ? `Repeating ${what()} without getting anywhere, trying another way` : undefined;
       send();
       watching();
     };
@@ -3115,6 +3115,7 @@ export class Home extends DurableObject<Env> {
       ...(remote() ? { remoteYes: true } : {}),
       kind: attachment.kind ?? "mac",
       label,
+      stuck: () => stuck,
       tools: (await this.ctx.storage.get<NodeTool[]>(toolsKey(attachment.node))) ?? [],
       screen: attachment.screen ?? true,
       phone: attachment.phone === true && attachment.home === OWNER,
@@ -3510,7 +3511,7 @@ export class Home extends DurableObject<Env> {
     if (forgetAsked && Date.now() - forgetAsked.at <= CONFIRM_TTL_MS) turn.forgetAsked = forgetAsked;
     const runner = new Runner({
       tracingDisabled: true,
-      callModelInputFilter: cacheable,
+      callModelInputFilter: steering(() => link.stuck?.()),
     });
     link.status({ state: "thinking" });
     let reply: string;
@@ -3559,7 +3560,7 @@ export class Home extends DurableObject<Env> {
         if (turn.screenFailed && turn.finalText === undefined) {
           turn.screenless = true;
           answer = await attempt(buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup),
-            [...input, system(screenlessNote(turn, screenTrouble(turn.screenFailed)))]);
+            [...input, system(screenlessNote(turn, turn.screenFailed))]);
         }
         reply = spoken(answer ?? "") || "Done.";
         if (!turn.sources.length && weather && /MET Norway/.test(reply)) turn.sources = [forecastSource(weather)];
