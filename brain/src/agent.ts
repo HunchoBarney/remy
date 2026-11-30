@@ -596,7 +596,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
         const { final, ...nodeArgs } = args;
         for (let retry = 0; ; retry++) {
           const result = await turn.call("window", nodeArgs, step);
-          if (result.ok || retry === 3 || !result.error?.endsWith(" has no window to move.")) return directReport(result, final);
+          if (result.ok || retry === 2 || !result.error?.endsWith(" has no window to move.")) return directReport(result, final);
           await new Promise((resolve) => setTimeout(resolve, 500));
         }
       },

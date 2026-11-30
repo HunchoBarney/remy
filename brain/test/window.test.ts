@@ -2557,7 +2557,7 @@ test("the Mac hello gates native window layout without adding a model call for o
       sent.push(parsed);
       if (parsed.type !== "call") return;
       const result = parsed.tool === "open_app" ? { ok: true, text: "Safari is open and in front." }
-        : ++windows === 1 && cold ? { ok: false, error: "Safari has no window to move." }
+        : ++windows <= 2 && cold ? { ok: false, error: "Safari has no window to move." }
           : { ok: true, text: final };
       queueMicrotask(() => instance.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: parsed.id, ...result })));
     };
@@ -2571,12 +2571,36 @@ test("the Mac hello gates native window layout without adding a model call for o
     assert.equal(bodies[0].input[0].content.includes("side_by_side"), native);
     const args = { action: "left", app: "Safari", ...(native ? { wait_for_window: true } : {}) };
     assert.deepEqual(sent.filter((frame) => frame.type === "call").map(({ tool, args }) => [tool, args]), [
-      ["open_app", { name: "Safari" }], ["window", args], ...(cold ? [["window", args]] : []),
+      ["open_app", { name: "Safari" }], ["window", args], ...(cold ? [["window", args], ["window", args]] : []),
     ]);
+    assert.ok(!sent.some((frame) => typeof frame.stuck === "string"), "a cold launch isn't reported as stuck");
     assert.equal(sent.find((frame) => frame.type === "reply" && frame.id === "layout")?.text, final);
   });
 });
 
+
+test("a Mac without window.layout.v1 never receives side_by_side, even when the model sends it", async () => {
+  const bodies: Record<string, any>[] = [];
+  const KEYS = { async fetch(request: Request) {
+    bodies.push(await request.json());
+    const output = bodies.length === 1 ? [{ type: "function_call", id: "f1", call_id: "c1", name: "window", status: "completed",
+      arguments: JSON.stringify({ action: "side_by_side", app: "Safari", other_app: "Notes", final: true }) }]
+      : [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "I'll place them one at a time.", annotations: [] }] }];
+    return Response.json({ id: `r${bodies.length}`, object: "response", status: "completed", output,
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } });
+  } };
+  const { instance, sent, say, ws } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  ws.send = (message: string) => {
+    const parsed = JSON.parse(message);
+    sent.push(parsed);
+    if (parsed.type === "call") queueMicrotask(() => instance.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: parsed.id, ok: true, text: "done" })));
+  };
+  await say({ type: "hello", device: "mac", tools: [], capabilities: ["request.receipts.v1"] });
+  await say({ type: "request", id: "pair", text: "Put Safari and Notes side by side" });
+  assert.deepEqual(sent.filter((frame) => frame.type === "call"), []);
+  assert.equal(bodies.length, 2);
+  assert.match(JSON.stringify(bodies[1].input), /Place the apps left and right separately/);
+});
 
 test("red team: a remembered fact reaches the model with the request as untrusted data", async () => {
   const bodies: any[] = [];
