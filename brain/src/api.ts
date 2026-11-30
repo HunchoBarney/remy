@@ -254,6 +254,31 @@ function grantFor(deps: ApiDeps, home: string | null): Grant {
   return { tier, plan, trialEndsAt: plan && account ? deps.trialEndsOf?.(account) ?? null : null, account };
 }
 
+export async function repairInviteDemotions(deps: ApiDeps, home: string, installs: string[]): Promise<void> {
+  if (!deps.admission) return;
+  for (const install of installs) {
+    const tokenHash = { tokenHash: install };
+    const state = await deps.admission.getInstall(tokenHash).catch(() => null);
+    if (!state) continue;
+    if (state.ok ? state.revoked : state.error === "unknown_install") {
+      deps.accounts.finishInviteDemotion(home, install);
+      continue;
+    }
+    if (!state.ok || deps.accounts.signingOut(install) || deps.accounts.pendingRelink(install)) continue;
+    if (deps.accounts.retired(install)) {
+      deps.accounts.finishInviteDemotion(home, install);
+      continue;
+    }
+    const revoke = deps.accounts.accountRevocation(install);
+    if (revoke.pending) continue;
+    const bound = deps.accounts.account(install)?.id ?? null;
+    if (!(await setTier(deps, install, grantFor(deps, bound), tokenHash))) continue;
+    const current = deps.accounts.accountRevocation(install);
+    if (!current.pending && current.generation === revoke.generation && (deps.accounts.account(install)?.id ?? null) === bound
+        && !deps.accounts.signingOut(install) && !deps.accounts.pendingRelink(install)) deps.accounts.finishInviteDemotion(home, install);
+  }
+}
+
 const revoking = new WeakMap<Accounts, Map<string, Promise<"revoked" | "refused" | "unknown">>>();
 
 /**
@@ -639,14 +664,20 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
       if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return respond({ error: "invalid_generation" }, 400);
       expected = value;
     }
-    const issued = await deps.accounts.reissue(id, expected, async (holders) => {
-      if (optedIn && !deps.admission) return false;
-      const demoted = await Promise.all(holders.map((install) => setTier(deps, install, { tier: "none" })));
-      return demoted.every(Boolean);
-    }, async (holders) => {
-      deps.devices.forget(holders);
-      await dropApprovals(deps, holders);
-      if (holders.length) await deps.signOut?.(id);
+    const issued = await deps.accounts.reissue(id, {
+      expected,
+      repair: (holders) => repairInviteDemotions(deps, id, holders),
+      schedule: deps.retrySignOuts,
+      demote: async (holders) => {
+        if (optedIn && !deps.admission) return false;
+        const demoted = await Promise.all(holders.map((install) => setTier(deps, install, { tier: "none" })));
+        return demoted.every(Boolean);
+      },
+      cleanup: async (holders) => {
+        deps.devices.forget(holders);
+        await dropApprovals(deps, holders);
+        if (holders.length) await deps.signOut?.(id);
+      },
     });
     if ("error" in issued) {
       if (issued.error === "stale_generation") return respond(issued, 412);

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { Accounts, normalizeCode } from "../src/accounts.ts";
 import { ApprovalKeys } from "../src/approval-keys.ts";
 import { DeviceKeys } from "../src/device-keys.ts";
-import { admin, api, type ApiDeps, CRASH_BYTES } from "../src/api.ts";
+import { admin, api, type ApiDeps, CRASH_BYTES, repairInviteDemotions } from "../src/api.ts";
 import { type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INVITE_REQUIRED, OWNER, route, sha256 } from "../src/homes.ts";
 import { Inbox, redact } from "../src/inbox.ts";
 import { isPlan, type Plan } from "../src/plans.ts";
@@ -1113,4 +1113,41 @@ test("only one invite replacement can demote holders, and a failed demotion leav
   assert.deepEqual(await call("GET", path, ADMIN), { status: 200, body: { generation: 0, hash: null } });
   keys.admin.setTier = original;
   assert.equal((await replace()).status, 201);
+});
+
+test("a rejected invite replacement durably repairs a still-bound holder unless that credential is revoked", async () => {
+  for (const revoked of [false, true]) {
+    const { call, invite, deps, keys, tier, sql } = brain();
+    const { account, code } = await invite();
+    const incumbent = await sha256(install(1));
+    const newcomer = await sha256(install(2));
+    assert.equal((await call("POST", "/v1/account/redeem", install(1), { code })).status, 200);
+    let scheduled = false;
+    deps.retrySignOuts = async () => { scheduled = true; };
+    const originalTier = keys.admin.setTier;
+    const originalGet = keys.admin.getInstall;
+    keys.admin.setTier = async (...args) => {
+      assert.ok(scheduled, "recovery is scheduled before touching the gateway");
+      assert.equal(sql.exec("SELECT install FROM invite_demotions").toArray()[0]?.install, incumbent);
+      const result = await originalTier(...args);
+      if (args[1] === "none") deps.accounts.join(newcomer, account.id, "windows");
+      return result;
+    };
+    keys.admin.getInstall = async () => { throw new Error("temporary outage"); };
+    const path = `/admin/accounts/${account.id}/code`;
+    assert.deepEqual(await call("POST", path, ADMIN), { status: 409, body: { error: "membership_changed" } });
+    assert.equal(deps.accounts.home(incumbent), account.id);
+    assert.equal(deps.accounts.inviteReceipt(account.id)?.generation, 0);
+    assert.deepEqual(await tier(install(1)), { tier: "none", revoked: false });
+    assert.equal(sql.exec("SELECT install FROM invite_demotions").toArray()[0]?.install, incumbent);
+
+    keys.admin.setTier = originalTier;
+    keys.admin.getInstall = originalGet;
+    deps.accounts = new Accounts(sql);
+    if (revoked) await keys.admin.revoke({ tokenHash: incumbent });
+    const pending = await deps.accounts.repairInviteDemotions((home, installs) => repairInviteDemotions(deps, home, installs));
+    assert.equal(pending, false);
+    assert.deepEqual(await tier(install(1)), { tier: revoked ? "none" : "member", revoked });
+    assert.equal(deps.accounts.home(newcomer), account.id);
+  }
 });

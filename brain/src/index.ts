@@ -18,7 +18,7 @@ import { billingAccounts, billingAction, billingEnabled, BillingHandoffs, type B
 import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
 import { OwnerPasskeys } from "./passkeys.ts";
 import { retryWindow } from "./account-state.ts";
-import { admin, type AdminVia, api, type ApiDeps, finishSignOut, relinkOpen, revokeAll } from "./api.ts";
+import { admin, type AdminVia, api, type ApiDeps, finishSignOut, relinkOpen, repairInviteDemotions, revokeAll } from "./api.ts";
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
@@ -665,6 +665,7 @@ export class Directory extends DurableObject<Env> {
     let pending = false;
     for (const install of this.accounts.signOuts()) if (!(await finishSignOut(deps, install))) pending = true;
     if (this.accounts.signOuts().length) pending = true;
+    if (await this.accounts.repairInviteDemotions((home, installs) => repairInviteDemotions(deps, home, installs))) pending = true;
     const kept = this.requests.prune();
     if (pending || kept) await this.ctx.storage.setAlarm(Date.now() + (pending ? SIGN_OUT_RETRY_MS : PRUNE_EVERY_MS));
   }
