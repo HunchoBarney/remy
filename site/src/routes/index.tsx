@@ -8,7 +8,7 @@ import {
 } from "@animate-ui/react/primitives/radix-ui/accordion";
 import { ArrowRightIcon, PlusIcon } from "@phosphor-icons/react/dist/ssr";
 import { domAnimation, LazyMotion } from "motion/react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   HomeProductShot,
   landingShotPreloads,
@@ -92,15 +92,30 @@ function HeroDither() {
   const { reduce, paused } = useMotionPause();
   const on = useIdleAfterLoad(!reduce);
   const [live, setLive] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!on) return;
-    let id = requestAnimationFrame(() => {
-      id = requestAnimationFrame(() => setLive(true));
-    });
+    /* The still stays until the Dither has sized its canvas and drawn a
+       frame. Without WebGL the canvas is never sized, so the still stays. */
+    let id = 0;
+    let checks = 0;
+    let sized = 0;
+    const check = () => {
+      const canvas = ref.current?.querySelector("canvas");
+      if (canvas && (canvas.width !== 300 || canvas.height !== 150)) sized++;
+      if (sized >= 2) return setLive(true);
+      if (++checks < 600) id = requestAnimationFrame(check);
+    };
+    id = requestAnimationFrame(check);
     return () => cancelAnimationFrame(id);
   }, [on]);
   return (
-    <div className="h-dither" data-live={live || undefined} aria-hidden="true">
+    <div
+      ref={ref}
+      className="h-dither"
+      data-live={live || undefined}
+      aria-hidden="true"
+    >
       {on && (
         <Suspense fallback={null}>
           <Dither
