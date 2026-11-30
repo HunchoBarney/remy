@@ -2971,7 +2971,7 @@ export class Home extends DurableObject<Env> {
     const watching = () => {
       if (watch || closed) return;
       watch = setInterval(() => {
-        if (stuck || Date.now() - finished < STUCK_MS) return;
+        if (stuck || this.runs.get(id)?.asking || Date.now() - finished < STUCK_MS) return;
         const minutes = Math.max(1, Math.round((Date.now() - finished) / 60_000));
         stuck = what() ? `No progress on ${what()} for ${minutes} min, trying another way` : `No progress for ${minutes} min, trying another way`;
         send();

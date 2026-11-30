@@ -72,6 +72,31 @@ test("each status names its request and start, and a step repeated three times w
   link.close();
 });
 
+test("KAR-381: waiting for his yes never reads as stuck, so a run isn't told to route around a question he declined or left", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 1000 });
+  const stored = new Map<string, unknown>();
+  const ctx = { storage: { sql: memorySql(), get: async (key: string) => stored.get(key), put: async (key: string, value: unknown) => { stored.set(key, value); } } };
+  const sent: any[] = [];
+  const ws = { serializeAttachment() {}, deserializeAttachment: () => ({ home: "owner" }), send: (message: string) => { sent.push(JSON.parse(message)); } };
+  const home = new Home(ctx as never, {} as never);
+  const run = { id: "r1", asking: false, turn: { abort: new AbortController() } };
+  (home as any).runs.set("r1", run);
+  const link = await (home as unknown as { link(ws: unknown, id: string, started: number): Promise<any> }).link(ws, "r1", 1000);
+  link.status({ state: "acting", device: "mac", app: "Mail", step: "Clicking Send" });
+  const pending = link.call("click", { x: 10, y: 20 });
+  const call = sent.find((message) => message.type === "call");
+  await home.webSocketMessage(ws as never, JSON.stringify({ type: "asking", id: call.id, prompt: "Send it?" }));
+  assert.equal(run.asking, true);
+  t.mock.timers.tick(150_000);
+  assert.equal(link.stuck(), undefined, "a question waiting on him is not a stall");
+  await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: call.id, ok: false, error: "declined" }));
+  await pending;
+  assert.equal(link.stuck(), undefined, "his no doesn't leave a stuck note for the next model call");
+  t.mock.timers.tick(150_000);
+  assert.match(link.stuck(), /^No progress/, "a real stall after the question still reads as stuck");
+  link.close();
+});
+
 test("JARA-139-11: a connection whose install jarvis-keys has since revoked is closed on its next message, and runs nothing", async () => {
   const stored = new Map<string, unknown>();
   const ctx = { storage: { sql: memorySql(), get: async (key: string) => stored.get(key), put: async (key: string, value: unknown) => { stored.set(key, value); } }, getWebSockets: () => [], waitUntil: () => {} };
