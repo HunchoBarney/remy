@@ -1,7 +1,7 @@
 import { ACCOUNT_ID, billingSnapshot, type BetaGrant, type BillingRecord, type StoredBilling } from "./billing-state.ts";
 import { MEMBER_PLANS, type MemberPlan } from "./config.ts";
 
-export type PcJoinCommand = "activate" | "cancel" | "status";
+export type PcJoinCommand = "activate" | "cancel" | "status" | "withdraw";
 export type PcJoinOutcome = "applied" | "revoked" | "expired" | "refused" | "pending";
 export type PcJoinInput = {
   join: string;
@@ -240,6 +240,11 @@ export const SCHEMA = [
     id TEXT PRIMARY KEY,
     identity TEXT NOT NULL,
     outcome TEXT NOT NULL CHECK (outcome IN ('applied', 'revoked'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS pc_join_grants (
+    install_id TEXT PRIMARY KEY,
+    join_id TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK (kind IN ('owner', 'member', 'billing'))
   )`,
   `CREATE TABLE IF NOT EXISTS billing_customers (
     account_id TEXT PRIMARY KEY,
@@ -703,7 +708,7 @@ export class Ledger {
   }
 
   pcJoin(command: PcJoinCommand, input: PcJoinInput, now: number, configuredPaused: boolean): PcJoinOutcome {
-    if (command !== "activate" && command !== "cancel" && command !== "status") return "refused";
+    if (command !== "activate" && command !== "cancel" && command !== "status" && command !== "withdraw") return "refused";
     if (!input || typeof input !== "object") return "refused";
     const { join, applicant, issuer, home, expires, grant } = input;
     if (typeof join !== "string" || !PC_JOIN_ID.test(join)
@@ -722,12 +727,18 @@ export class Ledger {
     const identity = JSON.stringify([applicant, issuer, home, expires, kind, plan ?? null, trialEndsAt ?? null]);
     const receipt = this.sql.all<{ identity: string; outcome: "applied" | "revoked" }>(
       "SELECT identity, outcome FROM pc_join_receipts WHERE id = ?", join)[0];
-    if (receipt) return receipt.identity === identity ? receipt.outcome : "refused";
+    if (receipt) {
+      if (receipt.identity !== identity) return "refused";
+      if (command !== "withdraw" || receipt.outcome === "revoked") return receipt.outcome;
+      this.withdrawPcJoin(join, applicant, home, kind);
+      this.sql.all("UPDATE pc_join_receipts SET outcome = 'revoked' WHERE id = ?", join);
+      return "revoked";
+    }
     const record = (outcome: "applied" | "revoked") => {
       this.sql.all("INSERT INTO pc_join_receipts (id, identity, outcome) VALUES (?, ?, ?)", join, identity, outcome);
       return outcome;
     };
-    if (command === "cancel") return record("revoked");
+    if (command === "cancel" || command === "withdraw") return record("revoked");
     if (expires <= now) return "expired";
     if (command === "status") return "pending";
     if (configuredPaused || this.paused()) return "refused";
@@ -760,7 +771,25 @@ export class Ledger {
         trial: plan === "trial" ? { now, endsAt: trialEndsAt } : undefined,
       }) !== true) return "refused";
     }
+    this.sql.all("INSERT INTO pc_join_grants (install_id, join_id, kind) VALUES (?, ?, ?)", candidate.id, join, kind);
     return record("applied");
+  }
+
+  private withdrawPcJoin(join: string, applicant: string, home: string, kind: PcJoinInput["grant"]["kind"]): void {
+    const owned = this.sql.all<{ install_id: string }>(`DELETE FROM pc_join_grants WHERE join_id = ? AND kind = ?
+      AND install_id = (SELECT id FROM installs WHERE token_hash = ?) RETURNING install_id`, join, kind, applicant)[0];
+    if (!owned) return;
+    const installID = owned.install_id;
+    if (kind !== "owner" && !this.sql.all(
+      "DELETE FROM install_brain_accounts WHERE install_id = ? AND account_id = ? RETURNING install_id", installID, home,
+    ).length) return;
+    if (kind === "billing") {
+      this.sql.all("INSERT OR IGNORE INTO install_tiers (install_id, tier) VALUES (?, 'none')", installID);
+    } else if (this.sql.all(
+      "UPDATE install_tiers SET tier = 'none' WHERE install_id = ? AND tier = ? RETURNING install_id",
+      installID, kind === "owner" ? "developer" : "member",
+    ).length) this.sql.all("DELETE FROM install_plans WHERE install_id = ?", installID);
+    this.resetResponseComparisons(installID);
   }
 
   private hostedSubject(input: { tokenHash: string; now: number }) {
@@ -808,6 +837,11 @@ export class Ledger {
       "SELECT started_at, ends_at FROM install_trials WHERE install_id = ?", trialKey)[0];
     if (running && endsAt !== undefined && endsAt !== running.ends_at
       && (running.ends_at <= (input.trial?.now ?? 0) || endsAt > running.started_at + MAX_TRIAL_MS)) return "trial_end_refused";
+    const currentAccount = linked?.account_id ?? null;
+    const accountChanged = input.account !== undefined && input.account !== currentAccount;
+    const retainedJoinKind = accountChanged ? null : currentAccount === null && input.tier === "developer" ? "owner"
+      : currentAccount !== null && input.tier === "member" ? "member" : null;
+    this.sql.all("DELETE FROM pc_join_grants WHERE install_id = ? AND kind IS NOT ?", input.installID, retainedJoinKind);
     this.sql.all(
       "INSERT INTO install_tiers (install_id, tier) VALUES (?, ?) ON CONFLICT (install_id) DO UPDATE SET tier = excluded.tier",
       input.installID, input.tier);
@@ -829,7 +863,7 @@ export class Ledger {
         "INSERT INTO brain_accounts (account_id, tier, plan) VALUES (?, ?, ?) ON CONFLICT (account_id) DO UPDATE SET tier = excluded.tier, plan = excluded.plan",
         input.account, input.tier, plan);
     }
-    if (input.account !== undefined && input.account !== (linked?.account_id ?? null)) {
+    if (accountChanged) {
       this.resetResponseComparisons(input.installID);
     }
     if (plan === "trial" && input.trial) {
@@ -877,6 +911,7 @@ export class Ledger {
     if (this.sql.all(
       `INSERT INTO install_brain_accounts (install_id, account_id) VALUES (?, ?) ON CONFLICT (install_id) DO NOTHING RETURNING install_id`,
       input.installID, input.account).length) {
+      this.sql.all("DELETE FROM pc_join_grants WHERE install_id = ? AND kind = 'owner'", input.installID);
       this.resetResponseComparisons(input.installID);
       return true;
     }

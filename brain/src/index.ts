@@ -18,9 +18,9 @@ import { billingAccounts, billingAction, billingEnabled, BillingHandoffs, type B
 import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
 import { OwnerPasskeys } from "./passkeys.ts";
 import { retryWindow } from "./account-state.ts";
-import { freshInstall, installRecord, sweepPCJoins, type PCJoinDeps } from "./pc-join-api.ts";
+import { fencePCJoins, freshInstall, installRecord, sweepPCJoins, type PCJoinDeps } from "./pc-join-api.ts";
 import { PC_JOIN_ID, PCJoins } from "./pc-joins.ts";
-import { admin, type AdminVia, api, type ApiDeps, finishSignOut, pcJoinGrant, relinkOpen, repairInviteDemotions, revokeAll } from "./api.ts";
+import { admin, type AdminVia, api, type ApiDeps, dropApprovals, finishSignOut, pcJoinGrant, relinkOpen, repairInviteDemotions } from "./api.ts";
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
@@ -456,6 +456,7 @@ export class Directory extends DurableObject<Env> {
   private readonly billingReads = new Map<string, Promise<void>>();
   private readonly requests = new RequestStats(this.sql, (home) => this.accounts.revoked(home));
   private alarmWrites = Promise.resolve();
+  private readonly removalFlights = new Map<string, Promise<boolean>>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -463,7 +464,7 @@ export class Directory extends DurableObject<Env> {
   }
 
   home(install: string): string | null {
-    return this.accounts.pendingRelink(install) || this.pcJoins.committing(install) ? null : this.accounts.home(install);
+    return this.accounts.pendingRelink(install) || this.accounts.deviceRemovalPending(install) || this.pcJoins.committing(install) ? null : this.accounts.home(install);
   }
 
   private async syncBilling(account: string, fresh = false): Promise<void> {
@@ -595,13 +596,36 @@ export class Directory extends DurableObject<Env> {
 
   /** Takes an install out of `home` from another of its devices: revoked at jarvis-keys first, then unbound, and its keys forgotten. */
   async deviceRemove(home: string, install: string): Promise<"removed" | "not_found" | "unavailable"> {
+    const pending = this.accounts.deviceRemovalPending(install);
     if (!this.accounts.startDeviceRemoval(install, home)) return "not_found";
-    if (await revokeAll(this.env.KEYS_ADMIN, [install])) return "unavailable";
-    this.accounts.finishDeviceRemoval(install, home);
-    this.devices.forget([install]);
-    this.approvals.forget([install]);
-    console.log(JSON.stringify({ event: "device_removed", install: install.slice(0, 12) }));
-    return "removed";
+    return await this.removeDevice(home, install, !pending) ? "removed" : "unavailable";
+  }
+
+  private removeDevice(home: string, install: string, justStarted = false, recovering = false): Promise<boolean> {
+    const existing = this.removalFlights.get(install);
+    if (existing) return existing;
+    const operation = Promise.resolve().then(async () => {
+      if (!recovering) {
+        try { await this.scheduleDirectoryAlarm(SIGN_OUT_RETRY_MS); }
+        catch {
+          if (justStarted) this.accounts.abandonDeviceRemoval(install, home);
+          return false;
+        }
+      }
+      if (!(await fencePCJoins(this.pcJoinDeps(), (ticket) => ticket.issuer === install))) return false;
+      if (this.env.KEYS_ADMIN) {
+        const state = await this.env.KEYS_ADMIN.revoke({ tokenHash: install }).catch(() => null);
+        if (!(state?.ok ? state.revoked : state?.error === "unknown_install")) return false;
+      }
+      this.accounts.finishDeviceRemoval(install, home);
+      this.devices.forget([install]);
+      this.ctx.waitUntil(dropApprovals(this.deps(), [install]));
+      if (recovering) this.ctx.waitUntil(this.env.HOME.get(this.env.HOME.idFromName(home)).installSignedOut(install).catch(() => {}));
+      console.log(JSON.stringify({ event: "device_removed", install: install.slice(0, 12) }));
+      return true;
+    }).finally(() => this.removalFlights.delete(install));
+    this.removalFlights.set(install, operation);
+    return operation;
   }
 
   /** The kind of device an install was registered as (src/accounts.ts), or null when it isn't bound; a hello of that kind keeps its name. */
@@ -711,6 +735,9 @@ export class Directory extends DurableObject<Env> {
     for (const install of this.accounts.signOuts()) if (!(await finishSignOut(deps, install))) pending = true;
     if (this.accounts.signOuts().length) pending = true;
     if (await this.accounts.repairInviteDemotions((home, installs) => repairInviteDemotions(deps, home, installs))) pending = true;
+    for (const { install, home } of this.accounts.deviceRemovals()) {
+      if (!(await this.removeDevice(home, install, false, true))) pending = true;
+    }
     if (await sweepPCJoins(this.pcJoinDeps())) pending = true;
     const kept = this.requests.prune();
     if (pending || kept) await this.scheduleDirectoryAlarm(pending ? SIGN_OUT_RETRY_MS : PRUNE_EVERY_MS);
@@ -770,6 +797,7 @@ export class Directory extends DurableObject<Env> {
       signOut: async (home) => { await this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(); },
       added: (home, install, kind) => this.env.HOME.get(this.env.HOME.idFromName(home)).deviceAdded(install, kind),
       reverify: (home, install, retired) => this.env.HOME.get(this.env.HOME.idFromName(home)).reverify(install, retired),
+      removeInstall: (home, install) => this.deviceRemove(home, install),
       installSignedOut: (home, install) => this.env.HOME.get(this.env.HOME.idFromName(home)).installSignedOut(install),
       retrySignOuts: () => this.scheduleDirectoryAlarm(SIGN_OUT_RETRY_MS),
       links: this.links,

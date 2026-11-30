@@ -200,13 +200,22 @@ export class Accounts {
     return true;
   }
 
+  deviceRemovals(): { install: string; home: string }[] {
+    return this.sql.exec("SELECT install, home FROM device_removals").toArray()
+      .map(({ install, home }) => ({ install: String(install), home: String(home) }));
+  }
+
+  abandonDeviceRemoval(install: string, home: string): void {
+    this.sql.exec("DELETE FROM device_removals WHERE install = ? AND home = ?", install, home);
+  }
+
   deviceRemovalPending(install: string): boolean {
     return this.sql.exec("SELECT 1 FROM device_removals WHERE install = ?", install).toArray().length > 0;
   }
 
   finishDeviceRemoval(install: string, home: string): void {
     if (this.home(install) === home) this.unbind(install);
-    this.sql.exec("DELETE FROM device_removals WHERE install = ? AND home = ?", install, home);
+    this.abandonDeviceRemoval(install, home);
   }
 
   /** Takes an install out of its home, the owner's included; the home it was in, or null when it wasn't bound. */
@@ -589,7 +598,7 @@ export class Accounts {
   }
 
   /** Turns the account's code off and signs out its installs, returning the gateway revocations that must settle. */
-  revoke(id: string, now = Date.now(), activating: string[] = []): Map<string, number> | null {
+  revoke(id: string, now = Date.now()): Map<string, number> | null {
     if (!this.sql.exec("SELECT id FROM accounts WHERE id = ?", id).toArray().length) return null;
     const intents = this.sql.exec(`INSERT INTO account_revoke_intents (install, home, generation, pending)
       SELECT s.install, s.account, 1, 1 FROM sign_ins s LEFT JOIN homes h ON h.install = s.install
@@ -598,14 +607,7 @@ export class Accounts {
     this.sql.exec("UPDATE accounts SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?", now, id);
     this.sql.exec("DELETE FROM homes WHERE home = ?", id);
     this.sql.exec("DELETE FROM sign_out_rearms WHERE account = ?", id);
-    const all = new Map(intents.map((row) => [String(row.install), Number(row.generation)]));
-    for (const install of activating) {
-      if (all.has(install)) continue;
-      const row = this.sql.exec(`INSERT INTO account_revoke_intents (install, home, generation, pending) VALUES (?, ?, 1, 1)
-        ON CONFLICT (install, home) DO UPDATE SET generation = generation + 1, pending = 1 RETURNING generation`, install, id).toArray()[0];
-      all.set(install, Number(row.generation));
-    }
-    return all;
+    return new Map(intents.map((row) => [String(row.install), Number(row.generation)]));
   }
 
   /** Every account for the owner, newest first, without codes: whether its current code has been redeemed (`used` of `uses`, 1). */

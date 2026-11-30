@@ -48,10 +48,7 @@ async function settle(deps: PCJoinDeps, input: PCJoinActivation, outcome: PCJoin
   const current = deps.joins.get(input.join);
   if (!current || current.state !== "committing") return true;
   if (deps.joins.homeRevoked(current.home) || deps.joins.applicantRetired(input.applicant) || (applicant?.ok && applicant.revoked)) {
-    if (!applicant?.ok || !applicant.revoked) {
-      const revoked = await deps.admission?.revoke({ tokenHash: input.applicant }).catch(() => null);
-      if (!(revoked?.ok ? revoked.revoked : revoked?.error === "unknown_install")) return false;
-    }
+    if (await gateway(deps, "withdraw", input) !== "revoked") return false;
     deps.joins.change(current.id, "committing", "revoked");
     return true;
   }
@@ -74,10 +71,10 @@ export async function sweepPCJoins(deps: PCJoinDeps): Promise<boolean> {
   return deps.joins.pending().length > 0;
 }
 
-export async function fencePCJoins(deps: PCJoinDeps, matches: (ticket: PCJoinTicket) => boolean): Promise<boolean> {
+export async function fencePCJoins(deps: PCJoinDeps, matches: (ticket: PCJoinTicket) => boolean, command: "cancel" | "withdraw" = "cancel"): Promise<boolean> {
   for (const ticket of deps.joins.pending().filter(matches)) {
     const input = deps.joins.authorization(ticket);
-    if (input && !(await settle(deps, input, await gateway(deps, "cancel", input)))) return false;
+    if (input && !(await settle(deps, input, await gateway(deps, command, input)))) return false;
   }
   return true;
 }
@@ -178,6 +175,7 @@ async function boundReceipt(deps: PCJoinDeps, ticket: PCJoinTicket, token: strin
   if (!deps.joins.ownsBinding(ticket) || (applicant?.ok && applicant.revoked)) {
     return reply({ join: ticket.id, state: "revoked", expires_at: ticket.expires });
   }
+  if (deps.joins.bindingChanging(ticket)) return refused("unavailable");
   const input = deps.joins.authorization(ticket);
   if (live !== 200 || !input || !grantMatches(input, applicant)) return refused("unavailable");
   return view(deps, ticket);

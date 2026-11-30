@@ -500,6 +500,121 @@ describe("PC join activation", () => {
     expect((await h.send(h.subscription())).status).toBe(200);
     expect((await h.responses(applicant)).status).toBe(200);
   });
+
+  it("tombstones a refused join without removing the applicant's independent grant", async () => {
+    const h = harness();
+    const issuer = await h.register();
+    const applicant = await h.register();
+    await h.admin.setTier(issuer, "developer");
+    await h.admin.setTier(applicant, "developer");
+    const input = envelope(issuer, applicant);
+    expect(await h.admin.pcJoin("activate", input)).toBe("refused");
+    expect(await h.admin.pcJoin("withdraw", input)).toBe("revoked");
+    expect(await h.admin.pcJoin("activate", input)).toBe("revoked");
+    expect(await h.admin.getInstall(applicant)).toMatchObject({ tier: "developer", revoked: false });
+    expect((await h.responses(applicant)).status).toBe(200);
+
+    const fresh = await h.register();
+    const pending = envelope(issuer, fresh);
+    expect(await Promise.all([h.admin.pcJoin("withdraw", pending), h.admin.pcJoin("activate", pending)])).toEqual(["revoked", "revoked"]);
+    expect((await payload(await h.responses(fresh))).error.code).toBe("sign_in_required");
+  });
+
+  it("withdraws an applied owner grant atomically, without revoking the install or rewriting a later grant", async () => {
+    const h = harness();
+    const issuer = await h.register();
+    const applicant = await h.register();
+    await h.admin.setTier(issuer, "developer");
+    const input = envelope(issuer, applicant);
+    expect(await h.admin.pcJoin("activate", input)).toBe("applied");
+    expect(await h.admin.pcJoin("cancel", input)).toBe("applied");
+    expect(await h.admin.pcJoin("withdraw", { ...input, expires: input.expires + 1 })).toBe("refused");
+    const sql = h.ledgerStorage.storage.sql;
+    sql.exec(`CREATE TRIGGER failed_withdraw BEFORE UPDATE ON pc_join_receipts
+      BEGIN SELECT RAISE(ABORT, 'fixture withdraw failure'); END`).toArray();
+    await expect(h.admin.pcJoin("withdraw", input)).rejects.toThrow("fixture withdraw failure");
+    expect(await h.admin.pcJoin("status", input)).toBe("applied");
+    expect((await h.responses(applicant)).status).toBe(200);
+    sql.exec("DROP TRIGGER failed_withdraw").toArray();
+    h.setClock(input.expires + 1);
+    expect(await h.admin.pcJoin("withdraw", input)).toBe("revoked");
+    expect(await h.admin.pcJoin("status", input)).toBe("revoked");
+    expect(await h.admin.getInstall(applicant)).toMatchObject({ tier: "none", plan: null, revoked: false });
+    expect((await payload(await h.responses(applicant))).error.code).toBe("sign_in_required");
+    await h.admin.setTier(applicant, "developer");
+    expect(await h.admin.pcJoin("withdraw", input)).toBe("revoked");
+    expect((await h.responses(applicant)).status).toBe(200);
+  });
+
+  it("withdraws a classic attachment after a same-account plan update without changing the home's plan", async () => {
+    const h = harness({ STRIPE_SECRET_KEY: undefined });
+    const issuer = await h.register();
+    const applicant = await h.register();
+    await h.admin.setTier(issuer, "member", "pro", { account: ALICE });
+    const input = envelope(issuer, applicant, { home: ALICE, grant: { kind: "member", plan: "pro" } });
+    expect(await h.admin.pcJoin("activate", input)).toBe("applied");
+    expect(await h.admin.setTier(applicant, "member", "max", { account: ALICE })).toMatchObject({ plan: "max" });
+    expect(await h.admin.pcJoin("withdraw", { ...input, grant: { kind: "member", plan: "max" } })).toBe("refused");
+    expect((await h.responses(applicant)).status).toBe(200);
+    expect(await h.admin.pcJoin("withdraw", input)).toBe("revoked");
+    const after = await h.admin.getInstall(applicant);
+    expect(after).toMatchObject({ tier: "none", plan: null, revoked: false });
+    expect(after).not.toHaveProperty("account");
+    expect((await payload(await h.responses(applicant))).error.code).toBe("sign_in_required");
+    expect(await h.admin.getInstall(issuer)).toMatchObject({ account: ALICE, tier: "member", plan: "max" });
+  });
+
+  it("withdraws only the owned billing attachment, leaving a separate Google membership intact", async () => {
+    const h = harness();
+    const issuer = await h.register();
+    const applicant = await h.register();
+    await h.admin.linkInstall(issuer, { account: ALICE });
+    const input = envelope(issuer, applicant, { home: ALICE, grant: { kind: "billing" } });
+    expect(await h.admin.pcJoin("activate", input)).toBe("applied");
+    expect((await h.checkout()).status).toBe(200);
+    expect((await h.send(h.subscription())).status).toBe(200);
+    expect((await h.responses(applicant)).status).toBe(200);
+    const google = { accountID: "google:fixture", email: "fixture@example.test" };
+    h.ledger.linkAccount({ installID: applicant.installID, ...google, now: time });
+    h.ledger.setAccountTier({ email: google.email, tier: "jarvis" });
+    expect(await h.admin.pcJoin("withdraw", input)).toBe("revoked");
+    expect(await h.admin.getInstall(applicant)).toMatchObject({ tier: "none", plan: null, revoked: false });
+    expect(await h.admin.getInstall(applicant)).not.toHaveProperty("account");
+    expect((await h.responses(applicant)).status).toBe(200);
+    h.ledger.unlinkAccount({ installID: applicant.installID });
+    expect((await payload(await h.responses(applicant))).error.code).toBe("sign_in_required");
+    expect(await h.admin.getInstall(issuer)).toMatchObject({ account: ALICE, tier: "member" });
+  });
+
+  it("leaves a new billing attachment to the same account alone after unlink and relink", async () => {
+    const h = harness();
+    const issuer = await h.register();
+    const applicant = await h.register();
+    await h.admin.linkInstall(issuer, { account: ALICE });
+    const input = envelope(issuer, applicant, { home: ALICE, grant: { kind: "billing" } });
+    expect(await h.admin.pcJoin("activate", input)).toBe("applied");
+    expect(await h.admin.setTier(applicant, "none")).not.toHaveProperty("account");
+    expect(await h.admin.linkInstall(applicant, { account: ALICE })).toMatchObject({ account: ALICE });
+    expect((await h.checkout()).status).toBe(200);
+    expect((await h.send(h.subscription())).status).toBe(200);
+    expect(await h.admin.pcJoin("withdraw", input)).toBe("revoked");
+    expect(await h.admin.getInstall(applicant)).toMatchObject({ account: ALICE, tier: "member", revoked: false });
+    expect((await h.responses(applicant)).status).toBe(200);
+  });
+
+  it("does not reclaim a classic grant after an independent move and return to the original account", async () => {
+    const h = harness({ STRIPE_SECRET_KEY: undefined });
+    const issuer = await h.register();
+    const applicant = await h.register();
+    await h.admin.setTier(issuer, "member", "pro", { account: ALICE });
+    const input = envelope(issuer, applicant, { home: ALICE, grant: { kind: "member", plan: "pro" } });
+    expect(await h.admin.pcJoin("activate", input)).toBe("applied");
+    expect(await h.admin.setTier(applicant, "member", "pro", { account: BOB })).toMatchObject({ account: BOB });
+    expect(await h.admin.setTier(applicant, "member", "pro", { account: ALICE })).toMatchObject({ account: ALICE });
+    expect(await h.admin.pcJoin("withdraw", input)).toBe("revoked");
+    expect(await h.admin.getInstall(applicant)).toMatchObject({ account: ALICE, tier: "member", plan: "pro", revoked: false });
+    expect((await h.responses(applicant)).status).toBe(200);
+  });
 });
 
 describe("account billing v1", () => {

@@ -38,7 +38,7 @@ export type TopupState =
 
 export type PCJoinGrant = { kind: "owner" } | { kind: "member"; plan?: Plan; trialEndsAt?: number } | { kind: "billing" };
 export type PCJoinActivation = { join: string; applicant: string; issuer: string; home: string; expires: number; grant: PCJoinGrant };
-export type PCJoinCommand = "activate" | "cancel" | "status";
+export type PCJoinCommand = "activate" | "cancel" | "status" | "withdraw";
 export type PCJoinOutcome = "applied" | "revoked" | "expired" | "refused" | "pending";
 
 /** jarvis-keys' InstallAdmin entrypoint, reached only over the KEYS_ADMIN service binding. Each call is idempotent; a throw is a transport failure to retry. */

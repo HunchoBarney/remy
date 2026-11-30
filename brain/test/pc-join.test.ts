@@ -25,7 +25,7 @@ async function fixture(enabled = true) {
   const receipts = new Map<string, PCJoinOutcome>();
   let grants = 0;
   let revokes = 0;
-  const control = { alarmFails: false, grantFails: false, gatewayAt: undefined as number | undefined, revokeHold: undefined as (() => Promise<void>) | undefined, grantHold: undefined as (() => Promise<void>) | undefined };
+  const control = { alarmFails: false, grantFails: false, revokeFails: false, cancelHold: undefined as (() => Promise<void>) | undefined, withdrawHold: undefined as (() => Promise<void>) | undefined, gatewayAt: undefined as number | undefined, revokeHold: undefined as (() => Promise<void>) | undefined, grantHold: undefined as (() => Promise<void>) | undefined };
   const ctx = { waitUntil: (task: Promise<unknown>) => { void task; }, storage: { sql, getAlarm: async () => alarm, setAlarm: async (at: number) => {
     if (control.alarmFails) throw new Error("alarm unavailable");
     alarm = at;
@@ -50,6 +50,7 @@ async function fixture(enabled = true) {
   const env = {
     PC_SIGN_IN: enabled ? "on" : undefined,
     DEVICE_KEYS: "required",
+    ACCOUNT_SIGN_OUT: "on",
     BRAIN_URL: "https://brain.test",
     KEYS_URL: "https://keys.test",
     KEYS: { fetch: async (request: Request) => {
@@ -60,7 +61,18 @@ async function fixture(enabled = true) {
       getInstall: async ({ tokenHash }: { tokenHash: string }) => records.get(tokenHash) ? { ...records.get(tokenHash)! } : { ok: false, error: "unknown_install" },
       pcJoin: async (command: PCJoinCommand, input: PCJoinActivation): Promise<PCJoinOutcome> => {
         if (command === "activate") await control.grantHold?.();
+        if (command === "withdraw") await control.withdrawHold?.();
+        if (command === "cancel") await control.cancelHold?.();
         const prior = receipts.get(input.join);
+        if (command === "withdraw") {
+          const applicant = records.get(input.applicant);
+          if (prior === "applied" && applicant?.account === input.home) {
+            applicant.tier = "none";
+            applicant.account = undefined;
+          }
+          receipts.set(input.join, "revoked");
+          return "revoked";
+        }
         if (prior) return prior;
         if (command === "cancel") {
           receipts.set(input.join, "revoked");
@@ -88,6 +100,7 @@ async function fixture(enabled = true) {
         const record = records.get(tokenHash)!;
         record.revoked = true;
         await control.revokeHold?.();
+        if (control.revokeFails) throw new Error("revoke reply lost");
         return { ...record };
       },
     },
@@ -98,6 +111,7 @@ async function fixture(enabled = true) {
       deviceAdded: home.deviceAdded.bind(home),
       reverify: async () => {},
       wipe: async () => {},
+      installSignedOut: async () => {},
     }) },
   };
   let directory = new Directory(ctx as never, env as never);
@@ -562,7 +576,8 @@ test("issuer removal intent blocks completion despite a stale gateway read", asy
   const removal = b.directory.deviceRemove("owner", mac.hash);
   try {
     await removing.promise;
-    assert.equal(b.directory.home(mac.hash), "owner", "the gateway revoke reply is still in flight");
+    assert.equal(b.accounts.home(mac.hash), "owner", "the gateway revoke reply is still in flight");
+    assert.equal(b.directory.home(mac.hash), null, "pending removal already denies a new node");
     assert.equal(b.accounts.deviceRemovalPending(mac.hash), true);
     respond.resolve();
     assert.equal((await completing).status, 503);
@@ -590,7 +605,7 @@ test("an activation racing its deadline never receives a late grant", async () =
   assert.equal(b.directory.home(pc.hash), null);
 });
 
-test("revoking an account also revokes its pending activation candidate", async () => {
+test("home revocation fences in-flight activation without revoking an independent install", async () => {
   const b = await fixture();
   const home = (await b.accounts.invite({})).account.id;
   const mac = await b.node("a", home);
@@ -600,18 +615,124 @@ test("revoking an account also revokes its pending activation candidate", async 
   await b.tell(issuer, answer(join, fingerprint, "tap"));
   const entered = Promise.withResolvers<void>();
   const apply = Promise.withResolvers<void>();
+  const withdrawing = Promise.withResolvers<void>();
+  const withdraw = Promise.withResolvers<void>();
   b.control.grantHold = () => { entered.resolve(); return apply.promise; };
+  b.control.withdrawHold = () => { withdrawing.resolve(); return withdraw.promise; };
   const completing = http(b, pc, "complete", { join });
+  await entered.promise;
+  const revocation = b.directory.admin(new Request("https://brain.test/admin/accounts/" + home + "/revoke", { method: "POST" }), "binding");
   try {
-    await entered.promise;
+    await withdrawing.promise;
+    assert.equal(b.accounts.revoked(home), false, "the local home is not retired before the gateway fence");
     assert.equal(b.directory.home(pc.hash), null);
-    const revoke = await b.directory.admin(new Request("https://brain.test/admin/accounts/" + home + "/revoke", { method: "POST" }), "binding");
-    assert.equal(revoke.status, 200);
-    assert.equal(pc.record.revoked, true, "a non-serving authorized candidate participates in the account's revocation");
+    pc.record.tier = "developer";
+    withdraw.resolve();
+    assert.equal((await revocation).status, 200);
+    assert.equal(b.accounts.revoked(home), true);
   } finally {
+    withdraw.resolve();
     apply.resolve();
   }
   assert.equal((await completing).body.state, "revoked");
-  assert.equal(pc.record.tier, null);
+  assert.equal(pc.record.revoked, false);
+  assert.equal(pc.record.tier, "developer");
+  assert.equal(b.grants(), 0);
   assert.equal(b.directory.home(pc.hash), null);
+});
+
+test("a bound receipt fails closed while removal waits and its lost reply is recovered by the alarm", async () => {
+  const b = await fixture();
+  const mac = await b.node("a", "owner");
+  const pc = await b.node("b");
+  const issuer = await connect(b, mac, true);
+  const { join, fingerprint } = await pending(b, issuer, pc);
+  await b.tell(issuer, answer(join, fingerprint, "tap"));
+  assert.equal((await http(b, pc, "complete", { join })).body.state, "bound");
+  const signed = await pc.prove("pc_join_status");
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const original = b.env.KEYS_ADMIN.getInstall;
+  b.env.KEYS_ADMIN.getInstall = async (ref) => {
+    const snapshot = await original(ref);
+    if (ref.tokenHash === pc.hash) { entered.resolve(); await resume.promise; }
+    return snapshot;
+  };
+  const receipt = http(b, pc, "status", { join }, signed);
+  await entered.promise;
+  b.control.revokeFails = true;
+  try {
+    assert.equal(await b.directory.deviceRemove("owner", pc.hash), "unavailable");
+    assert.equal(b.accounts.deviceRemovalPending(pc.hash), true);
+    assert.equal(b.accounts.home(pc.hash), "owner");
+    assert.equal(b.directory.home(pc.hash), null);
+    assert.ok(b.alarm());
+  } finally {
+    resume.resolve();
+  }
+  const read = await receipt;
+  assert.ok(read.status === 503 || read.body.state === "revoked");
+  b.control.revokeFails = false;
+  b.resetAlarm();
+  const restarted = b.restartDirectory();
+  await restarted.alarm();
+  assert.equal(b.accounts.deviceRemovalPending(pc.hash), false);
+  assert.equal(b.accounts.home(pc.hash), null);
+  assert.equal(b.devices.key(pc.hash), null);
+});
+
+for (const retire of ["sign-out", "remove"] as const) {
+  test(`issuer ${retire} fences activation before making retirement final`, async () => {
+    const b = await fixture();
+    const home = (await b.accounts.invite({})).account.id;
+    const mac = await b.node("a", home);
+    const pc = await b.node("b");
+    const issuer = await connect(b, mac, true);
+    const { join, fingerprint } = await pending(b, issuer, pc);
+    await b.tell(issuer, answer(join, fingerprint, "tap"));
+    const signOutProof = await mac.prove("sign_out");
+    const activating = Promise.withResolvers<void>();
+    const activate = Promise.withResolvers<void>();
+    const cancelling = Promise.withResolvers<void>();
+    const cancel = Promise.withResolvers<void>();
+    b.control.grantHold = () => { activating.resolve(); return activate.promise; };
+    b.control.cancelHold = () => { cancelling.resolve(); return cancel.promise; };
+    const completion = http(b, pc, "complete", { join });
+    await activating.promise;
+    const retirement = retire === "sign-out" ? b.request("/v1/account/sign-out", signOutProof, {}).then((result) => result.status)
+      : b.directory.deviceRemove(home, mac.hash);
+    try {
+      await cancelling.promise;
+      assert.equal(b.accounts.retired(mac.hash), false);
+      assert.equal(b.accounts.home(mac.hash), home);
+      assert.equal(pc.record.tier, null);
+      cancel.resolve();
+      assert.equal(await retirement, retire === "sign-out" ? 200 : "removed");
+      assert.equal(b.accounts.home(mac.hash), null);
+    } finally {
+      cancel.resolve();
+      activate.resolve();
+    }
+    assert.equal((await completion).body.state, "revoked");
+    assert.equal(b.grants(), 0);
+  });
+}
+
+test("home revoke withdraws a committed but not yet bound join grant after a lost reply", async () => {
+  const b = await fixture();
+  const home = (await b.accounts.invite({})).account.id;
+  const mac = await b.node("a", home);
+  const pc = await b.node("b");
+  const issuer = await connect(b, mac, true);
+  const { join, fingerprint } = await pending(b, issuer, pc);
+  await b.tell(issuer, answer(join, fingerprint, "tap"));
+  b.control.grantFails = true;
+  assert.equal((await http(b, pc, "complete", { join })).status, 503);
+  assert.equal(pc.record.account, home);
+  assert.equal(b.directory.home(pc.hash), null);
+  assert.equal((await b.directory.admin(new Request("https://brain.test/admin/accounts/" + home + "/revoke", { method: "POST" }), "binding")).status, 200);
+  assert.equal(pc.record.revoked, false);
+  assert.equal(pc.record.account, undefined);
+  assert.equal(pc.record.tier, "none");
+  assert.equal((await http(b, pc, "status", { join })).body.state, "revoked");
 });

@@ -41,6 +41,7 @@ export interface ApiDeps {
   signOut?(home: string): Promise<void>;
   /** Closes one install's sockets in its home (4003) after it signed itself out, and drops its push token and tools there. */
   installSignedOut?(home: string, install: string): Promise<void>;
+  removeInstall?(home: string, install: string): Promise<"removed" | "not_found" | "unavailable">;
   /** Whether a Mac may sign itself out (ACCOUNT_SIGN_OUT = "on"); off, the route signs nothing out. */
   signOutEnabled?: boolean;
   /** Has the Directory's alarm finish sign-outs that are still pending (finishSignOut) in a minute. */
@@ -198,7 +199,7 @@ export async function finishSignOut(deps: ApiDeps, install: string, revoked = fa
 }
 
 /** Drops installs' approval keys, and tells the owner's devices when that locked his home. */
-async function dropApprovals(deps: ApiDeps, installs: string[]): Promise<void> {
+export async function dropApprovals(deps: ApiDeps, installs: string[]): Promise<void> {
   if (deps.approvals.forget(installs)) await notice(deps, OWNER, "Your home's last approval key was removed. Until you trust a device with your dashboard passkey, no new device can approve purchases.");
 }
 
@@ -400,10 +401,18 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       const home = deps.accounts.home(install);
       if (!home || !deps.accounts.account(install)) return error(403, "no_account");
       if (home === OWNER) return error(409, "owner_home");
+      const key = deps.devices.key(install);
       const checked = await deps.devices.check(install, "sign_out", sentProof(request), deps.deviceKeysRequired ?? false);
       if ("refused" in checked) return error(401, checked.refused);
-      if (deps.accounts.home(install) !== home || !deps.accounts.account(install)) return error(403, "no_account");
-      if (!deps.accounts.beginSignOut(install, deps.devices.key(install))) return error(409, "signing_out");
+      const begin = () => {
+        if (deps.devices.key(install) !== key) return error(401, "device_proof_invalid");
+        if (deps.accounts.home(install) !== home || !deps.accounts.account(install)) return error(403, "no_account");
+        return deps.accounts.beginSignOut(install, key) ? true : error(409, "signing_out");
+      };
+      const joins = deps.pcJoin;
+      const started = joins ? await joins.joins.duringChange("install", install, async () =>
+        await fencePCJoins(joins, (ticket) => ticket.issuer === install) ? begin() : undefined) : begin();
+      if (started !== true) return started ?? error(503, "unavailable");
       try {
         await deps.retrySignOuts();
       } catch {
@@ -713,7 +722,10 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
   const revoke = /^\/admin\/accounts\/([^/]+)\/revoke$/.exec(pathname);
   if (method === "POST" && revoke) {
     const id = revoke[1];
-    const intents = deps.accounts.revoke(id, Date.now(), deps.pcJoin?.joins.activating(id));
+    const joins = deps.pcJoin;
+    const intents = joins ? await joins.joins.duringChange("home", id, async () =>
+      await fencePCJoins(joins, (ticket) => ticket.home === id, "withdraw") ? deps.accounts.revoke(id) : undefined) : deps.accounts.revoke(id);
+    if (intents === undefined) return error(502, "keys_unavailable");
     if (!intents) return error(404, "not_found");
     const installs = [...intents.keys()];
     deps.devices.forget(installs);
@@ -861,8 +873,12 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     if (!HASH.test(reset[1])) return error(400, "invalid");
     if (deps.pcJoin) {
       const joins = deps.pcJoin;
-      if (!(await joins.joins.resetKey(reset[1], () => fencePCJoins(joins,
-        (ticket) => ticket.issuer === reset[1] || ticket.applicant === reset[1])))) return error(502, "keys_unavailable");
+      const resetKey = await joins.joins.duringChange("install", reset[1], async () => {
+        if (!(await fencePCJoins(joins, (ticket) => ticket.issuer === reset[1] || ticket.applicant === reset[1]))) return false;
+        deps.devices.forget([reset[1]]);
+        return true;
+      });
+      if (!resetKey) return error(502, "keys_unavailable");
     } else deps.devices.forget([reset[1]]);
     await dropApprovals(deps, [reset[1]]);
     const home = deps.accounts.home(reset[1]);
@@ -875,11 +891,16 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     const install = unbind[1];
     if (!HASH.test(install)) return error(400, "invalid");
     const home = deps.accounts.home(install);
-    if (!home || !deps.accounts.startDeviceRemoval(install, home)) return error(404, "not_found");
-    if (await revokeAll(deps.admission, [install])) return error(502, "keys_unavailable");
-    deps.accounts.finishDeviceRemoval(install, home);
-    deps.devices.forget([install]);
-    await dropApprovals(deps, [install]);
+    if (!home) return error(404, "not_found");
+    if (deps.removeInstall) {
+      const result = await deps.removeInstall(home, install);
+      if (result !== "removed") return result === "not_found" ? error(404, "not_found") : error(502, "keys_unavailable");
+    } else {
+      if (await revokeAll(deps.admission, [install])) return error(502, "keys_unavailable");
+      deps.accounts.unbind(install);
+      deps.devices.forget([install]);
+      await dropApprovals(deps, [install]);
+    }
     await deps.signOut?.(home);
     return json({ install, home, revoked: true });
   }

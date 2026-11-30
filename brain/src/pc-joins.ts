@@ -32,7 +32,8 @@ export class PCJoins {
   }
 
   private readonly active = new Set<string>();
-  private readonly keyResets = new Set<string>();
+  private readonly changingInstalls = new Set<string>();
+  private readonly revokingHomes = new Set<string>();
 
   private rows(query: string, ...args: (string | number)[]): PCJoinTicket[] {
     return this.sql.exec(query, ...args).toArray() as unknown as PCJoinTicket[];
@@ -52,19 +53,20 @@ export class PCJoins {
   }
 
   issuerChanging(issuer: string, home: string): boolean {
-    return this.accounts.deviceRemovalPending(issuer) || this.keyResets.has(issuer) || this.accounts.inviteReplacing(home);
+    return this.accounts.deviceRemovalPending(issuer) || this.changingInstalls.has(issuer)
+      || this.revokingHomes.has(home) || this.accounts.inviteReplacing(home);
   }
 
-  async resetKey(install: string, fence: () => Promise<boolean>): Promise<boolean> {
-    if (this.keyResets.has(install)) return false;
-    this.keyResets.add(install);
-    try {
-      if (!(await fence())) return false;
-      this.devices.forget([install]);
-      return true;
-    } finally {
-      this.keyResets.delete(install);
-    }
+  bindingChanging(ticket: PCJoinTicket): boolean {
+    return this.revokingHomes.has(ticket.home) || (!!ticket.applicant && this.accounts.deviceRemovalPending(ticket.applicant));
+  }
+
+  async duringChange<T>(scope: "install" | "home", key: string, change: () => Promise<T>): Promise<T | undefined> {
+    const changing = scope === "install" ? this.changingInstalls : this.revokingHomes;
+    if (changing.has(key)) return undefined;
+    changing.add(key);
+    try { return await change(); }
+    finally { changing.delete(key); }
   }
 
   issuerLive(ticket: Pick<PCJoinTicket, "issuer" | "issuer_key" | "home">): boolean {
@@ -175,7 +177,7 @@ export class PCJoins {
 
   authorize(ticket: PCJoinTicket, grant: PCJoinGrant): PCJoinActivation | null {
     const { applicant } = ticket;
-    if (!applicant || this.keyResets.has(applicant) || !this.eligible(applicant) || this.issuerChanging(ticket.issuer, ticket.home) || this.state(ticket) !== "committing") return null;
+    if (!applicant || this.changingInstalls.has(applicant) || !this.eligible(applicant) || this.issuerChanging(ticket.issuer, ticket.home) || this.state(ticket) !== "committing") return null;
     const input = { join: ticket.id, applicant, issuer: ticket.issuer, home: ticket.home, expires: ticket.expires, grant };
     const authorized = this.sql.exec("UPDATE pc_join_tickets SET authorization = ? WHERE id = ? AND state = 'committing' AND authorization IS NULL RETURNING id",
       JSON.stringify(input), ticket.id).toArray().length > 0;
@@ -210,11 +212,6 @@ export class PCJoins {
 
   pending(): PCJoinTicket[] {
     return this.rows("SELECT * FROM pc_join_tickets WHERE state = 'committing'");
-  }
-
-  activating(home: string): string[] {
-    return this.rows("SELECT * FROM pc_join_tickets WHERE home = ? AND state = 'committing' AND authorization IS NOT NULL", home)
-      .flatMap((ticket) => ticket.applicant ? [ticket.applicant] : []);
   }
 
   committing(install: string): boolean {
