@@ -96,6 +96,9 @@ final class BrainLink {
     private var reviewable: [(id: String, run: String)] = []
     /// How long a request the socket dropped under waits for the next connection to say what became of it.
     var reconcileFor: Duration = .seconds(60)
+    typealias ReceiptTimeout = @MainActor @Sendable () -> Void
+    typealias ReceiptTimer = @MainActor @Sendable (Duration, @escaping ReceiptTimeout) -> Void
+    private let scheduleReceiptTimer: ReceiptTimer
 
     /// A request the brain knows by a client UUID. `frame` is the request itself, kept until the brain accepts it;
     /// `pending` while it waits for this connection's reservation; `lost` while a reconnect asks what became of it.
@@ -112,8 +115,14 @@ final class BrainLink {
         var dropped = false
     }
 
-    init(tools: NodeTools) {
+    init(tools: NodeTools, scheduleReceiptTimer: ReceiptTimer? = nil) {
         self.tools = tools
+        self.scheduleReceiptTimer = scheduleReceiptTimer ?? { delay, fire in
+            Task { @MainActor in
+                try? await Task.sleep(for: delay)
+                fire()
+            }
+        }
     }
 
     func start() {
@@ -285,9 +294,7 @@ final class BrainLink {
     /// so a request that hears neither `reserved` nor `accepted` in time asks for its status, as after a reconnect.
     private func expectReceipt(_ id: String) {
         let startedAt = sentAt[id]
-        let wait = receiptFor
-        Task { [weak self] in
-            try? await Task.sleep(for: wait)
+        scheduleReceiptTimer(receiptFor) { [weak self] in
             guard let self, sentAt[id] == startedAt, let receipt = receiptOf[id], receipt.run == nil, !receipt.lost, !receipt.stopping,
                   connected, receipts else { return }
             send(["type": "request.status", "request": receipt.request])
@@ -304,9 +311,7 @@ final class BrainLink {
     private func hold(_ id: String, _ message: [String: Any]) {
         held[id] = message
         let startedAt = sentAt[id]
-        let wait = holdFor
-        Task { [weak self] in
-            try? await Task.sleep(for: wait)
+        scheduleReceiptTimer(holdFor) { [weak self] in
             guard let self, held[id] != nil, sentAt[id] == startedAt else { return }
             settle(id, Self.notSentMessage)
         }
@@ -321,9 +326,7 @@ final class BrainLink {
         receipt.pending = false
         receiptOf[id] = receipt
         let startedAt = sentAt[id]
-        let wait = reconcileFor
-        Task { [weak self] in
-            try? await Task.sleep(for: wait)
+        scheduleReceiptTimer(reconcileFor) { [weak self] in
             guard let self, sentAt[id] == startedAt, let receipt = receiptOf[id], receipt.lost else { return }
             close(id, uncertain(receipt))
         }
