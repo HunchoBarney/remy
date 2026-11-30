@@ -62,7 +62,7 @@ Off by default (`REQUEST_RECEIPTS=on`). A node that proved its registered instal
 | `reserved` | The current connection holds a reservation but hasn't submitted it. |
 | `unsent` | A server-closed older connection reserved this exact UUID and never submitted it. |
 | `accepted` | Submission is durable and the request or its confirmation is still live. |
-| `completed` | The terminal outcome is `done`, `error` or `stopped`. If the client doesn't have the reply, show “Completed, reply unavailable.” |
+| `completed` | The terminal outcome is `done`, `error` or `stopped`. A completed submitted run has `reply_available:false`: the brain can’t re-send the reply. If the client doesn’t have it, show “Completed, reply unavailable.” |
 | `unknown` | No retained evidence, or acceptance without a verifiable terminal outcome. This includes an accepted run no longer live after a restart and a stopped run whose steps may already have gone out. Don't automatically retry. |
 
 `request.receipt` can include `run`, `outcome`, `result_acknowledged` and `stop_requested:true` when known. The brain keeps only metadata for 24 hours and at most 500 receipts per install in that home. Unknown includes an expired or missing reservation and a new reservation rejected at the cap. A reservation or receipt from a different install or home does not count.

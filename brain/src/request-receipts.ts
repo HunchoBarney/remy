@@ -19,6 +19,7 @@ export type ReceiptView = {
   state: "reserved" | "unsent" | "accepted" | "completed" | "unknown";
   run?: string;
   outcome?: ReceiptOutcome;
+  reply_available?: false;
   result_acknowledged?: boolean;
   stop_requested?: boolean;
 };
@@ -156,7 +157,7 @@ export class RequestReceipts {
   private view(receipt: Receipt, generation: number, active?: (run: string) => boolean): ReceiptView {
     const { run, outcome, stop_requested, acknowledged } = receipt;
     const stopped = stop_requested ? { stop_requested: true } : {};
-    if (outcome) return { state: "completed", outcome, ...(run ? { run, result_acknowledged: acknowledged === 1 } : {}), ...stopped };
+    if (outcome) return { state: "completed", outcome, ...(run ? { run, reply_available: false, result_acknowledged: acknowledged === 1 } : {}), ...stopped };
     if (run) return { state: !stop_requested && typeof active === "function" && active(run) ? "accepted" : "unknown", run, ...stopped };
     if (receipt.generation === generation) return { state: "reserved" };
     return { state: receipt.generation < generation ? "unsent" : "unknown" };

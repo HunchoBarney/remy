@@ -189,7 +189,7 @@ test("acceptance is private to the install and survives reconnect, restart and l
   await frame(resumed, "request.status", { request });
   assert.deepEqual(receipt(resumed), { type: "request.receipt", request, run, state: "unknown" });
   await frame(resumed, "request.stop", { request });
-  assert.deepEqual(receipt(resumed), { type: "request.receipt", request, run, state: "completed", outcome: "stopped", result_acknowledged: false, stop_requested: true });
+  assert.deepEqual(receipt(resumed), { type: "request.receipt", request, run, state: "completed", outcome: "stopped", reply_available: false, result_acknowledged: false, stop_requested: true });
   await frame(resumed, "request.result_ack", { request, run: "rr_" + crypto.randomUUID() });
   assert.equal(receipt(resumed).result_acknowledged, false);
   await frame(resumed, "request.result_ack", { request, run });
@@ -214,7 +214,7 @@ test("Stop during planning prevents the first model or node action", async (t) =
   await readingTools.promise;
   const run = receipt(ws).run;
   await frame(ws, "request.stop", { request });
-  assert.deepEqual(receipt(ws), { type: "request.receipt", request, run, state: "completed", outcome: "stopped", result_acknowledged: false, stop_requested: true });
+  assert.deepEqual(receipt(ws), { type: "request.receipt", request, run, state: "completed", outcome: "stopped", reply_available: false, result_acknowledged: false, stop_requested: true });
   ready.resolve();
   await drain();
   assert.equal(models(), 0);
@@ -295,6 +295,7 @@ test("a terminal receipt survives a lost reply and retains no request or answer 
   await frame(newSocket, "request.status", { request });
   assert.equal(receipt(newSocket).state, "completed");
   assert.equal(receipt(newSocket).outcome, "done");
+  assert.equal(receipt(newSocket).reply_available, false);
   const persisted = JSON.stringify(sql.exec("SELECT * FROM request_receipts WHERE id = ?", request).toArray());
   assert.doesNotMatch(persisted, /Private question|Private answer/);
   await drain();

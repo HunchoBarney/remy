@@ -114,9 +114,9 @@ test("Stop before submission is terminal with no reply; Stop before dispatch is 
   assert.equal(receipts.isStopped(run, now), true);
   assert.equal(receipts.dispatch(run, now), false);
   receipts.complete(run, "done", now);
-  assert.deepEqual(receipts.status(install, generation, accepted, active, now), { ...stopped, run, result_acknowledged: false });
+  assert.deepEqual(receipts.status(install, generation, accepted, active, now), { ...stopped, run, reply_available: false, result_acknowledged: false });
   receipts.acknowledge(install, generation, accepted, now);
-  assert.deepEqual(receipts.status(install, generation, accepted, active, now), { ...stopped, run, result_acknowledged: true });
+  assert.deepEqual(receipts.status(install, generation, accepted, active, now), { ...stopped, run, reply_available: false, result_acknowledged: true });
 });
 
 test("Stop after dispatch preserves uncertainty and keeps later dispatch and completion fenced", () => {
@@ -154,7 +154,7 @@ test("only the current owning installation can ACK a completed reply, and Stop c
   receipts.complete(run, "error", now);
   receipts.acknowledge(other, foreign, request, now);
   receipts.acknowledge(install, first, request, now);
-  const completed = { state: "completed", outcome: "error", run };
+  const completed = { state: "completed", outcome: "error", run, reply_available: false };
   assert.deepEqual(receipts.status(install, second, request, inactive, now), { ...completed, result_acknowledged: false });
   assert.equal(receipts.dispatch(run, now), false);
   receipts.acknowledge(install, second, request, now);
