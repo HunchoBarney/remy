@@ -252,7 +252,7 @@ function CursorTrail({ host }: { host: RefObject<HTMLElement | null> }) {
   useEffect(() => {
     const el = host.current;
     const canvas = canvasRef.current;
-    if (!el || !canvas) return;
+    if (!el || !canvas || canvas.getClientRects().length === 0) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
