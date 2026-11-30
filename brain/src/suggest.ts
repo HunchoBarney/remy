@@ -33,6 +33,8 @@ export interface Suggestion {
   source?: Message[];
   /** For an unanswered invite, the calendar event's id, which event.rsvp takes. */
   event?: string;
+  /** Opening it runs catchup.get, which says what each message wants and offers the actions that finish it. */
+  catchup?: true;
   /** What it's about, such as the pull request a review nudge is for. */
   related?: Related[];
 }
@@ -126,11 +128,13 @@ export function candidates(items: FeedItem[], now: number, timeZone: string): Ca
   }
   const pings = items.filter((item) => item.app === "slack" && item.kind === "mention").sort((a, b) => a.at - b.at);
   if (pings.length >= CATCHUP_MIN) {
-    const people = [...new Set(pings.map((item) => item.from?.name).filter(Boolean))];
+    const people = [...new Set(pings.map((item) => item.from?.name?.split(" ")[0]).filter((name): name is string => Boolean(name)))];
+    const names = people.length > 3 ? `${people.slice(0, 2).join(", ")} and ${people.length - 2} more` : people.length > 1 ? `${people.slice(0, -1).join(", ")} and ${people.at(-1)}` : people[0];
     add("slack.catchup", "slack", today, {
-      title: "Catch up on Slack", detail: `${pings.length} messages${people.length ? ` from ${people.length === 1 ? people[0] : `${people.length} people`}` : ""}`,
+      title: people.length > 1 ? `${people.length} people need you on Slack` : `${people[0] ?? "Someone"} needs you on Slack`,
+      ...(names ? { detail: names } : {}),
       why: `${pings.length} mentions and direct messages since ${localDay(pings[0].at, timeZone) === today ? clock(pings[0].at, timeZone) : weekday(pings[0].at, timeZone)}`,
-      offer: { label: "Catch me up", request: "Catch me up on my unread Slack mentions and direct messages: a short summary, the replies I owe and any deadlines in them. Offer to add the deadlines as tasks, and ask me before adding or sending anything." },
+      catchup: true,
       ...filled({ source: pings.slice(-SOURCE_MAX).flatMap((item) => said(item)) }),
     });
   }

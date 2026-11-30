@@ -9,6 +9,7 @@ import { type Execute, Feed, type FeedItem, type Kept, type Proof, replyRequest,
 import { Quick } from "./quick.ts";
 import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
+import { type Catchup, catchup } from "./catchup.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
 import { cloudLabel, pays, remoteConfirm, remoteYes, remoteYesHome, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
@@ -175,6 +176,7 @@ type Inbound =
   | { type: "suggestions.get"; id: string; shape?: number }
   | { type: "suggestion.act"; id: string; suggestion?: string; rule?: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number }
   | { type: "suggestion.feedback"; id: string; suggestion: string; less: "rule" | "kind" | null }
+  | { type: "catchup.get"; id: string; suggestion: string }
   | { type: "suggestions.settings"; id: string; on?: boolean; brief_at?: string; kinds?: Record<string, boolean>; unmute?: string | string[] }
   | { type: "devices.link"; id: string }
   | { type: "devices.list"; id: string }
@@ -254,7 +256,7 @@ const PRIVATE_CONFIRM = "A step needs your yes. Open Remy to see it.";
 const OPEN_WINDOW = new Set<string>([
   "history.get", "apps.list", "apps.catalog", "weather.get", "feed.get", "feed.draft", "feed.detail", "feed.mutes", "feed.unmute",
   "quick.pin", "quick.remove", "place.set", "confirm.answer", "memory.list", "memory.learning", "calendar.get", "calendar.show", "tasks.get",
-  "suggestions.get", "suggestion.act", "suggestion.feedback", "suggestions.settings", "devices.list",
+  "suggestions.get", "suggestion.act", "suggestion.feedback", "suggestions.settings", "catchup.get", "devices.list",
 ]);
 /** Window messages that add or take away a home's devices: only a socket that proved its device key, whatever DEVICE_KEYS says (L-1). */
 const KEYED_ALWAYS = new Set<string>(["devices.link", "devices.join.answer", "device.remove", "billing.open"]);
@@ -295,6 +297,10 @@ const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
 const DRAFTS_AT_ONCE = 10;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
+/** A catch-up is reused for this long when he opens the card again, so it costs one model call. */
+const CATCHUP_KEEP_MS = 30 * 60 * 1000;
+/** At most this many Slack messages go into one catch-up. */
+const CATCHUP_ITEMS = 12;
 const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -1500,6 +1506,7 @@ export class Home extends DurableObject<Env> {
       case "suggestion.act":
       case "suggestion.feedback":
       case "suggestions.settings":
+      case "catchup.get":
       case "devices.link":
       case "devices.list":
       case "device.remove":
@@ -1992,6 +1999,22 @@ export class Home extends DurableObject<Env> {
           if (message.action === "accept" && suggestion.offer) await this.answer(ws, message.id, suggestion.offer.request, [], "typed");
         } else return send({ type: "error", id: message.id, error: "Unknown action." });
         return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions() });
+      }
+      case "catchup.get": {
+        const suggestion = this.suggestions.get(String(message.suggestion ?? ""));
+        if (!suggestion?.catchup) return send({ type: "error", id: message.id, error: "That suggestion has gone." });
+        const kept = await this.ctx.storage.get<{ at: number; value: Catchup }>(`catchup:${suggestion.id}`);
+        if (kept && Date.now() - kept.at < CATCHUP_KEEP_MS) return send({ type: "catchup", id: message.id, suggestion: suggestion.id, ...kept.value });
+        const { apps, run } = await this.cloud(home);
+        if (!run) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
+        const now = Date.now();
+        const pings = (await this.feed.get(apps, run, undefined, timeZone, false, this.promiseReader(home))).items
+          .filter((item) => item.app === "slack" && item.kind === "mention").slice(0, CATCHUP_ITEMS);
+        const { events } = await this.calendar.get(apps, run, now, startOfDay(nextDay(localDay(now, timeZone), 15), timeZone), timeZone);
+        const { install } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
+        const value = await catchup(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, pings, events, now, timeZone);
+        await this.ctx.storage.put(`catchup:${suggestion.id}`, { at: now, value });
+        return send({ type: "catchup", id: message.id, suggestion: suggestion.id, ...value });
       }
       case "suggestion.feedback":
         this.suggestions.feedback(String(message.suggestion ?? ""), message.less ?? null);
