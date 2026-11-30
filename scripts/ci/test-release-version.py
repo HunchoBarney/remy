@@ -50,7 +50,10 @@ class ReleaseVersionTests(unittest.TestCase):
         if platform == self.mac:
             (platform / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": value}))
         else:
-            (platform / "pyproject.toml").write_text(f'[project]\nversion = "{value}"\n', encoding="utf-8")
+            (platform / "pyproject.toml").write_text(
+                f'[project]\nversion = "{value}"\n[tool.fixture]\nversion = "99.99.99"\n',
+                encoding="utf-8",
+            )
 
     def entry(self, platform, value):
         separator = "—" if platform == self.mac else "-"

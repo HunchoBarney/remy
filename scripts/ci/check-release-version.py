@@ -27,9 +27,10 @@ def version(platform, data):
     if platform == "mac":
         value = plistlib.loads(data.encode("utf-8")).get("CFBundleShortVersionString")
     else:
-        import tomllib
-
-        value = tomllib.loads(data).get("project", {}).get("version")
+        project = re.search(r"^[ \t]*\[project\][ \t]*(?:#.*)?$", data, re.M)
+        section = re.split(r"^[ \t]*\[", data[project.end():], maxsplit=1, flags=re.M)[0] if project else ""
+        match = re.search(rf"""^[ \t]*version[ \t]*=[ \t]*(["'])({VERSION})\1[ \t]*(?:\#.*)?$""", section, re.M)
+        value = match[2] if match else None
     if not isinstance(value, str) or not re.fullmatch(VERSION, value):
         raise ValueError(f"{PLATFORMS[platform][0]} needs a version in X.Y.Z format.")
     return value
@@ -77,7 +78,7 @@ def check(platform, base):
     newest = max((tuple(map(int, value.split("."))) for value in prior_versions), default=None)
     if newest is not None and tuple(map(int, current.split("."))) <= newest:
         raise ValueError(f"{platform} version {current} moves backwards from {'.'.join(map(str, newest))}.")
-    print(f"{platform}: {current} has a matching changelog entry and is unused.")
+    return current
 
 
 def main():
@@ -92,11 +93,12 @@ def main():
         if args.mode == "pr":
             base = git("rev-parse", "--verify", "--end-of-options", f"{args.base}^{{commit}}")
             for platform in PLATFORMS:
-                check(platform, base)
+                if current := check(platform, base):
+                    print(f"{platform}: {current} has a matching changelog entry and is unused.")
         else:
             if git("status", "--porcelain", "--untracked-files=all"):
                 raise ValueError("A release build requires a clean Git worktree. Commit the release inputs first.")
-            check(args.platform, None)
+            print(check(args.platform, None))
     except (ValueError, OSError, plistlib.InvalidFileException) as error:
         print(f"Release version check: {error}", file=sys.stderr)
         return 1

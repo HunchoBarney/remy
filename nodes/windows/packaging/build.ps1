@@ -37,15 +37,15 @@ function Run($exe, [string[]]$arguments) {
 }
 function Sha256($path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() }
 
-$Version = (Select-String -Path (Join-Path $Root "pyproject.toml") -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+)"').Matches[0].Groups[1].Value
+if ($Channel -eq "beta") {
+    $Version = (Run uv @("run", "--no-project", "--python", ">=3.12,<3.14", "python", "-I", "-B",
+                         (Join-Path $Root "../../scripts/ci/check-release-version.py"), "release", "win")).Trim()
+} else {
+    $Version = (Select-String -Path (Join-Path $Root "pyproject.toml") -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+)"').Matches[0].Groups[1].Value
+}
 $Commit = (Run git @("-C", $Root, "rev-parse", "HEAD")).Trim()
 $Tag = "win-v$Version"
 $TagRef = "refs/tags/$Tag"
-
-if ($Channel -eq "beta") {
-    Run uv @("run", "--no-project", "--python", ">=3.12,<3.14", "python", "-I", "-B",
-             (Join-Path $Root "../../scripts/ci/check-release-version.py"), "release", "win")
-}
 
 Step "Remy for Windows $Version ($Channel, $Commit)"
 
