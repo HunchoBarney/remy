@@ -109,15 +109,13 @@ def test_home_displays_unsaved_autostart_without_triggering_another_write(home):
     assert toggled == [False]
 
 
-def test_sources_are_separate_from_restart_and_cleared_with_the_voice_answer(home, monkeypatch):
+def test_sources_are_cleared_with_the_voice_answer(home, monkeypatch):
     from PySide6.QtCore import QDateTime
     from PySide6.QtGui import QDesktopServices
     from remy_windows.voice.recovery import VoiceAnswer, VoiceSource
 
     opened = []
     monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
-    home.set_update("0.2.0", "Synthetic release note.", lambda: pytest.fail("restarted"))
-    home.update_source.click()
     answer = VoiceAnswer("According to example.org, the update is available.",
                          (VoiceSource("example.org", "https://example.org/read",
                                       QDateTime.currentMSecsSinceEpoch()),))
@@ -128,7 +126,30 @@ def test_sources_are_separate_from_restart_and_cleared_with_the_voice_answer(hom
     source.click()
     home.set_voice_answer(None)
     assert not home.voice_answer.isVisible() and home.answer_sources.count() == 0
-    assert opened == [config.UPDATE_MANIFEST, "https://example.org/read"]
+    assert opened == ["https://example.org/read"]
+
+
+def test_ready_update_has_one_action_even_after_recovery(home, monkeypatch):
+    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtWidgets import QPushButton
+    from remy_windows import ui
+
+    actions = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: actions.append(url.toString()))
+    monkeypatch.setattr(ui, "input_is_from_person", lambda: True)
+
+    def visible_actions():
+        return [b for b in home.update_banner.findChildren(QPushButton) if b.isVisible()]
+
+    home.set_update("0.2.0", "A note.")
+    assert [b.text() for b in visible_actions()] == ["Download"]
+    visible_actions()[0].click()
+    home.set_update("0.2.0", "A note.", detail="The update didn't finish.", retry=lambda: None)
+    assert [b.text() for b in visible_actions()] == ["Try again", "Download from heyremy.net"]
+    home.set_update("0.2.0", "A note.", restart=lambda: actions.append("restart"))
+    assert [b.text() for b in visible_actions()] == ["Restart to update"]
+    visible_actions()[0].click()
+    assert actions == [config.UPDATE_PAGE, "restart"]
 
 
 def test_unset_pc_id_is_hidden_and_failed_updates_offer_exactly_two_actions(home, monkeypatch):
@@ -145,7 +166,7 @@ def test_unset_pc_id_is_hidden_and_failed_updates_offer_exactly_two_actions(home
         "Try again", "Download from heyremy.net",
     ]
     home.update_action.click()
-    home.update_source.click()
+    home.update_fallback.click()
     assert actions == ["retry", config.UPDATE_PAGE]
 
 
