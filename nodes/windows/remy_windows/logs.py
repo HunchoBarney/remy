@@ -26,11 +26,11 @@ def log_dir() -> Path:
     return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Remy" / "logs"
 
 
-def setup(level: int = logging.INFO, to_file: bool = True) -> None:
+def setup(level: int = logging.INFO, to_file: bool = True, *, directory: Path | None = None) -> None:
     # pythonw (the installed Remy.exe) has no stderr.
     handlers: list[logging.Handler] = [logging.StreamHandler()] if sys.stderr else []
     if to_file:
-        directory = log_dir()
+        directory = log_dir() if directory is None else directory
         directory.mkdir(parents=True, exist_ok=True)
         handlers.append(logging.handlers.RotatingFileHandler(directory / "node.log", maxBytes=1_000_000,
                                                              backupCount=3, encoding="utf-8"))

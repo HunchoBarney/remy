@@ -18,14 +18,20 @@ flowchart LR
 
 1. `scripts/release/bump-version.sh patch --message "- …"` raises
    `CFBundleShortVersionString`, adds one to `CFBundleVersion` (the number
-   Sparkle compares) and writes `release-notes/<version>.md`. Commit both.
-   Bump the build on every republish, even of the same version.
-2. `make dmg` builds `build/Remy.app` with the hardened runtime, packs
+   Sparkle compares) and writes `release-notes/<version>.md`. Add a dated
+   `## X.Y.Z — YYYY-MM-DD` entry to [CHANGELOG.md](CHANGELOG.md) with what's
+   new, fixed and still broken, and the PRs. Commit those changes. Use a new
+   patch version and build number for every build that reaches a tester.
+2. `make release` (an alias for `make dmg`) checks the clean checkout, changelog
+   and local and origin tags, then builds `build/Remy.app` with the hardened runtime, packs
    `build/Remy-<version>.dmg` (create-dmg's drag-to-Applications window,
    pinned in `scripts/release/dmg`), signs, mounts and verifies it, then runs
    `scripts/release/notarize.sh`. The dSYM stays at
    `build/Remy-<version>-<build>.dSYM` to symbolicate crash reports; keep it.
-3. `make publish-update` signs the DMG and the appcast with the EdDSA key,
+3. Tag the exact commit you built as `mac-vX.Y.Z` and push the tag before
+   sharing it. `make install` runs the same preflight for a new owner build.
+   Use `make app` for development builds you won't share or install for the owner.
+4. `make publish-update` signs the DMG and the appcast with the EdDSA key,
    uploads the DMG to R2, checks the public URL serves every byte, uploads
    the signed appcast, and deletes archives the appcast no longer lists (it
    keeps 5). The key comes from the login Keychain through
