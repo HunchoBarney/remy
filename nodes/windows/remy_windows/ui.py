@@ -175,11 +175,11 @@ class PersonOnly(QWidget):
 
 
 class DitherCard(QFrame):
-    def __init__(self, appearance: theme.Appearance, radius: float, **kwargs):
+    def __init__(self, appearance: theme.Appearance, radius: float, *, band: str = "card", **kwargs):
         super().__init__(**kwargs)
         self.appearance = appearance
         self.radius = radius
-        self.dark_override: bool | None = None
+        self.band = band
         appearance.changed.connect(self.update)
 
     def paintEvent(self, event) -> None:
@@ -192,8 +192,7 @@ class DitherCard(QFrame):
         path = QPainterPath()
         path.addRoundedRect(rect, self.radius - 1, self.radius - 1)
         painter.setClipPath(path)
-        dark = theme.dark() if self.dark_override is None else self.dark_override
-        theme.paint_dither(painter, rect, dark, card=True)
+        theme.paint_dither(painter, rect, theme.dark(), band=self.band)
 
 
 def _plain(text: str, name: str, font: QFont) -> QLabel:
@@ -254,7 +253,8 @@ class PromptWindow(PersonOnly):
         self._tap_only = tap_only
         self.shown_at: float | None = None
         self.slot = slot
-        self.card = card = DitherCard(appearance or theme.Appearance(), 18, parent=self, objectName="card")
+        self.card = card = DitherCard(appearance or theme.Appearance(), 18, band="dialog", parent=self,
+                                      objectName="card")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(16, 12, 16, 20)
         outer.addWidget(card)
@@ -313,9 +313,9 @@ class PromptWindow(PersonOnly):
         self.setStyleSheet(
             f"#card {{ background: {palette.raised}; border: 1px solid {palette.line}; border-radius: 18px; }}"
             f"QLabel {{ color: {palette.fg}; background: transparent; border: none; }}"
-            f"#eyebrow, #hint {{ color: {palette.fg2}; }}"
+            f"#hint {{ color: {palette.fg2}; }}"
             f"#tag {{ background: {tag_fill.name()}; color: {tag_text.name()}; border-radius: 9px; padding: 0 8px; }}"
-            f"#ntag {{ color: {palette.fg2}; border: 1px solid {palette.line2}; border-radius: 9px; padding: 0 7px; }}"
+            f"#ntag {{ color: {palette.fg}; border: 1px solid {palette.line2}; border-radius: 9px; padding: 0 7px; }}"
             f"#fingerprint {{ background: {palette.sunken}; border-radius: 12px; padding: 10px; }}"
             f"#yes, #no {{ padding: 8px 22px; border-radius: 16px; }}"
             f"#yes {{ background: {palette.btn}; color: {palette.btn_fg}; }}"
@@ -501,12 +501,12 @@ class HomeWindow(QWidget):
         title = QLabel("Remy", objectName="title")
         title.setFont(theme.heading_font(19))
         titles.addWidget(title)
-        titles.addWidget(QLabel(f"for Windows · {version}", objectName="muted"))
+        titles.addWidget(QLabel(f"for Windows · {version}"))
         header.addLayout(titles, 1)
         layout.addLayout(header)
         layout.addSpacing(4)
 
-        card = QWidget()
+        card = QFrame(objectName="card")
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(18, 16, 18, 16)
         card_layout.setSpacing(6)
@@ -598,7 +598,7 @@ class HomeWindow(QWidget):
         self._ticker = QTimer(self, interval=1000)
         self._ticker.timeout.connect(self._tick)
 
-        self.update_banner = DitherCard(self.appearance, 14, objectName="updateBanner")
+        self.update_banner = QFrame(objectName="updateBanner")
         update_layout = QVBoxLayout(self.update_banner)
         update_layout.setContentsMargins(16, 12, 12, 12)
         update_layout.setSpacing(2)
@@ -735,7 +735,6 @@ class HomeWindow(QWidget):
 
     def _restyle_update(self) -> None:
         dark = theme.taskbar_dark()
-        self.update_banner.dark_override = dark
         p = theme.DARK if dark else theme.LIGHT
         ink, paper = theme.DARK.bg, theme.PAPER
         self.update_mark.setPixmap(theme.mark_pixmap(18, dark))
@@ -743,23 +742,24 @@ class HomeWindow(QWidget):
             f"QFrame#updateBanner {{ background: {p.bg}; border: 1px solid {p.line}; border-radius: 14px; }}"
             f"QLabel {{ color: {paper if dark else ink}; }}"
             f"QPushButton {{ background: {paper if dark else ink}; color: {ink if dark else paper}; }}"
-            f"QPushButton:disabled {{ background: {p.sunken}; color: {p.fg3}; }}")
+            f"QPushButton:disabled {{ background: {p.sunken}; color: {p.fg2}; }}")
 
     def _restyle(self, *_scheme) -> None:
         p = self.palette_ = theme.current()
         self.mark.setPixmap(theme.mark_pixmap(40, p.dark))
         self.setStyleSheet(
             f"QLabel {{ color: {p.fg}; background: transparent; }}"
-            f"QLabel#muted, QLabel#label {{ color: {p.fg2}; }} QLabel#faint {{ color: {p.fg3}; }}"
+            f"QLabel#muted, QLabel#label, QLabel#faint {{ color: {p.fg2}; }}"
             f"QLabel#warn {{ color: {p.danger}; }}"
             f"QFrame#card {{ background: {p.raised}; border: 1px solid {p.line}; border-radius: 14px; }}"
             f"QLabel#securityCode, QLabel#code {{ background: {p.sunken}; border-radius: 12px; padding: 10px; }}"
             f"QLineEdit {{ background: {p.raised}; color: {p.fg}; border: 1px solid {p.line2}; border-radius: 10px;"
-            f" padding: 8px 12px; font-size: 13pt; letter-spacing: 2px; selection-background-color: {theme.BLUE}; }}"
-            f"QLineEdit:focus {{ border-color: {theme.BLUE}; }} QLineEdit:disabled {{ color: {p.fg3}; }}"
+            f" padding: 8px 12px; font-size: 13pt; letter-spacing: 2px; placeholder-text-color: {p.fg2};"
+            f" selection-background-color: {p.btn}; selection-color: {p.btn_fg}; }}"
+            f"QLineEdit:focus {{ border-color: {theme.BLUE}; }} QLineEdit:disabled {{ color: {p.fg2}; }}"
             f"QPushButton {{ background: {p.btn}; color: {p.btn_fg}; border: none; border-radius: 14px;"
             f" padding: 7px 18px; font-weight: 600; }}"
-            f"QPushButton:disabled {{ background: {p.sunken}; color: {p.fg3}; }}"
+            f"QPushButton:disabled {{ background: {p.sunken}; color: {p.fg2}; }}"
             f"QPushButton#quiet, QPushButton#small {{ background: transparent; color: {p.fg};"
             f" border: 1px solid {p.line2}; }}"
             f"QPushButton#quiet:hover, QPushButton#small:hover {{ background: {p.sunken}; }}"
@@ -1150,7 +1150,7 @@ class Switch(QCheckBox):
         p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QColor(p.fg if self.isEnabled() else p.fg3))
+        painter.setPen(QColor(p.fg if self.isEnabled() else p.fg2))
         painter.drawText(QRectF(0, 0, self.width() - 52, self.height()),
                          Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
         track = QRectF(self.width() - 40, (self.height() - 22) / 2, 38, 22)

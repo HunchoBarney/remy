@@ -367,13 +367,13 @@ def _dither_image(dark_mode: bool) -> QImage:
         return QImage()
 
 
-@lru_cache(maxsize=4)
-def _dither_band(dark_mode: bool, card: bool) -> QImage:
+@lru_cache(maxsize=6)
+def _dither_band(dark_mode: bool, band: str) -> QImage:
     source = _dither_image(dark_mode)
     if source.isNull():
         return source
-    height, full, end = (220, 24, 200) if card else (340, 100, 320)
-    image = source.copy(0, 0, source.width(), height)
+    full, end = {"header": (48, 166), "dialog": (8, 44), "card": (2, 12)}[band]
+    image = source.copy(0, 0, source.width(), end)
     tint = QColor(0, 0, 0)
     tint.setAlphaF(0.26 if dark_mode else 0.36)
     mask = QLinearGradient(0, 0, 0, end)
@@ -387,8 +387,8 @@ def _dither_band(dark_mode: bool, card: bool) -> QImage:
     return image
 
 
-def paint_dither(painter: QPainter, rect: QRectF, dark_mode: bool, *, card: bool = False) -> None:
-    image = _dither_band(dark_mode, card)
+def paint_dither(painter: QPainter, rect: QRectF, dark_mode: bool, *, band: str = "header") -> None:
+    image = _dither_band(dark_mode, band)
     width, height = min(rect.width(), image.width()), min(rect.height(), image.height())
     if width <= 0 or height <= 0:
         return
