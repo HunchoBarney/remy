@@ -386,11 +386,14 @@ final class NodeTools {
     /// Asks before a step only the person can approve, such as a send or a
     /// delete: the first call returns the question and its token, and the
     /// same step with that token as `approval` goes ahead once, after the
-    /// person's own yes on this Mac for this run.
+    /// person's own yes on this Mac for this run. A replay that asks something else instead (the send changed route, say)
+    /// drops the question its yes was for, so the new question is the only one open and his next yes counts.
     func confirm(_ question: String, step: String, approval: String?, tier: LocalConsent.Tier = .spoken) -> NodeResult? {
         if consent.approves(approval, question: question, step: step, run: run?.id, tier: tier) { return nil }
         asked = true
-        return NodeResult(ok: false, consent: question, consentToken: consent.ask(question, step: step, by: run?.id, tier: tier), consentTier: tier.rawValue)
+        let token = consent.ask(question, step: step, by: run?.id, tier: tier)
+        if approval != token { consent.drop(approval) }
+        return NodeResult(ok: false, consent: question, consentToken: token, consentTier: tier.rawValue)
     }
 
     /// The owner's line (KAR-353, 11-30): a tap only for paying, deleting, and account or security changes. A press
@@ -405,11 +408,11 @@ final class NodeTools {
         return !found.isEmpty && found.isSubset(of: [.send, .call]) ? .spoken : .tap
     }
 
-    /// A phone question's tier from what PhoneSafety found on the screen: a payment, delete or sign-in approval takes a
-    /// tap whatever the button says; otherwise only a button whose label names nothing but a send or post (or Return
-    /// after typing a message or on a post) can take a spoken yes.
+    /// A phone question's tier from what PhoneSafety found on the screen: a payment or sign-in approval takes a tap
+    /// whatever the button says; otherwise only a button whose label names nothing but a send or post (or Return after
+    /// typing a message or on a post) can take a spoken yes, so Send in a chat that mentions deleting stays spoken.
     static func phoneTier(_ question: String) -> LocalConsent.Tier {
-        if ["a payment or order", "a delete", "a sign-in approval"].contains(where: question.contains) { return .tap }
+        if ["a payment or order", "a sign-in approval"].contains(where: question.contains) { return .tap }
         if question.hasPrefix("Press Return to send") || question.hasPrefix("Tap what looks like Send") { return .spoken }
         if question.hasPrefix("Press Return on your iPhone"), question.hasSuffix("showing a post?") { return .spoken }
         guard let open = question.firstIndex(of: "\u{201C}"), let close = question[open...].firstIndex(of: "\u{201D}") else { return .tap }

@@ -142,6 +142,19 @@ final class LocalConsentTests: XCTestCase {
     }
 
     /// JARA-164 R3: a batch refused for asking two things leaves no question open, so his next yes still counts.
+    /// #297 review: his yes replays the send, the send changes route and asks its own question; that question is the only
+    /// one open, so his next yes counts.
+    func testAReplayThatAsksSomethingElseLeavesOneQuestion() throws {
+        let consent = LocalConsent()
+        let tools = NodeTools(consent: consent)
+        let first = try XCTUnwrap(tools.confirm(send, step: "script|+15035550142|hi", approval: nil)?.consentToken)
+        let window = "Send “hi” to Sam, one-on-one, in Messages?"
+        let second = try XCTUnwrap(tools.confirm(window, step: "window|Sam|false|false|hi", approval: first)?.consentToken)
+        XCTAssertNotEqual(first, second)
+        consent.heard("yes", run: "yes-run")
+        XCTAssertTrue(consent.approves(second, question: window, step: "window|Sam|false|false|hi", run: "yes-run"))
+    }
+
     func testADroppedQuestionLeavesTheOtherApprovable() {
         let consent = LocalConsent()
         consent.drop(consent.ask(send, step: "click|42|Send again"))
