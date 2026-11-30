@@ -8,10 +8,10 @@
 # (fetch-sparkle-tools.sh). r2.sh uploads with the R2 token or the pinned
 # wrangler.
 #
-#   make dmg && make publish-update
+#   make dmg, annotate and push the release tag, then make publish-update.
 #
-# 1. Checks the DMG holds the version Info.plist names, with the same
-#    SUPublicEDKey and SUFeedURL, then signs the DMG (EdDSA).
+# 1. Verifies the signed beta DMG against the annotated origin tag and
+#    checks the mounted app's version, SUPublicEDKey and SUFeedURL.
 # 2. Fetches the live appcast, adds this release with its notes from
 #    release-notes/<version>.md, keeps the newest $REMY_UPDATES_KEEP, and
 #    signs the whole feed (Info.plist sets SURequireSignedFeed).
@@ -19,12 +19,12 @@
 #    the appcast, then deletes archives the appcast no longer lists.
 set -euo pipefail
 
-DMG="$1"
+source_dmg="$1"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 here="$root/scripts/release"
 source "$here/config.sh"
 
-[ -f "$DMG" ] || { echo "publish-update: no DMG at $DMG" >&2; exit 1; }
+[ -f "$source_dmg" ] || { echo "publish-update: no DMG at $source_dmg" >&2; exit 1; }
 plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$root/Info.plist"; }
 version="$(plist CFBundleShortVersionString)"
 build="$(plist CFBundleVersion)"
@@ -37,11 +37,29 @@ notes="$root/release-notes/$version.md"
 if grep -q 'TODO' "$notes"; then echo "publish-update: $notes still has a TODO" >&2; exit 1; fi
 
 source "$here/detach.sh"
-mount="$(mktemp -d)"
+umask 077
 work="$(mktemp -d)"
-trap 'rm -rf "$work"; detach_volume "$mount" && rm -rf "$mount"' EXIT
+mount="$work/mount"
+trap 'detach_volume "$mount" && rm -rf "$work"' EXIT
+mkdir "$mount"
+DMG="$work/update.dmg"
+cp -- "$source_dmg" "$DMG"
+
+codesign --verify --strict "$DMG"
+dmg_signature="$(codesign -dvv "$DMG" 2>&1)"
+grep -E '^Authority=.+' <<<"$dmg_signature" >/dev/null || {
+    echo "publish-update: the DMG needs a certificate signature" >&2; exit 1; }
 hdiutil attach -nobrowse -readonly -noautoopen -quiet -mountpoint "$mount" "$DMG"
-app="$(find "$mount" -maxdepth 1 -name '*.app' -print -quit)"
+app="$mount/Remy.app"
+[ -d "$app" ] && [ ! -L "$app" ] || {
+    echo "publish-update: the DMG must contain Remy.app" >&2; exit 1; }
+codesign --verify --deep --strict -R='identifier "com.karanvirkang.remy"' "$app"
+app_signature="$(codesign -dvv "$app" 2>&1)"
+grep -E '^Authority=.+' <<<"$app_signature" >/dev/null || {
+    echo "publish-update: Remy.app needs a certificate signature" >&2; exit 1; }
+grep -E '^CodeDirectory .*flags=[^[:space:]]*\(([^)]*,)?runtime[,)]' <<<"$app_signature" >/dev/null || {
+    echo "publish-update: Remy.app needs the hardened runtime" >&2; exit 1; }
+python3 -I -B "$root/../../scripts/ci/check-release-version.py" publish mac "$app/Contents/Info.plist" "$DMG"
 inside() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Contents/Info.plist"; }
 [ "$(inside CFBundleVersion)" = "$build" ] && [ "$(inside CFBundleShortVersionString)" = "$version" ] || {
     echo "publish-update: the DMG holds $(inside CFBundleShortVersionString) ($(inside CFBundleVersion)), Info.plist says $version ($build)" >&2; exit 1; }

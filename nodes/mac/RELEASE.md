@@ -23,15 +23,23 @@ flowchart LR
    new, fixed and still broken, and the PRs. Commit those changes. Use a new
    patch version and build number for every build that reaches a tester.
 2. `make release` (an alias for `make dmg`) checks the clean checkout, changelog
-   and local and origin tags, then builds `build/Remy.app` with the hardened runtime, packs
+   and local and origin tags, then builds `build/release/Remy.app` with the
+   hardened runtime. Its signed Info.plist records the beta channel and full
+   build commit. It packs
    `build/Remy-<version>.dmg` (create-dmg's drag-to-Applications window,
    pinned in `scripts/release/dmg`), signs, mounts and verifies it, then runs
    `scripts/release/notarize.sh`. The dSYM stays at
    `build/Remy-<version>-<build>.dSYM` to symbolicate crash reports; keep it.
-3. Tag the exact commit you built as `mac-vX.Y.Z` and push the tag before
-   sharing it. `make install` runs the same preflight for a new owner build.
-   Use `make app` for development builds you won't share or install for the owner.
-4. `make publish-update` signs the DMG and the appcast with the EdDSA key,
+3. Annotate the exact build commit as `mac-vX.Y.Z` and push the tag before
+   sharing it. Put the line `DMG SHA-256: <64 lowercase hex characters>` in
+   the tag message, using the final digest printed after notarization. Never
+   rebuild or swap the DMG under an existing tag. `make app` puts development
+   builds in `build/Remy.app` without the beta stamp. `make install` runs
+   the same version preflight for a new owner build.
+4. Before reading any update keys, `make publish-update` requires the
+   certificate-signed, hardened beta artifact and checks its version, build,
+   changelog and exact DMG digest against that annotated tag on origin. Then it
+   signs those verified bytes and the appcast with the EdDSA key,
    uploads the DMG to R2, checks the public URL serves every byte, uploads
    the signed appcast, and deletes archives the appcast no longer lists (it
    keeps 5). The key comes from the login Keychain through
@@ -47,7 +55,7 @@ Before installing a hardened build, run its self-check. It never asks for a
 permission and prints counts only:
 
 ```sh
-open -n -W --stdout /tmp/remy-check.txt --stderr /tmp/remy-check.txt build/Remy.app --args --release-check
+open -n -W --stdout /tmp/remy-check.txt --stderr /tmp/remy-check.txt build/release/Remy.app --args --release-check
 cat /tmp/remy-check.txt
 ```
 
@@ -126,6 +134,7 @@ needed: Remy ships as a DMG, not a pkg, and uses no restricted entitlement.
    the `remy-notary` profile.
 2. `scripts/release/bump-version.sh patch --message "- Signed by Apple"`.
 3. `make dmg`: build, sign, notarize, staple, then Gatekeeper's verdict.
+   Annotate and push the release tag with the final DMG digest as above.
 4. `make publish-update`. Installed beta builds update to it with their
    permissions asked once more (the signature changed), then keep them.
 

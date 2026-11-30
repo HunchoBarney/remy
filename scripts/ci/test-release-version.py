@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 import plistlib
 import shutil
@@ -46,9 +47,11 @@ class ReleaseVersionTests(unittest.TestCase):
         self.git("commit", "-qm", "Release fixture")
         return self.git("rev-parse", "HEAD")
 
-    def set_version(self, platform, value):
+    def set_version(self, platform, value, build="7"):
         if platform == self.mac:
-            (platform / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": value}))
+            (platform / "Info.plist").write_bytes(plistlib.dumps({
+                "CFBundleShortVersionString": value, "CFBundleVersion": build,
+            }))
         else:
             (platform / "pyproject.toml").write_text(
                 f'[project]\nversion = "{value}"\n[tool.fixture]\nversion = "99.99.99"\n',
@@ -118,6 +121,94 @@ class ReleaseVersionTests(unittest.TestCase):
         self.run_guard("release", "mac")
         self.git("push", "origin", "HEAD:refs/tags/mac-v0.1.4")
         self.run_guard("release", "mac", error="mac-v0.1.4 already exists")
+
+
+    def publish_fixture(self, dated=True):
+        self.set_version(self.mac, "0.1.4", build="8")
+        if dated:
+            self.entry(self.mac, "0.1.4")
+        commit = self.commit()
+        bundle = plistlib.loads((self.mac / "Info.plist").read_bytes())
+        bundle.update(RemyReleaseChannel="beta", RemyBuildCommit=commit)
+        self.app_plist = self.root.parent / "Mounted-Info.plist"
+        self.app_plist.write_bytes(plistlib.dumps(bundle, fmt=plistlib.FMT_BINARY))
+        self.dmg = self.root.parent / "Remy-0.1.4.dmg"
+        self.dmg.write_bytes(b"Fixture DMG bytes")
+        return commit, bundle
+
+    def tag_publish_fixture(self, commit, version="0.1.4"):
+        tag = f"mac-v{version}"
+        digest = hashlib.sha256(self.dmg.read_bytes()).hexdigest()
+        self.git("tag", "-a", tag, commit, "-m", f"DMG SHA-256: {digest}")
+        self.git("push", "origin", f"refs/tags/{tag}")
+        self.git("tag", "-d", tag)
+
+    def publish(self, error=None):
+        self.run_guard("publish", "mac", str(self.app_plist), str(self.dmg), error=error)
+
+    def test_publish_accepts_only_the_bytes_of_the_origin_release(self):
+        commit, _ = self.publish_fixture()
+        self.tag_publish_fixture(commit)
+        self.publish()
+        self.dmg.write_bytes(b"Different DMG bytes at the same path")
+        self.publish(error="DMG SHA-256 must match")
+
+    def test_publish_requires_one_digest_in_the_tag(self):
+        commit, _ = self.publish_fixture()
+        digest = hashlib.sha256(self.dmg.read_bytes()).hexdigest()
+        self.git("tag", "-a", "mac-v0.1.4", commit, "-m", f"DMG SHA-256: {digest}", "-m", f"DMG SHA-256: {digest}")
+        self.git("push", "origin", "refs/tags/mac-v0.1.4")
+        self.publish(error="must match the single digest")
+
+    def test_publish_refuses_dev_and_unstamped_apps_even_if_renamed(self):
+        _, bundle = self.publish_fixture()
+        for channel in ("dev", None):
+            with self.subTest(channel=channel):
+                if channel is None:
+                    del bundle["RemyReleaseChannel"]
+                else:
+                    bundle["RemyReleaseChannel"] = channel
+                self.app_plist.write_bytes(plistlib.dumps(bundle))
+                self.publish(error="not a beta release build")
+
+    def test_publish_refuses_a_short_build_commit(self):
+        _, bundle = self.publish_fixture()
+        bundle["RemyBuildCommit"] = "1234567"
+        self.app_plist.write_bytes(plistlib.dumps(bundle))
+        self.publish(error="missing its full build commit")
+
+    def test_publish_refuses_a_tag_found_only_locally(self):
+        commit, _ = self.publish_fixture()
+        self.git("tag", "-a", "mac-v0.1.4", commit, "-m", "Local fixture tag")
+        self.publish(error="requires an annotated mac-v0.1.4 tag on origin")
+
+    def test_publish_refuses_a_lightweight_origin_tag(self):
+        self.publish_fixture()
+        self.git("push", "origin", "HEAD:refs/tags/mac-v0.1.4")
+        self.publish(error="requires an annotated mac-v0.1.4 tag on origin")
+
+    def test_publish_refuses_an_origin_tag_at_another_commit(self):
+        self.publish_fixture()
+        self.tag_publish_fixture(self.base)
+        self.publish(error="tag does not point to the app's build commit")
+
+    def test_publish_refuses_wrong_version_or_build_at_the_tag(self):
+        commit, bundle = self.publish_fixture()
+        self.tag_publish_fixture(commit)
+        bundle["CFBundleVersion"] = "9"
+        self.app_plist.write_bytes(plistlib.dumps(bundle))
+        self.publish(error="version and build must match")
+        bundle.update(CFBundleVersion="8", CFBundleShortVersionString="0.1.5")
+        self.app_plist.write_bytes(plistlib.dumps(bundle))
+        self.tag_publish_fixture(commit, version="0.1.5")
+        self.publish(error="version and build must match")
+
+    def test_publish_requires_the_dated_entry_at_the_tagged_commit(self):
+        commit, _ = self.publish_fixture(dated=False)
+        self.entry(self.mac, "0.1.4")
+        self.commit()
+        self.tag_publish_fixture(commit)
+        self.publish(error="must contain exactly one dated nodes/mac/CHANGELOG.md entry")
 
 
 if __name__ == "__main__":
