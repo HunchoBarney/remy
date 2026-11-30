@@ -203,7 +203,7 @@ test("KAR-353: installed build 6 keeps AX typing, Messages consent and unknown w
     const first = sent.findLast((frame) => frame.type === "confirm");
     assert.equal(replies(sent).at(-1).state, "confirm");
     assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
-    assert.equal(calls.at(-1).args.derived, false);
+    assert.equal(Object.hasOwn(calls.at(-1).args, "derived"), false);
     await say("legacy-voice", "Yes, go ahead", "voice", { final: true, quiet: true });
     await settle(() => replies(sent).some((reply) => reply.id === "legacy-voice"));
     const second = sent.findLast((frame) => frame.type === "confirm");
@@ -218,7 +218,7 @@ test("KAR-353: installed build 6 keeps AX typing, Messages consent and unknown w
     assert.equal(sent.findLast((frame) => frame.type === "error").error, "confirmation_changed");
     await answer(second.id, "good-tap", true);
     assert.equal(calls.at(-1).args.approval, "legacy-3");
-    assert.equal(calls.at(-1).args.derived, false);
+    assert.equal(Object.hasOwn(calls.at(-1).args, "derived"), false);
     await answer(second.id, "good-tap");
     assert.equal(calls.length, 5);
     assert.equal(delivered, 1);
@@ -291,8 +291,7 @@ test("KAR-353: clipboard text and a prior turn's read both require spoken approv
       if (frame.type !== "call") return;
       calls.push(frame);
       const answer = frame.tool === "clipboard_read" ? { ok: true, text: "A copied code phrase" }
-        : frame.args.derived === true ? { ok: false, consent: "Send “A copied code phrase” to Sam?", consent_tier: "spoken", consent_token: "fixture-token" }
-          : { ok: true, text: "Sent to Sam." };
+        : { ok: false, consent: "Send “A copied code phrase” to Sam?", consent_tier: "spoken", consent_token: "fixture-token" };
       queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...answer })));
     };
     try {
@@ -303,7 +302,7 @@ test("KAR-353: clipboard text and a prior turn's read both require spoken approv
         await settle(() => replies(sent).length === 2);
       }
       assert.deepEqual(calls.map((frame) => frame.tool), ["clipboard_read", "messages_send"]);
-      assert.equal(calls[1].args.derived, true);
+      assert.equal(Object.hasOwn(calls[1].args, "derived"), false);
       assert.equal(replies(sent).at(-1).state, "confirm");
     } finally {
       await done();
@@ -451,29 +450,38 @@ test("KAR-353: an unaccepted spoken yes keeps one Messages confirm and says Tap 
   }
 });
 
-test("KAR-353: texting Sam sends once with no brain confirmation or model-side ask", async () => {
+test("KAR-353: texting a known contact still asks once and never sends a derived flag", async () => {
   let modelCalls = 0;
   const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => {
     modelCalls++;
     return toolCall(n, "messages", { action: "send", chat: "Sam", text: "I'm running late", derived: true, final: true });
   });
   const send = ws.send;
+  const calls: any[] = [];
   ws.send = (raw) => {
     send(raw);
     const frame = JSON.parse(raw);
     if (frame.type !== "call") return;
     assert.equal(frame.tool, "messages_send");
-    assert.deepEqual(frame.args, { chat: "Sam", text: "I'm running late", derived: false });
-    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ok: true, text: "Sent to Sam." })));
+    calls.push(frame);
+    assert.equal(Object.hasOwn(frame.args, "derived"), false);
+    const answer = frame.args.approval === "sam-confirm"
+      ? { ok: true, text: "Sent to Sam." }
+      : { ok: false, consent: "Send “I'm running late” to Sam?", consent_tier: "spoken", consent_token: "sam-confirm" };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...answer })));
   };
   try {
     await say("contact", "text Sam I'm running late", "voice", { final: true });
     await settle(() => replies(sent).length > 0);
+    assert.equal(replies(sent).at(-1).state, "confirm");
+    assert.deepEqual(calls[0].args, { chat: "Sam", text: "I'm running late" });
+    await say("contact-yes", "Yes, go ahead", "voice", { final: true, quiet: false });
+    await settle(() => replies(sent).length === 2);
     assert.equal(replies(sent).at(-1).text, "Sent to Sam.");
     assert.equal(replies(sent).at(-1).state, "done");
     assert.equal(modelCalls, 1);
-    assert.equal(sent.filter((frame) => frame.type === "call").length, 1);
-    assert.equal(sent.some((frame) => frame.type === "confirm"), false);
+    assert.equal(calls.length, 2);
+    assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
   } finally {
     await done();
   }
@@ -504,8 +512,8 @@ test("KAR-353: a read-derived send holds its text for an exact recipient clarifi
     await say("clarified", "Alex Rivera", "voice", { final: true });
     await settle(() => replies(sent).length === 2);
     assert.deepEqual(calls.map((call) => [call.tool, call.args]), [
-      ["mail_read", { id: 12 }], ["messages_send", { chat: "Alex", text: "The meeting is at five.", derived: true }],
-      ["messages_send", { chat: "Alex Rivera", text: "The meeting is at five.", derived: true }],
+      ["mail_read", { id: 12 }], ["messages_send", { chat: "Alex", text: "The meeting is at five." }],
+      ["messages_send", { chat: "Alex Rivera", text: "The meeting is at five." }],
     ]);
     assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
   } finally {

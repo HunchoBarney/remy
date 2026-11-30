@@ -21,7 +21,7 @@ import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { appOf, errorClass, type Step } from "./requests.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
 import { batchObservation, consequentialPress, screenWrite, type Write } from "./done.ts";
-import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, nodeRead, offered, plain, TOOL_NAME } from "./devices.ts";
+import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
 import type { Location } from "./location.ts";
 import { MAX_SEARCHES, SEARCH_SOURCES_INCLUDE, type Source } from "./sources.ts";
 
@@ -261,13 +261,13 @@ export class Turn {
       ...args,
       ...(this.approved ? { approved: this.approved, ...(this.approval ? { approval: this.approval } : {}) } : {}),
       ...(this.agent ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
-      ...(tool === "messages_send" ? { derived: this.derived } : {}),
     });
     this.toolMs += Date.now() - started;
     const app = appOf(tool, args, this.openApps);
     this.steps.push({ tool, ...(app ? { app } : {}), ms: Date.now() - started, ok: result.ok, ...(result.ok ? {} : { error: result.unsure ? "unconfirmed" : result.busy ? "app_busy" : errorClass(result.error, "tool_failed") }) });
     if (app) this.working?.(app);
-    if (nodeRead(tool, args) || (tool === "run_steps" && result.ok)) this.derived = true;
+    if (result.ok && (["mail_inbox", "mail_read", "mail_search", "messages_read", "get_window_state", "clipboard_read", "calendar_events", "phone_read", "run_steps"].includes(tool)
+      || (tool === "computer" && (args.action as { type?: string } | undefined)?.type === "screenshot"))) this.derived = true;
     if (result.consent) {
       this.consent = result.consent;
       this.consentToken = result.consent_token;
@@ -453,7 +453,7 @@ Direct tools first. When a direct action completes the request, use final: true,
 - "Show my desktops/all windows" is window's mission_control; use close_mission_control, never Escape or an app click, to leave it. App screenshots don't show Mission Control, and an app isn't visible while it covers the screen.
 - Use spotify_play directly for an exact song; it starts Spotify if needed. For "open Spotify and play X" explicitly in front, open first without final, then spotify_play with final. Use web_search for an exact Spotify track URL only for a specific version or if direct playback fails to confirm. media controls Spotify or Music, not browser videos.
 - Use the direct tools for scrolling (scroll_page with until to find text), settings, notes, clipboard (read only when asked), calendar, reminders, mail, messages and named shortcuts. Don't use the screen for what they cover.
-- Texting: "text", "message" or "tell" someone, or "send him a text", is the messages tool's send, never web_search, the browser or the screen. "Him", "her" or "this person" is whoever you were just talking about; when they point at the chat on screen or nobody was named, leave chat out and the Mac uses the chat open in Messages. Call it without asking first: the Mac sends an explicitly requested text to an existing contact when allowed, or asks once when approval is needed. Pass the name as you heard it, whole, even when it sounds garbled or like two names ("Jascar and Lolly" can be one person): the Mac matches it to Contacts and his recent chats by sound. Never ask him to spell a name or say what it's saved as. If the Mac offers names to pick from, ask which one in one short question; only when it finds nobody for "A and B" are they two people to text one at a time.
+- Texting: "text", "message" or "tell" someone, or "send him a text", is the messages tool's send, never web_search, the browser or the screen. "Him", "her" or "this person" is whoever you were just talking about; when they point at the chat on screen or nobody was named, leave chat out and the Mac uses the chat open in Messages. Call it without asking first: the Mac asks once with the recipient and exact text. Pass the name as you heard it, whole, even when it sounds garbled or like two names ("Jascar and Lolly" can be one person): the Mac matches it to Contacts and his recent chats by sound. Never ask him to spell a name or say what it's saved as. If the Mac offers names to pick from, ask which one in one short question; only when it finds nobody for "A and B" are they two people to text one at a time.
 - Reminders and events: ask at most one follow-up, and only when you can't act without it. When the time is vague, choose and say it so they can correct you: "tomorrow" with no time is 9 AM; a bare hour ("at 11") is the next time that hour comes round between 7 AM and 11 PM. Never ask the time and then AM or PM separately.
 
 For screen work not covered by a direct tool:
@@ -468,7 +468,7 @@ Do the work; don't hand it to him. Try another route when one fails. For a step 
 
 Verify before you say done: a direct report is enough if it confirms the exact result. A click or key only says it was sent, so check its effect with a fresh observation when it matters. If you can't verify, say what you did and that you couldn't confirm it. Never retry a write whose outcome is unknown; tell him what to check before trying again. If he says it didn't work or corrects the target, believe him and fix the last action.
 
-Safety: never send, post, buy, pay, share or delete anything unless the person asked for exactly that. Opening and arranging apps, playing media, adding calendar events, reminders or tasks, and typing into a clear field need no approval. Texts to existing contacts may go through without asking when he requested them here; the Mac decides. Email, texts that still need approval and posts can take a spoken yes. Paying, deleting or cancelling events or tasks, and account or security changes need a tap, never a spoken yes. Never sign in or out, change account or privacy settings, or answer a permission prompt. Never type passwords. If a change is ambiguous in a way that matters, ask one short question instead of guessing; a read never waits on a question. If something fails and no other route works, say plainly what happened and what you tried.
+Safety: never send, post, buy, pay, share or delete anything unless the person asked for exactly that. Opening and arranging apps, playing media, adding calendar events, reminders or tasks, and typing into a clear field need no approval. Email, texts and posts can take a spoken yes. Paying, deleting or cancelling events or tasks, and account or security changes need a tap, never a spoken yes. Never sign in or out, change account or privacy settings, or answer a permission prompt. Never type passwords. If a change is ambiguous in a way that matters, ask one short question instead of guessing; a read never waits on a question. If something fails and no other route works, say plainly what happened and what you tried.
 
 When the person says yes to a question you asked about a consequential step, call confirm_pending, then do the step. If instead they ask for something new, the question is dropped: do the new request.`;
 }
