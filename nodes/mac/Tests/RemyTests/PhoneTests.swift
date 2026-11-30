@@ -337,6 +337,20 @@ struct PhoneTests {
         #expect(PhoneScreen.lines(texts, query: "github").contains(code))
     }
 
+    /// #297 review: a chat that mentions a payment or deleting doesn't turn his Send or Return into a tap; a Pay button
+    /// in the same chat still takes one.
+    @Test func aChatThatMentionsPaymentOrDeletingKeepsSendSpoken() {
+        let chat = [PhoneText(text: "Did the payment go through? Please delete the old copy", box: CGRect(x: 20, y: 300, width: 300, height: 20)),
+                    PhoneText(text: "iMessage", box: CGRect(x: 20, y: 760, width: 200, height: 20))]
+        let send = PhoneSafety.question(action: "tap", label: "Send", point: nil, size: FakePhone.size, screen: chat, app: "Messages")
+        #expect(send == "Tap “Send” on your iPhone in Messages?")
+        #expect(send.map(NodeTools.phoneTier) == .spoken)
+        let enter = PhoneSafety.question(action: "submit", label: nil, point: nil, size: FakePhone.size, screen: chat, app: "Messages")
+        #expect(enter == "Press Return to send what's typed on your iPhone in Messages?")
+        let pay = PhoneSafety.question(action: "tap", label: "Pay", point: nil, size: FakePhone.size, screen: chat, app: "Messages")
+        #expect(pay.map(NodeTools.phoneTier) == .tap)
+    }
+
     /// #297 review: a protected button stays tap-only even when a send word comes first or the screen shows a post.
     @Test func aProtectedButtonOnAPostStaysTapOnly() {
         #expect(NodeTools.phoneTier("Tap “Remove Post” on your iPhone in Instagram, on a screen showing a post?") == .tap)

@@ -264,11 +264,13 @@ enum PhoneSafety {
         case "type":
             return approval ? "Type that on your iPhone\(place), on a sign-in approval?" : nil
         case "submit":
-            if let context { return "Press Return on your iPhone\(place), on a screen showing \(context)?" }
+            if let context, !(composing || drafted) || approval { return "Press Return on your iPhone\(place), on a screen showing \(context)?" }
             return composing || drafted ? "Press Return to send what's typed on your iPhone\(place)?" : nil
         default:
             if let label, label.contains(consequential) {
-                return "Tap \(target) on your iPhone\(place)" + (context.map { ", on a screen showing \($0)" } ?? "") + "?"
+                let named = Consequence.all(control: label)
+                let shown = composing && !approval && !named.isEmpty && named.isSubset(of: [.send, .call]) ? nil : context
+                return "Tap \(target) on your iPhone\(place)" + (shown.map { ", on a screen showing \($0)" } ?? "") + "?"
             }
             if approval { return "Tap \(target) on your iPhone\(place), on a sign-in approval?" }
             if let context, label.map({ $0.contains(proceed) }) ?? true {
