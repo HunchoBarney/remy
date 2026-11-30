@@ -54,6 +54,7 @@ enum Windows {
                     onMinimized?(MinimizedWindow(element: window, app: name))
                     return NodeResult(text: "Minimized \(name).")
                 case .unverified(let accepted):
+                    if accepted { onMinimized?(MinimizedWindow(element: window, app: name)) }
                     return NodeResult(ok: false, error: "I asked \(name) to minimize, but couldn't confirm it did, so I left it at that.", unsure: true,
                                       legacyDone: accepted ? "Minimized \(name)." : nil)
                 case .refused: break
@@ -224,10 +225,10 @@ enum Windows {
         }
     }
 
-    /// The window an action means, as on main: the focused one, else the main one, whatever its kind (a floating panel
-    /// he's in moves, not the document behind it). Each must be (with `minimized`) or not be minimized, and have a size.
-    /// Only then the first standard window: Electron apps (Capy, Slack) report no focused window while they're behind,
-    /// and can list a hidden or zero-size helper window first.
+    /// The window an action means, as on main: the focused one, else the main one, else the first listed, whatever its
+    /// kind (a floating panel moves, not the document behind it). Each must be (with `minimized`) or not be minimized,
+    /// and have a size: Electron apps (Capy, Slack) report no focused window while they're behind, and can list a hidden
+    /// or zero-size helper window first.
     private static func window(of app: NSRunningApplication, minimized: Bool = false) -> AXUIElement? {
         let element = AXUIElementCreateApplication(app.processIdentifier)
         let usable = { (window: AXUIElement) in
@@ -238,8 +239,7 @@ enum Windows {
             if let found = value(element, attribute), CFGetTypeID(found) == AXUIElementGetTypeID(), usable(found as! AXUIElement) { return (found as! AXUIElement) }
         }
         let windows = value(element, kAXWindowsAttribute) as? [AXUIElement] ?? []
-        return windows.first { (value($0, kAXSubroleAttribute) as? String) == kAXStandardWindowSubrole && usable($0) }
-            ?? (minimized ? nil : windows.first { (value($0, kAXMinimizedAttribute) as? Bool) != true })
+        return windows.first(where: usable) ?? (minimized ? nil : windows.first { (value($0, kAXMinimizedAttribute) as? Bool) != true })
     }
 
     /// The window Close means, as on main: the focused one whatever its kind (a floating panel he's in closes, not the

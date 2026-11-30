@@ -41,8 +41,11 @@ enum Addressed {
             let verb = lead.text.trimmingCharacters(in: trim).lowercased()
             let earlier = before.filter { $0.startMs < lead.startMs }.map(\.text).joined()
             let said = earlier.trimmingCharacters(in: trim).lowercased()
-            let refused: Set<String> = ["don't", "don\u{2019}t", "dont", "not", "never", "no", "stop", "avoid", "without"]
-            if Self.joinableVerbs.contains(verb), refused.isDisjoint(with: said.split(whereSeparator: \.isWhitespace).suffix(3).map { $0.trimmingCharacters(in: trim) }) {
+            let refused: Set<String> = ["dont", "not", "never", "no", "stop", "avoid", "without", "cant", "cannot", "wont", "shouldnt", "wouldnt",
+                                        "couldnt", "mustnt", "didnt", "doesnt", "isnt", "arent", "neednt"]
+            let words = said.replacingOccurrences(of: "\u{2019}", with: "'").split(whereSeparator: \.isWhitespace).suffix(3)
+                .map { $0.trimmingCharacters(in: trim) }
+            if Self.joinableVerbs.contains(verb), !words.contains(where: { $0.hasSuffix("n't") || refused.contains($0.replacingOccurrences(of: "'", with: "")) }) {
                 log.notice("addressed_joined_verb \(verb, privacy: .public)")
                 aside = earlier
                 request = lead.text.trimmingCharacters(in: .whitespacesAndNewlines) + " " + request.trimmingCharacters(in: .whitespacesAndNewlines)

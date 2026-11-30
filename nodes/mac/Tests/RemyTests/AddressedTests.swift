@@ -50,6 +50,10 @@ struct AddressedTests {
         #expect(Addressed.split(avoid, offsetMs: 2000, liveSpoke: [1000]).request == "Safari")
         let ever = heard([("never, ever", 0, 400), (" minimize", 500, 900), (" Safari", 1200, 1600)])
         #expect(Addressed.split(ever, offsetMs: 2000, liveSpoke: [1000]).request == "Safari", "a refusal with a comma")
+        for refusal in ["you shouldn't", "you shouldn\u{2019}t", "we can't", "I wouldnt", "you cannot"] {
+            let contraction = heard([(refusal, 0, 400), (" minimize", 500, 900), (" Safari", 1200, 1600)])
+            #expect(Addressed.split(contraction, offsetMs: 2000, liveSpoke: [1000]).request == "Safari", "any n't refusal: \(refusal)")
+        }
         let quit = heard([("I said", 0, 500), (" quit", 600, 900), (" Safari", 1200, 1600)])
         #expect(Addressed.split(quit, offsetMs: 2000, liveSpoke: [1000]).request == "Safari", "room speech never supplies a quit")
     }
