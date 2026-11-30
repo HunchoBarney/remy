@@ -3953,8 +3953,9 @@ export class Home extends DurableObject<Env> {
       for (const other of away) other.close();
       if (!run.replaced) for (const other of this.ctx.getWebSockets()) if (run.on.has(attached(other).conn ?? "")) other.send(JSON.stringify({ type: "ended", id }));
     }
+    const unconfirmed = isReceiptRun(id) && turn.uncertain;
     const confirm: NonNullable<Home["pendingConfirm"]> = { id: crypto.randomUUID(), at: Date.now() };
-    if (!run.replaced && state === "confirm" && this.receiptOpen(id) && remoteCloud && turn.consentAction && turn.consentAction.tool !== REMY_MAC) {
+    if (!run.replaced && !unconfirmed && state === "confirm" && this.receiptOpen(id) && remoteCloud && turn.consentAction && turn.consentAction.tool !== REMY_MAC) {
       const { node, home, keyed } = attachment;
       const { tool, arguments: args } = turn.consentAction;
       const enabled = remoteYesHome(this.env.REMOTE_YES_HOMES, home);
@@ -3990,6 +3991,10 @@ export class Home extends DurableObject<Env> {
       state = "done";
       stopped = true;
       reply = "Okay, I stopped.";
+    }
+    if (unconfirmed && !stopped) {
+      state = "error";
+      reply = "I didn't confirm whether a step went through. Check what already happened before trying again.";
     }
     if (this.runs.get(id) === run) this.runs.delete(id);
     if (state !== "confirm" && !unsure && !turn.uncertain) this.receiptDone(id, stopped ? "stopped" : state);

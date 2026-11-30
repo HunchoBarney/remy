@@ -283,6 +283,58 @@ test("Stop fences OAuth provider writes and records when one was already sent", 
   }
 });
 
+test("a lost provider result stays unknown across reconnect and cannot produce a new approval", async (t) => {
+  for (const askForApproval of [false, true]) {
+    await t.test(askForApproval ? "a later consent request" : "a final model reply", async (t) => {
+      const { access, connect, drain, frame, hooks, models, stored } = fixture(t);
+      access().env.COMPOSIO_API_KEY = "fixture";
+      access().directory().callsTake = async (_home: string, _service: string, wanted: number) => ({ granted: wanted });
+      stored.set("composioSessionAll", "fixture-session");
+      const playback = { action: "run", tool: "SPOTIFY_PAUSE_PLAYBACK" };
+      hooks.model = async () => {
+        const index = models();
+        if (index === 1) return appsCall(playback, index);
+        if (index === 2) return appsCall(askForApproval
+          ? { action: "run", tool: "GMAIL_DELETE_MESSAGE", arguments: { message_id: "fixture" } }
+          : playback, index);
+        return modelReply([{ type: "message", id: "message-3", role: "assistant", status: "completed",
+          content: [{ type: "output_text", text: "The playback result was unavailable.", annotations: [] }] }], index);
+      };
+      const writes: string[] = [];
+      t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+        const url = new URL(input);
+        assert.equal(url.hostname, "backend.composio.dev");
+        const path = url.pathname;
+        if (init.method === "GET" && path.includes("/tools/")) {
+          return Response.json({ toolkit: path.includes("SPOTIFY_") ? { name: "Spotify", slug: "spotify" } : { name: "Gmail", slug: "gmail" } });
+        }
+        assert.equal(init.method, "POST");
+        assert.ok(path.endsWith("/execute"));
+        writes.push(JSON.parse(String(init.body)).tool_slug);
+        if (askForApproval) {
+          return new Response(new ReadableStream({
+            start: (stream) => stream.error(new TypeError("Fixture response body lost after delivery")),
+          }));
+        }
+        throw new DOMException("Fixture response lost after delivery", "TimeoutError");
+      });
+      const ws = await connect("device-1", { kind: "mac" });
+      const request = crypto.randomUUID();
+      await frame(ws, "request.reserve", { request });
+      await frame(ws, "request", { id: request, text: "Pause Spotify." });
+      const run = receipt(ws).run;
+      await drain();
+      const resumed = await connect("device-1", { kind: "mac" });
+      await frame(resumed, "request.status", { request });
+      assert.deepEqual(receipt(resumed), { type: "request.receipt", request, run, state: "unknown" });
+      assert.deepEqual(writes, ["SPOTIFY_PAUSE_PLAYBACK"]);
+      assert.equal(ws.last("confirm"), undefined);
+      assert.equal(resumed.last("confirm"), undefined);
+      assert.match(ws.last("reply")?.text ?? "", /didn't confirm whether/);
+    });
+  }
+});
+
 test("replacement while a submit is awaiting fresh key validation fences the old generation", async (t) => {
   const { connect, frame, hooks, drain, models } = fixture(t);
   const ws = await connect("device-1");

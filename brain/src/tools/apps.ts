@@ -1,6 +1,6 @@
 import { tool, type Tool } from "@openai/agents";
 import type { Direct, Turn } from "../agent.ts";
-import { type App, type Apps, asksFirst, ComposioError, longestList, pagingOf, question, tooLarge } from "../apps.ts";
+import { type App, type Apps, asksFirst, ComposioError, longestList, pagingOf, question, tooLarge, unknownOutcome } from "../apps.ts";
 import { askBulk, type Bulk, type Execute, fmt, type Id, inverseOf, scanAll } from "../bulk.ts";
 import { untrusted } from "../untrusted.ts";
 import type { UndoOffer } from "./inbox.ts";
@@ -76,6 +76,10 @@ const COUNT_WORDS = ["two", "three", "four", "five", "six", "seven", "eight", "n
 /** connect, connected, find and run over the home's cloud apps. */
 export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: string) => Promise<UndoOffer>): Tool {
   const scans: { tool: string; app: App; items: unknown[]; idField: string }[] = [];
+  const attempted = <T>(work: Promise<T>): Promise<T> => work.catch((error) => {
+    if (turn.canDispatch && unknownOutcome(error)) turn.uncertain = true;
+    throw error;
+  });
   return tool({
     name: "apps",
     description: `The person's cloud apps through Composio: Gmail, Google Calendar, Slack, Notion, Linear, GitHub and about a thousand more. find: the tools for a task, with their arguments. run: one of those tools. scan: every page of a list tool, filtered with where, counted. bulk: one change to many items, asked once. undo: offer to take back the last bulk change in app; his yes runs it. connect: open an app's sign-in page on the Mac. connected: which apps are connected.`,
@@ -125,7 +129,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
       case "connect": {
         const name = String(args.app ?? "").trim();
         if (!name) return "Name the app to connect.";
-        const connection = await apps.connect(name, turn.abort.signal);
+        const connection = await attempted(apps.connect(name, turn.abort.signal));
         if ("refused" in connection) return connection.refused;
         const opened = await direct("open_url", { url: connection.url }, `Opening ${connection.app.name} to connect it`);
         if (opened.startsWith("Failed")) return opened;
@@ -161,7 +165,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
           throw new Error("needs consent");
         }
         turn.node.status({ state: "acting", device: "cloud", app: app.name, step: action.tool.toLowerCase().replaceAll("_", " ") });
-        const result = await apps.run(action);
+        const result = await attempted(apps.run(action, turn.abort.signal));
         turn.actions.push(`${app.name} ${action.tool}: ${result.ok ? "done" : `failed (${result.text.slice(0, 160)})`}`);
         return result.ok ? untrusted(app.name, result.text) : `Failed: ${untrusted(app.name, result.text)}`;
       }

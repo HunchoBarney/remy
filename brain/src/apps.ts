@@ -65,7 +65,7 @@ export interface Apps {
   find(task: string): Promise<string>;
   /** The app a tool belongs to, or undefined if there's no such tool. */
   appOf(tool: string): Promise<App | undefined>;
-  run(action: AppAction): Promise<{ ok: boolean; text: string; data?: unknown }>;
+  run(action: AppAction, signal?: AbortSignal): Promise<{ ok: boolean; text: string; data?: unknown }>;
   /** Runs `tool` and returns its data alone, throwing on a failure: for reads the brain does itself, such as a scan. */
   execute?(tool: string, args: Record<string, unknown>): Promise<unknown>;
 }
@@ -384,6 +384,9 @@ export class ComposioApps implements Apps {
       if (!reply.ok) throw new ComposioError(reply.status, path, await failure(reply));
       return (await reply.json().catch(() => {
         signal?.throwIfAborted();
+        if (method === "POST" && (path === "/execute" || path === "/link")) {
+          throw new ComposioError(502, path, "The app sent an unreadable response.");
+        }
         return {};
       })) as T;
     }
