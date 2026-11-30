@@ -115,6 +115,17 @@ export const SCHEMA = [
     created_at INTEGER NOT NULL,
     revoked_at INTEGER
   )`,
+  `CREATE TABLE IF NOT EXISTS response_comparisons (
+    install_id TEXT NOT NULL,
+    id_hash TEXT NOT NULL,
+    returned_at INTEGER NOT NULL,
+    PRIMARY KEY (install_id, id_hash)
+  )`,
+  "CREATE INDEX IF NOT EXISTS response_comparisons_age ON response_comparisons (returned_at)",
+  `CREATE TABLE IF NOT EXISTS response_comparison_generations (
+    install_id TEXT PRIMARY KEY,
+    generation INTEGER NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS counters (
     key TEXT PRIMARY KEY,
     bucket INTEGER NOT NULL,
@@ -237,6 +248,8 @@ export const SCHEMA = [
 
 const DAY = 86_400_000;
 const MINUTE = 60_000;
+const COMPARISON_EXPIRY = 60 * MINUTE;
+const COMPARISON_LIMIT = 64;
 /** How long a call holds its in-flight slot when its settlement never arrives; its reserve stays charged. */
 const IN_FLIGHT_EXPIRY = 10 * MINUTE;
 
@@ -410,11 +423,18 @@ export class Ledger {
   admit(input: {
     tokenHash: string; route: Route; reserveCents: number; limits: Limits; now: number; live?: boolean; inFlight?: string;
     slot?: { id: string; perInstall: number; global: number };
-  }): { installID: string } | Denial {
+    comparisonHash?: string;
+  }): { installID: string; comparisonGeneration?: number } | Denial {
     const { route, reserveCents, limits, now, live = false, inFlight, slot } = input;
     const access = this.hostedSubject(input);
     if ("status" in access) return access;
     const { installID, googleAccount, pool, subject: { tier, plan, trial, holder, account: accountScope } } = access;
+    if (input.comparisonHash !== undefined && !this.sql.all(
+      "SELECT 1 FROM response_comparisons WHERE install_id = ? AND id_hash = ? AND returned_at > ?",
+      installID, input.comparisonHash, now - COMPARISON_EXPIRY,
+    ).length) {
+      return { status: 400, code: "comparison_not_owned", message: "This install doesn't own a recent response with that ID." };
+    }
     const day = utcDay(now);
     const overCap = (scope: string, cap: number) => {
       const spent = this.spent(scope, day);
@@ -509,7 +529,7 @@ export class Ledger {
         slot.id, installID, reserveCents, now);
     }
     this.charge({ installID, cents: reserveCents, now, live });
-    return { installID };
+    return route === "responses" ? { installID, comparisonGeneration: this.comparisonGeneration(installID) } : { installID };
   }
 
   /** Records the Live session a slot admitted, so its usage reports and its end find the slot. */
@@ -621,6 +641,9 @@ export class Ledger {
         "INSERT INTO brain_accounts (account_id, tier, plan) VALUES (?, ?, ?) ON CONFLICT (account_id) DO UPDATE SET tier = excluded.tier, plan = excluded.plan",
         input.account, input.tier, plan);
     }
+    if (input.account !== undefined && input.account !== (linked?.account_id ?? null)) {
+      this.resetResponseComparisons(input.installID);
+    }
     if (plan === "trial" && input.trial) {
       const { now } = input.trial;
       this.startTrial(trialKey, now, endsAt ?? now + this.plans.trialDays * DAY);
@@ -663,9 +686,12 @@ export class Ledger {
 
   linkBillingInstall(input: { installID: string; account: string }): boolean | "linked_to_account" {
     if (!this.sql.all("SELECT 1 FROM installs WHERE id = ?", input.installID).length) return false;
-    this.sql.all(
-      "INSERT INTO install_brain_accounts (install_id, account_id) VALUES (?, ?) ON CONFLICT (install_id) DO NOTHING",
-      input.installID, input.account);
+    if (this.sql.all(
+      `INSERT INTO install_brain_accounts (install_id, account_id) VALUES (?, ?) ON CONFLICT (install_id) DO NOTHING RETURNING install_id`,
+      input.installID, input.account).length) {
+      this.resetResponseComparisons(input.installID);
+      return true;
+    }
     const linked = this.sql.all<{ account_id: string }>(
       "SELECT account_id FROM install_brain_accounts WHERE install_id = ?", input.installID)[0];
     return linked.account_id === input.account || "linked_to_account";
@@ -831,15 +857,21 @@ export class Ledger {
     this.sql.all(
       "INSERT INTO accounts (id, email, created_at) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET email = excluded.email",
       input.accountID, input.email, input.now);
-    this.sql.all(
-      "INSERT INTO install_accounts (install_id, account_id) VALUES (?, ?) ON CONFLICT (install_id) DO UPDATE SET account_id = excluded.account_id",
-      input.installID, input.accountID);
+    if (this.sql.all(
+      `INSERT INTO install_accounts (install_id, account_id) VALUES (?, ?)
+       ON CONFLICT (install_id) DO UPDATE SET account_id = excluded.account_id
+       WHERE install_accounts.account_id <> excluded.account_id RETURNING install_id`,
+      input.installID, input.accountID).length) {
+      this.resetResponseComparisons(input.installID);
+    }
     return this.account(input.installID);
   }
 
   /** Signs an install out; its usage and tier are its own again. */
   unlinkAccount(input: { installID: string }): void {
-    this.sql.all("DELETE FROM install_accounts WHERE install_id = ?", input.installID);
+    if (this.sql.all("DELETE FROM install_accounts WHERE install_id = ? RETURNING install_id", input.installID).length) {
+      this.resetResponseComparisons(input.installID);
+    }
   }
 
   /** The account an install is signed in to, or null. */
@@ -1033,9 +1065,21 @@ export class Ledger {
    * the daily cap. `inFlight` frees the slot the call was admitted with, and
    * `slot` frees a Live admission whose session never opened.
    */
-  charge(input: { installID: string; cents: number; now: number; live?: boolean; inFlight?: string; slot?: string }): void {
+  charge(input: {
+    installID: string; cents: number; now: number; live?: boolean; inFlight?: string; slot?: string;
+    returnedResponse?: { idHash: string; returnedAt: number; generation: number };
+  }): void {
     if (input.inFlight !== undefined) this.sql.all("DELETE FROM in_flight WHERE id = ?", input.inFlight);
     if (input.slot !== undefined) this.sql.all("DELETE FROM live_open WHERE slot = ? AND session_id IS NULL", input.slot);
+    const response = input.returnedResponse;
+    if (response && response.generation === this.comparisonGeneration(input.installID)) {
+      this.pruneResponseComparisons(response.returnedAt);
+      this.sql.all("INSERT OR REPLACE INTO response_comparisons (install_id, id_hash, returned_at) VALUES (?, ?, ?)",
+        input.installID, response.idHash, response.returnedAt);
+      this.sql.all(`DELETE FROM response_comparisons WHERE rowid IN (
+        SELECT rowid FROM response_comparisons WHERE install_id = ? ORDER BY returned_at DESC, rowid DESC LIMIT -1 OFFSET ?
+      )`, input.installID, COMPARISON_LIMIT);
+    }
     if (!Number.isFinite(input.cents) || input.cents === 0) return;
     const day = utcDay(input.now);
     const { account, tier } = this.subject(input.installID, input.now);
@@ -1048,6 +1092,21 @@ export class Ledger {
     }
   }
 
+  pruneResponseComparisons(now: number): void {
+    this.sql.all("DELETE FROM response_comparisons WHERE returned_at <= ?", now - COMPARISON_EXPIRY);
+  }
+
+  private comparisonGeneration(installID: string): number {
+    return this.sql.all<{ generation: number }>("SELECT generation FROM response_comparison_generations WHERE install_id = ?", installID)[0]
+      ?.generation ?? 0;
+  }
+
+  private resetResponseComparisons(installID: string): void {
+    this.sql.all(`INSERT INTO response_comparison_generations (install_id, generation) VALUES (?, 1)
+      ON CONFLICT (install_id) DO UPDATE SET generation = generation + 1`, installID);
+    this.sql.all("DELETE FROM response_comparisons WHERE install_id = ?", installID);
+  }
+
   setPaused(paused: boolean): void {
     this.sql.all(
       "INSERT INTO settings (key, value) VALUES ('paused', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
@@ -1055,8 +1114,13 @@ export class Ledger {
   }
 
   setRevoked(input: { installID: string; revoked: boolean; now: number }): boolean {
-    return this.sql.all("UPDATE installs SET revoked_at = ? WHERE id = ? RETURNING id",
-      input.revoked ? input.now : null, input.installID).length > 0;
+    const install = this.sql.all<{ revoked_at: number | null }>("SELECT revoked_at FROM installs WHERE id = ?", input.installID)[0];
+    if (!install) return false;
+    if ((install.revoked_at !== null) !== input.revoked) {
+      this.sql.all("UPDATE installs SET revoked_at = ? WHERE id = ?", input.revoked ? input.now : null, input.installID);
+      if (input.revoked) this.resetResponseComparisons(input.installID);
+    }
+    return true;
   }
 
   usage(now: number): Usage {
@@ -1137,7 +1201,7 @@ export class Ledger {
 export type LedgerClient = {
   [K in "register" | "registerSignedIn" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "checkHostedAccess" | "setTier" | "installState" | "addTopup" | "addLiveUsage" | "liveStatus"
     | "linkAccount" | "unlinkAccount" | "account" | "setAccountTier"
-    | "countCrashReport" | "countSpeaksFirst" | "noteWebhookFailure" | "dueAlerts"
+    | "countCrashReport" | "countSpeaksFirst" | "noteWebhookFailure" | "dueAlerts" | "pruneResponseComparisons"
     | "openLiveSession" | "endLiveSession" | "linkBillingInstall" | "billingCustomer" | "bindBillingCustomer"
     | "seenBillingEvent" | "billingState" | "billingManaged" | "billingSnapshot" | "recordBillingEvent"]:
     (...args: Parameters<Ledger[K]>) => Promise<ReturnType<Ledger[K]>>;
