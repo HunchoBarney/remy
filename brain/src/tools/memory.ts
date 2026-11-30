@@ -45,6 +45,7 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
         if (turn.location && turn.location.source !== "set") return "Not saved: inferred device locality is only used for the current request.";
         if (turn.learning === false && !ASKED.test(turn.request)) return "Not saved: the person turned memory learning off, so save only what they ask you to remember.";
         const kind: FactKind = FACT_KINDS.includes(args.kind) ? args.kind : "note";
+        if (turn.canDispatch?.() === false) return "Stopped before saving that.";
         const fact = await memory.remember(String(args.fact), kind, Array.isArray(args.replaces) ? args.replaces.map(Number) : []);
         turn.remembered.push(fact.id);
         turn.actions.push(`remembered ${kinds(fact)}`);
@@ -86,13 +87,14 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
           return `Nothing is forgotten yet: the person must confirm first, and they've been asked to confirm forgetting ${untrusted("memory", [...facts.map(kinds), ...(topic ? [`what's about ${topic}`] : [])].join("; "))}`;
         }
         const target = all ? undefined : turn.forgetAsked;
+        if (turn.canDispatch?.() === false) return "Stopped before forgetting that.";
         const gone = await memory.forget(target ? target.ids : "all");
         if (all) turn.forgotAll = true;
         if (all && !gone.length) {
           if (args.final === true) turn.finalText = "Done, I've forgotten everything.";
           return "There were no facts; the conversation history is cleared.";
         }
-        const about = target?.about ? await memory.forgetAbout(target.about) : [];
+        const about = target?.about && turn.canDispatch?.() !== false ? await memory.forgetAbout(target.about) : [];
         if (target?.about && about.length) {
           turn.forgotten.push(target.about, ...about);
           turn.actions.push(`forgot what was about ${target.about}`);

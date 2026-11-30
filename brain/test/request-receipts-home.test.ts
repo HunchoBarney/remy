@@ -1,0 +1,621 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test, type TestContext } from "node:test";
+import { sha256 } from "../src/homes.ts";
+import { REQUEST_RECEIPTS_CAPABILITY } from "../src/request-receipts.ts";
+import { memorySql } from "./sqlite.ts";
+
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+registerHooks({
+  resolve: (specifier, context, next) => specifier === "cloudflare:workers"
+    ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
+    : next(specifier, context),
+});
+const { Home } = await import("../src/index.ts");
+const CAP = REQUEST_RECEIPTS_CAPABILITY;
+const KEY = "fake-registered-key";
+
+class Socket {
+  attachment: Record<string, unknown> = {};
+  sent: Record<string, any>[] = [];
+  readyState = 1;
+  closeCode?: number;
+  serializeAttachment(value: Record<string, unknown>) { this.attachment = structuredClone(value); }
+  deserializeAttachment() { return structuredClone(this.attachment); }
+  send(value: string) {
+    assert.equal(this.readyState, 1);
+    this.sent.push(JSON.parse(value));
+  }
+  close(code: number) { this.closeCode = code; this.readyState = 3; }
+  last(type: string) { return this.sent.findLast((frame) => frame.type === type); }
+}
+
+function fixture(t: TestContext, enabled = true) {
+  const responses = globalThis.Response;
+  t.mock.method(globalThis, "Response", class extends responses {
+    constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: Socket }) {
+      super(body, init?.status === 101 ? { status: 200 } : init);
+      if (init?.status === 101) Object.defineProperties(this, { status: { value: 101 }, webSocket: { value: init.webSocket } });
+    }
+  });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "WebSocketPair");
+  Object.defineProperty(globalThis, "WebSocketPair", { configurable: true, value: class { 0 = new Socket(); 1 = new Socket(); } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "WebSocketPair", previous);
+    else Reflect.deleteProperty(globalThis, "WebSocketPair");
+  });
+  const stored = new Map<string, unknown>();
+  const sockets: Socket[] = [];
+  const work: Promise<unknown>[] = [];
+  const sql = memorySql();
+  const alarms: number[] = [];
+  const hooks = {
+    get: async (_key: string) => {},
+    key: async (_hash: string) => KEY as string | null,
+    status: 200,
+    bound: "owner",
+    model: async (_request: Request): Promise<Response> => { throw new Error("Unexpected model call"); },
+  };
+  const ctx = {
+    storage: {
+      sql,
+      get: async (key: string) => { await hooks.get(key); return structuredClone(stored.get(key)); },
+      put: async (key: string | Record<string, unknown>, value?: unknown) => {
+        for (const [k, v] of typeof key === "string" ? [[key, value]] : Object.entries(key)) stored.set(k as string, structuredClone(v));
+      },
+      delete: async (keys: string | string[]) => { for (const key of [keys].flat()) stored.delete(key); },
+      setAlarm: async (at: number) => { alarms.push(at); },
+    },
+    acceptWebSocket: (socket: Socket) => { sockets.push(socket); },
+    getWebSockets: () => sockets.filter((socket) => socket.readyState === 1),
+    waitUntil: (promise: Promise<unknown>) => { work.push(promise); void promise.catch(() => {}); },
+  };
+  const directory = {
+    kindOf: async (_hash: string, kind: string) => kind,
+    home: async () => hooks.bound,
+    deviceKey: (hash: string) => hooks.key(hash),
+    devices: async () => [],
+    milestone: async () => {},
+    runStarted: async () => {},
+    runWorking: async () => {},
+    requestRecorded: async () => {},
+    spendCharge: async () => {},
+  };
+  let models = 0;
+  const env = {
+    REQUEST_RECEIPTS: enabled ? "on" : undefined,
+    KEYS_URL: "https://keys.test",
+    MODEL: "gpt-test",
+    KEYS: { fetch: async (request: Request) => {
+      if (new URL(request.url).pathname === "/v1/usage") return new responses("{}", { status: hooks.status });
+      models++;
+      return hooks.model(request);
+    } },
+    DIRECTORY: { idFromName: () => "directory", get: () => directory },
+  };
+  let home = new Home(ctx as never, env as never);
+  const frame = (ws: Socket, type: string, fields: Record<string, unknown> = {}) => home.webSocketMessage(ws as never, JSON.stringify({ type, ...fields }));
+  const drain = async () => {
+    while (work.length) await Promise.all(work.splice(0));
+  };
+  const access = () => home as any;
+  const connect = async (token: string, { offered = true, keyed = true, kind = "windows" } = {}) => {
+    const response = await home.fetch(new Request("https://home.test", { headers: {
+      Upgrade: "websocket", "x-remy-billing": token, "x-remy-home": hooks.bound,
+      ...(keyed ? { "x-remy-device-keyed": "1", "x-remy-device-registered-key": KEY } : {}),
+    } }));
+    assert.equal(response.status, 101);
+    const socket = sockets.at(-1)!;
+    await frame(socket, "hello", { device: { kind, name: kind }, ...(offered ? { capabilities: [CAP] } : {}) });
+    return socket;
+  };
+  const restart = () => { home = new Home(ctx as never, env as never); };
+  return { frame, connect, restart, drain, sql, alarms, hooks, stored, access, models: () => models };
+}
+
+const receipt = (ws: Socket) => ws.last("request.receipt")!;
+
+const modelReply = (output: Record<string, unknown>[], index = 1) => Response.json({
+  id: `response-${index}`, object: "response", status: "completed", output,
+  usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
+});
+
+const appsCall = (args: Record<string, unknown>, index = 1) => modelReply([{
+  type: "function_call", id: `tool-${index}`, call_id: `call-${index}`, name: "apps", status: "completed", arguments: JSON.stringify(args),
+}], index);
+
+test("feature negotiation preserves the old typed ack and requires a proved, opted-in socket", async (t) => {
+  const { connect, frame, drain, access } = fixture(t, false);
+  const ws = await connect("device-1");
+  assert.ok(!ws.last("features")!.types.includes(CAP));
+  access().answer = async () => {};
+  const id = crypto.randomUUID();
+  await frame(ws, "request.reserve", { request: id });
+  await frame(ws, "request", { id, text: "a request", via: "typed", receipt: true });
+  assert.deepEqual(ws.last("ok"), { type: "ok", id });
+  assert.equal(ws.last("request.receipt"), undefined);
+  await drain();
+});
+
+test("closed old socket cannot submit after replacement; only an older unsubmitted reservation is unsent", async (t) => {
+  const { connect, frame, drain, access } = fixture(t);
+  const request = crypto.randomUUID();
+  const old = await connect("device-1");
+  assert.ok(old.last("features")!.types.includes(CAP));
+  await frame(old, "request.reserve", { request, id: "reserve" });
+  assert.deepEqual(receipt(old), { type: "request.receipt", id: "reserve", request, state: "reserved" });
+  const hold = Promise.withResolvers<void>();
+  let answers = 0;
+  access().answer = async () => { answers++; await hold.promise; };
+  const replacement = await connect("device-1");
+  assert.equal(old.closeCode, 4000);
+  await frame(old, "request", { id: request, text: "private request" });
+  await frame(replacement, "request.status", { request });
+  assert.equal(receipt(replacement).state, "unsent");
+  assert.equal(answers, 0);
+  await frame(replacement, "request.reserve", { request });
+  await frame(replacement, "request", { id: request, text: "private request" });
+  const run = receipt(replacement).run;
+  assert.match(run, /^rr_/);
+  await frame(replacement, "request", { id: request, text: "private request" });
+  assert.deepEqual(receipt(replacement), { type: "request.receipt", request, run, state: "accepted" });
+  await frame(replacement, "request.result_ack", { request, run });
+  assert.equal(receipt(replacement).result_acknowledged, undefined);
+  assert.equal(answers, 1);
+  hold.resolve();
+  await drain();
+});
+
+test("acceptance is private to the install and survives reconnect, restart and legacy fallback", async (t) => {
+  const { connect, frame, restart, drain, access, hooks } = fixture(t);
+  const request = crypto.randomUUID();
+  const first = await connect("device-1");
+  const other = await connect("device-2");
+  const keyless = await connect("device-3", { keyed: false });
+  assert.ok(!keyless.last("features")!.types.includes(CAP));
+  await frame(keyless, "request.reserve", { request });
+  assert.equal(keyless.last("request.receipt"), undefined);
+  hooks.key = async () => "rotated";
+  await frame(first, "request.reserve", { request });
+  assert.equal(first.last("request.receipt"), undefined);
+  hooks.key = async () => KEY;
+  const lost = Promise.withResolvers<void>();
+  access().answer = async () => lost.promise;
+  await frame(first, "request.reserve", { request });
+  await frame(first, "request", { id: request, text: "accepted" });
+  const run = receipt(first).run;
+  await frame(other, "request.status", { request });
+  assert.deepEqual(receipt(other), { type: "request.receipt", request, state: "unknown" });
+  await frame(other, "request.stop", { request });
+  assert.equal(receipt(other).run, undefined);
+  restart();
+  const legacy = await connect("device-1", { offered: false });
+  assert.ok(!legacy.last("features")!.types.includes(CAP));
+  await frame(legacy, "request", { id: request, text: "accepted", via: "typed", receipt: true });
+  assert.equal(legacy.last("ok"), undefined);
+  assert.equal(legacy.last("reply")!.state, "error");
+  const resumed = await connect("device-1");
+  await frame(resumed, "request.status", { request });
+  assert.deepEqual(receipt(resumed), { type: "request.receipt", request, run, state: "unknown" });
+  await frame(resumed, "request.stop", { request });
+  assert.deepEqual(receipt(resumed), { type: "request.receipt", request, run, state: "completed", outcome: "stopped", reply_available: false, result_acknowledged: false, stop_requested: true });
+  await frame(resumed, "request.result_ack", { request, run: "rr_" + crypto.randomUUID() });
+  assert.equal(receipt(resumed).result_acknowledged, false);
+  await frame(resumed, "request.result_ack", { request, run });
+  assert.equal(receipt(resumed).result_acknowledged, true);
+  lost.resolve();
+  await drain();
+});
+
+test("Stop during planning prevents the first model or node action", async (t) => {
+  const { connect, frame, hooks, drain, models } = fixture(t);
+  const ws = await connect("device-1");
+  const request = crypto.randomUUID();
+  const readingTools = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  hooks.get = async (key) => {
+    if (!key.startsWith("nodeTools:")) return;
+    readingTools.resolve();
+    await ready.promise;
+  };
+  await frame(ws, "request.reserve", { request });
+  await frame(ws, "request", { id: request, text: "open a window" });
+  await readingTools.promise;
+  const run = receipt(ws).run;
+  await frame(ws, "request.stop", { request });
+  assert.deepEqual(receipt(ws), { type: "request.receipt", request, run, state: "completed", outcome: "stopped", reply_available: false, result_acknowledged: false, stop_requested: true });
+  ready.resolve();
+  await drain();
+  assert.equal(models(), 0);
+  assert.equal(ws.last("call"), undefined);
+});
+
+test("Stop fences OAuth provider writes and records when one was already sent", async (t) => {
+  for (const [pauseAt, expected] of [
+    ["GET /toolkits", []],
+    ["POST /auth_configs", ["POST /auth_configs"]],
+    ["POST /link", ["POST /link"]],
+  ] as const) {
+    await t.test(pauseAt, async (t) => {
+      const { access, connect, drain, frame, hooks, stored } = fixture(t);
+      access().env.COMPOSIO_API_KEY = "fixture";
+      access().directory().callsTake = async (_home: string, _service: string, wanted: number) => ({ granted: wanted });
+      stored.set("composioSessionAll", "fixture-session");
+      hooks.model = async () => appsCall({ action: "connect", app: "Gmail" });
+      const paused = Promise.withResolvers<RequestInit>();
+      const release = Promise.withResolvers<void>();
+      const writes: string[] = [];
+      t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+        const url = new URL(input);
+        assert.equal(url.hostname, "backend.composio.dev");
+        const route = `${init.method} /${url.pathname.split("/").at(-1)}`;
+        if (init.method === "POST") writes.push(route);
+        if (route === pauseAt) {
+          paused.resolve(init);
+          await release.promise;
+        }
+        switch (route) {
+          case "GET /toolkits": return Response.json({ items: [{ slug: "gmail", name: "Gmail", composio_managed_auth_schemes: ["OAUTH2"] }] });
+          case "GET /auth_configs": return Response.json({ items: pauseAt === "POST /link" ? [{ toolkit: { slug: "gmail" } }] : [] });
+          case "POST /auth_configs": return Response.json({ id: "fixture-config" });
+          case "POST /link": return Response.json({ redirect_url: "https://example.test/sign-in" });
+          default: throw new Error(`Unexpected provider route: ${route}`);
+        }
+      });
+      const ws = await connect("device-1", { kind: "mac" });
+      const request = crypto.randomUUID();
+      await frame(ws, "request.reserve", { request });
+      await frame(ws, "request", { id: request, text: "Connect Gmail." });
+      const sent = await paused.promise;
+      try {
+        await frame(ws, "request.stop", { request });
+        assert.equal(receipt(ws).state, expected.length ? "unknown" : "completed");
+        assert.equal(receipt(ws).outcome, expected.length ? undefined : "stopped");
+        assert.equal(receipt(ws).stop_requested, true);
+      } finally {
+        release.resolve();
+        await drain();
+      }
+      assert.deepEqual(writes, expected);
+      assert.equal(sent.signal?.aborted, true);
+      assert.equal(ws.last("call"), undefined);
+    });
+  }
+});
+
+test("a lost provider result stays unknown across reconnect and cannot produce a new approval", async (t) => {
+  for (const askForApproval of [false, true]) {
+    await t.test(askForApproval ? "a later consent request" : "a final model reply", async (t) => {
+      const { access, connect, drain, frame, hooks, models, stored } = fixture(t);
+      access().env.COMPOSIO_API_KEY = "fixture";
+      access().directory().callsTake = async (_home: string, _service: string, wanted: number) => ({ granted: wanted });
+      stored.set("composioSessionAll", "fixture-session");
+      const playback = { action: "run", tool: "SPOTIFY_PAUSE_PLAYBACK" };
+      hooks.model = async () => {
+        const index = models();
+        if (index === 1) return appsCall(playback, index);
+        if (index === 2) return appsCall(askForApproval
+          ? { action: "run", tool: "GMAIL_DELETE_MESSAGE", arguments: { message_id: "fixture" } }
+          : playback, index);
+        return modelReply([{ type: "message", id: "message-3", role: "assistant", status: "completed",
+          content: [{ type: "output_text", text: "The playback result was unavailable.", annotations: [] }] }], index);
+      };
+      const writes: string[] = [];
+      t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+        const url = new URL(input);
+        assert.equal(url.hostname, "backend.composio.dev");
+        const path = url.pathname;
+        if (init.method === "GET" && path.includes("/tools/")) {
+          return Response.json({ toolkit: path.includes("SPOTIFY_") ? { name: "Spotify", slug: "spotify" } : { name: "Gmail", slug: "gmail" } });
+        }
+        assert.equal(init.method, "POST");
+        assert.ok(path.endsWith("/execute"));
+        writes.push(JSON.parse(String(init.body)).tool_slug);
+        if (askForApproval) {
+          return new Response(new ReadableStream({
+            start: (stream) => stream.error(new TypeError("Fixture response body lost after delivery")),
+          }));
+        }
+        throw new DOMException("Fixture response lost after delivery", "TimeoutError");
+      });
+      const ws = await connect("device-1", { kind: "mac" });
+      const request = crypto.randomUUID();
+      await frame(ws, "request.reserve", { request });
+      await frame(ws, "request", { id: request, text: "Pause Spotify." });
+      const run = receipt(ws).run;
+      await drain();
+      const resumed = await connect("device-1", { kind: "mac" });
+      await frame(resumed, "request.status", { request });
+      assert.deepEqual(receipt(resumed), { type: "request.receipt", request, run, state: "unknown" });
+      assert.deepEqual(writes, ["SPOTIFY_PAUSE_PLAYBACK"]);
+      assert.equal(ws.last("confirm"), undefined);
+      assert.equal(resumed.last("confirm"), undefined);
+      assert.match(ws.last("reply")?.text ?? "", /didn't confirm whether/);
+    });
+  }
+});
+
+test("replacement while a submit is awaiting fresh key validation fences the old generation", async (t) => {
+  const { connect, frame, hooks, drain, models } = fixture(t);
+  const ws = await connect("device-1");
+  const request = crypto.randomUUID();
+  await frame(ws, "request.reserve", { request });
+  const validating = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  hooks.key = async () => { validating.resolve(); await ready.promise; return KEY; };
+  const submit = frame(ws, "request", { id: request, text: "old generation" });
+  await validating.promise;
+  const reconnected = await connect("device-1");
+  ready.resolve();
+  await submit;
+  await frame(reconnected, "request.status", { request });
+  assert.equal(receipt(reconnected).state, "unsent");
+  assert.equal(models(), 0);
+  await drain();
+});
+
+test("an old stop-all frame cannot clear the current connection's held approval", async (t) => {
+  const { connect, frame, drain, access } = fixture(t);
+  const old = await connect("device-1");
+  const ws = await connect("device-1");
+  const request = crypto.randomUUID();
+  await frame(ws, "request.reserve", { request });
+  const node = ws.attachment.node;
+  const run = access().requestReceipts.submit(node, ws.attachment.receiptGeneration, request);
+  const confirm = crypto.randomUUID();
+  access().pending = "Apply the fixture change?";
+  access().pendingNode = node;
+  access().pendingRun = { id: run, label: "Fixture", slot: 0 };
+  access().pendingConfirm = { id: confirm, at: Date.now() };
+  assert.equal(old.closeCode, 4000);
+  old.readyState = 1;
+  await frame(old, "stop");
+  await frame(ws, "request.status", { request });
+  assert.equal(receipt(ws).state, "accepted");
+  assert.equal(access().pendingConfirm?.id, confirm);
+  old.readyState = 3;
+  await frame(ws, "stop");
+  await frame(ws, "request.status", { request });
+  assert.equal(receipt(ws).outcome, "stopped");
+  assert.equal(ws.last("confirm.cleared")?.id, confirm);
+  await drain();
+});
+
+test("Stop prevents consent resumed on the new socket from reaching its held action", async (t) => {
+  const { connect, frame, hooks, drain, access, models } = fixture(t);
+  const old = await connect("device-1");
+  const request = crypto.randomUUID();
+  await frame(old, "request.reserve", { request });
+  const node = await sha256("device-1");
+  const run = access().requestReceipts.submit(node, old.attachment.receiptGeneration, request);
+  const confirm = crypto.randomUUID();
+  access().pending = "Send the message?";
+  access().pendingNode = node;
+  access().pendingRun = { id: run, label: "Compose", slot: 0 };
+  access().pendingAction = { tool: "REMY_MAC", arguments: { tool: "click", args: { x: 10, y: 20 }, step: "Send the message" } };
+  access().pendingConfirm = { id: confirm, at: Date.now(), sent: { type: "confirm", id: confirm, prompt: access().pending } };
+  const ws = await connect("device-1");
+  assert.equal(ws.last("confirm")!.id, confirm);
+  const readingTools = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  hooks.get = async (key) => {
+    if (!key.startsWith("nodeTools:")) return;
+    readingTools.resolve();
+    await ready.promise;
+  };
+  const answer = frame(ws, "confirm.answer", { id: confirm, yes: true, source: "tap", request: crypto.randomUUID() });
+  await readingTools.promise;
+  await frame(ws, "request.stop", { request });
+  assert.equal(receipt(ws).outcome, "stopped");
+  assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: confirm, outcome: "no" });
+  ready.resolve();
+  await answer;
+  assert.equal(ws.last("call"), undefined);
+  assert.equal(models(), 0);
+  await drain();
+});
+
+test("a terminal receipt survives a lost reply and retains no request or answer text", async (t) => {
+  const { connect, frame, drain, access, sql } = fixture(t);
+  const ws = await connect("device-1");
+  const request = crypto.randomUUID();
+  t.mock.method(ws, "send", (value: string) => {
+    const message = JSON.parse(value);
+    if (message.type === "reply") {
+      const state = sql.exec("SELECT outcome FROM request_receipts WHERE id = ?", request).toArray()[0]?.outcome;
+      assert.equal(state, "done", "completion is durable before the reply goes out");
+      throw new Error("simulated reply loss");
+    }
+    ws.sent.push(message);
+  });
+  access().answer = (socket: Socket, id: string, text: string) => access().say(socket, id, text, "typed", "Private answer");
+  await frame(ws, "request.reserve", { request });
+  await frame(ws, "request", { id: request, text: "Private question" });
+  await assert.rejects(drain(), /simulated reply loss/);
+  const newSocket = await connect("device-1");
+  await frame(newSocket, "request.status", { request });
+  assert.equal(receipt(newSocket).state, "completed");
+  assert.equal(receipt(newSocket).outcome, "done");
+  assert.equal(receipt(newSocket).reply_available, false);
+  const persisted = JSON.stringify(sql.exec("SELECT * FROM request_receipts WHERE id = ?", request).toArray());
+  assert.doesNotMatch(persisted, /Private question|Private answer/);
+  await drain();
+});
+
+test("Stop fences a verified remote yes that is still waiting to return", async (t) => {
+  const { connect, frame, drain, access } = fixture(t);
+  const home = access();
+  home.env.REMOTE_YES_HOMES = "owner@2099-01-01";
+  const directory = home.directory();
+  directory.prepareRemote = async () => ({ action: "fixture-action" });
+  const checking = Promise.withResolvers<void>();
+  const verified = Promise.withResolvers<"ok">();
+  directory.verifyRemote = () => { checking.resolve(); return verified.promise; };
+  const ws = await connect("device-1");
+  const target = await connect("device-2", { offered: false, kind: "mac" });
+  ws.attachment.remote = target.attachment.remote = true;
+  const request = crypto.randomUUID();
+  await frame(ws, "request.reserve", { request });
+  const run = home.requestReceipts.submit(ws.attachment.node, ws.attachment.receiptGeneration, request);
+  const abort = new AbortController();
+  home.runs.set(run, { id: run, from: ws.attachment.conn, node: ws.attachment.node, turn: { abort }, on: new Set() });
+  const link = await home.link(target, run, Date.now(), { label: "Mail", slot: 0 }, ws);
+  const result = link.call("click", { x: 20, y: 30 });
+  const call = target.last("call")!;
+  await frame(target, "asking", { id: call.id, prompt: "Send the message?", kind: "send", app: "mail.exe" });
+  await drain();
+  const confirm = ws.last("confirm")!;
+  assert.equal(confirm.remote, true);
+  await frame(ws, "confirm.answer", { id: confirm.id, action: confirm.action, yes: true, source: "tap" });
+  await checking.promise;
+  await frame(ws, "request.stop", { request });
+  assert.equal(receipt(ws).state, "unknown");
+  assert.equal(receipt(ws).stop_requested, true);
+  assert.equal(target.last("cancel")?.id, call.id);
+  verified.resolve("ok");
+  await drain();
+  assert.equal((await result).ok, false);
+  assert.ok(!target.sent.some((message) => message.type === "approval" && message.yes === true));
+  assert.equal((await link.call("click", { x: 20, y: 30 })).ok, false);
+  assert.equal(target.sent.filter((message) => message.type === "call").length, 1);
+  link.close();
+});
+
+test("the runner's intentional abort to ask for consent keeps the receipt live until Stop", async (t) => {
+  const { connect, frame, drain, hooks, access, models } = fixture(t);
+  hooks.model = async () => Response.json({
+    id: "response-1", object: "response", status: "completed",
+    output: [{ type: "function_call", id: "tool-1", call_id: "call-1", name: "apps", status: "completed",
+      arguments: JSON.stringify({ action: "run", tool: "GMAIL_DELETE_MESSAGE", arguments: { message_id: "message-1" } }) }],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
+  });
+  let writes = 0;
+  access().apps = async () => ({
+    appOf: async () => ({ name: "Gmail", slug: "gmail" }),
+    run: async () => { writes++; return { ok: true, text: "Done" }; },
+  });
+  const ws = await connect("device-1", { kind: "mac" });
+  const request = crypto.randomUUID();
+  await frame(ws, "request.reserve", { request });
+  await frame(ws, "request", { id: request, text: "Delete that fixture email." });
+  const run = receipt(ws).run;
+  await drain();
+  const confirm = ws.last("confirm")!;
+  assert.equal(models(), 1);
+  assert.equal(confirm.run, run);
+  assert.equal(ws.last("reply")?.state, "confirm");
+  await frame(ws, "request.status", { request });
+  assert.equal(receipt(ws).state, "accepted");
+  await frame(ws, "request.stop", { request });
+  assert.equal(receipt(ws).outcome, "stopped");
+  await frame(ws, "confirm.answer", { id: confirm.id, yes: true, source: "tap" });
+  await drain();
+  assert.equal(writes, 0);
+});
+
+test("legacy work cannot take a receipt-owned run by supplying its server ID", async (t) => {
+  const { connect, frame, drain, hooks, access, models } = fixture(t);
+  const ws = await connect("device-1");
+  const request = crypto.randomUUID();
+  const readingTools = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  let reads = 0;
+  hooks.get = async (key) => {
+    if (!key.startsWith("nodeTools:")) return;
+    reads++;
+    readingTools.resolve();
+    if (reads === 1) await ready.promise;
+  };
+  access().feed.item = () => ({ id: "example", kind: "reply", app: "gmail", ref: { thread: "example" } });
+  access().feedNow = async () => ({});
+  await frame(ws, "request.reserve", { request });
+  await frame(ws, "request", { id: request, text: "Open a window" });
+  await readingTools.promise;
+  const run = receipt(ws).run;
+  const legacy = await connect("device-2", { offered: false });
+  const answered = Promise.withResolvers<void>();
+  const send = legacy.send.bind(legacy);
+  legacy.send = (value) => { send(value); if (JSON.parse(value).type === "feed") answered.resolve(); };
+  await frame(legacy, "feed.act", { id: run, action: "reply", item: "example" });
+  await answered.promise;
+  assert.equal(reads, 1);
+  assert.equal(models(), 0);
+  await frame(ws, "request.stop", { request });
+  ready.resolve();
+  await drain();
+});
+
+const tvCases = {
+  stopped: "a TV joining after durable Stop never starts screen capture",
+  expired: "a TV joining after the receipt expires never starts screen capture",
+  normal: "a receipt stays live until the TV handoff succeeds",
+} as const;
+for (const [mode, title] of Object.entries(tvCases)) test(title, async (t) => {
+  const { connect, frame, drain, hooks, stored, access, sql } = fixture(t);
+  access().env.SCREENS = "on";
+  let turnMints = 0;
+  if (mode === "expired") {
+    access().env.TURN_KEY_ID = "fake-turn-key";
+    access().env.TURN_KEY_API_TOKEN = "fake-turn-token";
+    t.mock.method(globalThis, "fetch", async () => { turnMints++; return new Response(null, { status: 503 }); });
+  }
+  const output = (id: string, message: unknown) => Response.json({
+    id, object: "response", status: "completed", output: [message],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
+  });
+  hooks.model = async (request) => {
+    const { input } = await request.json();
+    return input.some((item: { type?: string }) => item.type === "function_call_output")
+      ? output("r2", { type: "message", id: "m1", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: "It's showing.", annotations: [] }] })
+      : output("r1", { type: "function_call", id: "fc1", call_id: "c1", name: "screens", status: "completed",
+        arguments: JSON.stringify({ action: "show", on: "tv" }) });
+  };
+  const mac = await connect("mac", { kind: "mac" });
+  mac.attachment.share = { send: true };
+  mac.attachment.tv = true;
+  const macNode = await sha256("mac");
+  const tvNode = await sha256("tv");
+  stored.set("screenPairs", { [macNode]: { [tvNode]: { kind: "tv", name: "TV", key: KEY, at: Date.now() } } });
+  const launched = Promise.withResolvers<string>();
+  const send = mac.send.bind(mac);
+  mac.send = (value) => {
+    send(value);
+    const message = JSON.parse(value);
+    if (message.type === "screen.ask") queueMicrotask(() => frame(mac, "screen.answer", { session: message.session, yes: true }));
+    if (message.type === "call" && message.tool === "tv_screen" && message.args.action === "launch") {
+      queueMicrotask(async () => {
+        await frame(mac, "result", { id: message.id, ok: true, text: "Opened" });
+        launched.resolve(message.args.session);
+      });
+    }
+  };
+  const request = crypto.randomUUID();
+  await frame(mac, "request.reserve", { request });
+  await frame(mac, "request", { id: request, text: "Pull up my Mac on my TV" });
+  const session = await launched.promise;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const tv = await connect("tv", { kind: "tv", offered: false });
+  tv.attachment.share = { view: true };
+  try {
+    if (mode === "stopped") {
+      await frame(mac, "request.stop", { request });
+      assert.equal(receipt(mac).stop_requested, true);
+      assert.equal(receipt(mac).state, "unknown");
+    } else {
+      await frame(mac, "request.status", { request });
+      assert.equal(receipt(mac).state, "accepted");
+      if (mode === "expired") sql.exec("UPDATE request_receipts SET expires = ? WHERE id = ?", Date.now() - 1, request);
+    }
+    await frame(tv, "screen.join", { session });
+    await drain();
+    assert.equal(mac.last("screen.start")?.session, mode === "normal" ? session : undefined);
+    assert.equal(tv.last("screen.view")?.session, mode === "normal" ? session : undefined);
+    assert.equal(turnMints, 0);
+    await frame(mac, "request.status", { request });
+    assert.equal(receipt(mac).state, mode === "normal" ? "completed" : "unknown");
+  } finally {
+    await frame(mac, "screen.stop", { session });
+    await drain();
+  }
+});
