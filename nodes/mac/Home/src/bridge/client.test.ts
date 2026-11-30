@@ -94,6 +94,187 @@ describe("RemyClient", () => {
     expect(client.state.replyEdits.reply).toBeUndefined()
   })
 
+  it("retries only the selected email, dedupes pending detail reads and preserves the draft and snippet on failure", () => {
+    const { client, push, outbound } = harness()
+    const selected = { ...reply("gmail:work:1"), snippet: "The original snippet", draft: "Generated draft" }
+    const other = reply("gmail:personal:1")
+    push({ type: "connection", state: "online" })
+    const feedRead = outbound.find((message) => message.type === "feed.get")!
+    push({ type: "feed", id: feedRead.id, items: [selected, other] })
+    client.setReplyDraft(selected.id, "My edited draft")
+
+    client.loadFeedDetail(selected.id)
+    const first = outbound.at(-1)!
+    client.loadFeedDetail(selected.id)
+    expect(outbound.at(-1)).toBe(first)
+    client.loadFeedDetail(other.id)
+    const second = outbound.at(-1)!
+    expect(first).toMatchObject({ type: "feed.detail", item: selected.id })
+    expect(second).toMatchObject({ type: "feed.detail", item: other.id })
+
+    push({ type: "error", id: first.id, error: "That didn't work. Try again in a moment." })
+    expect(client.state.errors).toEqual({ "feed-detail-gmail:work:1": "That didn't work. Try again in a moment." })
+    expect(client.state.feed).toEqual([selected, other])
+    expect(client.state.replyEdits[selected.id]).toBe("My edited draft")
+    client.loadFeedDetail(selected.id)
+    const retry = outbound.at(-1)!
+    expect(retry).toMatchObject({ type: "feed.detail", item: selected.id })
+    expect(retry.id).not.toBe(first.id)
+    expect(outbound.filter((message) => message.type === "feed.get")).toEqual([feedRead])
+    expect(client.state.errors).toEqual({})
+
+    const thread = [{ from: { name: "Sam" }, text: "Full email", at: 1 }]
+    push({ type: "feed.detail", id: retry.id, item: { ...other, thread } })
+    expect(client.state.feed).toEqual([selected, other])
+    push({ type: "feed.detail", id: retry.id, item: { ...selected, thread } })
+    push({ type: "feed.detail", id: second.id, item: { ...other, thread } })
+    expect(client.state.feed).toEqual([{ ...selected, thread }, { ...other, thread }])
+    expect(client.state.replyEdits[selected.id]).toBe("My edited draft")
+  })
+
+  it("uses the existing timeout and ignores expired detail replies before and after retry", () => {
+    const { client, push, outbound } = harness()
+    const selected = reply("gmail:work:1")
+    push({ type: "feed", items: [selected] })
+    client.loadFeedDetail(selected.id)
+    const first = outbound.at(-1)!
+    vi.advanceTimersByTime(15_000)
+    const target = "feed-detail-gmail:work:1"
+    expect(client.state.errors[target]).toBe("Remy didn't answer. Try again in a moment.")
+
+    const stale = { type: "feed.detail", id: first.id, item: { ...selected, thread: [{ text: "Stale" }] } }
+    push(stale)
+    expect(client.state.feed).toEqual([selected])
+    client.loadFeedDetail(selected.id)
+    const retry = outbound.at(-1)!
+    expect(retry.id).not.toBe(first.id)
+    push(stale)
+    push({ type: "error", id: first.id, error: "That item has gone; refresh the feed." })
+    expect(client.state.errors).toEqual({})
+    expect(client.state.feed).toEqual([selected])
+    expect(client.state.unavailableFeedDetails).toEqual({})
+    const thread = [{ from: { name: "Sam" }, text: "Current", at: 1 }]
+    push({ type: "feed.detail", id: retry.id, item: { ...selected, thread } })
+    push(stale)
+    expect(client.state.feed).toEqual([{ ...selected, thread }])
+  })
+
+  it("keeps a Slack detail failure separate from actions on the conversation", () => {
+    const { client, push, outbound } = harness()
+    const selected: FeedItem = { id: "slack:1", app: "slack", at: 1, title: "Slack message", kind: "mention" }
+    push({ type: "feed", items: [selected] })
+    client.loadFeedDetail(selected.id)
+    const first = outbound.at(-1)!
+    push({ type: "error", id: first.id, error: "That didn't work. Try again in a moment." })
+    expect(client.state.errors).toEqual({ "feed-detail-slack:1": "That didn't work. Try again in a moment." })
+    client.loadFeedDetail(selected.id)
+    expect(outbound.at(-1)).toMatchObject({ type: "feed.detail", item: selected.id })
+    expect(outbound.at(-1)!.id).not.toBe(first.id)
+    expect(client.state.errors).toEqual({})
+  })
+
+  it("refreshes the feed without retrying or reopening an explicitly unavailable email", () => {
+    const { client, push, outbound } = harness()
+    const selected = { ...reply("gmail:work:1"), url: "https://mail.google.com/", snippet: "Last known snippet" }
+    push({ type: "connection", state: "online" })
+    const feedRead = outbound.find((message) => message.type === "feed.get")!
+    push({ type: "feed", id: feedRead.id, items: [selected] })
+    client.setReplyDraft(selected.id, "My edited draft")
+    client.loadFeedDetail(selected.id)
+    const first = outbound.at(-1)!
+    push({ type: "error", id: first.id, error: "That item has gone; refresh the feed." })
+    const refresh = outbound.at(-1)!
+    expect(refresh).toMatchObject({ type: "feed.get" })
+    expect(refresh.id).not.toBe(feedRead.id)
+    expect(client.state.errors).toEqual({})
+    client.loadFeedDetail(selected.id)
+    expect(outbound.at(-1)).toBe(refresh)
+    push({ type: "feed", id: refresh.id, items: [] })
+    expect(client.state.feed).toEqual([])
+    expect(client.state.unavailableFeedDetails[selected.id]).toEqual({ item: selected, reason: "missing" })
+    expect(client.state.replyEdits[selected.id]).toBe("My edited draft")
+    expect(outbound.filter((message) => message.type === "open")).toEqual([])
+  })
+
+  it("loads a previously unavailable email once an Inbox snapshot includes it again", () => {
+    const { client, push, outbound } = harness()
+    const selected = reply(`gmail:${"a".repeat(64)}:1`)
+    const other = reply(`gmail:${"b".repeat(64)}:1`)
+    push({ type: "connection", state: "online" })
+    push({ type: "feed", id: outbound.find((message) => message.type === "feed.get")!.id, items: [selected, other] })
+    client.setReplyDraft(selected.id, "My edited draft")
+    client.loadFeedDetail(selected.id)
+    push({ type: "error", id: outbound.at(-1)!.id, error: "That item has gone; refresh the feed." })
+    const refresh = outbound.at(-1)!
+    push({ type: "feed", sent: [] })
+    expect(client.state.unavailableFeedDetails[selected.id]?.item).toEqual(selected)
+    push({ type: "feed", id: refresh.id, items: [other] })
+    expect(client.state.unavailableFeedDetails[selected.id]?.item).toEqual(selected)
+    push({ type: "feed", items: [selected, other] })
+    expect(client.state.unavailableFeedDetails).toEqual({})
+    client.loadFeedDetail(selected.id)
+    expect(outbound.at(-1)).toMatchObject({ type: "feed.detail", item: selected.id })
+    expect(client.state.replyEdits[selected.id]).toBe("My edited draft")
+  })
+
+  it("retains the unavailable card if a feed push removes the selected email before its detail error", () => {
+    const { client, push, outbound } = harness()
+    const selected = { ...reply("gmail:work:1"), snippet: "Original snippet" }
+    push({ type: "connection", state: "online" })
+    push({ type: "feed", id: outbound.find((message) => message.type === "feed.get")!.id, items: [selected] })
+    client.loadFeedDetail(selected.id)
+    const request = outbound.at(-1)!
+    push({ type: "feed", items: [] })
+    push({ type: "error", id: request.id, error: "That item has gone; refresh the feed." })
+    expect(client.state.unavailableFeedDetails[selected.id]?.item).toEqual(selected)
+    expect(client.state.errors).toEqual({})
+    expect(outbound.at(-1)).toMatchObject({ type: "feed.get" })
+  })
+
+  it.each([
+    ["That Gmail mailbox isn't connected. Refresh Inbox to see mail from connected accounts.", "disconnected"],
+    ["That Gmail card is out of date. Refresh Inbox and choose an email again.", "outdated"],
+  ])("refreshes Inbox rather than retrying when Gmail detail is %s", (error, reason) => {
+    const { client, push, outbound } = harness()
+    const selected = reply("gmail:work:1")
+    push({ type: "connection", state: "online" })
+    push({ type: "feed", id: outbound.find((message) => message.type === "feed.get")!.id, items: [selected] })
+    client.loadFeedDetail(selected.id)
+    push({ type: "error", id: outbound.at(-1)!.id, error })
+    const refresh = outbound.at(-1)!
+    expect(refresh).toMatchObject({ type: "feed.get" })
+    expect(client.state.unavailableFeedDetails[selected.id]).toEqual({ item: selected, reason })
+    expect(client.state.errors).toEqual({})
+    if (reason === "outdated") {
+      push({ type: "feed", id: refresh.id, items: [selected] })
+      expect(client.state.unavailableFeedDetails[selected.id]?.reason).toBe("outdated")
+    }
+    client.loadFeedDetail(selected.id)
+    expect(outbound.at(-1)).toBe(refresh)
+    push({ type: "feed", items: [] })
+    push({ type: "feed", items: [selected] })
+    expect(client.state.unavailableFeedDetails).toEqual({})
+    client.loadFeedDetail(selected.id)
+    expect(outbound.at(-1)).toMatchObject({ type: "feed.detail", item: selected.id })
+  })
+
+  it.each(["Couldn't check the Gmail connection. Try again.", "Couldn't open this Gmail item. Try again."])(
+    "keeps transient Gmail detail errors retryable: %s", (error) => {
+      const { client, push, outbound } = harness()
+      const selected = reply("gmail:work:1")
+      push({ type: "feed", items: [selected] })
+      client.loadFeedDetail(selected.id)
+      const first = outbound.at(-1)!
+      push({ type: "error", id: first.id, error })
+      expect(client.state.unavailableFeedDetails).toEqual({})
+      expect(client.state.errors["feed-detail-gmail:work:1"]).toBe(error)
+      client.loadFeedDetail(selected.id)
+      expect(outbound.at(-1)).toMatchObject({ type: "feed.detail", item: selected.id })
+      expect(outbound.at(-1)!.id).not.toBe(first.id)
+      expect(outbound.some((m) => m.type === "feed.get")).toBe(false)
+    },
+  )
+
   it("reconciles late, matching undo receipts without restoring undone changes from a run replay", async () => {
     const { client, push, outbound } = harness()
     const run = { type: "run", id: "run", changes: [item("a", 1), item("b", 1)].map((i) => ({ app: i.app, text: i.text, activity: i.id })) }

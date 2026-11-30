@@ -11,9 +11,11 @@ final class BrainLink {
     private static let notSentMessage = "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment."
     static let receiptsCapability = "request.receipts.v1"
     static let windowLayoutCapability = "window.layout.v1"
+    static let remyViewsCapability = "remy.views.v1"
     static let mailActionsCapability = "mail.actions.v1"
     /// This Mac puts a consent_tier on every question, so the brain never falls back to its tierless legacy rules.
     static let consentTiersCapability = "consent.tiers.v1"
+    static let typingVerifyCapability = "typing.verify.v1"
 
     /// A result as the brain reads it. A brain that doesn't hold unsure results gets exactly what main's Mac sent for that
     /// write: done for a minimize the window accepted, else a failure, so its own checks behave as they do today.
@@ -26,7 +28,7 @@ final class BrainLink {
     /// thumbnail: every phone call (its screen can hold codes and messages),
     /// and any call the brain marks private because its run read the phone.
     static func isPrivate(_ tool: String, _ args: [String: JSONValue]) -> Bool {
-        Phone.names.contains(tool) || tool == "tv_screen" || args["private"]?.bool == true
+        Phone.names.contains(tool) || tool == "tv_screen" || tool == "type_focused" || args["private"]?.bool == true
     }
 
     var onStatus: ((RemyState) -> Void)?
@@ -478,7 +480,8 @@ final class BrainLink {
                 var hello: [String: Any] = ["type": "hello", "device": "mac", "remote_requester": true, "tools": tools, "time_zone": TimeZone.current.identifier,
                                             "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
                                             "tv": tv.enabled, "tv_paired": tv.host != nil || tv.service != nil,
-                                            "capabilities": [Self.receiptsCapability, Self.windowLayoutCapability, Self.mailActionsCapability, Self.consentTiersCapability]]
+                                            "capabilities": [Self.receiptsCapability, Self.windowLayoutCapability, Self.mailActionsCapability,
+                                                             Self.consentTiersCapability, Self.remyViewsCapability, Self.typingVerifyCapability]]
                 if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
                 send(hello)
                 let ponged = OSAllocatedUnfairLock(initialState: true)
@@ -561,8 +564,13 @@ final class BrainLink {
                 defer { if self.socket === callSocket, !Task.isCancelled { self.calls[id] = nil } }
                 guard self.socket === callSocket, !Task.isCancelled else { return }
                 let started = ContinuousClock.now
-                let result = await dispatchCall(tool, args, run: run, slot: message["slot"]?.integer ?? 0,
+                let result: NodeResult
+                if tool == "type_focused", message["from"] != nil {
+                    result = .failed("Typing into the focused field is only available for requests on this Mac.")
+                } else {
+                    result = await dispatchCall(tool, args, run: run, slot: message["slot"]?.integer ?? 0,
                                                 label: message["label"]?.string ?? "Agent", localRequest: localRequest)
+                }
                 guard self.socket === callSocket, !Task.isCancelled else { return }
                 let quiet = Self.isPrivate(tool, args)
                 let personal = MessagesTool.names.contains(tool) || MailTool.names.contains(tool)
@@ -571,8 +579,14 @@ final class BrainLink {
                 Self.log.notice("tool \(tool, privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
                 let argsText = (try? JSONSerialization.data(withJSONObject: JSONValue.object(args).foundation ?? [:]))
                     .flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                RequestLog.shared.write("tool", ["tool": tool, "args": quiet || personal ? "private" : String(argsText.prefix(400)), "ok": result.ok, "ms": ms,
-                                                 "result": quiet || personal ? "private" : String((result.text ?? result.error ?? result.consent ?? (result.image == nil ? "" : "screenshot")).prefix(300))])
+                var logged: [String: Any] = ["tool": tool, "args": quiet || personal ? "private" : String(argsText.prefix(400)), "ok": result.ok, "ms": ms,
+                                             "result": quiet || personal ? "private" : String((result.text ?? result.error ?? result.consent ?? (result.image == nil ? "" : "screenshot")).prefix(300))]
+                if tool == "type_focused" {
+                    logged["typing_method"] = result.typingMethod
+                    logged["typing_verification"] = result.typingVerification ?? "none"
+                    logged["result_code"] = result.resultCode
+                }
+                RequestLog.shared.write("tool", logged)
                 send(["type": "result", "id": id].merging(Self.wire(result, readsUnsure: self.readsUnsure)) { $1 })
             }
         case "status":
@@ -657,6 +671,7 @@ final class BrainLink {
     func start(_ run: String, slot: Int, label: String) -> NodeTools {
         takeSlot(slot, for: run)
         let made = NodeTools(run: AgentRun(id: run, label: label, slot: slot, taken: sessions))
+        made.showRemyView = tools.showRemyView
         sessions.insert(made.run!.session)
         runs[run] = made
         if let asker = made.consent.asker(ofYes: run), let asked = askers.removeValue(forKey: asker) { asked.tools.handOff(to: made) }

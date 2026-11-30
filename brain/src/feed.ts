@@ -1,6 +1,13 @@
+import { ComposioError } from "./apps.ts";
 import type { Sql } from "./memory.ts";
 import { type Extract, Promises, SAID } from "./promises.ts";
 import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailLabels, marketingAddress } from "./gmail-metadata.ts";
+
+export function feedFailure(error: unknown): { error_class: string; status?: number } {
+  if (error instanceof ComposioError) return { error_class: "ComposioError", status: error.status };
+  const name = error instanceof Error ? error.name : "";
+  return { error_class: ["AbortError", "AppError", "RangeError", "Refusal", "SyntaxError", "TimeoutError", "TypeError"].includes(name) ? name : "Error" };
+}
 
 /** One thing in the person's connected apps that is waiting on them. */
 export interface FeedItem {
@@ -88,7 +95,7 @@ const FEED_RETRY_MS = 30_000;
 /** How long an item's detail (its thread, files and earlier threads) is reused while the item is unchanged. */
 export const DETAIL_CACHE_MS = 60 * 60 * 1000;
 /** His Gmail of the last two weeks, sent and received, read for threads he's still waiting on: one more call per Gmail refresh. */
-const WAITING_QUERY = "newer_than:14d (in:sent OR category:primary) -in:chats";
+const WAITING_QUERY = "newer_than:14d {in:sent category:primary (category:updates newer_than:3d -from:me)} -in:chats";
 const GMAIL_UNREAD = "in:inbox is:unread newer_than:3d -from:me";
 const GMAIL_REPLY_MAX = 20;
 const GMAIL_HEADER_AGE = 3 * DAY;
@@ -208,7 +215,10 @@ async function gmailReplies(run: Execute, now: number, cache: (key: string, find
   const promoted = contacts.length ? await run("GMAIL_FETCH_EMAILS", {
     query: `${GMAIL_UNREAD} category:promotions {${contacts.map((handle) => `from:"${handle}"`).join(" ")}}`,
     max_results: GMAIL_REPLY_MAX, include_payload: false, verbose: false,
-  }).catch(() => { incomplete = true; }) : undefined;
+  }).catch((error) => {
+    console.error(JSON.stringify({ event: "feed_headers_failed", app: "gmail", stage: "promotions", ...feedFailure(error) }));
+    incomplete = true;
+  }) : undefined;
   const knownPromotions = list((promoted as any)?.messages).filter((one) => known.has(mailbox(one.sender)?.handle.toLowerCase() ?? ""));
   const candidates = new Map<string, { message: Record<string, any>; from: NonNullable<FeedItem["from"]> }>();
   for (const message of [...list((inbox as any)?.messages), ...knownPromotions]) {
@@ -233,7 +243,10 @@ async function gmailReplies(run: Execute, now: number, cache: (key: string, find
         return "";
       }
       return bulkHeaders(headers) || author.handle.toLowerCase() !== from.id ? "blocked" : "clear";
-    }).catch(() => { incomplete = true; });
+    }).catch((error) => {
+      console.error(JSON.stringify({ event: "feed_headers_failed", app: "gmail", stage: "metadata", ...feedFailure(error) }));
+      incomplete = true;
+    });
     if (status !== "clear") return undefined;
     return {
       id: `gmail:${id}`, app: "gmail", kind: "reply", from,
@@ -245,14 +258,14 @@ async function gmailReplies(run: Execute, now: number, cache: (key: string, find
   return { verified: verified.filter((item): item is Kept => item !== undefined), incomplete };
 }
 
-function incomingMail(data: unknown, recent: Record<string, any>[], verified: Kept[], now: number): IncomingMail[] {
+function incomingMail(unread: Record<string, any>[], recent: Record<string, any>[], verified: Kept[], now: number): IncomingMail[] {
   const canReply = new Set(verified.map((item) => item.id));
   const latestSent = new Map<string, number>();
   for (const message of recent) if (gmailId(message.threadId) && labelled(message, "SENT")) {
     latestSent.set(message.threadId, Math.max(latestSent.get(message.threadId) ?? 0, time(message.messageTimestamp, 0)));
   }
   const threads = new Map<string, IncomingMail>();
-  for (const message of list((data as any)?.messages)) {
+  for (const message of [...unread, ...recent.filter((item) => Array.isArray(item.labelIds) && !labelled(item, "UNREAD"))]) {
     if (!gmailId(message.messageId) || !gmailId(message.threadId)) continue;
     const labels = gmailLabels(message);
     if (["SPAM", "TRASH", "SENT", "DRAFT"].some((label) => labels.has(label))
@@ -390,7 +403,7 @@ export const SOURCES: Record<string, {
       const [data, outbox] = await Promise.all([
         run("GMAIL_FETCH_EMAILS", { query: `${GMAIL_UNREAD} {category:primary category:updates}`, max_results: 30, include_payload: false, verbose: false }),
         run("GMAIL_FETCH_EMAILS", { query: WAITING_QUERY, max_results: 50, include_payload: false, verbose: false }).catch((error) => {
-          console.error(JSON.stringify({ event: "feed_waiting_failed", error: error instanceof Error ? error.name : "error" }));
+          console.error(JSON.stringify({ event: "feed_waiting_failed", app: "gmail", ...feedFailure(error) }));
           return undefined;
         }),
       ]);
@@ -401,7 +414,7 @@ export const SOURCES: Record<string, {
       const { verified, incomplete } = await gmailReplies(run, now, cache, data, recent);
       const replied = new Set(verified.map((item) => item.ref?.thread));
       const items = [...verified, ...unanswered(recent, now).filter((item) => !replied.has(item.ref?.thread))];
-      return { items, mail: incomingMail(data, recent, verified, now), ...(incomplete || (!Array.isArray(sent?.messages) && sent?.resultSizeEstimate !== 0) ? { incomplete: true as const } : {}) };
+      return { items, mail: incomingMail(list(inbox?.messages), recent, verified, now), ...(incomplete || (!Array.isArray(sent?.messages) && sent?.resultSizeEstimate !== 0) ? { incomplete: true as const } : {}) };
     },
     done: (run, item) => run("GMAIL_ADD_LABEL_TO_EMAIL", { message_id: item.ref?.message, remove_label_ids: ["UNREAD"] }),
     async reply(run, item, text) {
@@ -609,7 +622,10 @@ export class Feed {
       .flatMap<{ app: string; account?: GmailFeedAccount }>((app) =>
       app === "gmail" && gmail ? gmail.map((account) => ({ app, account })) : [{ app }]);
     const results = await Promise.all(fed.map(({ app, account }) => this.read(app, account?.run ?? (app === "googlecalendar" ? google?.run : undefined) ?? run,
-      now, timeZone, patient, extract, account, app === "googlecalendar" ? google?.key : undefined)));
+      now, timeZone, patient, extract, account, app === "googlecalendar" ? google?.key : undefined).catch((error) => {
+      console.error(JSON.stringify({ event: "feed_failed", app, stage: "source", ...feedFailure(error) }));
+      return { items: [], incomplete: true as const };
+    })));
     const hidden = new Map(this.sql.exec("SELECT id, until FROM feed_hidden").toArray().map((row) => [String(row.id), Number(row.until)]));
     const muted = new Set(this.sql.exec("SELECT app, sender FROM feed_muted").toArray().map((row) => `${row.app}:${row.sender}`));
     const drafts = new Map(this.sql.exec("SELECT item, at, draft FROM feed_drafts").toArray().map((row) => [String(row.item), { at: Number(row.at), draft: String(row.draft) }]));
@@ -649,7 +665,7 @@ export class Feed {
     const key = `${item.id}:detail:${item.at}`;
     const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
     if (cached && now - Number(cached.at) < DETAIL_CACHE_MS) return { ...base, ...JSON.parse(String(cached.value)) };
-    const found = await read(run, item, (name, find) => this.remembered(name, find));
+    const found = await read(run, item, (name, find) => this.remembered(item.app, name, find));
     this.sql.exec("DELETE FROM feed_cache WHERE key LIKE ? AND at < ?", "%:detail:%", now - DETAIL_CACHE_MS);
     this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, now, JSON.stringify(found));
     return { ...base, ...found };
@@ -658,19 +674,31 @@ export class Feed {
   /** One app's items from the cache, or a fresh read; undefined if the read is still running at FEED_WAIT_MS. */
   private async read(app: string, run: Execute, now: number, timeZone: string, patient = false, extract?: Extract, account?: GmailFeedAccount, googleKey?: string): Promise<AppRead | undefined> {
     const key = feedKey(app, account?.key ?? googleKey);
-    const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
-    if (cached && now - Number(cached.at) < FEED_CACHE_MS) {
-      const found = JSON.parse(String(cached.value)) as AppRead;
-      if (!incompleteRead(found)) return found;
-      if (now - Number(cached.at) < FEED_RETRY_MS) return found;
+    try {
+      const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
+      if (cached && now - Number(cached.at) < FEED_CACHE_MS) {
+        const found = JSON.parse(String(cached.value)) as AppRead;
+        const items = Array.isArray(found) ? found : found?.items;
+        if (!Array.isArray(items) || items.some((item) => !item || typeof item.id !== "string" || item.app !== app
+          || typeof item.title !== "string" || !Number.isFinite(item.at)
+          || (item.due_at !== undefined && (!Number.isFinite(item.due_at) || Math.abs(item.due_at) > 8.64e15)))) {
+          throw new TypeError("Invalid cached feed");
+        }
+        if (!incompleteRead(found) || now - Number(cached.at) < FEED_RETRY_MS) return found;
+      }
+    } catch (error) {
+      console.warn(JSON.stringify({ event: "feed_cache_failed", app, stage: "read", ...feedFailure(error) }));
     }
     const running = this.reading.get(key);
     if (running) return patient ? running : Promise.race([running, new Promise<undefined>((resolve) => setTimeout(resolve, this.wait))]);
     const prefix = account ? `gmail:${account.key}:` : "";
-    if (app === "gmail") this.sql.exec("DELETE FROM feed_cache WHERE key LIKE ? AND at <= ?", prefix + "gmail:headers:%", now - GMAIL_HEADER_AGE);
-    const cache = (name: string, find: () => Promise<string>) => this.remembered(prefix + name, find);
+    if (app === "gmail") {
+      try { this.sql.exec("DELETE FROM feed_cache WHERE key LIKE ? AND at <= ?", prefix + "gmail:headers:%", now - GMAIL_HEADER_AGE); }
+      catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app, stage: "prune", ...feedFailure(error) })); }
+    }
+    const cache = (name: string, find: () => Promise<string>) => this.remembered(app, prefix + name, find);
     const promised = extract && SAID[app] ? this.promises.items(app, run, extract, timeZone, cache, prefix).catch((error) => {
-      console.error(JSON.stringify({ event: "feed_promises_failed", app, error: error instanceof Error ? error.name : "error" }));
+      console.error(JSON.stringify({ event: "feed_promises_failed", app, ...feedFailure(error) }));
       return [] as Kept[];
     }) : Promise.resolve([] as Kept[]);
     const reading = Promise.all([SOURCES[app].read(run, now, cache, timeZone), promised]).then(([found, promises]) => {
@@ -685,14 +713,14 @@ export class Feed {
         ...item, id: prefix + item.id.slice("gmail:".length), ...(account.multi ? { multi: true as const } : {}),
       })) : undefined;
       const result = Array.isArray(found) ? items : { ...found, items, ...(mail ? { mail } : {}) };
-      this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, complete ? now : this.now(), JSON.stringify(result));
+      this.keepCache(app, key, complete ? now : this.now(), result);
       console.log(JSON.stringify({ event: "feed_read", app, items: items.length, no_snippet: items.filter((item) => !item.snippet).length,
         direct: items.filter((item) => item.title === "Direct message").length, promised: items.filter((item) => item.kind === "promised").length }));
       return result;
-    }, (error) => {
-      console.error(JSON.stringify({ event: "feed_failed", app, error: error instanceof Error ? error.name : "error" }));
+    }).catch((error) => {
+      console.error(JSON.stringify({ event: "feed_failed", app, stage: "read", ...feedFailure(error) }));
       const failed = { items: [], incomplete: true as const };
-      this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, this.now(), JSON.stringify(failed));
+      this.keepCache(app, key, this.now(), failed);
       return failed;
     }).finally(() => this.reading.delete(key));
     this.reading.set(key, reading);
@@ -701,11 +729,20 @@ export class Feed {
     return Promise.race([reading, new Promise<undefined>((resolve) => setTimeout(resolve, this.wait))]);
   }
 
-  private async remembered(key: string, find: () => Promise<string>): Promise<string> {
-    const row = this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", key).toArray()[0];
-    if (row) return String(row.value);
+  private keepCache(app: string, key: string, at: number, value: AppRead | string): void {
+    try { this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, at, typeof value === "string" ? value : JSON.stringify(value)); }
+    catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app, stage: "write", ...feedFailure(error) })); }
+  }
+
+  private async remembered(app: string, key: string, find: () => Promise<string>): Promise<string> {
+    try {
+      const row = this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", key).toArray()[0];
+      if (row) return String(row.value);
+    } catch (error) {
+      console.warn(JSON.stringify({ event: "feed_cache_failed", app, stage: "read", ...feedFailure(error) }));
+    }
     const value = await find();
-    if (value) this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, this.now(), value);
+    if (value) this.keepCache(app, key, this.now(), value);
     return value;
   }
 
@@ -789,6 +826,17 @@ export class Feed {
   keepDraft(item: Kept, draft: string): void {
     this.sql.exec("DELETE FROM feed_drafts WHERE at < ?", this.now() - 7 * DAY);
     this.sql.exec("INSERT OR REPLACE INTO feed_drafts (item, at, draft) VALUES (?, ?, ?)", item.id, item.at, draft);
+  }
+
+  invalidateGmail(key: string): void {
+    try { this.sql.exec("DELETE FROM feed_cache WHERE key = ? OR key LIKE ?", feedKey("gmail", key), `gmail:${key}:%`); }
+    catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app: "gmail", stage: "invalidate", ...feedFailure(error) })); }
+  }
+
+  async invalidateGmailAfterRead(): Promise<void> {
+    const key = feedKey("gmail");
+    await Promise.all([...this.reading].flatMap(([name, read]) => name === key || name.startsWith(key + ":") ? [read] : []));
+    this.invalidate("gmail");
   }
 
   /** Forgets every cached read, for when an app is connected or disconnected. */

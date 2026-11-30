@@ -39,6 +39,7 @@ const MAC_APPS = byName([
   "WhatsApp", "Telegram", "Pages", "Numbers", "Keynote", "Xcode", "Visual Studio Code", "Microsoft Word", "Microsoft Excel", "Microsoft Outlook",
   "Microsoft Teams", "App Store", "Podcasts", "TV", "Books", "News", "Stocks", "Weather", "Clock", "Calculator", "Shortcuts", "Home", "Freeform",
 ]);
+export const knownMacApp = (name: string): string | undefined => MAC_APPS.get(name.trim().toLowerCase());
 /** Composio toolkits by the prefix of their tool names (GMAIL_SEND_EMAIL is Gmail). */
 const TOOLKITS = new Map(Object.entries({
   gmail: "Gmail", googlecalendar: "Google Calendar", googledrive: "Google Drive", googledocs: "Google Docs", googlesheets: "Google Sheets",
@@ -58,7 +59,7 @@ export function appOf(tool: string, args?: Record<string, unknown>, open: string
   const named = typeof args?.app === "string" ? args.app : tool === "open_app" && typeof args?.name === "string" ? args.name : undefined;
   if (named?.trim()) {
     const wanted = named.trim().toLowerCase();
-    return short(open.find((app) => app.toLowerCase() === wanted) ?? MAC_APPS.get(wanted) ?? "Other");
+    return short(open.find((app) => app.toLowerCase() === wanted) ?? knownMacApp(wanted) ?? "Other");
   }
   if (!/^[A-Z][A-Z0-9]*_[A-Z0-9_]+$/.test(tool)) return undefined;
   return TOOLKITS.get(tool.split("_")[0].toLowerCase()) ?? "Other";

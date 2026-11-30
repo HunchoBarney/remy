@@ -112,6 +112,56 @@ test("the feed finds what's waiting on the person in each app, by rules, newest 
   assert.deepEqual(ran.sort(), ["GITHUB_SEARCH_ISSUES_AND_PULL_REQUESTS", "GMAIL_FETCH_EMAILS", "GMAIL_FETCH_EMAILS", "GOOGLECALENDAR_EVENTS_LIST", "LINEAR_GET_CURRENT_USER", "LINEAR_LIST_LINEAR_ISSUES", "SLACK_SEARCH_MESSAGES", "SLACK_WHO_AM_I"]);
 });
 
+
+test("a Gmail cache failure cannot make the Home feed lose healthy cards", async (t) => {
+  const sql = memorySql();
+  const exec = sql.exec.bind(sql);
+  sql.exec = (text, ...args) => {
+    if (typeof args[0] === "string" && (args[0].startsWith("items:gmail") || args[0] === "gmail:headers:%")
+      && /FROM feed_cache|INTO feed_cache/.test(text)) throw new Error("fixture cache failure sam@example.test");
+    return exec(text, ...args);
+  };
+  const warn = t.mock.method(console, "warn", () => {});
+  const feed = new Feed(sql, () => {}, () => NOW);
+  const result = await feed.get(["gmail", "github"], async (tool) => DATA[tool]);
+  assert.deepEqual(result.items.map((item) => item.app).sort(), ["github", "gmail"]);
+  assert.deepEqual(result.failed, []);
+  const events = warn.mock.calls.map((entry) => JSON.parse(String(entry.arguments[0])));
+  assert.deepEqual(events.map(({ event, app, stage, error_class }) => [event, app, stage, error_class]), [
+    ["feed_cache_failed", "gmail", "read", "Error"],
+    ["feed_cache_failed", "gmail", "prune", "Error"],
+    ["feed_cache_failed", "gmail", "write", "Error"],
+  ]);
+  assert.doesNotMatch(JSON.stringify(events), /sam@example|fixture cache failure/);
+});
+
+test("Gmail keeps a verified card when its metadata cache is unavailable", async (t) => {
+  const sql = memorySql();
+  const exec = sql.exec.bind(sql);
+  sql.exec = (text, ...args) => {
+    if (args[0] === "gmail:headers:m1") throw new Error("fixture cache failure sam@example.test");
+    return exec(text, ...args);
+  };
+  const warn = t.mock.method(console, "warn", () => {});
+  const feed = new Feed(sql, () => {}, () => NOW);
+  const result = await feed.get(["gmail"], async (tool) => DATA[tool]);
+  assert.deepEqual(result.items.map((item) => item.id), ["gmail:m1"]);
+  assert.deepEqual(result.partial, []);
+  assert.deepEqual(warn.mock.calls.map((entry) => JSON.parse(String(entry.arguments[0]))), [
+    { event: "feed_cache_failed", app: "gmail", stage: "read", error_class: "Error" },
+    { event: "feed_cache_failed", app: "gmail", stage: "write", error_class: "Error" },
+  ]);
+});
+
+test("an invalid cached Gmail entry is refreshed without dropping healthy cards", async () => {
+  const sql = memorySql();
+  const feed = new Feed(sql, () => {}, () => NOW);
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", "items:gmail:v3", NOW, '{"items":[null]}');
+  const result = await feed.get(["gmail", "github"], async (tool) => DATA[tool]);
+  assert.deepEqual(result.items.map((item) => item.app).sort(), ["github", "gmail"]);
+  assert.deepEqual(result.partial, []);
+});
+
 test("an app's read is reused for an hour, a slow app comes back as partial, and hidden items stay hidden until they're due", async () => {
   let now = NOW;
   let calls = 0;
@@ -251,7 +301,7 @@ test("the Home window's app list says which apps work, need a sign-in, or failed
   await apps.disconnect("slack");
   assert.deepEqual(calls.filter((call) => call.method === "DELETE").map((call) => call.path), ["/connected_accounts/ca3"]);
   assert.deepEqual(await apps.connect("notion"), { app: { slug: "notion", name: "Notion" }, url: "https://connect.composio.dev/link/lk" });
-  assert.deepEqual(calls.find((call) => call.path.endsWith("/link"))?.body, { toolkit: "notion", callback_url: "https://brain/v1/apps/connected?home=owner&key=k" });
+  assert.deepEqual(calls.find((call) => call.path.endsWith("/link"))?.body, { toolkit: "notion", callback_url: "https://brain/v1/apps/connected?home=owner&key=k&app=notion" });
   assert.deepEqual(await apps.execute("GMAIL_FETCH_EMAILS", {}), { messages: [] });
 });
 
@@ -3553,6 +3603,7 @@ test("KAR-381: a task's buttons send a reference, so its synced title reaches th
 function homeReadProvider(read: (tool: string, args: Record<string, unknown>, account?: string) => Response | Promise<Response>, initialCalendar = "ca-cal", otherCalendar?: string) {
   const original = globalThis.fetch;
   let defaultCalendar = initialCalendar;
+  const removedMailboxes = new Set<string>();
   const calls: { tool: string; account?: string }[] = [];
   const account = (id: string, slug: string, status = "ACTIVE", user_id = "owner", is_disabled = false) =>
     ({ id, toolkit: { slug }, status, user_id, is_disabled });
@@ -3566,7 +3617,7 @@ function homeReadProvider(read: (tool: string, args: Record<string, unknown>, ac
         ...(otherCalendar ? [account(otherCalendar, "googlecalendar")] : []),
         account("ca-expired", "slack", "EXPIRED"), account("ca-disabled", "todoist", "ACTIVE", "owner", true),
         account("ca-other", "gmail", "ACTIVE", "another-home"),
-      ] });
+      ].filter((row) => !removedMailboxes.has(row.id)) });
     }
     if (path === "/tool_router/session") {
       const body = JSON.parse(String(init?.body));
@@ -3586,8 +3637,129 @@ function homeReadProvider(read: (tool: string, args: Record<string, unknown>, ac
     }
     throw new Error("Unexpected fixture request: " + path);
   }) as typeof fetch;
-  return { calls, selectCalendar: (id: string) => { defaultCalendar = id; }, restore: () => { globalThis.fetch = original; } };
+  return { calls, removeGmail: (id: string) => { removedMailboxes.add(id); }, selectCalendar: (id: string) => { defaultCalendar = id; }, restore: () => { globalThis.fetch = original; } };
 }
+
+test("KAR-432: read flight confirmations enter the scoped mail intake without becoming replies", async () => {
+  const now = Date.now();
+  const feed = new Feed(memorySql(), () => {}, () => now);
+  const message = (id: string, threadId: string, age: number, labelIds: string[]) => ({
+    messageId: id, threadId, labelIds, sender: "Airline <trips@example.test>",
+    subject: "Fixture flight", messageText: "Your flight is confirmed.",
+    messageTimestamp: new Date(now - age).toISOString(),
+    payload: { headers: [{ name: "From", value: "Airline <trips@example.test>" }] },
+  });
+  const flight = message("flight", "trip", DAY, ["INBOX", "CATEGORY_UPDATES"]);
+  const unread = message("question", "question-thread", HOUR, ["INBOX", "UNREAD"]);
+  const run = async (tool: string, args: Record<string, unknown>) => {
+    assert.equal(tool, "GMAIL_FETCH_EMAILS");
+    const query = String(args.query);
+    if (query.includes("is:unread")) return { messages: [unread] };
+    return { messages: [
+      unread, message("older-flight", "trip", 2 * DAY, ["INBOX"]),
+      message("promo", "promo-thread", HOUR, ["CATEGORY_PROMOTIONS"]),
+      message("old", "old-thread", 4 * DAY, ["INBOX"]),
+      ...(query.includes("category:updates") ? [flight] : []),
+    ] };
+  };
+  const gmail = [{ key: accountKey("fixture"), account: "fixture", multi: false, run }];
+  const { items } = await feed.get(["gmail"], run, undefined, "UTC", true, undefined, gmail);
+  assert.deepEqual(items.map(({ id, kind }) => [id.split(":").at(-1), kind]), [["question", "reply"]]);
+  assert.deepEqual(feed.newMail(gmail).map(({ id, canReply, account }) => [id.split(":").at(-1), canReply, account]),
+    [["question", true, "fixture"], ["flight", false, "fixture"]]);
+});
+
+test("KAR-432: Gmail reconnect pushes one sourced flight offer to a capable Home", async (t) => {
+  const now = Date.now();
+  const { instance, ws: stale, connect, stored, work } = home();
+  const { ws, sent } = connect();
+  const legacy = connect();
+  stale.serializeAttachment({ home: "owner", suggestions: true });
+  stale.send = (message) => { if (JSON.parse(message).type === "suggestions") throw new TypeError("Closed while reading"); };
+  legacy.ws.serializeAttachment({ home: "owner", suggestions: true });
+  const inside = instance as any;
+  let connected = true;
+  inside.apps = async () => ({ list: async () => [{ slug: "gmail", name: "Gmail", status: connected ? "connected" : "needs_auth" }] });
+  stored.set("appsKey", "fixture-key");
+  const gmail = [{ key: accountKey("fixture-flight-account"), account: "fixture-flight-account", multi: false, run: async (_tool: string, args: Record<string, unknown>) => ({
+    messages: String(args.query).includes("is:unread") ? [] : [{
+      messageId: "flight", threadId: "trip", labelIds: ["INBOX"],
+      sender: "Airline <trips@example.test>", subject: "Fixture flight", messageText: "Your flight is confirmed.",
+      messageTimestamp: new Date(now - DAY).toISOString(),
+    }],
+  }) }];
+  let classified = 0;
+  inside.cloudReads = async () => ({ feedApps: ["gmail"], gmail, run: gmail[0].run });
+  inside.checkMail = async (_home: string, at: number) => inside.mail.check(inside.feed.newMail(gmail), at, async (items: IncomingMail[]) => {
+    classified++;
+    assert.deepEqual(items.map(({ subject, canReply }) => [subject, canReply]), [["Fixture flight", false]]);
+    return [{ intent: "travel", actions: ["calendar"], reply_expected: false, summary: "Flight confirmed." }];
+  });
+  t.mock.method(console, "warn", () => {});
+  const drain = async () => { while (work.length) await Promise.all(work.splice(0)); };
+  ws.serializeAttachment({ home: "owner", timeZone: "UTC", suggestions: true, install: "fixture-install" });
+  await instance.appsConnected("fixture-key", "gmail");
+  await drain();
+  assert.equal(classified, 0, "requires mail.actions.v1");
+  ws.serializeAttachment({ ...ws.deserializeAttachment() as object, mailActions: true });
+  await instance.appsConnected("wrong", "gmail");
+  await instance.appsConnected("fixture-key", "notion");
+  connected = false;
+  await instance.appsConnected("fixture-key", "gmail");
+  await drain();
+  assert.equal(classified, 0, "requires a valid Gmail callback and active account");
+
+  connected = true;
+  await instance.appsConnected("fixture-key", "gmail");
+  await drain();
+  const offers = sent.filter((frame) => frame.type === "suggestions").flatMap((frame) => frame.suggestions);
+  assert.equal(classified, 1);
+  assert.equal(offers.length, 1);
+  assert.equal(offers[0].title, "Fixture flight");
+  assert.deepEqual(offers[0].mail_actions.map(({ kind }: { kind: string }) => kind), ["calendar"]);
+  assert.equal(offers[0].source[0].url, "https://mail.google.com/mail/u/0/#all/trip");
+  assert.equal(legacy.sent.filter((frame) => frame.type === "suggestions").flatMap((frame) => frame.suggestions).length, 0);
+  assert.ok(sent.some((frame) => frame.type === "feed"));
+});
+
+for (const inFlight of ["mail refresh", "feed read"]) test(`KAR-432: Gmail reconnect refreshes again after an in-flight ${inFlight}`, async () => {
+  const { instance, ws, stored, work } = home();
+  const inside = instance as any;
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let signedIn = false;
+  let waitingReads = 0;
+  ws.serializeAttachment({ home: "owner", suggestions: true, install: "fixture-install", mailActions: true });
+  stored.set("appsKey", "fixture-key");
+  inside.apps = async () => ({ list: async () => [{ slug: "gmail", status: "connected" }] });
+  const run = async (tool: string, args: Record<string, unknown>) => {
+    if (tool !== "GMAIL_FETCH_EMAILS" || !String(args.query).startsWith("newer_than:14d")) return { messages: [] };
+    waitingReads++;
+    if (!signedIn) {
+      started.resolve();
+      await release.promise;
+      return { messages: [] };
+    }
+    return { messages: [{
+      messageId: "flight", threadId: "trip", labelIds: ["CATEGORY_UPDATES"],
+      sender: "Airline <trips@example.test>", subject: "Fixture flight", messageTimestamp: new Date(Date.now() - DAY).toISOString(),
+    }] };
+  };
+  const gmail = [{ key: accountKey("fixture"), account: "fixture", multi: false, run }];
+  inside.cloudReads = async () => ({ gmail, run });
+  inside.checkMail = async () => [];
+  const previous = inFlight === "mail refresh"
+    ? inside.refreshMail("owner", "UTC", ws)
+    : inside.feed.get(["gmail"], run, undefined, "UTC", true, undefined, gmail);
+  await started.promise;
+  signedIn = true;
+  await instance.appsConnected("fixture-key", "gmail");
+  release.resolve();
+  await previous;
+  while (work.length) await Promise.all(work.splice(0));
+  assert.equal(waitingReads, 2);
+  assert.deepEqual(inside.feed.newMail(gmail).map(({ subject }: IncomingMail) => subject), ["Fixture flight"]);
+});
 
 test("Home reads both active Gmail accounts independently of the default session and uses the verified default Calendar", async () => {
   const now = Date.now();
@@ -3645,6 +3817,51 @@ test("Home reads both active Gmail accounts independently of the default session
   } finally {
     provider.restore();
   }
+});
+
+
+test("a cached Gmail card never reads from the replacement mailbox after its own account is removed", async (t) => {
+  const now = Date.now();
+  const provider = homeReadProvider((tool, args, account) => {
+    assert.equal(tool, "GMAIL_FETCH_EMAILS");
+    return Response.json({ result_type: "completed", data: { messages: String(args.query).includes("is:unread") ? [{
+      messageId: "same-message-id", threadId: "same-thread-id", messageTimestamp: new Date(now).toISOString(),
+      sender: "Sender <sender@example.test>", subject: "Mail from " + account,
+      payload: { headers: [{ name: "From", value: "Sender <sender@example.test>" }] },
+    }] : [] } });
+  });
+  t.after(provider.restore);
+  const { say, sent, sql } = home({ COMPOSIO_API_KEY: "fixture" });
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+  await say({ type: "feed.get", id: "before", kinds: ["reply"] });
+  const items = sent.find((frame) => frame.id === "before")?.items;
+  assert.equal(items.length, 2);
+  const removed = items.find((item: FeedItem) => item.title === "Mail from ca-second");
+  assert.ok(removed);
+  const calls = provider.calls.length;
+  provider.removeGmail("ca-second");
+  const exec = sql.exec.bind(sql);
+  const warn = t.mock.method(console, "warn", () => {});
+  sql.exec = (text, ...args) => {
+    if (text.startsWith("DELETE FROM feed_cache") && args[0] === "items:gmail:v3:" + accountKey("ca-second")) {
+      throw new Error("fixture cache failure sam@example.test");
+    }
+    return exec(text, ...args);
+  };
+  await say({ type: "feed.detail", id: "cache-unavailable", item: removed.id });
+  assert.match(sent.find((frame) => frame.id === "cache-unavailable")?.error, /Gmail mailbox isn't connected/);
+  assert.equal(provider.calls.length, calls);
+  assert.deepEqual(warn.mock.calls.map((entry) => JSON.parse(String(entry.arguments[0]))),
+    [{ event: "feed_cache_failed", app: "gmail", stage: "invalidate", error_class: "Error" }]);
+  sql.exec = exec;
+  await say({ type: "feed.detail", id: "old-card", item: removed.id });
+  assert.match(sent.find((frame) => frame.id === "old-card")?.error, /Gmail mailbox isn't connected/);
+  assert.equal(provider.calls.length, calls, "neither the removed nor remaining mailbox received a thread fetch");
+  const scoped = (account: string) => sql.exec("SELECT 1 FROM feed_cache WHERE key = ?", "items:gmail:v3:" + accountKey(account)).toArray().length;
+  assert.equal(scoped("ca-second"), 0);
+  assert.equal(scoped("ca-first"), 1);
+  await say({ type: "feed.get", id: "after", kinds: ["reply"] });
+  assert.deepEqual(sent.find((frame) => frame.id === "after")?.items.map((item: FeedItem) => item.title), ["Mail from ca-first"]);
 });
 
 test("a capable Mac reads an accepted mail offer only through its originating Gmail account", async (t) => {
@@ -4000,6 +4217,25 @@ test("an empty Home feed and calendar show read errors rather than claiming ther
   } finally {
     provider.restore();
   }
+});
+
+
+test("Home names Gmail when its provider rejects the read and logs only status and class", async (t) => {
+  const provider = homeReadProvider((tool) => {
+    assert.equal(tool, "GMAIL_FETCH_EMAILS");
+    return Response.json({ error: { message: "private fixture sam@example.test" } }, { status: 403 });
+  });
+  t.after(provider.restore);
+  const logs = t.mock.method(console, "error", () => {});
+  const { say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+  await say({ type: "feed.get", id: "gmail-trouble", kinds: ["reply"] });
+  assert.deepEqual(sent.find((frame) => frame.id === "gmail-trouble"),
+    { type: "error", id: "gmail-trouble", error: "Couldn't check Gmail. Try again." });
+  const events = logs.mock.calls.map((entry) => JSON.parse(String(entry.arguments[0])));
+  assert.ok(events.some((event) => event.event === "feed_failed" && event.app === "gmail"
+    && event.status === 403 && event.error_class === "ComposioError"));
+  assert.doesNotMatch(JSON.stringify(events), /sam@example|private fixture/);
 });
 
 test("a Gmail-only feed does not read or report a failure from Calendar", async (t) => {

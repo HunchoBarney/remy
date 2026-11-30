@@ -51,16 +51,23 @@ const timezone = "America/Los_Angeles";
 const sql = memorySql();
 const feed = new Feed(sql, () => {}, () => MAIL_NOW);
 const mail = new MailActions(sql);
+const flightCase = "flight";
 const messages = MAIL_CASES.map((test, i) => ({
   messageId: test.id, threadId: `thread-${test.id}`, sender: test.sender, subject: test.subject,
-  messageText: test.text, messageTimestamp: new Date(MAIL_NOW - i * 1000).toISOString(),
-  labelIds: ["INBOX", "UNREAD", ...(test.category ? [test.category] : [])],
+  messageText: test.text, messageTimestamp: new Date(MAIL_NOW - (test.id === flightCase ? 86_400_000 : i * 1000)).toISOString(),
+  labelIds: ["INBOX", ...(test.id === flightCase ? [] : ["UNREAD"]), ...(test.category ? [test.category] : [])],
   payload: { headers: [{ name: "From", value: test.sender }] },
 }));
-const { items } = await feed.get(["gmail"], async (tool, args) => {
+const run = async (tool: string, args: Record<string, unknown>) => {
   if (tool !== "GMAIL_FETCH_EMAILS") throw new Error("Unexpected Gmail tool in mail eval");
-  return { messages: String(args.query).startsWith("in:inbox") ? messages : [] };
-}, undefined, timezone, true);
+  const query = String(args.query);
+  return { messages: query.includes("is:unread") ? messages.filter((message) => message.labelIds.includes("UNREAD"))
+    : query.includes("category:updates") ? messages.filter((message) => !message.labelIds.includes("UNREAD")) : [] };
+};
+const account = "mail-eval-fixture";
+const key = await sha256(account);
+const gmail = [{ account, key, multi: false, run }];
+const { items } = await feed.get(["gmail"], run, undefined, timezone, true, undefined, gmail);
 const transport = live ? await makeClient() : model;
 const client = {
   responses: { create: (request: OpenAI.Responses.ResponseCreateParamsNonStreaming, options?: { signal?: AbortSignal }) => {
@@ -71,7 +78,7 @@ const client = {
   } },
 } as unknown as OpenAI;
 let researchFailure: unknown;
-const found = await mail.check(feed.newMail(), MAIL_NOW, (fresh) => classifyMail(client, fresh, MAIL_DAY, AbortSignal.timeout(25_000)), {
+const found = await mail.check(feed.newMail(gmail), MAIL_NOW, (fresh) => classifyMail(client, fresh, MAIL_DAY, AbortSignal.timeout(25_000)), {
   profile: MAIL_PROFILE,
   lookup: async (batch, profile) => {
     try {
@@ -85,7 +92,7 @@ const found = await mail.check(feed.newMail(), MAIL_NOW, (fresh) => classifyMail
 if (researchFailure) throw researchFailure;
 
 for (const test of MAIL_CASES) {
-  const id = `gmail:${test.id}`;
+  const id = `gmail:${key}:${test.id}`;
   const oldItem = items.find((item) => item.id === id);
   const legacyOffers = candidates(oldItem ? [oldItem] : [], MAIL_NOW, timezone);
   const beforeReply = oldItem?.kind === "reply";

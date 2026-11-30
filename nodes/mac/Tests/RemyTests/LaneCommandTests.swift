@@ -68,6 +68,22 @@ struct LaneCommandTests {
         #expect(match("What's on my screen?") == nil)
     }
 
+    @Test func remyViewRequestsDoNotResolveToOtherLocalApps() {
+        let apps = ["Remy", "Home", "System Settings", "Google Chat", "Activity"]
+        func match(_ said: String) -> LaneCommand? {
+            LaneCommand.match(said, scrolling: false) {
+                if case .one(let name) = AppNames.match($0, among: apps) { return name }
+                return nil
+            }
+        }
+        for request in ["Open Remy", "Open Remy Home", "Hey Remy, open Remy Home", "Open Remy’s Settings", "Open my Home", "Open Settings", "Open Chat", "Open Activity"] {
+            #expect(match(request) == nil, "\(request)")
+        }
+        #expect(match("Open Home") == .open("Home"))
+        #expect(match("Remy, open System Settings") == .open("System Settings"))
+        #expect(match("Open Google Chat") == .open("Google Chat"))
+    }
+
     /// The first word or two decide: a conversation goes to Live while it's still being said.
     @Test func aConversationLeavesTheMacAtItsFirstWords() {
         #expect(LaneCommand.couldBegin(""))
