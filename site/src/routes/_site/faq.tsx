@@ -7,7 +7,7 @@ export const Route = createFileRoute("/_site/faq")({
     ...buildPageSeo({
       title: "FAQ",
       description:
-        "Answers about Remy on Mac and Windows, iPhone and Fire TV availability, voice privacy, Home and beta invites.",
+        "Get answers about the Mac and Windows beta, the upcoming iPhone companion and Fire TV pairing, voice privacy, and how to get an invite.",
       path: "/faq",
     }),
     scripts: jsonLdScripts(buildFaqJsonLd(faqs)),

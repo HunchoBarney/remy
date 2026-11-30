@@ -19,7 +19,7 @@ export const siteConfig = {
   name: "Remy",
   tagline: "Remy runs your computers for you.",
   description:
-    "Remy is a voice assistant with an invite beta on Mac and Windows. The iPhone companion and Fire TV pairing are coming soon.",
+    "Remy is a voice assistant available in an invite-only beta on Mac and Windows PCs. The iPhone companion and Fire TV pairing are coming soon.",
   /** No trailing slash. Used for canonical URLs, the sitemap and social tags. */
   url: servedAt,
   domain: DOMAIN,

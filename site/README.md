@@ -37,7 +37,7 @@ The Mac gallery export is the source of the homepage and default social card. Us
 ### Pending captures
 
 - **Settings (KAR-351 slice 4):** Once merged, capture the real Home bundle’s Settings → General (light/dark) and use the fixture Plan and usage state if a plan screenshot is needed. Use the merged SHA and input hashes. There is no Settings image on the site today; place an approved Settings image with the relevant feature or help copy, not in the Home hero. Do not reuse the design-only prototype.
-- **Menu bar (KAR-349):** After the AppKit menu merges, have the gallery and menu owners capture native light/dark menu states and a real state-change recording, with fixture accounts. Replace the `/features` menu section’s `menubar.{light,dark}.jpg` and `menubar-flow.*.mp4` together, including the Reduce Motion stills/variants. Keep static-first and verify the copy matches the new menu; the web stand-in is not source evidence.
+- **Menu bar (KAR-349):** After the AppKit menu merges, have the gallery and menu owners capture native light/dark menu states and a real state-change recording, with fixture accounts. Add the stills and recordings to the `/features` menu section together, including the Reduce Motion stills/variants. Keep static-first and verify the copy matches the new menu; the web stand-in is not source evidence.
 
 ## Secrets and data
 
@@ -46,8 +46,9 @@ The Mac gallery export is the source of the homepage and default social card. Us
 
 ## Unlisted billing preview (KAR-334)
 
-The billing page is not part of the public waitlist or pricing flow. Both
-`/billing` and `/api/staging-billing` return 404 with the default config.
+The billing page is not part of the public waitlist or pricing flow. With the
+default config, `/billing` temporarily redirects to `/pricing` (HTTP 307) and
+`/api/staging-billing` still returns 404.
 Do not enable billing on `remy-website`, use its preview aliases, or attach a
 custom domain or zone route. This code does not provision or deploy a preview.
 

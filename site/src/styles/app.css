@@ -138,14 +138,20 @@
   }
 }
 
-/* Bots fade in once their canvas has mounted. */
-.remy-bot canvas {
-  animation: remy-bot-in 0.6s cubic-bezier(0.23, 1, 0.32, 1) both;
+.site-header {
+  --site-nav-available: calc(
+    100vw - 2rem - env(safe-area-inset-left, 0px) -
+      env(safe-area-inset-right, 0px)
+  );
+  left: calc(
+    (100% + env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)) /
+      2
+  );
+  padding-top: env(safe-area-inset-top, 0px);
 }
-@keyframes remy-bot-in {
-  from {
-    opacity: 0;
-  }
+
+.site-header :is(nav, #site-menu) {
+  max-width: var(--site-nav-available);
 }
 
 /* One focus ring for the whole site, offset clear of the element. */

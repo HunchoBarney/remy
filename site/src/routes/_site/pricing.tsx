@@ -85,7 +85,8 @@ const faqs = [
 export const Route = createFileRoute("/_site/pricing")({
   head: () => ({
     ...buildPageSeo({
-      title: "Pricing",
+      title: "Remy pricing: voice assistant plans",
+      titleSuffix: null,
       description:
         "See the upcoming Remy, Remy Pro and Remy Max plans. Join the waitlist to reserve a spot without paying.",
       path: "/pricing",

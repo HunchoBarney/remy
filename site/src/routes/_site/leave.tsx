@@ -8,7 +8,8 @@ export const Route = createFileRoute("/_site/leave")({
   head: () => {
     const seo = buildPageSeo({
       title: "Leave the waitlist",
-      description: "Leave the Remy waitlist and delete your entry.",
+      description:
+        "Use the link from your Remy waitlist email to remove your entry and any reservation.",
       path: "/leave",
     });
     return {

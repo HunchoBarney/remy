@@ -6,7 +6,8 @@ export const Route = createFileRoute("/_site/support")({
   head: () =>
     buildPageSeo({
       title: "Support",
-      description: "Get help with Remy, the beta and your waitlist entry.",
+      description:
+        "Contact Remy support for help with the beta, your waitlist entry, or questions about installing Remy.",
       path: "/support",
     }),
   component: Support,

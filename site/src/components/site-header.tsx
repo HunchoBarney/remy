@@ -7,6 +7,7 @@ import { siteConfig } from "@/site.config";
 export function SiteHeader() {
   return (
     <Navbar
+      className="site-header"
       logo={{ label: siteConfig.name, href: "/", icon: <Logo size={24} /> }}
       links={[...siteConfig.nav]}
       loginLabel={siteConfig.cta.label}

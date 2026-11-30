@@ -7,7 +7,7 @@ export const Route = createFileRoute("/_site/download")({
     buildPageSeo({
       title: "Download",
       description:
-        "Install Remy for the free Mac and Windows invite beta. Find the Mac Open Anyway steps and Windows 0.1.2 checksum.",
+        "Get the Windows beta installer and checksum, or follow the Mac setup steps from your invite. The beta is free and invite-only.",
       path: "/download",
     }),
   component: Download,

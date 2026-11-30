@@ -41,8 +41,9 @@ const launchSubhead =
 export const Route = createFileRoute("/")({
   head: () => {
     const seo = buildPageSeo({
-      title: launchHeadline,
-      description: launchSubhead,
+      title: "Remy: voice assistant for Mac and Windows",
+      titleSuffix: null,
+      description: siteConfig.description,
       path: "/",
     });
     return {
