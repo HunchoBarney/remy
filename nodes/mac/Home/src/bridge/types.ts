@@ -49,7 +49,10 @@ export interface Run { id: string; title: string; label?: string; slot?: number;
 export interface AgendaItem { id: string; at: number; end?: number; title: string; kind: "event" | "reminder"; calendar?: string; place?: string; link?: string }
 export interface ActivityItem { id: string; at: number; app: string; text: string; undoable: boolean; undone?: boolean; afterYes?: boolean; proof?: { label: string; url: string }; verified?: boolean }
 export type SuggestionKind = "nudge" | "follow_up" | "offer" | "brief"
-export interface Suggestion { id: string; kind: SuggestionKind; title: string; detail?: string; detail_sources?: Source[]; why?: string; at: number; expires_at?: number; offer?: { label: string; request: string }; items?: { app: string; title: string; why: string; url?: string; due_at?: number }[]; rule?: { id: string; label: string }; source?: Message[]; files?: FileRef[]; draft?: Draft; related?: Related[]; event?: string; place?: { name: string; lat: number; lon: number } }
+export interface Suggestion { id: string; kind: SuggestionKind; title: string; detail?: string; detail_sources?: Source[]; why?: string; at: number; expires_at?: number; offer?: { label: string; request: string }; items?: { app: string; title: string; why: string; url?: string; due_at?: number }[]; rule?: { id: string; label: string }; source?: Message[]; files?: FileRef[]; draft?: Draft; related?: Related[]; event?: string; place?: { name: string; lat: number; lon: number }; catchup?: true }
+/** One thing he owes from a catch-up, with what finishes it: a task by its deadline, a reply, or moving his own event to a free slot. */
+export interface CatchupRow { item: string; who: string; ask: string; due_at?: number; due_all_day?: boolean; move?: { event: CalEvent; slots: number[] }; message: Message }
+export interface Catchup { summary: string; rows: CatchupRow[] }
 export interface ProactiveSettings { on: boolean; brief_at: string; kinds: Record<SuggestionKind, boolean>; muted: { id: string; label: string }[] }
 export interface CalendarSource { id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean }
 export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; link?: string; notes?: string; leave_by?: number; travel?: string; attendees?: (Person & { status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean })[]; lat?: number; lon?: number; prep?: Related[] }
@@ -129,6 +132,7 @@ export type BrainIn =
   | { type: "suggestions"; id?: string; suggestions: Suggestion[]; used?: number }
   | { type: "features"; types: string[] }
   | { type: "feed.detail"; id?: string; item: FeedItem }
+  | ({ type: "catchup"; id?: string; suggestion: string } & Catchup)
   | ({ type: "suggestions.settings"; id?: string } & ProactiveSettings)
   | { type: "usage"; id?: string; usage: PlanUsage | null; live?: PlanUsage["live"]; billing?: BillingStatus | null }
   | { type: "usage.notice" | "usage.paused"; usage: PlanUsage; live?: PlanUsage["live"]; resets_at: number }
@@ -183,6 +187,7 @@ export type BrainOut =
   | { type: "apps.catalog"; id: string; query?: string; category?: string; ready?: boolean; cursor?: string; limit?: number }
   | { type: "suggestions.get"; id: string; shape?: 2 }
   | { type: "feed.detail"; id: string; item: string }
+  | { type: "catchup.get"; id: string; suggestion: string }
   | { type: "suggestion.feedback"; id: string; suggestion: string; less: "kind" | "rule" | null }
   | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }

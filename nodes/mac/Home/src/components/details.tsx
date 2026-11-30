@@ -15,6 +15,7 @@ import type { View } from "@/shell"
 import { AppLogo } from "./app-logo"
 import { DetailCard, Fact, Group } from "./detail-card"
 import { appName, Attendees, Conversation, DraftBox, FileTile, MapTile, RelatedList } from "./evidence"
+import { CatchUp } from "./catchup"
 import { InlineError } from "./inline-error"
 import { PlanSheet } from "./plan-sheet"
 import { logoOf, PersonAvatar } from "./person"
@@ -217,10 +218,11 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
         )
       }
     >
-      {!evidence && s.detail && <p className="text-body text-muted-foreground">{s.detail}</p>}
+      {s.catchup && <CatchUp s={s} />}
+      {!evidence && !s.catchup && s.detail && <p className="text-body text-muted-foreground">{s.detail}</p>}
       {!evidence && s.detail && <SourceChips sources={s.detail_sources} className="mt-2" />}
       {event && <EventFacts e={event} />}
-      {s.source?.length ? <div className={cn(event && "mt-5")}><Conversation messages={s.source} /></div> : null}
+      {s.source?.length && !s.catchup ? <div className={cn(event && "mt-5")}><Conversation messages={s.source} /></div> : null}
       {s.draft && <div className="mt-5"><DraftBox draft={s.draft} text={text} onText={setText} /></div>}
       {s.items && (
         <ul className="-mx-3 mt-1">

@@ -247,7 +247,7 @@ export function Home({ go }: { go: (view: View) => void }) {
   const d = useDay()
   return (
     <div data-home className="grid h-full min-h-0 grid-cols-[292px_minmax(0,1fr)]">
-      <aside className="flex min-h-0 flex-col border-r px-4 pt-1 pb-4">
+      <aside className="flex min-h-0 flex-col px-4 pt-1 pb-4">
         <header className="mb-3 px-1">
           <p className="text-small text-muted-foreground">{new Date(d.t).toLocaleDateString("en-US", { weekday: "long" })}</p>
           <h1 className="text-display font-semibold whitespace-nowrap">{new Date(d.t).toLocaleDateString("en-US", { month: "long", day: "numeric" })}</h1>
