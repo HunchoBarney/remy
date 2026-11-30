@@ -2,7 +2,7 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
-import { type ActivityItem, type AppAction, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
+import { type ActivityItem, type AppAction, type AppStatus, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES } from "./feed.ts";
@@ -170,6 +170,7 @@ type ReceiptMessage = { type: "request.reserve" | "request.status" | "request.st
 type Inbound =
   | ReceiptMessage
   | { type: "hello"; capabilities?: unknown; device?: unknown; remote_requester?: unknown; pc_join_issuer?: unknown; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tv_paired?: boolean; onboarded?: boolean; screens?: unknown }
+  | { type: "resume.run"; id: string; offer: string; source?: unknown }
   | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed"; receipt?: true; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
@@ -340,6 +341,14 @@ const SIGN_OUT_RETRY_MS = 60 * 1000;
 const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
 const DRAFTS_AT_ONCE = 10;
+/** A request waiting on an app's sign-in, and the connection it came from. */
+interface Resume { slug: string; request: string; conn: string; turn: string; at: number; offer?: string; name?: string; account?: string }
+/** A sign-in that lands later than this offers nothing: he has likely moved on. */
+const RESUME_MS = 15 * 60 * 1000;
+/** Requests longer than this aren't kept to finish, and a home keeps at most this many at once. */
+const RESUME_CHARS = 280;
+const RESUME_LINES = 6;
+const RESUMES = 10;
 /** A catch-up is reused for this long when he opens the card again, so it costs one model call. */
 const CATCHUP_KEEP_MS = 30 * 60 * 1000;
 /** At most this many Slack messages go into one catch-up. */
@@ -1036,10 +1045,83 @@ export class Home extends DurableObject<Env> {
     this.feed.invalidate();
     this.calendar.invalidate();
     this.tasks.invalidate(undefined, true);
+    let listed: AppStatus[] | undefined;
     for (const ws of this.ctx.getWebSockets()) {
       const apps = await this.apps(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home);
-      if (apps) ws.send(JSON.stringify({ type: "apps", apps: await apps.list() }));
+      if (apps) ws.send(JSON.stringify({ type: "apps", apps: (listed = await apps.list()) }));
     }
+    if (listed) this.offerResumes(listed);
+  }
+
+  /**
+   * Keeps a request that stopped for an app's sign-in, in memory only, then offers it at once if the app is already
+   * connected (a sign-in can land before the turn ends). Never a confirmation's answer: that belongs to its own question.
+   */
+  private async armResume(resume: Resume, home: string | undefined): Promise<void> {
+    if (affirmative(resume.request) || resume.request.length > RESUME_CHARS || resume.request.split(/\r\n|[\n\v\f\r\u0085\u2028\u2029]/).length > RESUME_LINES) return;
+    const key = `${resume.conn}:${resume.slug}`;
+    this.resumes.delete(key);
+    this.resumes.set(key, resume);
+    for (const old of this.resumes.keys()) if (this.resumes.size > RESUMES) this.resumes.delete(old);
+    await this.schedule();
+    const apps = await this.apps(home);
+    if (apps) this.offerResumes(await apps.list().catch(() => []));
+  }
+
+  /**
+   * Each kept request whose app now lists as connected goes back to the device it came from as a "resume" offer, once.
+   * Nothing runs here: his tap on that device sends it again as a new request, through the usual admission and consent.
+   */
+  private offerResumes(listed: AppStatus[]): void {
+    this.sweepResumes();
+    for (const [key, resume] of this.resumes) {
+      if (resume.offer) continue;
+      const app = listed.find((one) => one.slug === resume.slug && one.status === "connected");
+      if (!app) continue;
+      const ws = this.socketOf(resume.conn);
+      if (!ws || ws.readyState !== WebSocket.OPEN) { this.resumes.delete(key); continue; }
+      resume.offer = crypto.randomUUID();
+      resume.name = app.name;
+      resume.account = app.account;
+      console.log(JSON.stringify({ event: "apps_resume_offered", app: resume.slug }));
+      ws.send(JSON.stringify({ type: "resume", offer: resume.offer, app: app.slug, name: app.name, ...(app.account ? { account: app.account } : {}), request: resume.request, expires_at: resume.at + RESUME_MS }));
+    }
+  }
+
+  /** Kept requests last RESUME_MS from the turn that stopped for the sign-in, offered or not. */
+  private sweepResumes(): void {
+    for (const [key, resume] of this.resumes) if (Date.now() - resume.at > RESUME_MS) this.resumes.delete(key);
+  }
+
+  /**
+   * His tap on Finish it, from the Mac's own window where only a physical click or key counts (Home's web view can't send it).
+   * It must name the exact offer, from the socket it went to, and runs once, while fresh and that device is still signed in,
+   * all checked again after the waits. A question waiting for his answer or a run still going on that device comes first.
+   */
+  private async finishResume(ws: WebSocket, id: string, offer: string, source: unknown): Promise<void> {
+    const fail = (error: string) => ws.send(JSON.stringify({ type: "error", id, error }));
+    const { conn, node, kind } = attached(ws);
+    if (source !== "tap" || kind !== "mac") return fail("tap_required");
+    const find = () => {
+      this.sweepResumes();
+      return [...this.resumes].find(([, resume]) => resume.offer === offer && resume.conn === conn);
+    };
+    const kept = find();
+    if (!kept || !isRequestId(id)) return fail("That request has expired. Ask Remy again.");
+    if (!(await this.allow("request"))) return fail(TOO_FAST);
+    if (!(await this.admitted(ws, true))) return;
+    const [key, resume] = kept;
+    if (find()?.[1] !== resume || this.socketOf(conn) !== ws || ws.readyState !== WebSocket.OPEN) return fail("That request has expired. Ask Remy again.");
+    const busy = [...this.runs.values()].some((run) => run.from === conn)
+      || (this.pendingNode === node && (this.pending !== undefined || this.pendingAction !== undefined || this.pendingConfirm !== undefined));
+    if (busy) {
+      fail("Answer what Remy's waiting on first, then tap Finish it.");
+      return void ws.send(JSON.stringify({ type: "resume", offer, app: resume.slug, name: resume.name, ...(resume.account ? { account: resume.account } : {}), request: resume.request, expires_at: resume.at + RESUME_MS }));
+    }
+    this.resumes.delete(key);
+    ws.send(JSON.stringify({ type: "ok", id }));
+    console.log(JSON.stringify({ event: "apps_resumed", app: resume.slug }));
+    await this.answer(ws, id, resume.request, [], "typed", undefined, "", false, undefined, undefined, undefined, false, undefined, undefined, { turn: resume.turn, until: resume.at + RESUME_MS });
   }
 
   /** Only the Worker reaches a home, after it has checked the connection. */
@@ -1284,6 +1366,7 @@ export class Home extends DurableObject<Env> {
   /** Signs one connection out (4003): its install's push token goes, every run its install asked for stops (an iPhone's from a socket already gone too), and its screens end. */
   private async signedOut(ws: WebSocket): Promise<void> {
     const { conn, node, receiptGeneration } = attached(ws);
+    for (const [key, resume] of this.resumes) if (resume.conn === conn) this.resumes.delete(key);
     if (node && node === this.pendingNode && (isCleanup(this.pendingAction) || (this.pendingRun && isReceiptRun(this.pendingRun.id)))) this.clearConfirm();
     if (node) for (const [run, work] of this.receiptWork) if (work.node === node) this.cancelReceipt(run);
     if (node && receiptGeneration !== undefined && !this.wiped) this.requestReceipts.close(node, receiptGeneration);
@@ -1318,6 +1401,7 @@ export class Home extends DurableObject<Env> {
    */
   async wipe(home: string): Promise<void> {
     this.wiped = true;
+    this.resumes.clear();
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
     for (const run of this.runs.values()) run.turn.abort.abort();
     await (await this.apps(home, false))?.disconnectAll();
@@ -1366,6 +1450,7 @@ export class Home extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    this.sweepResumes();
     if (this.savedCleanup && !this.cleanupLive()) this.clearConfirm();
     await this.screenSweep();
     const at = (await this.ctx.storage.get<number>("historyAt")) ?? 0;
@@ -1401,7 +1486,8 @@ export class Home extends DurableObject<Env> {
     const held = (await this.ctx.storage.get<Record<string, ScreenRecord>>(SCREEN_TURN)) ?? {};
     const revoke = Object.keys(held).some((session) => !this.screenSessions.has(session)) ? now + REVOKE_RETRY_MS : Infinity;
     const cleanup = (this.savedCleanup || (this.pendingRun && isReceiptRun(this.pendingRun.id))) && this.pendingConfirm ? this.pendingConfirm.at + CONFIRM_TTL_MS : Infinity;
-    const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, expires ?? Infinity, revoke, cleanup, this.requestReceipts.prune(now) ?? Infinity);
+    const resumes = Math.min(...[...this.resumes.values()].map((resume) => resume.at + RESUME_MS));
+    const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity);
     if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
   }
 
@@ -1696,6 +1782,9 @@ export class Home extends DurableObject<Env> {
         }
         break;
       }
+      case "resume.run":
+        if (typeof message.offer === "string" && typeof message.id === "string") this.ctx.waitUntil(this.finishResume(ws, message.id, message.offer, message.source));
+        break;
       case "request": {
         const receipt = message.receipt === true && message.via === "typed";
         const attachment = attached(ws);
@@ -2797,6 +2886,8 @@ export class Home extends DurableObject<Env> {
 
   /** Items whose drafts are being written, so a feed.get and a feed.draft never pay twice for one. */
   private readonly drafting = new Set<string>();
+  /** Requests waiting on an app's sign-in, by connection and app; memory only, so they never outlive this object. */
+  private readonly resumes = new Map<string, Resume>();
 
   /** Drafts a reply or a nudge for each item that has none, in one model call, and keeps them; how many it drafted. */
   private async draftFeed(ws: WebSocket, items: Kept[]): Promise<number> {
@@ -2826,6 +2917,12 @@ export class Home extends DurableObject<Env> {
   private async forgetTurns(removed: { turns: { id: string; at: number; who: string; text: string }[]; exchanges: string[] }, home: string | undefined, ws?: WebSocket): Promise<void> {
     if (!removed.turns.length) return;
     this.deletions++;
+    const gone = new Set(removed.turns.map((turn) => turn.id));
+    for (const [key, resume] of this.resumes) {
+      if (!gone.has(resume.turn)) continue;
+      this.resumes.delete(key);
+      if (resume.offer) this.socketOf(resume.conn)?.send(JSON.stringify({ type: "resume.cleared", offer: resume.offer }));
+    }
     this.quick.drop(removed.turns.filter((turn) => turn.who === "you").map((turn) => turn.text));
     if (removed.exchanges.length) this.memoryFor(home).unlearn(removed.exchanges);
     await this.ctx.storage.delete(["history", "historyAt"]);
@@ -3251,6 +3348,7 @@ export class Home extends DurableObject<Env> {
   /** A node left, or a new connection of its install replaced it: its calls fail, and the runs it asked for stop, except an iPhone's, whose answer is pushed. Runs it only acted for go on. */
   private dropped(ws: WebSocket): void {
     const { conn, kind, registered, node, receiptGeneration } = attached(ws);
+    for (const [key, resume] of this.resumes) if (resume.conn === conn) this.resumes.delete(key);
     if (node && receiptGeneration !== undefined && !this.wiped) this.requestReceipts.close(node, receiptGeneration);
     if (conn && registered !== "ios") {
       for (const [run, work] of this.receiptWork) if (work.conn === conn && this.pendingRun?.id !== run) this.cancelReceipt(run);
@@ -3772,7 +3870,7 @@ export class Home extends DurableObject<Env> {
   /** Answers one request; says how it ended, or nothing when a newer request replaced it or it steered the runs going. */
   private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed", lookingAt?: unknown, aside = "", speechTrusted = false,
     devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, work?: ReceiptWork, speechFinal = false,
-    ownWords?: readonly string[][], task?: string): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
+    ownWords?: readonly string[][], task?: string, fresh?: { turn: string; until: number }): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
     const started = Date.now();
     if (isReceiptRun(id) && (!work || this.receiptWork.get(id) !== work || attached(ws).node !== work.node
       || !this.receiptOpen(id) || work.abort.signal.aborted)) return;
@@ -3782,17 +3880,19 @@ export class Home extends DurableObject<Env> {
     const from = attached(ws).conn;
     /** Whether the question waiting for a yes was asked of this install; another device's yes or no never touches it. */
     const { node: install, registered } = attached(ws);
-    let mine = this.pendingNode === install;
+    /** A fresh request (a finished sign-in's Finish it) never reads, answers or clears a question waiting on this install. */
+    let mine = fresh === undefined && this.pendingNode === install;
     const owned = [...this.runs.values()].filter((run) => run.from === from || (registered === "ios" && install !== undefined && run.node === install));
     const offered = mine && this.pendingRun && isReceiptRun(this.pendingRun.id) ? this.pendingConfirm : undefined;
     const resuming = offered?.id === confirmId && offered !== undefined && this.pendingRun?.id === id;
     if (isReceiptRun(id) && confirmId && !resuming) return;
     const tappedMac = confirmId && mine && this.pendingConfirm?.mac && this.pendingConfirm.id === confirmId ? this.pendingConfirm : undefined;
-    const legacyMac = this.waiting(ws) && this.pendingConfirm?.mac?.tier === undefined && this.pendingToken !== undefined
+    const waiting = () => fresh === undefined && this.waiting(ws);
+    const legacyMac = waiting() && this.pendingConfirm?.mac?.tier === undefined && this.pendingToken !== undefined
       && this.pendingAction?.tool === REMY_MAC;
     const legacyRepeat = !confirmId && legacyMac && this.pendingConfirm?.mac?.request.trim() === text.trim();
     const macReply = () => {
-      const pending = this.waiting(ws) ? this.pendingConfirm : undefined;
+      const pending = waiting() ? this.pendingConfirm : undefined;
       const mac = pending?.mac;
       if (!mac || confirmId) return;
       if (mac.request.trim() === text.trim()) return !legacyRepeat || pending.busy ? mac.reminder : undefined;
@@ -3807,17 +3907,17 @@ export class Home extends DurableObject<Env> {
     const archiveAnswer = archive || owned.some((run) => run.archive) ? archiveReply(text) ?? (archive && affirmative(text) ? "clarify" : undefined) : undefined;
     const approveArchive = archive && !archive.cloud && archiveAnswer === "yes";
     const approving = confirmId !== undefined || affirmative(text) || archiveAnswer === "yes" || legacyRepeat;
-    const admittedCard = approving && this.waiting(ws) ? this.pendingConfirm : undefined;
+    const admittedCard = approving && waiting() ? this.pendingConfirm : undefined;
     const admittedAction = this.pendingAction;
     const admittedToken = this.pendingToken;
     const admittedPrompt = this.pending;
     const admittedTier = admittedCard?.mac?.tier;
-    const liveApproval = () => admittedCard !== undefined && this.pendingConfirm === admittedCard && this.waiting(ws)
+    const liveApproval = () => admittedCard !== undefined && this.pendingConfirm === admittedCard && waiting()
       && admittedAction === this.pendingAction && admittedToken === this.pendingToken && admittedPrompt === this.pending
       && admittedTier === admittedCard.mac?.tier;
     const archiveGone = () => this.say(ws, id, text, via, "That Gmail cleanup plan is no longer waiting for approval.");
     const cardOnly = () => {
-      if (!(affirmative(text) || (archiveAnswer === "yes" && !confirmId)) || !this.waiting(ws) || this.pendingContested) return false;
+      if (!(affirmative(text) || (archiveAnswer === "yes" && !confirmId)) || !waiting() || this.pendingContested) return false;
       if ((!confirmId && offered !== undefined && offered === this.pendingConfirm) || this.pendingConfirm?.cloud) return true;
       const action = this.pendingAction;
       if (action?.tool === REMY_MAC) return false;
@@ -3867,7 +3967,7 @@ export class Home extends DurableObject<Env> {
       this.clearConfirm();
       return void await this.say(ws, id, text, undefined, CONTESTED_YES);
     }
-    const pendingRecipient = this.pendingRecipient;
+    const pendingRecipient = fresh === undefined ? this.pendingRecipient : undefined;
     const recipient = pendingRecipient && pendingRecipient.node === install && started - pendingRecipient.at <= CONFIRM_TTL_MS ? pendingRecipient : undefined;
     const options = recipient?.question.slice("Which one: ".length, -1).split(/,\s*(?:or\s+)?|\s+or\s+/i) ?? [];
     const pickedName = text.trim().replace(/[.!?]+$/, "").toLowerCase();
@@ -3879,7 +3979,7 @@ export class Home extends DurableObject<Env> {
       return void await this.say(ws, id, text, via, recipient.question);
     }
     let carried: { label: string; slot: number } | undefined;
-    if (concurrent) {
+    if (concurrent && fresh === undefined) {
       const answering = mine && this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
       const steer = resuming || approveArchive ? undefined : control(text, [...this.runs.values()], answering);
       if (steer?.kind === "redirect") carried = this.replace(this.runs.get(steer.run)!, ws);
@@ -3918,7 +4018,17 @@ export class Home extends DurableObject<Env> {
       link.close();
       return void await this.say(ws, id, text, via, "Use the confirmation card to approve that action.");
     }
-    mine = this.pendingNode === attached(ws).node;
+    if (fresh && (!this.transcript.get(fresh.turn) || Date.now() > fresh.until || this.socketOf(from) !== ws || ws.readyState !== WebSocket.OPEN)) {
+      link.close();
+      console.log(JSON.stringify({ event: "apps_resume_dropped", reason: "gone" }));
+      return undefined;
+    }
+    if (fresh && ([...this.runs.values()].some((run) => run.from === from)
+      || (this.pendingNode === attached(ws).node && (this.pending !== undefined || this.pendingAction !== undefined || this.pendingConfirm !== undefined)))) {
+      link.close();
+      return void await this.say(ws, id, text, via, "Something else is waiting on you now, so I didn't start that. Ask me again when you're ready.");
+    }
+    mine = fresh === undefined && this.pendingNode === attached(ws).node;
     const cleanupPending = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
     if (cleanupPending && cleanupPending !== archive && archiveReply(text) === "yes") {
       link.close();
@@ -3984,6 +4094,7 @@ export class Home extends DurableObject<Env> {
     turn.canDispatch = canDispatch;
     if (work) work.close = link.close;
     turn.openApps = apps;
+    turn.resumable = task === undefined;
     const progress: RunBudget = { handoff: isHandoff(text), steps: 0, ...approvedBudget };
     const background = BACKGROUND_TIER.test(text);
     turn.agent = background || others.length > 0;
@@ -4331,6 +4442,9 @@ export class Home extends DurableObject<Env> {
       if (confirm.mac.reminded) reply = confirm.mac.reminder;
     }
     if (state !== "confirm" && !unsure && !turn.uncertain) this.receiptDone(id, stopped ? "stopped" : state);
+    if (turn.resume && state === "done" && !stopped && !turn.private && from && attachment.kind === "mac" && this.transcript.get(said.id)) {
+      await this.armResume({ slug: turn.resume, request: text, conn: from, turn: said.id, at: Date.now() }, attachment.home);
+    }
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}, with what its tools reported: ${untrusted(link.device, turn.actions.join("; "))}`));
     const kept = turn.private ? masked(reply) : reply;

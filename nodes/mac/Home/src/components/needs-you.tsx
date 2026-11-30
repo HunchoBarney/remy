@@ -431,7 +431,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
             {stale.map((a) => (
               <div key={a.slug} className="flex items-center gap-2 rounded-lg bg-muted/60 px-2.5 py-1.5 text-[12px]">
                 <AppLogo src={a.logo} name={a.name} className="size-4" />
-                <span className="flex-1 text-muted-foreground"><span className="font-medium text-foreground">{a.name}</span> signed out</span>
+                <span className="flex-1 text-muted-foreground"><span className="font-medium text-foreground">{a.name}</span> signed you out, so Remy can't check it</span>
                 <Button size="xs" variant="outline" className="h-6 rounded-full px-2.5" onClick={() => client.send({ type: "apps.connect", slug: a.slug }, `connect-${a.slug}`)}>Reconnect</Button>
               </div>
             ))}

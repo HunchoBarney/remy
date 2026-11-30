@@ -33,8 +33,9 @@ struct RemyBrand: View {
 /// MIT + Commons Clause, David Haz) with Home's settings, its field and
 /// palette passes ported to the CPU at one cell per 3 points. It drifts at
 /// 8 frames a second while the window is key, and stays still under Reduce
-/// Motion.
+/// Motion. A still band, for a window that opens over the app like Home's sheets, never moves.
 struct DitherBand: View {
+    var still = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var activeState
@@ -46,8 +47,8 @@ struct DitherBand: View {
         GeometryReader { geometry in
             let cols = Int(geometry.size.width / Dither.cell) + 1
             let rows = Int(geometry.size.height / Dither.cell) + 1
-            TimelineView(.animation(minimumInterval: 1.0 / 8, paused: fixed != nil || reduceMotion || activeState != .key)) { context in
-                let time = fixed ?? (reduceMotion ? 0 : context.date.timeIntervalSince(start))
+            TimelineView(.animation(minimumInterval: 1.0 / 8, paused: still || fixed != nil || reduceMotion || activeState != .key)) { context in
+                let time = fixed ?? (still || reduceMotion ? 0 : context.date.timeIntervalSince(start))
                 if let image = Dither.image(cols: cols, rows: rows, time: time, dark: dark) {
                     Image(decorative: image, scale: 1)
                         .resizable()
