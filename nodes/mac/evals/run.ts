@@ -3,7 +3,9 @@
  * built by build-node.sh) that talks to Remy's real brain, then graded by reading the apps' own state.
  *
  *   evals/run.sh [--label first-pass] [--trials 3] [--only id,id] [--with mail] [--timeout 300]
- *                [--attended] [--allow-battery] [--idle 120] [--wait-idle 0]
+ *                [--attended] [--allow-battery] [--idle 120] [--wait-idle 0] [--fixtures-only]
+ *   --with coverage           adds the typing and trackpad coverage tasks (coverage.ts); results also get table.md
+ *   --fixtures-only           sets up, checks and cleans up each task without sending a request, to prove the fixtures
  *   evals/run.sh --grant      with the owner at the Mac: sign the eval install in (he types an invite code for the eval's
  *                             own account; it stays in this process's memory, sent once to the brain) and ask for every
  *                             permission once
@@ -19,7 +21,8 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { EVAL_DIR, TASKS, mulberry32, type Mac, type Task } from "./tasks.ts";
-import { asks, markdown, retries, summarise, type ToolLine, type Trial } from "./metrics.ts";
+import { COVERAGE } from "./coverage.ts";
+import { asks, coverageTable, markdown, retries, summarise, type ToolLine, type Trial } from "./metrics.ts";
 
 const argv = process.argv.slice(2);
 const flag = (name: string) => { const i = argv.indexOf("--" + name); return i >= 0 ? argv[i + 1] : undefined; };
@@ -33,6 +36,8 @@ const SEED = Number(flag("seed") ?? Date.now() % 100_000);
 const APP = flag("app") ?? join(process.env.REMY_EVAL_HOME ?? join(homedir(), "remy-eval"), "Remy Eval.app");
 const only = flag("only")?.split(",");
 const extras = (flag("with") ?? "").split(",").filter(Boolean);
+const FIXTURES = has("fixtures-only");
+const ALL = [...TASKS, ...COVERAGE];
 const OUT = join(dirname(new URL(import.meta.url).pathname), "results", LABEL);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** The brain's and jarvis-keys' answers when a daily allowance is spent (brain/src/keys.ts, README "Beta spending caps"). */
@@ -75,7 +80,7 @@ class Node {
   tools(after: number): ToolLine[] {
     try {
       return readFileSync(join(this.dir, "requests.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
-        .filter((l) => l.event === "tool" && Date.parse(l.at) >= after).map((l) => ({ tool: l.tool, args: l.args, ok: l.ok }));
+        .filter((l) => l.event === "tool" && Date.parse(l.at) >= after).map((l) => ({ tool: l.tool, args: l.args, ok: l.ok, typingMethod: l.typing_method, typingVerification: l.typing_verification, resultCode: l.result_code }));
     } catch { return []; }
   }
 }
@@ -146,11 +151,16 @@ async function runTrial(task: Task, n: number): Promise<Trial> {
   const started = Date.now();
   const trial: Trial = { task: task.id, trial: n, seed, said: [], replies: [], final: "none", outcome: "infra", why: "", falseDone: false,
     retries: 0, corrections: 0, stops: 0, confirms: 0, toolCalls: 0, toolFailures: 0, ms: 0 };
+  // The person's clipboard, held in memory only and put back after the trial.
+  const clipboard = task.needs === "coverage" ? execFileSync("/usr/bin/pbpaste") : undefined;
   try {
     await task.cleanup(p, mac).catch(() => undefined);
     await task.setup?.(p, mac);
   } catch (e) {
-    trial.why = "setup failed: " + (e as Error).message;
+    const message = (e as Error).message;
+    trial.step = message.startsWith("skip: ") ? "skipped" : "setup";
+    trial.why = trial.step === "skipped" ? message.slice(6) : "setup failed: " + message;
+    if (task.needs === "coverage") await task.cleanup(p, mac).catch(() => undefined);
     trial.ms = Date.now() - started;
     return trial;
   }
@@ -158,9 +168,10 @@ async function runTrial(task: Task, n: number): Promise<Trial> {
   const stuck = new Set<string>();
   const say = (text: string) => { const id = randomUUID(); ids.add(id); trial.said.push(text); node.send({ type: "request", id, text }); };
   let from = node.events.length;
-  say(task.say(p));
+  if (!FIXTURES) say(task.say(p));
+  let followed = !task.then;
   const until = started + TIMEOUT;
-  for (;;) {
+  while (!FIXTURES) {
     const e = await node.next((e) => (e.type === "reply" && ids.has(e.id)) || (e.type === "status" && ids.has(e.message?.id) && e.message?.stuck && !stuck.has(e.message.id)), until - Date.now(), from);
     if (!e) {
       node.send({ type: "stop" });
@@ -174,6 +185,7 @@ async function runTrial(task: Task, n: number): Promise<Trial> {
     trial.replies.push({ id: e.id, state: e.state, text: e.text, ms: e.ms });
     trial.final = e.state;
     if (e.state === "confirm" && trial.confirms < 3) { trial.confirms++; say(task.answer ?? "yes"); continue; }
+    if (!followed) { followed = true; if (asks(e.text)) trial.corrections++; say(task.then!(p)); continue; }
     if (e.state === "done" && asks(e.text) && trial.corrections < 2) { trial.corrections++; say(task.clarify?.(p) ?? "Yes, go ahead."); continue; }
     break;
   }
@@ -185,13 +197,21 @@ async function runTrial(task: Task, n: number): Promise<Trial> {
   } catch (e) {
     trial.why += "check failed: " + (e as Error).message;
   }
+  if (trial.outcome !== "pass") trial.step = trial.replies.length || FIXTURES ? "check" : "request";
+  if (clipboard && task.keepsClipboard && !FIXTURES && !execFileSync("/usr/bin/pbpaste").equals(clipboard)) {
+    trial.why += "; the clipboard changed";
+    if (trial.outcome === "pass") { trial.outcome = "fail"; trial.step = "clipboard"; }
+  }
+  if (FIXTURES) { trial.why = "fixtures only; the check " + (trial.outcome === "pass" ? "already passes, so it proves nothing: " : "fails before any request, as it should: ") + trial.why; trial.outcome = "infra"; }
   const last = trial.replies.at(-1);
   trial.falseDone = trial.outcome === "fail" && trial.final === "done" && !asks(last?.text ?? "");
   const calls = node.tools(started);
   trial.toolCalls = calls.length;
   trial.toolFailures = calls.filter((c) => !c.ok).length;
   trial.retries = retries(calls);
-  await task.cleanup(p, mac).catch((e) => { trial.why += "; cleanup failed: " + (e as Error).message; });
+  trial.typing = calls.filter((c) => c.tool === "type_focused").map((c) => c.resultCode ?? (c.typingMethod ?? "none") + "/" + (c.typingVerification ?? "none"));
+  await task.cleanup(p, mac).catch((e) => { trial.why += "; cleanup failed: " + (e as Error).message; trial.step ??= "cleanup"; });
+  if (clipboard && !execFileSync("/usr/bin/pbpaste").equals(clipboard)) execFileSync("/usr/bin/pbcopy", { input: clipboard });
   trial.ms = Date.now() - started;
   return trial;
 }
@@ -239,6 +259,11 @@ async function grant() {
     ["Finder", 'tell application "Finder" to count windows'],
   ];
   if (extras.includes("mail")) apps.push(["Mail", 'tell application "Mail" to count accounts']);
+  if (extras.includes("coverage")) {
+    for (const app of ["Safari", "Google Chrome", "Arc", "Firefox", "Messages", "Mail", "Pages", "Microsoft Word", "Microsoft Outlook", "Terminal", "Spotify"]) {
+      if (["/Applications", "/System/Applications", "/System/Applications/Utilities"].some((d) => existsSync(d + "/" + app + ".app")) && !apps.some(([a]) => a === app)) apps.push([app, "tell application " + JSON.stringify(app) + " to count windows"]);
+    }
+  }
   for (const [app, source] of apps) {
     try { await mac.osa(source); console.log("  " + app + ": allowed"); } catch (e) { console.log("  " + app + ": " + (e as Error).message); }
   }
@@ -255,13 +280,13 @@ async function main() {
   const busy = await free(IDLE);
   if (busy) throw new Error("not starting: " + busy);
   node = new Node();
-  const blocked = await signIn();
+  const blocked = FIXTURES ? undefined : await signIn();
   if (blocked) throw new Error(blocked);
   mkdirSync(join(homedir(), EVAL_DIR), { recursive: true });
-  const tasks = TASKS.filter((t) => (!only || only.includes(t.id)) && (!t.needs || extras.includes(t.needs)));
+  const tasks = ALL.filter((t) => (!only || only.includes(t.id)) && (!t.needs || extras.includes(t.needs)));
   const trials: Trial[] = [];
   const started = Date.now();
-  const startUsage = await usage();
+  const startUsage = FIXTURES ? undefined : await usage();
   let stopped: string | undefined;
   for (let n = 1; n <= TRIALS && !stopped; n++) {
     for (const task of tasks) {
@@ -274,12 +299,14 @@ async function main() {
       writeFileSync(join(OUT, "results.json"), JSON.stringify({ label: LABEL, seed: SEED, trials }, null, 1));
     }
   }
-  const endUsage = await usage();
+  const endUsage = FIXTURES ? undefined : await usage();
   const summary = summarise(trials, TRIALS);
   const wall = Date.now() - started;
   writeFileSync(join(OUT, "results.json"), JSON.stringify({ label: LABEL, seed: SEED, stopped, usage: { start: startUsage, end: endUsage }, summary, trials }, null, 1));
+  const table = coverageTable(trials, Object.fromEntries(ALL.map((t) => [t.id, t.app])));
+  writeFileSync(join(OUT, "table.md"), table);
   writeFileSync(join(OUT, "summary.md"), markdown(summary, LABEL, wall) + (stopped ? "\nStopped early: " + stopped + "\n" : ""));
-  console.log("\n" + markdown(summary, LABEL, wall) + (stopped ? "\nStopped early: " + stopped : ""));
+  console.log("\n" + markdown(summary, LABEL, wall) + "\n" + table + (stopped ? "\nStopped early: " + stopped : ""));
 }
 
 main().catch((e) => { console.error(e.message); process.exitCode = 1; }).finally(() => node?.send({ type: "quit" }));

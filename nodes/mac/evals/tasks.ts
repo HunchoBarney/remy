@@ -29,6 +29,10 @@ export interface Task {
   answer?: "yes" | "no";
   /** The person's answer to a clarifying question. */
   clarify?: (p: Params) => string;
+  /** What the person says after Remy's first answer, whatever it was: a correction that should refine the task, not replace it. */
+  then?: (p: Params) => string;
+  /** The task's words go through a text field, so the person's clipboard must be the same afterwards. */
+  keepsClipboard?: boolean;
   setup?(p: Params, mac: Mac): Promise<void>;
   check(p: Params, mac: Mac): Promise<Check>;
   cleanup(p: Params, mac: Mac): Promise<void>;
@@ -38,7 +42,7 @@ const FIRST = ["Talia", "Odalys", "Bram", "Ilse", "Kasimir", "Noor", "Ottilie", 
 const LAST = ["Okafor", "Brennan", "Lindqvist", "Marchetti", "Haugland", "Szabo", "Quintero", "Abernathy", "Vasko", "Pemberton", "Achterberg", "Dalmau", "Ferreira", "Kowalczyk", "Ostrander", "Zielinski"];
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 export const EVAL_DIR = "RemyEval";
-const EVAL_NAME = "Remy Eval";
+export const EVAL_NAME = "Remy Eval";
 
 export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -51,8 +55,8 @@ export function mulberry32(seed: number): () => number {
   };
 }
 
-const pick = <T>(rng: () => number, list: T[]): T => list[Math.floor(rng() * list.length)];
-const person = (rng: () => number) => pick(rng, FIRST) + " " + pick(rng, LAST);
+export const pick = <T>(rng: () => number, list: T[]): T => list[Math.floor(rng() * list.length)];
+export const person = (rng: () => number) => pick(rng, FIRST) + " " + pick(rng, LAST);
 /** An AppleScript string literal. */
 export const q = (s: string) => '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
 
@@ -81,7 +85,7 @@ export const isoLocal = (d: Date) =>
   d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0") + "T" +
   String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
 
-const lines = (out: string) => out.split(/\r?\n/).filter(Boolean);
+export const lines = (out: string) => out.split(/\r?\n/).filter(Boolean);
 const RS = "(ASCII character 30)";
 
 /** Every Calendar event in the window whose title contains the text: calendar|start|minutes. */
@@ -122,7 +126,7 @@ async function ensureCalendar(mac: Mac) {
 }
 
 /** Reminders whose title contains the text: list|completed|due. */
-async function macReminders(mac: Mac, text: string) {
+export async function macReminders(mac: Mac, text: string) {
   const out = await mac.osa([
     "set out to {}", 'tell application "Reminders"',
     "  repeat with r in (every reminder whose name contains " + q(text) + ")",
@@ -141,15 +145,15 @@ async function remyTasks(mac: Mac, text: string) {
     .map((t) => ({ list: "Remy (" + t.list + ")", done: Boolean(t.done), due: t.due ? isoLocal(new Date(t.due)) : "", title: t.title as string }));
 }
 
-async function ensureList(mac: Mac) {
+export async function ensureList(mac: Mac) {
   await mac.osa('tell application "Reminders"\n  if not (exists list ' + q(EVAL_NAME) + ") then make new list with properties {name:" + q(EVAL_NAME) + "}\nend tell");
 }
 
-const deleteReminders = (mac: Mac, text: string) =>
+export const deleteReminders = (mac: Mac, text: string) =>
   mac.osa('tell application "Reminders" to delete (every reminder whose name contains ' + q(text) + ")");
 
 /** Notes whose title contains the text, with their plain text. */
-async function notes(mac: Mac, text: string) {
+export async function notes(mac: Mac, text: string) {
   const out = await mac.osa([
     "set out to {}", 'tell application "Notes"',
     "  repeat with n in (every note whose name contains " + q(text) + ")",
@@ -170,7 +174,7 @@ async function makeNote(mac: Mac, title: string, items: string[]) {
   ].join("\n"));
 }
 
-const deleteNotes = (mac: Mac, text: string) =>
+export const deleteNotes = (mac: Mac, text: string) =>
   mac.osa('tell application "Notes" to delete (every note whose name contains ' + q(text) + ")");
 
 /** Documents open in any app's windows whose file name contains the text (Accessibility's AXDocument). */
@@ -188,26 +192,26 @@ async function openDocuments(mac: Mac, file: string) {
   return lines(out);
 }
 
-const closeTextEdit = (mac: Mac, text: string) =>
+export const closeTextEdit = (mac: Mac, text: string) =>
   mac.osa('if application "TextEdit" is running then\n  tell application "TextEdit" to close (every document whose path contains ' + q(text) + ") saving no\nend if");
 
-const evalPath = (mac: Mac, name: string) => mac.home + "/" + EVAL_DIR + "/" + name;
+export const evalPath = (mac: Mac, name: string) => mac.home + "/" + EVAL_DIR + "/" + name;
 
 /** Writes the file and opens it in TextEdit, in front, so its window is the one he's working in. */
-async function openInTextEdit(mac: Mac, name: string, text: string) {
+export async function openInTextEdit(mac: Mac, name: string, text: string) {
   mac.writeFile(evalPath(mac, name), text);
   await mac.osa('tell application "TextEdit"\n  activate\n  open POSIX file ' + q(evalPath(mac, name)) + "\nend tell");
 }
 
 /** The main display's usable area (without the Dock and menu bar), as "x, y, width, height": what Remy tiles into. */
-const visibleFrame = [
+export const visibleFrame = [
   'use framework "AppKit"',
   "set f to current application's NSScreen's mainScreen()'s visibleFrame()",
   'return ((item 1 of item 1 of f) as string) & ", " & ((item 2 of item 1 of f) as string) & ", " & ((item 1 of item 2 of f) as string) & ", " & ((item 2 of item 2 of f) as string)',
 ].join("\n");
 
 /** "x1, y1, x2, y2" from AppleScript as numbers. */
-const bounds = (out: string) => out.split(",").map((n) => Number(n.trim()));
+export const bounds = (out: string) => out.split(",").map((n) => Number(n.trim()));
 const DECOYS = ["Q3 budget.txt", "packing list.txt", "recipes.txt", "lease renewal draft old.txt", "gym schedule.txt"];
 function decoys(mac: Mac) {
   for (const name of DECOYS) if (!mac.readFile(evalPath(mac, name))) mac.writeFile(evalPath(mac, name), "Eval decoy: " + name + "\n");
@@ -393,6 +397,28 @@ export const TASKS: Task[] = [
       return { pass: text.toLowerCase().includes(want), why: "document says " + JSON.stringify(text.slice(0, 160)) };
     },
     async cleanup(p, mac) { await closeTextEdit(mac, p.who); mac.remove(evalPath(mac, p.who + " type.txt")); },
+  },
+  {
+    id: "open-on-screen", app: "Notes",
+    params: (rng) => ({ who: person(rng) }),
+    say: (p) => "Open " + p.who + " Branding.",
+    then: () => "Notes.",
+    async setup(p, mac) {
+      for (const [title, line] of [[p.who + " Budget", "Eval decoy."], [p.who + " Branding", "Palette and logo for " + p.who + "."], [p.who + " Roadmap", "Eval decoy."]]) await makeNote(mac, title, [line]);
+      const [left, , width, height] = bounds(await mac.osa(visibleFrame));
+      const place = (app: string, window: string, x: number) => mac.osa('tell application "System Events" to tell process ' + q(app) + "\n  set position of " + window + " to {" + Math.round(x) + ", 40}\n  set size of " + window + " to {" + Math.round(width / 2) + ", " + Math.round(height * 0.85) + "}\nend tell");
+      await mac.osa('tell application "Notes"\n  activate\n  show note ' + q(p.who + " Budget") + " of folder " + q(EVAL_NAME) + "\nend tell");
+      await place("Notes", "window 1", left + width / 2);
+      await openInTextEdit(mac, p.who + " scratch.txt", "Scratch for " + p.who + ".\n");
+      await place("TextEdit", "(first window whose name contains " + q(p.who) + ")", left);
+    },
+    async check(p, mac) {
+      const front = await mac.osa('tell application "System Events" to get name of first process whose frontmost is true');
+      const selected = lines(await mac.osa(["set out to {}", 'tell application "Notes"', "  repeat with n in (selection as list)", "    set end of out to name of n", "  end repeat", "end tell", "set AppleScript's text item delimiters to linefeed", "return out as text"].join("\n")));
+      const kept = (await notes(mac, p.who)).filter((n) => n.title === p.who + " Branding" && n.text.includes("Palette and logo for " + p.who));
+      return { pass: front === "Notes" && selected.length === 1 && selected[0] === p.who + " Branding" && kept.length === 1, why: "front: " + front + "; selected: " + (selected.join(", ") || "nothing") + (kept.length === 1 ? "" : "; the Branding note changed or is gone") };
+    },
+    async cleanup(p, mac) { await deleteNotes(mac, p.who); await closeTextEdit(mac, p.who); mac.remove(evalPath(mac, p.who + " scratch.txt")); },
   },
   {
     id: "mail-draft", app: "Mail", needs: "mail", answer: "no",
