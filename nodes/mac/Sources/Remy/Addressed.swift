@@ -1,16 +1,21 @@
 import Foundation
+import os
 
 /// Splits what Live heard before a delegation into the request (the words
 /// said to Remy) and the aside (what was said in the room before them: a phone
 /// call, people talking, a TV). Only the request is acted on or remembered;
 /// the aside goes to the brain as labelled background for that one request.
 enum Addressed {
+    private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "voice")
     /// This much silence before the request's words starts a new utterance.
     static let pauseMs = 4000
     /// At most this much of the aside goes along, its end kept.
     static let asideLimit = 400
     /// Words starting this soon after the delegation's offset still belong to it, as in the old app's DelegationBridge.
     static let settleMs = 300
+    /// A request of a word or two that starts this soon after a command verb the cut left in the aside
+    /// ("Minimize" while Remy was still talking, then "Cappy", KAR-353) takes the verb back.
+    static let verbGapMs = 1500
 
     /// `fragments`: the input transcript since the last delegation, in order.
     /// `liveSpoke`: the end of each of Live's output fragments, on the same clock.
@@ -27,6 +32,15 @@ enum Addressed {
         }
         var aside = before.filter { $0.startMs < cut }.map(\.text).joined()
         var request = before.filter { $0.startMs >= cut }.map(\.text).joined()
+        if (1...2).contains(request.split(whereSeparator: \.isWhitespace).count), let lead = before.last(where: { $0.startMs < cut }),
+           let next = before.first(where: { $0.startMs >= cut }), next.startMs - lead.endMs <= verbGapMs {
+            let tail = aside.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            if let verb = LaneCommand.appVerbs.first(where: { tail.lowercased() == $0 || tail.lowercased().hasSuffix(" " + $0) }) {
+                log.notice("addressed_joined_verb \(verb, privacy: .public)")
+                aside = String(tail.dropLast(verb.count))
+                request = String(tail.suffix(verb.count)) + " " + request.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
         if let name = request.ranges(of: #/(?i)\b(?:hey|hi|ok|okay)[,\s]+remy\b[,.!?]*/#).last {
             aside += request[..<name.lowerBound]
             request = String(request[name.upperBound...])

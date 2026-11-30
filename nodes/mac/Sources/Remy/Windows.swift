@@ -24,7 +24,7 @@ enum Windows {
         }
     }
 
-    static func run(_ args: [String: JSONValue], onMinimized: ((MinimizedWindow) -> Void)? = nil, confirm: (String) -> NodeResult?) -> NodeResult {
+    static func run(_ args: [String: JSONValue], onMinimized: ((MinimizedWindow) -> Void)? = nil, confirm: (String, LocalConsent.Tier) -> NodeResult?) async -> NodeResult {
         let action = (args["action"]?.string ?? "").lowercased()
         if action == "quit_app" { return quit(args["app"]?.string, confirm: confirm) }
         let app: NSRunningApplication
@@ -38,7 +38,7 @@ enum Windows {
         case "show_app": return app.activate() ? NodeResult(text: "\(name) is in front.") : .failed("\(name) didn't come forward.")
         default: break
         }
-        guard let window = window(of: app), let frame = frame(of: window) else { return .failed("\(name) has no window to move.") }
+        guard let window = window(of: app, minimized: action == "restore"), let frame = frame(of: window) else { return .failed("\(name) has no window to move.") }
         let screens = displays()
         guard let here = screens.first(where: { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) }) ?? screens.first else {
             return .failed("I can't read this Mac's displays.")
@@ -80,13 +80,18 @@ enum Windows {
                 return .failed("\(name) can't go \(on ? "full screen" : "out of full screen").")
             }
             return NodeResult(text: on ? "\(name) is full screen." : "\(name) left full screen.")
-        case "minimize", "restore":
-            let on = action == "minimize"
-            guard AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, on as CFBoolean) == .success else {
-                return .failed("\(name)'s window didn't \(action).")
+        case "minimize":
+            if await minimize(window) {
+                onMinimized?(MinimizedWindow(element: window, app: name))
+                return NodeResult(text: "Minimized \(name).")
             }
-            if on { onMinimized?(MinimizedWindow(element: window, app: name)) }
-            return NodeResult(text: on ? "Minimized \(name)." : "Restored \(name).")
+            guard app.hide() else { return .failed("\(name)'s window didn't minimize, and \(name) didn't hide.") }
+            return NodeResult(text: "\(name)'s window wouldn't minimize, so I hid \(name). Say “show \(name)” to bring it back.")
+        case "restore":
+            guard AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, false as CFBoolean) == .success else {
+                return .failed("\(name)'s window didn't restore.")
+            }
+            return NodeResult(text: "Restored \(name).")
         case "close":
             var button: CFTypeRef?
             guard AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &button) == .success, let button,
@@ -105,7 +110,7 @@ enum Windows {
     /// Quits only the app with exactly that name, else the front app. A near
     /// name is answered with the candidates so the brain asks which one.
     /// Asks first when the app has unsaved changes or is one he keeps open.
-    private static func quit(_ name: String?, confirm: (String) -> NodeResult?) -> NodeResult {
+    private static func quit(_ name: String?, confirm: (String, LocalConsent.Tier) -> NodeResult?) -> NodeResult {
         let me = ProcessInfo.processInfo.processIdentifier
         let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != me }
         let app: NSRunningApplication
@@ -123,8 +128,8 @@ enum Windows {
         }
         let label = app.localizedName ?? "The app"
         if hasUnsavedChanges(app) {
-            if let stop = confirm("\(label) has unsaved changes. Quit it anyway?") { return stop }
-        } else if alwaysOpen.contains(label.lowercased()), let stop = confirm("Quit \(label)?") {
+            if let stop = confirm("\(label) has unsaved changes. Quit it anyway?", .tap) { return stop }
+        } else if alwaysOpen.contains(label.lowercased()), let stop = confirm("Quit \(label)?", .spoken) {
             return stop
         }
         return app.terminate() ? NodeResult(text: "Asked \(label) to quit.") : .failed("\(label) didn't quit.")
@@ -157,16 +162,47 @@ enum Windows {
         }
     }
 
-    private static func window(of app: NSRunningApplication) -> AXUIElement? {
+    /// The window an action means: the focused one, else the main one, else the frontmost standard window, each only
+    /// when it's a standard window that is (with `minimized`) or isn't minimized. Electron apps (Capy, Slack) report no
+    /// focused window while they're behind, and can list a hidden or zero-size helper window first.
+    private static func window(of app: NSRunningApplication, minimized: Bool = false) -> AXUIElement? {
         let element = AXUIElementCreateApplication(app.processIdentifier)
-        for attribute in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
-            var value: CFTypeRef?
-            if AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success, let value { return (value as! AXUIElement) }
+        let fits = { (window: AXUIElement) in
+            (value(window, kAXSubroleAttribute) as? String) == kAXStandardWindowSubrole
+                && (value(window, kAXMinimizedAttribute) as? Bool ?? false) == minimized
+                && (minimized || frame(of: window).map { $0.width > 1 && $0.height > 1 } == true)
         }
-        var windows: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &windows) == .success else { return nil }
-        return (windows as? [AXUIElement])?.first
+        for attribute in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+            if let found = value(element, attribute), CFGetTypeID(found) == AXUIElementGetTypeID(), fits(found as! AXUIElement) { return (found as! AXUIElement) }
+        }
+        let windows = value(element, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        return windows.first(where: fits) ?? windows.first
     }
+
+    private static func value(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success ? value : nil
+    }
+
+    /// Minimizes by AXMinimized, then by pressing the window's minimize button, reading AXMinimized back after
+    /// each for up to `settle`, since Electron apps take it a beat after they accept it.
+    private static func minimize(_ window: AXUIElement) async -> Bool {
+        let tries: [() -> Void] = [
+            { _ = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue) },
+            { _ = value(window, kAXMinimizeButtonAttribute).map { AXUIElementPerformAction($0 as! AXUIElement, kAXPressAction as CFString) } },
+        ]
+        for attempt in tries {
+            attempt()
+            let deadline = ContinuousClock.now + settle
+            repeat {
+                if value(window, kAXMinimizedAttribute) as? Bool == true { return true }
+                try? await Task.sleep(for: .milliseconds(50))
+            } while ContinuousClock.now < deadline
+        }
+        return false
+    }
+
+    private static let settle: Duration = .milliseconds(600)
 
     /// Each display's usable area (no menu bar or Dock) in accessibility
     /// coordinates, top-left origin: the main display first, then left to right.

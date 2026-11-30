@@ -1,5 +1,6 @@
 import Contacts
 import Foundation
+import Synchronization
 
 /// The person's contacts by spoken name or nickname, for "message the
 /// Biggest K" or "email Sam". The first use asks macOS for Contacts access.
@@ -13,8 +14,14 @@ enum ContactsLookup {
     /// `reachable` keeps are considered, so a better-sounding contact with no
     /// number or email never hides one that has them. Nil when Remy may not
     /// read Contacts.
+    /// Reading every contact takes about 1.5 s on his Mac (224 contacts, KAR-353), so a request
+    /// reuses the last read for `fresh`, and reads again only when that read finds nobody.
     static func people(named name: String, recent: [String] = [], reachable: @escaping @Sendable (Person) -> Bool = { _ in true }) async -> [Person]? {
-        await Task.detached { () -> [Person]? in
+        if let kept = everyone.withLock({ $0 }), ContinuousClock.now - kept.at < fresh {
+            let found = match(name, among: kept.people, recent: recent, reachable: reachable)
+            if !found.isEmpty { return found }
+        }
+        return await Task.detached { () -> [Person]? in
             guard let store = await Self.store() else { return nil }
             let keys: [CNKeyDescriptor] = nameKeys + [CNContactPhoneNumbersKey as CNKeyDescriptor, CNContactEmailAddressesKey as CNKeyDescriptor]
             var all: [Person] = []
@@ -24,9 +31,13 @@ enum ContactsLookup {
                 all.append(Person(display: display, names: names, phones: contact.phoneNumbers.map { $0.value.stringValue },
                                   emails: contact.emailAddresses.map { String($0.value) }))
             }
+            everyone.withLock { $0 = (.now, all) }
             return match(name, among: all, recent: recent, reachable: reachable)
         }.value
     }
+
+    private static let fresh: Duration = .seconds(120)
+    private static let everyone = Mutex<(at: ContinuousClock.Instant, people: [Person])?>(nil)
 
     /// Of the contacts `reachable` keeps, the ones with exactly that name or
     /// nickname; failing that, the close ones; failing that, the likely ones

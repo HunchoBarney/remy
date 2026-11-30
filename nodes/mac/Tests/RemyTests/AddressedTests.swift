@@ -28,6 +28,18 @@ struct AddressedTests {
         #expect(Addressed.split(interrupted, offsetMs: 3000, liveSpoke: [1200, 2000]) == ("Open Safari", "is she coming"))
     }
 
+    /// KAR-353 (06:40Z): "Minimize" said as Remy finished talking went to the aside, so the brain got only "Cappy" and opened Capy.
+    @Test func aCommandVerbCutJustBeforeAnAppNameStaysWithIt() {
+        let said = heard([("we were talking about the game", 0, 1600), (" Minimize", 2200, 2700), (" Cappy.", 3000, 3400)])
+        #expect(Addressed.split(said, offsetMs: 3800, liveSpoke: [2900]) == ("Minimize Cappy.", "we were talking about the game"))
+        #expect(LaneCommand.match("Minimize Cappy.", scrolling: false) { AppNames.match($0, among: ["Capy", "Safari"]) == .one("Capy") ? "Capy" : nil }
+            == .window(action: "minimize", app: "Capy"))
+        let apart = heard([("Minimize", 0, 500), (" Cappy", 5000, 5400)])
+        #expect(Addressed.split(apart, offsetMs: 5800, liveSpoke: []) == ("Cappy", "Minimize"))
+        let longer = heard([("Minimize", 0, 500), (" the game is on tonight", 1800, 3000)])
+        #expect(Addressed.split(longer, offsetMs: 3400, liveSpoke: [1000]) == ("the game is on tonight", "Minimize"))
+    }
+
     @Test func aRequestAcrossAShortPauseStaysWholeAndLaterSpeechWaits() {
         let request = heard([("Open Safari", 0, 900), (" and search for flights to Denver", 2600, 4800), (" mom, one sec", 5600, 6400)])
         #expect(Addressed.split(request, offsetMs: 5200, liveSpoke: [9000]) == ("Open Safari and search for flights to Denver", ""))

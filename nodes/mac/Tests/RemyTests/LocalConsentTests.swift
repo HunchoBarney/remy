@@ -89,6 +89,19 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertTrue(consent.approves(again, question: send, step: step, run: "yes-run"), "asked again alone, his yes counts")
     }
 
+    /// KAR-353 (06:42Z): a spoken yes the Mac couldn't trust made the brain replay the send, the Mac asked again with a
+    /// second key, and with two questions open his next yes approved neither.
+    func testAReplayOfTheSameQuestionKeepsOneQuestion() {
+        let consent = LocalConsent()
+        let first = consent.ask(send, step: "messages_send", by: "ask-run")
+        consent.heard("Yes, go ahead", run: "noisy-run", spoken: true, quiet: false)
+        XCTAssertEqual(consent.ask(send, step: "messages_send", by: "replay-run"), first)
+        XCTAssertNotEqual(consent.ask(send, step: "mail_send", by: "replay-run"), first, "another step is another question")
+        consent.drop(consent.ask(send, step: "mail_send"))
+        consent.tapped(run: "tap-run")
+        XCTAssertTrue(consent.approves(first, question: send, step: "messages_send", run: "tap-run"))
+    }
+
     func testAFullerTranscriptOfTheSameYesKeepsIt() {
         let consent = LocalConsent()
         let key = consent.ask(send, step: step)
@@ -365,32 +378,61 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertTrue(consent.approves(key, question: send, step: one, run: "yes-run"))
     }
 
-    /// KAR-308 voice rule: words spoken over another app's sound or over Remy could be the room, so they name nothing and
-    /// their yes approves nothing, while typed words keep today's rule.
+    /// KAR-308 voice rule: words spoken over another app's sound or over Remy could be the room, so they name no command,
+    /// while typed words keep today's rule. Owner, KAR-353 (11-30): his spoken yes is enough for a send wherever he is,
+    /// and paying, deleting and account or security changes wait for his tap.
     func testSpokenWordsCountOnlyInAQuietRoom() {
         let consent = LocalConsent()
         let key = consent.ask(send, step: step)
-        consent.heard("yes, send it", run: "tv-run", spoken: true, quiet: false)
-        XCTAssertFalse(consent.approves(key, question: send, step: step, run: "tv-run"), "a yes over a video")
-        XCTAssertNil(consent.said("tv-run"), "and it names no command")
-        consent.heard("yes, send it", run: "yes-run", spoken: true, quiet: true)
-        XCTAssertTrue(consent.approves(key, question: send, step: step, run: "yes-run"), "the question stayed open for his own yes")
+        consent.heard("yes, send it", run: "live-run", spoken: true, quiet: false)
+        XCTAssertTrue(consent.approves(key, question: send, step: step, run: "live-run"), "his yes while Remy or the room was talking")
+        XCTAssertNil(consent.said("live-run"), "and it names no command")
+        let pay = consent.ask("Pay $40?", step: "click|42|Pay", tier: .tap)
+        consent.heard("yes, pay it", run: "yes-run", spoken: true, quiet: true)
+        XCTAssertFalse(consent.approves(pay, question: "Pay $40?", step: "click|42|Pay", run: "yes-run"), "a payment waits for his tap")
+        consent.tapped(run: "tap-run")
+        XCTAssertTrue(consent.approves(pay, question: "Pay $40?", step: "click|42|Pay", run: "tap-run"))
         XCTAssertTrue(consent.spoke("yes-run"))
         consent.heard("run ls", run: "typed-run")
         XCTAssertEqual(consent.said("typed-run"), "run ls")
         XCTAssertFalse(consent.spoke("typed-run"))
     }
 
-    /// KAR-308 voice rule: a fuller transcript of the same request that turns out not to be quiet takes back the yes its
-    /// first part gave, and the question stays open for his own yes.
-    func testANoisyFullerTranscriptTakesBackItsYes() {
+    /// Owner, KAR-353: a fuller transcript of the same yes keeps it, quiet room or not, and "Yeah, I approve" is a yes.
+    func testAFullerOrNoisyYesKeepsItsApproval() {
         let consent = LocalConsent()
         let key = consent.ask(send, step: step)
         consent.heard("yes", run: "yes-run", spoken: true, quiet: true)
         consent.heard("yes, send it", run: "yes-run", spoken: true, quiet: false)
-        XCTAssertFalse(consent.approves(key, question: send, step: step, run: "yes-run"), "the trailing words were heard over sound")
-        consent.heard("yes, send it", run: "again-run", spoken: true, quiet: true)
-        XCTAssertTrue(consent.approves(key, question: send, step: step, run: "again-run"), "the question stayed open")
+        XCTAssertTrue(consent.approves(key, question: send, step: step, run: "yes-run"))
+        for said in ["Yeah, I approve", "I approve", "Yes, go ahead", "approve it"] { XCTAssertTrue(LocalConsent.isYes(said), said) }
+        XCTAssertTrue(LocalConsent.couldBeYes("Yeah, I"))
+    }
+
+    /// Owner and JARA-116, KAR-353: "text Sam I'm running late" goes to his contact with no question, only when his own
+    /// words in this conversation named Sam, and only for 10 texts an hour.
+    func testATextHeAskedForHimselfNeedsNoQuestion() {
+        let consent = LocalConsent()
+        XCTAssertFalse(consent.mayTextWithoutAsking("Sam"), "nobody asked")
+        consent.heard("text Sam I'm running late", run: "text-run", spoken: true, quiet: false)
+        XCTAssertTrue(consent.mayTextWithoutAsking("Sam"))
+        XCTAssertFalse(consent.mayTextWithoutAsking("Alex"), "a name from a message Remy read")
+        for _ in 0..<(LocalConsent.unaskedTextsPerHour - 1) { XCTAssertTrue(consent.mayTextWithoutAsking("sam")) }
+        XCTAssertFalse(consent.mayTextWithoutAsking("Sam"), "past ten an hour, he says yes")
+    }
+
+    /// KAR-353 (06:42Z): the same request said again while its question is open keeps the question for his yes or tap.
+    func testTheSameRequestAgainKeepsItsQuestion() {
+        let consent = LocalConsent()
+        consent.heard("Text Amrit I'm outside", run: "ask-run", spoken: true, quiet: true)
+        let key = consent.ask(send, step: "messages_send", by: "ask-run")
+        consent.heard("text amrit, I'm outside", run: "again-run", spoken: true, quiet: true)
+        consent.heard("Yeah, I approve", run: "yes-run", spoken: true, quiet: false)
+        XCTAssertTrue(consent.approves(key, question: send, step: "messages_send", run: "yes-run"))
+        let other = consent.ask(send, step: "messages_send", by: "ask-run")
+        consent.heard("what's the weather", run: "weather-run", spoken: true, quiet: true)
+        consent.tapped(run: "tap-run")
+        XCTAssertFalse(consent.approves(other, question: send, step: "messages_send", run: "tap-run"), "a new request drops it")
     }
 
     /// KAR-308 voice rule: a spoken command never names one that fetches or installs code, and a question names nothing.

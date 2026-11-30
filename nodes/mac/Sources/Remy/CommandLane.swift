@@ -63,6 +63,8 @@ enum LaneCommand: Equatable {
     private static let openVerbs = ["open up", "open", "launch", "reopen", "bring up", "pull up", "switch to", "go back to", "go to"]
     private static let restores = ["pull it back up", "bring it back up", "restore it", "unminimize it"]
     private static let windowVerbs = [("minimize", "minimize"), ("minimise", "minimize"), ("hide", "hide_app"), ("close", "close")]
+    /// The verbs that act on an app by name, longest first.
+    static let appVerbs = (openVerbs + windowVerbs.map(\.0)).sorted { $0.count > $1.count }
 
     /// How each command can begin, "*" for any word and "#" for a number.
     private static let beginnings: [[String]] = (Array(phrases.keys) + Array(whileScrolling.keys)

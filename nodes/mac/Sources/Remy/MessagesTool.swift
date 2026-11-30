@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import os
 
 /// Messages: read a chat, and send a text only after the person's yes. A
 /// name means that person's one-on-one chat; a group chat only when the
@@ -18,42 +19,62 @@ import Foundation
 enum MessagesTool {
     static let names: Set<String> = ["messages_read", "messages_send"]
     private static let bundle = "com.apple.MobileSMS"
+    private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "messages")
+    /// How long a send waits for a Messages that wasn't running to start, before it asks.
+    private static let launchWait: Duration = .seconds(4)
     /// Whether a send may ask macOS for Automation of Messages the first
     /// time. The debug harness turns it off so a run never raises a prompt.
     static var asksForAutomation = true
 
     private struct Row { let element: AXUIElement; let title: String; let group: Bool }
     private enum Found { case chat(title: String, group: Bool, new: Bool), ask(String) }
-    private enum Recipient { case person(name: String, names: [String], handles: [String]), ask(String) }
+    /// `known`: someone in his contacts, not a number or email new to him.
+    private enum Recipient { case person(name: String, names: [String], handles: [String], known: Bool), ask(String) }
     private enum Scripted { case sent, refused, unknown }
 
+    /// A send to a named person asks first without waiting on Messages' window: Contacts names the person,
+    /// and Messages only has to be running to say whether Remy may script it. Each phase's time goes to the
+    /// log (KAR-353: a cold Messages, its window and the sidebar read took 15.7 s of a 32 s send).
     static func run(_ tool: String, _ args: [String: JSONValue], confirm: (String) -> NodeResult?,
+                    mayTextWithoutAsking: (String) -> Bool = { _ in false },
                     script: (String, [String]) async -> AppIntegrations.ScriptOutcome,
                     pressReturn: (Int32, Int) async throws -> Void) async -> NodeResult {
+        let started = ContinuousClock.now
+        var phases: [String] = []
+        var since = started
+        let mark = { (phase: String) in
+            phases.append("\(phase)=\((ContinuousClock.now - since).milliseconds)")
+            since = .now
+        }
+        defer { log.notice("\(tool, privacy: .public) \(phases.joined(separator: " "), privacy: .public) total=\((ContinuousClock.now - started).milliseconds, privacy: .public)") }
         let asked = args["chat"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = args["text"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if tool == "messages_send", text.isEmpty { return .failed("What should the message say?") }
+        var confirmed: [String] = []
+        if tool == "messages_send", !asked.isEmpty, args["group"]?.bool != true {
+            let shown = runningWindow()
+            let onScreen = shown.flatMap(openChat)
+            let recent = shown.map { rows(in: $0).filter { !$0.group }.map(\.title) } ?? []
+            mark("window")
+            let scriptable = Task { await mayScript() }
+            let found = await recipient(asked, onScreen: onScreen, recent: recent)
+            mark("contacts")
+            let done = await scripted(text, to: found, scriptable: { await scriptable.value }, unasked: { mayTextWithoutAsking(asked) },
+                                      confirmed: &confirmed, confirm: confirm, script: script)
+            mark("automation")
+            if let done { return done }
+        }
         guard let (pid, window) = await messagesWindow() else { return .failed("Messages didn't open a window.") }
+        mark("open")
         let onScreen = openChat(window)
         guard let chat = asked.isEmpty ? onScreen : asked else {
             return .failed("Which chat? Say the person's name, or open their chat in Messages.")
         }
         let wantsGroup = args["group"]?.bool == true || (asked.isEmpty && isGroup(chat))
-        let text = args["text"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if tool == "messages_send", text.isEmpty { return .failed("What should the message say?") }
-        var confirmed: [String] = []
-        if tool == "messages_send", !wantsGroup {
-            switch await recipient(chat, onScreen: onScreen, recent: rows(in: window).filter { !$0.group }.map(\.title)) {
-            case .ask(let question)?: return .failed(question)
-            case .person(let name, let names, let handles)?:
-                guard mayScript() else { break }
-                if let stop = confirm("Send “\(text)” to \(name), one-on-one, in Messages?") { return stop }
-                confirmed = names
-                switch await send(text, to: handles, script) {
-                case .sent: return NodeResult(text: "Sent “\(text)” to \(name).")
-                case .unknown: return .failed("Messages didn't say whether “\(text)” went to \(name), so check Messages before sending it again.")
-                case .refused: break
-                }
-            case nil: break
-            }
+        if tool == "messages_send", !wantsGroup, asked.isEmpty {
+            let found = await recipient(chat, onScreen: onScreen, recent: rows(in: window).filter { !$0.group }.map(\.title))
+            mark("contacts")
+            if let done = await scripted(text, to: found, scriptable: mayScript, unasked: { false }, confirmed: &confirmed, confirm: confirm, script: script) { return done }
         }
         let title: String, group: Bool, new: Bool
         switch await find(chat, group: wantsGroup, in: window) {
@@ -76,7 +97,7 @@ enum MessagesTool {
         guard draft.isEmpty else { return .failed("There's already unsent text in the chat with \(who), so I left it alone.") }
         let question = new ? "Start a new chat with \(title) and send “\(text)”?"
             : person ? "Send “\(text)” to \(title), one-on-one, in Messages?" : "Send “\(text)” to \(who) in Messages?"
-        if !confirmed.contains(where: { same(title, $0) }), let stop = confirm(question) { return stop }
+        if !confirmed.contains(where: { same(title, $0) }), !(person && !asked.isEmpty && mayTextWithoutAsking(asked)), let stop = confirm(question) { return stop }
         AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, text as CFTypeRef)
         guard string(field, kAXValueAttribute) == text else {
             AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, "" as CFTypeRef)
@@ -95,6 +116,26 @@ enum MessagesTool {
 
     // MARK: the scripting route
 
+    /// A text to the person Contacts found, through Messages' AppleScript: nil leaves it to the window (no person, or
+    /// Messages can't be scripted), and `confirmed` names who it may go to. A contact he asked to text himself goes
+    /// without a question (`unasked`, owner and JARA-116, KAR-353); anyone else waits for his yes.
+    private static func scripted(_ text: String, to found: Recipient?, scriptable: () async -> Bool, unasked: () -> Bool, confirmed: inout [String],
+                                 confirm: (String) -> NodeResult?, script: (String, [String]) async -> AppIntegrations.ScriptOutcome) async -> NodeResult? {
+        switch found {
+        case .ask(let question)?: return .failed(question)
+        case .person(let name, let names, let handles, let known)?:
+            guard await scriptable() else { return nil }
+            if !(known && unasked()), let stop = confirm("Send “\(text)” to \(name), one-on-one, in Messages?") { return stop }
+            confirmed = names
+            switch await send(text, to: handles, script) {
+            case .sent: return NodeResult(text: "Sent “\(text)” to \(name).")
+            case .unknown: return .failed("Messages didn't say whether “\(text)” went to \(name), so check Messages before sending it again.")
+            case .refused: return nil
+            }
+        case nil: return nil
+        }
+    }
+
     /// The person a send goes to, with the numbers and emails Contacts has
     /// for them: a phone number or email as it is, the chat on screen when
     /// it's the one named, else exactly one contact with that name or
@@ -106,20 +147,34 @@ enum MessagesTool {
         let name = shown ?? chat
         if isHandle(name) {
             let names = await ContactsLookup.names(reaching: name)
-            return .person(name: names.first ?? name, names: names + [name], handles: [name])
+            return .person(name: names.first ?? name, names: names + [name], handles: [name], known: !names.isEmpty)
         }
         if isGroup(name) { return nil }
         let people = await ContactsLookup.people(named: name, recent: recent, reachable: textable) ?? []
         if people.count > 1 { return .ask("Which one: \(ContactsLookup.choices(people.map(\.display)))?") }
         guard let person = people.first else { return nil }
-        return .person(name: shown ?? person.display, names: person.names + (shown.map { [$0] } ?? []), handles: person.phones + person.emails)
+        return .person(name: shown ?? person.display, names: person.names + (shown.map { [$0] } ?? []), handles: person.phones + person.emails, known: true)
     }
 
-    /// Whether Remy may send Apple Events to Messages. When macOS hasn't
-    /// asked yet, it asks in the background and this send takes the window:
+    /// Whether Remy may send Apple Events to Messages. macOS answers only
+    /// while Messages runs, so a Messages that isn't running is started in
+    /// the background, for at most `launchWait`. When macOS hasn't asked
+    /// yet, it asks in the background and this send takes the window:
     /// waiting on the person's answer would outlast the brain's call.
-    private static func mayScript() -> Bool {
-        let status = AEDeterminePermissionToAutomateTarget(NSAppleEventDescriptor(bundleIdentifier: bundle).aeDesc, typeWildCard, typeWildCard, false)
+    private static func mayScript() async -> Bool {
+        let target = NSAppleEventDescriptor(bundleIdentifier: bundle)
+        var status = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false)
+        if status == OSStatus(procNotFound), let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = false
+            let deadline = ContinuousClock.now + launchWait
+            _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+            repeat {
+                status = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false)
+                if status != OSStatus(procNotFound) { break }
+                try? await Task.sleep(for: .milliseconds(100))
+            } while ContinuousClock.now < deadline
+        }
         if status == noErr { return true }
         guard status == OSStatus(errAEEventWouldRequireUserConsent), asksForAutomation else { return false }
         Task.detached {
@@ -351,6 +406,9 @@ enum MessagesTool {
         }
         return nil
     }
+
+    /// Messages' window when Messages already runs; nil rather than starting it.
+    private static func runningWindow() -> AXUIElement? { windows().first }
 
     private static func windows() -> [AXUIElement] {
         guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first else { return [] }
