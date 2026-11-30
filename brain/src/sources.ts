@@ -24,7 +24,7 @@ export function site(url: string): string {
 }
 
 /** An https page address without OpenAI's tracking parameter, or undefined for anything else. */
-function page(url: unknown): string | undefined {
+export function page(url: unknown): string | undefined {
   if (typeof url !== "string") return undefined;
   try {
     const parsed = new URL(url);

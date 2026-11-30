@@ -1,7 +1,7 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
 import { toast } from "sonner"
-import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Catchup, Turn, VoiceState, Tv, TvBrand, TvPairState } from "./types"
+import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 export const DRAFT_BATCH = 10
@@ -35,6 +35,8 @@ export interface RemyState {
   suggestions: Suggestion[]
   /** What each opened catch-up card found, by suggestion id. */
   catchups: Record<string, Catchup>
+  /** What each opened errand task's lookup found, by task id. */
+  errands: Record<string, Errand>
   suggestionsUsed: number
   proactive: ProactiveSettings | null
   quick: QuickAction[]
@@ -87,6 +89,7 @@ const initial: RemyState = {
   suggestions: [],
   suggestionsUsed: 0,
   catchups: {},
+  errands: {},
   proactive: null,
   quick: [],
   paused: false,
@@ -604,6 +607,11 @@ export class RemyClient {
         if (message.id) this.pending.delete(message.id)
         const { type: _type, id: _id, suggestion, ...found } = message
         return this.set({ catchups: { ...s.catchups, [suggestion]: found } })
+      }
+      case "errand": {
+        if (message.id) this.pending.delete(message.id)
+        const { type: _type, id: _id, task, ...found } = message
+        return this.set({ errands: { ...s.errands, [task]: found } })
       }
       case "suggestions.settings": {
         if (message.id) this.pending.delete(message.id)

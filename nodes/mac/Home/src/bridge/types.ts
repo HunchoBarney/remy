@@ -53,6 +53,12 @@ export interface Suggestion { id: string; kind: SuggestionKind; title: string; d
 /** One thing he owes from a catch-up, with what finishes it: a task by its deadline, a reply, or moving his own event to a free slot. */
 export interface CatchupRow { item: string; who: string; ask: string; due_at?: number; due_all_day?: boolean; move?: { event: CalEvent; slots: number[] }; message: Message }
 export interface Catchup { summary: string; rows: CatchupRow[] }
+/** What one lookup found when he opened an errand task: each fact or option with the page that states it, and the step Remy can do next. */
+export interface ErrandFact { label: "Fee" | "What you need" | "Deadline" | "Where"; text: string; source: Source }
+export interface ErrandOption { name: string; price: string; source: Source }
+export interface Errand { facts: ErrandFact[]; options: ErrandOption[]; next?: string; checked_at: number }
+/** A task as its buttons send it: the brain reads its words as data from his list, never as his request. */
+export type TaskRef = Pick<Task, "id" | "title" | "notes" | "due" | "due_all_day">
 export interface ProactiveSettings { on: boolean; brief_at: string; kinds: Record<SuggestionKind, boolean>; muted: { id: string; label: string }[] }
 export interface CalendarSource { id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean }
 export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; link?: string; notes?: string; leave_by?: number; travel?: string; attendees?: (Person & { status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean })[]; lat?: number; lon?: number; prep?: Related[] }
@@ -133,6 +139,7 @@ export type BrainIn =
   | { type: "features"; types: string[] }
   | { type: "feed.detail"; id?: string; item: FeedItem }
   | ({ type: "catchup"; id?: string; suggestion: string } & Catchup)
+  | ({ type: "errand"; id?: string; task: string } & Errand)
   | ({ type: "suggestions.settings"; id?: string } & ProactiveSettings)
   | { type: "usage"; id?: string; usage: PlanUsage | null; live?: PlanUsage["live"]; billing?: BillingStatus | null }
   | { type: "usage.notice" | "usage.paused"; usage: PlanUsage; live?: PlanUsage["live"]; resets_at: number }
@@ -188,6 +195,8 @@ export type BrainOut =
   | { type: "suggestions.get"; id: string; shape?: 2 }
   | { type: "feed.detail"; id: string; item: string }
   | { type: "catchup.get"; id: string; suggestion: string }
+  | { type: "task.errand"; id: string; task: TaskRef }
+  | { type: "task.help"; id: string; task: TaskRef; step?: boolean }
   | { type: "suggestion.feedback"; id: string; suggestion: string; less: "kind" | "rule" | null }
   | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
