@@ -16,8 +16,6 @@ public final class RequestRelay {
 
     /// A request settled here, without the brain's reply. `done` when it ended without a problem.
     public var onSettle: ((_ id: String, _ text: String, _ done: Bool) -> Void)?
-    /// The brain took a typed request (`receipt: true`), standing in for its `ok`, which it doesn't send under receipts.
-    public var onAccepted: ((_ id: String) -> Void)?
     public var holdFor: Duration = .seconds(20)
     public var receiptFor: Duration = .seconds(15)
     public var reconcileFor: Duration = .seconds(60)
@@ -49,11 +47,6 @@ public final class RequestRelay {
     /// `send`: puts one frame on the link now, false when the link is down.
     public init(send: @escaping @MainActor ([String: Any]) -> Bool) {
         self.send = send
-    }
-
-    /// The brain's run id for a request, while known.
-    public func run(for id: String) -> String? {
-        receiptOf[id]?.run ?? finished.last { $0.id == id }?.run
     }
 
     public func submit(_ id: String, _ frame: [String: Any]) {
@@ -185,6 +178,10 @@ public final class RequestRelay {
             guard let run = fields[key]?.string, let id = localOf[run] ?? (key == "run" ? finished.last(where: { $0.run == run })?.id : nil) else { continue }
             fields[key] = .string(id)
         }
+        if case .object(var item)? = fields["item"], let run = item["stop"]?.string, let id = localOf[run] ?? finished.last(where: { $0.run == run })?.id {
+            item["stop"] = .string(id)
+            fields["item"] = .object(item)
+        }
         let id = fields["id"]?.string
         switch type {
         case "ready":
@@ -240,7 +237,6 @@ public final class RequestRelay {
             guard let run = message["run"]?.string, receipt.run == nil || receipt.run == run else { return }
             if !receipt.stopping { receipt.lost = false }
             if receipt.run == nil {
-                if !receipt.stopping, receipt.frame?["receipt"] as? Bool == true { onAccepted?(id) }
                 receipt.run = run
                 localOf[run] = id
             }

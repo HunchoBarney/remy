@@ -222,8 +222,9 @@ final class Remy {
         switch state {
         case .online:
             load()
-            for id in pendingStops { link.send(["type": "stop", "run": id]) }
+            let stops = pendingStops
             pendingStops.removeAll()
+            stops.forEach(sendStop)
             if let pushToken { link.send(["type": "push.register", "token": pushToken, "env": Notifications.pushEnvironment]) }
         case .signedOut:
             generation += 1
@@ -234,6 +235,7 @@ final class Remy {
             feedLoaded = false
             confirm = nil
             answering = false
+            pendingStops = []
             lines = []
             working = [:]
             weather = nil
@@ -328,6 +330,10 @@ final class Remy {
     func stop(run id: String) {
         working[id]?.stopRequested = true
         if relay.stop(id) { return }
+        sendStop(id)
+    }
+
+    private func sendStop(_ id: String) {
         let sent = link.send(["type": "stop", "run": id]) { [weak self] _ in self?.pendingStops.insert(id) }
         if !sent { pendingStops.insert(id) }
     }

@@ -149,7 +149,8 @@ final class PhoneVoice {
                 self.transport = nil
                 Task { _ = await session.close() }
                 try? await Task.sleep(for: .milliseconds(500))
-                if generation == self.generation, self.session == nil, hearing || latched {
+                guard generation == self.generation, self.session == nil else { return }
+                if hearing || latched {
                     Self.log.notice("live_start_retry")
                     return await open(retrying: true)
                 }

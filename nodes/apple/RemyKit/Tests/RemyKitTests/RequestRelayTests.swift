@@ -80,7 +80,32 @@ struct RequestRelayTests {
         let reply = relay.handle(.object(["type": .string("reply"), "id": .string("rr_1"), "text": .string("Sent."), "state": .string("done")]))
         #expect(reply?["id"]?.string == "a")
         #expect(wire.last("request.result_ack")?["run"] as? String == "rr_1")
-        #expect(relay.run(for: "a") == "rr_1")
+    }
+
+    @Test func activityForThisPhonesRunNamesItsRequest() throws {
+        let (relay, wire) = relay(receipts: true)
+        ask(relay)
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        _ = relay.handle(receipt(request, "reserved"))
+        _ = relay.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        let activity = relay.handle(.object(["type": .string("activity"), "item": .object(["id": .string("remote:rr_1"), "stop": .string("rr_1")])]))
+        #expect(activity?["item"]?["stop"]?.string == "a")
+    }
+
+    @Test func aHeldApprovalCanStillBeStoppedAfterAReconnect() throws {
+        let (relay, wire) = relay(receipts: true)
+        ask(relay)
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        _ = relay.handle(receipt(request, "reserved"))
+        _ = relay.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        _ = relay.handle(.object(["type": .string("reply"), "id": .string("rr_1"), "text": .string("Send it?"), "state": .string("confirm")]))
+        relay.disconnected()
+        wire.frames.removeAll()
+        open(relay, receipts: true)
+        #expect(!wire.types.contains("request.status"))
+        #expect(relay.stoppable == ["a"])
+        #expect(relay.stop("a"))
+        #expect(wire.last("request.stop")?["request"] as? String == request)
     }
 
     @Test func aReplyByTheClientUUIDReachesTheRequest() throws {
