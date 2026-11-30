@@ -67,6 +67,12 @@ struct HandsFreeTouchTests {
         #expect(HandsFreeTouchWindow.completedTool("click", computerKind: nil, result: .failed("Denied")) == nil)
         #expect(HandsFreeTouchWindow.completedTool("click", computerKind: nil, result: .unsure("Uncertain")) == nil)
         #expect(HandsFreeTouchWindow.completedTool("click", computerKind: nil, result: NodeResult(consent: "Approve?")) == nil)
+        for read in ["status", "battery"] {
+            #expect(HandsFreeTouchWindow.completedTool("system", computerKind: nil, systemKind: read, result: NodeResult()) == nil)
+        }
+        #expect(HandsFreeTouchWindow.completedTool("system", computerKind: nil, systemKind: "volume_up", result: NodeResult()) == "system_volume_up")
+        #expect(HandsFreeTouchWindow.completedTool("scroll_until", computerKind: nil, result: NodeResult()) == nil)
+        #expect(HandsFreeTouchWindow.completedTool("scroll_until", computerKind: nil, result: NodeResult(didScroll: true)) == "scroll_until")
     }
 
     @Test func splitsAtMidnightAndStoresOnlyMetadata() throws {

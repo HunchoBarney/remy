@@ -22,6 +22,7 @@ struct NodeResult: Sendable {
     var effect: String?
     /// The write may have happened but couldn't be confirmed, so neither Live nor the brain runs it again.
     var unsure = false
+    var didScroll = false
     /// For a brain without `reads_unsure`: main's done text when main reported this write done, else main's failure.
     var legacyDone: String?
 
@@ -792,7 +793,7 @@ final class NodeTools {
         let down = direction != "up"
         for scrolls in 0...30 {
             if let hit = Panes.find(text, under: root, visible: target.area?.frame ?? target.frame) {
-                return NodeResult(text: "Found “\(hit.label.prefix(80))” after \(scrolls) scroll\(scrolls == 1 ? "" : "s").")
+                return NodeResult(text: "Found “\(hit.label.prefix(80))” after \(scrolls) scroll\(scrolls == 1 ? "" : "s").", didScroll: scrolls > 0)
             }
             let before = target.area.map { Panes.position(of: $0.element) }
             _ = try await cuaCall("scroll", target.args.merging(["direction": .string(down ? "down" : "up"),

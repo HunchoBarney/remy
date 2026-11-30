@@ -51,16 +51,21 @@ struct HandsFreeTouchWindow {
         action = name
     }
 
-    static func completedTool(_ tool: String, computerKind: String?, result: NodeResult) -> String? {
+    static func completedTool(_ tool: String, computerKind: String?, systemKind: String? = nil, result: NodeResult) -> String? {
         guard result.ok, !result.unsure, result.consent == nil else { return nil }
         switch tool {
         case "computer":
             guard let computerKind, ["click", "double_click", "type", "keypress", "scroll", "drag"].contains(computerKind) else { return nil }
             return "computer_\(computerKind)"
+        case "system":
+            guard let kind = systemKind?.lowercased(), ["volume", "volume_up", "volume_down", "mute", "unmute",
+                  "brightness", "brightness_up", "brightness_down", "wifi", "lock", "sleep_display"].contains(kind) else { return nil }
+            return "system_\(kind)"
+        case "scroll_until": return result.didScroll ? tool : nil
         case "click", "right_click", "double_click", "type_text", "type_focused", "set_value", "press_key", "hotkey",
-             "scroll", "scroll_page", "scroll_until", "invoke_menu", "set_window_frame", "clipboard_write",
+             "scroll", "scroll_page", "invoke_menu", "set_window_frame", "clipboard_write",
              "launch_app", "open_app", "open_url", "new_note", "new_event", "set_timer", "spotify_play", "media",
-             "dark_mode", "switch_desktop", "mission_control", "window", "system":
+             "dark_mode", "switch_desktop", "mission_control", "window":
             return tool
         default: return nil
         }

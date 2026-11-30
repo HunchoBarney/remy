@@ -644,7 +644,9 @@ final class BrainLink {
         guard socket === callSocket, !Task.isCancelled else { return .failed("The brain disconnected.") }
         if let run, runs[run] !== target { return .failed("This request was stopped or ended.") }
         let result = await execute(target, tool, args)
-        if socket === callSocket, !Task.isCancelled, let action = HandsFreeTouchWindow.completedTool(tool, computerKind: args["action"]?["type"]?.string, result: result) {
+        if socket === callSocket, !Task.isCancelled,
+           let action = HandsFreeTouchWindow.completedTool(tool, computerKind: args["action"]?["type"]?.string,
+                                                           systemKind: args["action"]?.string, result: result) {
             onActionCompleted?(localRequest, action)
         }
         return result
