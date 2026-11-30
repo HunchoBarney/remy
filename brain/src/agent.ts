@@ -26,6 +26,7 @@ import { batchObservation, consequentialPress, screenWrite, type Write } from ".
 import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
 import type { Location } from "./location.ts";
 import { MAX_SEARCHES, SEARCH_SOURCES_INCLUDE, type Source } from "./sources.ts";
+import { isRemyViewAlias, REMY_SHOW_VIEW, REMY_VIEW_FALLBACK } from "./remy-views.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step, and `consent_token` the
  * node's one-time key for that step, which the brain sends back as `approval` only after the person's yes; `busy` names the app
@@ -73,6 +74,7 @@ export interface NodeLink {
   /** Whether the node can take screenshots (Screen Recording is allowed). */
   screen: boolean;
   windowLayout?: boolean;
+  remyViews?: boolean;
   /** Whether the node drives the owner's iPhone through iPhone Mirroring (his flag on, and his home only). */
   phone?: boolean;
   /** Whether the node drives the owner's Fire TV over adb (his flag on, and his home only). */
@@ -260,7 +262,7 @@ export class Turn {
     const result = await this.node.call(tool, {
       ...args,
       ...(this.approved ? { approved: this.approved, ...(this.approval ? { approval: this.approval } : {}) } : {}),
-      ...(this.agent ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
+      ...(this.agent && tool !== REMY_SHOW_VIEW ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
     });
     this.toolMs += Date.now() - started;
     const app = appOf(tool, args, this.openApps);
@@ -446,6 +448,7 @@ export function instructions(screen: boolean, windowLayout = false): string {
 
 Direct tools first. When a direct action completes the request, use final: true, including on the last action of a sequence. Its successful report is the reply; don't look again or add another reply. Leave final off on earlier steps. If a direct action fails, use its report to recover. Never retry a write whose outcome is unknown.
 - Use open for an app or URL. For a browser search, use the named site's search URL (or https://www.google.com/search?q=...). Open in front when showing it to him; use background: true when it's only a means to the task. Pass the app's exact name from the open-app list ("Cappie" can mean Capy); ask once if there are multiple plausible names.
+- Remy's own Home, Settings, Chat, and Activity are not separate apps. For a request explicitly about opening a Remy view that reaches you, don't use app/window or screen tools to open it, and don't say it opened. Tell him to use ⌃⌥Space on his Mac and choose the view. Apple Home, System Settings, and other apps are separate and use the normal tools.
 - Use window for supported layout actions, not list_windows, get_window_state, run_steps or the green button. "Open Safari and put it on the left half" is one window call: app: Safari, action: left, open_first: true, final: true. Tile and fill a window, go full screen, move to display 2 (second monitor), or show_app (bring to front).${windowLayout ? " Use side_by_side to place two named apps together." : ""} Omit app for the front window. For quit use the exact app name; ask if the tool gives alternatives. Use desktop to switch Spaces, not to move windows between them.
 - "Show my desktops/all windows" is window's mission_control; use close_mission_control, never Escape or an app click, to leave it. App screenshots don't show Mission Control, and an app isn't visible while it covers the screen.
 - Use spotify_play directly for an exact song; it starts Spotify if needed. For "open Spotify and play X" explicitly in front, open first without final, then spotify_play with final. Use web_search for an exact Spotify track URL only for a specific version or if direct playback fails to confirm. media controls Spotify or Music, not browser videos.
@@ -526,9 +529,12 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     if (final === true && result.ok) turn.finalText = spoken(turn.text(result));
     return report(result);
   };
+  const remyAlias = (node: NodeLink, name: string, args: Record<string, unknown>) => (node.kind ?? "mac") === "mac"
+    && ((name === "open_app" && isRemyViewAlias(args.name)) || (name === "window" && args.action === "show_app" && isRemyViewAlias(args.app)));
   const call = (name: string, args: Record<string, unknown>, step: string) => turn.call(name, args, step).then(report);
   const direct: Direct = async (name, args, step) => {
     const { final, ...rest } = args;
+    if (remyAlias(turn.node, name, rest)) return REMY_VIEW_FALLBACK;
     return directReport(await turn.call(name, rest, step, turn.node, final === true), final);
   };
 
@@ -622,6 +628,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
         const step = `Window: ${args.action}`;
         if (open_first !== true) return direct("window", args, step);
         if (typeof args.app !== "string" || !args.app.trim()) return "Name the app to open and arrange.";
+        if (remyAlias(turn.node, "open_app", { name: args.app })) return REMY_VIEW_FALLBACK;
         const opened = await turn.call("open_app", { name: args.app }, `Opening ${args.app}`);
         if (!opened.ok) return report(opened);
         if (windowLayout) return direct("window", { ...args, wait_for_window: true }, step);
@@ -707,12 +714,13 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     parameters: safeSchema(node === turn.node ? t.input_schema : bare(t.input_schema)) as any,
     strict: false,
     execute: async (args: any) => {
+      if (remyAlias(node, t.name, args ?? {})) return REMY_VIEW_FALLBACK;
       const result = await turn.call(t.name, args ?? {}, deviceStep(t.name, args ?? {}), node);
       const said = report(result, node.device);
       return result.ok && result.image ? [{ type: "text", text: said }, { type: "image", image: "data:image/png;base64," + result.image, detail: "auto" }] as any : said;
     },
   });
-  const usable = (node: NodeLink) => node.tools.filter((t) => TOOL_NAME.test(t.name) && (node === turn.node || offered(node.kind ?? "mac", t))).slice(0, DEVICE_TOOLS);
+  const usable = (node: NodeLink) => node.tools.filter((t) => t.name !== REMY_SHOW_VIEW && TOOL_NAME.test(t.name) && (node === turn.node || offered(node.kind ?? "mac", t))).slice(0, DEVICE_TOOLS);
   const passthrough = mac ? turn.node.tools.filter((t) => CUA_TOOLS.has(t.name) && !(turn.screenless && !/Screen Recording/i.test(turn.screenFailed ?? ""))).map((t) => tool({
     name: t.name,
     description: t.description.slice(0, 1000),
