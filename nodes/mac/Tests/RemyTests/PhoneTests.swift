@@ -410,6 +410,12 @@ struct PhoneTests {
                          PhoneSafety.question(action: "tap", label: nil, point: corner, size: FakePhone.size, screen: signIn, app: "Messages", drafted: true)] {
             #expect(question.map(NodeTools.phoneTier) == .tap)
         }
+        let settings = [PhoneText(text: "Password & Security", box: CGRect(x: 20, y: 300, width: 300, height: 20))]
+        for label in ["Change Password", "Sign In", "Turn Off Passcode"] {
+            let account = PhoneSafety.question(action: "tap", label: label, point: nil, size: FakePhone.size, screen: settings, app: "Settings")
+            #expect(account == "Tap “\(label)” on your iPhone in Settings?", "a control the shared classifier names always asks")
+            #expect(account.map(NodeTools.phoneTier) == .tap)
+        }
         let erase = [PhoneText(text: "Are you sure you want to delete this account data?", box: CGRect(x: 20, y: 300, width: 400, height: 20))]
         let confirmDelete = PhoneSafety.question(action: "tap", label: "Submit", point: nil, size: FakePhone.size, screen: erase, app: "Settings")
         #expect(confirmDelete.map(NodeTools.phoneTier) == .tap)

@@ -205,11 +205,11 @@ final class NodeTools {
             case _ where SystemToggles.names.contains(tool): return await SystemToggles.run(tool, args, confirm: confirm)
             case _ where MailTool.names.contains(tool):
                 return await MailTool.run(tool, args, integrations) { [unowned self] question, send in
-                    self.confirm(question, step: "\(tool)|\(Self.digest(send))", approval: approval, tier: tier)
+                    self.confirm(question, step: "\(tool)|\(Self.digest(send))", approval: approval, tier: tier, quiet: false)
                 }
             case _ where MessagesTool.names.contains(tool):
                 return await MessagesTool.run(tool, args, confirm: { [unowned self] question, send in
-                                                  self.confirm(question, step: "\(tool)|\(Self.digest(send))", approval: approval, tier: tier)
+                                                  self.confirm(question, step: "\(tool)|\(Self.digest(send))", approval: approval, tier: tier, quiet: false)
                                               },
                                               live: { [unowned self] in !self.finished && !Task.isCancelled },
                                               script: { await AppIntegrations.runAppleScriptOutcome($0, arguments: $1) }) { pid, window in
@@ -220,7 +220,7 @@ final class NodeTools {
             case _ where Phone.names.contains(tool):
                 let hands = LivePhoneHands(session: session) { [unowned self] in try await self.cua().callResult($0, arguments: $1) }
                 return await Phone.shared.run(tool, args, hands: hands, settings: PhoneSettings(.standard),
-                                              confirm: { [unowned self] question in self.confirm(question, step: tool, approval: approval, tier: Self.phoneTier(question), quiet: true) },
+                                              confirm: { [unowned self] question in self.confirm(question, step: tool, approval: approval, tier: Self.phoneTier(question)) },
                                               claim: { [unowned self] in try self.claim($0) })
             case "tv_screen":
                 try claimTV()
@@ -347,13 +347,15 @@ final class NodeTools {
         case .askFirst(.unnamed):
             guard let shown = near?() ?? readConsequence(pid: pid, window: args["window_id"]?.integer, around: tool == "drag" ? nil : args["element_token"]?.string) else { break }
             return confirm(Consequence.unnamed.question(target: shown, dropping: tool == "drag"), step: Self.pressStep(tool, args, pid: pid, label: "unnamed"), approval: approval,
-                           tier: Self.tier(of: shown), quiet: true)
+                           tier: Self.tier(of: shown))
         case .askFirst(let consequence) where consequence != .unnamed:
             let named = Self.tapConsequences.contains(consequence) || !Consequence.all(control: label ?? "").isDisjoint(with: Self.tapConsequences)
             let beside = named || !["press_key", "hotkey"].contains(tool) ? nil : formSubmit(tool, args, pid: pid)
             let guarded = named || beside.map { !Consequence.all(control: $0).isDisjoint(with: Self.tapConsequences) } == true
             return confirm(consequence.question(target: label ?? "", dropping: tool == "drag"), step: Self.pressStep(tool, args, pid: pid, label: label ?? ""), approval: approval,
-                           tier: guarded ? .tap : .spoken, quiet: ["press_key", "hotkey"].contains(tool))
+                           tier: guarded ? .tap : .spoken,
+                           quiet: guarded || ![.send, .call].contains(consequence) || !CuaPolicy.pressTools.contains(tool) || tool == "invoke_menu"
+                               || args["element_token"]?.string.flatMap { labels[$0] } != label)
         case .allow, .needsConfirm, .askFirst: break
         }
         if let shown = formSubmit(tool, args, pid: pid) {
@@ -364,7 +366,7 @@ final class NodeTools {
             let window = args["window_id"]?.integer.map(String.init) ?? ""
             let typed: String = (args["text"] ?? args["value"])?.string ?? ""
             return confirm(question, step: [tool, app, window, "submit", label ?? "", typed].joined(separator: "|"), approval: approval,
-                           tier: shown == Self.unchecked ? .tap : Self.tier(of: shown), quiet: true)
+                           tier: shown == Self.unchecked ? .tap : Self.tier(of: shown))
         }
         let typed = CuaPolicy.typingTools.contains(tool) ? (args["text"] ?? args["value"])?.string ?? "" : ""
         guard typed.contains(where: \.isNewline) else { return nil }
@@ -391,7 +393,9 @@ final class NodeTools {
     /// same step with that token as `approval` goes ahead once, after the
     /// person's own yes on this Mac for this run. A replay that asks something else instead (the send changed route, say)
     /// drops the question its yes was for, so the new question is the only one open and his next yes counts.
-    func confirm(_ question: String, step: String, approval: String?, tier: LocalConsent.Tier = .spoken, quiet: Bool = false) -> NodeResult? {
+    /// Every question keeps main's quiet-room rule for a spoken yes unless it's a send Remy identified itself (Messages
+    /// and Mail sends, a press of a Send control this run read on screen), which takes his yes from anywhere (owner, KAR-353).
+    func confirm(_ question: String, step: String, approval: String?, tier: LocalConsent.Tier = .spoken, quiet: Bool = true) -> NodeResult? {
         if consent.approves(approval, question: question, step: step, run: run?.id, tier: tier) { return nil }
         asked = true
         let token = consent.ask(question, step: step, by: run?.id, tier: tier, quiet: quiet)

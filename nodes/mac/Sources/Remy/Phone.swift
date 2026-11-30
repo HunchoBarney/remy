@@ -276,7 +276,7 @@ enum PhoneSafety {
             if let context { return "Press Return on your iPhone\(place), on a screen showing \(context)?" }
             return composing || drafted ? "Press Return to send what's typed on your iPhone\(place)?" : nil
         default:
-            if let label, label.contains(consequential) {
+            if let label, label.contains(consequential) || !Consequence.all(control: label).isEmpty {
                 let shown = chat && label.contains(sendLabel) ? nil : context
                 return "Tap \(target) on your iPhone\(place)" + (shown.map { ", on a screen showing \($0)" } ?? "") + "?"
             }
