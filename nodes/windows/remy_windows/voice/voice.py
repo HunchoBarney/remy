@@ -33,8 +33,8 @@ from typing import Any, Callable
 
 import numpy as np
 
-from . import live
-from .audio import EARCONS, RATE, AudioEngine
+from . import live, model, recovery
+from .audio import EARCONS, RATE, AudioCloseError, AudioEngine, CaptureError, microphone_blocked
 from .relay import InputRelay
 from .wake import SAMPLE_RATE, Confirmed, Hit, Recognizer, Unconfirmed, WakePhraseSpotter
 
@@ -62,13 +62,14 @@ Backend tools:
 Delegate to the backend when:
 - The person asks the PC or another device to do anything, asks about what's on their screen, corrects what was just done ("no, not that one"), or says stop or cancel.
 - The person answers a question the backend asked. Delegate their answer.
+- The person asks for a current fact, such as hours, prices, weather, scores, or news. Delegate it and wait for a sourced answer.
 
 Do not delegate when:
-- It's plain conversation or a fact you know. Answer it yourself.
+- It's plain conversation or a settled fact that doesn't change, like a definition. Answer it yourself.
 - The person is complaining or chatting; respond kindly, and delegate only if they ask for something to be done.
 
 When you delegate, say at most two or three words first, like "On it." Then wait. Never say something is done before the backend's result arrives, and never guess the result.
-When the backend's result arrives, say it in your own words, briefly. Keep any "according to" it gives, naming the same site: that's where a fact came from. If it asks a question, ask it.
+When the backend's result arrives, say it in your own words, briefly. Keep any "according to" it gives, naming the same site. Never add a source the backend didn't give. If it asks a question, ask it.
 When the PC shows a question on its screen, a spoken yes doesn't count: ask the person to tap Yes or Not now on the PC's screen.
 
 Interruption policy: stop speaking as soon as the person talks."""
@@ -77,7 +78,8 @@ ASKING_NOTE = ("The PC is showing a question on its screen before a step that ma
                "Ask the person to tap Yes or Not now on the PC's screen; a spoken yes doesn't count.")
 TAP_NOTE = "That yes wasn't used: on the PC only a tap on Yes approves. Ask the person to tap Yes on the screen."
 BARGED_NOTE = "The person cut you off, so they didn't hear the rest of what you were saying."
-LOST_BRAIN = "I lost the connection to Remy's brain, so I don't know if that finished. Ask me again in a moment."
+LOST_BRAIN = "I lost the connection, so I can't tell what finished. I won't repeat the request."
+RETRY_WINDOW = 25.0
 
 
 @dataclass(frozen=True)
@@ -107,6 +109,9 @@ class View:
     mic_live: bool = False
     live_open: bool = False
     detail: str = ""
+    issue: recovery.VoiceIssue | None = None
+    answer: recovery.VoiceAnswer | None = None
+    can_stop: bool = False
 
 
 class Downsampler:
@@ -139,7 +144,7 @@ class WakeWorker:
         self._on_event = on_event
         self.listening = False
         self.ready = threading.Event()
-        self.failed: str | None = None
+        self.failed: Exception | None = None
         self._spotter: WakePhraseSpotter | None = None
         self._barge: Recognizer | None = None
         self._barging = False
@@ -150,6 +155,8 @@ class WakeWorker:
         threading.Thread(target=self._run, name="wake-word", daemon=True).start()
 
     def feed(self, samples: np.ndarray, end: float, echo: bool = False) -> None:
+        if self._stopped.is_set():
+            return
         try:
             self._queue.put_nowait((samples, end, echo))
         except queue.Full:
@@ -162,15 +169,18 @@ class WakeWorker:
 
     def _run(self) -> None:
         try:
-            model = self._loader()
-            self._spotter = WakePhraseSpotter(model, NAME)
-            self._barge = Recognizer(model, sorted(BARGE))
-        except Exception as error:
-            self.failed = str(error)
-            log.error("wake_word_unavailable %s", type(error).__name__)
+            loaded = self._loader()
+            self._spotter = WakePhraseSpotter(loaded, NAME)
+            self._barge = Recognizer(loaded, sorted(BARGE))
             self.ready.set()
-            return
-        self.ready.set()
+            self._recognize()
+        except Exception as error:
+            self.failed = error
+            log.error("wake_word_unavailable %s", type(error).__name__)
+        finally:
+            self.ready.set()
+
+    def _recognize(self) -> None:
         down = Downsampler()
         batch: list[tuple[np.ndarray, bool]] = []
         while not self._stopped.is_set():
@@ -216,6 +226,11 @@ class WakeWorker:
 
     def stop(self) -> None:
         self._stopped.set()
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
         try:
             self._queue.put_nowait((None, 0.0, False))
         except queue.Full:
@@ -228,12 +243,14 @@ class Voice:
     def __init__(self, loop: asyncio.AbstractEventLoop, broker: Any, request: Callable[[str, str], bool],
                  show: Callable[[View], None], model_loader: Callable[[], Any],
                  make_transport: Callable[[InputRelay, Callable[[np.ndarray], None]], Any] | None = None,
-                 engine: AudioEngine | None = None, earcons: bool = True, asking: Callable[[], bool] = lambda: False):
+                 engine: AudioEngine | None = None, earcons: bool = True, asking: Callable[[], bool] = lambda: False,
+                 stop_run: Callable[[str], None] = lambda _: None):
         self.loop = loop
         self.broker = broker
         self.request = request
         self.show = show
         self.asking = asking
+        self.stop_run = stop_run
         self.earcons = earcons
         self.relay = InputRelay(RATE)
         self.engine = engine or AudioEngine(self._heard)
@@ -242,7 +259,9 @@ class Voice:
             from .webrtc import WebRTCTransport
             make_transport = WebRTCTransport
         self.make_transport = make_transport
-        self.wake_worker = WakeWorker(model_loader, lambda event, end: loop.call_soon_threadsafe(self._wake, event, end))
+        self._model_loader = model_loader
+        self._worker_restarted = False
+        self.wake_worker = self._new_worker()
         self.session: live.LiveSession | None = None
         self.armed = False
         self.ready = False
@@ -256,28 +275,49 @@ class Voice:
         self.ambient = False
         self.woke_at: float | None = None
         self.view = View()
-        self.error = ""
+        self._capture_issue: recovery.VoiceIssue | None = None
+        self._turn_issue: recovery.VoiceIssue | None = None
+        self._wake_issue: recovery.VoiceIssue | None = None
+        self.stop_failed = False
+        self._answer: recovery.VoiceAnswer | None = None
+        self._last_spoken_answer: recovery.VoiceAnswer | None = None
+        self._last_answer_event: str | None = None
+        self._submitted: set[str] = set()
+        self._delegations: set[str] = set()
+        self._pending: set[str] = set()
+        self._closing: set[asyncio.Task] = set()
+        self._capture_cancelled: threading.Event | None = None
+        self._capture_retry = False
+        self._capture_stable_after = 0.0
+        self._capture_probe: object = None
+        self._next_probe = 0.0
         self._resend: asyncio.TimerHandle | None = None
+        self._expiry: asyncio.TimerHandle | None = None
         self._watch: asyncio.Task | None = None
         self._connecting: asyncio.Task | None = None
         self.counts = {"hits": 0, "wakes": 0, "dropped": 0}
         self.opened_at = 0.0
 
+    def _new_worker(self) -> WakeWorker:
+        def deliver(event, end) -> None:
+            if self.wake_worker is worker:
+                self._wake(event, end)
+
+        worker = WakeWorker(self._model_loader, lambda event, end: self.loop.call_soon_threadsafe(deliver, event, end))
+        return worker
+
     # ------------------------------------------------------------ arm / disarm
 
     def arm(self, cancelled: threading.Event | None = None) -> None:
-        if self.armed:
+        if self.armed or self.stop_failed or cancelled is not None and cancelled.is_set():
             return
-        if cancelled is None:
-            self.engine.start()
-        else:
-            self.engine.start(cancelled)
-            if cancelled.is_set():
-                self.engine.stop()
-                return
         self.armed = True
-        self.error = ""
-        self.wake_worker.listen(True)
+        self._capture_cancelled = cancelled
+        self._open_capture()
+        if cancelled is not None and cancelled.is_set():
+            self.armed = False
+            self.engine.stop()
+            return
         self._watch = asyncio.ensure_future(self._watchdog())
         self._render()
 
@@ -286,14 +326,71 @@ class Voice:
         self.wake_worker.listen(False)
         if self._watch:
             self._watch.cancel()
-        if self._connecting:
-            self._connecting.cancel()
-        self.relay.stop()
+        self._pending.clear()
+        self._answer = None
+        self._turn_issue = None
+        self.relay.stop(clear_ring=True)
         try:
             self.engine.stop()
         finally:
-            closing = self._ended(self.session)
-        return closing
+            self._ended(self.session)
+        if self._closing:
+            return asyncio.ensure_future(asyncio.gather(*self._closing))
+        return None
+
+    def _probe_capture(self, *, refresh: bool = False) -> tuple[object, recovery.VoiceIssue | None]:
+        try:
+            if refresh:
+                self.engine.refresh_devices()
+            return self.engine.probe(), None
+        except CaptureError as error:
+            return error.issue.code, error.issue
+        except Exception:
+            return None, recovery.AUDIO_UNAVAILABLE
+
+    def _open_capture(self) -> None:
+        if not self.armed or self.stop_failed or self._capture_cancelled is not None and self._capture_cancelled.is_set():
+            return
+        try:
+            if self._capture_cancelled is None:
+                self.engine.start()
+            else:
+                self.engine.start(self._capture_cancelled)
+        except CaptureError as error:
+            self._capture_issue = error.issue
+            self._capture_probe = error.issue.code
+        except AudioCloseError:
+            self._fail_closed()
+        except Exception as error:
+            log.warning("audio_open_failed %s", type(error).__name__)
+            self._capture_issue = recovery.AUDIO_UNAVAILABLE
+            self._capture_probe, _ = self._probe_capture()
+        else:
+            self._capture_issue = None
+            self.wake_worker.listen(not self._wake_issue)
+            self._capture_stable_after = time.monotonic() + 6
+        self._next_probe = time.monotonic() + 2
+        self._render()
+
+    def retry_capture(self) -> None:
+        if self._capture_issue is not None:
+            self._probe_capture(refresh=True)
+            self._capture_retry = False
+            self._open_capture()
+
+    def _fail_closed(self) -> None:
+        if self.stop_failed:
+            return
+        self.stop_failed = True
+        self.armed = False
+        self.wake_worker.listen(False)
+        self.relay.stop(clear_ring=True)
+        try:
+            self.engine.stop()
+        except AudioCloseError:
+            pass
+        self._ended(self.session)
+        self._render()
 
     # capture thread
     def _heard(self, samples: np.ndarray, end: float, echo: bool = False) -> None:
@@ -303,7 +400,7 @@ class Voice:
     # ------------------------------------------------------------ wake
 
     def _wake(self, event: Any, end: float) -> None:
-        if not self.armed:
+        if not self.armed or self._capture_issue or self._wake_issue:
             return
         if isinstance(event, Barge):
             self._barge(event.word)
@@ -328,19 +425,22 @@ class Voice:
         if not self.awaiting_confirm or self.session is None:
             return
         log.info("live_prewarm_dropped")
-        session, self.session = self.session, None
-        self.awaiting_confirm = False
-        self.ready = False
-        asyncio.ensure_future(session.close())
+        self._ended(self.session)
 
     def listen_now(self) -> None:
         """The tray's "Talk to Remy": as if the wake word was just heard."""
-        if self.armed and (self.session is None or self.awaiting_confirm or self.gated):
+        if self.armed and not self._capture_issue and not self._wake_issue and (
+                self.session is None or self.awaiting_confirm or self.gated
+                or self._turn_issue in (recovery.EMPTY, recovery.UNSENT)):
             self.wake(time.monotonic())
 
     def wake(self, moment: float) -> None:
-        if not self.armed:
+        if not self.armed or self._capture_issue or self._wake_issue:
             return
+        self._turn_issue = None
+        self._answer = None
+        self._last_spoken_answer = None
+        self._last_answer_event = None
         log.info("wake warm=%s", self.session is not None)
         self.wake_worker.listen(False)
         self.awaiting_confirm = False
@@ -349,6 +449,7 @@ class Voice:
         self.woke_at = time.monotonic()
         self.heard = ""
         self._active()
+        self.engine.playback.resume()
         self._earcon("wake")
         if self.session is None:
             self._start(self._make_session())
@@ -359,7 +460,11 @@ class Voice:
         self._render()
 
     def _make_session(self) -> live.LiveSession:
-        transport = self.make_transport(self.relay, self.engine.playback.add)
+        def play(samples: np.ndarray) -> None:
+            if self.armed and self.session is session:
+                self.engine.playback.add(samples)
+
+        transport = self.make_transport(self.relay, play)
         session = live.LiveSession(transport, self.broker, live.LiveConfig(INSTRUCTIONS))
         self.session = session
         self.opened_at = time.monotonic()
@@ -379,25 +484,52 @@ class Voice:
         self.starting = True
 
         async def go() -> None:
-            if self.session is not session:
+            attempt = session
+            for retry in range(2):
+                if self.session is not attempt or not self.armed:
+                    return
+                try:
+                    await attempt.start()
+                except Exception as error:
+                    log.error("live_start_failed %s", type(error).__name__)
+                    if self.session is not attempt:
+                        return
+                    if (retry == 0 and isinstance(error, live.LiveOfferError) and not self.relay.overflowed
+                            and time.monotonic() - self.opened_at < 3):
+                        try:
+                            await attempt.close()
+                        except Exception:
+                            self._fail_closed()
+                            return
+                        await asyncio.sleep(0.25)
+                        if self.session is not attempt or not self.armed:
+                            return
+                        if not self.relay.overflowed:
+                            attempt = self._make_session()
+                            self.starting = True
+                            continue
+                    issue = recovery.LIVE_NETWORK
+                    if isinstance(error, live.LiveBrokerError):
+                        issue = recovery.LIVE_ACCOUNT if error.status in (401, 403) else recovery.LIVE_BROKER
+                    self._issue(issue)
+                    self._ended(attempt)
+                    return
+                log.info("live_start_steps %s", " ".join(f"{k}={v}" for k, v in attempt.steps))
+                if self.session is attempt:
+                    if self.relay.overflowed:
+                        self._issue(recovery.UNSENT)
+                        self._ended(attempt)
+                        return
+                    self.ready = True
+                    if not self.awaiting_confirm and not self.gated:
+                        self._start_listening()
                 return
-            try:
-                await session.start()
-            except Exception as error:
-                log.error("live_start_failed %s", type(error).__name__)
-                if self.session is session:
-                    self._fail("Remy's voice couldn't connect.")
-                    self._ended(session)
-                return
-            log.info("live_start_steps %s", " ".join(f"{k}={v}" for k, v in session.steps))
-            if self.session is session:
-                self.ready = True
-                if not self.awaiting_confirm and not self.gated:
-                    self._start_listening()
 
         self._connecting = asyncio.ensure_future(go())
 
     def _start_listening(self) -> None:
+        if not self.armed or self._capture_cancelled is not None and self._capture_cancelled.is_set():
+            return
         self.relay.start_sending()
         if self.woke_at:
             log.info("live_listening after=%.3fs", time.monotonic() - self.woke_at)
@@ -413,16 +545,19 @@ class Voice:
                 return
             flight = self.in_flight
             if flight and now - flight["at"] < TRAILING:
-                flight["text"] += event.text
-                if self._resend:
-                    self._resend.cancel()
-                self._resend = self.loop.call_later(0.15, self._send_flight, flight)
+                if not flight["submitted"]:
+                    flight["text"] += event.text
+                    if self._turn_issue is not recovery.OFFLINE:
+                        if self._resend:
+                            self._resend.cancel()
+                        delay = min(0.15, max(0.0, TRAILING - (now - flight["at"])))
+                        self._resend = self.loop.call_later(delay, self._send_flight, flight)
             else:
                 self.heard += event.text
                 self.ambient = True
                 if dismisses(self.heard):
                     log.info("live_dismissed")
-                    self._ended(self.session)
+                    self.stop_turn()
                     return
         elif isinstance(event, live.OutputTranscript):
             self._active()
@@ -433,19 +568,32 @@ class Voice:
             self._delegated(event.id, now)
         elif isinstance(event, live.LiveError):
             log.error("live_error %s %s", event.type, event.code or "")
+            if event.client_event_id is not None and event.client_event_id == self._last_answer_event:
+                self._interrupt(recovery.DROP_PENDING if self._submitted else recovery.DROP)
+                return
         elif isinstance(event, live.Closed):
-            self._ended(None)
+            self._interrupt(recovery.DROP_PENDING if self._submitted else recovery.DROP)
             return
         self._render()
 
     def _delegated(self, delegation: str, now: float) -> None:
+        if delegation in self._delegations or delegation in self._pending:
+            return
+        self._delegations.add(delegation)
+        if self.in_flight and not self.in_flight["submitted"]:
+            self.working.discard(self.in_flight["id"])
+            self._cancel_waits()
         self._active()
+        self._turn_issue = None
+        self._answer = None
+        self._last_spoken_answer = None
+        self._last_answer_event = None
         self.working.add(delegation)
         text = self.heard.strip()
         self.heard = ""
         if self.woke_at:
             log.info("live_delegated after=%.3fs", now - self.woke_at)
-        self.in_flight = {"id": delegation, "text": text, "at": now}
+        self.in_flight = {"id": delegation, "text": text, "at": now, "submitted": False}
         if text:
             self._send_flight(self.in_flight)
             return
@@ -453,35 +601,93 @@ class Voice:
         def nothing() -> None:
             flight = self.in_flight
             if flight and flight["id"] == delegation and not flight["text"].strip():
-                self.reply(delegation, "I didn't catch that. Say it again?")
+                self.reply(delegation, "I didn't catch that.")
+                self._issue(recovery.EMPTY)
+                self._render()
 
-        self.loop.call_later(TRAILING, nothing)
+        self._resend = self.loop.call_later(TRAILING, nothing)
 
-    def _send_flight(self, flight: dict[str, Any]) -> None:
+    def _send_flight(self, flight: dict[str, Any], *, retry: bool = False) -> None:
         text = flight["text"].strip()
-        if flight is not self.in_flight or not text:
+        if flight is not self.in_flight or flight["submitted"] or not text:
+            return
+        if self._turn_issue is recovery.OFFLINE and not retry:
             return
         if self.asking() and is_bare_yes(text):
             log.info("spoken_yes_not_used id=%s", flight["id"])
             self.reply(flight["id"], TAP_NOTE)
             return
         log.info("request id=%s chars=%d", flight["id"], len(text))
-        if not self.request(flight["id"], text):
-            self.reply(flight["id"], "I can't reach Remy's brain right now.")
+        if self.request(flight["id"], text):
+            flight["submitted"] = True
+            self._submitted.add(flight["id"])
+            self._turn_issue = None
+            self._cancel_waits()
+        else:
+            if self._turn_issue is not recovery.OFFLINE:
+                self._issue(recovery.OFFLINE)
+                self._expiry = self.loop.call_later(RETRY_WINDOW, self._expire_unsent, flight)
+                if self.session:
+                    self.session.send(live.append(live.COMMENTARY,
+                                                  "The request hasn't been sent. You can retry it in Remy Home.",
+                                                  flight["id"]))
+            self.working.discard(flight["id"])
+        self._render()
+
+    def _cancel_waits(self) -> None:
+        for timer in (self._resend, self._expiry):
+            if timer:
+                timer.cancel()
+        self._resend = self._expiry = None
+
+    def _expire_unsent(self, flight: dict[str, Any]) -> None:
+        if flight is self.in_flight and not flight["submitted"]:
+            self.in_flight = None
+            if self._turn_issue is recovery.OFFLINE:
+                self._issue(recovery.UNSENT)
+                self._render()
+
+    def retry_request(self) -> None:
+        flight = self.in_flight
+        if (self.armed and self.session and self._turn_issue is recovery.OFFLINE and flight
+                and time.monotonic() - flight["at"] < RETRY_WINDOW):
+            self.working.add(flight["id"])
+            self._send_flight(flight, retry=True)
 
     # ------------------------------------------------------------ from the brain
 
-    def reply(self, request_id: str, text: str, quiet: bool = False) -> None:
+    def reply(self, request_id: str, text: str, quiet: bool = False, *,
+              sources: tuple[recovery.VoiceSource, ...] = (), private: bool = False) -> None:
         """Puts the brain's answer to one delegation into the conversation for Live to say."""
         delegated = request_id in self.working
+        pending = request_id in self._pending
+        if not delegated and not pending:
+            return
+        self._pending.discard(request_id)
+        self._submitted.discard(request_id)
         log.info("reply id=%s quiet=%s delegated=%s", request_id, quiet, delegated)
         self.working.discard(request_id)
         if self.in_flight and self.in_flight["id"] == request_id:
             self.in_flight = None
+            self._cancel_waits()
         self._active()
-        if self.session:
-            self.session.send(live.append(live.THINKING if quiet else live.COMMENTARY, text,
-                                          request_id if delegated else None))
+        answer = recovery.VoiceAnswer(text, sources) if text and not quiet and not private else None
+        if pending and not delegated:
+            if answer:
+                self._answer = answer
+            if not self._pending and self._turn_issue in (recovery.STUCK, recovery.DROP_PENDING):
+                self._turn_issue = None
+        elif self.session:
+            self._last_answer_event = "remy_" + uuid.uuid4().hex
+            self._last_spoken_answer = answer
+            message = live.append(live.THINKING if quiet else live.COMMENTARY, text, request_id,
+                                  event_id=self._last_answer_event)
+            if self.session.send(message) is False:
+                self._interrupt(recovery.DROP_PENDING if self._submitted else recovery.DROP)
+                return
+            if answer:
+                if sources:
+                    self._answer = answer
         self._render()
 
     def progress(self, run: str) -> None:
@@ -491,8 +697,16 @@ class Voice:
 
     def lost_brain(self) -> None:
         """The brain's socket dropped: it ends every run on it, so no reply is coming."""
-        for run in list(self.working):
+        unknown = bool(self._submitted or self._pending)
+        self._answer = self._last_spoken_answer = None
+        self._pending.clear()
+        for run in list(self._submitted):
             self.reply(run, LOST_BRAIN)
+        self._last_spoken_answer = None
+        self._last_answer_event = None
+        if unknown:
+            self._issue(recovery.LOST)
+        self._render()
 
     def _barge(self, word: str) -> None:
         if self.session is None:
@@ -500,17 +714,40 @@ class Voice:
         log.info("barge_in %s", word)
         self.engine.playback.cut()
         self.heard = ""
+        self._last_spoken_answer = None
+        self._last_answer_event = None
+        if self.in_flight and not self.in_flight["submitted"]:
+            self.working.discard(self.in_flight["id"])
+            self.in_flight = None
+            self._cancel_waits()
+            self._turn_issue = None
         self._active()
         self.session.send(live.append(live.THINKING, BARGED_NOTE, None))
         request_id = "barge_" + uuid.uuid4().hex[:16]
         log.info("request id=%s chars=%d", request_id, len(word))
-        if not self.request(request_id, word):
-            self.reply(request_id, "I can't reach Remy's brain right now.")
+        sent = self.request(request_id, word)
+        if not sent:
+            if self._submitted or self._pending:
+                self._issue(recovery.LOST)
+            else:
+                self._issue(recovery.BARGE_OFFLINE)
+        elif word != "stop":
+            self.working.add(request_id)
+            self._submitted.add(request_id)
+        if word == "stop":
+            self._pending.clear()
+            self._answer = None
+            self._ended(self.session, silent=True)
         self._render()
 
     def ended(self, run: str) -> None:
         if run in self.working:
             self.reply(run, "A newer request replaced this one.", quiet=True)
+        elif run in self._pending:
+            self._pending.discard(run)
+            if not self._pending:
+                self._issue(recovery.LOST)
+            self._render()
 
     def asked(self, run: str | None) -> None:
         """The PC opened its own consent question for a call of `run`."""
@@ -520,7 +757,15 @@ class Voice:
 
     def sleep(self) -> None:
         if self.session:
-            self._ended(self.session)
+            self._interrupt(recovery.STUCK if self._submitted else None)
+
+    def stop_turn(self) -> None:
+        for run in self._submitted | self._pending:
+            self.stop_run(run)
+        self._pending.clear()
+        self._turn_issue = None
+        self._answer = None
+        self._ended(self.session, silent=True)
 
     # ------------------------------------------------------------ idle and recovery
 
@@ -533,17 +778,74 @@ class Voice:
         while self.armed:
             await asyncio.sleep(0.15)
             self._close_if_idle()
-            if not self.engine.running:
-                pass
-            elif time.monotonic() - self.engine.heard_at > 3:
-                self._fail("The microphone stopped. Check Settings > Privacy & security > Microphone.")
-            elif self.engine.silent_since and time.monotonic() - self.engine.silent_since > 5:
-                self._fail("Windows is muting the microphone for Remy. Turn on Settings > Privacy & security > "
-                           "Microphone > Let desktop apps access your microphone.")
-            elif self.error and not self.engine.silent_since and time.monotonic() - self.engine.heard_at < 1:
-                self.error = ""
-            if self.wake_worker.failed and not self.error:
-                self._fail("The wake word isn't installed. Run: python -m remy_windows voice-fetch")
+            self._check_capture()
+            self._check_worker()
+
+    def _check_capture(self) -> None:
+        now = time.monotonic()
+        if not self.armed or self.stop_failed or now < self._next_probe:
+            return
+        self._next_probe = now + 2
+        if self._capture_issue is not None:
+            probe, issue = self._probe_capture(refresh=True)
+            if probe != self._capture_probe:
+                self._capture_probe = probe
+                if issue is None:
+                    self.retry_capture()
+                else:
+                    self._capture_issue = issue
+                    self._render()
+            return
+        if not self.engine.running or self._wake_issue:
+            return
+        if now - self.engine.heard_at <= 3:
+            if self.engine.silent_since is None or now - self.engine.silent_since < 5 or not microphone_blocked():
+                if now >= self._capture_stable_after:
+                    self._capture_retry = False
+                return
+            issue = recovery.MIC_PRIVACY
+        else:
+            issue = recovery.MIC_REOPEN if not self._capture_retry else recovery.MIC_INPUT
+        self._capture_issue = issue
+        self.wake_worker.listen(False)
+        self._interrupt(recovery.STUCK if self._submitted else None)
+        try:
+            self.engine.stop()
+        except AudioCloseError:
+            self._fail_closed()
+            return
+        if issue is recovery.MIC_REOPEN:
+            self._probe_capture(refresh=True)
+            self._capture_retry = True
+            self._open_capture()
+        else:
+            self._capture_probe, _ = self._probe_capture()
+        self._render()
+
+    def _check_worker(self) -> None:
+        if not self.armed or self.stop_failed:
+            return
+        failure = getattr(self.wake_worker, "failed", None)
+        if failure:
+            if self._wake_issue in (recovery.MODEL, recovery.WORKER):
+                return
+            self._interrupt(recovery.STUCK if self._submitted else None)
+            self.wake_worker.stop()
+            if not isinstance(failure, model.ModelError) and not self._worker_restarted:
+                self._worker_restarted = True
+                self._wake_issue = recovery.VoiceIssue("wake_restarting", "Restarting the wake word",
+                                                       "Remy is restarting local speech recognition.")
+                self.wake_worker = self._new_worker()
+            else:
+                self._wake_issue = recovery.MODEL if isinstance(failure, model.ModelError) else recovery.WORKER
+                try:
+                    self.engine.stop()
+                except AudioCloseError:
+                    self._fail_closed()
+            self._render()
+        elif self._wake_issue is not None and self._wake_issue.code == "wake_restarting" and self.wake_worker.ready.is_set():
+            self._wake_issue = None
+            self.wake_worker.listen(self._capture_issue is None)
             self._render()
 
     def _close_if_idle(self) -> None:
@@ -553,13 +855,13 @@ class Voice:
         quiet = now - self.last_activity
         if now - self.opened_at > MAX_SESSION:
             log.info("live_max_close")
-            self._ended(self.session)
+            self._interrupt(recovery.STUCK if self._submitted else None)
         elif self.awaiting_confirm:
             return
         elif self.working:
             if quiet > WORK_IDLE:
                 log.info("live_idle_close working=%d", len(self.working))
-                self._ended(self.session)
+                self._interrupt(recovery.STUCK if self._submitted else recovery.UNSENT)
         elif quiet > STANDBY_FOR:
             log.info("live_idle_close")
             self._ended(self.session)
@@ -572,36 +874,71 @@ class Voice:
             self.relay.stop()
             self.wake_worker.listen(True)
 
-    def _ended(self, closing: live.LiveSession | None) -> asyncio.Task | None:
+    def _interrupt(self, issue: recovery.VoiceIssue | None) -> None:
+        self._pending.update(self._submitted)
+        if issue is None and self._turn_issue is recovery.OFFLINE:
+            issue = recovery.UNSENT
+        if self._last_spoken_answer is not None and issue in (recovery.DROP, recovery.DROP_PENDING):
+            self._answer = self._last_spoken_answer
+        if issue is not None:
+            self._issue(issue)
+        self._ended(self.session)
+
+    def _ended(self, closing: live.LiveSession | None, *, silent: bool = False) -> None:
         was_open = self.session is not None
+        was_listening = was_open and not self.awaiting_confirm
         self.session = None
         self.ready = False
         self.awaiting_confirm = False
         self.starting = False
         self.gated = False
+        if self._connecting is not None and self._connecting is not asyncio.current_task():
+            self._connecting.cancel()
+        self._connecting = None
+        self._cancel_waits()
         self.in_flight = None
+        self.heard = ""
+        self._submitted.clear()
+        self._delegations.clear()
         self.working.clear()
+        self._last_spoken_answer = None
+        self._last_answer_event = None
         self.woke_at = None
-        self.relay.stop()
-        self.engine.playback.flush()
-        closing_task = asyncio.create_task(closing.close()) if closing is not None else None
-        if self.armed:
+        self.relay.stop(clear_ring=True)
+        if was_open:
+            self.relay = InputRelay(RATE)
+        if silent:
+            self.engine.playback.suspend()
+        else:
+            self.engine.playback.flush()
+        if closing is not None:
+            self._close_session(closing)
+        if self.armed and not self._capture_issue and not self._wake_issue:
             self.wake_worker.listen(True)
-            if was_open:
+            if was_listening and not silent:
                 self._earcon("sleep")
         self._render()
-        return closing_task
+
+    def _close_session(self, session: live.LiveSession) -> None:
+        task = asyncio.create_task(session.close())
+        self._closing.add(task)
+
+        def closed(done: asyncio.Task) -> None:
+            self._closing.discard(done)
+            if done.cancelled() or done.exception() is not None:
+                self._fail_closed()
+
+        task.add_done_callback(closed)
 
     def _log_closed(self, event: live.Closed) -> None:
         usage = event.usage
         log.info("live_closed reason=%s confirmed=%s seconds=%s", event.reason, usage is not None,
                  usage.seconds if usage else -1)
 
-    def _fail(self, message: str) -> None:
-        if message != self.error:
-            log.warning("voice_problem %s", message.split(".")[0])
-            self._earcon("error")
-        self.error = message
+    def _issue(self, issue: recovery.VoiceIssue) -> None:
+        if self._turn_issue != issue:
+            log.info("voice_recovery %s", issue.code)
+        self._turn_issue = issue
 
     def _earcon(self, name: str) -> None:
         if self.earcons:
@@ -611,18 +948,25 @@ class Voice:
 
     def _render(self) -> None:
         mic_live = self.session is not None and self.relay.sending
-        if not self.armed:
-            view = View("off")
-        elif self.error:
-            view = View("error", mic_live, self.session is not None, self.error)
+        issue = self._capture_issue or self._wake_issue or self._turn_issue
+        if self.stop_failed:
+            state, issue = "stop_failed", recovery.STOP_FAILED
+        elif not self.armed:
+            state, issue = "off", None
+        elif self._capture_issue or self._wake_issue:
+            state = "unavailable"
+        elif issue:
+            state = "error"
         elif self.session is not None and self.engine.playback.sounding:
-            view = View("speaking", mic_live, True)
+            state = "speaking"
         elif self.session is not None and self.working:
-            view = View("thinking", mic_live, True)
+            state = "thinking"
         elif self.session is not None and not self.gated:
-            view = View("listening", mic_live, True)
+            state = "listening"
         else:
-            view = View("idle", False, self.session is not None)
+            state = "idle"
+        view = View(state, mic_live, self.session is not None, issue.summary if issue else "",
+                    issue, self._answer, bool(self.session or self._pending))
         if view != self.view:
             self.view = view
             self.show(view)

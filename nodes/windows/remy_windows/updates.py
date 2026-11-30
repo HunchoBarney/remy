@@ -14,6 +14,7 @@ import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -202,7 +203,8 @@ def _launch(path: Path, exe: Path) -> None:
 
 
 def install(update: Prepared, exe: Path, current: str = build_info.VERSION,
-            public_key: str = config.UPDATE_PUBLIC_KEY) -> bool:
+            public_key: str = config.UPDATE_PUBLIC_KEY, on_failure: Callable[[str], None] = lambda _reason: None
+            ) -> bool:
     import win32file
     from .desktop import is_elevated
 
@@ -221,7 +223,10 @@ def install(update: Prepared, exe: Path, current: str = build_info.VERSION,
             lock.Close()
         return True
     except Exception as error:
-        log.info("update restart failed: %s", str(error) if isinstance(error, _Rejected) else type(error).__name__)
+        reason = str(error) if isinstance(error, _Rejected) else type(error).__name__
+        log.info("update restart failed: %s", reason)
+        on_failure("The update didn't finish." if reason == "installer did not accept the update handoff"
+                   else "Remy couldn't verify the download.")
         return False
 
 

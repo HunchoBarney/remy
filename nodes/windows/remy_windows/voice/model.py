@@ -59,11 +59,14 @@ def verify(directory: Path | None = None) -> Path:
     """The model directory, after every pinned file matched; raises ModelError otherwise."""
     directory = directory or model_dir()
     if not (directory / "am" / "final.mdl").is_file():
-        raise ModelError("The wake-word model isn't installed. Run: python -m remy_windows voice-fetch")
-    for name, digest in manifest().items():
-        path = directory / name
-        if not path.is_file() or _sha256(path) != digest:
-            raise ModelError(f"The wake-word model file {name} doesn't match its pin.")
+        raise ModelError("The wake-word model isn't installed.")
+    try:
+        for name, digest in manifest().items():
+            path = directory / name
+            if not path.is_file() or _sha256(path) != digest:
+                raise ModelError(f"The wake-word model file {name} doesn't match its pin.")
+    except (OSError, ValueError) as error:
+        raise ModelError("The pinned wake-word model couldn't be checked.") from error
     return directory
 
 

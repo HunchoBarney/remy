@@ -10,24 +10,29 @@ import re
 import threading
 import time
 from ctypes import wintypes
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
+from urllib.parse import urlsplit
 
-from PySide6.QtCore import (QEasingCurve, QObject, QPointF, QRectF, Qt, QTimer, QVariantAnimation,
-                            Signal, Slot)
+from PySide6.QtCore import (QDateTime, QEasingCurve, QLocale, QObject, QPointF, QRectF, QSignalBlocker, Qt, QTimer,
+                            QVariantAnimation, Signal, Slot)
 from PySide6.QtCore import QUrl
 from PySide6.QtCore import QSize
 from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QIcon, QImage,
                            QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
-                               QPushButton, QSizePolicy, QSystemTrayIcon, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QSizePolicy, QSystemTrayIcon, QVBoxLayout, QWidget)
 
-from . import config, cursor as look, theme
+from . import config, cursor as look, devicelink, theme
 from .surface import Rect, Surface
+
+if TYPE_CHECKING:
+    from .voice.recovery import VoiceAnswer, VoiceIssue
 
 LISTEN_LABEL = "Listen for Hey Remy"
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
 
 
 def _cursor_path(scale: float, tip: QPointF) -> QPainterPath:
@@ -350,7 +355,8 @@ class RemoteBadge(PersonOnly):
         row.setContentsMargins(12, 7, 7, 7)
         row.setSpacing(10)
         row.addWidget(_mark_label(20))
-        self.text = _plain(f"Remy is working from {device}", "text", theme.ui_font(10.5, QFont.Weight.DemiBold))
+        self.title = f"Remy is working from {device}"
+        self.text = _plain(self.title, "text", theme.ui_font(10.5, QFont.Weight.DemiBold))
         row.addWidget(self.text)
         row.addSpacing(4)
         stop = Choice("Stop", "stop", on_stop)
@@ -369,23 +375,31 @@ class RemoteBadge(PersonOnly):
         self.show()
         self.raise_()
 
+    def set_detail(self, detail: str) -> None:
+        self.text.setText(f"{self.title}\n{detail}" if detail else self.title)
+        self.adjustSize()
+        self.show_top()
 
-STATE_TONES = {"connected": "ready", "connecting": "idle", "offline": "idle", "invite_required": "attention",
+
+STATE_TONES = {"connected": "ready", "connecting": "idle", "offline": "idle", "network_unavailable": "idle",
+               "invite_required": "attention",
                "replaced": "attention", "revoked": "danger", "error": "danger", "wrong_device": "danger",
                "relink_required": "danger"}
 STATE_TEXT = {"connected": "Connected to Remy", "connecting": "Connecting…", "offline": "Offline, retrying",
+              "network_unavailable": "Windows network is unavailable",
               "invite_required": "Waiting to be added to your home", "revoked": "This PC was removed from Remy",
               "error": "Can't reach Remy",
-              "wrong_device": "Remy knows this install as another kind of device, so it stopped. Reinstall Remy",
+              "wrong_device": "This install isn't registered as a Windows PC",
               "replaced": "Remy is running somewhere else on this PC",
               "relink_required": "This PC's security key is gone. Sign in to Remy again"}
 STATE_HELP = {
-    "connected": "Remy can use this PC now. Ask on your Mac: “Hey Remy, on my PC…”.",
-    "invite_required": "Sign in with the code from your Remy invite, or a link code from Remy on your other "
-                       "device (Link another device).",
-    "revoked": "To use Remy here again, click Start over, then sign in with a new code.",
-    "relink_required": "Click Start over, then sign in with a new code.",
-    "offline": "Remy will keep trying. Check this PC's internet connection.",
+    "connected": "Remy can use this PC now.",
+    "invite_required": "Remy can finish sign-in with a code from an invite or an already signed-in device.",
+    "revoked": "Remy can't act on this PC. A new sign-in still needs approval.",
+    "relink_required": "Remy can't act without this PC's security key.",
+    "wrong_device": "Remy stopped this connection. Repair removes the old PC sign-in without reusing it.",
+    "offline": "Remy will keep trying to connect.",
+    "network_unavailable": "Remy will reconnect when this PC's network comes back.",
     "error": "Remy will keep trying.",
     "connecting": "",
 }
@@ -415,7 +429,11 @@ class HomeWindow(QWidget):
     update notice, and open-at-sign-in. Closing it only hides it."""
 
     redeem_requested = Signal(str)
+    redeem_cancelled = Signal()
+    ready_to_redeem = Signal()
+    repair_requested = Signal()
     link_requested = Signal()
+    link_sign_in_requested = Signal(bool)
     sign_out_requested = Signal()
     autostart_toggled = Signal(bool)
     brain_chosen = Signal(str)
@@ -426,6 +444,8 @@ class HomeWindow(QWidget):
         self.setWindowIcon(theme.app_icon())
         self.setFixedWidth(460)
         self.tone = "idle"
+        self._state = "connecting"
+        self._redeem_action = ""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 26, 28, 22)
         layout.setSpacing(14)
@@ -459,6 +479,10 @@ class HomeWindow(QWidget):
         self.help = QLabel("", wordWrap=True, objectName="muted")
         self.help.setContentsMargins(20, 0, 0, 0)
         card_layout.addWidget(self.help)
+        self.state_action = QPushButton("", objectName="quiet")
+        self.state_action.clicked.connect(self._state_action)
+        self.state_action.hide()
+        card_layout.addWidget(self.state_action, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(card)
 
         self.signin = QWidget()
@@ -468,7 +492,8 @@ class HomeWindow(QWidget):
         signin_layout.addWidget(QLabel("Sign-in code", objectName="label"))
         code_row = QHBoxLayout()
         code_row.setSpacing(8)
-        self.code = QLineEdit(placeholderText="XXXX-XXXX-XXXX", maxLength=40)
+        self.code = QLineEdit(placeholderText="Invite or link code", maxLength=40)
+        self.code.setEchoMode(QLineEdit.EchoMode.PasswordEchoOnEdit)
         self.code.returnPressed.connect(self._redeem)
         self.signin_button = QPushButton("Sign in")
         self.signin_button.clicked.connect(self._redeem)
@@ -479,12 +504,24 @@ class HomeWindow(QWidget):
         self.signin_message.setTextFormat(Qt.TextFormat.PlainText)
         self.signin_message.hide()
         signin_layout.addWidget(self.signin_message)
+        self.signin_action = QPushButton("", objectName="quiet")
+        self.signin_action.clicked.connect(self._signin_action)
+        self.signin_action.hide()
+        self.waiting_fingerprint = QWidget()
+        fingerprint_layout = QHBoxLayout(self.waiting_fingerprint)
+        fingerprint_layout.setContentsMargins(0, 0, 0, 0)
         self.waiting_code = QLabel("", objectName="securityCode")
         self.waiting_code.setFont(theme.mono_font(16))
+        self.waiting_code.setMinimumHeight(44)
         self.waiting_code.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.waiting_code.setTextFormat(Qt.TextFormat.PlainText)
+        self.waiting_time = QLabel("", objectName="label")
+        fingerprint_layout.addWidget(self.waiting_code, 1)
+        fingerprint_layout.addWidget(self.waiting_time)
         self.waiting_code.hide()
-        signin_layout.addWidget(self.waiting_code)
+        self.waiting_fingerprint.hide()
+        signin_layout.addWidget(self.waiting_fingerprint)
+        signin_layout.addWidget(self.signin_action, 0, Qt.AlignmentFlag.AlignLeft)
         self.signin.hide()
         layout.addWidget(self.signin)
 
@@ -496,24 +533,34 @@ class HomeWindow(QWidget):
         self.link_button.clicked.connect(self._link)
         self.link_code = QLabel("", objectName="code")
         self.link_code.setFont(theme.mono_font(22))
+        self.link_code.setMinimumHeight(52)
         self.link_code.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.link_code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.link_text = QLabel("", wordWrap=True, objectName="muted")
         link_layout.addWidget(self.link_button, 0, Qt.AlignmentFlag.AlignLeft)
         link_layout.addWidget(self.link_code)
         link_layout.addWidget(self.link_text)
+        self.copy_link = QPushButton("Copy link code", objectName="quiet")
+        self.copy_link.clicked.connect(self._copy_link_code)
+        self.copy_link.hide()
+        self._link_clipboard = None
+        link_layout.addWidget(self.copy_link, 0, Qt.AlignmentFlag.AlignLeft)
         self.link_code.hide()
         self.link_text.hide()
         self.link.hide()
         layout.addWidget(self.link)
         self._link_until = 0.0
+        self._link_action = ""
+        self._can_mint = False
+        self._link_retry_at = 0.0
         self._wait_until = 0.0
         self._ticker = QTimer(self, interval=1000)
         self._ticker.timeout.connect(self._tick)
 
         self.update_banner = QFrame(objectName="updateBanner")
-        update_row = QHBoxLayout(self.update_banner)
-        update_row.setContentsMargins(16, 12, 12, 12)
+        update_layout = QVBoxLayout(self.update_banner)
+        update_layout.setContentsMargins(16, 12, 12, 12)
+        update_layout.setSpacing(2)
+        update_row = QHBoxLayout()
         update_row.setSpacing(12)
         self.update_mark = QLabel()
         self.update_mark.setFixedSize(18, 18)
@@ -521,33 +568,87 @@ class HomeWindow(QWidget):
         self._restart_update: Callable[[], None] | None = None
         self.update_action = QPushButton("Download")
         self.update_action.clicked.connect(self._on_update_action)
+        self.update_source = QPushButton("Official update feed", objectName="quiet")
+        self.update_source.setMinimumHeight(29)
+        self.update_source.setAccessibleName("Official Windows update feed")
+        self.update_source.clicked.connect(self._open_update_source)
+        self.update_detail = QLabel("", wordWrap=True, textFormat=Qt.TextFormat.PlainText, objectName="muted")
+        self.update_detail.hide()
+        self._retry_update: Callable[[], None] | None = None
         update_row.addWidget(self.update_mark)
         update_row.addWidget(self.update_text, 1)
-        update_row.addWidget(self.update_action)
+        update_layout.addLayout(update_row)
+        update_layout.addWidget(self.update_detail)
+        update_links = QHBoxLayout()
+        update_links.addWidget(self.update_action)
+        update_links.addWidget(self.update_source)
+        update_links.addStretch()
+        update_layout.addLayout(update_links)
         self.update_banner.hide()
         layout.addWidget(self.update_banner)
 
-        id_row = QHBoxLayout()
+        self.identity = QWidget()
+        id_row = QHBoxLayout(self.identity)
+        id_row.setContentsMargins(0, 0, 0, 0)
         id_row.setSpacing(10)
         id_row.addWidget(QLabel("This PC's ID", objectName="muted"))
-        self.fingerprint = QLabel("…")
+        self.fingerprint = QLabel("")
         self.fingerprint.setFont(theme.mono_font(10.5))
         self.fingerprint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         id_row.addWidget(self.fingerprint, 1)
         copy = QPushButton("Copy", objectName="small")
         copy.clicked.connect(lambda: QApplication.clipboard().setText(self.fingerprint.text()))
         id_row.addWidget(copy)
-        layout.addLayout(id_row)
+        self.identity.hide()
+        layout.addWidget(self.identity)
 
         layout.addWidget(QFrame(objectName="rule", frameShape=QFrame.Shape.HLine))
         self.listen_for_wake = Switch(LISTEN_LABEL)
         self.listen_for_wake.setEnabled(False)
         layout.addWidget(self.listen_for_wake)
+        self.talk_button = QPushButton("Talk to Remy", objectName="quiet")
+        self._talk: Callable[[], None] | None = None
+        self.talk_button.clicked.connect(lambda: self._talk() if self._talk else None)
+        self.talk_button.hide()
+        layout.addWidget(self.talk_button, 0, Qt.AlignmentFlag.AlignLeft)
+        self.voice_issue = QFrame(objectName="card")
+        voice_layout = QVBoxLayout(self.voice_issue)
+        self.voice_summary = QLabel("", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        self.voice_detail = QLabel("", wordWrap=True, textFormat=Qt.TextFormat.PlainText, objectName="muted")
+        self.voice_action = QPushButton("", objectName="quiet")
+        self._voice_action: Callable[[], None] | None = None
+        self.voice_action.clicked.connect(lambda: self._voice_action() if self._voice_action else None)
+        voice_layout.addWidget(self.voice_summary)
+        voice_layout.addWidget(self.voice_detail)
+        voice_layout.addWidget(self.voice_action, 0, Qt.AlignmentFlag.AlignLeft)
+        self.voice_issue.hide()
+        layout.addWidget(self.voice_issue)
+
+        self.voice_answer = QFrame(objectName="card")
+        self._shown_answer: VoiceAnswer | None = None
+        answer_layout = QVBoxLayout(self.voice_answer)
+        answer_layout.addWidget(QLabel("Voice answer", objectName="label"))
+        self.answer_text = QLabel("", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        self.answer_scroll = QScrollArea(frameShape=QFrame.Shape.NoFrame, widgetResizable=True,
+                                         objectName="answerScroll")
+        self.answer_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.answer_scroll.setWidget(self.answer_text)
+        answer_layout.addWidget(self.answer_scroll)
+        self.answer_sources = QVBoxLayout()
+        answer_layout.addLayout(self.answer_sources)
+        self.answer_checked = QLabel("", objectName="faint")
+        self.answer_checked.hide()
+        answer_layout.addWidget(self.answer_checked)
+        self.voice_answer.hide()
+        layout.addWidget(self.voice_answer)
 
         if autostart is not None:
             self.autostart = Switch("Open Remy when I sign in to Windows", checked=autostart)
             self.autostart.toggled.connect(self.autostart_toggled.emit)
             layout.addWidget(self.autostart)
+            self.autostart_message = QLabel("", wordWrap=True, objectName="muted")
+            self.autostart_message.hide()
+            layout.addWidget(self.autostart_message)
             microphone = QPushButton("Windows microphone settings", objectName="quiet")
             microphone.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("ms-settings:privacy-microphone")))
             layout.addWidget(microphone, 0, Qt.AlignmentFlag.AlignLeft)
@@ -581,6 +682,7 @@ class HomeWindow(QWidget):
     def showEvent(self, event) -> None:
         self._restyle_update()
         super().showEvent(event)
+        user32.SetWindowDisplayAffinity(int(self.winId()), 0x11)
 
     def _restyle_update(self) -> None:
         dark = theme.taskbar_dark()
@@ -613,6 +715,10 @@ class HomeWindow(QWidget):
             f" border: 1px solid {p.line2}; }}"
             f"QPushButton#quiet:hover, QPushButton#small:hover {{ background: {p.sunken}; }}"
             f"QPushButton#small {{ padding: 4px 12px; border-radius: 11px; font-weight: 500; }}"
+            f"QScrollArea#answerScroll, QScrollArea#answerScroll QWidget {{ background: transparent; }}"
+            f"QPushButton#sourceChip {{ padding: 3px 9px; border-radius: 12px; font-weight: 500;"
+            f" background: {p.sunken}; border: 1px solid {p.line2}; color: {p.fg}; }}"
+            f"QPushButton#sourceChip:hover {{ text-decoration: underline; }}"
             f"QComboBox {{ background: {p.raised}; color: {p.fg}; border: 1px solid {p.line2}; border-radius: 8px;"
             f" padding: 4px 8px; }}")
         self.update()
@@ -627,6 +733,9 @@ class HomeWindow(QWidget):
             return
         self.signin_button.setEnabled(False)
         self.code.setEnabled(False)
+        self._redeem_action = "cancel"
+        self.signin_action.setText("Cancel")
+        self.signin_action.show()
         if hasattr(self, "brains"):
             self.brains.setEnabled(False)
         self.signin_message.setText("Signing in…")
@@ -634,31 +743,58 @@ class HomeWindow(QWidget):
         self.redeem_requested.emit(self.code.text())
 
     def _link(self) -> None:
+        if self._link_action in ("finish_sign_in", "repair_sign_in"):
+            self.link_sign_in_requested.emit(self._link_action == "repair_sign_in")
+            return
+        self._link_action = ""
         self.link_button.setEnabled(False)
         self.link_text.setText("Making a code…")
         self.link_text.show()
         self.link_requested.emit()
 
     def set_can_link(self, can: bool) -> None:
-        self.link.setVisible(can)
+        self._can_mint = can
+        if can and self._link_action in ("finish_sign_in", "repair_sign_in"):
+            self._link_action = ""
+            self.link_text.hide()
+            self.link_button.setText("Link another device")
+            self.link_button.setEnabled(True)
+        self.link.setVisible(can or self._link_action in ("finish_sign_in", "repair_sign_in", "uncertain"))
         if not can:
             self._link_until = 0.0
-            self.link_code.hide()
-            self.link_text.hide()
-            self.link_button.setEnabled(True)
+            self._clear_link_code()
+            if self._link_action not in ("finish_sign_in", "repair_sign_in", "uncertain"):
+                self.link_text.hide()
+                self.link_button.setEnabled(True)
         self.adjustSize()
 
     def show_link_code(self, code: str, seconds: float) -> None:
+        self._clear_link_code()
+        self._link_action = ""
+        self._link_retry_at = 0.0
+        self.link_button.setText("Link another device")
         self.link_button.setEnabled(True)
         self.link_code.setText(f"{code[:3]} {code[3:]}")
         self.link_code.show()
+        self.copy_link.show()
         self._link_until = time.monotonic() + seconds
         self._tick()
         self._ticker.start()
 
-    def link_failed(self, text: str) -> None:
-        self.link_button.setEnabled(True)
-        self.link_code.hide()
+    def link_failed(self, text: str, action: str = "", retry_after: float | None = None) -> None:
+        self._link_action = action
+        if action == "uncertain":
+            retry_after = devicelink.LINK_MAX_S
+        self._link_retry_at = time.monotonic() + retry_after if retry_after else 0.0
+        self.link_button.setText({"finish_sign_in": "Finish sign-in", "repair_sign_in": "Repair sign-in",
+                                  "retry": "Retry link", "restart_verified": "Start a new verified link",
+                                  "uncertain": "Link status unknown"}.get(action, "Link another device"))
+        self.link_button.setEnabled(not self._link_retry_at and action != "uncertain")
+        if self._link_retry_at:
+            self._ticker.start()
+        if action in ("finish_sign_in", "repair_sign_in", "uncertain"):
+            self.link.show()
+        self._clear_link_code()
         self._link_until = 0.0
         self.link_text.setText(text)
         self.link_text.show()
@@ -666,77 +802,237 @@ class HomeWindow(QWidget):
 
     def set_waiting(self, fingerprint: str, seconds: float) -> None:
         """The joining side: approve on the other device, with this PC's key fingerprint to compare."""
+        if not fingerprint:
+            self.signin_message.setText("Sign-in didn't start. Remy is reconnecting before it submits your code…")
+            return
         self.waiting_code.setText(fingerprint)
         self._wait_until = time.monotonic() + seconds
         self._tick()
         self._ticker.start()
 
+    def _copy_link_code(self) -> None:
+        if not input_is_from_person() or time.monotonic() >= self._link_until:
+            return
+        import pywintypes
+        import win32clipboard
+        import win32con
+
+        try:
+            win32clipboard.OpenClipboard(int(self.winId()))
+            try:
+                history = win32clipboard.RegisterClipboardFormat("CanIncludeInClipboardHistory")
+                cloud = win32clipboard.RegisterClipboardFormat("CanUploadToCloudClipboard")
+                win32clipboard.EmptyClipboard()
+                win32clipboard.SetClipboardData(history, bytes(4))
+                win32clipboard.SetClipboardData(cloud, bytes(4))
+                win32clipboard.SetClipboardText(self.link_code.text().replace(" ", ""), win32con.CF_UNICODETEXT)
+                self._link_clipboard = user32.GetClipboardSequenceNumber()
+            finally:
+                win32clipboard.CloseClipboard()
+        except (OSError, pywintypes.error):
+            self.copy_link.setText("Copy failed · try again")
+            return
+        self.copy_link.setText("Copied")
+
+    def _clear_link_code(self) -> None:
+        self.link_code.clear()
+        self.link_code.hide()
+        self.copy_link.hide()
+        self.copy_link.setText("Copy link code")
+        sequence, self._link_clipboard = self._link_clipboard, None
+        if sequence is None:
+            return
+        import pywintypes
+        import win32clipboard
+
+        try:
+            win32clipboard.OpenClipboard(int(self.winId()))
+            try:
+                if user32.GetClipboardSequenceNumber() == sequence:
+                    win32clipboard.EmptyClipboard()
+            finally:
+                win32clipboard.CloseClipboard()
+        except (OSError, pywintypes.error):
+            pass
+
     def _tick(self) -> None:
         now = time.monotonic()
         if self._link_until:
-            left = int(self._link_until - now)
+            left = max(1, int(self._link_until - now)) if now < self._link_until else 0
             if left <= 0:
                 self._link_until = 0.0
-                self.link_code.hide()
-                self.link_text.setText("That code ran out. Make a new one if you still need it.")
+                self._clear_link_code()
+                self.link_text.setText("That code expired. Remy closed the pairing window.")
+                self.link_button.setText("Make a fresh code")
             else:
                 self.link_text.setText(f"Type this code in Remy on the new device. It works once, for "
                                        f"{left // 60}:{left % 60:02d} more. Then check that both devices show "
                                        f"the same security code before you click Allow here.")
             self.link_text.show()
         if self._wait_until:
-            left = int(self._wait_until - now)
+            left = max(1, int(self._wait_until - now)) if now < self._wait_until else 0
             if left <= 0:
                 self._wait_until = 0.0
                 self.signin_message.setText("The link code expired.")
                 self.waiting_code.hide()
+                self.waiting_fingerprint.hide()
             else:
-                self.signin_message.setText(f"Approve on your other device ({left // 60}:{left % 60:02d} left). "
-                                            "Check that both screens show this code:")
+                self.signin_message.setText("Approve on your other device. Check that both screens show this code:")
                 self.signin_message.show()
+                self.waiting_time.setText(f"{left // 60}:{left % 60:02d} left")
                 self.waiting_code.show()
-        if not self._link_until and not self._wait_until:
+                self.waiting_fingerprint.show()
+                self.signin.setMinimumHeight(self.signin.layout().sizeHint().height())
+        if self._link_retry_at and now >= self._link_retry_at:
+            self._link_retry_at = 0.0
+            self._link_action = ""
+            self.link_button.setText("Make a fresh code")
+            self.link_button.setEnabled(self._can_mint)
+        if not self._link_until and not self._wait_until and not self._link_retry_at:
             self._ticker.stop()
         self.adjustSize()
 
-    def set_redeem_result(self, ok: bool, message: str) -> None:
+    def _signin_action(self) -> None:
+        if self._redeem_action == "cancel":
+            self.redeem_cancelled.emit()
+        elif self._redeem_action in ("repair", "switch"):
+            self.repair_requested.emit()
+        elif self._redeem_action == "tpm":
+            QDesktopServices.openUrl(QUrl("ms-settings:windowsdefender"))
+        elif self._redeem_action == "update":
+            QDesktopServices.openUrl(QUrl(config.UPDATE_PAGE))
+
+    def _state_action(self) -> None:
+        if self._state in ("revoked", "relink_required", "wrong_device"):
+            self.repair_requested.emit()
+        elif self._state == "network_unavailable":
+            QDesktopServices.openUrl(QUrl("ms-settings:network-status"))
+
+    def set_autostart_result(self, saved: bool, message: str) -> None:
+        with QSignalBlocker(self.autostart):
+            self.autostart.setChecked(saved)
+        self.autostart_message.setText(message)
+        self.autostart_message.setVisible(bool(message))
+        self.adjustSize()
+
+    def set_voice_recovery(self, issue: VoiceIssue | None, act: Callable[[], None] | None) -> None:
+        self._voice_action = act if issue else None
+        self.voice_summary.setText(issue.summary if issue else "")
+        self.voice_detail.setText(issue.detail if issue else "")
+        self.voice_action.setText(issue.action_label if issue else "")
+        self.voice_action.setVisible(bool(issue and act))
+        self.voice_issue.setVisible(issue is not None)
+        self.adjustSize()
+
+    def set_voice_answer(self, answer: VoiceAnswer | None) -> None:
+        if answer == self._shown_answer:
+            return
+        self._shown_answer = answer
+        while self.answer_sources.count():
+            button = self.answer_sources.takeAt(0).widget()
+            button.hide()
+            button.deleteLater()
+        self.answer_text.setText(answer.text if answer else "")
+        margins = self.layout().contentsMargins()
+        card_margins = self.voice_answer.layout().contentsMargins()
+        width = self.width() - margins.left() - margins.right() - card_margins.left() - card_margins.right()
+        height = self.answer_text.heightForWidth(width - 18) if answer else 0
+        self.answer_text.setMinimumHeight(height)
+        self.answer_scroll.setFixedHeight(min(height, 134))
+        self.answer_scroll.verticalScrollBar().setValue(0)
+        if answer:
+            for source in answer.sources[:3]:
+                domain = (urlsplit(source.url).hostname or "Source").removeprefix("www.")
+                button = QPushButton(f"{domain}  ↗", objectName="sourceChip")
+                button.setMinimumHeight(24)
+                button.setToolTip(source.url)
+                button.clicked.connect(lambda _checked=False, url=source.url: QDesktopServices.openUrl(QUrl(url)))
+                self.answer_sources.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
+        checked = [source.checked_at for source in answer.sources if source.checked_at is not None] if answer else []
+        if checked:
+            at = QDateTime.fromMSecsSinceEpoch(min(checked))
+            shown = QLocale().toString(at.time() if at.date() == QDateTime.currentDateTime().date() else at.date(),
+                                       QLocale.FormatType.ShortFormat)
+            self.answer_checked.setText(f"Checked {shown}")
+        self.answer_checked.setVisible(bool(checked))
+        self.voice_answer.setVisible(answer is not None)
+        self.adjustSize()
+
+    def set_redeem_result(self, ok: bool, message: str, action: str = "") -> None:
+        self._redeem_action = action
         self._wait_until = 0.0
+        self.signin.setMinimumHeight(0)
+        self.waiting_code.clear()
         self.waiting_code.hide()
-        self.signin_button.setEnabled(True)
-        self.code.setEnabled(True)
-        self.sign_out.setEnabled(True)
+        self.waiting_fingerprint.hide()
+        busy = action == "busy"
+        self.signin_button.setEnabled(not busy)
+        self.signin_button.setText("Retry sign-in" if action == "retry" else "Sign in")
+        self.code.setEnabled(not busy)
+        self.sign_out.setEnabled(not busy)
         if hasattr(self, "brains"):
-            self.brains.setEnabled(True)
+            self.brains.setEnabled(not busy)
         self.signin_message.setText(message)
         self.signin_message.show()
-        if ok:
+        if ok or action in ("fresh", "repair", "recheck"):
             self.code.clear()
+        if action in ("correct", "fresh"):
+            self.code.setFocus()
+            self.code.selectAll()
+        label = {"switch": "Switch home", "repair": "Repair sign-in", "tpm": "Open Windows Security",
+                 "update": "Open Remy updates"}.get(action, "")
+        self.signin_action.setText(label)
+        self.signin_action.setVisible(bool(label))
+        self.adjustSize()
 
     def set_state(self, state: str, detail: str) -> None:
+        previous, self._state = self._state, state
         self.dot.set_tone(STATE_TONES.get(state, "idle"))
         self.status.setText(STATE_TEXT.get(state, state))
         self.help.setText(detail or STATE_HELP.get(state, ""))
         self.help.setVisible(bool(self.help.text()))
-        self.signin.setVisible(state in ("invite_required", "revoked", "relink_required"))
+        action = {"revoked": "Repair sign-in", "relink_required": "Repair sign-in",
+                  "wrong_device": "Repair this install", "network_unavailable": "Open network settings"}.get(state, "")
+        self.state_action.setText(action)
+        self.state_action.setVisible(bool(action))
+        self.signin.setVisible(state in ("invite_required", "revoked", "relink_required", "wrong_device"))
+        if state == "invite_required" and state != previous:
+            self.ready_to_redeem.emit()
         self.adjustSize()
 
     def set_fingerprint(self, fingerprint: str) -> None:
         self.fingerprint.setText(format_fingerprint(fingerprint))
+        self.identity.setVisible(bool(fingerprint))
+        self.adjustSize()
 
     def _on_update_action(self) -> None:
-        if self._restart_update is None:
+        if self._retry_update is not None:
+            self.update_action.setEnabled(False)
+            self.update_detail.setText("Checking for the update again. Remy won't restart.")
+            self._retry_update()
+        elif self._restart_update is None:
             QDesktopServices.openUrl(QUrl(config.UPDATE_PAGE))
         elif input_is_from_person():
             self.update_action.setEnabled(False)
             self._restart_update()
 
-    def set_update(self, version: str, notes: str, restart: Callable[[], None] | None = None) -> None:
+    def _open_update_source(self) -> None:
+        QDesktopServices.openUrl(QUrl(config.UPDATE_PAGE if self._retry_update else config.UPDATE_MANIFEST))
+
+    def set_update(self, version: str, notes: str, restart: Callable[[], None] | None = None,
+                   detail: str = "", retry: Callable[[], None] | None = None) -> None:
         self._restart_update = restart
-        self.update_action.setText("Restart to update" if restart else "Download")
+        self._retry_update = retry
+        self.update_detail.setText(detail)
+        self.update_detail.setMinimumHeight(self.update_detail.heightForWidth(372) if detail else 0)
+        self.update_detail.setVisible(bool(detail))
+        self.update_source.setText("Download from heyremy.net" if retry else "Official update feed")
+        self.update_source.setAccessibleName(self.update_source.text())
+        self.update_action.setText("Try again" if retry else "Restart to update" if restart else "Download")
         self.update_action.setEnabled(True)
         first_sentence = re.split(r"(?<=[.!?])\s+", " ".join(notes.split()), maxsplit=1)[0]
-        headline = f"Remy {version} is ready."
-        self.update_text.set_copy(f"{headline} {first_sentence}" if first_sentence else headline)
+        headline = f"Remy {version} is available." if detail else f"Remy {version} is ready."
+        self.update_text.set_copy(f"{headline} {first_sentence}" if first_sentence and not detail else headline)
         self.update_banner.show()
         self.adjustSize()
 
@@ -874,10 +1170,11 @@ class QtSurface(QObject, Surface):
     _ask_join = Signal(str, str, str, str, object)
     _can_link = Signal(bool)
     _link_code = Signal(str, float)
-    _link_failed = Signal(str)
+    _link_failed = Signal(str, str, object)
     _waiting = Signal(str, float)
-    _update = Signal(str, str, object)
-    _redeemed = Signal(bool, str)
+    _update = Signal(str, str, object, str, object)
+    _redeemed = Signal(bool, str, str)
+    _remote_status = Signal(str, str)
 
     def __init__(self, on_stop: Callable[..., None], on_quit: Callable[[], None],
                  on_reconnect: Callable[[], None] = lambda: None, home: HomeWindow | None = None):
@@ -912,6 +1209,7 @@ class QtSurface(QObject, Surface):
         self._notice.connect(lambda text: self.tray.showMessage("Remy", text))
         self._remote.connect(self._on_remote)
         self._remote_hide.connect(self._on_remote_hide)
+        self._remote_status.connect(self._on_remote_status)
         self.voice_badge = ""
         self.tray = QSystemTrayIcon(tray_icon("connecting"))
         menu = QMenu()
@@ -930,6 +1228,7 @@ class QtSurface(QObject, Surface):
             menu.addAction(show)
             self.tray.activated.connect(
                 lambda reason: reason == QSystemTrayIcon.ActivationReason.Trigger and self.show_home())
+            self.tray.messageClicked.connect(self.show_home)
         menu.addSeparator()
         menu.addAction(stop)
         menu.addAction(quit_)
@@ -985,17 +1284,18 @@ class QtSurface(QObject, Surface):
     def show_link_code(self, code, seconds):
         self._link_code.emit(code, float(seconds))
 
-    def link_failed(self, text):
-        self._link_failed.emit(text)
+    def link_failed(self, text, *, action="", retry_after=None):
+        self._link_failed.emit(text, action, retry_after)
 
     def show_join_wait(self, fingerprint: str, seconds: float) -> None:
         self._waiting.emit(fingerprint, float(seconds))
 
-    def set_update(self, version: str, notes: str, restart: Callable[[], None] | None = None) -> None:
-        self._update.emit(version, notes, restart)
+    def set_update(self, version: str, notes: str, restart: Callable[[], None] | None = None,
+                   detail: str = "", retry: Callable[[], None] | None = None) -> None:
+        self._update.emit(version, notes, restart, detail, retry)
 
-    def redeemed(self, ok: bool, message: str) -> None:
-        self._redeemed.emit(ok, message)
+    def redeemed(self, ok: bool, message: str, action: str = "") -> None:
+        self._redeemed.emit(ok, message, action)
 
     @Slot()
     def show_home(self):
@@ -1004,12 +1304,11 @@ class QtSurface(QObject, Surface):
             self.home.raise_()
             self.home.activateWindow()
 
-    @Slot(str, str, object)
-    def _on_update(self, version, notes, restart):
+    @Slot(str, str, object, str, object)
+    def _on_update(self, version, notes, restart, detail, retry):
         if self.home is not None:
-            self.home.set_update(version, notes, restart)
-        action = "install" if restart else "download"
-        self.tray.showMessage("Remy", f"Remy {version} is available. Open Remy to {action} it.")
+            self.home.set_update(version, notes, restart, detail, retry)
+        self.tray.showMessage("Remy", f"Remy {version} is available. Select this notice to review the update.")
 
     # Qt thread.
     @Slot(str, int, str, float, float, str)
@@ -1083,6 +1382,14 @@ class QtSurface(QObject, Surface):
         if badge := self.badges.pop(run, None):
             badge.close()
 
+    def update_remote(self, run, detail):
+        self._remote_status.emit(run, detail)
+
+    @Slot(str, str)
+    def _on_remote_status(self, run, detail):
+        if (badge := self.badges.get(run)) is not None:
+            badge.set_detail(detail)
+
     def _publish_rects(self):
         rects = [(float(w.x()), float(w.y()), float(w.width()), float(w.height())) for w in self.prompts.values()]
         with self._rects_lock:
@@ -1095,6 +1402,27 @@ class QtSurface(QObject, Surface):
         self.voice_badge = badge
         self._on_state(self.last_state, self.last_detail)
 
+    def set_voice_recovery(self, issue, action=None):
+        if self.home is not None:
+            self.home.set_voice_recovery(issue, action)
+
+    def set_voice_answer(self, answer):
+        if self.home is not None:
+            self.home.set_voice_answer(answer)
+
+    def set_voice_talk(self, enabled: bool, action=None):
+        if self.home is not None:
+            self.home._talk = action
+            self.home.talk_button.setVisible(enabled)
+            self.home.adjustSize()
+
+    def repair_voice(self):
+        self.show_home()
+        if self.home is not None and self.home.update_banner.isVisible():
+            self.home.update_action.setFocus()
+        else:
+            QDesktopServices.openUrl(QUrl(config.UPDATE_PAGE))
+
     @Slot(str, str)
     def _on_state(self, state, detail):
         previous = self.last_state
@@ -1105,9 +1433,10 @@ class QtSurface(QObject, Surface):
         self.tray.setIcon(tray_icon(state, self.voice_badge))
         self.tray.setToolTip("Remy: " + text)
         self.status_action.setText(text)
-        self.reconnect_action.setVisible(state == "replaced")
+        self.reconnect_action.setText("Reconnect here (replaces other session)" if state == "replaced" else "Reconnect")
+        self.reconnect_action.setVisible(state in ("offline", "network_unavailable", "error", "replaced"))
         if self.home is not None:
             self.home.set_state(state, detail)
-            if state in ("invite_required", "revoked", "relink_required") and state != previous:
+            if state in ("invite_required", "revoked", "relink_required", "wrong_device") and state != previous:
                 self.show_home()
         self.last_state = state

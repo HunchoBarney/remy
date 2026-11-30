@@ -43,6 +43,9 @@ class Surface:
     def show_remote(self, run: str, device: str) -> None:
         """Show "Remy is working from <device>" while that run, asked for on another device, acts here."""
 
+    def update_remote(self, run: str, detail: str) -> None:
+        """Update the active run's badge without replacing its Stop action."""
+
     def hide_remote(self, run: str) -> None:
         pass
 
@@ -57,8 +60,8 @@ class Surface:
     def show_link_code(self, code: str, seconds: float) -> None:
         """Show a link code for another device to type, for at most seconds."""
 
-    def link_failed(self, text: str) -> None:
-        pass
+    def link_failed(self, text: str, *, action: str = "", retry_after: float | None = None) -> None:
+        """Settle the link card; retry_after is a local cooldown in seconds, not a server reset time."""
 
     def set_fingerprint(self, fingerprint: str) -> None:
         """This install's short ID (the start of its token's SHA-256), for the owner to add the PC by."""

@@ -8,16 +8,21 @@ stays on the node's prompt, answered by the person's own hands.
 
 from __future__ import annotations
 
+import logging
 from threading import Event
 from typing import Callable
 
-from PySide6.QtCore import QObject, QRectF, QSignalBlocker, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QPainter
+from PySide6.QtCore import QObject, QRectF, QSignalBlocker, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
 
 from .. import theme
+from ..config import MICROPHONE_SETTINGS
 from ..ui import LISTEN_LABEL
+from .recovery import SAVE_OFF, SAVE_ON
 from .voice import View
+
+log = logging.getLogger("remy.voice")
 
 TEXT = {"listening": "Listening for you", "thinking": "Working on it", "speaking": "Speaking", "idle": "Standby",
         "error": "Voice problem", "unavailable": "Voice unavailable"}
@@ -97,21 +102,34 @@ class VoiceIndicator(QObject):
     _view = Signal(object, object)
 
     def __init__(self, surface, on_listen: Callable[[], None], on_toggle: Callable[[bool], None],
-                 enabled: bool, save_enabled: Callable[[bool], bool]):
+                 enabled: bool, save_enabled: Callable[[bool], bool | None], *,
+                 on_recover: Callable[[str], None] = lambda _: None, on_stop: Callable[[], None] = lambda: None):
         super().__init__()
         self.surface = surface
         self.enabled = enabled
         self.on_toggle = on_toggle
+        self.on_stop = on_stop
+        self.on_recover = on_recover
         self.save_enabled = save_enabled
+        self._save_generation = 0
+        self._pending_save: bool | None = None
+        self._last_view = View()
+        self._recovery_action: Callable[[], None] | None = None
         self.pill = Pill()
         self._view.connect(self._on_view)
         menu = surface.menu
         first = menu.actions()[2] if len(menu.actions()) > 2 else None
         self.listen = QAction("Talk to Remy", menu, enabled=False)
         self.listen.triggered.connect(on_listen)
+        self.stop = QAction("Stop voice turn", menu, visible=False)
+        self.stop.triggered.connect(self.stop_turn)
+        self.recover = QAction(menu, visible=False)
+        self.recover.triggered.connect(lambda: self._recovery_action and self._recovery_action())
         self.toggle = QAction(LISTEN_LABEL, menu, checkable=True, checked=enabled)
         self.toggle.toggled.connect(self._set_enabled)
         menu.insertAction(first, self.listen)
+        menu.insertAction(first, self.stop)
+        menu.insertAction(first, self.recover)
         menu.insertAction(first, self.toggle)
         menu.insertSeparator(first)
         self.home_toggle = surface.home.listen_for_wake if surface.home is not None else None
@@ -123,16 +141,66 @@ class VoiceIndicator(QObject):
 
     @Slot(bool)
     def _set_enabled(self, on: bool) -> None:
+        self._save_generation += 1
+        generation = self._save_generation
+        self._pending_save = on
         if not on:
             self.on_toggle(False)
-        self.enabled = self.save_enabled(on)
+        self._save(generation, retry=True)
+
+    def _save(self, generation: int, *, retry: bool = False) -> None:
+        on = self._pending_save
+        if generation != self._save_generation or on is None:
+            return
+        try:
+            saved = self.save_enabled(on) is on
+        except OSError as error:
+            saved = False
+            log.warning("voice preference not saved: %s", type(error).__name__)
+        if saved:
+            self._pending_save = None
+        self.enabled = bool(saved and on)
         for control in (self.toggle, self.home_toggle):
             if control is not None:
                 with QSignalBlocker(control):
                     control.setChecked(self.enabled)
-        self._on_view(View("starting" if self.enabled else "stopping"), None)
-        if on:
-            self.on_toggle(self.enabled)
+        if self._last_view.state != "stop_failed":
+            if retry or self.enabled:
+                self._last_view = View("starting" if self.enabled else "stopping" if not on else "off")
+        self._on_view(self._last_view, None)
+        if self.enabled:
+            self.on_toggle(True)
+        elif not saved and retry:
+            QTimer.singleShot(200, self, lambda: self._save(generation))
+
+    def talk(self) -> None:
+        if self.listen.isEnabled():
+            self.listen.trigger()
+
+    def stop_turn(self) -> None:
+        self.on_stop()
+
+    def _act(self, action: str) -> None:
+        if action in ("mic_privacy", "sound_settings"):
+            QDesktopServices.openUrl(QUrl(MICROPHONE_SETTINGS if action == "mic_privacy" else "ms-settings:sound"))
+        elif action == "quit":
+            QApplication.quit()
+        elif action == "talk":
+            self.talk()
+        elif action == "stop_turn":
+            self.stop_turn()
+        elif action == "save":
+            self._save(self._save_generation)
+        elif action == "repair":
+            repair = getattr(self.surface, "repair_voice", None) or getattr(self.surface, "show_home", None)
+            if repair:
+                repair()
+        elif action == "home":
+            show_home = getattr(self.surface, "show_home", None)
+            if show_home:
+                show_home()
+        else:
+            self.on_recover(action)
 
     def show(self, view: View, cancelled: Event) -> None:
         self._view.emit(view, cancelled)
@@ -141,7 +209,22 @@ class VoiceIndicator(QObject):
     def _on_view(self, view: View, cancelled: Event | None) -> None:
         if cancelled is not None and cancelled.is_set():
             return
+        self._last_view = view
+        issue = view.issue
+        if view.state != "stop_failed" and self._pending_save is not None:
+            issue = SAVE_ON if self._pending_save else SAVE_OFF
+        self._recovery_action = (lambda: self._act(issue.action)) if issue and issue.action else None
         self.pill.show_view(view)
         self.listen.setEnabled(self.enabled and view.state in ("idle", "listening", "thinking", "speaking", "error"))
+        self.stop.setVisible(self.enabled and view.can_stop)
+        self.recover.setVisible(self._recovery_action is not None)
+        if self._recovery_action:
+            self.recover.setText(issue.action_label)
+        if set_recovery := getattr(self.surface, "set_voice_recovery", None):
+            set_recovery(issue, self._recovery_action)
+        if set_answer := getattr(self.surface, "set_voice_answer", None):
+            set_answer(view.answer)
+        if set_talk := getattr(self.surface, "set_voice_talk", None):
+            set_talk(self.listen.isEnabled(), self.talk)
         self.surface.set_voice(TRAY.get(view.state, view.state) + (" (mic on)" if view.mic_live else ""),
                                "mic" if view.mic_live else "off" if view.state == "off" else "")
