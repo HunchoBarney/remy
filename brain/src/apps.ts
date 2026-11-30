@@ -480,6 +480,19 @@ export class ComposioApps implements Apps {
     return { app: { slug: toolkit.slug, name: toolkit.name }, url: redirect_url };
   }
 
+  async connectOutlookMail(config: string, attempt: string): Promise<{ url: string; account: string }> {
+    if (!this.callback) throw new TypeError("Outlook mail needs a callback.");
+    const callback = new URL(this.callback);
+    callback.searchParams.set("app", "outlook");
+    callback.searchParams.set("attempt", attempt);
+    const path = "/connected_accounts/link";
+    const reply = await this.request("POST", path, { auth_config_id: config, user_id: this.user, callback_url: callback.toString() });
+    if (!reply.ok) throw new ComposioError(reply.status, path, "Outlook sign-in link was refused.");
+    const { redirect_url, connected_account_id } = await reply.json() as { redirect_url?: string; connected_account_id?: string };
+    if (!redirect_url || !/^https:\/\//.test(redirect_url) || !connected_account_id) throw new TypeError("Outlook sign-in link was incomplete.");
+    return { url: redirect_url, account: connected_account_id };
+  }
+
   private async connectedToolkits(): Promise<{ slug: string; name: string; connected_account?: { id?: string } }[]> {
     const { items } = await this.call<{ items: { slug: string; name: string; connected_account?: { id?: string } }[] }>("GET", "/toolkits?is_connected=true&limit=50");
     return items;

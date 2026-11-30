@@ -27,6 +27,8 @@ import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
 import { classifyMail, MailActions, mailActionRequest, MAIL_RULE, type MailScope } from "./mail-actions.ts";
+import { MailConnectScan, type MailScanFrame } from "./mail-connect-scan.ts";
+import { OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";
 import { composeMailFacts, passportConsent, passportFromFact, passportInput, passportNote, passportNumberInput, researchMail, type TravelProfile } from "./mail-research.ts";
 import { type Budget, failedReply, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats, transient } from "./keys.ts";
 import { type CacheFamily, PromptCache, type PromptCacheEnv } from "./prompt-cache.ts";
@@ -70,6 +72,8 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   KEYS_ADMIN?: InstallAdmin & { fetch(request: Request): Promise<Response> };
   /** Composio's project key; without it there are no cloud apps. */
   COMPOSIO_API_KEY?: string;
+  OUTLOOK_MAIL?: string;
+  OUTLOOK_MAIL_AUTH_CONFIG_ID?: string;
   /** Supermemory's key; without it memory is the home's SQLite facts alone. */
   SUPERMEMORY_API_KEY?: string;
   /** The brain's own address, where a browser lands after connecting an app. */
@@ -169,6 +173,8 @@ type Inbound =
   | { type: "apps.catalog"; id: string; query?: string; category?: string; cursor?: string; limit?: number; ready?: boolean }
   | { type: "apps.connect"; id: string; slug: string }
   | { type: "apps.disconnect"; id: string; slug: string }
+  | { type: "scan.status"; id: string }
+  | { type: "scan.retry"; id: string; scan: string }
   | { type: "feed.get"; id: string; kinds?: string[] }
   | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe" }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
@@ -232,7 +238,7 @@ const MAIL_ACTIONS_CAPABILITY = "mail.actions.v1";
 const CONSENT_TIERS_CAPABILITY = "consent.tiers.v1";
 const TYPING_VERIFY_CAPABILITY = "typing.verify.v1";
 const TYPING_UNCONFIRMED = "I couldn't confirm the text landed, so I didn't type again.";
-interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; scanProgress?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
@@ -306,7 +312,7 @@ const PRIVATE_CONFIRM = "A step needs your yes. Open Remy to see it.";
 const OPEN_WINDOW = new Set<string>([
   "history.get", "apps.list", "apps.catalog", "weather.get", "feed.get", "feed.draft", "feed.detail", "feed.mutes", "feed.unmute",
   "quick.pin", "quick.remove", "place.set", "confirm.answer", "memory.list", "memory.learning", "calendar.get", "calendar.show", "tasks.get",
-  "suggestions.get", "suggestion.act", "suggestion.feedback", "suggestions.settings", "catchup.get", "devices.list",
+  "suggestions.get", "suggestion.act", "suggestion.feedback", "suggestions.settings", "scan.status", "scan.retry", "catchup.get", "devices.list",
   "task.errand", "task.help",
 ]);
 /** Window messages that add or take away a home's devices: only a socket that proved its device key, whatever DEVICE_KEYS says (L-1). */
@@ -380,7 +386,11 @@ const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 const CHECK_TIMEOUT_MS = 2 * 60 * 1000;
 /** How long one feed send, or one check of whether it posted, may take before its outcome counts as unknown. */
 const SEND_TIMEOUT_MS = 20_000;
-const APP_NAMES: Record<string, string> = { gmail: "Gmail", slack: "Slack" };
+const APP_NAMES: Record<string, string> = { gmail: "Gmail", outlook: "Outlook", slack: "Slack" };
+const SCAN_PROGRESS_CAPABILITY = "scan.progress";
+const OUTLOOK_CONNECT_EXPIRY = 10 * 60_000;
+const OUTLOOK_PENDING = "outlookPendingConnect";
+type OutlookConnectAttempt = { nonce: string; account: string; started: number };
 /** The routes the Directory answers over HTTP (src/api.ts). */
 /** How many paid-service calls a home takes from the Directory at once; any it hasn't used by midnight UTC are lost. */
 const CALL_BLOCK = 10;
@@ -437,7 +447,11 @@ export default {
     if (pathname === "/v1/apps/connected") {
       const name = url.searchParams.get("home") ?? "";
       if (name === OWNER || ACCOUNT.test(name) || /^install:[0-9a-f]{64}$/.test(name)) {
-        try { await env.HOME.get(env.HOME.idFromName(name)).appsConnected(url.searchParams.get("key") ?? "", url.searchParams.get("app") ?? undefined); }
+        try {
+          const attempt = url.searchParams.get("attempt");
+          await env.HOME.get(env.HOME.idFromName(name)).appsConnected(url.searchParams.get("key") ?? "", url.searchParams.get("app") ?? undefined,
+            attempt ? { attempt, account: url.searchParams.get("connected_account_id"), status: url.searchParams.get("status") } : undefined);
+        }
         catch { console.warn(JSON.stringify({ event: "apps_callback_failed" })); }
       }
       return new Response("<!doctype html><meta charset=utf-8><title>Remy</title><p style=\"font:16px -apple-system,sans-serif;margin:3em\">Sign-in returned. You can close this tab and check the connection in Remy.</p>",
@@ -966,6 +980,7 @@ export class Home extends DurableObject<Env> {
   private readonly transcript = new Transcript(this.ctx.storage.sql);
   private readonly feed = new Feed(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work));
   private readonly mail = new MailActions(this.ctx.storage.sql);
+  private readonly mailConnectScan = new MailConnectScan(this.ctx.storage);
   private passportAsked?: { node?: string; at: number };
   private readonly calendar = new Calendar(this.ctx.storage.sql);
   private readonly tasks = new Tasks(this.ctx.storage.sql);
@@ -1052,8 +1067,12 @@ export class Home extends DurableObject<Env> {
   }
 
   /** A sign-in finished in the browser: push the fresh app list to the Home window. */
-  async appsConnected(key: string, app?: string): Promise<void> {
+  async appsConnected(key: string, app?: string, outlook?: { attempt: string; account: string | null; status: string | null }): Promise<void> {
     if (!key || key !== (await this.ctx.storage.get<string>("appsKey"))) return;
+    if (app === "outlook" && outlook) {
+      if (this.outlookMailEnabled()) await this.outlookConnected(outlook);
+      return;
+    }
     console.log(JSON.stringify({ event: "apps_connected" }));
     this.feed.invalidate();
     this.calendar.invalidate();
@@ -1078,6 +1097,29 @@ export class Home extends DurableObject<Env> {
     if (mail && (app === "gmail" || app === undefined) && listed.some(({ slug, status }) => slug === "gmail" && status === "connected")) {
       this.ctx.waitUntil(this.refreshMail(home, timeZoneOf(attached(mail).timeZone) ?? "America/Los_Angeles", mail, true));
     }
+  }
+
+  private outlookMailEnabled(): boolean {
+    return this.env.OUTLOOK_MAIL === "on" && Boolean(this.env.COMPOSIO_API_KEY && this.env.BRAIN_URL && this.env.OUTLOOK_MAIL_AUTH_CONFIG_ID);
+  }
+
+  private async outlookConnected(callback: { attempt: string; account: string | null; status: string | null }): Promise<void> {
+    if (this.wiped) return;
+    const pending = await this.ctx.storage.get<OutlookConnectAttempt>(OUTLOOK_PENDING);
+    if (!pending || callback.attempt !== pending.nonce || Date.now() - pending.started >= OUTLOOK_CONNECT_EXPIRY
+        || (callback.account !== pending.account && (callback.account !== null || callback.status !== "failed"))) return;
+    if (!(await this.ctx.storage.delete(OUTLOOK_PENDING))) return;
+    const home = await this.ctx.storage.get<string>("homeName");
+    const apps = await this.apps(home);
+    const connected = callback.status !== "failed" && Boolean(await apps?.activeAccount({ app: "outlook", id: pending.account }).catch(() => false));
+    const connectedAt = Date.now();
+    console.log(JSON.stringify({ event: "outlook_mail_connect", status: connected ? "connected" : "failed", duration_ms: connectedAt - pending.started }));
+    const listed = await apps?.list().catch(() => undefined);
+    const outlook = { slug: "outlook", name: "Outlook", status: connected ? "connected" : "error", ...(!connected ? { error: "outlook_connect_failed" } : {}) };
+    const frame = JSON.stringify({ type: "apps", apps: [...(listed ?? []).filter((app) => app.slug !== "outlook"), outlook] });
+    for (const socket of this.ctx.getWebSockets()) if (home && attached(socket).home === home) this.pushToSocket(socket, frame);
+    if (listed && connected) this.offerResumes(listed);
+    if (connected && home) this.startOutlookScan(home, connectedAt);
   }
 
   /**
@@ -1795,6 +1837,7 @@ export class Home extends DurableObject<Env> {
           windowLayout: device.kind === "mac" && capabilities.includes(WINDOW_LAYOUT_CAPABILITY),
           remyViews: device.kind === "mac" && capabilities.includes(REMY_VIEWS_CAPABILITY),
           mailActions: device.kind === "mac" && capabilities.includes(MAIL_ACTIONS_CAPABILITY),
+          scanProgress: device.kind === "mac" && capabilities.includes(SCAN_PROGRESS_CAPABILITY),
           consentTiers: device.kind === "mac" && (before.consentTiers === true || capabilities.includes(CONSENT_TIERS_CAPABILITY)),
           typingVerify: device.kind === "mac" && capabilities.includes(TYPING_VERIFY_CAPABILITY),
           timeZone, ...(locationTimeZone ? { locationTimeZone } : {}),
@@ -1818,7 +1861,7 @@ export class Home extends DurableObject<Env> {
         ws.send(JSON.stringify({ type: "ready", reads_unsure: true }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         const billing = this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && billingAccounts(this.env).includes(before.home ?? "");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
@@ -2024,6 +2067,8 @@ export class Home extends DurableObject<Env> {
       case "weather.get":
       case "apps.connect":
       case "apps.disconnect":
+      case "scan.status":
+      case "scan.retry":
       case "feed.get":
       case "feed.act":
       case "feed.draft":
@@ -2130,10 +2175,29 @@ export class Home extends DurableObject<Env> {
       case "apps.connect": {
         const apps = await this.apps(home);
         if (!apps) return send({ type: "apps.connect", id: message.id, error: "unavailable" });
+        if (message.slug === "outlook" && this.outlookMailEnabled()) {
+          const started = Date.now();
+          const nonce = crypto.randomUUID();
+          const connection = await apps.connectOutlookMail(this.env.OUTLOOK_MAIL_AUTH_CONFIG_ID!, nonce).catch(() => undefined);
+          if (!connection) {
+            console.warn(JSON.stringify({ event: "outlook_mail_connect", status: "failed", duration_ms: Date.now() - started }));
+            return send({ type: "apps.connect", id: message.id, error: "outlook_connect_failed" });
+          }
+          await this.ctx.storage.put(OUTLOOK_PENDING, { nonce, account: connection.account, started } satisfies OutlookConnectAttempt);
+          return send({ type: "apps.connect", id: message.id, url: connection.url });
+        }
         const connection = await apps.connect(String(message.slug ?? ""));
         return send("refused" in connection
           ? { type: "apps.connect", id: message.id, error: connection.reason, ...(connection.name ? { name: connection.name } : {}) }
           : { type: "apps.connect", id: message.id, url: connection.url });
+      }
+      case "scan.status":
+      case "scan.retry": {
+        if (!this.outlookMailEnabled() || !home || !attached(ws).scanProgress) return send({ type: "ok", id: message.id });
+        const current = await this.mailConnectScan.status();
+        if (message.type === "scan.status") return send(current ? { ...current, id: message.id } : { type: "ok", id: message.id });
+        if (!current?.retry || current.scan !== message.scan) throw new Refusal("That mail scan is no longer available. Reconnect Outlook to try again.");
+        return send({ ...this.startOutlookScan(home, current.connected_at), id: message.id });
       }
       case "apps.disconnect": {
         const apps = await this.apps(home, false);

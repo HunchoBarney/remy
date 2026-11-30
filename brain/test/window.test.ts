@@ -342,7 +342,7 @@ function home(env: Record<string, unknown> = {}) {
         if (typeof key === "string") stored.set(key, structuredClone(value));
         else for (const [k, v] of Object.entries(key)) stored.set(k, structuredClone(v));
       },
-      delete: async (keys: string | string[]) => { for (const key of [keys].flat()) stored.delete(key); },
+      delete: async (keys: string | string[]) => typeof keys === "string" ? stored.delete(keys) : keys.filter((key) => stored.delete(key)).length,
       setAlarm: async () => {},
     },
     getWebSockets: () => sockets,
@@ -4429,4 +4429,43 @@ test("KAR-381: an incomplete lookup sends a retryable window error and does not 
   await say({ type: "task.errand", id: "cached", task });
   assert.equal(calls, 2, "retry ignores legacy empty cache entries and the successful result is kept");
   assert.deepEqual(sent.filter((message) => message.type === "errand").map((message) => [message.id, message.facts[0]?.source.url]), [["again", url], ["cached", url]]);
+});
+
+test("Outlook mail advertises its hello capability only when routing and the kill switch are configured", async () => {
+  for (const [flag, config, allowed] of [[undefined, "ac_fixture", false], ["off", "ac_fixture", false], ["on", undefined, false], ["on", "ac_fixture", true]] as const) {
+    const { sent, say } = home({ OUTLOOK_MAIL: flag, OUTLOOK_MAIL_AUTH_CONFIG_ID: config, COMPOSIO_API_KEY: "fixture", BRAIN_URL: "https://remy.example" });
+    await say({ type: "hello", device: "mac", tools: [], capabilities: ["scan.progress"] });
+    assert.equal(sent.find((frame) => frame.type === "features").types.includes("mail.outlook.v1"), allowed);
+  }
+});
+
+test("a failed Outlook OAuth return pushes a retryable app error without opening any mailbox", async () => {
+  const { instance, sent, say, stored } = home({
+    OUTLOOK_MAIL: "on", OUTLOOK_MAIL_AUTH_CONFIG_ID: "ac_fixture", COMPOSIO_API_KEY: "fixture", BRAIN_URL: "https://remy.example",
+  });
+  stored.set("homeName", "owner");
+  stored.set("appsKey", "fixture-return");
+  let attempt = "";
+  let reads = 0;
+  (instance as any).apps = async () => ({
+    connectOutlookMail: async (config: string, nonce: string) => {
+      assert.equal(config, "ac_fixture");
+      attempt = nonce;
+      return { account: "ca_fixture", url: "https://outlook.example/oauth" };
+    },
+    activeAccount: async () => { reads++; return true; },
+    list: async () => [{ slug: "gmail", name: "Gmail", status: "connected" }],
+  });
+  await say({ type: "apps.connect", id: "connect", slug: "outlook" });
+  assert.equal(sent.find((frame) => frame.id === "connect")?.url, "https://outlook.example/oauth");
+  assert.ok(attempt);
+  await instance.appsConnected("fixture-return", "outlook", { attempt: "wrong", status: "success", account: "ca_fixture" });
+  await instance.appsConnected("fixture-return", "outlook", { attempt, status: "success", account: "ca_wrong" });
+  await instance.appsConnected("fixture-return", "outlook", { attempt, status: "failed", account: null });
+  await instance.appsConnected("fixture-return", "outlook", { attempt, status: "success", account: "ca_fixture" });
+  assert.equal(reads, 0);
+  assert.deepEqual(sent.filter((frame) => frame.type === "apps").map((frame) => frame.apps), [[
+    { slug: "gmail", name: "Gmail", status: "connected" }, { slug: "outlook", name: "Outlook", status: "error", error: "outlook_connect_failed" },
+  ]]);
+  assert.ok(!sent.some((frame) => frame.type === "scan"));
 });
