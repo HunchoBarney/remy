@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+[[ "$(id -un)" == remyci && "$HOME" == /Users/remyci && $# == 0 ]]
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export LANG=en_US.UTF-8
+unset DEVELOPER_DIR
+umask 077
+exec >"$HOME/ci-swift.log" 2>&1
+cd "$HOME/actions-runner/_work/remy/remy/nodes/mac"
+/usr/bin/swift --version
+/usr/bin/make vendor
+/usr/bin/swift test --jobs 2

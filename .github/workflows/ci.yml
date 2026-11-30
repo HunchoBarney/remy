@@ -32,6 +32,7 @@ jobs:
       brain: ${{ steps.filter.outputs.brain }}
       admin: ${{ steps.filter.outputs.admin }}
       home: ${{ steps.filter.outputs.home }}
+      swift: ${{ steps.filter.outputs.swift }}
       jarvis-keys: ${{ steps.filter.outputs.jarvis-keys }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,6 +49,16 @@ jobs:
             home:
               - 'nodes/mac/Home/**'
               - '.github/workflows/ci.yml'
+            swift:
+              - 'nodes/mac/Sources/**'
+              - 'nodes/mac/Tests/**'
+              - 'nodes/mac/Resources/**'
+              - 'nodes/mac/Package.swift'
+              - 'nodes/mac/Package.resolved'
+              - 'nodes/mac/Info.plist'
+              - 'nodes/mac/Makefile'
+              - 'nodes/mac/ThirdParty/**'
+              - '**/*.swift'
             jarvis-keys:
               - 'jarvis-keys/**'
               - '.github/workflows/ci.yml'
@@ -138,21 +149,22 @@ jobs:
 
   swift:
     name: swift
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-26
-    timeout-minutes: 45
+    needs: changes
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.changes.outputs.swift == 'true'
+    runs-on: [self-hosted, macOS, ARM64, remy-mac]
+    timeout-minutes: 110
+    permissions:
+      contents: read
     defaults:
       run:
+        shell: bash
         working-directory: nodes/mac
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: nodes/mac/build/vendor
-          key: mac-vendor-${{ hashFiles('nodes/mac/ThirdParty/**', 'nodes/mac/Makefile') }}
-      - run: swift --version
-      - run: make vendor
-      - run: swift test
+          persist-credentials: false
+      - name: Run Swift tests under the shared build lane
+        run: /usr/bin/python3 /usr/local/libexec/remy-swift-lane.py request
 
   source-pins:
     name: source-pins
