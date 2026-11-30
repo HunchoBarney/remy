@@ -5,7 +5,7 @@ import { type CacheCall, cacheDiagnosis, cacheOptions, GUIDE_AB_MODEL, markGuide
 const ALLOWED = new Set([
   "model", "input", "instructions", "reasoning", "max_output_tokens", "text", "store",
   "metadata", "truncation", "prompt_cache_key", "prompt_cache_options", "safety_identifier",
-  "tools", "tool_choice", "parallel_tool_calls", "include", "service_tier",
+  "tools", "tool_choice", "parallel_tool_calls", "include", "max_tool_calls", "service_tier",
 ]);
 
 /**
@@ -204,7 +204,7 @@ const tierLabel = (value: unknown) => typeof value === "string" && tiers.has(val
  * An OpenAI client whose every call goes through jarvis-keys, billed to `install` (a Mac's install token) or the
  * brain's own. Its calls run on `tier` (or the model and tier the budget picks), unless a call asks for another tier.
  */
-export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall): OpenAI {
+export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { retry?: boolean }): OpenAI {
   const send = keysFetch(env);
   let cacheCalls = 0;
   const shaped: typeof fetch = async (input, init) => {
@@ -271,7 +271,7 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
           }
         }
         const wait = Number(reply.headers.get("retry-after")) || 2;
-        if (attempt >= 2 || (reply.status !== 429 && reply.status !== 503) || wait > 10) {
+        if (options?.retry === false || attempt >= 2 || (reply.status !== 429 && reply.status !== 503) || wait > 10) {
           const ms = Date.now() - started;
           if (stats) stats.ms += ms;
           const json = reply.ok && (budget || stats || observed) ? (await reply.clone().json().catch(() => null)) as {

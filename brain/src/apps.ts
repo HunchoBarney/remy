@@ -65,7 +65,7 @@ export interface Apps {
   find(task: string): Promise<string>;
   /** The app a tool belongs to, or undefined if there's no such tool. */
   appOf(tool: string): Promise<App | undefined>;
-  run(action: AppAction, signal?: AbortSignal): Promise<{ ok: boolean; text: string; data?: unknown }>;
+  run(action: AppAction, signal?: AbortSignal, gmailAccount?: string): Promise<{ ok: boolean; text: string; data?: unknown }>;
   /** Runs `tool` and returns its data alone, throwing on a failure: for reads the brain does itself, such as a scan. */
   execute?(tool: string, args: Record<string, unknown>): Promise<unknown>;
 }
@@ -551,9 +551,10 @@ export class ComposioApps implements Apps {
     return { slug, name: toolkit?.name ?? slug };
   }
 
-  async run(action: AppAction, signal?: AbortSignal): Promise<{ ok: boolean; text: string; data?: unknown }> {
+  async run(action: AppAction, signal?: AbortSignal, gmailAccount?: string): Promise<{ ok: boolean; text: string; data?: unknown }> {
     const done = await this.call<{ result_type: string; data?: unknown; error?: string | null; message?: string }>(
-      "POST", "/execute", { tool_slug: action.tool, arguments: action.arguments }, signal);
+      "POST", "/execute", { tool_slug: action.tool, arguments: action.arguments }, signal,
+      gmailAccount && action.tool.startsWith("GMAIL_") ? { app: "gmail", id: gmailAccount } : undefined);
     if (done.result_type !== "completed") return { ok: false, text: done.error ?? done.message ?? `The app answered ${done.result_type}.` };
     if ((done.data as { successful?: unknown } | undefined)?.successful === false) return { ok: false, text: JSON.stringify(done.data).slice(0, MAX_RESULT), data: done.data };
     return { ok: true, text: shown(done.data), data: done.data };

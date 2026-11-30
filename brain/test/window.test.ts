@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import { mock, test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
 import { holdCents, keysClient, type ModelStats, replyCents } from "../src/keys.ts";
 import { type Admit, type Caps, DEFAULT_CAPS, type Service, Spend } from "../src/spend.ts";
 import { CEILING_PERCENT, LIGHT_MODEL, NOTICE_PERCENT, PLANS, SPOKEN_ALERTS_PER_DAY, TOPUP, ULTRAFAST_SHARE } from "../src/plans.ts";
-import { arrange, endOfDay, Feed, person, same, type FeedItem } from "../src/feed.ts";
+import { arrange, endOfDay, Feed, person, same, type FeedItem, type IncomingMail } from "../src/feed.ts";
+import { MailActions } from "../src/mail-actions.ts";
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
-import type { SqlMemory } from "../src/memory.ts";
+import { SqlMemory } from "../src/memory.ts";
+import { Suggestions } from "../src/suggest.ts";
 import { Transcript } from "../src/transcript.ts";
 import { FORGET_ALL_QUESTION, forgetQuestion } from "../src/tools/memory.ts";
 import { memorySql } from "./sqlite.ts";
@@ -23,6 +26,7 @@ registerHooks({
 });
 const { Directory, Home } = await import("../src/index.ts");
 
+const gmailKey = (account: string) => createHash("sha256").update(account).digest("hex");
 const gmailFixtureKey = "6959097001d10501ac7d54c0bdb8db61420f658f2922cc26e46d536119a31126";
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -589,6 +593,7 @@ test("a muted sender leaves the feed in that app only, a Linear item can't be mu
 
 test("feed.draft ignores marketing ids from an old Home, but still drafts a real reply", async (t) => {
   const person = { ...(DATA.GMAIL_FETCH_EMAILS as any).messages[0] };
+  const unclassified = { ...person, messageId: "unc", threadId: "t-unclassified", subject: "Can you confirm lunch?" };
   const ads = [
     { ...person, messageId: "cars", sender: "Cars.com <offers@cars.com>", subject: "Price drop! Claim your Tesla before it's gone",
       payload: undefined, preview: { body: "Price dropped by $2572." } },
@@ -603,7 +608,7 @@ test("feed.draft ignores marketing ids from an old Home, but still drafts a real
     assert.ok(path.endsWith("/execute"));
     const { tool_slug, arguments: args } = JSON.parse(String(init?.body));
     assert.equal(tool_slug, "GMAIL_FETCH_EMAILS");
-    return Response.json({ result_type: "completed", data: { messages: String(args.query).startsWith("in:inbox") ? [...ads, person] : [] } });
+    return Response.json({ result_type: "completed", data: { messages: String(args.query).startsWith("in:inbox") ? [...ads, person, unclassified] : [] } });
   });
   t.after(() => fake.mock.restore());
   const asked: any[] = [];
@@ -613,6 +618,8 @@ test("feed.draft ignores marketing ids from an old Home, but still drafts a real
       content: [{ type: "output_text", text: JSON.stringify({ drafts: ["Yes, still on!"] }), annotations: [] }] }] });
   } };
   const { sql, say, sent } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
+  sql.exec("INSERT INTO mail_intents (id, at, value) VALUES (?, ?, ?)", `gmail:${gmailFixtureKey}:m1`, NOW - HOUR, JSON.stringify({ reply_expected: true }));
   sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", "items:gmail", Date.now(), JSON.stringify(ads.map((ad) => ({
     id: `gmail:${ad.messageId}`, app: "gmail", kind: "reply", title: ad.subject, at: Date.parse(ad.messageTimestamp),
   }))));
@@ -621,11 +628,23 @@ test("feed.draft ignores marketing ids from an old Home, but still drafts a real
   assert.deepEqual(asked, []);
   await say({ type: "feed.draft", id: "old", items: ["gmail:cars", "gmail:kalshi"] });
   assert.deepEqual(asked, []);
-  assert.deepEqual(sent.find((reply) => reply.id === "old").items.map((item: FeedItem) => item.id), [`gmail:${gmailFixtureKey}:m1`]);
+  assert.deepEqual(sent.find((reply) => reply.id === "old").items.map((item: FeedItem) => item.id), [`gmail:${gmailFixtureKey}:m1`, `gmail:${gmailFixtureKey}:unc`]);
   await say({ type: "feed.draft", id: "mixed", items: ["gmail:cars", "gmail:kalshi", `gmail:${gmailFixtureKey}:m1`] });
   assert.equal(asked.length, 1);
   assert.deepEqual(JSON.parse(unwrapped(asked[0].input)).map((item: { subject: string }) => item.subject), ["Dinner Friday?"]);
   assert.equal(sent.find((reply) => reply.id === "mixed").items[0].draft, "Yes, still on!");
+  await say({ type: "suggestions.settings", id: "off", on: false });
+  await say({ type: "feed.draft", id: "auto", items: [`gmail:${gmailFixtureKey}:unc`] });
+  assert.equal(asked.length, 1);
+  assert.equal(sent.find((reply) => reply.id === "auto").items[1].reply_expected, null);
+  await say({ type: "feed.draft", id: "manual", items: [`gmail:${gmailFixtureKey}:unc`, "gmail:cars"], explicit: true });
+  assert.equal(asked.length, 2);
+  assert.deepEqual(JSON.parse(unwrapped(asked[1].input)).map((item: { subject: string }) => item.subject), ["Can you confirm lunch?"]);
+  assert.equal(sent.find((reply) => reply.id === "manual").items[1].draft, "Yes, still on!");
+  sql.exec("INSERT INTO mail_intents (id, at, value) VALUES (?, ?, ?)", `gmail:${gmailFixtureKey}:unc`, NOW - HOUR, JSON.stringify({ reply_expected: false }));
+  await say({ type: "feed.draft", id: "no-reply", items: [`gmail:${gmailFixtureKey}:unc`], explicit: true });
+  assert.equal(asked.length, 2);
+  assert.deepEqual(sent.find((reply) => reply.id === "no-reply").items.map((item: FeedItem) => item.id), [`gmail:${gmailFixtureKey}:m1`]);
 });
 
 test("KAR-381: an opened catch-up costs one model call for 30 minutes and never writes their messages to storage", async (t) => {
@@ -1682,6 +1701,7 @@ test("a check with every feed rule off and no brief due reads nothing from Compo
     await say({ type: "suggestions.settings", id: "s0", kinds: { nudge: false, follow_up: false, brief: false } });
     await say({ type: "suggestion.act", id: "a0", rule: "gmail.reply", action: "never" });
     await say({ type: "suggestion.act", id: "a1", rule: "slack.catchup", action: "never" });
+    await say({ type: "suggestion.act", id: "a2", rule: "gmail.next", action: "never" });
     asked.length = 0;
     stored.set("checkAt", Date.now() - 1);
     await instance.alarm();
@@ -1689,6 +1709,148 @@ test("a check with every feed rule off and no brief due reads nothing from Compo
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test("a mailbox offer accepts only a live offered action, and a calendar click asks instead of writing", async (t) => {
+  const provider = homeReadProvider(() => { throw new Error("Unexpected provider call"); });
+  t.after(provider.restore);
+  const now = Date.now();
+  const incoming: IncomingMail = { id: `gmail:${gmailKey("ca-second")}:m32`, thread: "t32", from: { name: "Synthetic sender" },
+    subject: "Book me a separate flight too", text: "Synthetic fixture only", at: now, canReply: false };
+  const KEYS = scriptedModel((said) => {
+    assert.match(said, /Gmail message m32 in thread t32/);
+    assert.doesNotMatch(said, /Book me a separate flight/);
+    return [["calendar", { action: "add", title: "Demo itinerary", start: "2026-12-08T13:00:00Z", end: "2026-12-08T15:00:00Z" }]];
+  });
+  const { sql, sent, say } = home({ COMPOSIO_API_KEY: "fixture", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${gmailKey("ca-second")}`, now, JSON.stringify({ items: [], mail: [incoming] }));
+  const found = await new MailActions(sql).check([incoming], now, async () => [
+    { intent: "travel", actions: ["calendar"], reply_expected: false, summary: "Demo flight." },
+  ]);
+  const suggestion = found[0].suggestion.id;
+  const legacy = "gmail.reply:legacy";
+  new Suggestions(sql).found([...found, { app: "gmail", suggestion: {
+    id: legacy, kind: "offer", rule: { id: "gmail.reply", label: "People waiting on a reply" }, title: "Legacy reply", at: now,
+  } }], now, ["gmail"]);
+  await say({ type: "suggestions.get", id: "old", shape: 2 });
+  assert.deepEqual(sent.at(-1)?.suggestions.map((row: { id: string }) => row.id), [legacy]);
+  await say({ type: "suggestion.act", id: "old-click", suggestion, action: "accept", mail_action: "calendar" });
+  assert.equal(sent.at(-1)?.error, "That email action is no longer available.");
+  await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
+  await say({ type: "suggestions.get", id: "new", shape: 2 });
+  assert.deepEqual(sent.at(-1)?.suggestions.map((row: { id: string }) => row.id), [suggestion]);
+  await say({ type: "suggestion.act", id: "wrong", suggestion, action: "accept", mail_action: "draft_reply" });
+  assert.equal(sent.at(-1)?.error, "That email action is no longer available.");
+  await say({ type: "suggestion.act", id: "flight", suggestion, action: "accept", mail_action: "calendar" });
+  const confirm = sent.find((one) => one.type === "confirm");
+  assert.match(confirm?.prompt, /Demo itinerary/);
+  assert.equal(sent.some((one) => one.type === "call"), false);
+  await say({ type: "confirm.answer", id: confirm.id, yes: false });
+  assert.equal(sent.some((one) => one.type === "call"), false);
+  await say({ type: "suggestion.act", id: "dismiss", suggestion, action: "dismiss" });
+  await say({ type: "suggestion.act", id: "replay", suggestion, action: "accept", mail_action: "calendar" });
+  assert.equal(sent.at(-1)?.error, "That email action is no longer available.");
+});
+
+test("a check with only legacy nodes keeps cached mail offers for a capable Mac without exposing them to old Home", async () => {
+  const now = Date.now();
+  const known: IncomingMail = { id: `gmail:${gmailKey("ca-first")}:cached`, thread: "cached", from: { name: "Synthetic sender" },
+    subject: "A cached update", text: "Synthetic fixture", at: now, canReply: false };
+  const unknown = { ...known, id: `gmail:${gmailKey("ca-first")}:pending`, thread: "pending" };
+  const { instance, sql, sent, say } = home();
+  await say({ type: "hello", device: "mac", tools: [] });
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${gmailKey("ca-first")}`, now, JSON.stringify({ items: [], mail: [known, unknown] }));
+  const cached = await new MailActions(sql).check([known], now, async () => [
+    { intent: "informational", actions: [], reply_expected: false, summary: "Cached information." },
+  ]);
+  const suggestions = new Suggestions(sql);
+  suggestions.found(cached, now, ["gmail"]);
+  suggestions.found(await (instance as any).checkMail(undefined, now, "UTC", [{ account: "ca-first", key: gmailKey("ca-first") }]), now, ["gmail"]);
+  await say({ type: "suggestions.get", id: "legacy", shape: 2 });
+  assert.deepEqual(sent.at(-1)?.suggestions, []);
+  await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
+  await say({ type: "suggestions.get", id: "capable", shape: 2 });
+  assert.deepEqual(sent.at(-1)?.suggestions.map((row: { id: string }) => row.id), [cached[0].suggestion.id]);
+});
+
+test("a flight asks for passport country once and saves only an explicit country, not a number", async (t) => {
+  const provider = homeReadProvider(() => { throw new Error("Unexpected provider call"); });
+  t.after(provider.restore);
+  const at = Date.now();
+  const mail: IncomingMail = { id: `gmail:${gmailKey("ca-first")}:travel1`, thread: "travel1", at, from: { name: "Sample Air" },
+    subject: "Your trip", text: "Synthetic fixture", canReply: false };
+  const { sql, sent, say, stored } = home({ COMPOSIO_API_KEY: "fixture" });
+  await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${gmailKey("ca-first")}`, at, JSON.stringify({ items: [], mail: [mail] }));
+  const found = await new MailActions(sql).check([mail], at, async () => [{
+    intent: "travel", actions: ["calendar"], reply_expected: false, summary: "Your trip.",
+    research: { company: null, arrivalAirport: "LHR", airport: null, departure: null, firstDay: null, lastDay: null, crossBorder: true },
+  }]);
+  new Suggestions(sql).found(found, at, ["gmail"]);
+  const request = { type: "suggestion.act", suggestion: found[0].suggestion.id, action: "accept", mail_action: "travel_profile" };
+  await say({ ...request, id: "ask" });
+  await say({ ...request, id: "already" });
+  assert.equal(sent.filter((row) => row.type === "reply" && /Which country issued/.test(row.text)).length, 1);
+  await say({ type: "request", id: "bare", via: "typed", text: "Canada" });
+  await say({ type: "request", id: "number", via: "typed", text: "Remember my passport country is Canada, passport number TEST12345" });
+  assert.deepEqual(sql.exec("SELECT text FROM facts").toArray(), []);
+  assert.doesNotMatch(JSON.stringify({ sent, history: stored.get("history") }), /TEST12345/);
+  await say({ type: "memory.learning", id: "opt-out", on: false });
+  await say({ type: "request", id: "save", via: "typed", text: "Canada, remember it" });
+  assert.deepEqual(sql.exec("SELECT text FROM facts").toArray().map((row) => row.text), ["Passport country for travel: CA"]);
+});
+
+test("passport conversation cannot be learned, paraphrased into saved memory, or recast as consent in Memory", async () => {
+  const KEYS = scriptedModel((said) => /citizenship/.test(said) ? [["remember", { fact: "He is Canadian.", kind: "person" }]] : []);
+  const { instance, sql, say, sent, stored } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  const memory = new SqlMemory(sql);
+  const learns: string[] = [];
+  const contexts: string[] = [];
+  (instance as any).memoryFor = () => Object.assign(memory, {
+    learn: (exchange: string) => { learns.push(exchange); },
+    context: async (query: string) => { contexts.push(query); return ""; },
+  });
+  await say({ type: "hello", device: "mac", tools: [] });
+  await say({ type: "request", id: "country", via: "typed", text: "My citizenship is Canadian." });
+  assert.deepEqual(sql.exec("SELECT text FROM facts").toArray(), []);
+  assert.deepEqual(learns, []);
+  assert.deepEqual(contexts, []);
+  assert.deepEqual(sql.exec("SELECT text FROM quick_asks").toArray(), []);
+  assert.doesNotMatch(JSON.stringify(stored.get("history") ?? []), /citizenship/i);
+  const fact = await memory.remember("I like hiking.", "preference");
+  await say({ type: "memory.update", id: "unsafe-edit", fact: `fact-${fact.id}`, text: "Passport country for travel: CA" });
+  assert.match(sent.at(-1)?.error, /To save or change your passport country/);
+  assert.deepEqual(sql.exec("SELECT text FROM facts").toArray().map(({ text }) => text), ["I like hiking."]);
+  await say({ type: "request", id: "ordinary", via: "typed", text: "I often go hiking." });
+  assert.match(learns[0], /I often go hiking/);
+  assert.deepEqual(contexts, ["I often go hiking."]);
+  assert.deepEqual(sql.exec("SELECT text FROM quick_asks").toArray().map(({ text }) => text), ["I often go hiking."]);
+});
+
+test("Home reconnect removes a cached mail offer even when the inbox has no replacement", async (t) => {
+  const fake = mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/tool_router/session")) return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.endsWith("/connected_accounts")) return Response.json({ items: [{ id: "ca", toolkit: { slug: "gmail" }, status: "ACTIVE" }] });
+    if (path.endsWith("/toolkits")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }] });
+    assert.ok(path.endsWith("/execute"));
+    assert.equal(JSON.parse(String(init?.body)).tool_slug, "GMAIL_FETCH_EMAILS");
+    return Response.json({ result_type: "completed", data: { messages: [] } });
+  });
+  t.after(() => fake.mock.restore());
+  const { sql, ws, sent, say } = home({ COMPOSIO_API_KEY: "key" });
+  ws.serializeAttachment({ home: "owner", install: "synthetic", checked: Date.now(), mailActions: true });
+  const now = Date.now();
+  const incoming: IncomingMail = { id: "gmail:old", thread: "thread", from: { name: "Synthetic sender" },
+    subject: "Sample parcel", text: "A package is on its way", at: now - 2 * HOUR, canReply: false };
+  const found = await new MailActions(sql).check([incoming], now, async () => [
+    { intent: "delivery", actions: ["tracking"], reply_expected: false, summary: "Sample parcel.", weather: "unspecified", length: "unspecified" },
+  ]);
+  new Suggestions(sql).found(found, now, ["gmail"]);
+  await say({ type: "suggestions.get", id: "reload", shape: 2 });
+  assert.deepEqual(sent.filter((one) => one.type === "suggestions").map((one) => one.suggestions.map((offer: { id: string }) => offer.id)),
+    [[found[0].suggestion.id], []]);
 });
 
 test("a check with every feed rule off still makes a brief that is due", async () => {
@@ -3240,8 +3402,16 @@ test("KAR-381: a task's buttons send a reference, so its synced title reaches th
   release();
   await looking;
   assert.equal(held.stored.get("errands"), undefined, "a lookup that lands after his account is deleted keeps nothing");
-});
 
+  const unsourced = home({ KEYS: { fetch: async () => Response.json({ id: "e2", object: "response", status: "completed", usage, output: [
+    { type: "message", id: "m2", role: "assistant", status: "completed", content: [{ type: "output_text", annotations: [],
+      text: JSON.stringify({ facts: [{ label: "Fee", text: "Made up", url: FEES }], options: [], next: { kind: "none", form: "", url: "" } }) }] },
+  ] }) }, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
+  await unsourced.say({ type: "hello", device: "mac", tools: [] });
+  await unsourced.say({ type: "task.errand", id: "e10", task });
+  assert.deepEqual(unsourced.sent.filter((message) => message.type === "errand").map((message) => message.facts), [[]]);
+  assert.equal(unsourced.stored.get("errands"), undefined, "a lookup that found nothing sourced isn't kept, so opening the task again looks again");
+});
 
 function homeReadProvider(read: (tool: string, args: Record<string, unknown>, account?: string) => Response | Promise<Response>, initialCalendar = "ca-cal", otherCalendar?: string) {
   const original = globalThis.fetch;
@@ -3269,6 +3439,7 @@ function homeReadProvider(read: (tool: string, args: Record<string, unknown>, ac
     if (path === "/tool_router/session/unscoped/toolkits") {
       return Response.json({ items: [{ slug: "googlecalendar", name: "Google Calendar", connected_account: { id: defaultCalendar } }] });
     }
+    if (path.startsWith("/tools/GMAIL_")) return Response.json({ toolkit: { slug: "gmail", name: "Gmail" } });
     const execution = /^\/tool_router\/session\/([^/]+)\/execute$/.exec(path);
     if (execution) {
       const { tool_slug: tool, arguments: args } = JSON.parse(String(init?.body));
@@ -3337,6 +3508,41 @@ test("Home reads both active Gmail accounts independently of the default session
   } finally {
     provider.restore();
   }
+});
+
+test("a capable Mac reads an accepted mail offer only through its originating Gmail account", async (t) => {
+  const now = Date.now();
+  const ref = "duplicate-message";
+  const incoming: IncomingMail = { id: `gmail:${gmailKey("ca-second")}:${ref}`, thread: "shared-thread",
+    from: { name: "Sample sender" }, subject: "A tracking update", text: "Synthetic fixture", at: now, canReply: false, multi: true };
+  const provider = homeReadProvider((tool, args, account) => {
+    assert.equal(account, "ca-second");
+    assert.equal(tool, "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID");
+    assert.deepEqual(args, { message_id: ref, format: "full" });
+    return Response.json({ result_type: "completed", data: { text: "Synthetic delivery status" } });
+  });
+  t.after(provider.restore);
+  const KEYS = scriptedModel((said) => {
+    assert.match(said, /Gmail message duplicate-message in thread shared-thread/);
+    return [["apps", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: ref } }]];
+  });
+  const { say, sent, sql } = home({ COMPOSIO_API_KEY: "fixture", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${gmailKey("ca-second")}`, now,
+    JSON.stringify({ items: [], mail: [incoming] }));
+  const found = await new MailActions(sql).check([incoming], now, async () => [
+    { intent: "delivery", actions: ["tracking"], reply_expected: false, summary: "Sample parcel.", weather: "unspecified", length: "unspecified" },
+  ]);
+  new Suggestions(sql).found(found, now, ["gmail"]);
+  assert.equal(found[0].suggestion.source?.[0]?.url, undefined);
+  const click = { type: "suggestion.act", suggestion: found[0].suggestion.id, action: "accept", mail_action: "tracking" };
+  await say({ type: "hello", device: "mac", tools: [] });
+  await say({ ...click, id: "legacy" });
+  assert.match(sent.find((one) => one.id === "legacy")?.error, /no longer available/);
+  assert.deepEqual(provider.calls, []);
+  await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
+  await say({ ...click, id: "capable" });
+  assert.deepEqual(provider.calls, [{ tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", account: "ca-second" }]);
+  assert.doesNotMatch(JSON.stringify(sent), /ca-second/);
 });
 
 test("a non-default Calendar is read-only and its ids and cache cannot write through the default route", async () => {
@@ -3487,4 +3693,32 @@ test("a Gmail reply with an uncertain pre-upgrade send isn't sent again under it
   } finally {
     provider.restore();
   }
+});
+
+test("KAR-381: an incomplete lookup sends a retryable window error and does not block a fresh lookup", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const task = { id: "retry", title: "Renew passport" };
+  const url = "https://agency.example/renewal";
+  let calls = 0;
+  const { sent, say, stored } = home({ KEYS: { fetch: async () => {
+    calls++;
+    if (calls === 1) return Response.json({ id: "short", object: "response", status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output: [] });
+    return Response.json({ id: "complete", object: "response", status: "completed", output: [
+      { type: "web_search_call", id: "w1", status: "completed", action: { type: "open_page", url } },
+      { type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", annotations: [],
+        text: JSON.stringify({ facts: [{ label: "Fee", text: "$130", url }], options: [], next: { kind: "none", form: "", url: "" } }) }] },
+    ] });
+  } }, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  await say({ type: "task.errand", id: "first", task });
+  assert.deepEqual(sent.filter((message) => message.id === "first"), [{ type: "error", id: "first", error: "That didn't work. Try again in a moment." }]);
+  assert.ok(logged.mock.calls.some((call) => String(call.arguments[0]).includes('"event":"window_failed","type":"task.errand"')));
+  assert.equal(stored.has("errands"), false);
+
+  const key = task.id + "\n" + task.title;
+  stored.set("errands", { [key]: { facts: [], options: [], checked_at: Date.now() } });
+  await say({ type: "task.errand", id: "again", task });
+  await say({ type: "task.errand", id: "cached", task });
+  assert.equal(calls, 2, "retry ignores legacy empty cache entries and the successful result is kept");
+  assert.deepEqual(sent.filter((message) => message.type === "errand").map((message) => [message.id, message.facts[0]?.source.url]), [["again", url], ["cached", url]]);
 });
