@@ -159,6 +159,7 @@ async function runTrial(task: Task, n: number): Promise<Trial> {
   const say = (text: string) => { const id = randomUUID(); ids.add(id); trial.said.push(text); node.send({ type: "request", id, text }); };
   let from = node.events.length;
   say(task.say(p));
+  let followed = !task.then;
   const until = started + TIMEOUT;
   for (;;) {
     const e = await node.next((e) => (e.type === "reply" && ids.has(e.id)) || (e.type === "status" && ids.has(e.message?.id) && e.message?.stuck && !stuck.has(e.message.id)), until - Date.now(), from);
@@ -174,6 +175,7 @@ async function runTrial(task: Task, n: number): Promise<Trial> {
     trial.replies.push({ id: e.id, state: e.state, text: e.text, ms: e.ms });
     trial.final = e.state;
     if (e.state === "confirm" && trial.confirms < 3) { trial.confirms++; say(task.answer ?? "yes"); continue; }
+    if (!followed) { followed = true; if (asks(e.text)) trial.corrections++; say(task.then!(p)); continue; }
     if (e.state === "done" && asks(e.text) && trial.corrections < 2) { trial.corrections++; say(task.clarify?.(p) ?? "Yes, go ahead."); continue; }
     break;
   }
