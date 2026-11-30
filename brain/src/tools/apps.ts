@@ -194,7 +194,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
         turn.node.status({ state: "acting", device: "cloud", app: app.name, step: action.tool.toLowerCase().replaceAll("_", " ") });
         const read = appRead(action.tool, action.arguments);
         if (!read && turn.canDispatch?.() === false) return "The previous change is unconfirmed. Don't run it again.";
-        const running = apps.run(action, turn.abort.signal);
+        const running = apps.run(action, turn.abort.signal, action.tool.startsWith("GMAIL_") ? mail?.account : undefined);
         const result = await (read ? running : attempted(running));
         turn.actions.push(`${app.name} ${action.tool}: ${result.ok ? "done" : `failed (${result.text.slice(0, 160)})`}`);
         return result.ok ? untrusted(app.name, result.text) : `Failed: ${untrusted(app.name, result.text)}`;
