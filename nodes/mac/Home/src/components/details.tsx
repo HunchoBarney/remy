@@ -86,7 +86,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
   const text = replyEdits[item.id] ?? (replyExpected ? item.draft : undefined) ?? ""
   const target = `feed-${item.id}`
   const draftTarget = `draft-${item.id}`
-  const detailError = item.app === "gmail" && errors[feedDetailTarget(item.id)]
+  const detailError = errors[feedDetailTarget(item.id)]
   const unavailable = Boolean(unavailableFeedDetails[item.id])
   const canLoadDetail = features.includes("feed.detail")
   const sending = writing[target]
@@ -164,8 +164,8 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
       }
     >
       <InlineError
-        message={unavailable ? "This email is no longer available" : detailError ? "Gmail couldn’t load this email" : undefined}
-        onRetry={!unavailable && detailError ? () => client.loadFeedDetail(item.id) : undefined}
+        message={unavailable ? "This email is no longer available" : detailError ? (item.app === "gmail" ? "Gmail couldn’t load this email" : "Couldn’t load these details") : undefined}
+        onRetry={!unavailable && canLoadDetail && detailError ? () => client.loadFeedDetail(item.id) : undefined}
       />
       <Conversation messages={messages} />
       {replyable && (

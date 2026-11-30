@@ -159,6 +159,20 @@ describe("RemyClient", () => {
     expect(client.state.feed).toEqual([{ ...selected, thread }])
   })
 
+  it("keeps a Slack detail failure separate from actions on the conversation", () => {
+    const { client, push, outbound } = harness()
+    const selected: FeedItem = { id: "slack:1", app: "slack", at: 1, title: "Slack message", kind: "mention" }
+    push({ type: "feed", items: [selected] })
+    client.loadFeedDetail(selected.id)
+    const first = outbound.at(-1)!
+    push({ type: "error", id: first.id, error: "That didn't work. Try again in a moment." })
+    expect(client.state.errors).toEqual({ "feed-detail-slack:1": "That didn't work. Try again in a moment." })
+    client.loadFeedDetail(selected.id)
+    expect(outbound.at(-1)).toMatchObject({ type: "feed.detail", item: selected.id })
+    expect(outbound.at(-1)!.id).not.toBe(first.id)
+    expect(client.state.errors).toEqual({})
+  })
+
   it("refreshes the feed without retrying or reopening an explicitly unavailable email", () => {
     const { client, push, outbound } = harness()
     const selected = { ...reply("gmail:work:1"), url: "https://mail.google.com/", snippet: "Last known snippet" }
