@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
 from urllib.parse import urlsplit
 
@@ -47,6 +47,7 @@ class Ask:
     # The kind for another device's request, when it differs: account and permission presses are "pay"
     # there, so the brain keeps them refused until the requester's biometric yes exists.
     remote_kind: str = ""
+    explicit_payment: bool = False
 
 
 Decision = Allow | Deny | Ask
@@ -120,7 +121,7 @@ def brain_kind(consequence: str) -> str:
 
 def consequence_ask(kind: str, label: str) -> Ask:
     return Ask(question(kind, label), kind=brain_kind(kind),
-               remote_kind="pay" if kind in ("account", "permission") else "")
+               remote_kind="pay" if kind in ("account", "permission") else "", explicit_payment=kind == "pay")
 
 
 def web_split(url: str):
@@ -579,7 +580,7 @@ def or_unnamed(decision: Decision, name: str, control_type: str, window: WindowI
     if isinstance(decision, Deny) or not unnamed(name, control_type, window):
         return decision
     if isinstance(decision, Ask):
-        return Ask(decision.question, runs="unnamed", kind=decision.kind, remote_kind=decision.remote_kind)
+        return replace(decision, runs="unnamed")
     return Ask(unnamed_question(name), runs="unnamed", kind="pay")
 
 

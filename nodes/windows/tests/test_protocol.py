@@ -104,7 +104,7 @@ def test_asking_then_no_is_declined():
 def test_cancel_closes_the_prompt_and_sends_nothing():
     async def body():
         desktop = FakeDesktop()
-        desktop.label = "Buy now"
+        desktop.label = "Send"
         async with session("hold", desktop) as (brain, node, surface, _):
             call_id = await brain.call("computer", {"action": {"type": "click", "x": 10, "y": 10}})
             await brain.asking(call_id)
