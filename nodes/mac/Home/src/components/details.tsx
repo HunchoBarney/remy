@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { CalEvent, FeedItem, Suggestion, Task } from "@/bridge/types"
-import { clock as timeOf, dayLabel, until } from "@/lib/format"
+import { clock as timeOf, dayLabel, taskDeadline, until } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { href } from "@/lib/calendar-adapt"
 import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
@@ -247,7 +247,7 @@ function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View
   const list = tasks?.lists.find((l) => l.id === task.list)
   const app = taskApps[list?.source ?? "remy"] ?? list?.source ?? "Tasks"
   const now = clock()
-  const due = task.due === undefined ? undefined : `${dayLabel(task.due, now)}${task.due_all_day ? "" : `, ${timeOf(task.due)}`}`
+  const due = taskDeadline(task.due, task.due_all_day, now)
   const subtasks = task.subtasks ?? []
   return (
     <DetailCard
@@ -260,7 +260,7 @@ function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View
       footer={
         <>
           <Button size="sm" className="rounded-full px-3.5" onClick={() => { client.completeTask(task.id, !task.done); if (!task.done) close() }}><Check /> {task.done ? "Mark not done" : "Complete"}</Button>
-          {!task.done && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => { client.ask(`Help me get this done: ${task.title}${due ? ` (${task.due! < now ? "it was due" : "due"} ${due.replace(/^(Yesterday|Today|Tomorrow)/, (d) => d.toLowerCase())})` : ""}`); close(); go("chat") }}>Help with this</Button>}
+          {!task.done && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => { client.ask(`Help me get this done: ${task.title}${due ? ` (${due.context})` : ""}`); close(); go("chat") }}>Help with this</Button>}
           {task.url && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => client.send({ type: "open", target: task.url! })}>Open in {app} <ArrowUpRight /></Button>}
         </>
       }
@@ -269,7 +269,7 @@ function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View
           <>
             {(due || task.priority) && (
               <div className="divide-y">
-                {due && <Fact label="Due"><span className={cn("tabular", !task.done && task.due! < now && "text-coral")}>{due}</span></Fact>}
+                {due && <Fact label="Due"><span className={cn("tabular", !task.done && due.overdue && "text-coral")}>{due.label}</span></Fact>}
                 {task.priority && <Fact label="Priority"><span className="capitalize">{task.priority}</span></Fact>}
               </div>
             )}
