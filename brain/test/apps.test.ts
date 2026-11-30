@@ -68,6 +68,19 @@ test("KAR-353: actual personal plan edits and completions don't ask, but reachin
   assert.equal(asksFirst("TODOIST_CLOSE_TASK_V1", { task_id: "task" }), false);
 });
 
+test("KAR-353: named task destinations ask, but the default inbox and list don't", () => {
+  assert.equal(asksFirst("ASANA_CREATE_A_TASK", { data: { name: "Plan", projects: ["project"] } }), true);
+  assert.equal(asksFirst("ASANA_CREATE_A_TASK", { data: { name: "Plan", workspace: "workspace" } }), true);
+  assert.equal(asksFirst("ASANA_UPDATE_A_TASK", { data: { memberships: [{ section: "section" }] } }), true);
+  assert.equal(asksFirst("TODOIST_CREATE_TASK", { content: "Plan", project_id: "project" }), true);
+  assert.equal(asksFirst("TODOIST_UPDATE_TASK", { task_id: "task", sectionId: "section" }), true);
+  assert.equal(asksFirst("TODOIST_CREATE_TASK", { content: "Plan", parent_id: "parent" }), true);
+  assert.equal(asksFirst("TODOIST_CREATE_TASK", { content: "Personal task" }), false);
+  assert.equal(asksFirst("GOOGLETASKS_INSERT_TASK", { tasklist_id: "named-list", title: "Plan" }), true);
+  assert.equal(asksFirst("GOOGLETASKS_INSERT_TASK", { tasklist_id: "@default", task_parent: "parent", title: "Plan" }), true);
+  assert.equal(asksFirst("GOOGLETASKS_INSERT_TASK", { tasklist_id: "@default", title: "Personal task" }), false);
+});
+
 test("the consent question names the app, the action and every detail, who it reaches first", () => {
   const gmail = { slug: "gmail", name: "Gmail" };
   assert.equal(question({ tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com", subject: "Dinner", body: "See you\nat 7", is_html: false, extra: { a: 1 } } }, gmail),

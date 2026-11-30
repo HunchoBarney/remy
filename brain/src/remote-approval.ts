@@ -123,8 +123,8 @@ const OUTLOOK_EVENT_EDIT = /^OUTLOOK(?=.*_(?:PATCH|UPDATE)(?:_|$))(?=.*_EVENT(?:
 const GITHUB_REPO_WRITE = /^GITHUB(?=.*_(?:CREATE|UPDATE|PATCH|EDIT)(?:_|$))(?=.*_REPO(?:SITORY)?(?:_|$))_/i;
 const CREATE_SHARING_LINK = /^(?:ONE_DRIVE|EGNYTE)_CREATE_LINK$/i;
 const EFFECT_FIELD = /^(action|effect|operation|state|state_id|status|status_id|intent)$/i;
-const SPOKEN_EFFECT = /(^|_)(SEND|REPLY|POST|FORWARD|PUBLISH|TWEET|RETWEET|COMMENT)(_|$)/i;
-const EDIT_EFFECT = /(^|_)(EDIT|EDITS|UPDATE|UPDATES|PATCH|MODIFY|CHANGE|REPLACE|RENAME|RESCHEDULE)(_|$)/i;
+const SEND_VERB = /^[A-Z0-9]+_(?:SEND|REPLY|POST|FORWARD|PUBLISH|TWEET|RETWEET)(?:_|$)/i;
+const CREATE_SEND = /^[A-Z0-9]+_CREATE_(?:AN?_)?(?:MESSAGE|POST|TWEET|REPLY|(?:(?:ISSUE|COMMIT|DISCUSSION|PULL_REQUEST(?:_REVIEW)?)_)?COMMENT)$/i;
 const protectedEffect = (name: string) => TAP_EFFECT.test(name) || PAY_TOOL.test(name);
 
 export function tapEffect(tool: string, args: Record<string, unknown>): boolean {
@@ -152,8 +152,7 @@ export function tapEffect(tool: string, args: Record<string, unknown>): boolean 
 
 export function remoteSendEffect(tool: string): boolean {
   const name = slug(tool);
-  return cloudLabel(tool) === "send" && (SPOKEN_EFFECT.test(name) || name === "DISCORDBOT_CREATE_MESSAGE")
-    && !EDIT_EFFECT.test(name);
+  return cloudLabel(tool) === "send" && (SEND_VERB.test(name) || CREATE_SEND.test(name));
 }
 
 export function remoteSpoken(step: RemoteStep): boolean {

@@ -6,7 +6,7 @@ import { ApprovalKeys, actionHash } from "../src/approval-keys.ts";
 import { REMY_UNDO, runBulk } from "../src/bulk.ts";
 import { Undos } from "../src/calendar.ts";
 import { DeviceKeys } from "../src/device-keys.ts";
-import { pays, remoteConfirm, remoteYes, tapEffect, type RemoteFields, type RemoteStep } from "../src/remote-approval.ts";
+import { pays, remoteConfirm, remoteSendEffect, remoteYes, tapEffect, type RemoteFields, type RemoteStep } from "../src/remote-approval.ts";
 import { RemoteUsage } from "../src/remote-usage.ts";
 import { bare, deviceNote, deviceOf, named, prefixed } from "../src/devices.ts";
 import { sha256 } from "../src/homes.ts";
@@ -721,6 +721,18 @@ test("KAR-353: a final Mac-local voice yes can approve a cloud send without quie
   assert.match(outputs(bodies.at(-1)).get("y1")!, /Cloud apps aren't available/);
 });
 
+test("KAR-353: named sends describe the action, not its target", () => {
+  for (const tool of [
+    "GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD", "GMAIL_FORWARD_MESSAGE", "SLACK_SEND_MESSAGE",
+    "GITHUB_CREATE_AN_ISSUE_COMMENT", "GITHUB_CREATE_A_COMMIT_COMMENT", "DISCORDBOT_CREATE_MESSAGE",
+  ]) assert.equal(remoteSendEffect(tool), true, tool);
+  for (const tool of [
+    "GITHUB_CREATE_REACTION_FOR_AN_ISSUE_COMMENT", "GITHUB_UPDATE_AN_ISSUE_COMMENT", "GITHUB_UPDATE_A_REVIEW_COMMENT_FOR_A_PULL_REQUEST",
+    "SLACK_UPDATES_A_SLACK_MESSAGE", "DISCORDBOT_EDIT_MESSAGE", "GMAIL_CREATE_EMAIL_DRAFT",
+    "FIXTURE_CREATE_LABEL_FOR_A_MESSAGE", "FIXTURE_CREATE_WEBHOOK_POST", "FIXTURE_CREATE_REACTION_COMMENT",
+  ]) assert.equal(remoteSendEffect(tool), false, tool);
+});
+
 for (const [tool, roleMention, needsQuiet, route, grouped] of [
   ["GMAIL_SEND_EMAIL", false, false, "request", false],
   ["GMAIL_SEND_EMAIL", false, false, "confirm.answer", false],
@@ -732,17 +744,29 @@ for (const [tool, roleMention, needsQuiet, route, grouped] of [
   ["GITHUB_UPDATE_AN_ISSUE", false, true, "confirm.answer", false],
   ["SLACK_SEND_MESSAGE", false, false, "request", true],
   ["GITHUB_UPDATE_AN_ISSUE", false, true, "confirm.answer", true],
-] as const) test(`KAR-353: ${tool}${roleMention ? " with allowed role mentions" : ""}${grouped ? " bulk" : ""} runs after ${needsQuiet ? "a quiet" : "a non-quiet"} final yes via ${route}`, async () => {
-  const discord = tool.startsWith("DISCORDBOT_");
-  const gmail = tool === "GMAIL_SEND_EMAIL";
-  const github = tool === "GITHUB_UPDATE_AN_ISSUE";
-  const toolkit = discord ? { slug: "discordbot", name: "Discord" } : gmail ? { slug: "gmail", name: "Gmail" }
-    : github ? { slug: "github", name: "GitHub" } : { slug: "slack", name: "Slack" };
-  const args = discord ? { channel_id: "fixture-channel", content: "hello", ...(roleMention ? { allowed_mentions: { roles: ["fixture-role"] } } : {}) }
-    : gmail ? { recipient_email: "fixture@example.com", subject: "Fixture", body: "Hello" }
-      : github ? { owner: "fixture-owner", repo: "fixture-repo", issue_number: 1, title: "Updated fixture title" }
-        : tool === "SLACK_SEND_MESSAGE" ? { channel: "fixture-channel", markdown_text: "Hello" }
-          : { channel: "fixture-channel", ts: "1.0", text: "edited" };
+  ["GITHUB_CREATE_REACTION_FOR_AN_ISSUE_COMMENT", false, true, "request", false],
+  ["GITHUB_CREATE_REACTION_FOR_AN_ISSUE_COMMENT", false, true, "confirm.answer", false],
+  ["GITHUB_CREATE_AN_ISSUE_COMMENT", false, false, "request", false],
+  ["ASANA_CREATE_A_TASK", false, true, "confirm.answer", false],
+  ["TODOIST_CREATE_TASK", false, true, "request", false],
+  ["TODOIST_CREATE_TASK", false, false, "direct", false],
+] as const) test(`KAR-353: ${tool}${roleMention ? " with allowed role mentions" : ""}${grouped ? " bulk" : ""} runs ${route === "direct"
+  ? "in the personal inbox without a question" : `after ${needsQuiet ? "a quiet" : "a non-quiet"} final yes via ${route}`}`, async () => {
+  const slug = tool.split("_")[0].toLowerCase();
+  const toolkit = { slug, name: slug };
+  const repo = { owner: "fixture-owner", repo: "fixture-repo" };
+  const args = {
+    GMAIL_SEND_EMAIL: { recipient_email: "fixture@example.com", subject: "Fixture", body: "Hello" },
+    SLACK_SEND_MESSAGE: { channel: "fixture-channel", markdown_text: "Hello" },
+    SLACK_UPDATES_A_SLACK_MESSAGE: { channel: "fixture-channel", ts: "1.0", text: "edited" },
+    DISCORDBOT_CREATE_MESSAGE: { channel_id: "fixture-channel", content: "hello", ...(roleMention ? { allowed_mentions: { roles: ["fixture-role"] } } : {}) },
+    GITHUB_UPDATE_AN_ISSUE: { ...repo, issue_number: 1, title: "Updated fixture title" },
+    GITHUB_CREATE_REACTION_FOR_AN_ISSUE_COMMENT: { ...repo, comment_id: 2, content: "+1" },
+    GITHUB_CREATE_AN_ISSUE_COMMENT: { ...repo, issue_number: 1, body: "Fixture comment" },
+    ASANA_CREATE_A_TASK: { data: { name: "Fixture task", projects: ["project-fixture"] } },
+    TODOIST_CREATE_TASK: { content: "Fixture task", ...(route === "direct" ? {} : { project_id: "project-fixture" }) },
+  }[tool];
+  const github = slug === "github";
   const idArg = github ? "issue_number" : "channel";
   const ids = github ? [1, 2] : ["fixture-channel", "another-fixture-channel"];
   const original = globalThis.fetch;
@@ -760,7 +784,7 @@ for (const [tool, roleMention, needsQuiet, route, grouped] of [
   }) as typeof fetch;
   try {
     const { tell, settled, connect, directory } = home((body) => {
-      if (outputs(body).has("approved")) return [say("Posted.")];
+      if (outputs(body).has("approved") || outputs(body).has("post")) return [say("Done.")];
       if (JSON.stringify(body.input.at(-1)).includes("Yes, go ahead")) return [call("approved", "confirm_pending", {})];
       return [call("post", "apps", { tool, arguments: args, ...(grouped
         ? { action: "bulk", id_arg: idArg, ids, noun: "items", verb: "updated" } : { action: "run" }) })];
@@ -771,6 +795,11 @@ for (const [tool, roleMention, needsQuiet, route, grouped] of [
     await tell(mac, { type: "request", id: "connector-run", text: `Run the fixture action in ${toolkit.name}`, via: "voice", quiet: true, final: true });
     await settled();
     const cards = mac.sent.filter((message) => message.type === "confirm");
+    if (route === "direct") {
+      assert.deepEqual(cards, []);
+      assert.deepEqual(executed, [{ tool_slug: tool, arguments: args }]);
+      return;
+    }
     assert.equal(cards.length, 1);
     const [card] = cards;
     assert.deepEqual(executed, []);
@@ -787,7 +816,7 @@ for (const [tool, roleMention, needsQuiet, route, grouped] of [
     }
     assert.deepEqual(executed, grouped ? ids.map((id) => ({ tool_slug: tool, arguments: { ...args, [idArg]: id } }))
       : [{ tool_slug: tool, arguments: args }]);
-    if (route === "request") assert.equal(replies(mac).at(-1).text, "Posted.");
+    if (route === "request") assert.equal(replies(mac).at(-1).text, "Done.");
   } finally {
     globalThis.fetch = original;
   }

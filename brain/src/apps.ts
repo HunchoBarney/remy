@@ -238,7 +238,9 @@ const GRAPHQL = /_(MUTATION|GRAPHQL)(_|$)/;
  * tool elsewhere may change things or fetch a URL (JARA-139-13).
  */
 const READ_APPS = new Set(["GMAIL", "GOOGLECALENDAR", "SLACK", "NOTION", "LINEAR", "GITHUB", "GOOGLEDRIVE", "TODOIST", "SPOTIFY", "OUTLOOK", "ASANA", "GOOGLETASKS"]);
-const PERSONAL_PLAN = /^(GOOGLECALENDAR_(CREATE_EVENT|PATCH_EVENT)|OUTLOOK_(CALENDAR_CREATE_EVENT|UPDATE_CALENDAR_EVENT)|GOOGLETASKS_(INSERT|PATCH)_TASK|TODOIST_(CREATE_TASK|UPDATE_TASK|CLOSE_TASK_V1|REOPEN_TASK2)|ASANA_(CREATE_TASK|CREATE_A_TASK|UPDATE_A_TASK))$/;
+const PERSONAL_CALENDAR = /^(GOOGLECALENDAR_(CREATE_EVENT|PATCH_EVENT)|OUTLOOK_(CALENDAR_CREATE_EVENT|UPDATE_CALENDAR_EVENT))$/;
+const PERSONAL_TASK = /^(GOOGLETASKS_(INSERT|PATCH)_TASK|TODOIST_(CREATE_TASK|UPDATE_TASK|CLOSE_TASK_V1|REOPEN_TASK2)|ASANA_(CREATE_TASK|CREATE_A_TASK|UPDATE_A_TASK))$/;
+const TASK_DESTINATION = /^(?:(?:project|section|workspace|team|task_?list|list|(?:task_?)?parent)(?:s|_?(?:ids?|gids?))?|memberships?)$/i;
 const REACHES_OTHERS = /attendees?|participants?|guests?|invitees?|recipients?|followers?|collaborators?|assignees?|send_?updates|send_?notifications/i;
 
 export function appRead(tool: string, args: Record<string, unknown> = {}): boolean {
@@ -251,13 +253,16 @@ export function appRead(tool: string, args: Record<string, unknown> = {}): boole
 }
 
 export function asksFirst(tool: string, args: Record<string, unknown> = {}): boolean {
-  if (PERSONAL_PLAN.test(tool)) {
+  const task = PERSONAL_TASK.test(tool);
+  if (task || PERSONAL_CALENDAR.test(tool)) {
     if (tapEffect(tool, args)) return true;
     const nested = [args];
     while (nested.length) {
       for (const [key, value] of Object.entries(nested.pop()!)) {
         if (/^(assignee|assignee_?id|user_?id)$/i.test(key) && value === "me") continue;
         if (/^(user_?id|rsvp_?response|deleted|cancelled|canceled|send_?response)$/i.test(key) && value != null && value !== false) return true;
+        if (task && TASK_DESTINATION.test(key) && value != null && value !== "" && !(Array.isArray(value) && !value.length)
+          && !(tool.startsWith("GOOGLETASKS_") && /^task_?list(?:_?id)?$/i.test(key) && value === "@default")) return true;
         if (REACHES_OTHERS.test(key) && value != null && value !== false && value !== "none" && !(Array.isArray(value) && !value.length)) return true;
         if (value && typeof value === "object") nested.push(value as Record<string, unknown>);
       }
