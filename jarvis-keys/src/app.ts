@@ -69,6 +69,7 @@ const RESPONSES_FIELDS_ALLOWED = new Set([
  * interpreter, MCP, shell, image generation) are refused.
  */
 const RESPONSES_TOOL_TYPES = new Set(["function", "computer", "web_search"]);
+const RESPONSES_BLOCKED_INPUT_TYPES = new Set(["additional_tools", "tool_search_output", "compaction", "item_reference"]);
 const MAX_RESPONSES_TOOLS = 128;
 const RESPONSES_TOOL_CHOICES = new Set(["auto", "none", "required"]);
 /** With `store: false` forced, reasoning carries over between turns only encrypted. */
@@ -221,6 +222,10 @@ function refusedResponsesField(request: Record<string, unknown>): string | undef
   const field = Object.keys(request).find((name) => !RESPONSES_FIELDS_ALLOWED.has(name));
   if (field) return `\`${field}\` isn't allowed.`;
   if (request.stream !== undefined && request.stream !== false) return "`stream` isn't allowed.";
+  if (Array.isArray(request.input) && request.input.some((item) => RESPONSES_BLOCKED_INPUT_TYPES.has(item?.type)
+    || (typeof item?.id === "string" && item.type === undefined && item.role === undefined))) {
+    return "Declare tools in `tools`. Inline tools, compaction and stored item references aren't allowed.";
+  }
   const offered = (tool: unknown) => typeof (tool as { type?: unknown } | null)?.type === "string"
     && RESPONSES_TOOL_TYPES.has((tool as { type: string }).type);
   const { tools, tool_choice: choice, parallel_tool_calls: parallel, include } = request;
@@ -260,11 +265,10 @@ function tokens(value: unknown): number {
 }
 
 /**
- * The most input tokens a Responses request can be billed for in one pass.
- * A token is at least a byte of text, so the body's size bounds all but
- * images and files. An image counts by its PNG size in patches instead of
- * its base64, or as the patch limit when that size can't be read; a file can
- * expand past its bytes, so it counts as the whole context.
+ * Estimates the initial pass from the body's byte size and framing. An
+ * image counts by its PNG size in patches instead of its base64, or as the
+ * patch limit when that size can't be read. A file counts as the whole
+ * input window. This does not count provider-rendered input directly.
  */
 function inputTokens(input: unknown, bytes: number): number {
   const { maxInputTokens, overheadTokens } = RESPONSES_BOUNDS;
@@ -315,8 +319,18 @@ function writesLongCache(request: Record<string, unknown>): boolean {
   return visit(request.input);
 }
 
-const searchesWeb = (request: Record<string, unknown>) =>
-  Array.isArray(request.tools) && request.tools.some((tool) => (tool as { type?: unknown } | null)?.type === "web_search");
+function webSearchContentAllowance(request: Record<string, unknown>): number {
+  if (!Array.isArray(request.tools)) return 0;
+  let allowance = 0;
+  for (const tool of request.tools) {
+    if (tool.type !== "web_search") continue;
+    if (tool.search_context_size === "high" || tool.return_token_budget === "unlimited") {
+      return RESPONSES_BOUNDS.webSearchWindowTokens;
+    }
+    allowance = RESPONSES_BOUNDS.webSearchContentTokens;
+  }
+  return allowance;
+}
 
 /**
  * The HTTP surface. Installs register for an opaque token, then open
@@ -686,6 +700,9 @@ export function createApp(deps: Deps) {
         await next();
       } finally {
         const spentCents = c.get("spentCents");
+        if (route === "responses" && spentCents > reserveCents) {
+          console.warn(JSON.stringify({ event: "responses_reserve_overshoot", reserveCents, spentCents }));
+        }
         const settlement = slot ? { slot: slot.id } : { reservationID: id, spentCents, returnedResponse: c.get("returnedResponse") };
         if (!(await retryBookkeeping(() => deps.settle ? deps.settle(settlement) : ledger.settle(settlement)))) {
           console.warn(JSON.stringify({ event: "reservation_settlement_unresolved", route, reservationID: id, spentCents }));
@@ -817,15 +834,18 @@ export function createApp(deps: Deps) {
     Math.min(tokens(request.max_output_tokens) || config.maxOutputTokens, config.maxOutputTokens);
 
   /**
-   * Responses calls reserve their worst case at their requested
+   * Responses calls reserve estimated costs at their requested
    * `service_tier`'s multiple of the model's Standard price (the highest
    * known tier for auto, explicit Standard when omitted): every input
    * token the body can be billed for (see `inputTokens`) as a cache write,
    * at the 12-hour rate when the request can write one and the 30-minute
    * rate otherwise (both above the plain input price), the capped
-   * `max_output_tokens`, and with web search, each search's fee, its content
-   * and another pass over the input. The total possible input determines the
-   * context price, then settlement uses OpenAI's reported input and tier.
+   * `max_output_tokens`, and with web search, each allowed search's fee and
+   * a follow-up pass carrying earlier results and up to the output budget.
+   * Each pass selects its own context rate; the shared output budget uses the
+   * highest of those rates. Settlement uses OpenAI's reported total input
+   * and tier, so it can reach the long rate even if every estimated pass
+   * stayed below the cutoff.
    * The hold is never less than RESPONSES_RESERVE_CENTS at its tier multiple.
    * The body and reserve multiplier are kept for the route.
    */
@@ -846,17 +866,27 @@ export function createApp(deps: Deps) {
       ? Math.max(...Object.keys(SERVICE_TIER_MULTIPLIERS).map((tier) => serviceTierMultiplier(tier, reservedAt) ?? 1))
       : serviceTierMultiplier(serviceTier, reservedAt) ?? 1;
     const floor = config.prices.responsesReserveCents * reservedMultiplier;
-    const searches = searchesWeb(request) ? RESPONSES_BOUNDS.webSearchCalls : 0;
+    const searchContent = webSearchContentAllowance(request);
+    const searches = searchContent ? (request.max_tool_calls as number | undefined) ?? RESPONSES_BOUNDS.webSearchCalls : 0;
     const bytes = (await c.req.arrayBuffer()).byteLength;
-    const pass = Math.min(inputTokens(request.input, bytes) + searches * RESPONSES_BOUNDS.webSearchContentTokens,
-      RESPONSES_BOUNDS.maxInputTokens);
-    const billableInput = (searches + 1) * pass;
-    const price = responsesContextPrice(model, config.prices.responses[model], billableInput);
+    const initialInput = inputTokens(request.input, bytes);
+    const output = outputTokens(request);
+    const base = config.prices.responses[model];
+    let inputCost = 0;
+    let outputRate = base.output;
+    for (let pass = 0; pass <= searches; pass++) {
+      const input = pass === 0 ? initialInput
+        : Math.min(initialInput + pass * searchContent + output, RESPONSES_BOUNDS.maxInputTokens);
+      const price = responsesContextPrice(model, base, input);
+      inputCost += input * price.input;
+      outputRate = price.output;
+    }
     const write = CACHE_WRITE_MULTIPLIERS[writesLongCache(request) ? "12h" : "30m"];
-    const worst = reservedMultiplier * (billableInput * price.input * write + outputTokens(request) * price.output) / 1e6
+    const estimatedCents = reservedMultiplier * (inputCost * write + output * outputRate) / 1e6
       + searches * config.prices.webSearchCallCents;
+    if (searches) request.max_tool_calls = searches;
     c.set("responses", { request: { ...request, model, service_tier: serviceTier }, reservedMultiplier });
-    return { reserveCents: Math.max(floor, worst), comparisonHash: comparisonID === undefined ? undefined : await sha256Hex(comparisonID) };
+    return { reserveCents: Math.max(floor, estimatedCents), comparisonHash: comparisonID === undefined ? undefined : await sha256Hex(comparisonID) };
   };
 
   app.post("/v1/responses", admitted("responses", prepareResponses), async (c) => {
@@ -865,7 +895,6 @@ export function createApp(deps: Deps) {
     delete request.user;
     request.safety_identifier = await sha256Hex(c.get("installID"));
     request.max_output_tokens = outputTokens(request);
-    if (request.max_tool_calls === undefined && searchesWeb(request)) request.max_tool_calls = RESPONSES_BOUNDS.webSearchCalls;
 
     const reply = await upstream(`${config.openAIBaseURL}/v1/responses`, {
       method: "POST",

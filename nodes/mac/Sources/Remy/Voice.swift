@@ -320,7 +320,7 @@ final class Voice {
         session.prepare()
         let broker = broker
         Task { await broker.warm() }
-        guard earlyLive.allow(at: ProcessInfo.processInfo.systemUptime, enabled: UserDefaults.standard.bool(forKey: EarlyLive.key)) else { return }
+        guard !hearsOnMac, earlyLive.allow(at: ProcessInfo.processInfo.systemUptime, enabled: UserDefaults.standard.bool(forKey: EarlyLive.key)) else { return }
         Self.log.notice("live_early_start")
         start(session)
         let generation = armLifetime.generation
@@ -671,10 +671,13 @@ final class Voice {
         RequestLog.shared.write("turn", turn)
     }
 
+<<<<<<< HEAD
     /// Starting the billed session at the checker's early hit instead of its
     /// confirm, about 0.7 s sooner (KAR-396). Off unless `voice.earlyLive` is
     /// set on this Mac; an unconfirmed early session closes within 2 s, and
-    /// at most 20 start early in an hour.
+    /// at most 20 start early in an hour. A Mac that hears exact commands
+    /// itself (voice.onMac) never starts early: its wake waits to see whether
+    /// the request needs Live at all.
     struct EarlyLive {
         static let key = "voice.earlyLive"
         static let perHour = 20
@@ -690,6 +693,8 @@ final class Voice {
         }
     }
 
+=======
+>>>>>>> origin/main
     /// The microphone stopped delivering audio, delivers only exact zeros,
     /// or delivers audio the wake check hears no words in twice in a row, or
     /// the wake engine stopped looking at it: start it over, at most every

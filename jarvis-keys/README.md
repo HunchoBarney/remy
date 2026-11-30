@@ -335,7 +335,7 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `REGISTRATIONS_PER_IP_PER_DAY` / `REGISTRATIONS_PER_NETWORK_MAX` | 20 / 200 | New Macs per network (an IPv4 address or IPv6 /64) per UTC day, plus one per account signed in on an install from that network, up to the maximum. A Mac seen before doesn't count |
 | `REGISTRATIONS_PER_DEVICE_PER_DAY` / `NEW_DEVICES_PER_ACCOUNT_PER_DAY` / `REGISTRATIONS_PER_DAY` | 10 / 5 / 500 | Registrations per Mac, new Macs signed in at registration per account, and registrations in all |
 | `LIVE_SESSION_CENTS` | 8 | Charged per GPT-Live session (an estimate: a 0.8-minute conversation plus the 90 s Standby tail, until metering replaces it) |
-| `RESPONSES_RESERVE_CENTS` | 5 | The least a Responses call holds against the budgets while it runs. Each call holds its worst case at its `service_tier`: every input token its body can be billed for (text by its bytes, a PNG by its size in patches, any other image at OpenAI's 30,000-patch limit, a file as the whole 922,000-token context) as a prompt-cache write, at 2.5× the input price when the request can write a 12-hour entry (`prompt_cache_options.ttl` or any `prompt_cache_breakpoint.ttl` of `12h`) and 1.25× otherwise, the capped `max_output_tokens` and, with `web_search`, three searches' fees, content and passes (`RESPONSES_BOUNDS` in `src/config.ts`). It then settles to its `usage` |
+| `RESPONSES_RESERVE_CENTS` | 5 | The minimum Responses hold before applying the service-tier multiplier. The estimate includes input at cache-write rates, capped output tokens and, if offered, web search fees and follow-up passes up to the forwarded `max_tool_calls`. It then settles to reported `usage`. See [Responses reserve](#responses-reserve) |
 | `RESPONSES_IN_FLIGHT_PER_INSTALL` / `RESPONSES_IN_FLIGHT_GLOBAL` | 4 / 64 | Responses calls running at once per install (`too_many_in_flight`) and across the service (`service_busy`). A call whose settlement never arrives frees its slot after 10 minutes and keeps its reserve charged |
 | `WEB_SEARCH_CALL_CENTS` | 1 | Charged per `web_search_call` in a Responses reply, on top of its tokens (OpenAI's $10 per 1,000 searches) |
 | `RESPONSES_CENTS_PER_MTOK` | `{"gpt-6.1-terra":{"input":100,"cachedInput":5,"output":500},"gpt-6.2-sol":{"input":200,"cachedInput":10,"output":1000},"gpt-6-luna":{"input":10,"cachedInput":1,"output":50}}` | Cents per million tokens per model, charged from each response's `usage`: uncached input, `input_tokens_details.cached_tokens` at `cachedInput`, cache writes at 1.25× `input` for 30 minutes and 2.5× for 12 hours (`cache_write_tokens_details.ttl_30m_tokens` / `ttl_12h_tokens`; `cache_write_tokens` OpenAI doesn't split takes the lifetime the request asked for), and output. A model named here replaces its default and the others keep theirs; every model in `RESPONSES_MODELS` needs a price |
@@ -358,13 +358,53 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `ALERT_FROM` | none (`remy-alerts@gokayakusa.com` in wrangler.toml) | Sender of operator alerts; its domain needs Email Routing |
 | `ALERT_EMAIL` (secret) | none | Where alerts go. It must be a verified Email Routing destination address; until it is set and verified, alerts are only logged |
 
+### Responses reserve
+
+Declare tools in the top-level `tools` list so the gateway can validate
+them and estimate search costs before admission. The gateway rejects
+inline declarations, tool-search outputs, stored item references, and
+[compaction items that can replay tool declarations](https://developers.openai.com/api/docs/guides/compaction#developer-added-tools).
+Clients can still replay encrypted reasoning and declare function tools
+at the top level.
+
+The hold estimates initial input from request bytes and framing, counts
+images by patches and treats files as taking up the entire input window.
+For hosted web search it reserves one initial pass plus one follow-up per
+allowed call (up to the forwarded `max_tool_calls`, three when omitted).
+Each follow-up adds the accumulated search allowance and up to the capped
+output budget for earlier generated tokens. Each pass is capped at the
+[model's 922,000-token input limit](https://developers.openai.com/api/docs/models/gpt-6.2-sol).
+Input is reserved at the applicable cache-write rate (1.25× or 2.5×), with
+one shared output budget and the flat fee per allowed search.
+
+Ordinary search keeps the existing 30,000-token allowance per search. A
+[single published GPT-5 low-context example](https://community.openai.com/t/chatgpt-5-api-with-all-options-set-to-low-very-high-token-count/1347529/3)
+reported about 25,000 total input tokens with the call limited to one
+search. That's a sizing reference from an older model, not a measurement of
+Sol's search content or a limit. For `search_context_size: "high"` or
+`return_token_budget: "unlimited"`, the estimate instead uses 128,000
+tokens per search, based on [OpenAI's documented search context window](https://developers.openai.com/api/docs/guides/tools-web-search#limitations).
+That window is not a documented cap on returned tokens per call.
+
 For `gpt-6.1-terra`, `gpt-6.2-sol`, and `gpt-6-luna`,
 `RESPONSES_CENTS_PER_MTOK` gives the short-context Standard rates.
 Above 272,000 input tokens, [OpenAI's long-context
 pricing](https://developers.openai.com/api/docs/pricing?context-length=long)
 doubles input and cache rates and multiplies output by 1.5 for the entire
-request. The gateway selects a rate from the maximum possible input before
-admitting the request and from OpenAI's reported input when settling it.
+request. The hold uses the long-context input rate only for estimated passes
+above 272,000 and reserves output at the highest estimated pass rate.
+Settlement continues to price the full reported input and output at the
+rate determined by OpenAI's reported total input and served tier. The hold
+is not an upper bound even if each search stays within its allowance: the
+reported total can cross 272,000 even when every individual pass is below
+it. If the charge exceeds the hold, the gateway logs
+`responses_reserve_overshoot` and books the full amount. After settlement,
+new calls are refused if their holds no longer fit the remaining budget.
+Calls already admitted can still settle above their holds, so excess can
+accumulate across them. Available hold budget and the in-flight limits
+(default four per install and 64 globally) constrain how many can be open
+at once. KAR-393 tracks a proven reserve bound; KAR-392 tracks concurrent
+overshoot exposure.
 
 ## Launch switches
 
