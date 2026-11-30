@@ -432,8 +432,11 @@ export default {
     if (pathname === "/") return new Response("Remy brain\n");
     if (pathname === "/v1/apps/connected") {
       const name = url.searchParams.get("home") ?? "";
-      if (name === OWNER || ACCOUNT.test(name) || /^install:[0-9a-f]{64}$/.test(name)) await env.HOME.get(env.HOME.idFromName(name)).appsConnected(url.searchParams.get("key") ?? "");
-      return new Response("<!doctype html><meta charset=utf-8><title>Remy</title><p style=\"font:16px -apple-system,sans-serif;margin:3em\">Connected. You can close this tab.</p>",
+      if (name === OWNER || ACCOUNT.test(name) || /^install:[0-9a-f]{64}$/.test(name)) {
+        try { await env.HOME.get(env.HOME.idFromName(name)).appsConnected(url.searchParams.get("key") ?? ""); }
+        catch { console.warn(JSON.stringify({ event: "apps_callback_failed" })); }
+      }
+      return new Response("<!doctype html><meta charset=utf-8><title>Remy</title><p style=\"font:16px -apple-system,sans-serif;margin:3em\">Sign-in returned. You can close this tab and check the connection in Remy.</p>",
         { headers: { "content-type": "text/html; charset=utf-8" } });
     }
     const linked = /^\/link\/([^/]+)$/.exec(pathname);
@@ -964,6 +967,7 @@ export class Home extends DurableObject<Env> {
   private readonly undos = new Undos(this.ctx.storage.sql);
   /** The receipt each delete the window asked about gets once it's approved. */
   private readonly receipts = new WeakMap<AppAction, Ask["receipt"]>();
+  private readonly prunedPushSockets = new WeakSet<WebSocket>();
   private readonly weather = new Weather(this.ctx.storage);
   private readonly quick = new Quick(this.ctx.storage.sql);
   private readonly suggestions = new Suggestions(this.ctx.storage.sql);
@@ -1049,12 +1053,19 @@ export class Home extends DurableObject<Env> {
     this.feed.invalidate();
     this.calendar.invalidate();
     this.tasks.invalidate(undefined, true);
-    let listed: AppStatus[] | undefined;
-    for (const ws of this.ctx.getWebSockets()) {
-      const apps = await this.apps(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home);
-      if (apps) ws.send(JSON.stringify({ type: "apps", apps: (listed = await apps.list()) }));
-    }
-    if (listed) this.offerResumes(listed);
+    const home = this.ctx.getWebSockets().filter((ws) => !this.prunedPushSockets.has(ws) && !(ws.readyState >= 2))
+      .map((ws) => attached(ws).home).find(Boolean);
+    if (!home) return;
+    const apps = await this.apps(home);
+    if (!apps) return;
+    const listed = await apps.list().catch(() => {
+      console.warn(JSON.stringify({ event: "apps_callback_refresh_failed" }));
+      return undefined;
+    });
+    if (!listed) return;
+    const frame = JSON.stringify({ type: "apps", apps: listed });
+    for (const ws of this.ctx.getWebSockets()) if (attached(ws).home === home) this.pushToSocket(ws, frame);
+    this.offerResumes(listed);
   }
 
   /**
@@ -1084,11 +1095,12 @@ export class Home extends DurableObject<Env> {
       if (!app) continue;
       const ws = this.socketOf(resume.conn);
       if (!ws || ws.readyState !== WebSocket.OPEN) { this.resumes.delete(key); continue; }
-      resume.offer = crypto.randomUUID();
+      const offer = crypto.randomUUID();
+      if (!this.pushToSocket(ws, JSON.stringify({ type: "resume", offer, app: app.slug, name: app.name, ...(app.account ? { account: app.account } : {}), request: resume.request, expires_at: resume.at + RESUME_MS }))) continue;
+      resume.offer = offer;
       resume.name = app.name;
       resume.account = app.account;
       console.log(JSON.stringify({ event: "apps_resume_offered", app: resume.slug }));
-      ws.send(JSON.stringify({ type: "resume", offer: resume.offer, app: app.slug, name: app.name, ...(app.account ? { account: app.account } : {}), request: resume.request, expires_at: resume.at + RESUME_MS }));
     }
   }
 
@@ -2664,7 +2676,7 @@ export class Home extends DurableObject<Env> {
           if (!decided) return send({ type: "error", id: message.id, error: "not_allowed" });
           const cleared = { type: "devices.join.cleared", join: message.join, outcome: message.allow ? "allowed" : "denied" };
           for (const other of this.ctx.getWebSockets()) {
-            if (other !== ws && attached(other).node === node && this.pcJoinKey(other) === key) other.send(JSON.stringify(cleared));
+            if (other !== ws && attached(other).node === node && this.pcJoinKey(other) === key) this.pushToSocket(other, JSON.stringify(cleared));
           }
           return send({ ...cleared, id: message.id });
         }
@@ -2673,13 +2685,13 @@ export class Home extends DurableObject<Env> {
         if (decided === undefined) return send({ type: "error", id: message.id, error: "unavailable" });
         if (!decided) return send({ type: "devices.join.cleared", id: message.id, join: message.join, outcome: "expired" });
         const outcome = message.allow ? "allowed" : "denied";
-        for (const other of this.ctx.getWebSockets()) if (other !== ws && attached(other).node === node) other.send(JSON.stringify({ type: "devices.join.cleared", join: message.join, outcome }));
+        for (const other of this.ctx.getWebSockets()) if (other !== ws && attached(other).node === node) this.pushToSocket(other, JSON.stringify({ type: "devices.join.cleared", join: message.join, outcome }));
         send({ type: "devices.join.cleared", id: message.id, join: message.join, outcome, ...(decided.endorsed ? { approval_key: "trusted" } : {}) });
         if (!message.allow) return;
         await this.deviceAdded(decided.install, decided.kind ?? null, decided.name);
         if (decided.endorsed) {
           const item: ActivityItem = { id: `approval:${decided.install.slice(0, 12)}`, at: Date.now(), app: "remy", text: `Approval key added on ${decided.name}.`, undoable: false };
-          for (const other of this.ctx.getWebSockets()) if (attached(other).kind) this.activity(other, item);
+          this.pushDeviceActivity(item);
         }
         return this.pushDevices();
       }
@@ -2713,7 +2725,8 @@ export class Home extends DurableObject<Env> {
   private async deviceList(home: string, gone?: WebSocket): Promise<HomeDevice[]> {
     const installs = await this.directory().homeInstalls(home);
     const seen = (await this.ctx.storage.get<Record<string, Seen>>(NODES_SEEN)) ?? {};
-    const online = new Set(this.ctx.getWebSockets().filter((ws) => ws !== gone).map((ws) => attached(ws)).filter((it) => it.kind && it.node).map((it) => it.node));
+    const online = new Set(this.ctx.getWebSockets().filter((ws) => ws !== gone && !this.prunedPushSockets.has(ws) && !(ws.readyState >= 2))
+      .map((ws) => attached(ws)).filter((it) => it.kind && it.node).map((it) => it.node));
     return installs.map(({ install, at, kind }) => {
       const known = seen[install];
       const said = known?.kind ?? (kind as Kind | null) ?? undefined;
@@ -2722,14 +2735,28 @@ export class Home extends DurableObject<Env> {
     });
   }
 
+  private pushToSocket(ws: WebSocket, frame: string): boolean {
+    if (this.prunedPushSockets.has(ws)) return false;
+    if (!(ws.readyState >= 2) && this.ctx.getWebSockets().includes(ws)) {
+      try { ws.send(frame); return true; } catch {}
+    }
+    const closeCode = ws.readyState >= 2 ? null : 1011;
+    console.warn(JSON.stringify({ event: "socket_push_pruned", close_code: closeCode }));
+    this.ctx.waitUntil(this.socketDeparted(ws));
+    if (closeCode !== null) {
+      try { ws.close(closeCode, "push failed"); } catch {}
+    }
+    return false;
+  }
+
   /** Sends every device the home's list as it now stands; `gone` is a socket that is closing, `except` one answered already. */
   private async pushDevices(gone?: WebSocket, except?: WebSocket): Promise<void> {
-    const sockets = this.ctx.getWebSockets().filter((ws) => ws !== gone && attached(ws).kind);
+    const sockets = this.ctx.getWebSockets().filter((ws) => ws !== gone && !this.prunedPushSockets.has(ws) && attached(ws).kind);
     const home = sockets.map((ws) => attached(ws).home).find(Boolean);
     if (!home) return;
     const devices = await Promise.resolve().then(() => this.deviceList(home, gone)).catch(() => null);
     if (!devices) return;
-    for (const ws of sockets) if (ws !== except) ws.send(JSON.stringify({ type: "devices", devices: mine(devices, attached(ws).node) }));
+    for (const ws of sockets) if (ws !== except) this.pushToSocket(ws, JSON.stringify({ type: "devices", devices: mine(devices, attached(ws).node) }));
   }
 
   private pcJoinKey(ws: WebSocket): string | undefined {
@@ -2742,7 +2769,7 @@ export class Home extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       if (attached(ws).node !== ask.by || !attached(ws).kind) continue;
       if (PC_JOIN_ID.test(ask.link) && (!pcKey || this.pcJoinKey(ws) !== pcKey || attached(ws).home !== ask.home)) continue;
-      ws.send(JSON.stringify(joinMessage(ask)));
+      this.pushToSocket(ws, JSON.stringify(joinMessage(ask)));
     }
   }
 
@@ -2753,7 +2780,7 @@ export class Home extends DurableObject<Env> {
     const asks = await Promise.resolve().then(() => this.directory().linkAsks(node, pcKey)).catch(() => [] as JoinOffer[]);
     for (const ask of asks) {
       if (PC_JOIN_ID.test(ask.link) && (!pcKey || this.pcJoinKey(ws) !== pcKey || attached(ws).home !== ask.home)) continue;
-      ws.send(JSON.stringify(joinMessage(ask)));
+      this.pushToSocket(ws, JSON.stringify(joinMessage(ask)));
     }
     await this.pushDevices();
   }
@@ -3156,13 +3183,23 @@ export class Home extends DurableObject<Env> {
     ws?.send(JSON.stringify({ type: "history.deleted", turns: removed.turns.map((turn) => turn.id) }));
   }
 
-  async webSocketClose(ws: WebSocket): Promise<void> {
-    this.dropped(ws);
+  async webSocketClose(ws: WebSocket, code?: number, _reason?: string, wasClean?: boolean): Promise<void> {
+    if (code !== undefined) console.log(JSON.stringify({ event: "socket_closed", code, clean: wasClean === true }));
+    await this.socketDeparted(ws);
+  }
+
+  private async socketDeparted(ws: WebSocket): Promise<void> {
+    if (this.prunedPushSockets.has(ws)) return;
+    this.prunedPushSockets.add(ws);
+    try { this.dropped(ws); } catch { console.warn(JSON.stringify({ event: "socket_push_cleanup_failed" })); }
     const { node, kind } = attached(ws);
     if (!node || !kind) return;
-    const seen = await this.ctx.storage.get<Record<string, Seen>>(NODES_SEEN);
-    if (seen?.[node]) await this.ctx.storage.put(NODES_SEEN, { ...seen, [node]: { ...seen[node], seen: Date.now() } });
-    this.ctx.waitUntil(this.pushDevices(ws));
+    try {
+      const seen = await this.ctx.storage.get<Record<string, Seen>>(NODES_SEEN);
+      if (seen?.[node]) await this.ctx.storage.put(NODES_SEEN, { ...seen, [node]: { ...seen[node], seen: Date.now() } });
+    } finally {
+      this.ctx.waitUntil(this.pushDevices(ws));
+    }
   }
 
   /** Whether screens are on here; SCREENS=staging on a Worker that isn't staging is refused, and logged. */
@@ -3369,7 +3406,11 @@ export class Home extends DurableObject<Env> {
     for (const timer of session.timers) clearTimeout(timer);
     const minutes = (Date.now() - session.started) / 60_000;
     this.screenReleasing(session.id, session.turn, minutes);
-    for (const other of this.ctx.getWebSockets()) if (attached(other).kind) other.send(JSON.stringify({ type: "screen.ended", session: session.id, reason }));
+    const frame = JSON.stringify({ type: "screen.ended", session: session.id, reason });
+    for (const other of this.ctx.getWebSockets()) {
+      if (this.prunedPushSockets.has(other) || other.readyState >= 2 || !attached(other).kind) continue;
+      try { other.send(frame); } catch {}
+    }
     console.log(JSON.stringify({ event: "screen_ended", session: session.id.slice(0, 8), reason, minutes: Math.round(minutes * 10) / 10 }));
   }
 
@@ -3670,7 +3711,7 @@ export class Home extends DurableObject<Env> {
     console.log(JSON.stringify({ event: "device_added", install: node.slice(0, 12), first: !seen }));
     if (!seen) return;
     const item: ActivityItem = { id: `joined:${node.slice(0, 12)}`, at: Date.now(), app: "remy", text: `A new ${kind ? KIND[kind].label : "device"} was added to your home.`, undoable: false };
-    for (const other of this.ctx.getWebSockets()) if (attached(other).kind) this.activity(other, item);
+    this.pushDeviceActivity(item);
   }
 
   private async joined(ws: WebSocket, node: string, name: string, kind: Kind): Promise<void> {
@@ -3684,8 +3725,12 @@ export class Home extends DurableObject<Env> {
     console.log(JSON.stringify({ event: "device_joined", install: node.slice(0, 12), first: !seen }));
     if (!seen) return;
     const item: ActivityItem = { id: `joined:${node.slice(0, 12)}`, at: Date.now(), app: "remy", text: `${name} joined your home.`, undoable: false };
-    const { conn } = attached(ws);
-    for (const other of this.ctx.getWebSockets()) if (attached(other).conn !== conn && attached(other).kind) this.activity(other, item);
+    this.pushDeviceActivity(item, ws);
+  }
+
+  private pushDeviceActivity(item: ActivityItem, except?: WebSocket): void {
+    const frame = JSON.stringify({ type: "activity", item });
+    for (const other of this.ctx.getWebSockets()) if (other !== except && attached(other).kind) this.pushToSocket(other, frame);
   }
 
   /**
