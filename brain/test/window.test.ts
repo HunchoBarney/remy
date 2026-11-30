@@ -3416,20 +3416,20 @@ test("KAR-381: a task's buttons send a reference, so its synced title reaches th
   const unsourced = home({ KEYS: { fetch: async () => {
     attempts++;
     return Response.json({ id: "e2", object: "response", status: "completed", usage, output: [
-      { type: "web_search_call", id: "w2", status: "completed", action: { type: "search",
-        sources: Array.from({ length: 18 }, (_, i) => ({ type: "url", url: `https://agency.example/evidence/${i}` })) } },
+      ...(attempts < 3 ? [{ type: "web_search_call", id: "w2", status: "completed", action: { type: "search",
+        sources: Array.from({ length: 18 }, (_, i) => ({ type: "url", url: `https://agency.example/evidence/${i}` })) } }] : []),
       { type: "message", id: "m2", role: "assistant", status: "completed", content: [{ type: "output_text", annotations: [],
         text: JSON.stringify({ facts: attempts === 1 ? ["Fee", "What you need", "Where"].map((label) => ({ label, text: "Unverified", url: FEES })) : [],
-          options: [], next: attempts === 1 ? { kind: "fill_form", form: "renewal", url: FEES } : { kind: "none", form: "", url: "" } }) }] },
+          options: [], next: attempts === 2 ? { kind: "none", form: "", url: "" } : { kind: "fill_form", form: "renewal", url: FEES } }) }] },
     ] });
   } }, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
   await unsourced.say({ type: "hello", device: "mac", tools: [] });
-  for (const id of ["e10", "e11"]) {
+  for (const id of ["e10", "e11", "e12"]) {
     await unsourced.say({ type: "task.errand", id, task });
     assert.deepEqual(unsourced.sent.filter((message) => message.id === id),
-      [{ type: "error", id, error: "I couldn't verify an answer from the pages I found. Try again." }]);
+      [{ type: "error", id, error: "I couldn't verify an answer for this task. Try again." }]);
   }
-  assert.equal(attempts, 2, "Retry starts a fresh lookup");
+  assert.equal(attempts, 3, "Retry starts a fresh lookup, even after a proposal with no search");
   assert.equal(unsourced.stored.get("errands"), undefined, "an unverified result isn't cached");
 
   const noResearch = home({ KEYS: { fetch: async () => Response.json({ id: "e3", object: "response", status: "completed", usage, output: [
