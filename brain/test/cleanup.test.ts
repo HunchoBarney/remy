@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { type NodeLink, Turn } from "../src/agent.ts";
 import { ComposioError } from "../src/apps.ts";
-import { type Bulk, REMY_BULK, REMY_BULK_UNDO, runBulk, scanAll, undoBulk } from "../src/bulk.ts";
+import { type Bulk, REMY_BULK, REMY_BULK_UNDO, runBulk, SCAN_LIMITS, scanAll, type ScanRead, undoBulk } from "../src/bulk.ts";
 import { archive, cleanupPlan, isPerson, REMY_UNSUBSCRIBE, runUnsubscribe, scanInbox, site, type Unsubscribe, unsubscribeOf, unsubscribePlan, unsubscribeTargets } from "../src/cleanup.ts";
 import { inboxTool } from "../src/tools/inbox.ts";
 import { CASES } from "../evals/cases.ts";
@@ -403,7 +403,7 @@ const PLAN_15K = "Your inbox has 15,000 emails, 14,764 unread. Of those, 9,395 a
   + "Another 282 automated emails in Primary are over a year old; say if you want those cleared too. Archive those 12,935 and mark them read?";
 
 /** A Home over `fake` Gmail, with a model that plans on "clean up", approves on "yes" and undoes on "undo". */
-function cleanupHome(fake: Pick<ReturnType<typeof gmail>, "run">, options: { reask?: boolean; keyed?: boolean; requireKey?: boolean; remote?: boolean } = {}) {
+function cleanupHome(fake: { run: ScanRead }, options: { reask?: boolean; keyed?: boolean; requireKey?: boolean; remote?: boolean } = {}) {
   const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
   let made = 0;
   let modelCalls = 0;
@@ -438,7 +438,7 @@ function cleanupHome(fake: Pick<ReturnType<typeof gmail>, "run">, options: { rea
     if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: account } }] });
     if (path.endsWith("/execute")) {
       accounts.push(sessions.get(path.split("/")[3]) ?? account);
-      try { return Response.json({ result_type: "completed", data: await fake.run(body.tool_slug, body.arguments) }); }
+      try { return Response.json({ result_type: "completed", data: await fake.run(body.tool_slug, body.arguments, init.signal ?? undefined) }); }
       catch (error) {
         if (!(error instanceof ComposioError)) throw error;
         return Response.json({ error: { message: "Fixture error" } }, { status: error.status });
@@ -555,6 +555,37 @@ test("a full inbox follow-up doesn't reuse the preview or inherit its approval",
   assert.ok(home.sent.some((message) => message.id === "full" && message.step === "Scanning your full inbox: 500 of 510"));
   await home.say({ type: "confirm.answer", id: first.id, yes: true, source: "tap" });
   assert.ok(!fake.executed.some((call) => call.args.removeLabelIds));
+});
+
+test("Home aborts the Gmail fetch at the full deadline and asks approval only for completed pages", { timeout: 5_000 }, async (t) => {
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, "timeout", (ms: number) => ms === SCAN_LIMITS.ms ? deadline.signal : timeout(ms));
+  const messages = Array.from({ length: 510 }, (_, i) => mail(`m-${i}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS"]));
+  const fake = gmail(messages);
+  const pending = Promise.withResolvers<AbortSignal | undefined>();
+  const late = Promise.withResolvers<void>();
+  const home = cleanupHome({ run: async (tool, args, signal) => {
+    if (args.query === "in:inbox" && args.page_token) {
+      signal?.addEventListener("abort", () => late.reject(signal.reason), { once: true });
+      pending.resolve(signal);
+      await late.promise;
+    }
+    return fake.run(tool, args);
+  } });
+  await home.say({ type: "hello", device: "mac", tools: [] });
+  const work = home.say({ type: "request", id: "full-deadline", text: "scan my full inbox", via: "typed" });
+  const signal = await pending.promise;
+  deadline.abort(new DOMException("Fixture deadline", "TimeoutError"));
+  late.resolve();
+  await work;
+  assert.equal(signal?.reason, deadline.signal.reason);
+  const confirm = home.sent.find((message) => message.type === "confirm");
+  assert.match(confirm?.prompt ?? "", /I read 500 before I ran out of time, so this only covers those.*Archive those 500/);
+  assert.ok(!fake.executed.some((call) => call.args.removeLabelIds));
+  await home.say({ type: "request", id: "approve-deadline", text: "yes", via: "typed" });
+  assert.deepEqual(fake.executed.filter((call) => call.args.removeLabelIds).map((call) => call.args.messageIds),
+    [messages.slice(0, 500).map((message) => message.messageId)]);
 });
 
 test("the promotional inbox eval exercises the production Home approval after eviction", async () => {
