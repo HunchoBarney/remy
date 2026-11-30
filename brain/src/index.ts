@@ -1805,7 +1805,7 @@ export class Home extends DurableObject<Env> {
   /** A task's lookup while it's fresh: kept in storage for ERRAND_KEEP_MS, so a restart doesn't pay for it again. */
   private async errandFor(key: string): Promise<Errand | undefined> {
     const found = (await this.ctx.storage.get<Record<string, Errand>>("errands"))?.[key];
-    return found && Date.now() - found.checked_at < ERRAND_KEEP_MS ? found : undefined;
+    return found && (found.facts.length || found.options.length) && Date.now() - found.checked_at < ERRAND_KEEP_MS ? found : undefined;
   }
 
   /** The Home window's requests: the chat transcript, connected apps, the feed, confirms, the Memory page, the calendar and tasks. */
@@ -2345,8 +2345,9 @@ export class Home extends DurableObject<Env> {
           looking = (async () => {
             const place = requestLocation(macPlace, ipPlace, macPlace || ipPlace ? undefined : await this.ctx.storage.get<Place>("placeSet"), locationTimeZone);
             const value = await errand(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, task, Date.now(), timeZone, place);
+            if (!value.facts.length && !value.options.length) return value;
             const kept = await this.ctx.storage.get<Record<string, Errand>>("errands") ?? {};
-            if (this.wiped || (!value.facts.length && !value.options.length)) return value;
+            if (this.wiped) return value;
             for (const [key, one] of Object.entries(kept)) if (Date.now() - one.checked_at >= ERRAND_KEEP_MS) delete kept[key];
             await this.ctx.storage.put("errands", { ...kept, [task.key]: value });
             return value;
