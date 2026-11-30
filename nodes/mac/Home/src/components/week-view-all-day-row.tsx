@@ -113,7 +113,7 @@ export function WeekViewAllDayRow({
   return (
     <div
       className={cn(
-        "border-border flex border-t border-b bg-background",
+        "border-border flex border-t border-b",
         className,
       )}
     >

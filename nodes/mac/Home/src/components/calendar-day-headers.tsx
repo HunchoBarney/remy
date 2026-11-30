@@ -69,7 +69,7 @@ export function CalendarDayHeaders({
 
   return (
     <div
-      className={cn("grid bg-background", className)}
+      className={cn("grid", className)}
       style={{ gridTemplateColumns: "4rem 1fr" }}
     >
       {/* Timezone label */}

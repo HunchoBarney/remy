@@ -19,6 +19,7 @@ import { InlineError } from "@/components/inline-error"
 import { morphId, openDetail } from "@/lib/detail"
 import { PLANS, TRIAL, accessUntil, daysLeft, isPaused, planName, planPercent, renewsOn, resetsAt } from "@/lib/plans"
 import { clock } from "@/lib/clock"
+import { setDither, useDither } from "@/lib/dither"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
@@ -386,6 +387,7 @@ function General() {
   const set = useSet()
   const { settings, place, proactive } = useRemyState()
   const { theme, setTheme } = useTheme()
+  const dither = useDither()
   if (!settings) return null
   const login = settings.login ?? "off"
   return (
@@ -399,6 +401,9 @@ function General() {
             </button>
           ))}
         </div>
+        <Row label="Dither background">
+          <Switch checked={dither} onCheckedChange={setDither} aria-label="Dither background" />
+        </Row>
       </Group>
       <Group title="Startup">
         <Row label="Open at login" hint={login === "approval" ? "Waiting for your OK in System Settings → General → Login Items." : login === "unavailable" ? "This copy of Remy can't open at login." : undefined}>
