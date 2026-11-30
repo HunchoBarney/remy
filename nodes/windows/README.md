@@ -67,7 +67,23 @@ Each run gets cua-driver's arrow (the same artwork and palette nodes/mac uses: s
 
 **Least privilege.** Runs as the signed-in user with no service, and refuses to start elevated ("Run as administrator"). Windows' UIPI keeps a non-elevated process's input out of elevated windows.
 
-**Supply chain.** Every dependency is pinned in `uv.lock` with SHA-256 hashes and `run.ps1` installs with `uv sync --locked`. The project itself is never built (`tool.uv.package = false`), so no build backend is fetched outside the lock. Nothing binary is bundled in this folder. **Out of v1, required for January testers:** Authenticode signing, an installer and signed updates.
+**Supply chain.** Every dependency is pinned in `uv.lock` with SHA-256 hashes and `run.ps1` installs with `uv sync --locked`. The project itself is never built (`tool.uv.package = false`), so no build backend is fetched outside the lock. Nothing binary is bundled in this folder. Release installers can be signed as described below.
+
+## Build a signed installer
+
+Once KAR-326 is ready, Karanvir needs a public-trust certificate profile and the **Artifact Signing Certificate Profile Signer** role. Install the [Microsoft Artifact Signing client tools](https://learn.microsoft.com/en-us/azure/artifact-signing/how-to-signing-integrations) and their prerequisites, put the matching Windows SDK `signtool.exe` on PATH, and sign in with `az login` in the owner session. SignTool uses Microsoft's dlib and Azure's credential chain, so the build never takes credentials. From `nodes/windows` in PowerShell, run:
+
+```powershell
+$env:REMY_SIGNING_ENDPOINT = 'https://<region>.codesigning.azure.net'
+$env:REMY_SIGNING_ACCOUNT = '<account>'
+$env:REMY_SIGNING_PROFILE = '<certificate-profile>'
+$env:REMY_SIGNING_DLIB = 'C:\path\to\x64\Azure.CodeSigning.Dlib.dll'
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\packaging\build.ps1
+```
+
+SignTool signs `Remy.exe` before the bundle is checked and hashed. Inno then uses the same tool to sign Setup and its uninstaller so its temporary copies are signed as well. Each signature uses SHA-256 with an RFC 3161 timestamp and must pass `signtool verify /pa /v /tw`. With no profile set, the build logs `unsigned build` and skips signing.
+
+Unsigned Remy installations still show the download page. A signed installation can offer **Restart to update** only after it checks a newer Ed25519-signed manifest, downloads and checks the installer's exact size and SHA-256, and verifies its Authenticode chain, publisher subject and file version. It rechecks before launching the per-user installer without elevation or a Windows restart. Update failures leave the download notice when Remy can run. Moving from the unsigned beta to the first signed build is a manual install.
 
 ## Voice
 

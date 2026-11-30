@@ -5,7 +5,7 @@ Every input is pinned: the embeddable CPython zip and Inno Setup by SHA-256, eve
 hashes in uv.lock (uv pip install --require-hashes), and the Vosk wake-word model by its zip's SHA-256 and a
 SHA-256 for each file (remy_windows/voice/vosk-model.sha256). The build fails if any test or end-to-end
 module lands in the bundle (packaging/check_bundle.py), and it writes BUNDLE.sha256 with a hash for every file
-it ships. The beta is unsigned (signtool is skipped).
+it ships. Trusted Signing is opt-in via REMY_SIGNING_PROFILE (see README.md).
 
   powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build.ps1 [-Channel beta|dev] [-Iscc <ISCC.exe>]
 #>
@@ -40,6 +40,23 @@ function Sha256($path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Has
 $Version = (Select-String -Path (Join-Path $Root "pyproject.toml") -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+)"').Matches[0].Groups[1].Value
 $Commit = (git -C $Root rev-parse --short=12 HEAD).Trim()
 Step "Remy $Version ($Channel, $Commit)"
+
+$Signing = -not [string]::IsNullOrWhiteSpace($env:REMY_SIGNING_PROFILE)
+if ($Signing) {
+    if ($env:REMY_SIGNING_ENDPOINT -notmatch '^https://[a-z0-9]+\.codesigning\.azure\.net/?$' -or
+        $env:REMY_SIGNING_ACCOUNT -notmatch '^[a-zA-Z0-9-]+$' -or
+        $env:REMY_SIGNING_PROFILE -notmatch '^[a-zA-Z0-9-]+$') {
+        throw "Set REMY_SIGNING_ENDPOINT, REMY_SIGNING_ACCOUNT and REMY_SIGNING_PROFILE to the public Azure signing profile settings."
+    }
+    if (-not $env:REMY_SIGNING_DLIB -or -not (Test-Path -LiteralPath $env:REMY_SIGNING_DLIB -PathType Leaf)) {
+        throw "Set REMY_SIGNING_DLIB to the Azure.CodeSigning.Dlib.dll path."
+    }
+    $SignTool = (Get-Command signtool.exe -CommandType Application).Source
+    $Dlib = (Resolve-Path -LiteralPath $env:REMY_SIGNING_DLIB).Path
+    $SignScript = Join-Path $PSScriptRoot "sign.ps1"
+} else {
+    Step "unsigned build (no REMY_SIGNING_PROFILE)"
+}
 
 if (-not (Test-Path $Iscc)) { throw "Inno Setup $IsccVersion's ISCC.exe isn't at $Iscc (set -Iscc or REMY_ISCC)." }
 # Inno Setup 7.1.1 from innosetup-7.1.1-x64.exe (SHA-256 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0,
@@ -95,11 +112,19 @@ $Python = Join-Path $App "python.exe"
 Step "Brand images and Remy.exe's icon (from the pinned mark, with the pinned Python)"
 $Brand = Join-Path $Build "brand"
 Run $Python @("-I", "-B", (Join-Path $PSScriptRoot "brand_assets.py"), "images", $Brand)
-# Replacing the icon drops pythonw.exe's PSF signature from Remy.exe, which is then unsigned like the installer
-# (approved for the beta by JARA-116 until KAR-326's signing). The rewrite is brand_assets.py's own Win32
-# UpdateResource call: no extra tool, nothing downloaded.
 Run $Python @("-I", "-B", (Join-Path $PSScriptRoot "brand_assets.py"), "exe-icon", (Join-Path $App "Remy.exe"),
              (Join-Path $Brand "remy.ico"))
+
+if ($Signing) {
+    $Metadata = Join-Path $Build "signing.json"
+    @{
+        Endpoint = $env:REMY_SIGNING_ENDPOINT
+        CodeSigningAccountName = $env:REMY_SIGNING_ACCOUNT
+        CertificateProfileName = $env:REMY_SIGNING_PROFILE
+    } | ConvertTo-Json | Set-Content -LiteralPath $Metadata -Encoding ascii
+    Step "Sign and verify Remy.exe"
+    & $SignScript -SignTool $SignTool -Dlib $Dlib -Metadata $Metadata -File (Join-Path $App "Remy.exe")
+}
 
 Step "Wake-word model (pinned zip and files)"
 $env:REMY_VOSK_MODEL = Join-Path $Cache $ModelName
@@ -119,10 +144,23 @@ $lines = Get-ChildItem -LiteralPath $App -Recurse -File | Sort-Object FullName |
 Set-Content -LiteralPath (Join-Path $App "BUNDLE.sha256") -Encoding ascii -Value $lines
 
 Step "Inno Setup $IsccVersion"
-Run $Iscc @("/Q", "/DAppVersion=$Version", "/DSourceDir=$App", "/DModelDir=$Model", "/DModelName=$ModelName",
-            "/DBrandDir=$Brand", "/O$Dist",
-            (Join-Path $PSScriptRoot "remy.iss"))
+$Output = $Dist
+$CompilerOptions = @("--no-ide-signtools")
+if ($Signing) {
+    $Output = Join-Path $Build "signed"
+    New-Item -ItemType Directory $Output | Out-Null
+    $Quoted = @($SignScript, $SignTool, $Dlib, $Metadata) | ForEach-Object { '$q' + $_.Replace('$', '$$') + '$q' }
+    $WindowsPowerShell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $SignCommand = '$q' + $WindowsPowerShell.Replace('$', '$$') + '$q -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' +
+        $Quoted[0] + ' -SignTool ' + $Quoted[1] + ' -Dlib ' + $Quoted[2] + ' -Metadata ' + $Quoted[3] + ' -File $f'
+    $CompilerOptions += @("/DTrustedSigning", "--signtool=remy-trusted-signing=$SignCommand")
+}
+Run $Iscc ($CompilerOptions + @("/Q", "/DAppVersion=$Version", "/DSourceDir=$App", "/DModelDir=$Model", "/DModelName=$ModelName",
+            "/DBrandDir=$Brand", "/O$Output", (Join-Path $PSScriptRoot "remy.iss")))
 $setup = Join-Path $Dist "RemySetup-$Version.exe"
+if ($Signing) {
+    Move-Item -LiteralPath (Join-Path $Output "RemySetup-$Version.exe") -Destination $setup -Force
+}
 $item = Get-Item $setup
 Write-Host ""
 Write-Host "Installer: $setup"
