@@ -280,7 +280,7 @@ final class BrainLink {
 
     /// What he's told when a receipt can't say how a request ended: once its text went out, check before trying again.
     private func uncertain(_ receipt: Receipt) -> String {
-        guard receipt.sent else { return "Remy couldn’t take that request just now, so it wasn’t sent. Try again in a moment." }
+        guard receipt.sent else { return receipt.dropped ? Self.notSentMessage : "Remy couldn’t take that request just now, so it wasn’t sent. Try again in a moment." }
         return receipt.dropped ? Self.disconnectedMessage : "Remy couldn’t confirm whether that request ran. Check what happened before trying again."
     }
 
@@ -367,8 +367,10 @@ final class BrainLink {
             guard receipt.lost, !receipt.stopping else { return }
             receipt.lost = false
             receipt.pending = true
+            receipt.sent = false
             receiptOf[id] = receipt
             send(["type": "request.reserve", "request": request])
+            expectReceipt(id)
         case "completed":
             guard receipt.lost || receipt.stopping || receipt.run == nil else { return }
             if let run = message["run"]?.string { send(["type": "request.result_ack", "request": request, "run": run]) }
@@ -394,7 +396,9 @@ final class BrainLink {
     private func forgetReceipt(_ id: String) {
         guard let receipt = receiptOf.removeValue(forKey: id) else { return }
         localOf[receipt.request] = nil
-        if let run = receipt.run { localOf[run] = nil }
+        guard let run = receipt.run else { return }
+        localOf[run] = nil
+        reviewable = Array((reviewable + [(id, run)]).suffix(50))
     }
 
     /// Settles a request here, without the brain's reply: it never reached the brain, the connection dropped, or a receipt said how it ended.
@@ -565,10 +569,7 @@ final class BrainLink {
             guard let id = message["id"]?.string, !id.hasPrefix("rr_") else { return }
             acting = nil
             if message["state"]?.string != "confirm", let receipt = receiptOf[id] {
-                if let run = receipt.run {
-                    send(["type": "request.result_ack", "request": receipt.request, "run": run])
-                    reviewable = Array((reviewable + [(id, run)]).suffix(50))
-                }
+                if let run = receipt.run { send(["type": "request.result_ack", "request": receipt.request, "run": run]) }
                 forgetReceipt(id)
             }
             let total = sentAt.removeValue(forKey: id).map { (ContinuousClock.now - $0).milliseconds } ?? 0

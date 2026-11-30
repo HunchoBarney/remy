@@ -205,9 +205,13 @@ struct BrainLinkReceiptsTests {
         let (link, wire) = link(receipts: true)
         link.reconcileFor = .milliseconds(20)
         ask(link, "a", "send the report")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        ask(link, "b", "open Notes")
         link.disconnect(message: "lost", reconnecting: true)
         try await Task.sleep(for: .milliseconds(300))
-        #expect(wire.replies.first?.text.hasPrefix(Self.warning) == true)
+        #expect(wire.replies.first { $0.id == "a" }?.text.hasPrefix(Self.warning) == true)
+        #expect(wire.replies.first { $0.id == "b" }?.text.contains("wasn’t sent") == true)
     }
 
     @Test func stopGoesByTheClientUUIDAndTheTextNeverFollows() throws {
