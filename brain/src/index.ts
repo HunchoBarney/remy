@@ -3053,10 +3053,10 @@ export class Home extends DurableObject<Env> {
 
   /** The feed for this home's connected apps, from each app's cached read where it's fresh. */
   private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false): Promise<{ items: unknown[]; at: number; partial?: string[] }> {
-    const { feedApps, run, gmail, google, calendarUnavailable } = await this.cloudReads(home);
+    const { feedApps, run, gmail, google, calendarUnavailable } = await this.cloudReads(home, !kinds?.length || kinds.includes("invite"));
     if (!run) return { items: [], at: Date.now() };
     const { items, partial, failed } = await this.feed.get(feedApps, run, kinds, timeZone, false, this.promiseReader(home), gmail, google?.writable ? google : undefined);
-    if (calendarUnavailable && (!kinds?.length || kinds.includes("invite"))) {
+    if (calendarUnavailable) {
       partial.push("googlecalendar");
       failed.push("googlecalendar");
     }

@@ -3874,6 +3874,23 @@ test("an empty Home feed and calendar show read errors rather than claiming ther
   }
 });
 
+test("a Gmail-only feed does not read or report a failure from Calendar", async (t) => {
+  const provider = homeReadProvider((tool) => {
+    if (tool === "GMAIL_FETCH_EMAILS") return Response.json({ result_type: "completed", data: { messages: [] } });
+    assert.equal(tool, "GOOGLECALENDAR_EVENTS_LIST");
+    return Response.json({ error: "fixture permission error" }, { status: 403 });
+  });
+  t.after(provider.restore);
+  const { say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+  await say({ type: "feed.get", id: "replies", kinds: ["reply"] });
+  const replies = sent.find((frame) => frame.id === "replies");
+  assert.deepEqual([replies.type, replies.items, replies.partial], ["feed", [], undefined]);
+  assert.ok(provider.calls.length > 0 && provider.calls.every(({ tool }) => tool === "GMAIL_FETCH_EMAILS"));
+  await say({ type: "feed.get", id: "invites", kinds: ["invite"] });
+  assert.match(sent.find((frame) => frame.id === "invites")?.error, /couldn't check Google Calendar/i);
+});
+
 test("a Home feed source still reading at the window deadline stays partial, not failed", { timeout: 6500 }, async () => {
   const provider = homeReadProvider(async (tool) => {
     if (tool === "GOOGLECALENDAR_EVENTS_LIST") {

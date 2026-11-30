@@ -374,6 +374,7 @@ export function why(item: FeedItem, now: number, timeZone: string): string | und
 
 /** The rules: for each app, the one read that finds what's waiting on the person, and how a "done" is told to the app. */
 export const SOURCES: Record<string, {
+  kinds: readonly FeedItem["kind"][];
   read(run: Execute, now: number, cache: (key: string, find: () => Promise<string>) => Promise<string>, timeZone: string): Promise<AppRead>;
   done?(run: Execute, item: Kept): Promise<unknown>;
   /** Sends `text` as the person's reply in the item's own thread, to whoever wrote it, and says whether the app showed it landed. */
@@ -384,6 +385,7 @@ export const SOURCES: Record<string, {
   detail?(run: Execute, item: Kept, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Detail>;
 }> = {
   gmail: {
+    kinds: ["reply", "waiting", "promised"],
     async read(run, now, cache) {
       const [data, outbox] = await Promise.all([
         run("GMAIL_FETCH_EMAILS", { query: `${GMAIL_UNREAD} {category:primary category:updates}`, max_results: 30, include_payload: false, verbose: false }),
@@ -454,6 +456,7 @@ export const SOURCES: Record<string, {
     },
   },
   slack: {
+    kinds: ["mention", "promised"],
     async read(run, now, cache) {
       const me = await cache("slack:me", async () => String((await run("SLACK_WHO_AM_I", {}) as any)?.data?.user_id ?? ""));
       if (!me) return [];
@@ -521,6 +524,7 @@ export const SOURCES: Record<string, {
     },
   },
   github: {
+    kinds: ["review"],
     async read(run, now) {
       const data = await run("GITHUB_SEARCH_ISSUES_AND_PULL_REQUESTS", { q: "is:open is:pr review-requested:@me archived:false", sort: "updated", order: "desc", per_page: 20, response_detail: "full" });
       return list((data as any)?.items).map((pull) => ({
@@ -531,6 +535,7 @@ export const SOURCES: Record<string, {
     },
   },
   linear: {
+    kinds: ["assigned", "due"],
     async read(run, now, cache, timeZone) {
       const me = await cache("linear:me", async () => String((await run("LINEAR_GET_CURRENT_USER", {}) as any)?.user?.id ?? ""));
       if (!me) return [];
@@ -547,6 +552,7 @@ export const SOURCES: Record<string, {
     },
   },
   googlecalendar: {
+    kinds: ["invite"],
     async read(run, now) {
       const data = await run("GOOGLECALENDAR_EVENTS_LIST", {
         calendarId: "primary", timeMin: new Date(now).toISOString(), timeMax: new Date(now + 14 * DAY).toISOString(), singleEvents: true, maxResults: 50,
@@ -599,7 +605,8 @@ export class Feed {
    */
   async get(apps: string[], run: Execute, kinds?: string[], timeZone = "UTC", patient = false, extract?: Extract, gmail?: readonly GmailFeedAccount[], google?: { key: string; run: Execute }): Promise<{ items: FeedItem[]; partial: string[]; failed: string[] }> {
     const now = this.now();
-    const fed = apps.filter((app) => SOURCES[app]).flatMap<{ app: string; account?: GmailFeedAccount }>((app) =>
+    const fed = apps.filter((app) => SOURCES[app] && (!kinds?.length || SOURCES[app].kinds.some((kind) => kinds.includes(kind))))
+      .flatMap<{ app: string; account?: GmailFeedAccount }>((app) =>
       app === "gmail" && gmail ? gmail.map((account) => ({ app, account })) : [{ app }]);
     const results = await Promise.all(fed.map(({ app, account }) => this.read(app, account?.run ?? (app === "googlecalendar" ? google?.run : undefined) ?? run,
       now, timeZone, patient, extract, account, app === "googlecalendar" ? google?.key : undefined)));
