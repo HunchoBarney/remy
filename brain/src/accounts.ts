@@ -331,8 +331,6 @@ export class Accounts {
           await checks.repair(earlier);
           if (this.inviteDemotions(id).length) return { error: "keys_unavailable" };
         }
-        try { await checks.schedule?.(); }
-        catch { return { error: "keys_unavailable" }; }
       }
       const plain = newCode();
       const [code, hash] = await Promise.all([sha256(plain), sha256(crypto.randomUUID() + crypto.randomUUID())]);
@@ -340,6 +338,13 @@ export class Accounts {
       const holders = checks ? this.installs(id).map((row) => row.install) : [];
       if (checks) {
         for (const install of holders) this.sql.exec("INSERT INTO invite_demotions (home, install) VALUES (?, ?)", id, install);
+        if (holders.length) {
+          try { await checks.schedule?.(); }
+          catch {
+            for (const install of holders) this.finishInviteDemotion(id, install);
+            return { error: "keys_unavailable" };
+          }
+        }
         if (!(await checks.demote(holders))) return { error: "keys_unavailable" };
       }
       if (checks) {

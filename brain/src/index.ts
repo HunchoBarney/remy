@@ -445,6 +445,7 @@ export class Directory extends DurableObject<Env> {
   private readonly billingHandoffs = billingSite(this.env) ? new BillingHandoffs(this.sql) : undefined;
   private readonly billingReads = new Map<string, Promise<void>>();
   private readonly requests = new RequestStats(this.sql, (home) => this.accounts.revoked(home));
+  private alarmWrites = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -653,7 +654,17 @@ export class Directory extends DurableObject<Env> {
 
   async requestRecorded(home: string, row: TurnSummary): Promise<void> {
     this.requests.recorded(home, row);
-    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + PRUNE_EVERY_MS);
+    await this.scheduleDirectoryAlarm(PRUNE_EVERY_MS);
+  }
+
+  private scheduleDirectoryAlarm(delay: number): Promise<void> {
+    const writing = this.alarmWrites.then(async () => {
+      const at = await this.ctx.storage.getAlarm();
+      const now = Date.now();
+      if (at === null || at > now + delay) await this.ctx.storage.setAlarm(now + delay);
+    });
+    this.alarmWrites = writing.catch(() => {});
+    return writing;
   }
 
   /**
@@ -667,7 +678,7 @@ export class Directory extends DurableObject<Env> {
     if (this.accounts.signOuts().length) pending = true;
     if (await this.accounts.repairInviteDemotions((home, installs) => repairInviteDemotions(deps, home, installs))) pending = true;
     const kept = this.requests.prune();
-    if (pending || kept) await this.ctx.storage.setAlarm(Date.now() + (pending ? SIGN_OUT_RETRY_MS : PRUNE_EVERY_MS));
+    if (pending || kept) await this.scheduleDirectoryAlarm(pending ? SIGN_OUT_RETRY_MS : PRUNE_EVERY_MS);
   }
 
   milestone(home: string, kind: Milestone): void {
@@ -707,10 +718,7 @@ export class Directory extends DurableObject<Env> {
       added: (home, install, kind) => this.env.HOME.get(this.env.HOME.idFromName(home)).deviceAdded(install, kind),
       reverify: (home, install, retired) => this.env.HOME.get(this.env.HOME.idFromName(home)).reverify(install, retired),
       installSignedOut: (home, install) => this.env.HOME.get(this.env.HOME.idFromName(home)).installSignedOut(install),
-      retrySignOuts: async () => {
-        const at = await this.ctx.storage.getAlarm();
-        if (at === null || at > Date.now() + SIGN_OUT_RETRY_MS) await this.ctx.storage.setAlarm(Date.now() + SIGN_OUT_RETRY_MS);
-      },
+      retrySignOuts: () => this.scheduleDirectoryAlarm(SIGN_OUT_RETRY_MS),
       links: this.links,
       askJoin: (ask) => this.env.HOME.get(this.env.HOME.idFromName(ask.home)).joinAsk(this.offer(ask)),
       setPlan: (id, plan) => {

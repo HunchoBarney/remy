@@ -272,9 +272,13 @@ export async function repairInviteDemotions(deps: ApiDeps, home: string, install
     const revoke = deps.accounts.accountRevocation(install);
     if (revoke.pending) continue;
     const bound = deps.accounts.account(install)?.id ?? null;
-    if (!(await setTier(deps, install, grantFor(deps, bound), tokenHash))) continue;
+    const wanted = grantFor(deps, bound);
+    if (!(await setTier(deps, install, wanted, tokenHash))) continue;
     const current = deps.accounts.accountRevocation(install);
-    if (!current.pending && current.generation === revoke.generation && (deps.accounts.account(install)?.id ?? null) === bound
+    const currentHome = deps.accounts.account(install)?.id ?? null;
+    const desired = grantFor(deps, currentHome);
+    if (!current.pending && current.generation === revoke.generation && currentHome === bound
+        && desired.tier === wanted.tier && desired.plan === wanted.plan && desired.trialEndsAt === wanted.trialEndsAt
         && !deps.accounts.signingOut(install) && !deps.accounts.pendingRelink(install)) deps.accounts.finishInviteDemotion(home, install);
   }
 }

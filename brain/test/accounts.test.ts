@@ -1123,7 +1123,10 @@ test("a rejected invite replacement durably repairs a still-bound holder unless 
     const newcomer = await sha256(install(2));
     assert.equal((await call("POST", "/v1/account/redeem", install(1), { code })).status, 200);
     let scheduled = false;
-    deps.retrySignOuts = async () => { scheduled = true; };
+    deps.retrySignOuts = async () => {
+      assert.equal(sql.exec("SELECT install FROM invite_demotions").toArray()[0]?.install, incumbent);
+      scheduled = true;
+    };
     const originalTier = keys.admin.setTier;
     const originalGet = keys.admin.getInstall;
     keys.admin.setTier = async (...args) => {
@@ -1150,4 +1153,27 @@ test("a rejected invite replacement durably repairs a still-bound holder unless 
     assert.deepEqual(await tier(install(1)), { tier: revoked ? "none" : "member", revoked });
     assert.equal(deps.accounts.home(newcomer), account.id);
   }
+});
+
+test("invite demotion repair keeps its journal when a newer billing grant overtakes the RPC", async () => {
+  const { call, invite, deps, keys, sql } = brain();
+  const { account, code } = await invite();
+  const incumbent = await sha256(install(1));
+  await call("POST", "/v1/account/redeem", install(1), { code });
+  sql.exec("INSERT INTO invite_demotions (home, install) VALUES (?, ?)", account.id, incumbent);
+  let latest: Plan = "standard";
+  deps.planOf = () => latest;
+  const original = keys.admin.setTier;
+  keys.admin.setTier = async (...args) => {
+    if (args[2] === "standard") {
+      latest = "max";
+      await original(args[0], "member", latest, args[3]);
+    }
+    return original(...args);
+  };
+  const repair = () => deps.accounts.repairInviteDemotions((home, installs) => repairInviteDemotions(deps, home, installs));
+  assert.equal(await repair(), true, "the obsolete plan must leave repair work");
+  assert.equal(keys.plans.get(incumbent), "standard");
+  assert.equal(await repair(), false);
+  assert.equal(keys.plans.get(incumbent), "max");
 });
