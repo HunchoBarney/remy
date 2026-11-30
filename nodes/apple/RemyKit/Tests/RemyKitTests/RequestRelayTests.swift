@@ -214,6 +214,19 @@ struct RequestRelayTests {
         #expect(relay.handle(.object(["type": .string("reply"), "id": .string("rr_1"), "state": .string("done")]))?["id"]?.string == "a")
     }
 
+    @Test func aHeldApprovalsReceiptGoesOnceItsQuestionExpires() async throws {
+        let (relay, wire) = relay(receipts: true)
+        relay.approvalFor = .milliseconds(20)
+        ask(relay)
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        _ = relay.handle(receipt(request, "reserved"))
+        _ = relay.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        _ = relay.handle(.object(["type": .string("reply"), "id": .string("rr_1"), "state": .string("confirm")]))
+        #expect(relay.stoppable == ["a"])
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(relay.stoppable.isEmpty)
+    }
+
     @Test func signingOutDropsEverythingQuietly() {
         let (relay, wire) = relay(receipts: true)
         ask(relay)

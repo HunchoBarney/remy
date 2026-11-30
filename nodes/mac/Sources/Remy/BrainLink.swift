@@ -78,6 +78,8 @@ final class BrainLink {
     var receiptFor: Duration = .seconds(15)
     /// The brain's run ids for finished receipt requests, newest last, so Home's Undo (`run.review`) still names the brain's run.
     private var reviewable: [(id: String, run: String)] = []
+    /// How long a receipt is kept for a held approval: the brain's question lifetime.
+    var approvalFor: Duration = LocalConsent.questionLifetime
     /// How long a request the socket dropped under waits for the next connection to say what became of it.
     var reconcileFor: Duration = .seconds(60)
 
@@ -393,6 +395,16 @@ final class BrainLink {
         }
     }
 
+    /// A receipt kept for a held approval goes once the brain's question would have expired, so a Stop can reach it until then.
+    private func forgetApproval(_ id: String, run: String?) {
+        let wait = approvalFor
+        Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard let self, sentAt[id] == nil, let receipt = receiptOf[id], receipt.run == run else { return }
+            forgetReceipt(id)
+        }
+    }
+
     private func forgetReceipt(_ id: String) {
         guard let receipt = receiptOf.removeValue(forKey: id) else { return }
         localOf[receipt.request] = nil
@@ -526,6 +538,10 @@ final class BrainLink {
                 guard let run = fields[key]?.string, let id = localOf[run] ?? (key == "run" ? reviewable.last(where: { $0.run == run })?.id : nil) else { continue }
                 fields[key] = .string(id)
             }
+            if case .object(var item)? = fields["item"], let run = item["stop"]?.string, let id = localOf[run] {
+                item["stop"] = .string(id)
+                fields["item"] = .object(item)
+            }
             message = .object(fields)
         }
         switch message["type"]?.string {
@@ -568,9 +584,13 @@ final class BrainLink {
         case "reply":
             guard let id = message["id"]?.string, !id.hasPrefix("rr_") else { return }
             acting = nil
-            if message["state"]?.string != "confirm", let receipt = receiptOf[id] {
-                if let run = receipt.run { send(["type": "request.result_ack", "request": receipt.request, "run": run]) }
-                forgetReceipt(id)
+            if let receipt = receiptOf[id] {
+                if message["state"]?.string == "confirm" {
+                    forgetApproval(id, run: receipt.run)
+                } else {
+                    if let run = receipt.run { send(["type": "request.result_ack", "request": receipt.request, "run": run]) }
+                    forgetReceipt(id)
+                }
             }
             let total = sentAt.removeValue(forKey: id).map { (ContinuousClock.now - $0).milliseconds } ?? 0
             Self.log.notice("reply id=\(id, privacy: .public) state=\(message["state"]?.string ?? "", privacy: .public) brain_ms=\(message["ms"]?.integer ?? 0, privacy: .public) round_trip_ms=\(total, privacy: .public)")

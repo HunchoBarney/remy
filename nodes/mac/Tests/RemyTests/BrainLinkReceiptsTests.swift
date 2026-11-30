@@ -176,6 +176,32 @@ struct BrainLinkReceiptsTests {
         #expect(wire.last("request.stop")?["request"] as? String == request)
     }
 
+    @Test func aHeldApprovalsReceiptGoesOnceItsQuestionExpires() async throws {
+        let (link, wire) = link(receipts: true)
+        link.approvalFor = .milliseconds(20)
+        ask(link, "a", "send the report")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        link.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        link.handle(.object(["type": .string("reply"), "id": .string("rr_1"), "text": .string("Send it?"), "state": .string("confirm")]))
+        try await Task.sleep(for: .milliseconds(300))
+        wire.frames.removeAll()
+        link.stopRun()
+        #expect(!wire.types.contains("request.stop"))
+    }
+
+    @Test func activityForThisMacsRunNamesItsRequest() throws {
+        let (link, wire) = link(receipts: true)
+        var stops: [String] = []
+        link.onHome = { if let stop = $0["item"]?["stop"]?.string { stops.append(stop) } }
+        ask(link, "a", "open Chrome on my PC")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        link.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        link.handle(.object(["type": .string("activity"), "item": .object(["id": .string("remote:rr_1"), "stop": .string("rr_1")])]))
+        #expect(stops == ["a"])
+    }
+
     @Test func aCompletedOutcomeSaysHowItEndedAndIsAcknowledged() throws {
         let (link, wire, request) = try dropped(accepted: true)
         open(link, receipts: true)

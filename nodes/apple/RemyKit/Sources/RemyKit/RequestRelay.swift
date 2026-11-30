@@ -19,6 +19,7 @@ public final class RequestRelay {
     public var holdFor: Duration = .seconds(20)
     public var receiptFor: Duration = .seconds(15)
     public var reconcileFor: Duration = .seconds(60)
+    public var approvalFor: Duration = .seconds(5 * 60)
 
     private let send: @MainActor ([String: Any]) -> Bool
     private var connected = false
@@ -178,7 +179,7 @@ public final class RequestRelay {
             guard let run = fields[key]?.string, let id = localOf[run] ?? (key == "run" ? finished.last(where: { $0.run == run })?.id : nil) else { continue }
             fields[key] = .string(id)
         }
-        if case .object(var item)? = fields["item"], let run = item["stop"]?.string, let id = localOf[run] ?? finished.last(where: { $0.run == run })?.id {
+        if case .object(var item)? = fields["item"], let run = item["stop"]?.string, let id = localOf[run] {
             item["stop"] = .string(id)
             fields["item"] = .object(item)
         }
@@ -193,7 +194,10 @@ public final class RequestRelay {
         case "reply":
             guard let id, !id.hasPrefix("rr_") else { return nil }
             open[id] = nil
-            guard fields["state"]?.string != "confirm" else { break }
+            guard fields["state"]?.string != "confirm" else {
+                forgetApproval(id)
+                break
+            }
             if let receipt = receiptOf[id], let run = receipt.run { _ = send(["type": "request.result_ack", "request": receipt.request, "run": run]) }
             forget(id)
         case "ended":
@@ -269,6 +273,18 @@ public final class RequestRelay {
                 close(id, Self.uncertain(receipt))
             }
         default: break
+        }
+    }
+
+    /// A receipt kept for a held approval goes once the brain's question would have expired (five minutes),
+    /// so a Stop can reach it until then.
+    private func forgetApproval(_ id: String) {
+        guard let run = receiptOf[id]?.run else { return }
+        let wait = approvalFor
+        Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard let self, open[id] == nil, receiptOf[id]?.run == run else { return }
+            forget(id)
         }
     }
 
