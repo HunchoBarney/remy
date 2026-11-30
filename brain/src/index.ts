@@ -1559,10 +1559,13 @@ export class Home extends DurableObject<Env> {
           if (attached(ws).home && await this.admitted(ws, true) && ws.readyState < 2 && this.ctx.getWebSockets().includes(ws)) this.cancelReceipt(message.run);
           break;
         }
+        const { conn, node, registered, receiptGeneration } = attached(ws);
+        if (message.run === undefined && (receiptGeneration !== undefined || this.env.REQUEST_RECEIPTS === "on")
+            && (this.wiped || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws)
+              || (receiptGeneration !== undefined && (!node || !this.requestReceipts.current(node, receiptGeneration))))) break;
         const pending = this.pendingConfirm;
         const cloud = pending?.cloud;
         if (cloud && (message.run === cloud.run || (message.run === undefined && cloud.requester === ws))) this.cancelCloudConfirm();
-        const { conn, node, registered } = attached(ws);
         if (message.run === undefined) {
           for (const [run, work] of this.receiptWork) {
             if (work.conn === conn || (registered === "ios" && node && work.node === node)) this.cancelReceipt(run);

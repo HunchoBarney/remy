@@ -240,6 +240,33 @@ test("replacement while a submit is awaiting fresh key validation fences the old
   await drain();
 });
 
+test("an old stop-all frame cannot clear the current connection's held approval", async (t) => {
+  const { connect, frame, drain, access } = fixture(t);
+  const old = await connect("device-1");
+  const ws = await connect("device-1");
+  const request = crypto.randomUUID();
+  await frame(ws, "request.reserve", { request });
+  const node = ws.attachment.node;
+  const run = access().requestReceipts.submit(node, ws.attachment.receiptGeneration, request);
+  const confirm = crypto.randomUUID();
+  access().pending = "Apply the fixture change?";
+  access().pendingNode = node;
+  access().pendingRun = { id: run, label: "Fixture", slot: 0 };
+  access().pendingConfirm = { id: confirm, at: Date.now() };
+  assert.equal(old.closeCode, 4000);
+  old.readyState = 1;
+  await frame(old, "stop");
+  await frame(ws, "request.status", { request });
+  assert.equal(receipt(ws).state, "accepted");
+  assert.equal(access().pendingConfirm?.id, confirm);
+  old.readyState = 3;
+  await frame(ws, "stop");
+  await frame(ws, "request.status", { request });
+  assert.equal(receipt(ws).outcome, "stopped");
+  assert.equal(ws.last("confirm.cleared")?.id, confirm);
+  await drain();
+});
+
 test("Stop prevents consent resumed on the new socket from reaching its held action", async (t) => {
   const { connect, frame, hooks, drain, access, models } = fixture(t);
   const old = await connect("device-1");
