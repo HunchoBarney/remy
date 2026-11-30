@@ -7,6 +7,12 @@ type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"
 export const DRAFT_BATCH = 10
 const FEED_DETAIL_PREFIX = "feed-detail-"
 export const feedDetailTarget = (itemId: string) => FEED_DETAIL_PREFIX + itemId
+type UnavailableFeedDetail = { item: FeedItem; reason: "missing" | "outdated" | "disconnected" }
+const unavailableFeedDetailReasons = new Map<string, UnavailableFeedDetail["reason"]>([
+  ["That item has gone; refresh the feed.", "missing"],
+  ["That Gmail card is out of date. Refresh Inbox and choose an email again.", "outdated"],
+  ["That Gmail mailbox isn't connected. Refresh Inbox to see mail from connected accounts.", "disconnected"],
+])
 
 export interface RemyState {
   loaded: { history: boolean; memory: boolean; node: boolean; apps: boolean; feed: boolean; place: boolean; activity: boolean; tasks: boolean }
@@ -18,7 +24,7 @@ export interface RemyState {
   /** The newest code for adding a device, or why there isn't one. */
   deviceCode: { code: string; url: string; expires_at: number } | { error: DeviceLinkError } | null
   feed: FeedItem[]
-  unavailableFeedDetails: Record<string, FeedItem>
+  unavailableFeedDetails: Record<string, UnavailableFeedDetail>
   partial: string[]
   place: Place | null
   weather: Weather | null
@@ -724,7 +730,11 @@ export class RemyClient {
         const feed = this.feedWithReceipts(list(message.items, s.feed))
         const unavailableFeedDetails = { ...s.unavailableFeedDetails }
         if (Array.isArray(message.items)) {
-          for (const { id } of feed) delete unavailableFeedDetails[id]
+          for (const { id, at } of feed) {
+            const unavailable = unavailableFeedDetails[id]
+            if (unavailable?.reason === "outdated" && unavailable.item.at === at && s.feed.some((item) => item.id === id)) continue
+            delete unavailableFeedDetails[id]
+          }
         }
         return this.set({
           feed,
@@ -761,9 +771,10 @@ export class RemyClient {
         this.feedDetailPreviews.delete(message.id)
         if (target === "open") return void toast.error(message.error || "Couldn't open that.")
         if (target.startsWith("task-complete-")) return void toast.error(message.error || "Couldn't change that task.")
-        if (detailPreview && message.error === "That item has gone; refresh the feed.") {
+        const reason = detailPreview && unavailableFeedDetailReasons.get(message.error)
+        if (detailPreview && reason) {
           const item = s.feed.find((item) => item.id === detailPreview.id) ?? detailPreview
-          this.set({ unavailableFeedDetails: { ...s.unavailableFeedDetails, [item.id]: item } })
+          this.set({ unavailableFeedDetails: { ...s.unavailableFeedDetails, [item.id]: { item, reason } } })
           return this.refreshFeed()
         }
         if (target.startsWith("task-help-")) {

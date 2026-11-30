@@ -34,6 +34,11 @@ export const suggestionKinds = {
 } as const
 
 const taskApps: Record<string, string> = { mac: "Reminders", remy: "Remy", linear: "Linear", todoist: "Todoist", asana: "Asana", notion: "Notion", googletasks: "Google Tasks", microsoft_todo: "Microsoft To Do", ticktick: "TickTick" }
+const unavailableFeedCopy = {
+  missing: "This email is no longer available",
+  outdated: "This Gmail card is out of date",
+  disconnected: "This Gmail mailbox is no longer connected",
+}
 const close = () => openDetail(null)
 const onOpenChange = (o: boolean) => !o && close()
 type CardProps = { container: HTMLElement | null; open: boolean }
@@ -87,7 +92,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
   const target = `feed-${item.id}`
   const draftTarget = `draft-${item.id}`
   const detailError = errors[feedDetailTarget(item.id)]
-  const unavailable = Boolean(unavailableFeedDetails[item.id])
+  const unavailable = unavailableFeedDetails[item.id]?.reason
   const canLoadDetail = features.includes("feed.detail")
   const sending = writing[target]
   const drafting = replyExpected && writing[draftTarget]
@@ -164,7 +169,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
       }
     >
       <InlineError
-        message={unavailable ? "This email is no longer available" : detailError ? (item.app === "gmail" ? "Gmail couldn’t load this email" : "Couldn’t load these details") : undefined}
+        message={unavailable ? unavailableFeedCopy[unavailable] : detailError ? (item.app === "gmail" ? "Gmail couldn’t load this email" : "Couldn’t load these details") : undefined}
         onRetry={!unavailable && canLoadDetail && detailError ? () => client.loadFeedDetail(item.id) : undefined}
       />
       <Conversation messages={messages} />
@@ -502,7 +507,7 @@ export function DetailHost({ container, go }: { container: HTMLElement | null; g
   if (!detail) return null
   if (detail.kind === "tv") return <TvCard container={container} open={open} />
   if (detail.kind === "feed") {
-    const item = feed.find((f) => f.id === detail.id) ?? unavailableFeedDetails[detail.id]
+    const item = feed.find((f) => f.id === detail.id) ?? unavailableFeedDetails[detail.id]?.item
     return item ? <Thread key={item.id} item={item} container={container} open={open} caret={detail.caret} /> : null
   }
   if (detail.kind === "suggestion") {
