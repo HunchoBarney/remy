@@ -55,9 +55,8 @@ def manifest() -> dict[str, str]:
     return entries
 
 
-def verify(directory: Path | None = None) -> Path:
+def verify(directory: Path) -> Path:
     """The model directory, after every pinned file matched; raises ModelError otherwise."""
-    directory = directory or model_dir()
     if not (directory / "am" / "final.mdl").is_file():
         raise ModelError("The wake-word model isn't installed.")
     try:
@@ -70,9 +69,8 @@ def verify(directory: Path | None = None) -> Path:
     return directory
 
 
-def fetch(directory: Path | None = None, download=None) -> Path:
+def fetch(directory: Path, download=None) -> Path:
     """Downloads, checks and unpacks the model; a no-op when the pinned model is already there."""
-    directory = directory or model_dir()
     try:
         return verify(directory)
     except ModelError:

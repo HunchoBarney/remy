@@ -8,8 +8,10 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import time
 import types
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -33,10 +35,9 @@ pytestmark = pytest.mark.skipif(not available(), reason="needs Windows' voices")
 
 @pytest.fixture(scope="module")
 def vosk():
-    try:
-        return load_model()
-    except model.ModelError as error:
-        pytest.skip(str(error))
+    if not (path := os.environ.get("REMY_TEST_VOSK_MODEL")):
+        pytest.skip("set REMY_TEST_VOSK_MODEL to a separately fetched pinned model")
+    return load_model(Path(path))
 
 
 def spot(vosk, samples: np.ndarray) -> list:
