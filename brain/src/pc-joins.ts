@@ -190,8 +190,8 @@ export class PCJoins {
 
   finish(ticket: PCJoinTicket): boolean {
     const { applicant, applicant_key } = ticket;
-    if (ticket.state !== "committing" || !ticket.authorization || !applicant || !applicant_key ||
-        this.accounts.revoked(ticket.home) || !this.eligible(applicant)) return false;
+    if (ticket.state !== "committing" || !ticket.authorization || !applicant || !applicant_key
+        || this.revokingHomes.has(ticket.home) || this.accounts.revoked(ticket.home) || !this.eligible(applicant)) return false;
     if (!this.devices.register(applicant, applicant_key)) return false;
     this.accounts.join(applicant, ticket.home, "windows");
     return this.change(ticket.id, "committing", "bound");

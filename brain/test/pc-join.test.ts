@@ -25,7 +25,7 @@ async function fixture(enabled = true) {
   const receipts = new Map<string, PCJoinOutcome>();
   let grants = 0;
   let revokes = 0;
-  const control = { alarmFails: false, grantFails: false, revokeFails: false, cancelHold: undefined as (() => Promise<void>) | undefined, withdrawHold: undefined as (() => Promise<void>) | undefined, gatewayAt: undefined as number | undefined, revokeHold: undefined as (() => Promise<void>) | undefined, grantHold: undefined as (() => Promise<void>) | undefined };
+  const control = { alarmFails: false, grantFails: false, appliedHold: undefined as (() => Promise<void>) | undefined, revokeFails: false, cancelHold: undefined as (() => Promise<void>) | undefined, withdrawHold: undefined as (() => Promise<void>) | undefined, gatewayAt: undefined as number | undefined, revokeHold: undefined as (() => Promise<void>) | undefined, grantHold: undefined as (() => Promise<void>) | undefined };
   const ctx = { waitUntil: (task: Promise<unknown>) => { void task; }, storage: { sql, getAlarm: async () => alarm, setAlarm: async (at: number) => {
     if (control.alarmFails) throw new Error("alarm unavailable");
     alarm = at;
@@ -92,6 +92,7 @@ async function fixture(enabled = true) {
           account: input.grant.kind === "owner" ? undefined : input.home,
         });
         receipts.set(input.join, "applied");
+        await control.appliedHold?.();
         if (control.grantFails) throw new Error("reply lost");
         return "applied";
       },
@@ -734,5 +735,42 @@ test("home revoke withdraws a committed but not yet bound join grant after a los
   assert.equal(pc.record.revoked, false);
   assert.equal(pc.record.account, undefined);
   assert.equal(pc.record.tier, "none");
+  assert.equal((await http(b, pc, "status", { join })).body.state, "revoked");
+});
+
+test("an applied reply cannot write membership while home revoke waits for exact withdrawal", async () => {
+  const b = await fixture();
+  const home = (await b.accounts.invite({})).account.id;
+  const mac = await b.node("a", home);
+  const pc = await b.node("b");
+  const issuer = await connect(b, mac, true);
+  const { join, fingerprint } = await pending(b, issuer, pc);
+  await b.tell(issuer, answer(join, fingerprint, "tap"));
+  const applied = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  const withdrawing = Promise.withResolvers<void>();
+  const withdraw = Promise.withResolvers<void>();
+  b.control.appliedHold = () => { applied.resolve(); return reply.promise; };
+  b.control.withdrawHold = () => { withdrawing.resolve(); return withdraw.promise; };
+
+  const completion = http(b, pc, "complete", { join });
+  await applied.promise;
+  const revocation = b.directory.admin(new Request("https://brain.test/admin/accounts/" + home + "/revoke", { method: "POST" }), "binding");
+  try {
+    await withdrawing.promise;
+    assert.equal(pc.record.account, home, "gateway activation committed before withdrawal");
+    assert.equal(b.accounts.revoked(home), false, "withdrawal has not reached the gateway");
+    reply.resolve();
+    assert.equal((await completion).status, 503);
+    assert.equal(b.accounts.home(pc.hash), null);
+    assert.equal(b.devices.key(pc.hash), null);
+  } finally {
+    reply.resolve();
+    withdraw.resolve();
+  }
+  assert.equal((await revocation).status, 200);
+  assert.equal(pc.record.revoked, false, "broad home revocation never treated the applicant as a member");
+  assert.equal(pc.record.account, undefined);
+  assert.equal(b.revokes(), 1, "only the existing issuer's credential was revoked");
   assert.equal((await http(b, pc, "status", { join })).body.state, "revoked");
 });
