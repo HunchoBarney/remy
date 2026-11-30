@@ -3701,6 +3701,20 @@ test("a cached Gmail card never reads from the replacement mailbox after its own
   assert.ok(removed);
   const calls = provider.calls.length;
   provider.removeGmail("ca-second");
+  const exec = sql.exec.bind(sql);
+  const warn = t.mock.method(console, "warn", () => {});
+  sql.exec = (text, ...args) => {
+    if (text.startsWith("DELETE FROM feed_cache") && args[0] === "items:gmail:v3:" + accountKey("ca-second")) {
+      throw new Error("fixture cache failure sam@example.test");
+    }
+    return exec(text, ...args);
+  };
+  await say({ type: "feed.detail", id: "cache-unavailable", item: removed.id });
+  assert.match(sent.find((frame) => frame.id === "cache-unavailable")?.error, /Gmail mailbox isn't connected/);
+  assert.equal(provider.calls.length, calls);
+  assert.deepEqual(warn.mock.calls.map((entry) => JSON.parse(String(entry.arguments[0]))),
+    [{ event: "feed_cache_failed", app: "gmail", stage: "invalidate", error_class: "Error" }]);
+  sql.exec = exec;
   await say({ type: "feed.detail", id: "old-card", item: removed.id });
   assert.match(sent.find((frame) => frame.id === "old-card")?.error, /Gmail mailbox isn't connected/);
   assert.equal(provider.calls.length, calls, "neither the removed nor remaining mailbox received a thread fetch");

@@ -825,7 +825,8 @@ export class Feed {
   }
 
   invalidateGmail(key: string): void {
-    this.sql.exec("DELETE FROM feed_cache WHERE key = ? OR key LIKE ?", feedKey("gmail", key), `gmail:${key}:%`);
+    try { this.sql.exec("DELETE FROM feed_cache WHERE key = ? OR key LIKE ?", feedKey("gmail", key), `gmail:${key}:%`); }
+    catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app: "gmail", stage: "invalidate", ...feedFailure(error) })); }
   }
 
   /** Forgets every cached read, for when an app is connected or disconnected. */
