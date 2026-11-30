@@ -229,7 +229,9 @@ type ScreenMessage =
 const WINDOW_LAYOUT_CAPABILITY = "window.layout.v1";
 const MAIL_ACTIONS_CAPABILITY = "mail.actions.v1";
 const CONSENT_TIERS_CAPABILITY = "consent.tiers.v1";
-interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; consentTiers?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+const TYPING_VERIFY_CAPABILITY = "typing.verify.v1";
+const TYPING_UNCONFIRMED = "I couldn't confirm the text landed, so I didn't type again.";
+interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
@@ -1744,6 +1746,7 @@ export class Home extends DurableObject<Env> {
           remyViews: device.kind === "mac" && capabilities.includes(REMY_VIEWS_CAPABILITY),
           mailActions: device.kind === "mac" && capabilities.includes(MAIL_ACTIONS_CAPABILITY),
           consentTiers: device.kind === "mac" && (before.consentTiers === true || capabilities.includes(CONSENT_TIERS_CAPABILITY)),
+          typingVerify: device.kind === "mac" && capabilities.includes(TYPING_VERIFY_CAPABILITY),
           timeZone, ...(locationTimeZone ? { locationTimeZone } : {}),
           screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true, tv: message.tv === true, tvPaired: typeof message.tv_paired === "boolean" ? message.tv_paired : undefined,
           ...(typeof message.screens === "object" && message.screens !== null
@@ -3862,17 +3865,22 @@ export class Home extends DurableObject<Env> {
       const abort = attachment.cancels || requester || isReceiptRun(id) ? going?.turn.abort.signal : undefined;
       const read = nodeRead(tool, args);
       if (going?.turn.abort.signal.aborted || !this.receiptDispatch(id)) return resolve({ ok: false, error: "stopped" });
-      if (!read && going?.turn.uncertain) return resolve({ ok: false, unsure: true, error: "A previous change's outcome is unknown. Don't run any more changes; tell the person to check before trying again." });
+      if (!read && going?.turn.uncertain) return resolve({ ok: false, unsure: true, error: going.turn.unconfirmed === TYPING_UNCONFIRMED
+        ? `${TYPING_UNCONFIRMED} Don't run any more changes.`
+        : "A previous change's outcome is unknown. Don't run any more changes; tell the person to check before trying again." });
+      const verifiesTyping = attachment.typingVerify === true && tool === "type_focused";
       const unanswered = (error: string): NodeResult => {
         if (read) return { ok: false, error };
         const app = tool.startsWith("messages_") ? "Messages" : tool.startsWith("mail_") ? "Mail" : appOf(tool, args, going?.turn.openApps);
         const where = app ?? `the ${label}`;
         if (going) {
           going.turn.uncertain = true;
-          going.turn.unconfirmed ??= `I couldn't confirm whether the step ${app ? "in " + app : "on " + where} went through. Check ${where} before trying again.`;
+          going.turn.unconfirmed ??= verifiesTyping ? TYPING_UNCONFIRMED
+            : `I couldn't confirm whether the step ${app ? "in " + app : "on " + where} went through. Check ${where} before trying again.`;
           if (!this.wiped && going.node && !isReceiptRun(id)) this.requestReceipts.markLegacyUnknown(going.node, id);
         }
-        return { ok: false, unsure: true, error: `${error.replace(/\.$/, "")}, so whether it went through is unknown. Don't run it again; tell the person to check ${where} before asking again.` };
+        return { ok: false, unsure: true, error: verifiesTyping ? `${TYPING_UNCONFIRMED} Don't run it again.`
+          : `${error.replace(/\.$/, "")}, so whether it went through is unknown. Don't run it again; tell the person to check ${where} before asking again.` };
       };
       const timedOut = () => cancel(unanswered(read ? `${tool} took too long` : `${tool} didn't answer within ${CALL_TIMEOUT_MS / 1000} s`));
       let confirm: string | undefined;
@@ -3992,7 +4000,10 @@ export class Home extends DurableObject<Env> {
       try {
         ws.send(JSON.stringify({ type: "call", id: call, tool, args, ...(run ? { run: id, label: run.label, slot: run.slot } : {}), ...(from ? { from } : {}) }));
       } catch {
-        if (going && isReceiptRun(id)) going.turn.uncertain = true;
+        if (going && isReceiptRun(id)) {
+          going.turn.uncertain = true;
+          if (verifiesTyping) going.turn.unconfirmed ??= TYPING_UNCONFIRMED;
+        }
         settle({ ok: false, error: "node disconnected" });
       }
     });
