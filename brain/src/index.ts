@@ -18,7 +18,9 @@ import { billingAccounts, billingAction, billingEnabled, BillingHandoffs, type B
 import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
 import { OwnerPasskeys } from "./passkeys.ts";
 import { retryWindow } from "./account-state.ts";
-import { admin, type AdminVia, api, type ApiDeps, finishSignOut, relinkOpen, repairInviteDemotions, revokeAll } from "./api.ts";
+import { freshInstall, installRecord, sweepPCJoins, type PCJoinDeps } from "./pc-join-api.ts";
+import { PC_JOIN_ID, PCJoins } from "./pc-joins.ts";
+import { admin, type AdminVia, api, type ApiDeps, finishSignOut, grantPCJoin, relinkOpen, repairInviteDemotions, revokeAll } from "./api.ts";
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
@@ -78,6 +80,7 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   /** "on" lets a Mac sign itself out (POST /v1/account/sign-out) and shows Sign Out in its Settings; off by default. */
   ACCOUNT_SIGN_OUT?: string;
   ACCOUNT_STATE?: string;
+  PC_SIGN_IN?: string;
   INVITE_REPLACEMENT_RECEIPTS?: string;
   /** "on" lets a locked owner's home with no passkey add one, for 30 minutes from the first add (src/approval-keys.ts). */
   APPROVAL_RECOVERY?: string;
@@ -133,7 +136,7 @@ const remoteText = (value: unknown, limit: number) => typeof value === "string"
 
 /** Node → brain. */
 type Inbound =
-  | { type: "hello"; device?: unknown; remote_requester?: unknown; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tv_paired?: boolean; onboarded?: boolean; screens?: unknown }
+  | { type: "hello"; device?: unknown; remote_requester?: unknown; pc_join_issuer?: unknown; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tv_paired?: boolean; onboarded?: boolean; screens?: unknown }
   | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed"; receipt?: true; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
@@ -177,10 +180,10 @@ type Inbound =
   | { type: "suggestion.act"; id: string; suggestion?: string; rule?: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number }
   | { type: "suggestion.feedback"; id: string; suggestion: string; less: "rule" | "kind" | null }
   | { type: "suggestions.settings"; id: string; on?: boolean; brief_at?: string; kinds?: Record<string, boolean>; unmute?: string | string[] }
-  | { type: "devices.link"; id: string }
+  | { type: "devices.link"; id: string; pc_sign_in?: boolean }
   | { type: "devices.list"; id: string }
   | { type: "device.remove"; id: string; device: string }
-  | { type: "devices.join.answer"; id: string; join: string; fingerprint: string; allow: boolean; endorse?: { nonce?: unknown; signature?: unknown } }
+  | { type: "devices.join.answer"; id: string; join: string; fingerprint: string; allow: boolean; source?: unknown; endorse?: { nonce?: unknown; signature?: unknown } }
   | ScreenMessage;
 
 /** Screen setup between two devices (src/screens.ts, docs/node-protocol.md). */
@@ -202,7 +205,7 @@ type ScreenMessage =
 /** `node`: the SHA-256 of its install token, which keys its socket (one per install); `conn`: this connection's own id, which a call's result must come back on. */
 /** `kind` and `name`: what its hello said it is (src/devices.ts); `at`: when it connected; `cancels`: it speaks the device protocol (docs/node-protocol.md) and hears `cancel`. */
 /** `registered`: the kind the Directory registered its install as, checked at hello; iPhone-only behaviour (push, a run that outlives its socket) keys on it, never on the hello alone. */
-interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; keyed?: boolean; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
@@ -238,6 +241,7 @@ const mine = (devices: HomeDevice[], node: string | undefined) => devices.map((d
 const joinMessage = (ask: JoinOffer) => ({
   type: "devices.join", join: ask.link, device: { id: ask.install, name: ask.name, ...(ask.kind ? { kind: ask.kind } : {}), fingerprint: ask.fingerprint }, expires_at: ask.expires,
   ...(ask.approval ? { approval: ask.approval } : {}),
+  ...(PC_JOIN_ID.test(ask.link) ? { pc_sign_in: true } : {}),
 });
 /** Each iPhone install's APNs registration, by the SHA-256 of its install token (src/push.ts). */
 const pushKey = (node: string) => `push:${node}`;
@@ -268,6 +272,7 @@ const BILLING = "x-remy-billing";
 const KEYED = "x-remy-device-keyed";
 /** Set only by the Worker: the device key a connection proved that its install hasn't registered, for a re-link (K-02). */
 const PROVEN = "x-remy-device-proven";
+const REGISTERED_KEY = "x-remy-device-registered-key";
 const HOME = "x-remy-home";
 /** Set only by the Worker: the connection's city-level place, from Cloudflare's IP location. */
 const PLACE = "x-remy-place";
@@ -371,6 +376,8 @@ export default {
         { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" } });
     }
     const accountState = pathname === "/v1/account/state" || pathname === "/v1/account/state/challenge";
+    const pcSignIn = /^\/v1\/account\/join(?:\/(status|cancel|complete))?$/.test(pathname);
+    if (pcSignIn && env.PC_SIGN_IN !== "on") return new Response("Not found\n", { status: 404 });
     if (accountState && env.ACCOUNT_STATE !== "on") return new Response("Not found\n", { status: 404 });
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName("directory"));
     if (pathname.startsWith("/admin/")) {
@@ -378,7 +385,7 @@ export default {
       if (!success) return Response.json({ error: "rate_limited" }, { status: 429, headers: { "retry-after": "60" } });
       return directory.admin(request, "cli");
     }
-    if (accountState || DIRECTORY_ROUTES.test(pathname)) return directory.fetch(request);
+    if (accountState || pcSignIn || DIRECTORY_ROUTES.test(pathname)) return directory.fetch(request);
     if (pathname !== "/v1/node") return new Response("Not found\n", { status: 404 });
     const home = (name: string) => env.HOME.get(env.HOME.idFromName(name));
     const found = await route(request, { checkInstall: installStatus(env), directory: { home: (install) => directory.home(install), proof: (install, sent) => directory.deviceProof(install, "node", sent) } });
@@ -388,6 +395,8 @@ export default {
     headers.set(HOME, found.home);
     headers.delete(KEYED);
     if (found.keyed) headers.set(KEYED, "1");
+    headers.delete(REGISTERED_KEY);
+    if (found.registeredKey) headers.set(REGISTERED_KEY, found.registeredKey);
     headers.delete(PROVEN);
     if (found.proven) headers.set(PROVEN, found.proven);
     headers.delete(PLACE);
@@ -438,7 +447,8 @@ export class Directory extends DurableObject<Env> {
   private readonly devices = new DeviceKeys(this.sql);
   private readonly approvals = new ApprovalKeys(this.sql);
   private readonly passkeys = new OwnerPasskeys(this.sql);
-  private readonly links = new Links(this.sql, this.accounts, this.devices);
+  private readonly pcJoins = new PCJoins(this.sql, this.accounts, this.devices);
+  private readonly links = new Links(this.sql, this.accounts, this.devices, (install) => this.pcJoins.committing(install));
   private readonly inbox = new Inbox(this.sql);
   private readonly billingAllowed = billingAccounts(this.env);
   private readonly spend = new Spend(this.sql, billingEnabled(this.env) ? this.billingAllowed : null);
@@ -453,7 +463,7 @@ export class Directory extends DurableObject<Env> {
   }
 
   home(install: string): string | null {
-    return this.accounts.pendingRelink(install) ? null : this.accounts.home(install);
+    return this.accounts.pendingRelink(install) || this.pcJoins.committing(install) ? null : this.accounts.home(install);
   }
 
   private async syncBilling(account: string, fresh = false): Promise<void> {
@@ -541,9 +551,25 @@ export class Directory extends DurableObject<Env> {
     return { ...decided, endorsed };
   }
 
+  async pcJoinMint(by: string, key: string, home: string) {
+    if (this.env.PC_SIGN_IN !== "on") return { error: "not_allowed" };
+    const install = await installRecord(this.env.KEYS_ADMIN, by);
+    return install?.ok && !install.revoked ? this.pcJoins.mint(by, key, home) : { error: "unavailable" };
+  }
+
+  async pcJoinDecide(link: string, by: string, key: string, home: string, shown: string, allow: boolean) {
+    if (this.env.PC_SIGN_IN !== "on") return null;
+    const ticket = this.pcJoins.get(link);
+    if (!ticket?.applicant || ticket.issuer !== by || ticket.issuer_key !== key || ticket.home !== home || !this.pcJoins.eligible(ticket.applicant)) return null;
+    const [issuer, applicant] = await Promise.all([installRecord(this.env.KEYS_ADMIN, by), installRecord(this.env.KEYS_ADMIN, ticket.applicant)]);
+    if (!issuer?.ok || issuer.revoked || !freshInstall(applicant) || !this.pcJoins.eligible(ticket.applicant)) return null;
+    return this.pcJoins.decide(ticket, by, shown, allow);
+  }
+
   /** The joins still waiting on device `by`, as it's asked them. */
-  linkAsks(by: string): JoinOffer[] {
-    return this.links.asks(by).map((ask) => this.offer(ask));
+  linkAsks(by: string, pcKey?: string): JoinOffer[] {
+    return [...this.links.asks(by).map((ask) => this.offer(ask)),
+      ...(pcKey && this.env.PC_SIGN_IN === "on" ? this.pcJoins.asks(by, pcKey) : [])];
   }
 
   /**
@@ -590,8 +616,12 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** Checks an install's device proof (src/device-keys.ts). A connect never registers a key. */
-  deviceProof(install: string, purpose: ProofPurpose, sent: SentProof) {
-    return this.devices.check(install, purpose, sent, this.env.DEVICE_KEYS === "required");
+  async deviceProof(install: string, purpose: ProofPurpose, sent: SentProof) {
+    const key = this.devices.key(install);
+    const checked = await this.devices.check(install, purpose, sent, this.env.DEVICE_KEYS === "required");
+    if (purpose !== "node" || this.env.PC_SIGN_IN !== "on" || !("keyed" in checked) || !key) return checked;
+    if (this.devices.key(install) !== key) return { refused: "device_proof_invalid" as const };
+    return { ...checked, registeredKey: key };
   }
 
   /** The device key an install registered (base64url P-256 point), or null: screens pin it when a viewer is paired. */
@@ -677,6 +707,7 @@ export class Directory extends DurableObject<Env> {
     for (const install of this.accounts.signOuts()) if (!(await finishSignOut(deps, install))) pending = true;
     if (this.accounts.signOuts().length) pending = true;
     if (await this.accounts.repairInviteDemotions((home, installs) => repairInviteDemotions(deps, home, installs))) pending = true;
+    if (await sweepPCJoins(this.pcJoinDeps())) pending = true;
     const kept = this.requests.prune();
     if (pending || kept) await this.scheduleDirectoryAlarm(pending ? SIGN_OUT_RETRY_MS : PRUNE_EVERY_MS);
   }
@@ -695,6 +726,22 @@ export class Directory extends DurableObject<Env> {
     return admin(request, this.deps(), via);
   }
 
+  private pcJoinDeps(): PCJoinDeps {
+    return {
+      joins: this.pcJoins,
+      devices: this.devices,
+      admission: this.env.KEYS_ADMIN,
+      checkInstall: installStatus(this.env),
+      ip: (request) => sha256(limitKey(request.headers.get("cf-connecting-ip") ?? "")),
+      schedule: () => this.scheduleDirectoryAlarm(SIGN_OUT_RETRY_MS),
+      grant: (install, home) => grantPCJoin(this.deps(), install, home),
+      ask: (ask, key) => this.env.HOME.get(this.env.HOME.idFromName(ask.home)).joinAsk(ask, key),
+      added: (home, install) => this.ctx.waitUntil(
+        this.env.HOME.get(this.env.HOME.idFromName(home)).deviceAdded(install, "windows", "Windows PC").catch(() => {}),
+      ),
+    };
+  }
+
   private deps(): ApiDeps {
     return {
       checkInstall: installStatus(this.env),
@@ -708,6 +755,8 @@ export class Directory extends DurableObject<Env> {
       inbox: this.inbox,
       cliToken: this.env.CLI_TOKEN,
       ownerGrant: this.env.ADMIN_OWNER_GRANT === "on",
+      pcJoin: this.pcJoinDeps(),
+      pcJoinEnabled: this.env.PC_SIGN_IN === "on",
       inviteReplacementReceipts: this.env.INVITE_REPLACEMENT_RECEIPTS === "on",
       signOutEnabled: this.env.ACCOUNT_SIGN_OUT === "on",
       approvalRecovery: this.env.APPROVAL_RECOVERY === "on",
@@ -901,7 +950,7 @@ export class Home extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server);
     const place = request.headers.get(PLACE);
     const ipPlace = place ? checkedPlace(JSON.parse(decodeURIComponent(place)), "ip") : undefined;
-    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now(), keyed: request.headers.get(KEYED) === "1", proven: request.headers.get(PROVEN) ?? undefined, ...(ipPlace ? { ipPlace } : {}) } satisfies Partial<Attachment>);
+    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now(), keyed: request.headers.get(KEYED) === "1", registeredKey: request.headers.get(REGISTERED_KEY) ?? undefined, proven: request.headers.get(PROVEN) ?? undefined, ...(ipPlace ? { ipPlace } : {}) } satisfies Partial<Attachment>);
     const home = request.headers.get(HOME);
     if (home) await this.ctx.storage.put("homeName", home);
     if (home === OWNER) await this.ctx.storage.delete("nodeTokenHash");
@@ -1316,6 +1365,7 @@ export class Home extends DurableObject<Env> {
           device: KIND[device.kind].prefix, kind: device.kind, registered: before.install && before.node ? device.kind : undefined, name: device.name, cancels: typeof message.device === "object" && message.device !== null,
           remote: (message.device as { remote?: unknown } | null | undefined)?.remote === true,
           remoteRequester: message.remote_requester === true,
+          pcJoinIssuer: message.pc_join_issuer === true,
           timeZone, ...(locationTimeZone ? { locationTimeZone } : {}),
           screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true, tv: message.tv === true, tvPaired: typeof message.tv_paired === "boolean" ? message.tv_paired : undefined,
           ...(typeof message.screens === "object" && message.screens !== null
@@ -1337,7 +1387,7 @@ export class Home extends DurableObject<Env> {
         ws.send(JSON.stringify({ type: "ready" }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         const billing = this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && billingAccounts(this.env).includes(before.home ?? "");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
@@ -2017,6 +2067,12 @@ export class Home extends DurableObject<Env> {
         return devices ? send({ type: "devices", id: message.id, devices: mine(devices, node) }) : send({ type: "error", id: message.id, error: "unavailable" });
       }
       case "devices.link": {
+        if (message.pc_sign_in === true) {
+          const key = this.pcJoinKey(ws);
+          if (!node || !key || !home || !(await this.admitted(ws, true))) return send({ type: "devices.link", id: message.id, error: "not_allowed" });
+          const minted = await this.directory().pcJoinMint(node, key, home).catch(() => ({ error: "unavailable" }));
+          return send({ type: "devices.link", id: message.id, pc_sign_in: true, ...minted });
+        }
         const minted = node && this.env.BRAIN_URL ? await this.directory().linkMint(node).catch(() => ({ error: "unavailable" as const })) : { error: "unavailable" as const };
         if ("error" in minted) return send({ type: "devices.link", id: message.id, error: minted.error,
           ...("reset_at" in minted && minted.reset_at !== undefined ? retryWindow(minted.reset_at) : {}) });
@@ -2025,6 +2081,20 @@ export class Home extends DurableObject<Env> {
       case "devices.join.answer": {
         if (!node || typeof message.join !== "string" || typeof message.fingerprint !== "string" || typeof message.allow !== "boolean") {
           return send({ type: "error", id: message.id, error: "invalid" });
+        }
+        if (PC_JOIN_ID.test(message.join)) {
+          const key = this.pcJoinKey(ws);
+          if (!key || !home || message.source !== "tap" || message.endorse !== undefined || !(await this.admitted(ws, true))) {
+            return send({ type: "error", id: message.id, error: "not_allowed" });
+          }
+          const decided = await this.directory().pcJoinDecide(message.join, node, key, home, message.fingerprint, message.allow).catch(() => undefined);
+          if (decided === undefined) return send({ type: "error", id: message.id, error: "unavailable" });
+          if (!decided) return send({ type: "error", id: message.id, error: "not_allowed" });
+          const cleared = { type: "devices.join.cleared", join: message.join, outcome: message.allow ? "allowed" : "denied" };
+          for (const other of this.ctx.getWebSockets()) {
+            if (other !== ws && attached(other).node === node && this.pcJoinKey(other) === key) other.send(JSON.stringify(cleared));
+          }
+          return send({ ...cleared, id: message.id });
         }
         const endorse = message.endorse && typeof message.endorse === "object" ? { nonce: message.endorse.nonce, signature: message.endorse.signature } : undefined;
         const decided = await this.directory().linkDecide(message.join, node, message.fingerprint, message.allow, endorse).catch(() => undefined);
@@ -2090,15 +2160,29 @@ export class Home extends DurableObject<Env> {
     for (const ws of sockets) if (ws !== except) ws.send(JSON.stringify({ type: "devices", devices: mine(devices, attached(ws).node) }));
   }
 
+  private pcJoinKey(ws: WebSocket): string | undefined {
+    const { keyed, registeredKey, kind, pcJoinIssuer, install, home } = attached(ws);
+    return this.env.PC_SIGN_IN === "on" && pcJoinIssuer && keyed && kind && install && home ? registeredKey : undefined;
+  }
+
   /** A join waiting on device `ask.by`'s Allow (src/links.ts): every socket of that device is asked. One that is offline is asked when it connects. */
-  async joinAsk(ask: JoinOffer): Promise<void> {
-    for (const ws of this.ctx.getWebSockets()) if (attached(ws).node === ask.by && attached(ws).kind) ws.send(JSON.stringify(joinMessage(ask)));
+  async joinAsk(ask: JoinOffer, pcKey?: string): Promise<void> {
+    for (const ws of this.ctx.getWebSockets()) {
+      if (attached(ws).node !== ask.by || !attached(ws).kind) continue;
+      if (PC_JOIN_ID.test(ask.link) && (!pcKey || this.pcJoinKey(ws) !== pcKey || attached(ws).home !== ask.home)) continue;
+      ws.send(JSON.stringify(joinMessage(ask)));
+    }
   }
 
   /** A device came online: it's asked about any join still waiting on it, and every device hears the new list. */
   private async online(ws: WebSocket, node: string): Promise<void> {
-    const asks = await Promise.resolve().then(() => this.directory().linkAsks(node)).catch(() => [] as JoinOffer[]);
-    for (const ask of asks) ws.send(JSON.stringify(joinMessage(ask)));
+    const key = this.pcJoinKey(ws);
+    const pcKey = key && await this.admitted(ws, true) ? key : undefined;
+    const asks = await Promise.resolve().then(() => this.directory().linkAsks(node, pcKey)).catch(() => [] as JoinOffer[]);
+    for (const ask of asks) {
+      if (PC_JOIN_ID.test(ask.link) && (!pcKey || this.pcJoinKey(ws) !== pcKey || attached(ws).home !== ask.home)) continue;
+      ws.send(JSON.stringify(joinMessage(ask)));
+    }
     await this.pushDevices();
   }
 

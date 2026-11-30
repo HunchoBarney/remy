@@ -72,6 +72,7 @@ export class Accounts {
   constructor(private readonly sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS homes (install TEXT PRIMARY KEY, home TEXT NOT NULL, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT, code TEXT NOT NULL UNIQUE, uses INTEGER NOT NULL, revoked_at INTEGER, at INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS bound_install_history (install TEXT PRIMARY KEY)");
     sql.exec("CREATE TABLE IF NOT EXISTS sign_ins (account TEXT NOT NULL, install TEXT NOT NULL, PRIMARY KEY (account, install))");
     sql.exec("CREATE TABLE IF NOT EXISTS redeem_tries (install TEXT NOT NULL, hour INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (install, hour))");
     sql.exec("CREATE TABLE IF NOT EXISTS account_state_limits (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, reset_at INTEGER NOT NULL)");
@@ -134,9 +135,19 @@ export class Accounts {
     return (this.sql.exec("SELECT home FROM homes WHERE install = ?", install).toArray()[0]?.home as string | undefined) ?? null;
   }
 
+  hasBound(install: string): boolean {
+    return this.home(install) !== null || this.everSignedIn(install)
+      || this.sql.exec("SELECT 1 FROM bound_install_history WHERE install = ?", install).toArray().length > 0;
+  }
+
+  private rememberBinding(install: string): void {
+    this.sql.exec("INSERT OR IGNORE INTO bound_install_history (install) VALUES (?)", install);
+  }
+
   /** Binds an install to a home unless it's bound already; returns its home. */
   bind(install: string, home: string, now = Date.now()): string {
     this.sql.exec("INSERT OR IGNORE INTO homes (install, home, at) VALUES (?, ?, ?)", install, home, now);
+    this.rememberBinding(install);
     return this.home(install) ?? home;
   }
 
@@ -144,6 +155,7 @@ export class Accounts {
   join(install: string, home: string, kind: string | null, now = Date.now()): void {
     if (this.retired(install)) return void console.log(JSON.stringify({ event: "join_retired_refused", install: install.slice(0, 12) }));
     this.sql.exec("INSERT OR REPLACE INTO homes (install, home, at, kind) VALUES (?, ?, ?, ?)", install, home, now, kind);
+    this.rememberBinding(install);
     if (ACCOUNT.test(home)) this.sql.exec("INSERT OR IGNORE INTO sign_ins (account, install) VALUES (?, ?)", home, install);
   }
 
@@ -183,7 +195,10 @@ export class Accounts {
   /** Takes an install out of its home, the owner's included; the home it was in, or null when it wasn't bound. */
   unbind(install: string): string | null {
     const home = this.home(install);
-    if (home) this.sql.exec("DELETE FROM homes WHERE install = ?", install);
+    if (home) {
+      this.rememberBinding(install);
+      this.sql.exec("DELETE FROM homes WHERE install = ?", install);
+    }
     return home;
   }
 
@@ -397,6 +412,7 @@ export class Accounts {
       if (!claim()) return { status: 401, error: "device_proof_invalid" };
       this.sql.exec("UPDATE owner_codes SET install = ? WHERE code = ?", install, hash!);
       this.sql.exec("INSERT OR REPLACE INTO homes (install, home, at) VALUES (?, ?, ?)", install, OWNER, now);
+      this.rememberBinding(install);
       console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12) }));
       return { account: { id: OWNER } };
     }
@@ -419,6 +435,7 @@ export class Accounts {
     this.sql.exec("DELETE FROM sign_out_rearms WHERE account = ?", account.id);
     if (!rearmed) this.sql.exec("DELETE FROM homes WHERE home = ?", account.id);
     this.sql.exec("INSERT OR REPLACE INTO homes (install, home, at) VALUES (?, ?, ?)", install, account.id, now);
+    this.rememberBinding(install);
     this.sql.exec("INSERT OR IGNORE INTO sign_ins (account, install) VALUES (?, ?)", account.id, install);
     return { account };
   }
@@ -476,6 +493,7 @@ export class Accounts {
     if (!claim()) return "device_proof_invalid";
     this.sql.exec("DELETE FROM homes WHERE install = ?", old);
     this.sql.exec("INSERT INTO homes (install, home, at, kind, name) VALUES (?, ?, ?, ?, ?)", install, home, now, device.kind, device.name as string | null);
+    this.rememberBinding(install);
     if (home !== OWNER) {
       this.sql.exec("UPDATE accounts SET code_install = ? WHERE id = ? AND code_install = ?", install, home, old);
       this.sql.exec("INSERT OR IGNORE INTO sign_ins (account, install) VALUES (?, ?)", home, install);
@@ -498,6 +516,10 @@ export class Accounts {
   relinkRefusal(install: string): RelinkRefusal | null {
     if (this.movedAt(install) !== null) return { status: 410, error: "used_up" };
     return this.pendingRelink(install) ? { status: 503, error: "unavailable" } : null;
+  }
+
+  ownerGrantPending(install: string): boolean {
+    return this.ownerGrants.has(install);
   }
 
   async withOwnerGrant<T>(install: string, grant: () => Promise<T>): Promise<T | null> {

@@ -5,6 +5,7 @@ import { type DeviceKeys, sentProof } from "./device-keys.ts";
 import { type OwnerPasskeys, removeMessage, rootChallenge, rootMessage } from "./passkeys.ts";
 import { KIND, type Kind } from "./devices.ts";
 import { type JoinAsk, linkCode, type Links } from "./links.ts";
+import { pcJoin, type PCJoinDeps, type PCJoinOperation } from "./pc-join-api.ts";
 import { ACCOUNT, bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
 import { isPlan, type Plan } from "./plans.ts";
 import type { Inbox } from "./inbox.ts";
@@ -20,6 +21,8 @@ export interface ApiDeps {
   accounts: Accounts;
   accountStateIP?: (request: Request) => Promise<string>;
   inviteReplacementReceipts?: boolean;
+  pcJoin?: PCJoinDeps;
+  pcJoinEnabled?: boolean;
   /** Each install's device key and challenge (src/device-keys.ts). */
   devices: DeviceKeys;
   /** Each install's approval key, and the nonces it signs (src/approval-keys.ts). */
@@ -137,6 +140,7 @@ async function relink(deps: ApiDeps, install: string, code: NonNullable<Awaited<
     if (!source) return error(503, "unavailable");
     if (!source.ok || source.revoked || deps.devices.key(code.install) !== null) return error(410, "used_up");
     if (deps.accounts.home(install) || deps.accounts.everSignedIn(install)) return error(409, "already_bound");
+    if (deps.pcJoin?.joins.committing(install)) return error(503, "unavailable");
     const moved = deps.accounts.relink(code.install, install, () => deps.devices.register(install, key));
     if (moved !== "moved") return error(moved === "used_up" ? 410 : 401, moved);
   }
@@ -283,6 +287,10 @@ export async function repairInviteDemotions(deps: ApiDeps, home: string, install
   }
 }
 
+export function grantPCJoin(deps: ApiDeps, install: string, home: string): Promise<boolean> {
+  return setTier(deps, install, grantFor(deps, home));
+}
+
 const revoking = new WeakMap<Accounts, Map<string, Promise<"revoked" | "refused" | "unknown">>>();
 
 /**
@@ -353,6 +361,12 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   const { pathname } = new URL(request.url);
   const method = request.method;
   const route = `${method} ${pathname}`;
+  const joining = /^POST \/v1\/account\/join(?:\/(status|cancel|complete))?$/.exec(route);
+  if (joining) {
+    if (!deps.pcJoinEnabled || !deps.pcJoin) return null;
+    const body = await readJSON(request, JSON_BYTES);
+    return body instanceof Response ? body : pcJoin(request, body, (joining[1] ?? "start") as PCJoinOperation, deps.pcJoin);
+  }
   const stateChallenge = route === "POST /v1/account/state/challenge";
   if (route === "GET /v1/account/state" || stateChallenge) {
     return deps.accountStateIP ? accountState(request, deps, deps.accountStateIP, stateChallenge) : null;
@@ -368,6 +382,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   if (justMoved !== null) return json({ error: "moved", at: justMoved }, 410);
   if (status === 401 || status === 403) return error(401, "unknown_install");
   if (status !== 200) return error(503, "unavailable");
+  if (route !== "POST /v1/device/challenge" && deps.pcJoin?.joins.committing(install)) return error(503, "unavailable");
   if (route !== "POST /v1/device/challenge" && route !== "POST /v1/account/redeem" && deps.accounts.pendingRelink(install)) return error(503, "unavailable");
   if ((route === "POST /v1/feedback" || route === "POST /v1/crash-reports") && !deps.accounts.account(install)) return error(403, "no_account");
   switch (route) {
@@ -447,7 +462,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       }
       if (needsRegisteredProof) return error(401, "device_key_required");
       let claimed = false;
-      const claim = () => !key || !fresh || (claimed = deps.devices.register(install, key));
+      const claim = () => !deps.pcJoin?.joins.committing(install) && (!key || !fresh || (claimed = deps.devices.register(install, key)));
       const redeemed = await deps.accounts.redeem(install, code, Date.now(), claim, key);
       if (!("account" in redeemed)) {
         if (redeemed.status === 429) return rateLimited(deps.accountStateIP ? deps.accounts.redeemReset(install, Date.now()) : undefined);
@@ -881,6 +896,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     }
     const moved = deps.accounts.relinkRefusal(install);
     if (moved) return error(moved.status === 503 ? 409 : 410, moved.status === 503 ? "relink_pending" : "used_up");
+    if (deps.pcJoin?.joins.committing(install)) return error(409, "join_pending");
     const granted = await deps.accounts.withOwnerGrant(install, async () => {
       if (deps.accounts.home(install) !== bound) return error(409, "already_bound");
       if (!(await setTier(deps, install, { tier: "developer" }))) return error(502, "keys_unavailable");
