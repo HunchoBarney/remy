@@ -45,11 +45,13 @@ enum Windows {
             let usable = { (window: AXUIElement) in
                 (value(window, kAXMinimizedAttribute) as? Bool) != true && frame(of: window).map { $0.width > 1 && $0.height > 1 } != false
             }
-            let focused = [kAXFocusedWindowAttribute, kAXMainWindowAttribute].lazy.compactMap { value(element, $0) }
-                .filter { CFGetTypeID($0) == AXUIElementGetTypeID() }.map { $0 as! AXUIElement }.first(where: usable)
+            let front = [kAXFocusedWindowAttribute, kAXMainWindowAttribute].compactMap { value(element, $0) }
+                .filter { CFGetTypeID($0) == AXUIElementGetTypeID() }.map { $0 as! AXUIElement }
             let standard = (value(element, kAXWindowsAttribute) as? [AXUIElement] ?? [])
                 .first { (value($0, kAXSubroleAttribute) as? String) == kAXStandardWindowSubrole && usable($0) }
-            if let window = focused ?? standard {
+            var tried: [AXUIElement] = []
+            for window in front + (standard.map { [$0] } ?? []) where usable(window) && !tried.contains(where: { CFEqual($0, window) }) {
+                tried.append(window)
                 switch await minimize(window, live: live) {
                 case .done:
                     onMinimized?(MinimizedWindow(element: window, app: name))
@@ -58,7 +60,7 @@ enum Windows {
                     if accepted { onMinimized?(MinimizedWindow(element: window, app: name)) }
                     return NodeResult(ok: false, error: "I asked \(name) to minimize, but couldn't confirm it did, so I left it at that.", unsure: true,
                                       legacyDone: accepted ? "Minimized \(name)." : nil)
-                case .refused: break
+                case .refused: continue
                 }
             }
             guard live(), !Task.isCancelled else { return .failed("This request was stopped.") }

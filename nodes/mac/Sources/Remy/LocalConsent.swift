@@ -102,9 +102,13 @@ final class LocalConsent {
 
     /// `openAtStart`: the questions open when the request's first words were heard, which a delegation arrives after;
     /// a question asked in between can't be answered by those words.
+    /// Given, it replaces what the run was bound to before: the settled request's first words decide, whenever they arrived.
     func speechBegan(run: String, openAtStart: Set<String>? = nil) {
-        let tokens = openAtStart.map { $0.intersection(open.keys) } ?? Set(open.keys)
-        if !openWhenSpoken.contains(where: { $0.run == run }) { openWhenSpoken = (openWhenSpoken + [(run, tokens)]).suffix(16) }
+        guard let openAtStart else {
+            if !openWhenSpoken.contains(where: { $0.run == run }) { openWhenSpoken = (openWhenSpoken + [(run, Set(open.keys))]).suffix(16) }
+            return
+        }
+        openWhenSpoken = (openWhenSpoken.filter { $0.run != run } + [(run, openAtStart.intersection(open.keys))]).suffix(16)
     }
 
     func stageSpeech(_ text: String, run: String) {

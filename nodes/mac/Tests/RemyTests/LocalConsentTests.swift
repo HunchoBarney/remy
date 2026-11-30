@@ -462,6 +462,24 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertTrue(consent.approves(key, question: send, step: step, run: "late-run"))
     }
 
+    /// #297 review: the settled request's binding replaces the one made at delegation, either way.
+    func testTheSettledRequestDecidesWhatItsYesAnswers() {
+        let consent = LocalConsent()
+        let key = consent.ask(send, step: step)
+        consent.speechBegan(run: "late-words", openAtStart: [])
+        consent.speechBegan(run: "late-words", openAtStart: [key])
+        consent.heard("yes", run: "late-words", spoken: true, quiet: false)
+        XCTAssertTrue(consent.approves(key, question: send, step: step, run: "late-words"), "a yes after the card whose words arrived late")
+        let again = consent.ask(send, step: step)
+        consent.speechBegan(run: "early-words", openAtStart: [again])
+        consent.speechBegan(run: "early-words", openAtStart: [])
+        consent.heard("yes", run: "early-words", spoken: true, quiet: false)
+        XCTAssertFalse(consent.approves(again, question: send, step: step, run: "early-words"), "a yes begun before the card")
+        consent.speechBegan(run: "early-words")
+        consent.heard("yes", run: "early-words", spoken: true, quiet: false)
+        XCTAssertFalse(consent.approves(again, question: send, step: step, run: "early-words"), "staging never widens a binding")
+    }
+
     /// Owner, KAR-353: a fuller transcript of the same yes keeps it, quiet room or not, and "Yeah, I approve" is a yes.
     func testAFullerOrNoisyYesKeepsItsApproval() {
         let consent = LocalConsent()
