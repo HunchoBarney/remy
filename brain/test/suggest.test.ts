@@ -54,10 +54,11 @@ test("the brief lists today's events still ahead, then the top suggestions, with
     { id: "e10", calendar: "remy", app: "remy", title: "Dentist", start: at("2026-11-25T16:30:00"), end: at("2026-11-25T17:00:00"), link: "https://meet.example.com/x" },
     { id: "e11", calendar: "remy", app: "remy", title: "Holiday", start: at("2026-11-25T00:00:00"), end: at("2026-11-26T00:00:00"), all_day: true },
   ];
-  const forecast = { units: "f", days: [{ date: "2026-11-25", high: 61.6, low: 47.8, code: 3, text: "partly cloudy", rain: 0 }] } as unknown as Forecast;
+  const forecast = { units: "f", at: NOW, credit: { name: "MET Norway", url: "https://www.met.no/en" }, days: [{ date: "2026-11-25", high: 61.6, low: 47.8, code: 3, text: "partly cloudy", rain: 0 }] } as unknown as Forecast;
   const { suggestion } = brief(candidates(ITEMS, NOW, TZ), events, forecast, NOW, TZ);
   assert.equal(suggestion.id, "brief.morning:2026-11-25");
   assert.equal(suggestion.detail, "Partly cloudy, high 62°F, low 48°F");
+  assert.deepEqual(suggestion.detail_sources, [{ url: "https://www.met.no/en", site: "MET Norway", checked_at: NOW }]);
   assert.deepEqual(suggestion.items, [
     { app: "remy", title: "Dentist", why: "At 4:30 pm", url: "https://meet.example.com/x", due_at: at("2026-11-25T16:30:00") },
     { app: "googlecalendar", title: "Design review", why: "Starts at 3 pm and you haven't answered Lee" },

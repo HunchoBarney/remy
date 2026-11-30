@@ -34,6 +34,7 @@ import { tvAllowed } from "./tools/tv.ts";
 import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 import { homePlace, type Place, Weather, WEATHER, weatherNote } from "./weather.ts";
+import { forecastSource, sourcesOf } from "./sources.ts";
 import { asksLocal, checkedPlace, edgePlace, locationNote, requestLocation, timeZoneOf } from "./location.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
 import { errorClass, isRequestId, type Milestone, recording, RequestStats, type TurnFilter, TurnLog, type TurnRow, turnRow, type TurnSummary } from "./requests.ts";
@@ -3525,15 +3526,22 @@ export class Home extends DurableObject<Env> {
           state = "error";
           failure = "app_error";
         }
-      } else if (simple) reply = spoken(simple);
+      } else if (simple) {
+        reply = spoken(simple);
+        turn.sources = [forecastSource((await forecast)!)];
+      }
       else {
         const client = clientFor("agent");
         const agent = buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup);
         turn.abort.signal.throwIfAborted();
         const input = [...history, system(notes), user(text)];
         const check = windowCheck(clientFor("judge"), this.env.MODEL, turn, goal(history, text));
-        const attempt = (agent: Agent, input: AgentInputItem[]) =>
-          checkedRun(turn, (input) => runner.run(agent, input, { signal: turn.abort.signal, maxTurns: 40 }), input, check);
+        const attempt = (agent: Agent, asked: AgentInputItem[]) =>
+          checkedRun(turn, async (input) => {
+            const result = await runner.run(agent, input, { signal: turn.abort.signal, maxTurns: 40 });
+            turn.sources = sourcesOf(result.history.slice(asked.length), Date.now());
+            return result;
+          }, asked, check);
         let answer: string | undefined;
         for (let retried = false; answer === undefined && !turn.screenFailed; retried = true) {
           try {
@@ -3548,6 +3556,7 @@ export class Home extends DurableObject<Env> {
             [...input, system(screenlessNote(turn, screenTrouble(turn.screenFailed)))]);
         }
         reply = spoken(answer ?? "") || "Done.";
+        if (!turn.sources.length && weather && /MET Norway/.test(reply)) turn.sources = [forecastSource(weather)];
       }
     } catch (error) {
       if (turn.consent) {
@@ -3616,8 +3625,8 @@ export class Home extends DurableObject<Env> {
     if (this.transcript.get(said.id)) {
       const answered = this.transcript.add(turn.location
         ? { who: "remy", text: "Local answer not saved." }
-        : { who: "remy", text: kept, actions: turn.actions, ranOn: turn.ranOn });
-      ws.send(JSON.stringify({ type: "turn", turn: turn.location ? { ...answered, text: kept } : answered }));
+        : { who: "remy", text: kept, actions: turn.actions, ranOn: turn.ranOn, ...(state === "done" && !turn.private ? { sources: turn.sources } : {}) });
+      ws.send(JSON.stringify({ type: "turn", turn: turn.location ? { ...answered, text: kept, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}) } : answered }));
       if (state === "done" && learning && !turn.location && !turn.private && !deleted && !turn.forgotAll && !turn.forgotten.length) {
         const exchange = memory.learn(`user: ${text}\nassistant: ${told}`, timeZone, turn.remembered);
         if (exchange) this.transcript.learned([said.id, answered.id], exchange);
@@ -3676,7 +3685,7 @@ export class Home extends DurableObject<Env> {
       : stopped ? turnRow(id, started, turn.steps, "stopped", "user_stopped", cents) : turnRow(id, started, turn.steps, "ok", undefined, cents));
     if (attachment.registered === "ios" && state !== "confirm" && !run.quiet && !turn.private && !turn.abort.signal.aborted) this.ctx.waitUntil(this.notify(attachment, replyPush(id, reply)));
     if (changes.length) link.finish(changes);
-    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}), ...(turn.location ? { location_context: true } : {}) }));
+    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}), ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}), ...(turn.location ? { location_context: true } : {}) }));
     if (plan) await this.planned(attachment.home!, state !== "error" && !turn.abort.signal.aborted && (handoff || turn.actions.length >= TASK_STEPS), attachment.install);
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));

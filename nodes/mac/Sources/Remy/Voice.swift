@@ -679,7 +679,7 @@ final class Voice {
         - The person is complaining or chatting; respond kindly, and delegate only if they ask for something to be done.
 
         When you delegate, say at most two or three words first, like "On it." Then wait. Never say something is done before the backend's result arrives, and never guess the result.
-        When the backend's result arrives, say it in your own words, briefly. If it asks a question, ask it.
+        When the backend's result arrives, say it in your own words, briefly. Keep any "according to" it gives, naming the same site: that's where a fact came from. If it asks a question, ask it.
 
         Interruption policy: stop speaking as soon as the person talks.
         """
