@@ -1129,7 +1129,9 @@ export class Ledger {
     const seconds = total(input.weightedSeconds, prior.seconds);
     const cents = total(input.cents, prior.cents);
     if (seconds > prior.seconds || cents > prior.cents) {
-      this.sql.all("DELETE FROM live_sessions WHERE updated_at < ?", now - 7 * DAY);
+      this.sql.all(`DELETE FROM live_sessions WHERE updated_at < ?
+        AND NOT EXISTS (SELECT 1 FROM live_open WHERE session_id = live_sessions.session_id)
+        AND NOT EXISTS (SELECT 1 FROM unresolved_live WHERE session_id = live_sessions.session_id)`, now - 7 * DAY);
       this.sql.all(
         "INSERT INTO live_sessions (session_id, seconds, cents, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (session_id) DO UPDATE SET seconds = excluded.seconds, cents = excluded.cents, updated_at = MAX(updated_at, excluded.updated_at)",
         sessionID, seconds, cents, now);

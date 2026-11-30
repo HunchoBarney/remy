@@ -123,7 +123,7 @@ export class Meter {
       if (deadline !== null && this.host.now() >= deadline) return this.endedWhileDetached(true);
       this.closeSentOnSocket = false;
       if (!this.socket && (this.state.retryAt === null || this.host.now() >= this.state.retryAt)) await this.connect();
-    });
+    }, true);
   }
 
   /** Settles once every event received so far is handled. */
@@ -135,8 +135,8 @@ export class Meter {
     } while (settled !== this.queue);
   }
 
-  private enqueue(task: () => Promise<void>): Promise<void> {
-    this.queue = this.queue.then(async () => {
+  private enqueue(task: () => Promise<void>, reportFailure = false): Promise<void> {
+    const run = this.queue.then(async () => {
       if (this.finalized) return;
       try {
         if (!this.state.terminal && !this.state.done) await task();
@@ -148,8 +148,9 @@ export class Meter {
           await this.host.save(this.state);
         }
       }
-    }).catch(() => {});
-    return this.queue;
+    });
+    this.queue = run.catch(() => {});
+    return reportFailure ? run : this.queue;
   }
 
   private async connect(): Promise<void> {
@@ -278,8 +279,9 @@ export class Meter {
 
   private async finish(): Promise<void> {
     const { state } = this;
-    state.wake = this.host.now() + MAX_BACKOFF_MS;
-    await this.host.wakeAt(state.wake);
+    const retryAt = this.host.now() + MAX_BACKOFF_MS;
+    await this.host.wakeAt(retryAt);
+    state.wake = retryAt;
     if (!state.done) {
       await this.host.save(state);
       await this.bill(state.terminal?.floorCents, state.terminal?.observedAt ?? state.snapshotAt ?? undefined);
@@ -287,8 +289,8 @@ export class Meter {
       state.closePending = false;
     }
     await this.host.save(state);
-    this.finalized = true;
     await this.schedule();
+    this.finalized = true;
   }
 
   /** When a session with `maxSeconds` must close by the clock; null without one. */
@@ -340,7 +342,7 @@ export class Meter {
       : due.length ? Math.min(...due)
       : watchdog;
     if (at === state.wake) return;
-    state.wake = at;
     await this.host.wakeAt(at);
+    state.wake = at;
   }
 }

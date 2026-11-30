@@ -39,6 +39,7 @@ function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"], set
   let saved: MeterState | undefined;
   let reportFailure: "before" | "after" | undefined;
   let endFailure: "before" | "after" | undefined;
+  let wakeFailure = false;
   const host: MeterHost = {
     now: () => clock,
     attach: async (handlers) => {
@@ -63,7 +64,13 @@ function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"], set
       if (failure === "after") throw new Error("report acknowledgement lost");
       return result;
     },
-    wakeAt: (at) => { wake = at; },
+    wakeAt: (at) => {
+      if (wakeFailure) {
+        wakeFailure = false;
+        throw new Error("alarm write failed");
+      }
+      wake = at;
+    },
     save: (state) => {
       saved = structuredClone(state);
       if (!state.done) return;
@@ -111,15 +118,17 @@ function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"], set
     },
     failReport: (when: "before" | "after") => { reportFailure = when; },
     failEnd: (when: "before" | "after") => { endFailure = when; },
+    failWake: () => { wakeFailure = true; },
+    elapseWithoutWake: (at: number) => { clock = start + at; },
     openSlots: () => db.prepare("SELECT slot FROM live_open").all().length,
     unresolved: () => db.prepare("SELECT session_id, observed_at, seconds FROM unresolved_live").all(),
-    openWithHold: () => {
+    openWithHold: (sessionID = "live_fixture") => {
       ledger.setTier({ installID: INSTALL, tier: "member" });
       expect(ledger.admit({
         tokenHash: "hash", route: "live", reserveCents: 10, limits: config.limits, now: clock, live: true,
-        slot: { id: "slot", perInstall: 1, global: 1 },
+        slot: { id: sessionID, perInstall: 1, global: 1 },
       })).toMatchObject({ installID: INSTALL });
-      ledger.openLiveSession({ slot: "slot", sessionID: "live_fixture" });
+      ledger.openLiveSession({ slot: sessionID, sessionID });
     },
     socket: () => socket,
     wake: () => (wake === null ? null : wake - start),
@@ -430,6 +439,39 @@ describe("reattaching", () => {
     expect(r.ledger.usage(start + 89_000).globalCents).toBe(0);
     expect(r.ledger.liveStatus(INSTALL, start).liveSeconds).toBe(59);
     expect(r.ledger.liveStatus(INSTALL, start + 89_000).liveSeconds).toBe(0);
+  });
+
+  it("keeps an unresolved session's replay watermark after the age sweep when a ledger acknowledgement was lost", async () => {
+    const r = rig();
+    r.openWithHold();
+    await r.meter.start();
+    r.failReport("after");
+    await r.step({ at: 30_000, event: { type: "session.closed", usage: { seconds: 30 } } });
+    expect(r.cents()).toBe(2.5);
+    const later = 8 * 86_400_000;
+    r.elapseWithoutWake(later);
+    r.openWithHold("live_next");
+    r.ledger.addLiveUsage({ installID: INSTALL, sessionID: "live_next", weightedSeconds: 1, cents: 1, now: START + later });
+    expect(r.unresolved()).toEqual([{ session_id: "live_fixture", observed_at: START + 30_000, seconds: 30 }]);
+    await r.meter.alarm();
+    expect(r.reports).toEqual([30, 30]);
+    expect(r.cents()).toBe(2.5);
+    expect(r.liveSeconds()).toBe(31);
+    expect(r.unresolved()).toEqual([]);
+  });
+
+  it("surfaces an alarm-write failure and handles a subsequent invocation on the same queue", async () => {
+    const r = rig({}, ["ok"], { maxSeconds: 30 });
+    await r.meter.start();
+    r.failWake();
+    await expect(r.advanceTo(30_000)).rejects.toThrow("alarm write failed");
+    expect(r.wake()).toBeNull();
+    expect(r.meter.state.closePending).toBe(true);
+    await r.meter.alarm();
+    expect(r.wake()).toBe(330_000);
+    await r.event(31_000, "session.closed", "final");
+    expect(r.meter.state.done).toBe(true);
+    expect(r.wake()).toBeNull();
   });
 
   it.each(["before", "after"] as const)("retries persisted final usage after a ledger error %s report commit", async (when) => {
