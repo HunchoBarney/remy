@@ -356,7 +356,7 @@ export function AgendaView({
       <div
         ref={boundaryRef}
         className={cn(
-          "@container/agenda relative flex h-full flex-col overflow-hidden bg-background",
+          "@container/agenda relative flex h-full flex-col overflow-hidden",
           className,
         )}
         aria-busy={loading || undefined}
