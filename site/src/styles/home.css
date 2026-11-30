@@ -129,10 +129,10 @@
   opacity: 1;
   background: url(/media/dither-still.webp) center top / cover no-repeat;
   image-rendering: pixelated;
-  transition: opacity 300ms var(--ease-out);
 }
 .h-dither[data-live] > .h-dither-still {
   opacity: 0;
+  transition: opacity 300ms var(--ease-out);
 }
 @media (max-width: 760px) {
   .h-dither > .h-dither-still {
