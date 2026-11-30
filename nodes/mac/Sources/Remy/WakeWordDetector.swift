@@ -156,6 +156,42 @@ enum WakeEvent: Sendable, Equatable {
     static func confirmed(phraseEndedBefore back: TimeInterval) -> WakeEvent { .confirmed(at: back) }
 }
 
+struct WakeClipDiagnostics {
+    private var marks: [(frame: Int, gaps: Int, underruns: Int)] = []
+    private var received = 0
+    private var previousEnd: TimeInterval?
+
+    var gaps: Int { marks.reduce(0) { $0 + $1.gaps } }
+    var underruns: Int { marks.reduce(0) { $0 + $1.underruns } }
+
+    mutating func record(frames: Int, retaining: Int, inputStart: TimeInterval?, inputEnd: TimeInterval?, underrun: Bool) {
+        let gap = if let inputStart, let previousEnd { inputStart - previousEnd > 0.002 } else { false }
+        previousEnd = inputEnd
+        if gap || underrun {
+            if let index = marks.indices.last, marks[index].frame == received {
+                marks[index].gaps += gap ? 1 : 0
+                marks[index].underruns += underrun ? 1 : 0
+            } else {
+                marks.append((received, gap ? 1 : 0, underrun ? 1 : 0))
+            }
+        }
+        received += frames
+        marks.removeAll { $0.frame < received - retaining }
+    }
+
+    static func levels(in samples: [Int16]) -> (peakDBFS: Int, rmsDBFS: Int) {
+        var peak = 0.0
+        var squares = 0.0
+        for sample in samples {
+            let value = Double(sample) / 32_768
+            peak = max(peak, abs(value))
+            squares += value * value
+        }
+        let rms = sqrt(squares / Double(max(1, samples.count)))
+        return (Int((20 * log10(max(peak, 1e-6))).rounded()), Int((20 * log10(max(rms, 1e-6))).rounded()))
+    }
+}
+
 final class WakePhraseSpotter {
     static let sampleRate = 16_000.0
     static let confidence = 0.6
@@ -170,6 +206,8 @@ final class WakePhraseSpotter {
     private var recent: [Int16] = []
     private var awaiting: Int?
     private var previewing: Int?
+    private var diagnostics = WakeClipDiagnostics()
+    private var listenerHit: (text: String, at: TimeInterval)?
 
     /// The listener heard the phrase and the checker is waiting for the
     /// second after it.
@@ -196,6 +234,8 @@ final class WakePhraseSpotter {
         recent = []
         awaiting = nil
         previewing = nil
+        diagnostics = WakeClipDiagnostics()
+        listenerHit = nil
         listener.restart()
     }
 
@@ -230,7 +270,8 @@ final class WakePhraseSpotter {
     /// ended. Confirming takes a second past the listener's hit, which
     /// itself lags when the person goes straight on ("Hey Remy open
     /// Calendar"), so the request starts where the phrase ended.
-    func accept(_ samples: [Int16]) -> WakeEvent? {
+    func accept(_ samples: [Int16], inputStart: TimeInterval? = nil, inputEnd: TimeInterval? = nil, underrun: Bool = false) -> WakeEvent? {
+        diagnostics.record(frames: samples.count, retaining: before + after, inputStart: inputStart, inputEnd: inputEnd, underrun: underrun)
         recent += samples
         if recent.count > before + after { recent.removeFirst(recent.count - before - after) }
         if let remaining = awaiting {
@@ -240,11 +281,16 @@ final class WakePhraseSpotter {
             }
             awaiting = nil
             previewing = nil
-            let heard = checker.words(in: recent + [Int16](repeating: 0, count: Int(Self.sampleRate / 2)))
-            guard let end = confirmed(heard, window: recent) else { return .unconfirmed(heardNothing: heard.isEmpty) }
+            let heard = checker.words(in: checkerClip)
+            let end = confirmed(heard, window: recent)
+            logClip(phase: "confirm", matched: end != nil)
+            listenerHit = nil
+            guard let end else { return .unconfirmed(heardNothing: heard.isEmpty) }
             return .confirmed(phraseEndedBefore: max(0, Double(recent.count) / Self.sampleRate - end))
         }
-        guard Self.contains(phrase, in: listener.hear(samples).split(separator: " ").map(String.init)) else { return nil }
+        let text = listener.hear(samples)
+        guard Self.contains(phrase, in: text.split(separator: " ").map(String.init)) else { return nil }
+        listenerHit = (text, ProcessInfo.processInfo.systemUptime)
         listener.restart()
         awaiting = after
         previewing = early
@@ -260,8 +306,24 @@ final class WakePhraseSpotter {
         guard let remaining = previewing else { return nil }
         guard remaining <= count else { previewing = remaining - count; return nil }
         previewing = nil
-        let heard = checker.words(in: recent + [Int16](repeating: 0, count: Int(Self.sampleRate / 2)))
-        return Self.contains(phrase, in: heard.map(\.word)) ? .hit : nil
+        let heard = checker.words(in: checkerClip)
+        let matched = Self.contains(phrase, in: heard.map(\.word))
+        logClip(phase: "preview", matched: matched)
+        return matched ? .hit : nil
+    }
+
+    private var checkerClip: [Int16] { recent + [Int16](repeating: 0, count: Int(Self.sampleRate / 2)) }
+
+    func recordUnderrun(inputStart: TimeInterval, inputEnd: TimeInterval) {
+        diagnostics.record(frames: 0, retaining: before + after, inputStart: inputStart, inputEnd: inputEnd, underrun: true)
+    }
+
+    private func logClip(phase: String, matched: Bool) {
+        guard let listenerHit else { return }
+        let levels = WakeClipDiagnostics.levels(in: recent)
+        let elapsed = Int((ProcessInfo.processInfo.systemUptime - listenerHit.at) * 1_000)
+        let paddedFrames = recent.count + Int(Self.sampleRate / 2)
+        Self.log.notice("wake_checker_clip phase=\(phase, privacy: .public) matched=\(matched, privacy: .public) clip_frames=\(paddedFrames, privacy: .public) mic_frames=\(self.recent.count, privacy: .public) peak_dbfs=\(levels.peakDBFS, privacy: .public) rms_dbfs=\(levels.rmsDBFS, privacy: .public) gaps=\(self.diagnostics.gaps, privacy: .public) underruns=\(self.diagnostics.underruns, privacy: .public) since_listener_ms=\(elapsed, privacy: .public) listener=\(listenerHit.text, privacy: .public)")
     }
 
     /// Where in `window` the phrase ended, in seconds, when the checker
@@ -376,19 +438,24 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
     private func spot(_ buffer: AVAudioPCMBuffer, endingAt ended: TimeInterval) {
         guard let spotter, let heard else { return }
         spotted.withLock { $0 = ProcessInfo.processInfo.systemUptime }
+        let began = ended - Double(buffer.frameLength) / buffer.format.sampleRate
         if converter?.inputFormat != buffer.format { converter = AVAudioConverter(from: buffer.format, to: output) }
         guard let converter,
               let converted = AVAudioPCMBuffer(pcmFormat: output, frameCapacity:
-                AVAudioFrameCount(Double(buffer.frameLength) * output.sampleRate / buffer.format.sampleRate) + 16) else { return }
+                AVAudioFrameCount(Double(buffer.frameLength) * output.sampleRate / buffer.format.sampleRate) + 16) else {
+            spotter.recordUnderrun(inputStart: began, inputEnd: ended)
+            return
+        }
         var fed = false
-        converter.convert(to: converted, error: nil) { _, status in
+        let status = converter.convert(to: converted, error: nil) { _, status in
             if fed { status.pointee = .noDataNow; return nil }
             fed = true
             status.pointee = .haveData
             return buffer
         }
-        guard let event = spotter.accept(Array(UnsafeBufferPointer(start: converted.int16ChannelData![0],
-                                                                     count: Int(converted.frameLength)))) else { return }
+        let samples = Array(UnsafeBufferPointer(start: converted.int16ChannelData![0], count: Int(converted.frameLength)))
+        guard let event = spotter.accept(samples, inputStart: began, inputEnd: ended, underrun: status == .error || samples.isEmpty)
+        else { return }
         switch event {
         case .confirmed(let back): Task { @MainActor in heard(.confirmed(at: ended - back)) }
         default: Task { @MainActor in heard(event) }
