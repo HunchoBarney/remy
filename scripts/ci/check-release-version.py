@@ -19,7 +19,7 @@ PLATFORMS = {
 
 
 def git_bytes(*args):
-    result = subprocess.run(["git", *args], cwd=ROOT, capture_output=True)
+    result = subprocess.run(["git", "--no-replace-objects", *args], cwd=ROOT, capture_output=True)
     if result.returncode:
         raise ValueError(f"git {args[0]} failed: {result.stderr.decode('utf-8', errors='replace').strip()}")
     return result.stdout

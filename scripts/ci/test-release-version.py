@@ -188,6 +188,16 @@ class ReleaseVersionTests(unittest.TestCase):
                 self.git("--git-dir", str(self.remote), "update-ref", "refs/tags/mac-v0.1.4", oid)
                 self.publish(error="must match the single digest")
 
+    def test_publish_ignores_local_tag_replacement_objects(self):
+        commit, _ = self.publish_fixture()
+        line = f"DMG SHA-256: {hashlib.sha256(self.dmg.read_bytes()).hexdigest()}\n".encode("ascii")
+        genuine = self.raw_tag(commit, b"Origin tag without an artifact digest\n")
+        substitute = self.raw_tag(commit, line)
+        self.git("push", "origin", f"{genuine}:refs/tags/mac-v0.1.4")
+        self.git("replace", genuine, substitute)
+        self.assertIn(line.decode("ascii").strip(), self.git("cat-file", "tag", genuine))
+        self.publish(error="must match the single digest")
+
     def test_publish_rejects_tag_movement_even_with_the_old_object_cached(self):
         commit, _ = self.publish_fixture()
         line = f"DMG SHA-256: {hashlib.sha256(self.dmg.read_bytes()).hexdigest()}\n".encode("ascii")
