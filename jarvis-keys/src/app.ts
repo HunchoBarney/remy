@@ -52,7 +52,7 @@ const RESPONSE_ID = /^resp_[a-f0-9]{32,123}$/;
 const RESPONSES_FIELDS_ALLOWED = new Set([
   "model", "input", "instructions", "reasoning", "max_output_tokens", "text", "store", "stream",
   "metadata", "temperature", "top_p", "truncation", "prompt_cache_key", "prompt_cache_options", "safety_identifier", "user",
-  "tools", "tool_choice", "parallel_tool_calls", "include", "service_tier",
+  "tools", "tool_choice", "parallel_tool_calls", "max_tool_calls", "include", "service_tier",
 ]);
 /**
  * Tools the Mac runs itself, plus OpenAI's web search, which is charged per
@@ -63,7 +63,7 @@ const RESPONSES_TOOL_TYPES = new Set(["function", "computer", "web_search"]);
 const MAX_RESPONSES_TOOLS = 128;
 const RESPONSES_TOOL_CHOICES = new Set(["auto", "none", "required"]);
 /** With `store: false` forced, reasoning carries over between turns only encrypted. */
-const RESPONSES_INCLUDES = new Set(["reasoning.encrypted_content"]);
+const RESPONSES_INCLUDES = new Set(["reasoning.encrypted_content", "web_search_call.action.sources"]);
 const LIVE_FIELDS_ALLOWED = new Set(["sdp", "instructions", "input", "voice", "idle_timeout_s", "vad_threshold", "speaks_first"]);
 const LIVE_INPUT_ROLES = new Set(["developer", "user", "assistant"]);
 const MAX_SDP_BYTES = 64 * 1024;
@@ -184,8 +184,13 @@ function refusedResponsesField(request: Record<string, unknown>): string | undef
     return "`tool_choice` may be auto, none, required, or a function, computer or web_search tool.";
   }
   if (parallel !== undefined && typeof parallel !== "boolean") return "`parallel_tool_calls` must be true or false.";
+  const maxToolCalls = request.max_tool_calls;
+  if (maxToolCalls !== undefined && (typeof maxToolCalls !== "number" || !Number.isInteger(maxToolCalls)
+    || maxToolCalls < 1 || maxToolCalls > RESPONSES_BOUNDS.webSearchCalls)) {
+    return `\`max_tool_calls\` must be an integer from 1 to ${RESPONSES_BOUNDS.webSearchCalls}.`;
+  }
   if (include !== undefined && !(Array.isArray(include) && include.every((item) => RESPONSES_INCLUDES.has(item)))) {
-    return "`include` may hold only reasoning.encrypted_content.";
+    return "`include` may hold only reasoning.encrypted_content and web_search_call.action.sources.";
   }
   const cache = request.prompt_cache_options;
   if (cache !== undefined && !(cache && typeof cache === "object" && !Array.isArray(cache)
@@ -797,7 +802,7 @@ export function createApp(deps: Deps) {
     delete request.user;
     request.safety_identifier = await sha256Hex(c.get("installID"));
     request.max_output_tokens = outputTokens(request);
-    if (searchesWeb(request)) request.max_tool_calls = RESPONSES_BOUNDS.webSearchCalls;
+    if (request.max_tool_calls === undefined && searchesWeb(request)) request.max_tool_calls = RESPONSES_BOUNDS.webSearchCalls;
 
     const reply = await upstream(`${config.openAIBaseURL}/v1/responses`, {
       method: "POST",
