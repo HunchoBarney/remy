@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { type AgentInputItem, system, user } from "@openai/agents";
 import { type NodeLink, type NodeResult, Turn } from "../src/agent.ts";
 import { checkedRun, claimsDone, consequentialPress, goal, handsBack, type Ran, screenWrite, UNCONFIRMED, windowCheck } from "../src/done.ts";
+import { keysClient } from "../src/keys.ts";
 
 /** Node results shaped as cua-driver 0.38.0 reports them (platform-macos click.rs, set_value.rs), with `effect` forwarded from structuredContent. */
 const CLICKED: NodeResult = { ok: true, text: "Pressed AXButton \"Subtitles/closed captions (c)\".", effect: "unverifiable" };
@@ -51,14 +52,21 @@ const ASKED = "turn the captions off";
 test("a false done over an unconfirmed click is checked, and the failed check sends the agent back to finish it", async () => {
   const { node, calls } = mac();
   const turn = new Turn(node, ASKED);
-  const { client, bodies } = model({ achieved: false, evidence: "the captions button still reads on" });
+  const bodies: Record<string, unknown>[] = [];
+  const client = keysClient({ KEYS_URL: "https://keys.invalid", KEYS_TOKEN: "fixture", KEYS: { async fetch(request: Request) {
+    bodies.push(await request.json());
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [
+      { type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text",
+        text: JSON.stringify({ achieved: false, evidence: "the captions button still reads on" }), annotations: [] }] },
+    ] });
+  } } as unknown as Fetcher });
   const { run, inputs } = agent(turn,
     { steps: [["click", BUTTON]], reply: "Done, captions are off." },
     { steps: [["press_key", { pid: 501, window_id: 77, key: "c" }], ["get_window_state", { pid: 501, window_id: 77 }]], reply: "Captions are off now." });
   const reply = await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED));
   assert.equal(reply, "Captions are off now.");
   assert.equal(inputs.length, 2);
-  assert.equal(bodies.length, 1);
+  assert.deepEqual(bodies.map((body) => body.service_tier), ["default"]);
   assert.match(JSON.stringify(inputs[1].at(-1)), /Not done: a fresh look at the window/);
   assert.match(JSON.stringify(inputs[1].at(-1)), /Read the window first with get_window_state\. Never repeat a step whose effect is already visible/);
   assert.match(JSON.stringify(inputs[1].at(-1)), /still reads on/);
