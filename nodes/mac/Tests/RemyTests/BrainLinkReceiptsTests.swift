@@ -31,9 +31,10 @@ struct BrainLinkReceiptsTests {
     func link(receipts: Bool, connect: Bool = true, timer: Timer? = nil) -> (BrainLink, Wire) {
         let scheduler: BrainLink.ReceiptTimer?
         if let timer {
-            scheduler = { @MainActor (delay: Duration, fire: @escaping @MainActor () -> Void) in
+            let forward: BrainLink.ReceiptTimer = { delay, fire in
                 timer.schedule(delay, fire)
             }
+            scheduler = forward
         } else {
             scheduler = nil
         }
