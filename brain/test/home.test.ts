@@ -42,7 +42,7 @@ test("a hello bigger than a WebSocket attachment keeps its tools and readies the
   const home = new Home(ctx as never, {} as never);
   await home.webSocketMessage(ws as never, JSON.stringify({ type: "hello", device: "mac", tools, time_zone: "America/Los_Angeles", screen: true }));
 
-  assert.deepEqual(sent, [JSON.stringify({ type: "ready" }), JSON.stringify({ type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "eyes", "eyes.buttons", "tv"] }), JSON.stringify({ type: "quick", items: [] })]);
+  assert.deepEqual(sent, [JSON.stringify({ type: "ready" }), JSON.stringify({ type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "eyes", "eyes.buttons", "tv"] }), JSON.stringify({ type: "quick", items: [] })]);
   const link = await (home as unknown as { link(ws: unknown, id: string, started: number): Promise<{ device: string; tools: unknown[]; screen: boolean; close(): void }> }).link(ws, "r1", Date.now());
   link.close();
   assert.equal(link.device, "mac");

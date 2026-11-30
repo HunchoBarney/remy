@@ -6,6 +6,21 @@ struct TurnTimingTests {
     private func delta(_ text: String, _ start: Int, _ end: Int) -> LiveTranscriptDelta { LiveTranscriptDelta(text: text, startMs: start, endMs: end) }
     private func delegation(_ id: String, _ offset: Int) -> LiveDelegation { LiveDelegation(id: id, offsetMs: offset) }
 
+    /// The 3 s and 5 s targets are measured from the end of his words, so the row carries them.
+    @Test func aTurnMeasuresFromTheEndOfHisWords() throws {
+        var log = TurnLog()
+        _ = log.woke(phraseEnded: 10.0, at: 10.9, warm: true)
+        _ = log.delegated(delegation("d1", 1200), at: 13.4, speechEnded: 12.6)
+        log.requested("d1", at: 13.4)
+        _ = log.replied("d1", brain: [], at: 15.5)
+        log.spoke(delta("Done.", 3000, 3400), at: 16.0)
+        let finished = log.end()
+        let row = try #require(finished)
+        #expect(row["speech_delegation_ms"] as? Int == 800)
+        #expect(row["speech_reply_ms"] as? Int == 2900)
+        #expect(row["speech_answer_ms"] as? Int == 3400)
+    }
+
     /// "Hey Remy, open Safari" in one breath: the wake, Live's "On it.", the brain's reply and Remy saying it,
     /// written through the request log as one row with every span and token field.
     @Test func aDelegatedTurnIsOneRowWithEverySpanAndItsBrainTokens() throws {

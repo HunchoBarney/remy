@@ -20,6 +20,8 @@ The first real run registers this PC's install token with jarvis-keys and keeps 
 
 The tray icon shows the connection (green connected, grey connecting or offline, amber waiting to be added, red removed) and has **Stop Remy on this PC**, which sends `stop` and ends every call here, and **Quit Remy**. Only one node runs per Windows session. Logs are in `%LOCALAPPDATA%\Remy\logs\node.log`.
 
+In **Appearance**, **Dither background** turns the effect on or off for this Windows user. It defaults to on. Home draws one stationary band behind the inline page headers. Status and update cards are solid, and approval dialogs use a short still behind the header only. Windows reuses the Mac Home app's two pinned `dither-still` PNGs instead of animating, so a window in the tray has no dither timer or rendering work.
+
 ## Tools
 
 | Tool | Args | What it does |
@@ -70,6 +72,18 @@ Each run gets cua-driver's arrow (the same artwork and palette nodes/mac uses: s
 **Supply chain.** Every dependency is pinned in `uv.lock` with SHA-256 hashes and `run.ps1` installs with `uv sync --locked`. The project itself is never built (`tool.uv.package = false`), so no build backend is fetched outside the lock. Nothing binary is bundled in this folder. Release installers can be signed as described below.
 
 ## Build a signed installer
+
+Use the next patch version for every Windows build that goes to testers. Set the
+version in `pyproject.toml` and `uv.lock`, then move the relevant notes from
+**Unreleased** in [CHANGELOG.md](CHANGELOG.md) to a dated heading such as
+`## 0.1.4 - YYYY-MM-DD`, with the planned tag `win-v0.1.4`. Commit those changes
+before running the default beta build. It requires a clean checkout and checks
+the version tag locally and on `origin`.
+
+After a successful build, use the printed commands to create and push the annotated
+tag before sharing the installer. Never move a tag or replace a shared installer
+with different bytes; use the next patch version instead. Use `-Channel dev` for
+local-only experiments.
 
 Once KAR-326 is ready, Karanvir needs a public-trust certificate profile and the **Artifact Signing Certificate Profile Signer** role. Install the [Microsoft Artifact Signing client tools](https://learn.microsoft.com/en-us/azure/artifact-signing/how-to-signing-integrations) and their prerequisites, put the matching Windows SDK `signtool.exe` on PATH, and sign in with `az login` in the owner session. SignTool uses Microsoft's dlib and Azure's credential chain, so the build never takes credentials. From `nodes/windows` in PowerShell, run:
 

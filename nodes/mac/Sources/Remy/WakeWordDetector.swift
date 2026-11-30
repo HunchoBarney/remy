@@ -293,6 +293,10 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
     private let output = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: WakePhraseSpotter.sampleRate,
                                        channels: 1, interleaved: true)!
     private let listening = OSAllocatedUnfairLock(initialState: false)
+    /// When the engine last looked at a buffer, or was started.
+    private let spotted = OSAllocatedUnfairLock(initialState: ProcessInfo.processInfo.systemUptime)
+    /// Its model is loading, which can take a while on a busy Mac.
+    private let loading = OSAllocatedUnfairLock(initialState: false)
     private let available: @Sendable () -> Bool
     private let makeSpotter: @Sendable (String) throws -> WakePhraseSpotter
     private var spotter: WakePhraseSpotter?
@@ -317,19 +321,23 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
     func start(name: String, onFailure: @escaping @MainActor @Sendable (String) -> Void,
                heard: @escaping @MainActor (WakeEvent) -> Void) throws {
         guard available() else { throw VoiceError("The wake-word engine is missing from this build.") }
+        spotted.withLock { $0 = ProcessInfo.processInfo.systemUptime }
         listening.withLock { $0 = true }
         queue.async {
             do {
                 if let spotter = self.spotter, self.spotterName == name { spotter.reset() }
                 else {
                     self.spotter = nil
-                    let loading = Date()
+                    let began = Date()
+                    self.loading.withLock { $0 = true }
+                    defer { self.loading.withLock { $0 = false } }
                     self.spotter = try self.makeSpotter(name)
                     self.spotterName = name
-                    Self.log.notice("wake_word_ready seconds=\(Date().timeIntervalSince(loading), privacy: .public)")
+                    Self.log.notice("wake_word_ready seconds=\(Date().timeIntervalSince(began), privacy: .public)")
                 }
                 self.converter = nil
                 self.heard = heard
+                self.spotted.withLock { $0 = ProcessInfo.processInfo.systemUptime }
             } catch {
                 Self.log.error("wake word unavailable: \(error.localizedDescription, privacy: .private)")
                 Task { @MainActor in onFailure("Remy couldn't load the wake-word engine. Try restarting Remy.") }
@@ -338,6 +346,14 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
     }
 
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "wake-word")
+
+    /// When the engine last looked at a buffer (or was started); infinitely
+    /// far ahead while it isn't listening or its model is loading, so a slow
+    /// load on a busy Mac never reads as stuck.
+    var spottedAt: TimeInterval {
+        guard listening.withLock({ $0 }), !loading.withLock({ $0 }) else { return .infinity }
+        return spotted.withLock { $0 }
+    }
 
     func problem(with name: String) -> String? {
         if let problem = AssistantName.problem(with: name) { return problem }
@@ -359,6 +375,7 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
 
     private func spot(_ buffer: AVAudioPCMBuffer, endingAt ended: TimeInterval) {
         guard let spotter, let heard else { return }
+        spotted.withLock { $0 = ProcessInfo.processInfo.systemUptime }
         if converter?.inputFormat != buffer.format { converter = AVAudioConverter(from: buffer.format, to: output) }
         guard let converter,
               let converted = AVAudioPCMBuffer(pcmFormat: output, frameCapacity:
