@@ -54,6 +54,7 @@ function fixture(t: TestContext, enabled = true) {
     key: async (_hash: string) => KEY as string | null,
     status: 200,
     bound: "owner",
+    model: async (_request: Request): Promise<Response> => { throw new Error("Unexpected model call"); },
   };
   const ctx = {
     storage: {
@@ -76,15 +77,19 @@ function fixture(t: TestContext, enabled = true) {
     devices: async () => [],
     milestone: async () => {},
     runStarted: async () => {},
+    runWorking: async () => {},
+    requestRecorded: async () => {},
+    spendCharge: async () => {},
   };
   let models = 0;
   const env = {
     REQUEST_RECEIPTS: enabled ? "on" : undefined,
     KEYS_URL: "https://keys.test",
+    MODEL: "gpt-test",
     KEYS: { fetch: async (request: Request) => {
       if (new URL(request.url).pathname === "/v1/usage") return new responses("{}", { status: hooks.status });
       models++;
-      throw new Error("Unexpected model call");
+      return hooks.model(request);
     } },
     DIRECTORY: { idFromName: () => "directory", get: () => directory },
   };
@@ -332,4 +337,68 @@ test("Stop fences a verified remote yes that is still waiting to return", async 
   assert.equal((await link.call("click", { x: 20, y: 30 })).ok, false);
   assert.equal(target.sent.filter((message) => message.type === "call").length, 1);
   link.close();
+});
+
+test("the runner's intentional abort to ask for consent keeps the receipt live until Stop", async (t) => {
+  const { connect, frame, drain, hooks, access, models } = fixture(t);
+  hooks.model = async () => Response.json({
+    id: "response-1", object: "response", status: "completed",
+    output: [{ type: "function_call", id: "tool-1", call_id: "call-1", name: "apps", status: "completed",
+      arguments: JSON.stringify({ action: "run", tool: "GMAIL_DELETE_MESSAGE", arguments: { message_id: "message-1" } }) }],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
+  });
+  let writes = 0;
+  access().apps = async () => ({
+    appOf: async () => ({ name: "Gmail", slug: "gmail" }),
+    run: async () => { writes++; return { ok: true, text: "Done" }; },
+  });
+  const ws = await connect("device-1", { kind: "mac" });
+  const request = crypto.randomUUID();
+  await frame(ws, "request.reserve", { request });
+  await frame(ws, "request", { id: request, text: "Delete that fixture email." });
+  const run = receipt(ws).run;
+  await drain();
+  const confirm = ws.last("confirm")!;
+  assert.equal(models(), 1);
+  assert.equal(confirm.run, run);
+  assert.equal(ws.last("reply")?.state, "confirm");
+  await frame(ws, "request.status", { request });
+  assert.equal(receipt(ws).state, "accepted");
+  await frame(ws, "request.stop", { request });
+  assert.equal(receipt(ws).outcome, "stopped");
+  await frame(ws, "confirm.answer", { id: confirm.id, yes: true, source: "tap" });
+  await drain();
+  assert.equal(writes, 0);
+});
+
+test("legacy work cannot take a receipt-owned run by supplying its server ID", async (t) => {
+  const { connect, frame, drain, hooks, access, models } = fixture(t);
+  const ws = await connect("device-1");
+  const request = crypto.randomUUID();
+  const readingTools = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  let reads = 0;
+  hooks.get = async (key) => {
+    if (!key.startsWith("nodeTools:")) return;
+    reads++;
+    readingTools.resolve();
+    if (reads === 1) await ready.promise;
+  };
+  access().feed.item = () => ({ id: "example", kind: "reply", app: "gmail", ref: { thread: "example" } });
+  access().feedNow = async () => ({});
+  await frame(ws, "request.reserve", { request });
+  await frame(ws, "request", { id: request, text: "Open a window" });
+  await readingTools.promise;
+  const run = receipt(ws).run;
+  const legacy = await connect("device-2", { offered: false });
+  const answered = Promise.withResolvers<void>();
+  const send = legacy.send.bind(legacy);
+  legacy.send = (value) => { send(value); if (JSON.parse(value).type === "feed") answered.resolve(); };
+  await frame(legacy, "feed.act", { id: run, action: "reply", item: "example" });
+  await answered.promise;
+  assert.equal(reads, 1);
+  assert.equal(models(), 0);
+  await frame(ws, "request.stop", { request });
+  ready.resolve();
+  await drain();
 });

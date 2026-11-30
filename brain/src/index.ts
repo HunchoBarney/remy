@@ -1679,7 +1679,7 @@ export class Home extends DurableObject<Env> {
         }
         const answering = !this.pending || this.pendingNode !== attachment.node;
         const devicePlace = attachment.kind === "mac" && Object.hasOwn(message, "place") ? { place: message.place, timeZone: message.time_zone } : undefined;
-        this.ctx.waitUntil(this.answer(ws, id, message.text, message.apps ?? [], message.via, message.looking_at, typeof message.aside === "string" ? message.aside : "", trustedSpeech(message), devicePlace).then((outcome) => {
+        this.ctx.waitUntil(this.answer(ws, id, message.text, message.apps ?? [], message.via, message.looking_at, typeof message.aside === "string" ? message.aside : "", trustedSpeech(message), devicePlace, undefined, work).then((outcome) => {
           if (!answering || !outcome || outcome.state === "error" || outcome.deleted) return;
           const before = JSON.stringify(this.quick.items());
           this.quick.record(message.text, outcome.state === "confirm");
@@ -2056,7 +2056,7 @@ export class Home extends DurableObject<Env> {
           const work = { abort: new AbortController(), conn, node };
           this.receiptWork.set(receiptRun, work);
           try {
-            await this.answer(ws, receiptRun, "yes", [], "typed", undefined, "", false, undefined, pending.id);
+            await this.answer(ws, receiptRun, "yes", [], "typed", undefined, "", false, undefined, pending.id, work);
           } finally {
             this.finishReceiptWork(receiptRun, work);
             if (this.pendingConfirm === pending) pending.busy = false;
@@ -3596,10 +3596,10 @@ export class Home extends DurableObject<Env> {
 
   /** Answers one request; says how it ended, or nothing when a newer request replaced it or it steered the runs going. */
   private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed", lookingAt?: unknown, aside = "", speechTrusted = false,
-    devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
+    devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, work?: ReceiptWork): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
     const started = Date.now();
-    const work = this.receiptWork.get(id);
-    if (!this.receiptOpen(id) || work?.abort.signal.aborted) return;
+    if (isReceiptRun(id) && (!work || this.receiptWork.get(id) !== work || attached(ws).node !== work.node
+      || !this.receiptOpen(id) || work.abort.signal.aborted)) return;
     const requester = ws;
     if (attached(ws).registered === "ios") ws = this.outliving(ws);
     const concurrent = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).runs === true;
@@ -3951,7 +3951,7 @@ export class Home extends DurableObject<Env> {
       if (!run.replaced) for (const other of this.ctx.getWebSockets()) if (run.on.has(attached(other).conn ?? "")) other.send(JSON.stringify({ type: "ended", id }));
     }
     const confirm: NonNullable<Home["pendingConfirm"]> = { id: crypto.randomUUID(), at: Date.now() };
-    if (!run.replaced && state === "confirm" && remoteCloud && turn.consentAction && turn.consentAction.tool !== REMY_MAC) {
+    if (!run.replaced && state === "confirm" && this.receiptOpen(id) && remoteCloud && turn.consentAction && turn.consentAction.tool !== REMY_MAC) {
       const { node, home, keyed } = attachment;
       const { tool, arguments: args } = turn.consentAction;
       const enabled = remoteYesHome(this.env.REMOTE_YES_HOMES, home);
@@ -3976,7 +3976,7 @@ export class Home extends DurableObject<Env> {
       this.recordTurn(attachment.home, turnRow(id, started, turn.steps, "stopped", "replaced", cents));
       return;
     }
-    if (isReceiptRun(id) && (!this.receiptOpen(id) || turn.abort.signal.aborted)) {
+    if (isReceiptRun(id) && (!this.receiptOpen(id) || (state !== "confirm" && turn.abort.signal.aborted))) {
       this.cancelReceipt(id);
       state = "done";
       stopped = true;
