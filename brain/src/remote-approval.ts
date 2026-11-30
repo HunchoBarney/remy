@@ -117,33 +117,38 @@ export function cloudLabel(name: string): "pay" | "send" | "delete" | "other" {
 }
 
 const TAP_EFFECT = /(^|_)(PAY|BUY|PURCHASE|ACCOUNT|SECURITY|AUTH|PASSWORD|PASSKEY|PERMISSIONS?|ACCESS_TOKEN|API_KEY|MEMBERS?|ROLES?|INVITE|SHARE|TRANSFER|DELETE|CANCEL|CANCELLED|CANCELED|TRASH|REMOVE)(_|$)/i;
-const TAP_FIELD = /^(account|security|password|passkey|api_key|access_token|permissions?|roles?|members?|share|shared_with|cancel|canceled|cancelled|delete|deleted)$/i;
-const EFFECT_FIELD = /^(action|operation|state|state_id|status|status_id|intent)$/i;
+const TAP_FIELD = /^(account_status|security|password|passkey|api_key|access_token|permissions?|permission_overwrites|roles?|role_ids?|assigned_roles|members?|share|shared_with|cancel|canceled|cancelled|delete|deleted)$/i;
+const EFFECT_FIELD = /^(action|effect|operation|state|state_id|status|status_id|intent)$/i;
 const SPOKEN_EFFECT = /(^|_)(SEND|REPLY|POST|FORWARD|PUBLISH|TWEET|RETWEET|COMMENT)(_|$)/i;
 const EDIT_EFFECT = /(^|_)(EDIT|EDITS|UPDATE|UPDATES|PATCH|MODIFY|CHANGE|REPLACE|RENAME|RESCHEDULE)(_|$)/i;
+const protectedEffect = (name: string) => TAP_EFFECT.test(name) || PAY_TOOL.test(name);
 
 export function tapEffect(tool: string, args: Record<string, unknown>): boolean {
-  if (TAP_EFFECT.test(slug(tool))) return true;
+  const name = slug(tool);
+  if (protectedEffect(name) || MONEY_TOOLKIT.test(name) || CLOUD_TOOLKIT.test(name)) return true;
   const nested = [args];
   while (nested.length) {
-    for (const [key, value] of Object.entries(nested.pop()!)) {
+    const fields = nested.pop()!;
+    for (const [key, value] of Object.entries(fields)) {
       if (value == null || value === false) continue;
-      if (TAP_FIELD.test(slug(key)) || (EFFECT_FIELD.test(slug(key))
-        && (Array.isArray(value) ? value : [value]).some((item) => typeof item === "string" && TAP_EFFECT.test(slug(item))))) return true;
+      const field = slug(key);
+      if (fields === args && name === "DISCORDBOT_CREATE_MESSAGE" && field.toLowerCase() === "allowed_mentions") continue;
+      if (TAP_FIELD.test(field) || (EFFECT_FIELD.test(field)
+        && (Array.isArray(value) ? value : [value]).some((item) => typeof item === "string" && protectedEffect(slug(item))))) return true;
       if (typeof value === "object") nested.push(value as Record<string, unknown>);
     }
   }
   return false;
 }
 
-export function spokenEffect(tool: string, args: Record<string, unknown>): boolean {
+function remoteSendEffect(tool: string): boolean {
   const name = slug(tool);
   return cloudLabel(tool) === "send" && (SPOKEN_EFFECT.test(name) || name === "DISCORDBOT_CREATE_MESSAGE")
-    && !EDIT_EFFECT.test(name) && !tapEffect(tool, args);
+    && !EDIT_EFFECT.test(name);
 }
 
 export function remoteSpoken(step: RemoteStep): boolean {
-  return step.said === "send" && !pays(step) && !tapEffect(step.tool, step.args) && (spokenEffect(step.tool, step.args)
+  return step.said === "send" && !pays(step) && !tapEffect(step.tool, step.args) && (remoteSendEffect(step.tool)
     || (SCREEN_INPUT.test(slug(step.tool)) && /^(?:[^:\n]+:\s*)?(?:Pressing [“"])?(?:send|reply|post|forward|publish)\b/i.test(step.prompt)));
 }
 

@@ -13,7 +13,7 @@ import { type Catchup, catchup } from "./catchup.ts";
 import { type Errand, type ErrandTask, errand, taskNote, taskRequest } from "./errand.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
-import { cloudLabel, pays, remoteConfirm, remoteSpoken, remoteYes, remoteYesHome, spokenEffect, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
+import { cloudLabel, pays, remoteConfirm, remoteSpoken, remoteYes, remoteYesHome, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
 import { ApprovalKeys, fingerprint } from "./approval-keys.ts";
 import { billingAccounts, billingAction, billingEnabled, BillingHandoffs, type BillingAction, type BillingResult, billingSession, billingSite, type BillingView, fetchBilling, type Offer } from "./billing.ts";
@@ -138,30 +138,22 @@ type RemoteHold = {
 type CloudHold = { step: RemoteStep & RemoteFields; requester: WebSocket; run: string };
 
 const trustedSpeech = (message: { quiet?: unknown; final?: unknown }) => message.quiet === true && message.final === true;
-const LEGACY_SCREEN_SEND = /^(?:Pressing|Dropping that on) “[^”\r\n]+” sends this to other people\. Send it\? Say “yes, send it”, or “not yet”\.$/u;
-const LEGACY_KEY_SEND = /^That key in (?:“[^”\r\n]+”|this field) could submit it, and “Send” is right there\. Do you want me to press it\? Say “yes”, or “not yet”\.$/u;
-const spokenApproval = (action: AppAction | undefined, tier?: NodeResult["consent_tier"], prompt?: string): boolean => {
+const PROTECTED_PROMPT = /^(?:(?:do you want me to|should i|are you sure you want to|press) )?(?:pay|buy|purchase|checkout|check out|charge|delete|erase|remove|trash|cancel|(?:change|update|reset|grant|revoke|allow|enable|disable)(?: (?:an?|your|the))? (?:account|security|password|passkey|access|permissions?|roles?))\b/i;
+const PROTECTED_PRESS = /^(?:Pressing|Dropping that on) “[^”\r\n]*” (?:spends money|changes your account|deletes or erases something|gives an app new access)\b/u;
+const LEGACY_CONTROL = /^(?:(?:Pressing|Dropping that on) “([^”\r\n]+)”|That key in (?:“[^”\r\n]+”|this field) could submit it, and “([^”\r\n]+)” is right there)/u;
+const isUndo = (action: AppAction | undefined) => action?.tool === REMY_UNDO || action?.tool === REMY_BULK_UNDO;
+const tapOnly = (action: AppAction | undefined, tier?: NodeResult["consent_tier"], question = ""): boolean => {
   if (!action) return false;
   if (action.tool === REMY_MAC) {
-    if (tier !== undefined) return tier === "spoken";
+    if (tier !== undefined) return tier === "tap";
     const { tool, args } = action.arguments as { tool: string; args: Record<string, unknown> };
-    return tool === "messages_send" || tool === "mail_send" || (!!prompt && screenWrite(tool, args)
-      && (LEGACY_SCREEN_SEND.test(prompt) || (tool === "press_key" && /^(?:return|enter)$/i.test(String(args.key ?? "")) && LEGACY_KEY_SEND.test(prompt))));
+    const control = LEGACY_CONTROL.exec(question);
+    return tapEffect(tool, args) || PROTECTED_PROMPT.test(question.trimStart()) || PROTECTED_PRESS.test(question)
+      || PROTECTED_PROMPT.test(control?.[1] ?? control?.[2] ?? "");
   }
-  if (action.tool !== REMY_BULK) return spokenEffect(action.tool, action.arguments);
+  if (isUndo(action) || isCleanup(action)) return false;
+  if (action.tool !== REMY_BULK) return tapEffect(action.tool, action.arguments);
   const bulk = action.arguments as unknown as Bulk;
-  let any = false;
-  for (const args of bulkArguments(bulk)) {
-    if (!spokenEffect(bulk.tool, args)) return false;
-    any = true;
-  }
-  return any;
-};
-const tapOnly = (action: AppAction) => {
-  if (action.tool === REMY_UNDO || action.tool === REMY_BULK_UNDO || isCleanup(action)) return false;
-  if (action.tool !== REMY_BULK) return cloudLabel(action.tool) === "pay" || tapEffect(action.tool, action.arguments);
-  const bulk = action.arguments as unknown as Bulk;
-  if (cloudLabel(bulk.tool) === "pay") return true;
   for (const args of bulkArguments(bulk)) if (tapEffect(bulk.tool, args)) return true;
   return false;
 };
@@ -2290,7 +2282,7 @@ export class Home extends DurableObject<Env> {
             return send({ type: "confirm.cleared", id: message.id, outcome });
           }
         }
-        if (!cloud && message.source === "spoken" && (!spokenApproval(action, pending.mac?.tier, this.pending)
+        if (!cloud && message.source === "spoken" && (isUndo(action) || isCleanup(action) || tapOnly(action, pending.mac?.tier, this.pending)
           || message.final !== true || (action?.tool === REMY_MAC && pending.mac?.tier === undefined && !trustedSpeech(message)))) {
           return send({ type: "error", id: message.id, error: "tap_required" });
         }
@@ -4035,7 +4027,7 @@ export class Home extends DurableObject<Env> {
       if (pending.busy || (mac.reminded && !speechFinal)) {
         return "It's still waiting for your approval.";
       }
-      if (!spokenApproval(this.pendingAction, mac.tier, this.pending)) return mac.reminded ? "It's still waiting for your approval." : mac.reminder;
+      if (tapOnly(this.pendingAction, mac.tier, this.pending)) return mac.reminded ? "It's still waiting for your approval." : mac.reminder;
       if (via === "voice" && (!speechFinal || (mac.tier === undefined && !speechTrusted))) return mac.reminder;
     };
     const archive = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
@@ -4058,7 +4050,7 @@ export class Home extends DurableObject<Env> {
       if (action?.tool === REMY_MAC) return false;
       if (!action) return via === "voice";
       if (!archive && tapOnly(action)) return true;
-      return via !== "typed" && (via !== "voice" || !speechFinal || !spokenApproval(action));
+      return via !== "typed" && (via !== "voice" || !speechFinal || isUndo(action) || (!!archive && !speechTrusted));
     };
     const held = owned.filter((run) => run.asking);
     if (held.length && !confirmId && (affirmative(text) || archiveAnswer === "yes" || /^\s*(?:no|nope|don't|do not|cancel|never mind)[\s.!]*$/i.test(text))) {

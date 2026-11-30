@@ -431,8 +431,11 @@ test("KAR-353: a legacy AX Send prompt accepts quiet final yes, but other effect
   }
 });
 
-for (const [version, target, accepted] of [
-  ["0.1.2", "Send", true], ["0.1.3", "Send", true], ["0.1.3", "Pay", false], ["0.1.3", "Delete", false], ["0.1.3", undefined, false],
+for (const [version, target, accepted, tier] of [
+  ["0.1.2", "Send", true, undefined], ["0.1.3", "Send", true, undefined],
+  ["0.1.2", "Send message", true, undefined], ["0.1.3", "Send message", true, undefined],
+  ["0.1.3", "Pay", false, undefined], ["0.1.3", "Delete", false, undefined],
+  ["0.1.3", undefined, true, undefined], ["0.1.4", undefined, false, "tap"],
 ] as const) test(`KAR-353: Mac ${version} keyboard confirmation for ${target ?? "an unknown submit"} ${accepted ? "takes spoken yes" : "stays tap-only"}`, async () => {
   const beside = target ? `“${target}” is right there` : "I couldn't check what it would submit";
   const prompt = `That key in “Message” could submit it, and ${beside}. Do you want me to press it? Say “yes”, or “not yet”.`;
@@ -446,7 +449,7 @@ for (const [version, target, accepted] of [
     if (frame.type !== "call") return;
     calls.push(frame);
     const result = frame.args.approval === "legacy-key-1" ? { ok: true, text: "Sent.", effect: "confirmed" }
-      : { ok: false, consent: prompt, consent_token: `legacy-key-${calls.length}` };
+      : { ok: false, consent: prompt, consent_token: `legacy-key-${calls.length}`, consent_tier: tier };
     queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
   };
   try {

@@ -719,16 +719,20 @@ test("KAR-353: a final Mac-local voice yes can approve a cloud send without quie
   assert.match(outputs(bodies.at(-1)).get("y1")!, /Cloud apps aren't available/);
 });
 
-test("KAR-353: a spoken yes posts one Discord message through the connector", async () => {
-  const tool = "DISCORDBOT_CREATE_MESSAGE";
-  const args = { channel_id: "fixture-channel", content: "hello" };
+for (const [tool, roleMention] of [
+  ["DISCORDBOT_CREATE_MESSAGE", false], ["DISCORDBOT_CREATE_MESSAGE", true], ["SLACK_UPDATES_A_SLACK_MESSAGE", false],
+] as const) test(`KAR-353: a local spoken yes runs ${tool}${roleMention ? " with allowed role mentions" : ""} once`, async () => {
+  const discord = tool.startsWith("DISCORDBOT_");
+  const toolkit = discord ? { slug: "discordbot", name: "Discord" } : { slug: "slack", name: "Slack" };
+  const args = discord ? { channel_id: "fixture-channel", content: "hello", ...(roleMention ? { allowed_mentions: { roles: ["fixture-role"] } } : {}) }
+    : { channel: "fixture-channel", ts: "1.0", text: "edited" };
   const original = globalThis.fetch;
   const executed: unknown[] = [];
   globalThis.fetch = (async (input, init) => {
     const path = new URL(String(input)).pathname;
     if (path.endsWith("/tool_router/session")) return Response.json({ session_id: "fixture-session" }, { status: 201 });
-    if (path.includes("/toolkits")) return Response.json({ items: [{ slug: "discordbot", name: "Discord", connected_account: { id: "fixture-connection" } }] });
-    if (path.endsWith(`/tools/${tool}`)) return Response.json({ toolkit: { slug: "discordbot", name: "Discord" } });
+    if (path.includes("/toolkits")) return Response.json({ items: [{ ...toolkit, connected_account: { id: "fixture-connection" } }] });
+    if (path.endsWith(`/tools/${tool}`)) return Response.json({ toolkit });
     if (path.endsWith("/execute")) {
       executed.push(JSON.parse(String(init?.body)));
       return Response.json({ result_type: "completed", data: { id: "fixture-message" } });
@@ -744,7 +748,7 @@ test("KAR-353: a spoken yes posts one Discord message through the connector", as
     directory.callsTake = async () => ({ granted: 30 });
     const mac = await connect("discord-mac", { device: MAC }, 1);
     mac.serializeAttachment({ ...mac.deserializeAttachment(), keyed: true });
-    await tell(mac, { type: "request", id: "discord-post", text: "Post hello in my Discord channel", via: "voice", quiet: true, final: true });
+    await tell(mac, { type: "request", id: "discord-post", text: discord ? "Post hello in my Discord channel" : "Edit the Slack message", via: "voice", quiet: true, final: true });
     await settled();
     assert.equal(mac.sent.filter((message) => message.type === "confirm").length, 1);
     assert.deepEqual(executed, []);
@@ -757,13 +761,15 @@ test("KAR-353: a spoken yes posts one Discord message through the connector", as
   }
 });
 
-test("KAR-353: Slack edits, cloud deletion, account changes and grouped cancellation don't take a spoken yes", async () => {
+test("KAR-353: pay, cloud deletion, role assignment, account changes and grouped cancellation don't take a spoken yes", async () => {
   const { instance, tell, settled, connect, bodies } = home(() => [say("No action.")]);
   const mac = await connect("mac-1", { device: MAC }, 1);
   for (const action of [
     { tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: {} },
+    { tool: "STRIPE_CREATE_PAYMENT_INTENT", arguments: {} },
+    { tool: "FIXTURE_UPDATE", arguments: { effect: "charge_card" } },
     { tool: "SLACK_UPDATE_ACCOUNT", arguments: {} },
-    { tool: "SLACK_UPDATES_A_SLACK_MESSAGE", arguments: { channel: "fixture", text: "Edited" } },
+    { tool: "DISCORDBOT_MODIFY_GUILD_MEMBER", arguments: { member: { roles: ["fixture-admin-role"] } } },
     { tool: "REMY_BULK", arguments: { tool: "LINEAR_UPDATE_ISSUE", ids: ["one", "two"], groups: [
       { ids: ["one"], args: { state_id: "active" } }, { ids: ["two"], args: { state_id: "team_canceled" } },
     ] } },
