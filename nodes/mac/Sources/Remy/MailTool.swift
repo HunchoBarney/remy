@@ -125,9 +125,10 @@ enum MailTool {
         let fields = output.components(separatedBy: unit)
         guard !output.isEmpty, fields.count >= 3 else { return nil }
         let said = newPart(of: fields[2])
-        let copied = [(3, "copying"), (4, "blind-copying"), (5, "from"), (6, "attaching")].compactMap { index, how in
+        let files = fields.count > 6 ? fields[6].components(separatedBy: record).dropFirst().filter { !$0.isEmpty } : []
+        let copied = [(3, "copying"), (4, "blind-copying"), (5, "from")].compactMap { index, how in
             fields.count > index && !fields[index].isEmpty ? ", \(how) \(fields[index])" : nil
-        }.joined()
+        }.joined() + (files.isEmpty ? "" : ", attaching \(files.joined(separator: ", "))")
         return "to \(fields[0].isEmpty ? "nobody yet" : fields[0])\(copied), “\(fields[1])”, saying “\(said.prefix(160))\(said.count > 160 ? "…" : "")”"
     }
 
@@ -224,7 +225,7 @@ enum MailTool {
 
     /// argv: draft id. Recipients, subject and content of that open draft.
     /// The AppleScript handler both scripts read a draft with: To (names and addresses), subject, words, Cc, Bcc, From
-    /// and attachment files, separated by character id 31, with every return as a linefeed so the text reads back the same through osascript.
+    /// and the attachments (their count, then each file name, separated by character id 30), separated by character id 31, with every return as a linefeed so the text reads back the same through osascript.
     private static let describeHandler = """
         on described(o)
             tell application id "com.apple.mail"
@@ -251,12 +252,14 @@ enum MailTool {
                         set end of files to ((file name of a) as text)
                     end repeat
                 end try
+                set AppleScript's text item delimiters to (character id 30)
+                set attached to ((count of files) as text) & (character id 30) & (files as text)
                 set fromText to ""
                 try
                     set fromText to (sender of o) as text
                 end try
                 set AppleScript's text item delimiters to ", "
-                set whole to (people as text) & (character id 31) & (subject of o) & (character id 31) & (content of o) & (character id 31) & (copied as text) & (character id 31) & (hidden as text) & (character id 31) & fromText & (character id 31) & (files as text)
+                set whole to (people as text) & (character id 31) & (subject of o) & (character id 31) & (content of o) & (character id 31) & (copied as text) & (character id 31) & (hidden as text) & (character id 31) & fromText & (character id 31) & attached
             end tell
             set AppleScript's text item delimiters to return
             set parts to text items of whole

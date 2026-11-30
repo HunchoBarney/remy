@@ -22,4 +22,21 @@ struct MailToolTests {
         #expect(sent.arguments == ["7", whole])
         #expect(!result.ok && result.error?.contains("changed after you approved") == true)
     }
+
+    /// JARA-116: attachments are compared as an ordered list with its count, each name on its own, so two files and one
+    /// file whose name holds the same text read differently.
+    @Test func attachmentsAreReadAsACountedListOfNames() async {
+        for source in [MailTool.describeScript, MailTool.sendScript] {
+            #expect(source.contains("set attached to ((count of files) as text) & (character id 30) & (files as text)"))
+            #expect(source.contains("set AppleScript's text item delimiters to (character id 30)"))
+        }
+        let two = "Sam <sam@example.com>\u{1F}Plans\u{1F}See you\u{1F}\u{1F}\u{1F}\u{1F}2\u{1E}a.pdf\u{1E}b.pdf"
+        let asked = Asked()
+        let integrations = AppIntegrations(
+            script: { _, _ in two }, openInFront: { _, _ in 0 }, addEvent: { _ in .failed }, addReminder: { _, _, _ in .failed })
+        _ = await MailTool.run("mail_send", ["draft_id": .number(7)], integrations) { question, _ in asked.question = question; return .failed("asked") }
+        #expect(asked.question?.contains("attaching a.pdf, b.pdf") == true)
+    }
+
+    private final class Asked: @unchecked Sendable { var question: String? }
 }

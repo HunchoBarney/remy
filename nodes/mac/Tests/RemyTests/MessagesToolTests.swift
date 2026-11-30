@@ -11,7 +11,9 @@ struct MessagesToolTests {
         #expect(!MessagesTool.sameHandle("sam@icloud.com", "+15035550100"))
         #expect(!MessagesTool.sameHandle("12345", "12345"))
         #expect(!MessagesTool.sameHandle("+442079460958", "+12079460958"))
-        #expect(MessagesTool.sameHandle("020 7946 0958", "+442079460958"))
+        #expect(!MessagesTool.sameHandle("020 7946 0958", "+442079460958"), "a local number without its country code never matches")
+        #expect(!MessagesTool.sameHandle("5035550100", "+445035550100"), "JARA-116: never the last ten digits alone")
+        #expect(!MessagesTool.sameHandle("+15035550100", "+4415035550100"))
     }
 
     @Test func theOneOnOneChatIsFoundByTheContactsNumberAndIMessageWins() {
@@ -21,6 +23,7 @@ struct MessagesToolTests {
         #expect(MessagesTool.directChat(for: ["503 555 0100"], among: ["SMS;-;+15035550100", " any;+;chat1"]) == "SMS;-;+15035550100")
         #expect(MessagesTool.directChat(for: ["+15035550111"], among: ids) == nil)
         #expect(MessagesTool.directChat(for: ["+44 20 7946 0958"], among: ["any;-;+12079460958"]) == nil)
+        #expect(MessagesTool.directChat(for: ["(503) 555-0100"], among: ["any;-;+445035550100", "any;-;+5035550100"]) == nil, "a suffix match never picks the chat")
     }
 
     @Test func aGroupIsNeverTakenForAPersonsChat() {
@@ -62,6 +65,14 @@ struct MessagesToolTests {
                                             script: { source, _ in source == MessagesTool.chatIDsScript ? .done(chats) : .failed })
         }
         #expect(steps.count == 2 && steps[0] == steps[1], "a chat list that fills in keeps one question")
+        var target: [String] = []
+        _ = await MessagesTool.scripted("hi 4291", to: sam, scriptable: { true }, live: { true }, confirm: { _, _ in nil },
+                                        script: { source, arguments in
+                                            if source == MessagesTool.chatIDsScript { return .done("any;-;+445035550142") }
+                                            target = Array(arguments.dropFirst())
+                                            return .done("sent")
+                                        })
+        #expect(target == ["participant", "+15035550142"], "a chat whose number only ends the same never reaches the send script")
         var sent: [String] = []
         let approved = await MessagesTool.scripted("be there at 8 4291", to: sam, scriptable: { true }, live: { true }, confirm: { _, _ in nil },
                                                    script: { source, arguments in

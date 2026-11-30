@@ -239,14 +239,13 @@ enum MessagesTool {
             .min { rank[parts($0)[0]] ?? 3 < rank[parts($1)[0]] ?? 3 }
     }
 
-    /// The same email ignoring case, or the same phone number however it's written.
-    /// Two numbers that both carry a country code must match exactly.
+    /// The same email ignoring case, or the same full phone number however it's written (JARA-116): both must come to
+    /// the same number with its country code, where a number without one counts only as a ten-digit North American one.
+    /// Never a match on the last digits alone.
     static func sameHandle(_ a: String, _ b: String) -> Bool {
         if a.contains("@") || b.contains("@") { return a.lowercased() == b.lowercased() }
-        let x = participantHandle(a), y = participantHandle(b)
-        guard x.filter(\.isNumber).count >= 7, y.filter(\.isNumber).count >= 7 else { return false }
-        if x.hasPrefix("+"), y.hasPrefix("+") { return x == y }
-        return x.count >= 10 && y.count >= 10 ? x.suffix(10) == y.suffix(10) : x == y
+        let x = participantHandle(a)
+        return x.hasPrefix("+") && x.filter(\.isNumber).count >= 8 && x == participantHandle(b)
     }
 
     /// A handle as Messages addresses it: an email as it is; a phone number
