@@ -30,7 +30,7 @@ final class BrainLink {
     }
 
     var onStatus: ((RemyState) -> Void)?
-    var onActionDispatched: ((_ request: String?, _ action: String) -> Void)?
+    var onActionCompleted: ((_ request: String?, _ action: String) -> Void)?
     /// `quiet`: a spoken stop already answered for this run, so its own reply isn't spoken.
     /// `brain`: the reply's per-call timing, token counts and reported service tier.
     var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int, _ quiet: Bool, _ brain: [BrainCallTiming]) -> Void)?
@@ -643,8 +643,11 @@ final class BrainLink {
         await ending?.value
         guard socket === callSocket, !Task.isCancelled else { return .failed("The brain disconnected.") }
         if let run, runs[run] !== target { return .failed("This request was stopped or ended.") }
-        onActionDispatched?(localRequest, tool)
-        return await execute(target, tool, args)
+        let result = await execute(target, tool, args)
+        if socket === callSocket, !Task.isCancelled, let action = HandsFreeTouchWindow.completedTool(tool, computerKind: args["action"]?["type"]?.string, result: result) {
+            onActionCompleted?(localRequest, action)
+        }
+        return result
     }
 
     /// A new agent run's tools. A run that carries the person's yes to an ended run's question takes that run's window

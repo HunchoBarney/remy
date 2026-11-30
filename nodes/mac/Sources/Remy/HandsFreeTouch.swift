@@ -45,10 +45,25 @@ struct HandsFreeTouchWindow {
         action = nil
     }
 
-    mutating func startAction(_ name: String, for id: String?) {
+    mutating func completeAction(_ name: String, for id: String?) {
         guard let id, request == id, !name.isEmpty, name.utf8.count <= 64,
               name.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 95 }) else { return }
         action = name
+    }
+
+    static func completedTool(_ tool: String, computerKind: String?, result: NodeResult) -> String? {
+        guard result.ok, !result.unsure, result.consent == nil else { return nil }
+        switch tool {
+        case "computer":
+            guard let computerKind, ["click", "double_click", "type", "keypress", "scroll", "drag"].contains(computerKind) else { return nil }
+            return "computer_\(computerKind)"
+        case "click", "right_click", "double_click", "type_text", "type_focused", "set_value", "press_key", "hotkey",
+             "scroll", "scroll_page", "scroll_until", "invoke_menu", "set_window_frame", "clipboard_write",
+             "launch_app", "open_app", "open_url", "new_note", "new_event", "set_timer", "spotify_play", "media",
+             "dark_mode", "switch_desktop", "mission_control", "window", "system":
+            return tool
+        default: return nil
+        }
     }
 
     mutating func counts(_ kind: HandsFreeTouchKind, at time: TimeInterval, burst: Bool) -> Bool {
@@ -65,7 +80,8 @@ struct HandsFreeTouchWindow {
 final class HandsFreeTouchMonitor {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "hands-free-touch")
     private static let mask: NSEvent.EventTypeMask = [
-        .keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .mouseMoved, .scrollWheel, .beginGesture,
+        .keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .mouseMoved, .scrollWheel,
+        .magnify, .rotate, .swipe, .smartMagnify,
     ]
 
     private let store = HandsFreeTouchStore()
@@ -80,6 +96,8 @@ final class HandsFreeTouchMonitor {
     private var modifiers: NSEvent.ModifierFlags = []
 
     init(wakeSeconds: TimeInterval = 180) { self.wakeSeconds = wakeSeconds }
+
+    func pruneOldFiles() { store.pruneOldFiles() }
 
     func confirmedWake() {
         let now = ProcessInfo.processInfo.systemUptime
@@ -96,7 +114,7 @@ final class HandsFreeTouchMonitor {
     }
 
     func request(_ id: String) { window.startRequest(id) }
-    func action(_ name: String, for id: String?) { window.startAction(name, for: id) }
+    func action(_ name: String, for id: String?) { window.completeAction(name, for: id) }
 
     func stop() {
         save(through: coverageEnd(at: ProcessInfo.processInfo.systemUptime))
@@ -207,8 +225,12 @@ final class HandsFreeTouchMonitor {
             let phase = event.phase
             guard phase.isEmpty || phase.contains(.began) else { return }
             kind = .scroll; burst = phase.isEmpty
-        case .beginGesture:
+        case .swipe, .smartMagnify:
             kind = .gesture; burst = false
+        case .magnify, .rotate:
+            let phase = event.phase
+            guard phase.isEmpty || phase.contains(.began) else { return }
+            kind = .gesture; burst = phase.isEmpty
         default: return
         }
         let at = Date().addingTimeInterval(time - now)

@@ -44,27 +44,35 @@ struct HandsFreeTouchTests {
     @Test func keepsOnlyTheMatchingRequestAndContentFreeActionName() {
         var state = HandsFreeTouchWindow()
         state.startRequest("voice-1")
-        state.startAction("open_app", for: "voice-1")
+        state.completeAction("open_app", for: "voice-1")
         state.startRequest("voice-1")
         #expect(state.action == "open_app")
-        state.startAction("type_text", for: "older")
-        state.startAction("a private sentence", for: "voice-1")
+        state.completeAction("type_text", for: "older")
+        state.completeAction("a private sentence", for: "voice-1")
         #expect(state.action == "open_app")
         state.startRequest("voice-2")
         #expect(state.request == "voice-2")
         #expect(state.action == nil)
-        state.startAction("scroll_page", for: "voice-2")
+        state.completeAction("scroll_page", for: "voice-2")
         #expect(state.action == "scroll_page")
     }
 
-    @Test func splitsAtMidnightAndKeepsMetadataLocalWithThirtyDayRetention() throws {
+    @Test func recordsCompletedEffectsNotReadsAttemptsOrConsent() {
+        #expect(HandsFreeTouchWindow.completedTool("computer", computerKind: "click", result: NodeResult()) == "computer_click")
+        #expect(HandsFreeTouchWindow.completedTool("hotkey", computerKind: nil, result: NodeResult()) == "hotkey")
+        for kind in ["screenshot", "wait", "private_payload"] {
+            #expect(HandsFreeTouchWindow.completedTool("computer", computerKind: kind, result: NodeResult()) == nil)
+        }
+        #expect(HandsFreeTouchWindow.completedTool("clipboard_read", computerKind: nil, result: NodeResult()) == nil)
+        #expect(HandsFreeTouchWindow.completedTool("click", computerKind: nil, result: .failed("Denied")) == nil)
+        #expect(HandsFreeTouchWindow.completedTool("click", computerKind: nil, result: .unsure("Uncertain")) == nil)
+        #expect(HandsFreeTouchWindow.completedTool("click", computerKind: nil, result: NodeResult(consent: "Approve?")) == nil)
+    }
+
+    @Test func splitsAtMidnightAndStoresOnlyMetadata() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let expired = folder.appending(path: "touches-2026-10-01.jsonl")
-        let unrelated = folder.appending(path: "keep.txt")
-        try Data().write(to: expired)
-        try Data().write(to: unrelated)
         let zone = try #require(TimeZone(secondsFromGMT: 0))
         let end = try #require(ISO8601DateFormatter().date(from: "2026-12-01T00:00:30Z"))
         let store = HandsFreeTouchStore(folder: folder, timeZone: zone)
@@ -87,7 +95,22 @@ struct HandsFreeTouchTests {
         let row = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: folder.appending(path: "touches-2026-12-01.jsonl"))) as? [String: Any])
         #expect(Set(row.keys) == ["kind", "at", "app", "request", "action"])
         #expect(row["app"] as? String == "com.apple.finder")
+    }
+
+    @Test func prunesAtStartupWithoutARecordingSession() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let expired = folder.appending(path: "touches-2026-10-01.jsonl")
+        let retained = folder.appending(path: "summary-2026-11-30.json")
+        let unrelated = folder.appending(path: "keep.txt")
+        for file in [expired, retained, unrelated] { try Data().write(to: file) }
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-12-01T00:00:30Z"))
+        let store = HandsFreeTouchStore(folder: folder, timeZone: try #require(TimeZone(secondsFromGMT: 0)))
+        store.pruneOldFiles(at: now)
+        store.drain()
         #expect(!FileManager.default.fileExists(atPath: expired.path))
+        #expect(FileManager.default.fileExists(atPath: retained.path))
         #expect(FileManager.default.fileExists(atPath: unrelated.path))
     }
 
@@ -97,8 +120,11 @@ struct HandsFreeTouchTests {
         let pattern = #/\bevent\.([A-Za-z][A-Za-z0-9]*)/#
         let fields = Set(source.matches(of: pattern).map { String($0.1) })
         #expect(fields.isSubset(of: ["type", "timestamp", "isARepeat", "modifierFlags", "phase", "momentumPhase", "cgEvent", "setIntegerValueField"]))
+        let quartzFields = Set(source.matches(of: #/getIntegerValueField\(\.([A-Za-z][A-Za-z0-9]*)\)/#).map { String($0.1) })
+        #expect(quartzFields == ["eventSourceUnixProcessID", "eventSourceUserData"])
         #expect(!source.contains("CGRequestListenEventAccess"))
         #expect(!source.contains("CGEvent.tapCreate"))
         #expect(!source.contains(".leftMouseDragged"))
+        #expect(!source.contains(".beginGesture"))
     }
 }

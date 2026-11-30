@@ -102,6 +102,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Self.log.notice("launch mic=\(Permission.microphone.granted, privacy: .public) ax=\(Permission.accessibility.granted, privacy: .public) screen=\(Permission.screenRecording.granted, privacy: .public)")
         LegacyDefaults.migrateOnce()
         diagnostics.start()
+        handsFreeTouches.pruneOldFiles()
         OpenAtLogin.turnOnOnce()
         home.paused(paused)
         buildMenu()
@@ -110,7 +111,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         nextEvent.start()
         SystemControls.resumeWifiRestore()
         brain.onStatus = { [weak self] state in self?.show(state) }
-        brain.onActionDispatched = { [weak self] request, action in self?.handsFreeTouches.action(action, for: request) }
+        brain.onActionCompleted = { [weak self] request, action in self?.handsFreeTouches.action(action, for: request) }
         place.onChange = { [weak self] place in self?.reportPlace(place) }
         brain.onConnected = { [weak self] up in
             if up {
@@ -877,7 +878,6 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func runLane(_ command: LaneCommand, id: String, text: String, window: (target: Windows.MinimizedWindow?, generation: Int), shown: Bool = true) async -> (result: NodeResult, said: String) {
         let started = ContinuousClock.now
         if !shown { handsFreeTouches.request(id) }
-        handsFreeTouches.action(command.touchAction, for: id)
         var result: NodeResult
         do {
             switch command {
@@ -907,6 +907,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         } catch {
             result = .failed(error.localizedDescription)
+        }
+        if !Task.isCancelled, result.ok, !result.unsure, result.consent == nil {
+            handsFreeTouches.action(command.touchAction, for: id)
         }
         let ms = (ContinuousClock.now - started).milliseconds
         Self.log.notice("lane \(String(describing: command), privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")

@@ -78,6 +78,10 @@ final class HandsFreeTouchStore: @unchecked Sendable {
 
     func drain() { queue.sync { writeSummaries() } }
 
+    func pruneOldFiles(at date: Date = Date()) {
+        queue.async { self.prune(at: date) }
+    }
+
     private func day(_ date: Date) -> String {
         let parts = calendar.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
