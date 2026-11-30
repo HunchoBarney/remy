@@ -1,9 +1,8 @@
 import { scanAll, type ScanRead } from "./bulk.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
+import { MAIL_HISTORY_DAYS, MAIL_SCAN_MS, MAIL_WINDOW_DAYS } from "./mail-source.ts";
 
-export const MAIL_WINDOW_DAYS = 14;
-export const MAIL_HISTORY_DAYS = 180;
-export const MAIL_SCAN_MS = 35_000;
+export { MAIL_HISTORY_DAYS, MAIL_SCAN_MS, MAIL_WINDOW_DAYS } from "./mail-source.ts";
 const DAY = 86_400_000;
 const PAGE = 50;
 const RECENT_PAGES = 40;

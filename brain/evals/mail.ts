@@ -4,6 +4,7 @@ import { Feed } from "../src/feed.ts";
 import { sha256 } from "../src/homes.ts";
 import { keysClient, type Budget } from "../src/keys.ts";
 import { classifyMail, MailActions } from "../src/mail-actions.ts";
+import type { MailSource } from "../src/mail-source.ts";
 import { candidates } from "../src/suggest.ts";
 import { memorySql } from "../test/sqlite.ts";
 import { MAIL_CASES, MAIL_DAY, MAIL_NOW } from "./mail-cases.ts";
@@ -11,7 +12,8 @@ import { MAIL_CASES, MAIL_DAY, MAIL_NOW } from "./mail-cases.ts";
 const live = process.argv.includes("--live");
 const missingSources = process.argv.includes("--missing-sources");
 const metadataOnly = process.argv.includes("--metadata-only");
-if (live && (missingSources || metadataOnly)) throw new Error("These fixture lanes are offline only.");
+const app = process.argv.includes("--outlook") ? "outlook" : "gmail";
+if (live && (missingSources || metadataOnly || app === "outlook")) throw new Error("These fixture lanes are offline only.");
 const dateNotInSubject = new Set<string>(["flight", "invite", "bill"]);
 let cents = 0;
 let classifyCalls = 0;
@@ -53,6 +55,15 @@ const messages = MAIL_CASES.map((test, i) => ({
   payload: { headers: [{ name: "From", value: test.sender }] },
 }));
 const run = async (tool: string, args: Record<string, unknown>) => {
+  if (app === "outlook") {
+    if (tool !== "OUTLOOK_LIST_MESSAGES") throw new Error("Unexpected Outlook tool in mail eval");
+    return { value: args.folder === "inbox" && !String(args.filter).includes("flag/flagStatus") ? messages.map((message) => {
+      const [, name, address] = /^(.*?) <([^>]+)>$/.exec(message.sender)!;
+      return { id: message.messageId, conversationId: message.threadId, from: { emailAddress: { name, address } },
+        isRead: !message.labelIds.includes("UNREAD"), subject: message.subject, bodyPreview: message.messageText.slice(0, 255),
+        receivedDateTime: message.messageTimestamp, webLink: `https://outlook.live.com/mail/0/inbox/id/${message.messageId}` };
+    }) : [] };
+  }
   if (tool !== "GMAIL_FETCH_EMAILS") throw new Error("Unexpected Gmail tool in mail eval");
   const query = String(args.query);
   if (query.startsWith("after:")) return { messages: query.includes("subject:invitation") ? [] : messages };
@@ -60,12 +71,12 @@ const run = async (tool: string, args: Record<string, unknown>) => {
 };
 const account = "mail-eval-fixture";
 const key = await sha256(account);
-const gmail = [{ account, key, multi: false, run }];
-const { items } = await feed.get(["gmail"], run, undefined, timezone, true, undefined, gmail);
-if (await feed.scanMail(gmail)) throw new Error("Incomplete fixture mail scan");
-const legacy = feed.newMail(gmail, true);
+const sources: MailSource[] = [{ app, account, key, multi: false, run }];
+const { items } = await feed.get([app], run, undefined, timezone, true, undefined, sources);
+if (await feed.scanMail(sources)) throw new Error("Incomplete fixture mail scan");
+const legacy = feed.newMail(sources, true);
 const allowedSubjects = new Set(legacy.map(({ subject }) => subject));
-const widened = feed.newMail(gmail);
+const widened = feed.newMail(sources);
 const transport = live ? await makeClient() : model;
 const client = {
   responses: { create: (request: OpenAI.Responses.ResponseCreateParamsNonStreaming, options?: { signal?: AbortSignal }) => {
@@ -84,7 +95,7 @@ const found = metadataOnly ? mail.candidates(widened, MAIL_NOW) : [
 ];
 
 for (const test of MAIL_CASES) {
-  const id = `gmail:${key}:${test.id}`;
+  const id = `${app}:${key}:${test.id}`;
   const oldItem = items.find((item) => item.id === id);
   const legacyOffers = candidates(oldItem ? [oldItem] : [], MAIL_NOW, timezone);
   const beforeReply = oldItem?.kind === "reply";
@@ -96,7 +107,7 @@ for (const test of MAIL_CASES) {
   const beforeScore = Number(same(before, expected)) + Number(beforeReply === test.reply);
   const afterScore = Number(same(after, expected)) + Number(afterReply === test.reply);
   rows.push({ case: test.id, expected: expected.join(", "), before: before.join(", "), after: after.join(", "), reply: `${beforeReply} → ${afterReply}`, beforeScore, afterScore,
-    sourced: !!suggestion?.source?.[0]?.url });
+    sourced: suggestion?.source?.[0]?.app === app && !!suggestion.source[0].url });
 }
 
 console.table(rows);
@@ -104,7 +115,7 @@ const expectedCards = rows.filter((row) => row.expected);
 const shown = rows.filter((row) => row.after);
 const relevant = shown.filter((row) => row.expected).length;
 console.log(JSON.stringify({
-  lane: live ? "live model on synthetic cohort" : metadataOnly ? "metadata-only fixture" : "local window fixture",
+  provider: app, lane: live ? "live model on synthetic cohort" : metadataOnly ? "metadata-only fixture" : "local window fixture",
   messages: rows.length, before: rows.reduce((n, row) => n + row.beforeScore, 0),
   after: rows.reduce((n, row) => n + row.afterScore, 0), possible: rows.length * 2,
   cards: { shown: shown.length, relevant, expected: expectedCards.length,

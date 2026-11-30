@@ -1,0 +1,44 @@
+import type { ScanRead } from "./bulk.ts";
+
+export type MailProvider = "gmail" | "outlook";
+
+export interface MailSource {
+  app?: MailProvider;
+  account: string;
+  key: string;
+  run: ScanRead;
+  multi: boolean;
+}
+
+export interface IncomingMail {
+  id: string;
+  app?: MailProvider;
+  message?: string;
+  thread: string;
+  from: { name: string; handle?: string; id?: string };
+  subject: string;
+  text: string;
+  at: number;
+  canReply: boolean;
+  labels?: string[];
+  account?: string;
+  multi?: true;
+  url?: string;
+}
+
+export const MAIL_DAY_MS = 86_400_000;
+export const MAIL_WINDOW_DAYS = 14;
+export const MAIL_HISTORY_DAYS = 180;
+export const MAIL_SCAN_MS = 35_000;
+export const OUTLOOK_MAIL_CAPABILITY = "mail.outlook.v1";
+
+export const ownMail = (text: unknown) => String(text ?? "").split(/\r?\n\s*(?:On [^\n]{1,200}wrote:|-{2,}\s*Original Message|>)/)[0].trim().slice(0, 2000);
+
+export const humanMailSender = (from: { name: string; handle?: string }) =>
+  !/^(no-?reply|do-?not-?reply|notifications?|notify|alerts?|mailer-daemon|bounces?|updates?|automated|bot)([+._-][^@]*)?@/i.test(from.handle ?? "")
+  && !/\[bot\]$/i.test(from.handle ?? from.name);
+
+export function mailThreadCloser(value: string): boolean {
+  const words = value.split(/\s*(?:\bOn\b[\s\S]{1,200}?\bwrote:|-{2,}\s*Original Message)/)[0].trim();
+  return /^(thanks|thank you|thx|ty|great|perfect|sounds good|ok|okay|will do|got it|cheers|appreciate it|awesome|nice)\b[\s\S]{0,40}$/i.test(words) && !words.includes("?");
+}

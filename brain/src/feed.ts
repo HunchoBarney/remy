@@ -1,9 +1,12 @@
 import { ComposioError } from "./apps.ts";
 import type { Sql } from "./memory.ts";
 import { type Extract, Promises, SAID } from "./promises.ts";
-import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailHomeNoise, gmailLabels, marketingAddress } from "./gmail-metadata.ts";
+import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailHomeNoise, gmailLabels, mailHint, marketingAddress } from "./gmail-metadata.ts";
 import { MAIL_HISTORY_DAYS, scanHomeMail } from "./mail-scan.ts";
-import type { ScanRead } from "./bulk.ts";
+import { humanMailSender, type IncomingMail, type MailProvider, type MailSource, mailThreadCloser, ownMail } from "./mail-source.ts";
+import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
+
+export type { IncomingMail } from "./mail-source.ts";
 
 export function feedFailure(error: unknown): { error_class: string; status?: number } {
   if (error instanceof ComposioError) return { error_class: "ComposioError", status: error.status };
@@ -61,29 +64,14 @@ export interface Related { kind: "thread" | "event" | "task" | "pr"; app: string
 export type Detail = Pick<FeedItem, "thread" | "files" | "history">;
 
 /** A feed item as the home keeps it: with the native ids an action needs, which never go to the node. */
-export interface Kept extends FeedItem { ref?: Record<string, string>; gmailAccount?: string; gmailMulti?: true }
+export interface Kept extends FeedItem { ref?: Record<string, string>; gmailAccount?: string; gmailMulti?: true; outlookAccount?: string; outlookMulti?: true }
 
-export interface IncomingMail {
-  id: string;
-  thread: string;
-  from: NonNullable<FeedItem["from"]>;
-  subject: string;
-  text: string;
-  at: number;
-  canReply: boolean;
-  labels?: string[];
-  multi?: true;
-  account?: string;
-}
-
-type AppRead = Kept[] | { items: Kept[]; incomplete?: true; mail?: IncomingMail[]; mailSent?: Record<string, number>; mailAnswered?: Record<string, number> };
+type AppRead = Kept[] | { items: Kept[]; incomplete?: true; mail?: IncomingMail[]; mailSent?: Record<string, number>; mailAnswered?: Record<string, number>; scanned?: number };
 const readItems = (read: AppRead) => Array.isArray(read) ? read : read.items;
 const incompleteRead = (read: AppRead | undefined) => !read || (!Array.isArray(read) && read.incomplete === true);
 
 /** Runs one Composio tool for the home and returns its data. */
 export type Execute = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
-
-export interface GmailFeedAccount { account: string; key: string; run: ScanRead; multi: boolean }
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -118,7 +106,6 @@ const THREAD_MAX = 10;
 const FILES_MAX = 10;
 const HISTORY_MAX = 3;
 /** A last message that closes a conversation, which nobody owes an answer to. */
-const CLOSER = /^(thanks|thank you|thx|ty|great|perfect|sounds good|ok|okay|will do|got it|cheers|appreciate it|awesome|nice)\b[\s\S]{0,40}$/i;
 /** An amount of money in a title or a preview. */
 const MONEY = /[$€£]\s?\d[\d,]*(?:\.\d{1,2})?|\b\d[\d,]*(?:\.\d{2})?\s?(?:USD|EUR|GBP)\b/;
 /** The window waits this long for its feed; slower apps come later and are named in `partial`. */
@@ -183,8 +170,7 @@ export const sender = (from?: { name: string; handle?: string }) => (from?.handl
 
 /** Whether a sender is a machine: a no-reply or notifications address, or a bot account. */
 export function automated(from?: { name: string; handle?: string }): boolean {
-  return /^(no-?reply|do-?not-?reply|notifications?|notify|alerts?|mailer-daemon|bounces?|updates?|automated|bot)([+._-][^@]*)?@/i.test(from?.handle ?? "")
-    || /\[bot\]$/i.test(from?.handle ?? from?.name ?? "");
+  return !!from && !humanMailSender(from);
 }
 
 /** The first address in a To header, as a name and a handle; undefined without an address. */
@@ -309,8 +295,7 @@ function unanswered(messages: Record<string, any>[], now: number): Kept[] {
     const at = time(message.messageTimestamp, 0);
     const to = recipient(message.to);
     const text = String(message.preview?.body ?? message.messageText ?? "").trim();
-    const words = text.split(/\s*(?:\bOn\b[\s\S]{1,200}?\bwrote:|-{2,}\s*Original Message)/)[0].trim();
-    if (!labelled(message, "SENT") || !to || now - at < DAY || now - at > 14 * DAY || gmailMachine(to) || (CLOSER.test(words) && !words.includes("?"))
+    if (!labelled(message, "SENT") || !to || now - at < DAY || now - at > 14 * DAY || gmailMachine(to) || mailThreadCloser(text)
       || to.handle.toLowerCase() === person(message.sender)?.handle?.toLowerCase()) return [];
     return [{
       id: `gmail:${message.messageId}`, app: "gmail", kind: "waiting", from: sender(to), title: line(message.subject, 200) ?? "(no subject)",
@@ -321,7 +306,7 @@ function unanswered(messages: Record<string, any>[], now: number): Kept[] {
 }
 
 /** A message's own words, without the quoted conversation under them. */
-export const own = (text: unknown) => String(text ?? "").split(/\r?\n\s*(?:On [^\n]{1,200}wrote:|-{2,}\s*Original Message|>)/)[0].trim().slice(0, 2000);
+export const own = ownMail;
 
 /** What kind of file a MIME type or a name says it is. */
 export function fileKind(mime: unknown, name: unknown): FileRef["kind"] {
@@ -400,7 +385,7 @@ export function why(item: FeedItem, now: number, timeZone: string): string | und
 /** The rules: for each app, the one read that finds what's waiting on the person, and how a "done" is told to the app. */
 export const SOURCES: Record<string, {
   kinds: readonly FeedItem["kind"][];
-  read(run: Execute, now: number, cache: (key: string, find: () => Promise<string>) => Promise<string>, timeZone: string): Promise<AppRead>;
+  read(run: MailSource["run"], now: number, cache: (key: string, find: () => Promise<string>) => Promise<string>, timeZone: string, deadline?: AbortSignal): Promise<AppRead>;
   done?(run: Execute, item: Kept): Promise<unknown>;
   /** Sends `text` as the person's reply in the item's own thread, to whoever wrote it, and says whether the app showed it landed. */
   reply?(run: Execute, item: Kept, text: string): Promise<Proof>;
@@ -409,6 +394,11 @@ export const SOURCES: Record<string, {
   /** The item's conversation, the files in it and earlier threads with the same person, for feed.detail. */
   detail?(run: Execute, item: Kept, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Detail>;
 }> = {
+  outlook: {
+    kinds: ["reply", "waiting"],
+    read: (run, now, _cache, _timeZone, deadline) => readOutlookMail(run, now, { olderDays: MAIL_HISTORY_DAYS, deadline }),
+    detail: outlookMailDetail,
+  },
   gmail: {
     kinds: ["reply", "waiting", "promised"],
     async read(run, now, cache) {
@@ -629,11 +619,11 @@ export class Feed {
    * The feed across `apps` (the connected ones), newest first, within FEED_WAIT_MS unless `patient`; apps still reading or incomplete are in `partial`.
    * With `extract`, a fresh read also finds his promises in what he sent.
    */
-  async get(apps: string[], run: Execute, kinds?: string[], timeZone = "UTC", patient = false, extract?: Extract, gmail?: readonly GmailFeedAccount[], google?: { key: string; run: Execute }): Promise<{ items: FeedItem[]; partial: string[]; failed: string[] }> {
+  async get(apps: string[], run: Execute, kinds?: string[], timeZone = "UTC", patient = false, extract?: Extract, mail?: readonly MailSource[], google?: { key: string; run: Execute }): Promise<{ items: FeedItem[]; partial: string[]; failed: string[] }> {
     const now = this.now();
     const fed = apps.filter((app) => SOURCES[app] && (!kinds?.length || SOURCES[app].kinds.some((kind) => kinds.includes(kind))))
-      .flatMap<{ app: string; account?: GmailFeedAccount }>((app) =>
-      app === "gmail" && gmail ? gmail.map((account) => ({ app, account })) : [{ app }]);
+      .flatMap<{ app: string; account?: MailSource }>((app) =>
+      app === "outlook" || app === "gmail" && mail ? (mail ?? []).filter((source) => (source.app ?? "gmail") === app).map((account) => ({ app, account })) : [{ app }]);
     const results = await Promise.all(fed.map(({ app, account }) => this.read(app, account?.run ?? (app === "googlecalendar" ? google?.run : undefined) ?? run,
       now, timeZone, patient, extract, account, app === "googlecalendar" ? google?.key : undefined).catch((error) => {
       console.error(JSON.stringify({ event: "feed_failed", app, stage: "source", ...feedFailure(error) }));
@@ -645,7 +635,7 @@ export class Feed {
     const unsure = new Map(this.sql.exec("SELECT item, at FROM feed_unsure").toArray().map((row) => [String(row.item), Number(row.at)]));
     const items = results.flatMap((result) => result ? readItems(result) : [])
       .filter((item) => !((hidden.get(item.id) ?? 0) > now) && !(item.from?.id && muted.has(`${item.app}:${item.from.id}`)) && (!kinds?.length || kinds.includes(item.kind)))
-      .sort((a, b) => b.at - a.at).map(({ ref, gmailAccount, gmailMulti, ...item }): FeedItem => {
+      .sort((a, b) => b.at - a.at).map(({ ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, ...item }): FeedItem => {
         const reason = why(item, now, timeZone);
         const draft = drafts.get(item.id);
         const old = legacyGmailId(item.id);
@@ -669,7 +659,7 @@ export class Feed {
    */
   async detail(item: Kept, run: Execute, timeZone = "UTC"): Promise<FeedItem> {
     const now = this.now();
-    const { ref, gmailAccount, gmailMulti, ...shown } = item;
+    const { ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, ...shown } = item;
     const reason = why(item, now, timeZone);
     const draft = this.draft(item);
     const base: FeedItem = { ...shown, ...(reason ? { why: reason } : {}), ...(draft ? { draft } : {}), ...(this.unsent(item.id) || this.legacyUnsent(item.id) ? { maybe_sent: true } : {}) };
@@ -685,11 +675,12 @@ export class Feed {
   }
 
   /** One app's items from the cache, or a fresh read; undefined if the read is still running at FEED_WAIT_MS. */
-  private async read(app: string, run: Execute, now: number, timeZone: string, patient = false, extract?: Extract, account?: GmailFeedAccount, googleKey?: string): Promise<AppRead | undefined> {
+  private async read(app: string, run: Execute, now: number, timeZone: string, patient = false, extract?: Extract, account?: MailSource, googleKey?: string,
+    deadline?: AbortSignal): Promise<AppRead | undefined> {
     const key = feedKey(app, account?.key ?? googleKey);
     try {
       const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
-      if (cached && now - Number(cached.at) < FEED_CACHE_MS) {
+      if (cached && now - Number(cached.at) < (app === "outlook" ? HOME_MAIL_REFRESH_MS : FEED_CACHE_MS)) {
         const found = JSON.parse(String(cached.value)) as AppRead;
         const items = Array.isArray(found) ? found : found?.items;
         if (!Array.isArray(items) || items.some((item) => !item || typeof item.id !== "string" || item.app !== app
@@ -704,7 +695,7 @@ export class Feed {
     }
     const running = this.reading.get(key);
     if (running) return patient ? running : Promise.race([running, new Promise<undefined>((resolve) => setTimeout(resolve, this.wait))]);
-    const prefix = account ? `gmail:${account.key}:` : "";
+    const prefix = account ? `${app}:${account.key}:` : "";
     if (app === "gmail") {
       try { this.sql.exec("DELETE FROM feed_cache WHERE key LIKE ? AND at <= ?", prefix + "gmail:headers:%", now - GMAIL_HEADER_AGE); }
       catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app, stage: "prune", ...feedFailure(error) })); }
@@ -714,26 +705,31 @@ export class Feed {
       console.error(JSON.stringify({ event: "feed_promises_failed", app, ...feedFailure(error) }));
       return [] as Kept[];
     }) : Promise.resolve([] as Kept[]);
-    const reading = Promise.all([SOURCES[app].read(run, now, cache, timeZone), promised]).then(([found, promises]) => {
+    const reading = Promise.all([SOURCES[app].read(account?.run ?? run, now, cache, timeZone, deadline), promised]).then(([found, promises]) => {
       const read = [...readItems(found).filter((item) => !(item.kind === "waiting" && promises.some((one) => one.ref?.message === item.ref?.message))),
         ...promises.filter((item) => item.app !== "gmail" || !gmailMachine(item.from))];
-      const items = account ? read.map((item) => ({ ...item, id: prefix + item.id.slice("gmail:".length), gmailAccount: account.account,
-        ...(account.multi ? { gmailMulti: true as const, url: undefined } : {}) }))
+      const items = account ? read.map((item) => ({ ...item, id: prefix + item.id.slice(app.length + 1),
+        ...(app === "outlook" ? { outlookAccount: account.account, ...(account.multi ? { outlookMulti: true as const } : {}) }
+          : { gmailAccount: account.account, ...(account.multi ? { gmailMulti: true as const } : {}) }),
+        ...(account.multi ? { url: undefined } : {}) }))
         : googleKey ? read.flatMap((item) => item.ref?.event && item.ref.calendar === "primary"
           ? [{ ...item, id: googleEventId(`googlecalendar:${googleKey}:`, item.ref.event) }] : []) : read;
       const complete = !incompleteRead(found);
       const mail = !Array.isArray(found) && found.mail && account ? found.mail.map((item) => ({
-        ...item, id: prefix + item.id.slice("gmail:".length), ...(account.multi ? { multi: true as const } : {}),
+        ...item, ...(app === "outlook" ? { account: account.account } : {}), id: prefix + item.id.slice(app.length + 1),
+        ...(account.multi ? { multi: true as const, url: undefined } : {}),
       })) : undefined;
-      const result = Array.isArray(found) ? items : { ...found, items, ...(mail ? { mail } : {}) };
-      this.keepCache(app, key, complete ? now : this.now(), result);
+      const result = Array.isArray(found) ? items : { ...found, items, ...(mail ? { mail } : {}),
+        ...(app === "outlook" && prefix ? { mailAnswered: Object.fromEntries(Object.entries(found.mailAnswered ?? {})
+          .map(([id, at]) => [prefix + id.slice(app.length + 1), at])) } : {}) };
+      if (!deadline?.aborted) this.keepCache(app, key, complete ? now : this.now(), result);
       console.log(JSON.stringify({ event: "feed_read", app, items: items.length, no_snippet: items.filter((item) => !item.snippet).length,
         direct: items.filter((item) => item.title === "Direct message").length, promised: items.filter((item) => item.kind === "promised").length }));
       return result;
     }).catch((error) => {
       console.error(JSON.stringify({ event: "feed_failed", app, stage: "read", ...feedFailure(error) }));
       const failed = { items: [], incomplete: true as const };
-      this.keepCache(app, key, this.now(), failed);
+      if (!deadline?.aborted) this.keepCache(app, key, this.now(), failed);
       return failed;
     }).finally(() => this.reading.delete(key));
     this.reading.set(key, reading);
@@ -759,42 +755,48 @@ export class Feed {
     return value;
   }
 
-  newMail(gmail: readonly GmailFeedAccount[], legacy = false): IncomingMail[] {
-    const muted = new Set(this.mutes().filter((item) => item.app === "gmail").map((item) => item.id));
-    return gmail.flatMap(({ key, account }) => {
-      const expanded = this.cachedMailScan(key);
-      const row = legacy || !expanded ? this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", feedKey("gmail", key)).toArray()[0] : undefined;
-      const cached = row ? JSON.parse(String(row.value)) as AppRead : legacy ? undefined : expanded?.value;
+  newMail(sources: readonly MailSource[], legacy = false): IncomingMail[] {
+    const muted = new Set(this.mutes().map(({ app, id }) => `${app}:${id}`));
+    return sources.flatMap(({ key, account, app = "gmail" }) => {
+      const expanded = this.cachedMailScan(key, app);
+      const row = app === "gmail" && (legacy || !expanded)
+        ? this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", feedKey(app, key)).toArray()[0] : undefined;
+      const cached = row ? JSON.parse(String(row.value)) as AppRead : legacy && app === "gmail" ? undefined : expanded?.value;
       return cached && !Array.isArray(cached) ? (cached.mail ?? [])
-        .filter((item) => (!legacy || (item.at >= this.now() - GMAIL_HEADER_AGE && item.at > (expanded?.value.mailSent?.[item.thread] ?? 0)))
-          && !muted.has(item.from.id ?? "") && !this.hidden(item.id))
+        .filter((item) => (!legacy || (item.at >= this.now() - GMAIL_HEADER_AGE && item.at > (expanded?.value.mailSent?.[item.thread] ?? 0)
+          && (app === "gmail" || (item.canReply && item.labels?.includes("UNREAD")) || mailHint(item.subject))))
+          && !muted.has(`${app}:${item.from.id ?? ""}`) && !this.hidden(item.id))
         .map((item) => ({ ...item, account })) : [];
     });
   }
 
-  private cachedMailScan(key: string): { at: number; value: Exclude<AppRead, Kept[]> } | undefined {
-    const row = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", mailScanKey(key)).toArray()[0];
+  private cachedMailScan(key: string, app: MailProvider = "gmail"): { at: number; value: Exclude<AppRead, Kept[]> } | undefined {
+    const row = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", app === "gmail" ? mailScanKey(key) : feedKey(app, key)).toArray()[0];
     const value = row && JSON.parse(String(row.value)) as AppRead;
     return value && !Array.isArray(value) ? { at: Number(row.at), value } : undefined;
   }
 
-  gmailAnswered(id: string): boolean {
-    const key = /^gmail:([a-f0-9]{64}):/.exec(id)?.[1];
-    return !!key && !!this.cachedMailScan(key)?.value.mailAnswered?.[id];
+  mailAnswered(id: string): boolean {
+    const match = /^(gmail|outlook):([a-f0-9]{64}):/.exec(id);
+    return !!match && !!this.cachedMailScan(match[2], match[1] === "outlook" ? "outlook" : "gmail")?.value.mailAnswered?.[id];
   }
 
-  mailScanState(gmail: readonly GmailFeedAccount[]): { complete: boolean; incomplete: boolean; answered: Set<string> } {
-    const scans = gmail.map(({ key }) => this.cachedMailScan(key));
-    const fresh = (scan: NonNullable<(typeof scans)[number]>) => this.now() - scan.at < HOME_MAIL_REFRESH_MS;
+  mailScanState(sources: readonly MailSource[]) {
+    const scans = sources.map(({ key, app = "gmail" }) => ({ app, scan: this.cachedMailScan(key, app) }));
+    const completeApps = new Set([...new Set(scans.map(({ app }) => app))].filter((app) =>
+      scans.filter((entry) => entry.app === app).every(({ scan }) => scan && this.now() - scan.at < HOME_MAIL_REFRESH_MS && !scan.value.incomplete)));
     return {
-      complete: scans.length > 0 && scans.every((scan) => scan && fresh(scan) && !scan.value.incomplete),
-      incomplete: scans.some((scan) => scan && (!fresh(scan) || scan.value.incomplete)),
-      answered: new Set(scans.flatMap((scan) => Object.keys(scan?.value.mailAnswered ?? {}))),
+      complete: scans.length > 0 && scans.every(({ app }) => completeApps.has(app)),
+      completeApps,
+      incomplete: scans.some(({ app, scan }) => scan && !completeApps.has(app)),
+      answered: new Set(scans.flatMap(({ scan }) => Object.keys(scan?.value.mailAnswered ?? {}))),
+      read: scans.reduce((sum, { scan }) => sum + (scan?.value.scanned ?? 0), 0),
     };
   }
 
-  async scanMail(gmail: readonly GmailFeedAccount[]): Promise<boolean> {
-    const partial = await Promise.all(gmail.map((account) => {
+  async scanMail(sources: readonly MailSource[], deadline?: AbortSignal): Promise<boolean> {
+    const partial = await Promise.all(sources.map((account) => {
+      if (account.app === "outlook") return this.read("outlook", account.run, this.now(), "UTC", true, undefined, account, undefined, deadline).then(incompleteRead);
       const key = mailScanKey(account.key);
       const now = this.now();
       const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
@@ -803,7 +805,7 @@ export class Feed {
       }
       const running = this.readingMail.get(key);
       if (running) return running;
-      const reading = scanHomeMail(account.run, now).then((scan) => {
+      const reading = scanHomeMail(account.run, now, deadline ? { deadline } : undefined).then((scan) => {
         const { messages, pages, requests, read, partial, ms } = scan;
         const sent = gmailSentTimes(messages);
         const older = partial ? this.cachedMailScan(account.key)?.value : undefined;
@@ -840,11 +842,18 @@ export class Feed {
   item(id: string, requireAccount = false): Kept | undefined {
     if (this.sql.exec("SELECT 1 FROM feed_hidden WHERE id = ? AND until > ?", id, this.now()).toArray().length) return undefined;
     const [app, account] = id.split(":");
-    const scoped = app === "gmail" || app === "googlecalendar";
+    const scoped = app === "gmail" || app === "outlook" || app === "googlecalendar";
     const key = scoped && /^[0-9a-f]{64}$/.test(account ?? "") ? account : undefined;
     if (requireAccount && scoped && !key) return undefined;
     const cached = this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", feedKey(app, key)).toArray()[0];
-    return cached ? readItems(JSON.parse(String(cached.value)) as AppRead).find((item) => item.id === id) : undefined;
+    if (!cached) return;
+    const read = JSON.parse(String(cached.value)) as AppRead;
+    const item = readItems(read).find((item) => item.id === id);
+    if (item || app !== "outlook" || Array.isArray(read)) return item;
+    const mail = read.mail?.find((one) => one.id === id && one.message && one.account);
+    if (mail?.message && mail.account) return { id, app, kind: "reply", from: mail.from, title: mail.subject, snippet: mail.text, at: mail.at,
+      ...(mail.url ? { url: mail.url } : {}), ref: { message: mail.message, thread: mail.thread }, outlookAccount: mail.account,
+      ...(mail.multi ? { outlookMulti: true as const } : {}) };
   }
 
   /** Whether he marked `id` done or snoozed it. */
@@ -916,6 +925,12 @@ export class Feed {
     const key = feedKey("gmail");
     await Promise.all([...this.readingMail.values(), ...[...this.reading].flatMap(([name, read]) => name === key || name.startsWith(key + ":") ? [read] : [])]);
     this.invalidate("gmail");
+  }
+
+  async invalidateOutlookAfterRead(): Promise<void> {
+    const key = feedKey("outlook") + ":";
+    await Promise.all([...this.reading].flatMap(([name, read]) => name.startsWith(key) ? [read] : []));
+    this.invalidate("outlook");
   }
 
   /** Forgets every cached read, for when an app is connected or disconnected. */

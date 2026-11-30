@@ -815,6 +815,9 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     console.log(JSON.stringify({ event: "responses_tools_trimmed", offered: tools.length, sent: keep.size, limit }));
   }
   const mail = turn.mailScope?.kind;
+  const mailRead = turn.mailScope?.app === "outlook"
+    ? "Use apps run to fetch the exact Outlook message by ID (OUTLOOK_GET_MESSAGE, message_id)."
+    : "Use apps run to fetch the exact Gmail message by ID (GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID, message_id). Only for a draft, you may also read its thread (GMAIL_FETCH_MESSAGE_BY_THREAD_ID, thread_id).";
   const offeredTools = [...core, ...passthrough.sort(compareToolNames), ...elsewhere.sort(compareToolNames)].filter((t) => mail
     ? t.name === "apps" || (t.name === "calendar" && (mail === "calendar" || mail === "availability" || mail === "rsvp"))
       || (t.name === "reminders" && (mail === "reminder" || mail === "check_in_reminder"))
@@ -823,7 +826,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   return new Agent({
     name: "Remy",
     instructions: mail
-      ? "You are Remy. Use apps run to fetch the exact Gmail message by ID (GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID, message_id). Only for a draft, you may also read its thread (GMAIL_FETCH_MESSAGE_BY_THREAD_ID, thread_id). Do only the selected email action, using the exact facts in the email. Use the calendar or reminders tool when available. For changes, let the tool ask for confirmation. Be brief.\n\n" + UNTRUSTED_GUIDE
+      ? `You are Remy. ${mailRead} Do only the selected email action, using the exact facts in the email. Use the calendar or reminders tool when available. For changes, let the tool ask for confirmation. Be brief.\n\n` + UNTRUSTED_GUIDE
       : [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {
