@@ -40,8 +40,10 @@ def release_repo(tmp_path):
     git("add", ".")
     git("commit", "-qm", "Fixture with release notes")
 
-    def build(channel="beta"):
+    def build(channel="beta", *, profile=None):
         env = {k: v for k, v in os.environ.items() if k.upper() != "REMY_SIGNING_PROFILE"}
+        if profile is not None:
+            env["REMY_SIGNING_PROFILE"] = profile
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
              str(script), "-Channel", channel, "-Iscc", str(tmp_path / "missing-iscc.exe")],
@@ -51,6 +53,15 @@ def release_repo(tmp_path):
         return result.stdout + result.stderr
 
     return git, previous, changelog, build
+
+
+def test_dev_has_its_own_destination_and_ignores_release_signing(release_repo):
+    _git, _previous, _changelog, build = release_repo
+    dev = build("DEV", profile="unused-fixture-profile")
+    assert "ISCC.exe isn't at" in dev
+    assert r"dist\dev\RemyDevSetup-0.1.4.exe" in dev
+    assert "unsigned dev build (signing is beta-only)" in dev
+    assert r"dist\RemySetup-0.1.4.exe" in build()
 
 
 def test_release_checks_run_before_packaging_but_dev_allows_a_dirty_tree(release_repo):

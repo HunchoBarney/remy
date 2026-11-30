@@ -81,9 +81,14 @@ before running the default beta build. It requires a clean checkout and refuses
 an existing version tag locally or on `origin`, even if it points at this commit.
 
 After a successful build, use the printed commands to create and push the annotated
-tag before sharing the installer. Never move a tag or replace a shared installer
-with different bytes; use the next patch version instead. Use `-Channel dev` for
-local-only experiments.
+tag with the installer SHA-256 before sharing it. The beta installer is
+`dist/RemySetup-<version>.exe`; its PE resource carries the numeric file version
+and a product-version string `beta:<full source commit>`. Never move a tag or
+replace a shared installer with different bytes; use the next patch version instead.
+Use `-Channel dev` for
+local-only experiments. Dev builds are always unsigned and use `build-dev/`
+and `dist/dev/RemyDevSetup-<version>.exe`. Do not install them over a tester's
+copy of Remy or send them to the release publisher.
 
 Once KAR-326 is ready, Karanvir needs a public-trust certificate profile and the **Artifact Signing Certificate Profile Signer** role. Install the [Microsoft Artifact Signing client tools](https://learn.microsoft.com/en-us/azure/artifact-signing/how-to-signing-integrations) and their prerequisites, put the matching Windows SDK `signtool.exe` on PATH, and sign in with `az login` in the owner session. SignTool uses Microsoft's dlib and Azure's credential chain, so the build never takes credentials. From `nodes/windows` in PowerShell, run:
 

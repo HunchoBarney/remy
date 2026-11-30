@@ -1,9 +1,8 @@
 ; Remy for Windows: a per-user install (no UAC prompt, nothing outside this Windows user's profile).
-; Built by packaging\build.ps1, which passes AppVersion, SourceDir, ModelDir, ModelName and BrandDir (the icon and
-; wizard images packaging\brand_assets.py draws from the mark).
+; Built by packaging\build.ps1, which passes the source, version, channel and artwork.
 
-#ifndef BrandDir
-  #error Run packaging\build.ps1, which sets AppVersion, SourceDir, ModelDir, ModelName and BrandDir.
+#if !Defined(BrandDir) || !Defined(BuildChannel) || !Defined(BuildCommit) || !Defined(InstallerBase)
+  #error Run packaging\build.ps1 to set the installer inputs.
 #endif
 
 #define RemyAppId "6B0E3C2A-8D4F-4E1B-9A57-2F3C8D1E7B40"
@@ -15,6 +14,7 @@ AppVersion={#AppVersion}
 AppVerName=Remy {#AppVersion}
 AppPublisher=Remy
 VersionInfoVersion={#AppVersion}
+VersionInfoProductTextVersion={#BuildChannel}:{#BuildCommit}
 DefaultDirName={localappdata}\Programs\Remy
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -23,7 +23,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
-OutputBaseFilename=RemySetup-{#AppVersion}
+OutputBaseFilename={#InstallerBase}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern dynamic

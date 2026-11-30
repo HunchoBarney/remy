@@ -1,11 +1,11 @@
 <#
-Builds RemySetup-<version>.exe, the per-user Windows beta installer (no UAC, nothing in Program Files).
+Builds the per-user Windows installer (no UAC, nothing in Program Files).
 
 Every input is pinned: the embeddable CPython zip and Inno Setup by SHA-256, every Python package by the
 hashes in uv.lock (uv pip install --require-hashes), and the Vosk wake-word model by its zip's SHA-256 and a
 SHA-256 for each file (remy_windows/voice/vosk-model.sha256). The build fails if any test or end-to-end
 module lands in the bundle (packaging/check_bundle.py), and it writes BUNDLE.sha256 with a hash for every file
-it ships. Trusted Signing is opt-in via REMY_SIGNING_PROFILE (see README.md).
+it ships. Trusted Signing is opt-in for beta via REMY_SIGNING_PROFILE (see README.md).
 
   powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build.ps1 [-Channel beta|dev] [-Iscc <ISCC.exe>]
 #>
@@ -16,6 +16,8 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
+$Channel = $Channel.ToLowerInvariant()
+$Beta = $Channel -eq "beta"
 
 $PythonVersion = "3.13.17"
 $PythonZip = "python-$PythonVersion-embed-amd64.zip"
@@ -25,10 +27,10 @@ $IsccVersion = "7.1.1"
 $ModelName = "vosk-model-small-en-us-0.15"
 
 $Root = Split-Path -Parent $PSScriptRoot
-$Build = Join-Path $Root "build"
+$Build = Join-Path $Root $(if ($Beta) { "build" } else { "build-dev" })
 $App = Join-Path $Build "app"
 $Model = Join-Path $Build "model\$ModelName"
-$Dist = Join-Path $Root "dist"
+$Dist = Join-Path $Root $(if ($Beta) { "dist" } else { "dist\dev" })
 
 function Step($text) { Write-Host "== $text" }
 function Run($exe, [string[]]$arguments) {
@@ -37,7 +39,7 @@ function Run($exe, [string[]]$arguments) {
 }
 function Sha256($path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() }
 
-if ($Channel -eq "beta") {
+if ($Beta) {
     $Version = (Run uv @("run", "--no-project", "--python", ">=3.12,<3.14", "python", "-I", "-B",
                          (Join-Path $Root "../../scripts/ci/check-release-version.py"), "release", "win")).Trim()
 } else {
@@ -46,10 +48,13 @@ if ($Channel -eq "beta") {
 $Commit = (Run git @("-C", $Root, "rev-parse", "HEAD")).Trim()
 $Tag = "win-v$Version"
 $TagRef = "refs/tags/$Tag"
+$InstallerBase = if ($Beta) { "RemySetup-$Version" } else { "RemyDevSetup-$Version" }
+$Setup = Join-Path $Dist "$InstallerBase.exe"
 
 Step "Remy for Windows $Version ($Channel, $Commit)"
+Step "Installer target: $Setup"
 
-$Signing = -not [string]::IsNullOrWhiteSpace($env:REMY_SIGNING_PROFILE)
+$Signing = $Beta -and -not [string]::IsNullOrWhiteSpace($env:REMY_SIGNING_PROFILE)
 if ($Signing) {
     if ($env:REMY_SIGNING_ENDPOINT -notmatch '^https://[a-z0-9]+\.codesigning\.azure\.net/?$' -or
         $env:REMY_SIGNING_ACCOUNT -notmatch '^[a-zA-Z0-9-]+$' -or
@@ -63,7 +68,7 @@ if ($Signing) {
     $Dlib = (Resolve-Path -LiteralPath $env:REMY_SIGNING_DLIB).Path
     $SignScript = Join-Path $PSScriptRoot "sign.ps1"
 } else {
-    Step "unsigned build (no REMY_SIGNING_PROFILE)"
+    Step $(if ($Beta) { "unsigned build (no REMY_SIGNING_PROFILE)" } else { "unsigned dev build (signing is beta-only)" })
 }
 
 if (-not (Test-Path $Iscc)) { throw "Inno Setup $IsccVersion's ISCC.exe isn't at $Iscc (set -Iscc or REMY_ISCC)." }
@@ -109,7 +114,7 @@ Run (Join-Path $env:SystemRoot "System32/tar.exe") @("-xzf", $srtArchive, "-C", 
 Copy-Item (Join-Path $srtDir "srt-$($srt.Groups[1].Value)\srt.py") (Join-Path $App "Lib\site-packages\srt.py")
 
 Step "remy_windows"
-if ($Channel -eq "beta") {
+if ($Beta) {
     $Source = Join-Path $Build "source.zip"
     Run git @("-C", $Root, "archive", "--format=zip", "--output=$Source", $Commit, "remy_windows")
     Expand-Archive -LiteralPath $Source -DestinationPath $App
@@ -169,21 +174,22 @@ if ($Signing) {
         $Quoted[0] + ' -SignTool ' + $Quoted[1] + ' -Dlib ' + $Quoted[2] + ' -Metadata ' + $Quoted[3] + ' -File $f'
     $CompilerOptions += @("/DTrustedSigning", "--signtool=remy-trusted-signing=$SignCommand")
 }
-Run $Iscc ($CompilerOptions + @("/Q", "/DAppVersion=$Version", "/DSourceDir=$App", "/DModelDir=$Model", "/DModelName=$ModelName",
+Run $Iscc ($CompilerOptions + @("/Q", "/DAppVersion=$Version", "/DBuildChannel=$Channel", "/DBuildCommit=$Commit",
+            "/DInstallerBase=$InstallerBase", "/DSourceDir=$App", "/DModelDir=$Model", "/DModelName=$ModelName",
             "/DBrandDir=$Brand", "/O$Output", (Join-Path $PSScriptRoot "remy.iss")))
-$setup = Join-Path $Dist "RemySetup-$Version.exe"
 if ($Signing) {
-    Move-Item -LiteralPath (Join-Path $Output "RemySetup-$Version.exe") -Destination $setup -Force
+    Move-Item -LiteralPath (Join-Path $Output "$InstallerBase.exe") -Destination $Setup -Force
 }
-$item = Get-Item $setup
+$item = Get-Item $Setup
+$InstallerHash = Sha256 $Setup
 Write-Host ""
-Write-Host "Installer: $setup"
-Write-Host "SHA-256:   $(Sha256 $setup)"
+Write-Host "Installer: $Setup"
+Write-Host "SHA-256:   $InstallerHash"
 Write-Host "Size:      $($item.Length) bytes"
 Write-Host "Minimum:   Windows 10 version 2004 (build 19041), 64-bit"
-if ($Channel -eq "beta") {
+if ($Beta) {
     Write-Host ""
     Write-Host "Tag this build before sharing it:"
-    Write-Host "  git tag -a $Tag $Commit -m `"Remy for Windows $Version`""
+    Write-Host "  git tag -a $Tag $Commit -m `"Remy for Windows $Version`" -m `"Installer SHA-256: $InstallerHash`""
     Write-Host "  git push origin $TagRef"
 }
