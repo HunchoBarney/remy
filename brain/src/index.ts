@@ -13,7 +13,7 @@ import { type Catchup, catchup } from "./catchup.ts";
 import { type Errand, type ErrandTask, errand, taskNote, taskRequest } from "./errand.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
-import { cloudLabel, pays, remoteConfirm, remoteSpoken, remoteYes, remoteYesHome, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
+import { cloudLabel, pays, remoteConfirm, remoteSendEffect, remoteSpoken, remoteYes, remoteYesHome, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
 import { ApprovalKeys, fingerprint } from "./approval-keys.ts";
 import { billingAccounts, billingAction, billingEnabled, BillingHandoffs, type BillingAction, type BillingResult, billingSession, billingSite, type BillingView, fetchBilling, type Offer } from "./billing.ts";
@@ -2288,9 +2288,11 @@ export class Home extends DurableObject<Env> {
             return send({ type: "confirm.cleared", id: message.id, outcome });
           }
         }
-        if (!cloud && message.source === "spoken" && (isCleanup(action) || this.tapOnly(action, pending.mac?.tier, this.pending)
-          || message.final !== true || ((isUndo(action) || (action?.tool === REMY_MAC && pending.mac?.tier === undefined)) && !trustedSpeech(message)))) {
-          return send({ type: "error", id: message.id, error: "tap_required" });
+        if (!cloud && message.source === "spoken") {
+          const tier = this.approvalTier(action, pending.mac?.tier, this.pending);
+          if (isCleanup(action) || tier === "tap" || message.final !== true || (tier === "trusted" && !trustedSpeech(message))) {
+            return send({ type: "error", id: message.id, error: "tap_required" });
+          }
         }
         if (action && action.tool !== REMY_MAC && !this.mayApprove(ws)) {
           console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", kind: attached(ws).kind ?? "mac" }));
@@ -2855,27 +2857,37 @@ export class Home extends DurableObject<Env> {
     this.pendingContested = false;
   }
 
-  private tapOnly(action: AppAction | undefined, tier?: NodeResult["consent_tier"], question = ""): boolean {
-    if (!action) return false;
+  private approvalTier(action: AppAction | undefined, tier?: NodeResult["consent_tier"], question = ""): "tap" | "trusted" | "spoken" {
+    if (!action) return "spoken";
     if (action.tool === REMY_MAC) {
-      if (tier !== undefined) return tier === "tap";
+      if (tier !== undefined) return tier;
       const { tool, args } = action.arguments as { tool: string; args: Record<string, unknown> };
-      return !(tool === "messages_send" || tool === "mail_send" || (screenWrite(tool, args)
-        && (LEGACY_SCREEN_SEND.test(question) || (tool === "press_key" && /^(?:return|enter)$/i.test(String(args.key ?? "")) && LEGACY_KEY_SEND.test(question)))));
+      return tool === "messages_send" || tool === "mail_send" || (screenWrite(tool, args)
+        && (LEGACY_SCREEN_SEND.test(question) || (tool === "press_key" && /^(?:return|enter)$/i.test(String(args.key ?? "")) && LEGACY_KEY_SEND.test(question))))
+        ? "trusted" : "tap";
     }
-    if (isCleanup(action)) return false;
+    if (isCleanup(action)) return "trusted";
     let steps: BulkStep[];
     if (isUndo(action)) {
       const undo = action.tool === REMY_UNDO ? this.undos.peek(String(action.arguments.receipt ?? "")) : action;
-      if (!undo || !builtUndo(undo) || !Array.isArray(undo.arguments.steps)) return true;
+      if (!undo || !builtUndo(undo) || !Array.isArray(undo.arguments.steps)) return "tap";
       steps = undo.arguments.steps as BulkStep[];
     } else if (action.tool === REMY_BULK) {
       steps = [action.arguments as unknown as Bulk];
     } else {
-      return tapEffect(action.tool, action.arguments);
+      return tapEffect(action.tool, action.arguments) ? "tap" : remoteSendEffect(action.tool) ? "spoken" : "trusted";
     }
-    for (const step of steps) for (const args of bulkArguments(step)) if (tapEffect(step.tool, args)) return true;
-    return false;
+    let hasEffect = false;
+    let onlySends = true;
+    for (const step of steps) {
+      const namedSend = remoteSendEffect(step.tool);
+      for (const args of bulkArguments(step)) {
+        if (tapEffect(step.tool, args)) return "tap";
+        hasEffect = true;
+        if (!namedSend) onlySends = false;
+      }
+    }
+    return hasEffect && onlySends ? "spoken" : "trusted";
   }
 
   /** Asks the person before a delete, with the same confirm a run that stops for consent sends. */
@@ -4114,7 +4126,7 @@ export class Home extends DurableObject<Env> {
       if (pending.busy || (mac.reminded && !speechFinal)) {
         return "It's still waiting for your approval.";
       }
-      if (this.tapOnly(this.pendingAction, mac.tier, this.pending)) return mac.reminded ? "It's still waiting for your approval." : mac.reminder;
+      if (this.approvalTier(this.pendingAction, mac.tier, this.pending) === "tap") return mac.reminded ? "It's still waiting for your approval." : mac.reminder;
       if (via === "voice" && (!speechFinal || (mac.tier === undefined && !speechTrusted))) return mac.reminder;
     };
     const archive = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
@@ -4136,8 +4148,8 @@ export class Home extends DurableObject<Env> {
       const action = this.pendingAction;
       if (action?.tool === REMY_MAC) return false;
       if (!action) return via === "voice";
-      if (!archive && this.tapOnly(action)) return true;
-      return via !== "typed" && (via !== "voice" || !speechFinal || ((!!archive || isUndo(action)) && !speechTrusted));
+      const tier = this.approvalTier(action);
+      return tier === "tap" || (via !== "typed" && (via !== "voice" || !speechFinal || (tier === "trusted" && !speechTrusted)));
     };
     const held = owned.filter((run) => run.asking);
     if (held.length && !confirmId && (affirmative(text) || archiveAnswer === "yes" || /^\s*(?:no|nope|don't|do not|cancel|never mind)[\s.!]*$/i.test(text))) {

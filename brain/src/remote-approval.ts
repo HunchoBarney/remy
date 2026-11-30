@@ -150,7 +150,7 @@ export function tapEffect(tool: string, args: Record<string, unknown>): boolean 
   return false;
 }
 
-function remoteSendEffect(tool: string): boolean {
+export function remoteSendEffect(tool: string): boolean {
   const name = slug(tool);
   return cloudLabel(tool) === "send" && (SPOKEN_EFFECT.test(name) || name === "DISCORDBOT_CREATE_MESSAGE")
     && !EDIT_EFFECT.test(name);
