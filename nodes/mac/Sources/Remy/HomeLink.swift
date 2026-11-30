@@ -8,6 +8,8 @@ import EventKit
 /// questions itself, the Mac makes them from the brain's replies.
 @MainActor
 final class HomeLink {
+    typealias Forward = (_ message: [String: Any], _ failed: @escaping () -> Void) -> Void
+
     /// Home's requests the brain answers. Anything else stays on the Mac.
     private static let toBrain: Set<String> = [
         "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
@@ -54,10 +56,12 @@ final class HomeLink {
     var remove: (() -> Void)?
 
     private let brain: BrainLink
+    private let forward: Forward
     /// Set by the first Home message from the brain: from then on it sends
     /// Home's turns and questions itself.
     private var brainSpeaks = false
-    private var typed: Set<String> = []
+    private enum TypedRequest { case home, mailOffer }
+    private var typed: [String: TypedRequest] = [:]
     private var asked: [String: (text: String, at: Int, noHistory: Bool)] = [:]
     private var sessionChat: [(conversation: String, turns: [[String: Any]])] = []
     /// The brain's open question, and the run it holds up.
@@ -88,12 +92,13 @@ final class HomeLink {
     private var runOrder: [String] = []
     private var lastFrame = ContinuousClock.now - .seconds(2)
 
-    init(brain: BrainLink) {
+    init(brain: BrainLink, forward: Forward? = nil) {
         self.brain = brain
+        self.forward = forward ?? brain.forward
         window.onMessage = { [weak self] message in self?.receive(message) }
     }
 
-    func isTyped(_ id: String) -> Bool { typed.contains(id) }
+    func isTyped(_ id: String) -> Bool { typed[id] != nil }
 
     func paused(_ on: Bool) {
         paused = on
@@ -103,7 +108,10 @@ final class HomeLink {
     // MARK: from the Mac
 
     func connected(_ up: Bool) {
-        if !up { features = nil }
+        if !up {
+            features = nil
+            typed = typed.filter { $0.value != .mailOffer }
+        }
         window.send(["type": "connection", "state": up ? "online" : "connecting"])
     }
 
@@ -123,7 +131,7 @@ final class HomeLink {
         let at = asked[id]?.at ?? now
         asked[id] = (text, at, false)
         update(run: id, ["title": text, "state": "running", "started_at": at])
-        guard !brainSpeaks, !typed.contains(id) else { return }
+        guard !brainSpeaks, !isTyped(id) else { return }
         make(["type": "turn", "turn": turn(id: id, who: "you", text: text, at: at, via: "voice")])
     }
 
@@ -182,18 +190,18 @@ final class HomeLink {
 
     /// A newer request replaced this run, so it ended without a reply: its card stops instead of running on.
     func replaced(id: String) {
-        typed.remove(id)
+        typed.removeValue(forKey: id)
         asked.removeValue(forKey: id)
         guard runs[id] != nil else { return }
         update(run: id, ["state": "stopped", "step": "Replaced", "stuck": NSNull()])
     }
 
     func replyWithoutHistory(id: String) {
-        if typed.contains(id) { asked[id]?.noHistory = true }
+        if isTyped(id) { asked[id]?.noHistory = true }
     }
 
     func replied(id: String, text: String, state: String, onMac: Bool = false) {
-        let wasTyped = typed.remove(id) != nil
+        let wasTyped = typed.removeValue(forKey: id) != nil
         let request = asked.removeValue(forKey: id)
         let ended = state == "error" ? "failed" : state == "confirm" ? "waiting" : "done"
         if runs[id] != nil { update(run: id, ["state": ended, "stuck": NSNull()]) }
@@ -235,6 +243,8 @@ final class HomeLink {
         case "calendar", "tasks": object["part"] = "brain"
         case "activity":
             if let item = object["item"] as? [String: Any] { rememberActivity(item) }
+        case "error":
+            if let id = object["id"] as? String, typed[id] == .mailOffer { typed[id] = nil }
         case "confirm.cleared":
             let outcome = object["outcome"] as? String == "yes" ? "done" : "stopped"
             for id in runOrder where runs[id]?["state"] as? String == "waiting" { update(run: id, ["state": outcome]) }
@@ -255,7 +265,10 @@ final class HomeLink {
             return
         }
         if Self.toBrain.contains(type) || (brainSpeaks && type == "confirm.answer") {
-            if type == "feed.act" || type == "confirm.answer" || type == "task.help" { typed.insert(id) }
+            let mailOffer = type == "suggestion.act" && message["action"] as? String == "accept"
+                && message["mail_action"] is String && !id.isEmpty
+            if mailOffer { typed[id] = .mailOffer }
+            else if type == "feed.act" || type == "confirm.answer" || type == "task.help" { typed[id] = .home }
             var message = message
             if type == "confirm.answer" {
                 message["action"] = nil
@@ -264,7 +277,8 @@ final class HomeLink {
                 message["request"] = request
                 if message["yes"] as? Bool == true { LocalConsent.shared.tapped(run: request) } else { LocalConsent.shared.clear() }
             }
-            return brain.forward(message) { [weak self] in
+            return forward(message) { [weak self] in
+                if mailOffer, self?.typed[id] == .mailOffer { self?.typed[id] = nil }
                 guard !Self.loads.contains(type) else { return }
                 self?.window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])
             }
@@ -333,14 +347,14 @@ final class HomeLink {
                 return
             }
             let receipt = message["receipt"] as? Bool == true
-            typed.insert(id)
+            typed[id] = .home
             ask?(id, text, receipt)
             if !receipt { ok(id) }
         case "confirm.answer":
             let yes = message["yes"] as? Bool ?? false
             make(["type": "confirm.cleared", "id": id, "outcome": yes ? "yes" : "no"])
             let request = "home-" + UUID().uuidString
-            typed.insert(request)
+            typed[request] = .home
             answer?(request, yes)
         case "stop":
             stop?(message["run"] as? String)
@@ -453,7 +467,7 @@ final class HomeLink {
         window.send(["type": "activity", "items": activity])
         runs = [:]
         runOrder = []
-        typed = []
+        typed = [:]
         asked = [:]
         question = nil
         place = nil
@@ -592,7 +606,7 @@ final class HomeLink {
         case "tasks.complete" where HomeEventKit.isMac(message["task"] as? String):
             write(id, app: "Reminders") { try self.eventKit.completeTask(message["task"] as? String ?? "", done: message["done"] as? Bool ?? true) }
         case "calendar.create", "calendar.update", "calendar.delete", "calendar.show", "tasks.create", "tasks.update", "tasks.complete":
-            brain.forward(message) { [weak self] in
+            forward(message) { [weak self] in
                 self?.window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])
             }
         default:
@@ -602,7 +616,7 @@ final class HomeLink {
     }
 
     private func forwardRead(_ message: [String: Any]) {
-        brain.forward(message) {}
+        forward(message) {}
     }
 
     private func write(_ id: String, app: String, _ change: () throws -> String) {

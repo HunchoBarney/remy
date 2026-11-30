@@ -7,6 +7,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from functools import partial
+from pathlib import Path
 from typing import Any, Callable
 
 from .audio import AudioCloseError, AudioEngine, EchoCanceller
@@ -41,7 +43,8 @@ def attach(node: Any, voice: Any) -> Callable[[], None]:
 
 
 def start(loop: asyncio.AbstractEventLoop, node: Any, surface: Any, install_token, test: Any = None, *,
-          enabled: bool = True, save_enabled: Callable[[bool], bool | None] = bool):
+          enabled: bool = True, save_enabled: Callable[[bool], bool | None] = bool,
+          model_directory: Path | None = None):
     """Builds Voice on loop and its indicator on the calling (Qt) thread; returns the indicator.
     test: the end-to-end harness (tests/e2e_voice.py), which arms voice with its own input.
     The shipping CLI never sets it."""
@@ -104,12 +107,14 @@ def start(loop: asyncio.AbstractEventLoop, node: Any, surface: Any, install_toke
             return
         try:
             if voice is None:
+                directory = model.model_dir() if model_directory is None else model_directory
                 if test is None:
-                    model.verify()
+                    model.verify(directory)
                     if cancelled.is_set():
                         return
                 broker = live.Broker(test.keys_url if test else KEYS_URL, install_token, tls_context())
-                voice = Voice(loop, broker, node.request, lambda view: indicator.show(view, cancelled), wake.load_model,
+                voice = Voice(loop, broker, node.request, lambda view: indicator.show(view, cancelled),
+                              partial(wake.load_model, directory),
                               engine=AudioEngine(lambda *_: None, EchoCanceller()),
                               asking=lambda: bool(node.asking_calls), stop_run=getattr(node, "stop_runs", lambda _: None))
                 detach = attach(node, voice)

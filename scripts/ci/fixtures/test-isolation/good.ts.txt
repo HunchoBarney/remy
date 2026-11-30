@@ -1,0 +1,7 @@
+// A comment may mention os.homedir() and ~/Library/Logs.
+const directory = mkdtempSync(join(tmpdir(), "remy-test-"));
+const url = "https://home/callback";
+const example = "process.env['HOME'] is not evaluated here";
+const inert = "${os.homedir()}";
+const escaped = `\${os.homedir()} and \` userInfo()`;
+const harmless = `${render("os.homedir()") /* process.env.HOME */}`;

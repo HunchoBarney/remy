@@ -77,13 +77,18 @@ Use the next patch version for every Windows build that goes to testers. Set the
 version in `pyproject.toml` and `uv.lock`, then move the relevant notes from
 **Unreleased** in [CHANGELOG.md](CHANGELOG.md) to a dated heading such as
 `## 0.1.4 - YYYY-MM-DD`, with the planned tag `win-v0.1.4`. Commit those changes
-before running the default beta build. It requires a clean checkout and checks
-the version tag locally and on `origin`.
+before running the default beta build. It requires a clean checkout and refuses
+an existing version tag locally or on `origin`, even if it points at this commit.
 
 After a successful build, use the printed commands to create and push the annotated
-tag before sharing the installer. Never move a tag or replace a shared installer
-with different bytes; use the next patch version instead. Use `-Channel dev` for
-local-only experiments.
+tag with the installer SHA-256 before sharing it. The beta installer is
+`dist/RemySetup-<version>.exe`; its PE resource carries the numeric file version
+and a product-version string `beta:<full source commit>`. Never move a tag or
+replace a shared installer with different bytes; use the next patch version instead.
+Use `-Channel dev` for
+local-only experiments. Dev builds are always unsigned and use `build-dev/`
+and `dist/dev/RemyDevSetup-<version>.exe`. Do not install them over a tester's
+copy of Remy or send them to the release publisher.
 
 Once KAR-326 is ready, Karanvir needs a public-trust certificate profile and the **Artifact Signing Certificate Profile Signer** role. Install the [Microsoft Artifact Signing client tools](https://learn.microsoft.com/en-us/azure/artifact-signing/how-to-signing-integrations) and their prerequisites, put the matching Windows SDK `signtool.exe` on PATH, and sign in with `az login` in the owner session. SignTool uses Microsoft's dlib and Azure's credential chain, so the build never takes credentials. From `nodes/windows` in PowerShell, run:
 
@@ -148,7 +153,9 @@ $env:REMY_TPM_TESTS = "1"; uv run pytest tests/test_devicekey_tpm.py   # real TP
 
 Voice tests need the model (`python -m remy_windows voice-fetch`) and no microphone. `tests/test_voice.py` speaks with Windows' own voices (David and Zira through System.Speech, made at test time, so no audio is checked in): "Hey Remy" with and without noise must wake once, and "Hey Jeremy", "Hey remedy", "Hey Ray" and ordinary talk must not; then the whole pipeline, from audio in the capture path through the wake word, the relay and a fake Live that listens to the input track, to `request` at the fake brain, a call, and the `reply` spoken back; another device by name; a spoken yes while the PC asks; a dismissal; the echo canceller removing a delayed echo of Remy's voice by more than 15 dB; and the model pin. The tests also cover speech over Remy's voice: it never reaches Live or the wake word, and only "stop" or "no" gets through; the 10-minute cap and the idle timeout; the brain dropping mid-request; and the broker refusing a redirect without resending the token. `tests/test_spoken_words.py` checks that a spoken command never skips the tap.
 
-**End to end on this PC** (real Live, the staging brain, small usage): `uv run python tests/e2e_voice.py --brain wss://<staging>/v1/node --input-wav <file> [--seconds 50] [--playback <file>]` plays a WAV into the capture path in place of the microphone (speakers stay real), quits after `--seconds`, and keeps a WAV of what Remy played. `REMY_KEYS_URL` points it at another jarvis-keys. These hooks live only in `tests/`, which the installer doesn't ship; the shipping CLI has none of them.
+**Wake-word tests:** Point `REMY_TEST_VOSK_MODEL` at a separate pinned model directory. To fill it, set `REMY_VOSK_MODEL` to that same test path when running `uv run --locked python -m remy_windows voice-fetch`. Pytest never uses the app's model path; it skips wake cases if the test path isn't set.
+
+**End to end on this PC** (real Live, the staging brain, small usage): `uv run python tests/e2e_voice.py --brain wss://<staging>/v1/node --input-wav <file> --model-dir <fixture-dir> [--seconds 50] [--playback <file>]` plays a WAV in place of the microphone (speakers stay real) and writes its log to a new temporary directory printed at startup. Use `--use-installed-model-and-logs` instead of `--model-dir` only when you explicitly want Remy's normal model and log paths. The staging connection still uses this PC's staging credentials. `REMY_KEYS_URL` points it at another jarvis-keys. These hooks live only in `tests/`, which the installer doesn't ship.
 
 ## Why this stack
 

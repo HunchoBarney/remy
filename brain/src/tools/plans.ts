@@ -1,6 +1,6 @@
 import { tool, type Tool } from "@openai/agents";
 import { type Direct, FINAL, type Turn } from "../agent.ts";
-import { type ActivityItem, type Calendar, instant, nextDay, Refusal, REMY, startOfDay } from "../calendar.ts";
+import { type ActivityItem, type Calendar, type GoogleCalendarRoute, instant, nextDay, Refusal, REMY, startOfDay } from "../calendar.ts";
 import { unknownOutcome } from "../apps.ts";
 import type { Execute } from "../feed.ts";
 import type { Tasks } from "../tasks.ts";
@@ -9,7 +9,7 @@ import type { Tasks } from "../tasks.ts";
 export interface Plans {
   calendar: Calendar;
   tasks: Tasks;
-  cloud(): Promise<{ apps: string[]; run?: Execute }>;
+  cloud(calendar?: boolean): Promise<{ apps: string[]; run?: Execute; google?: GoogleCalendarRoute }>;
   timeZone: string;
   changed(item: ActivityItem, what: "calendar" | "tasks"): void;
 }
@@ -62,8 +62,8 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
         const allDay = BARE.test(String(args.start ?? ""));
         const start = instant(args.start, plans.timeZone);
         const end = allDay ? startOfDay(nextDay(String(args.end || args.start).slice(0, 10)), plans.timeZone) : args.end ? instant(args.end, plans.timeZone) : start + HOUR;
-        const { apps, run } = await plans.cloud();
-        const calendar = await plans.calendar.target(apps, run, String(args.calendar ?? ""));
+        const { apps, run, google } = await plans.cloud(true);
+        const calendar = await plans.calendar.target(apps, run, String(args.calendar ?? ""), google);
         turn.abort.signal.throwIfAborted();
         if (mac && calendar === REMY && !args.calendar) {
           return mac("new_event", {
@@ -73,7 +73,7 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
         }
         const event = { calendar, title: args.title, start, end, ...(allDay ? { all_day: true } : {}), place: args.place, notes: args.notes };
         if (calendar === REMY && turn.canDispatch?.() === false) return "Stopped before adding the event.";
-        return plans.calendar.create(apps, run, event, plans.timeZone, true);
+        return plans.calendar.create(apps, run, event, plans.timeZone, true, google);
       }),
     }),
     tool({

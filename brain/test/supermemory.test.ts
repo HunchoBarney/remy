@@ -71,6 +71,18 @@ test("his existing facts move to Supermemory once, in the home's namespace, on t
     [["fact-1", "His sister is Priya.", "instant"], ["fact-2", "He likes his coffee black.", "instant"]]);
 });
 
+test("the opted-in passport country stays in local travel memory, not Supermemory or general agent context", async () => {
+  const { calls, local, memory, settle } = fake();
+  const passport = await local.remember("Passport country for travel: CA", "person");
+  const store = memory();
+  assert.doesNotMatch(await store.context("what should I pack next trip"), /Passport country/);
+  assert.deepEqual((await store.list("", 10)).filter((item) => item.source === "saved").map((item) => item.text), [passport.text]);
+  await store.forget([passport.id]);
+  await settle();
+  assert.doesNotMatch(JSON.stringify(calls), /Passport country/);
+  assert.deepEqual(await local.recall("", 10), []);
+});
+
 test("each request carries the facts, the profile and related memories, without repeating a fact or raw conversation chunks", async () => {
   const { calls, local, memory } = fake();
   await local.remember("His sister is Priya.", "person");

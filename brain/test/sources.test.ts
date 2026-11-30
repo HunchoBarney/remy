@@ -33,6 +33,17 @@ test("without citations, the pages the search read are the sources, at most five
   assert.deepEqual(found.map((source) => source.site), ["site0.example", "site1.example", "site2.example", "site3.example", "site4.example"]);
 });
 
+test("voice keeps citation deep links and falls back only to successfully opened pages", () => {
+  const link = "https://agency.example/app#/renewal:~:text=fee";
+  const opened = (status: string, url: string) => ({
+    type: "hosted_tool_call", name: "web_search_call", status,
+    providerData: { type: "web_search_call", action: { type: "open_page", url } },
+  }) as AgentInputItem;
+  const calls = [opened("failed", "https://agency.example/unread"), opened("completed", "https://agency.example/read")];
+  assert.deepEqual(sourcesOf([...calls, answer([{ type: "url_citation", url: link }])], AT).map((source) => source.url), [link]);
+  assert.deepEqual(sourcesOf(calls, AT).map((source) => source.url), ["https://agency.example/read"]);
+});
+
 test("a run with no web search has no sources", () => {
   assert.deepEqual(sourcesOf([answer([])], AT), []);
   assert.equal(site("https://www.weather.gov/mtr/"), "weather.gov");

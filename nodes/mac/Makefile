@@ -1,11 +1,13 @@
 .DEFAULT_GOAL := app
 
 APP = build/Remy.app
+RELEASE_APP = build/release/Remy.app
 VENDOR = build/vendor
 VERSION := $(shell /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Info.plist)
 BUILD := $(shell /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Info.plist)
 DMG = build/Remy-$(VERSION).dmg
-DSYM = build/Remy-$(VERSION)-$(BUILD).dSYM
+DSYM = $(APP:.app=.dSYM)
+RELEASE_DSYM = build/Remy-$(VERSION)-$(BUILD).dSYM
 # Where the old Remy lived. Same path, bundle id and signature, so the
 # permissions the owner already gave Remy carry over.
 INSTALL_APP = $(HOME)/remy-local/Remy.app
@@ -14,7 +16,7 @@ INSTALL_APP = $(HOME)/remy-local/Remy.app
 HARDENED_RUNTIME ?= 0
 export HARDENED_RUNTIME
 
-.PHONY: vendor build home app dmg publish-update install run clean
+.PHONY: vendor build home app check-release-version dmg release publish-update install run clean
 
 vendor:
 	python3 -I ThirdParty/WebRTC/fetch.py "$(VENDOR)/WebRTC"
@@ -38,6 +40,10 @@ app: build home
 	cp .build/release/Remy "$(APP)/Contents/MacOS/Remy"
 	install_name_tool -add_rpath @executable_path/../Frameworks "$(APP)/Contents/MacOS/Remy"
 	cp Info.plist "$(APP)/Contents/Info.plist"
+	if [ -n "$(RELEASE_COMMIT)" ]; then \
+		/usr/libexec/PlistBuddy -c 'Add :RemyReleaseChannel string beta' \
+			-c 'Add :RemyBuildCommit string $(RELEASE_COMMIT)' "$(APP)/Contents/Info.plist"; \
+	fi
 	python3 -I ThirdParty/WebRTC/fetch.py --verify-framework "$(VENDOR)/WebRTC/LiveKitWebRTC.xcframework/macos-arm64_x86_64/LiveKitWebRTC.framework"
 	ditto "$(VENDOR)/WebRTC/LiveKitWebRTC.xcframework/macos-arm64_x86_64/LiveKitWebRTC.framework" "$(APP)/Contents/Frameworks/LiveKitWebRTC.framework"
 	ditto .build/release/Sparkle.framework "$(APP)/Contents/Frameworks/Sparkle.framework"
@@ -57,13 +63,24 @@ app: build home
 	rm -rf "$(DSYM)"
 	dsymutil .build/release/Remy -o "$(DSYM)"
 
+check-release-version:
+	python3 -I -B ../../scripts/ci/check-release-version.py release mac
+
+release: dmg
+
 # The drag-to-Applications DMG, hardened and signed like the app, then
 # notarized and stapled when REMY_TEAM_ID and REMY_NOTARY_PROFILE are set (a
 # no-op until Remy has a Developer ID). RELEASE.md has the whole release.
-dmg: HARDENED_RUNTIME = 1
-dmg: app
-	scripts/release/make-dmg.sh "$(APP)" "$(DMG)"
+dmg: override RELEASE_COMMIT := $(shell git rev-parse --verify HEAD)
+dmg: check-release-version
+	$(MAKE) APP="$(RELEASE_APP)" DSYM="$(RELEASE_DSYM)" HARDENED_RUNTIME=1 RELEASE_COMMIT="$(RELEASE_COMMIT)" app
+	@test "$$(git rev-parse --verify HEAD)" = "$(RELEASE_COMMIT)" && \
+		status=$$(git status --porcelain --untracked-files=all) && [ -z "$$status" ] || \
+		{ echo "dmg: the release checkout changed during the build" >&2; exit 1; }
+	scripts/release/make-dmg.sh "$(RELEASE_APP)" "$(DMG)"
 	scripts/release/notarize.sh "$(DMG)"
+	@printf 'Release source: %s\n' "$(RELEASE_COMMIT)"
+	@shasum -a 256 "$(DMG)"
 
 # Owner only: signs the DMG and appcast with the Keychain's EdDSA key and
 # publishes both to R2 (scripts/release/publish-update.sh).
@@ -71,8 +88,9 @@ publish-update:
 	scripts/release/publish-update.sh "$(DMG)"
 
 # Replaces ~/remy-local/Remy.app. It doesn't launch it.
-install: app
+install: check-release-version
 	@! pgrep -f "$(INSTALL_APP)/Contents/MacOS/" >/dev/null || (echo "Quit Remy first" >&2; exit 1)
+	$(MAKE) app
 	mkdir -p "$(dir $(INSTALL_APP))"
 	rm -rf "$(INSTALL_APP)"
 	ditto "$(APP)" "$(INSTALL_APP)"

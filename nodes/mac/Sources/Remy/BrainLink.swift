@@ -11,6 +11,7 @@ final class BrainLink {
     private static let notSentMessage = "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment."
     static let receiptsCapability = "request.receipts.v1"
     static let windowLayoutCapability = "window.layout.v1"
+    static let mailActionsCapability = "mail.actions.v1"
     /// This Mac puts a consent_tier on every question, so the brain never falls back to its tierless legacy rules.
     static let consentTiersCapability = "consent.tiers.v1"
 
@@ -476,7 +477,7 @@ final class BrainLink {
                 var hello: [String: Any] = ["type": "hello", "device": "mac", "remote_requester": true, "tools": tools, "time_zone": TimeZone.current.identifier,
                                             "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
                                             "tv": tv.enabled, "tv_paired": tv.host != nil || tv.service != nil,
-                                            "capabilities": [Self.receiptsCapability, Self.windowLayoutCapability, Self.consentTiersCapability]]
+                                            "capabilities": [Self.receiptsCapability, Self.windowLayoutCapability, Self.mailActionsCapability, Self.consentTiersCapability]]
                 if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
                 send(hello)
                 let ponged = OSAllocatedUnfairLock(initialState: true)

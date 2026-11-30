@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { asksFirst, ComposioApps, ComposioError, question, settle, shown, tooLarge } from "../src/apps.ts";
+import { accountLabel, asksFirst, ComposioApps, ComposioError, question, settle, shown, tooLarge } from "../src/apps.ts";
 import { appsTool } from "../src/tools/apps.ts";
 import { remindersTool } from "../src/tools/reminders.ts";
 import { type Bulk, REMY_BULK, runBulk, undoBulk } from "../src/bulk.ts";
@@ -232,6 +232,28 @@ test("connect opens the sign-in page on the Mac and that is the answer", async (
   const tool = appsTool(fakeComposio().apps, refused, async () => { throw new Error("must not open"); }) as any;
   assert.match(await tool.invoke({}, JSON.stringify({ action: "connect", app: "Salesforce" })), /can't be connected yet/);
   assert.equal(refused.finalText, undefined);
+});
+
+test("KAR-381: a request that needed a signed-out app opens its sign-in, says why, and is kept for his tap once he's in", async () => {
+  const turn = new Turn(node([]), "summarise my Notion pages from this week");
+  const run = appsTool(fakeComposio().apps, turn, async () => "opened") as any;
+  await run.invoke({}, JSON.stringify({ action: "connect", app: "Notion" }));
+  assert.equal(turn.resume, "notion");
+  assert.equal(turn.finalText, "I need you signed in to Notion for that, so I've opened its sign-in in your browser. Once you're in, tap Finish it on this Mac and I'll do the rest.");
+  const kept = async (request: string) => {
+    const asked = new Turn(node([]), request);
+    await (appsTool(fakeComposio().apps, asked, async () => "opened") as any).invoke({}, JSON.stringify({ action: "connect", app: "Notion" }));
+    return asked.resume;
+  };
+  assert.equal(await kept("reconnect Notion"), undefined);
+  assert.equal(await kept("please sign back in to Notion"), undefined);
+  assert.equal(await kept("reconnect Notion and summarise this week's pages"), "notion");
+  assert.equal(await kept("search Notion for pages that say log in"), "notion");
+  const task = new Turn(node([]), "Help me with this task.");
+  task.resumable = false;
+  await (appsTool(fakeComposio().apps, task, async () => "opened") as any).invoke({}, JSON.stringify({ action: "connect", app: "Notion" }));
+  assert.deepEqual([task.resume, task.finalText], [undefined, "I've opened Notion in your browser. Sign in there and it's connected."],
+    "a task button's request means nothing without its task note, so it isn't kept for Finish it");
 });
 
 test("a yes runs exactly the stored action once; anything else drops it", async () => {
@@ -619,3 +641,24 @@ test("JARA-148-01: the question says every recipient, label and nested grant in 
   assert.equal(tooLarge({ messageIds: Array.from({ length: 5000 }, (_, i) => `m${i}`), attendees: team.map((email) => ({ email })) }), false);
 });
 
+
+test("KAR-381: a connected app carries its account's display name only when it has exactly one active account with a safe one", async () => {
+  const accounts = [
+    { toolkit: { slug: "notion" }, status: "ACTIVE", state: { val: { displayName: "Karanvir Kang", oauth_token: "secret" } } },
+    { toolkit: { slug: "slack" }, status: "ACTIVE", state: { val: { displayName: "karan@work" } } },
+    { toolkit: { slug: "slack" }, status: "ACTIVE", state: { val: { displayName: "karan@home" } } },
+    { toolkit: { slug: "gmail" }, status: "ACTIVE", state: { val: { displayName: "ca_8f2b1c" } } },
+    { toolkit: { slug: "linear" }, status: "EXPIRED", state: { val: { displayName: "Karanvir" } } },
+    { toolkit: { slug: "github" }, status: "ACTIVE", state: { val: { displayName: "karanvir" } } },
+    { toolkit: { slug: "github" }, status: "ACTIVE", state: { val: { displayName: "karanvir" } } },
+  ];
+  const apps = new ComposioApps("key", "owner", { get: async () => "saved", put: async () => {} }, async (input) => {
+    const url = String(input);
+    const body = url.includes("/connected_accounts") ? { items: accounts } : { items: [{ slug: "notion", name: "Notion" }, { slug: "slack", name: "Slack" }, { slug: "gmail", name: "Gmail" }, { slug: "linear", name: "Linear" }, { slug: "github", name: "GitHub" }] };
+    return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  });
+  const listed = Object.fromEntries((await apps.list()).map((app) => [app.slug, app.account]));
+  assert.deepEqual(listed, { notion: "Karanvir Kang", slack: undefined, gmail: undefined, linear: undefined, github: undefined }, "two accounts, even under one name, name neither");
+  assert.equal(JSON.stringify(await apps.list()).includes("secret"), false);
+  assert.deepEqual(["  karan@x.com ", "https://evil", "a".repeat(65), "a\u202eb", 7].map(accountLabel), ["karan@x.com", undefined, undefined, undefined, undefined]);
+});

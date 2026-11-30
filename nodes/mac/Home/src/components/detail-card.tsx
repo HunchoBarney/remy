@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react"
 import { Dialog } from "radix-ui"
-import { animate, AnimatePresence, motion, useReducedMotion } from "motion/react"
+import { animate, AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
 import { Info, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -25,8 +25,9 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
   /** sm: a card for a short flow rather than a document. */
   size?: "sm"
 }) {
-  const reduce = useReducedMotion()
+  const reduce = useReducedMotionConfig()
   const card = useRef<HTMLDivElement>(null)
+  const opener = useRef<HTMLElement | null>(null)
   const from = useRef<DOMRect | null>(null)
   const to = useRef<DOMRect | null>(null)
   const wasOpen = useRef(false)
@@ -50,7 +51,7 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
   const back = open || reduce ? null : morphSource(layoutId)
-  const leave = back ? { ...offset(back), transition: { ...morph, duration: 0.32, opacity: { duration: 0.2, delay: 0.12 } } } : { opacity: 0, y: 6, transition: { duration: 0.14 } }
+  const leave = back ? { ...offset(back), transition: { ...morph, duration: 0.32, opacity: { duration: 0.2, delay: 0.12 } } } : { opacity: 0, y: reduce ? 0 : 6, transition: { duration: 0.14 } }
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <AnimatePresence custom={leave}>
@@ -64,11 +65,23 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
                 forceMount
                 asChild
                 aria-describedby={undefined}
-                onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).focus() }}
+                onOpenAutoFocus={(e) => {
+                  e.preventDefault()
+                  const active = document.activeElement
+                  opener.current = active instanceof HTMLElement && active !== document.body ? active : null
+                  ;(e.currentTarget as HTMLElement).focus()
+                }}
+                onCloseAutoFocus={(e) => {
+                  e.preventDefault()
+                  if (document.activeElement !== document.body) return
+                  const row = document.querySelector<HTMLElement>(`[data-morph="${CSS.escape(layoutId)}"]`)
+                  const next = opener.current?.isConnected ? opener.current : row
+                  next?.focus({ preventScroll: true })
+                }}
               >
                 <motion.div
                   ref={card}
-                  initial={grows ? false : { opacity: 0, y: 8 }}
+                  initial={grows ? false : { opacity: 0, y: reduce ? 0 : 8 }}
                   animate={grows ? undefined : { opacity: 1, y: 0 }}
                   variants={{ leave: (target: typeof leave) => target }}
                   exit="leave"
@@ -85,7 +98,7 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
                     <header className={"flex items-start gap-3 px-6 pt-5 pb-2"}>
                       <div className="min-w-0 flex-1">
                         {eyebrow && <div className="mb-1.5 flex min-w-0 items-center gap-1.5 text-small text-muted-foreground">{eyebrow}</div>}
-                        <Dialog.Title className="text-[19px] leading-[25px] font-semibold tracking-[-0.01em] text-pretty">{title}</Dialog.Title>
+                        <Dialog.Title className="text-[19px] leading-[25px] font-semibold tracking-[-0.01em] wrap-anywhere text-pretty">{title}</Dialog.Title>
                       </div>
                       {info && (
                         <Popover>

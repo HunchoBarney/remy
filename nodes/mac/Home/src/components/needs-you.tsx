@@ -136,7 +136,7 @@ function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
 
 const replies = new Set<FeedItem["kind"]>(["reply", "mention", "waiting", "promised"])
 /** The brain drafts replies for Gmail and Slack items (feed.draft), so only those get one on their card. */
-const draftable = (item: FeedItem) => replies.has(item.kind) && (item.app === "gmail" || item.app === "slack")
+const draftable = (item: FeedItem) => item.reply_expected !== false && replies.has(item.kind) && (item.app === "gmail" || item.app === "slack")
 /** Items Home has asked to draft this session; the brain keeps a draft for 7 days, so each is asked for once. */
 const asked = new Set<string>()
 const tomorrowAt9 = () => { const t = new Date(clock()); t.setDate(t.getDate() + 1); t.setHours(9, 0, 0, 0); return t.getTime() }
@@ -336,7 +336,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
   const checkingApps = Boolean(onConnect) && empty && !loaded.apps
   const drafts = ranked.filter((i) => (i.kind === "reply" || i.kind === "mention") && draftable(i) && !i.maybe_sent)
   const [review, setReview] = useState<string[] | null>(null)
-  const unasked = top.filter((i) => draftable(i) && i.draft === undefined && replyEdits[i.id] === undefined && !i.maybe_sent && !asked.has(i.id)).map((i) => i.id)
+  const unasked = top.filter((i) => draftable(i) && i.reply_expected !== null && i.draft === undefined && replyEdits[i.id] === undefined && !i.maybe_sent && !asked.has(i.id)).map((i) => i.id)
   useEffect(() => {
     if (!unasked.length || writing["auto-drafts"] || connection !== "online") return
     unasked.forEach((id) => asked.add(id))
@@ -348,7 +348,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
     const batch = drafts.slice(0, DRAFT_BATCH)
     setReview(batch.map((i) => i.id))
     const missing = batch.filter((i) => !i.draft && replyEdits[i.id] === undefined).map((i) => i.id)
-    if (missing.length) void client.write({ type: "feed.draft", items: missing }, "bulk-draft", "feed")
+    if (missing.length) void client.write({ type: "feed.draft", items: missing, explicit: true }, "bulk-draft", "feed")
   }
   useTriageKeys(Boolean(cards))
   useEffect(() => {
@@ -431,7 +431,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
             {stale.map((a) => (
               <div key={a.slug} className="flex items-center gap-2 rounded-lg bg-muted/60 px-2.5 py-1.5 text-[12px]">
                 <AppLogo src={a.logo} name={a.name} className="size-4" />
-                <span className="flex-1 text-muted-foreground"><span className="font-medium text-foreground">{a.name}</span> signed out</span>
+                <span className="flex-1 text-muted-foreground"><span className="font-medium text-foreground">{a.name}</span> signed you out, so Remy can't check it</span>
                 <Button size="xs" variant="outline" className="h-6 rounded-full px-2.5" onClick={() => client.send({ type: "apps.connect", slug: a.slug }, `connect-${a.slug}`)}>Reconnect</Button>
               </div>
             ))}
@@ -439,7 +439,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
         )}
       </div>
       <InlineError message={errors.drafts} onDismiss={() => client.clearError("drafts")} />
-      {review && <Drafts items={review.flatMap((id) => feed.filter((row) => row.id === id))} onClose={() => setReview(null)} />}
+      {review && <Drafts items={review.flatMap((id) => feed.filter((row) => row.id === id && draftable(row)))} onClose={() => setReview(null)} />}
     </Section>
   )
 }

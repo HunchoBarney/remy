@@ -2,10 +2,10 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
-import { type ActivityItem, type AppAction, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
-import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay, Undos } from "./calendar.ts";
+import { type ActivityItem, type AppAction, type AppStatus, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
+import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
-import { type Execute, Feed, type FeedItem, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES } from "./feed.ts";
+import { type Execute, Feed, type GmailFeedAccount, type FeedItem, googleEventId, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES } from "./feed.ts";
 import { Quick } from "./quick.ts";
 import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
@@ -26,6 +26,8 @@ import { admin, type AdminVia, api, type ApiDeps, dropApprovals, finishSignOut, 
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
+import { classifyMail, MailActions, mailActionRequest, MAIL_RULE, type MailScope } from "./mail-actions.ts";
+import { composeMailFacts, passportConsent, passportFromFact, passportInput, passportNote, passportNumberInput, researchMail, type TravelProfile } from "./mail-research.ts";
 import { type Budget, failedReply, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats, transient } from "./keys.ts";
 import { type CacheFamily, PromptCache, type PromptCacheEnv } from "./prompt-cache.ts";
 import { type Admit, caps, type CallRefusal, INGEST_CENTS_PER_CHAR, landed, type PlanUsage, type Service, Spend } from "./spend.ts";
@@ -74,6 +76,7 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   SIMPLE_EFFORT?: string;
   /** The soft landing's model once a paid home's budget is used, over src/plans.ts LIGHT_MODEL. */
   LIGHT_MODEL?: string;
+  WEB_SEARCH_SOURCES?: string;
   /** admin.mjs's bearer token on the public URL, good only for its reads and the backfill; without it the public URL has no admin routes. */
   CLI_TOKEN?: string;
   /** Workers' rate limiter for admin calls on the public URL, keyed by the caller's IP; without it they're all refused. */
@@ -144,6 +147,7 @@ type ReceiptMessage = { type: "request.reserve" | "request.status" | "request.st
 type Inbound =
   | ReceiptMessage
   | { type: "hello"; capabilities?: unknown; device?: unknown; remote_requester?: unknown; pc_join_issuer?: unknown; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tv_paired?: boolean; onboarded?: boolean; screens?: unknown }
+  | { type: "resume.run"; id: string; offer: string; source?: unknown }
   | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed"; receipt?: true; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
@@ -159,7 +163,7 @@ type Inbound =
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "feed.get"; id: string; kinds?: string[] }
   | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe" }
-  | { type: "feed.draft"; id: string; items: string[] }
+  | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.detail"; id: string; item: string }
   | { type: "feed.send"; id: string; replies: { item: string; text: string }[] }
   | { type: "feed.mutes"; id: string }
@@ -184,7 +188,7 @@ type Inbound =
   | { type: "tasks.create" | "tasks.update"; id: string; task: Record<string, unknown> }
   | { type: "tasks.complete"; id: string; task: Record<string, unknown>; done: boolean }
   | { type: "suggestions.get"; id: string; shape?: number }
-  | { type: "suggestion.act"; id: string; suggestion?: string; rule?: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number }
+  | { type: "suggestion.act"; id: string; suggestion?: string; rule?: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number; mail_action?: unknown }
   | { type: "suggestion.feedback"; id: string; suggestion: string; less: "rule" | "kind" | null }
   | { type: "catchup.get"; id: string; suggestion: string }
   | { type: "task.errand"; id: string; task: WindowTask }
@@ -216,7 +220,8 @@ type ScreenMessage =
 /** `kind` and `name`: what its hello said it is (src/devices.ts); `at`: when it connected; `cancels`: it speaks the device protocol (docs/node-protocol.md) and hears `cancel`. */
 /** `registered`: the kind the Directory registered its install as, checked at hello; iPhone-only behaviour (push, a run that outlives its socket) keys on it, never on the hello alone. */
 const WINDOW_LAYOUT_CAPABILITY = "window.layout.v1";
-interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+const MAIL_ACTIONS_CAPABILITY = "mail.actions.v1";
+interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; mailActions?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
@@ -314,6 +319,14 @@ const SIGN_OUT_RETRY_MS = 60 * 1000;
 const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
 const DRAFTS_AT_ONCE = 10;
+/** A request waiting on an app's sign-in, and the connection it came from. */
+interface Resume { slug: string; request: string; conn: string; turn: string; at: number; offer?: string; name?: string; account?: string }
+/** A sign-in that lands later than this offers nothing: he has likely moved on. */
+const RESUME_MS = 15 * 60 * 1000;
+/** Requests longer than this aren't kept to finish, and a home keeps at most this many at once. */
+const RESUME_CHARS = 280;
+const RESUME_LINES = 6;
+const RESUMES = 10;
 /** A catch-up is reused for this long when he opens the card again, so it costs one model call. */
 const CATCHUP_KEEP_MS = 30 * 60 * 1000;
 /** At most this many Slack messages go into one catch-up. */
@@ -918,6 +931,8 @@ export class Home extends DurableObject<Env> {
   private readonly facts = new SqlMemory(this.ctx.storage.sql);
   private readonly transcript = new Transcript(this.ctx.storage.sql);
   private readonly feed = new Feed(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work));
+  private readonly mail = new MailActions(this.ctx.storage.sql);
+  private passportAsked?: { node?: string; at: number };
   private readonly calendar = new Calendar(this.ctx.storage.sql);
   private readonly tasks = new Tasks(this.ctx.storage.sql);
   private readonly undos = new Undos(this.ctx.storage.sql);
@@ -1008,10 +1023,83 @@ export class Home extends DurableObject<Env> {
     this.feed.invalidate();
     this.calendar.invalidate();
     this.tasks.invalidate(undefined, true);
+    let listed: AppStatus[] | undefined;
     for (const ws of this.ctx.getWebSockets()) {
       const apps = await this.apps(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home);
-      if (apps) ws.send(JSON.stringify({ type: "apps", apps: await apps.list() }));
+      if (apps) ws.send(JSON.stringify({ type: "apps", apps: (listed = await apps.list()) }));
     }
+    if (listed) this.offerResumes(listed);
+  }
+
+  /**
+   * Keeps a request that stopped for an app's sign-in, in memory only, then offers it at once if the app is already
+   * connected (a sign-in can land before the turn ends). Never a confirmation's answer: that belongs to its own question.
+   */
+  private async armResume(resume: Resume, home: string | undefined): Promise<void> {
+    if (affirmative(resume.request) || resume.request.length > RESUME_CHARS || resume.request.split(/\r\n|[\n\v\f\r\u0085\u2028\u2029]/).length > RESUME_LINES) return;
+    const key = `${resume.conn}:${resume.slug}`;
+    this.resumes.delete(key);
+    this.resumes.set(key, resume);
+    for (const old of this.resumes.keys()) if (this.resumes.size > RESUMES) this.resumes.delete(old);
+    await this.schedule();
+    const apps = await this.apps(home);
+    if (apps) this.offerResumes(await apps.list().catch(() => []));
+  }
+
+  /**
+   * Each kept request whose app now lists as connected goes back to the device it came from as a "resume" offer, once.
+   * Nothing runs here: his tap on that device sends it again as a new request, through the usual admission and consent.
+   */
+  private offerResumes(listed: AppStatus[]): void {
+    this.sweepResumes();
+    for (const [key, resume] of this.resumes) {
+      if (resume.offer) continue;
+      const app = listed.find((one) => one.slug === resume.slug && one.status === "connected");
+      if (!app) continue;
+      const ws = this.socketOf(resume.conn);
+      if (!ws || ws.readyState !== WebSocket.OPEN) { this.resumes.delete(key); continue; }
+      resume.offer = crypto.randomUUID();
+      resume.name = app.name;
+      resume.account = app.account;
+      console.log(JSON.stringify({ event: "apps_resume_offered", app: resume.slug }));
+      ws.send(JSON.stringify({ type: "resume", offer: resume.offer, app: app.slug, name: app.name, ...(app.account ? { account: app.account } : {}), request: resume.request, expires_at: resume.at + RESUME_MS }));
+    }
+  }
+
+  /** Kept requests last RESUME_MS from the turn that stopped for the sign-in, offered or not. */
+  private sweepResumes(): void {
+    for (const [key, resume] of this.resumes) if (Date.now() - resume.at > RESUME_MS) this.resumes.delete(key);
+  }
+
+  /**
+   * His tap on Finish it, from the Mac's own window where only a physical click or key counts (Home's web view can't send it).
+   * It must name the exact offer, from the socket it went to, and runs once, while fresh and that device is still signed in,
+   * all checked again after the waits. A question waiting for his answer or a run still going on that device comes first.
+   */
+  private async finishResume(ws: WebSocket, id: string, offer: string, source: unknown): Promise<void> {
+    const fail = (error: string) => ws.send(JSON.stringify({ type: "error", id, error }));
+    const { conn, node, kind } = attached(ws);
+    if (source !== "tap" || kind !== "mac") return fail("tap_required");
+    const find = () => {
+      this.sweepResumes();
+      return [...this.resumes].find(([, resume]) => resume.offer === offer && resume.conn === conn);
+    };
+    const kept = find();
+    if (!kept || !isRequestId(id)) return fail("That request has expired. Ask Remy again.");
+    if (!(await this.allow("request"))) return fail(TOO_FAST);
+    if (!(await this.admitted(ws, true))) return;
+    const [key, resume] = kept;
+    if (find()?.[1] !== resume || this.socketOf(conn) !== ws || ws.readyState !== WebSocket.OPEN) return fail("That request has expired. Ask Remy again.");
+    const busy = [...this.runs.values()].some((run) => run.from === conn)
+      || (this.pendingNode === node && (this.pending !== undefined || this.pendingAction !== undefined || this.pendingConfirm !== undefined));
+    if (busy) {
+      fail("Answer what Remy's waiting on first, then tap Finish it.");
+      return void ws.send(JSON.stringify({ type: "resume", offer, app: resume.slug, name: resume.name, ...(resume.account ? { account: resume.account } : {}), request: resume.request, expires_at: resume.at + RESUME_MS }));
+    }
+    this.resumes.delete(key);
+    ws.send(JSON.stringify({ type: "ok", id }));
+    console.log(JSON.stringify({ event: "apps_resumed", app: resume.slug }));
+    await this.answer(ws, id, resume.request, [], "typed", undefined, "", false, undefined, undefined, undefined, { turn: resume.turn, until: resume.at + RESUME_MS });
   }
 
   /** Only the Worker reaches a home, after it has checked the connection. */
@@ -1256,6 +1344,7 @@ export class Home extends DurableObject<Env> {
   /** Signs one connection out (4003): its install's push token goes, every run its install asked for stops (an iPhone's from a socket already gone too), and its screens end. */
   private async signedOut(ws: WebSocket): Promise<void> {
     const { conn, node, receiptGeneration } = attached(ws);
+    for (const [key, resume] of this.resumes) if (resume.conn === conn) this.resumes.delete(key);
     if (node && node === this.pendingNode && (isCleanup(this.pendingAction) || (this.pendingRun && isReceiptRun(this.pendingRun.id)))) this.clearConfirm();
     if (node) for (const [run, work] of this.receiptWork) if (work.node === node) this.cancelReceipt(run);
     if (node && receiptGeneration !== undefined && !this.wiped) this.requestReceipts.close(node, receiptGeneration);
@@ -1290,6 +1379,7 @@ export class Home extends DurableObject<Env> {
    */
   async wipe(home: string): Promise<void> {
     this.wiped = true;
+    this.resumes.clear();
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
     for (const run of this.runs.values()) run.turn.abort.abort();
     await (await this.apps(home, false))?.disconnectAll();
@@ -1338,6 +1428,7 @@ export class Home extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    this.sweepResumes();
     if (this.savedCleanup && !this.cleanupLive()) this.clearConfirm();
     await this.screenSweep();
     const at = (await this.ctx.storage.get<number>("historyAt")) ?? 0;
@@ -1373,7 +1464,8 @@ export class Home extends DurableObject<Env> {
     const held = (await this.ctx.storage.get<Record<string, ScreenRecord>>(SCREEN_TURN)) ?? {};
     const revoke = Object.keys(held).some((session) => !this.screenSessions.has(session)) ? now + REVOKE_RETRY_MS : Infinity;
     const cleanup = (this.savedCleanup || (this.pendingRun && isReceiptRun(this.pendingRun.id))) && this.pendingConfirm ? this.pendingConfirm.at + CONFIRM_TTL_MS : Infinity;
-    const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, expires ?? Infinity, revoke, cleanup, this.requestReceipts.prune(now) ?? Infinity);
+    const resumes = Math.min(...[...this.resumes.values()].map((resume) => resume.at + RESUME_MS));
+    const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity);
     if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
   }
 
@@ -1388,31 +1480,104 @@ export class Home extends DurableObject<Env> {
     const due = briefDue(now, timeZone, settings);
     const day = due && settings.kinds.brief && !settings.muted.some((muted) => muted.id === "brief.morning") && !this.suggestions.briefed(due) ? due : undefined;
     if (!reads && !day) return;
-    const apps = await this.apps(home);
-    const connected = apps ? (await apps.connected()).map((app) => app.slug) : [];
-    const run: Execute | undefined = apps ? (tool, args) => apps.execute(tool, args) : undefined;
-    const found = candidates(run && reads ? (await this.feed.get(connected, run, undefined, timeZone, true, this.promiseReader(home))).items : [], now, timeZone);
+    const { apps: connected, feedApps, run, gmail, google } = await this.cloudReads(home);
+    const feed = run && reads ? await this.feed.get(feedApps, run, undefined, timeZone, true, this.promiseReader(home), gmail, google?.writable ? google : undefined) : undefined;
+    const found = candidates(feed?.items ?? [], now, timeZone);
+    if (gmail.length) found.push(...await this.checkMail(home, now, timeZone, gmail, feed?.partial.includes("gmail")));
     let briefed: Candidate | undefined;
     if (day) {
-      const { calendars, events } = await this.calendar.get(connected, run, startOfDay(day, timeZone), startOfDay(nextDay(day), timeZone), timeZone);
+      const { calendars, events } = await this.calendar.get(connected, run, startOfDay(day, timeZone), startOfDay(nextDay(day), timeZone), timeZone, false, google);
       const { forecast } = await this.weather.get(await this.placeForWindow(this.ctx.getWebSockets().find((ws) => attached(ws).kind === "mac")), timeZone);
       const app = (calendar: string) => calendars.find((source) => source.id === calendar)?.source ?? "remy";
       const less = this.suggestions.less();
-      const shown = found.filter(({ suggestion }) => allowed(settings, suggestion) && !this.suggestions.dealt(suggestion.id, now) && !this.suggestions.demoted(suggestion, less));
+      const mailActions = this.ctx.getWebSockets().some((ws) => attached(ws).mailActions);
+      const shown = found.filter(({ suggestion }) => this.visibleSuggestion(suggestion.rule.id, mailActions)
+        && allowed(settings, suggestion) && !this.suggestions.dealt(suggestion.id, now) && !this.suggestions.demoted(suggestion, less));
       briefed = brief(shown, events.map((event) => ({ ...event, app: app(event.calendar) })), forecast, now, timeZone);
     }
-    const read = reads ? connected.filter((slug) => !this.feed.readFailed(slug)) : [];
+    const read = feed ? feedApps.filter((slug) => !feed.partial.includes(slug)) : [];
     const sockets = this.ctx.getWebSockets().filter((ws) => ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).suggestions);
     const today = new Date(now).toLocaleDateString("en-CA", { timeZone });
     const said = await this.ctx.storage.get<{ day: string; count: number }>("spokenAlerts");
     const spoken = said?.day === today ? said : { day: today, count: 0 };
-    for (const suggestion of this.suggestions.found(found, now, read, briefed, (item) => this.feed.hidden(item))) {
+    const previousMail = read.includes("gmail") && sockets.length ? this.openSuggestions().filter((suggestion) => suggestion.mail_actions).map((suggestion) => suggestion.id) : [];
+    const fresh = this.suggestions.found(found, now, read, briefed, (item) => this.feed.hidden(item));
+    for (const suggestion of fresh) {
       console.log(JSON.stringify({ event: "suggested", rule: suggestion.rule.id, kind: suggestion.kind }));
-      const speak = sockets.length > 0 && spoken.count < SPOKEN_ALERTS_PER_DAY;
+      const recipients = sockets.filter((ws) => this.visibleSuggestion(suggestion.rule.id, attached(ws).mailActions === true));
+      const speak = !suggestion.mail_actions && recipients.length > 0 && spoken.count < SPOKEN_ALERTS_PER_DAY;
       if (speak) spoken.count++;
-      for (const ws of sockets) ws.send(JSON.stringify({ type: "suggestion", suggestion, ...(speak ? { speak: true } : {}) }));
+      for (const ws of recipients) ws.send(JSON.stringify({ type: "suggestion", suggestion, ...(speak ? { speak: true } : {}) }));
     }
     if (spoken.count !== (said?.day === today ? said.count : 0)) await this.ctx.storage.put("spokenAlerts", spoken);
+    if (previousMail.length) {
+      const suggestions = this.openSuggestions();
+      if (previousMail.some((id) => !suggestions.some((suggestion) => suggestion.id === id))) {
+        for (const socket of sockets) if (attached(socket).mailActions) socket.send(JSON.stringify({ type: "suggestions", suggestions }));
+      }
+    }
+    if (fresh.some((suggestion) => suggestion.mail_actions) && sockets.length) {
+      const snapshot = await this.feedNow(home, timeZone, undefined, false, true);
+      for (const socket of sockets) if (attached(socket).mailActions) socket.send(JSON.stringify({ type: "feed", ...snapshot }));
+    }
+  }
+
+  private mailEnabled(): boolean {
+    const settings = this.suggestions.settings();
+    return settings.on && settings.kinds.offer && !settings.muted.some((muted) => muted.id === MAIL_RULE.id);
+  }
+
+  private async checkMail(home: string | undefined, now: number, timeZone: string, gmail: readonly GmailFeedAccount[], partial = false): Promise<Candidate[]> {
+    if (!this.mailEnabled()) return [];
+    const items = this.feed.newMail(gmail);
+    if (!items.length) return [];
+    const link = this.ctx.getWebSockets().map(attached).find((node) => node.mailActions && node.install && node.home === home);
+    const passport = (await this.facts.recall("passport country for travel", 40)).map((fact) => passportFromFact(fact.text)).find(Boolean);
+    const place = await this.ctx.storage.get<Place>("placeSet");
+    const fromCity = place?.city;
+    const profile: TravelProfile = { ...(passport ? { passport } : {}), ...(fromCity ? { fromCity } : {}) };
+    if (link?.install && !partial) {
+      try {
+        const client = (family: "mail" | "mail-research") => keysClient(this.env, link.install, undefined, undefined, this.budget(home), this.promptCache.for(link.node, family), { retry: false });
+        return await this.mail.check(items, now, (fresh) => classifyMail(client("mail"), fresh, localDay(now, timeZone), AbortSignal.timeout(20_000)), {
+          profile,
+          lookup: (targets, consentedProfile) => researchMail(client("mail-research"), targets, consentedProfile, AbortSignal.timeout(30_000), this.env.WEB_SEARCH_SOURCES === "on")
+            .catch((error) => {
+              console.warn(JSON.stringify({ event: "mail_sources_failed", error: error instanceof Error ? error.name : "error" }));
+              return targets.map((target) => composeMailFacts(target, consentedProfile));
+            }),
+        });
+      } catch (error) {
+        console.warn(JSON.stringify({ event: "mail_intents_failed", error: error instanceof Error ? error.name : "error" }));
+      }
+    }
+    return this.mail.candidates(items, now, profile);
+  }
+
+  private refreshingMail?: Promise<void>;
+
+  private async refreshMail(home: string | undefined, timeZone: string, ws: WebSocket): Promise<void> {
+    if (!attached(ws).install || !attached(ws).mailActions || !this.mailEnabled() || this.refreshingMail) return;
+    this.refreshingMail = (async () => {
+      const { run, gmail } = await this.cloudReads(home, false);
+      if (!run || !gmail.length) return;
+      const { items, partial } = await this.feed.get(["gmail"], run, undefined, timeZone, true, this.promiseReader(home), gmail);
+      const now = Date.now();
+      const incomplete = partial.includes("gmail");
+      const found = [...candidates(items, now, timeZone).filter(({ suggestion }) => suggestion.rule.id === "gmail.reply"),
+        ...await this.checkMail(home, now, timeZone, gmail, incomplete)];
+      const read = incomplete ? [] : ["gmail"];
+      const fresh = this.suggestions.found(found, now, read, undefined, (item) => this.feed.hidden(item));
+      const sockets = this.ctx.getWebSockets().filter((socket) => attached(socket).suggestions);
+      for (const socket of sockets) socket.send(JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(socket) }));
+      if (fresh.length) {
+        const snapshot = await this.feedNow(home, timeZone, undefined, false, true);
+        for (const socket of sockets) if (attached(socket).mailActions) socket.send(JSON.stringify({ type: "feed", ...snapshot }));
+      }
+    })().catch((error) => {
+      console.warn(JSON.stringify({ event: "mail_refresh_failed", error: error instanceof Error ? error.name : "error" }));
+    }).finally(() => { this.refreshingMail = undefined; });
+    await this.refreshingMail;
   }
 
   private receiptSocket(ws: WebSocket): { install: string; generation: number } | null {
@@ -1536,6 +1701,7 @@ export class Home extends DurableObject<Env> {
           requestReceipts: attached(ws).requestReceipts === true || (this.env.REQUEST_RECEIPTS === "on" && before.keyed === true && Boolean(before.registeredKey)
             && before.receiptGeneration !== undefined && capabilities.includes(REQUEST_RECEIPTS_CAPABILITY)),
           windowLayout: device.kind === "mac" && capabilities.includes(WINDOW_LAYOUT_CAPABILITY),
+          mailActions: device.kind === "mac" && capabilities.includes(MAIL_ACTIONS_CAPABILITY),
           timeZone, ...(locationTimeZone ? { locationTimeZone } : {}),
           screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true, tv: message.tv === true, tvPaired: typeof message.tv_paired === "boolean" ? message.tv_paired : undefined,
           ...(typeof message.screens === "object" && message.screens !== null
@@ -1668,6 +1834,9 @@ export class Home extends DurableObject<Env> {
         }
         break;
       }
+      case "resume.run":
+        if (typeof message.offer === "string" && typeof message.id === "string") this.ctx.waitUntil(this.finishResume(ws, message.id, message.offer, message.source));
+        break;
       case "request": {
         const receipt = message.receipt === true && message.via === "typed";
         const attachment = attached(ws);
@@ -1806,13 +1975,15 @@ export class Home extends DurableObject<Env> {
   /** A task's lookup while it's fresh: kept in storage for ERRAND_KEEP_MS, so a restart doesn't pay for it again. */
   private async errandFor(key: string): Promise<Errand | undefined> {
     const found = (await this.ctx.storage.get<Record<string, Errand>>("errands"))?.[key];
-    return found && Date.now() - found.checked_at < ERRAND_KEEP_MS ? found : undefined;
+    return found && (found.facts.length || found.options.length) && Date.now() - found.checked_at < ERRAND_KEEP_MS ? found : undefined;
   }
 
   /** The Home window's requests: the chat transcript, connected apps, the feed, confirms, the Memory page, the calendar and tasks. */
   private async window(ws: WebSocket, message: Exclude<Inbound, ReceiptMessage | { type: "hello" | "request" | "result" | "stop" }>): Promise<void> {
     const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
     const { home, install, node, timeZone = "America/Los_Angeles" } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
+    const mailActions = attached(ws).mailActions === true;
+    const feedForWindow = (kinds?: string[], reportFailure = false) => this.feedNow(home, timeZone, kinds, reportFailure, mailActions);
     const open = OPEN_WINDOW.has(message.type)
       || (message.type === "feed.act" && message.action !== "done")
       || (message.type === "run.review" && message.keep !== false);
@@ -1870,53 +2041,69 @@ export class Home extends DurableObject<Env> {
         return send({ type: "apps", id: message.id, apps: apps ? await apps.list() : [] });
       }
       case "feed.get": {
-        const feed = await this.feedNow(home, timeZone, message.kinds);
+        const feed = await feedForWindow(message.kinds, true);
         send({ type: "feed", id: message.id, ...feed });
-        const waiting = (feed.items as FeedItem[]).filter((item) => (item.kind === "waiting" || item.kind === "promised") && !item.draft).map((item) => this.feed.item(item.id))
+        const waiting = (feed.items as FeedItem[]).filter((item) => (item.kind === "waiting" || item.kind === "promised") && !item.draft).map((item) => this.feed.item(item.id, true))
           .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply));
         if (!waiting.length) return;
         this.ctx.waitUntil(this.draftFeed(ws, waiting).then(async (drafted) => {
-          if (drafted) send({ type: "feed", ...(await this.feedNow(home, timeZone, message.kinds)) });
+          if (drafted) send({ type: "feed", ...(await feedForWindow(message.kinds)) });
         }).catch((error) => console.error(JSON.stringify({ event: "feed_drafts_failed", error: error instanceof Error ? error.name : "error" }))));
         return;
       }
       case "feed.act": {
-        const item = this.feed.item(String(message.item ?? ""));
+        const item = this.feed.item(String(message.item ?? ""), true);
         const apps = await this.apps(home);
         if (message.action === "done" || message.action === "snooze") {
+          if (!item && String(message.item).startsWith("gmail:")) throw new Refusal("That item has gone; refresh the feed.");
           this.feed.hide(String(message.item), message.action === "snooze" ? Number(message.until) || undefined : undefined);
           const done = item && item.kind !== "waiting" && item.kind !== "promised" && message.action === "done" && apps ? SOURCES[item.app]?.done : undefined;
           if (done && item && apps) {
-            this.ctx.waitUntil(done((tool, args) => apps.execute(tool, args), item)
+            this.ctx.waitUntil(done((tool, args) => apps.execute(tool, args, undefined, item.gmailAccount), item)
               .catch((error) => console.error(JSON.stringify({ event: "feed_done_failed", app: item.app, error: error instanceof Error ? error.name : "error" }))));
           }
-          return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
+          return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
         }
         if (message.action === "mute") {
           if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
           if (!this.feed.mute(item)) return send({ type: "error", id: message.id, error: "This one can't be muted." });
-          return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
+          return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
         }
         if (message.action !== "reply" && message.action !== "rsvp") return send({ type: "error", id: message.id, error: "Unknown action." });
         if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
+        if (item.app === "gmail") {
+          if (this.feed.unsent(item.id) || this.feed.legacyUnsent(item.id)) throw new Refusal("It may already have sent. Check Gmail before sending again.");
+          throw new Refusal("Use the reply box on this email so it comes from the right Gmail account.");
+        }
+        if (item.app === "googlecalendar") {
+          if (message.action !== "rsvp") throw new Refusal("That invitation can only be answered with an RSVP.");
+          if (!this.mayApprove(ws)) throw new Refusal("device_key_required");
+          if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
+          const { apps, run, google } = await this.inviteRoute(home, item.id, timeZone);
+          const ask = await this.calendar.rsvp(apps, run, item.id, message.answer ?? "yes", timeZone, google, true);
+          if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
+          this.ask(ws, ask);
+          return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
+        }
         const request = message.action === "rsvp" ? rsvpRequest(item, message.answer ?? "yes") : replyRequest(item);
         await this.answer(ws, message.id, request, [], "typed");
-        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
+        return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
       }
       case "feed.draft": {
         const ids = Array.isArray(message.items) ? message.items : [];
         if (ids.length > DRAFTS_AT_ONCE) throw new Refusal(`Draft up to ${DRAFTS_AT_ONCE} replies at a time.`);
-        const items = ids.map((id) => this.feed.item(String(id)))
+        const items = ids.map((id) => this.feed.item(String(id), true))
           .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply && (item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised")));
-        await this.draftFeed(ws, items);
-        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
+        await this.draftFeed(ws, items, message.explicit === true);
+        return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
       }
       case "feed.detail": {
-        const item = this.feed.item(String(message.item ?? ""));
+        const item = this.feed.item(String(message.item ?? ""), true);
         if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
         const apps = await this.apps(home);
         if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
-        return send({ type: "feed.detail", id: message.id, item: await this.feed.detail(item, (tool, args) => apps.execute(tool, args), timeZone) });
+        const detail = await this.feed.detail(item, (tool, args) => apps.execute(tool, args, undefined, item.gmailAccount), timeZone);
+        return send({ type: "feed.detail", id: message.id, item: mailActions ? this.withMailReply(detail) : detail });
       }
       case "feed.send": {
         const batch = Array.isArray(message.replies) ? message.replies : [];
@@ -1929,16 +2116,21 @@ export class Home extends DurableObject<Env> {
         if (new Set(replies.map((reply) => reply.item)).size !== replies.length) throw new Refusal("Choose each reply only once.");
         const failed: { item: string; error: string; maybe_sent?: true }[] = [];
         const sent: string[] = [];
-        const run: Execute = (tool, args) => apps.execute(tool, args);
         for (const reply of replies) {
-          const item = this.feed.item(reply.item);
+          const item = this.feed.item(reply.item, true);
           const source = item ? SOURCES[item.app] : undefined;
           if (!item || !source?.reply || !reply.text || this.sending.has(item.id)) {
             failed.push({ item: reply.item, error: !reply.text ? "The reply is empty." : item && this.sending.has(item.id) ? "That reply is already being sent." : "That item can't be answered here." });
             continue;
           }
           const name = APP_NAMES[item.app] ?? item.app;
+          if (this.feed.legacyUnsent(item.id)) {
+            failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
+            continue;
+          }
+          const run: Execute = (tool, args) => apps.execute(tool, args, undefined, item.gmailAccount);
           const answered = (proof: Proof, text: string) => {
+            this.feed.sure(item.id);
             this.feed.hide(item.id);
             sent.push(item.id);
             const quoted = text.replace(/\s+/g, " ");
@@ -1992,14 +2184,14 @@ export class Home extends DurableObject<Env> {
         if (!sent.length && failed.length && !failed.some((failure) => failure.maybe_sent)) {
           return send({ type: "error", id: message.id, error: failed.length === 1 ? failed[0].error : "None of those replies were sent." });
         }
-        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone).catch(() => ({}))), sent, ...(failed.length ? { failed } : {}) });
+        return send({ type: "feed", id: message.id, ...(await feedForWindow().catch(() => ({}))), sent, ...(failed.length ? { failed } : {}) });
       }
       case "feed.mutes":
         return send({ type: "feed.mutes", id: message.id, senders: this.feed.mutes() });
       case "feed.unmute":
         this.feed.unmute(String(message.app ?? ""), String(message.sender ?? ""));
         send({ type: "feed.mutes", id: message.id, senders: this.feed.mutes() });
-        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
+        return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
       case "quick.pin":
         this.quick.pin(String(message.text ?? ""), message.pinned === true);
         return send({ type: "quick", id: message.id, items: this.quick.items() });
@@ -2165,6 +2357,7 @@ export class Home extends DurableObject<Env> {
         const number = /^fact-(\d+)$/.exec(id)?.[1];
         const fact = number ? (await memory.recall("", Number.MAX_SAFE_INTEGER)).find((saved) => saved.id === Number(number)) : undefined;
         if (number && !fact) return send({ type: "error", id: message.id, error: "That memory has gone; refresh the page." });
+        if (passportInput(text) || (fact && passportInput(fact.text))) return send({ type: "error", id: message.id, error: "To save or change your passport country, say “Remember my passport country is [country].” Remy doesn't save passport numbers." });
         if (fact) {
           await memory.remember(text, fact.kind, [fact.id]);
         } else {
@@ -2210,37 +2403,37 @@ export class Home extends DurableObject<Env> {
         if (message.on !== true) for (const run of this.runs.values()) run.turn.learning = false;
         return send({ type: "memory", id: message.id, ...(await this.memoryNow(home)) });
       case "calendar.get": {
-        const { apps, run } = await this.cloud(home);
+        const { apps, run, google, calendarUnavailable } = await this.cloudReads(home);
+        if (calendarUnavailable) throw new Refusal("Couldn't check Google Calendar on this connection. Try again.");
         const from = Number(message.from);
         const to = Number(message.to);
-        const calendar = await this.calendar.get(apps, run, from, to, timeZone);
+        const calendar = await this.calendar.get(apps, run, from, to, timeZone, true, google);
         await this.ctx.storage.put("calendarRange", { from, to });
         return send({ type: "calendar", id: message.id, from, to, ...calendar });
       }
       case "calendar.create":
       case "calendar.update": {
-        const { apps, run } = await this.cloud(home);
+        const { apps, run, google } = await this.cloudReads(home);
         const item = message.type === "calendar.create"
-          ? await this.calendar.create(apps, run, message.event, timeZone) : await this.calendar.update(apps, run, message.event, timeZone);
+          ? await this.calendar.create(apps, run, message.event, timeZone, false, google) : await this.calendar.update(apps, run, message.event, timeZone, google);
         send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
         return send({ type: "activity", item });
       }
       case "calendar.delete": {
-        const done = this.calendar.remove(message.event, timeZone);
+        const googleTarget = String(message.event?.calendar ?? "").startsWith("googlecalendar:");
+        const google = googleTarget ? (await this.cloudReads(home)).google : undefined;
+        if (googleTarget && !google?.writable) throw new Refusal("Refresh the calendar first.");
+        const done = this.calendar.remove(message.event, timeZone, google);
         if ("prompt" in done) this.ask(ws, done);
         send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
         if (!("prompt" in done)) send({ type: "activity", item: done });
         return;
       }
       case "event.rsvp": {
-        const { apps, run } = await this.cloud(home);
-        const invite = this.feed.item(String(message.event ?? ""));
-        if (invite?.due_at !== undefined && !this.calendar.cached(String(message.event))) {
-          const day = localDay(invite.due_at, timeZone);
-          await this.calendar.get(apps, run, startOfDay(day, timeZone), startOfDay(nextDay(nextDay(day)), timeZone), timeZone);
-        }
-        const item = await this.calendar.rsvp(apps, run, message.event, message.answer, timeZone);
-        this.feed.hide(String(message.event));
+        const id = String(message.event ?? "");
+        const { apps, run, google } = await this.inviteRoute(home, id, timeZone);
+        const item = await this.calendar.rsvp(apps, run, id, message.answer, timeZone, google);
+        this.feed.hide(id);
         send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
         return send({ type: "activity", item });
       }
@@ -2268,10 +2461,15 @@ export class Home extends DurableObject<Env> {
         for (const change of changes) {
           const action = this.undos.take(change.activity);
           if (!action) continue;
+          const googleUndo = action.tool === REMY_DELETE_GOOGLE_EVENT;
+          if (action.tool === "GOOGLECALENDAR_DELETE_EVENT" || (googleUndo && action.account?.app !== "googlecalendar")) {
+            failed++;
+            continue;
+          }
           const result = action.tool === REMY_DELETE_EVENT ? { ok: this.calendar.deleteOwn(String(action.arguments.id)), unsure: false }
             : action.tool === REMY_DELETE_TASK ? { ok: this.tasks.deleteOwn(String(action.arguments.id)), unsure: false }
             : action.tool === REMY_BULK_UNDO ? await settle(this.local(action, { home })!)
-            : apps ? await settle(apps.run(action)).then((ran) => (ran.data as { successful?: unknown } | undefined)?.successful === false ? { ...ran, ok: false } : ran)
+            : apps ? await settle(apps.run(googleUndo ? { ...action, tool: "GOOGLECALENDAR_DELETE_EVENT" } : action)).then((ran) => (ran.data as { successful?: unknown } | undefined)?.successful === false ? { ...ran, ok: false } : ran)
             : { ok: false, unsure: false };
           console.log(JSON.stringify({ event: "run_undo", app: change.app, ok: result.ok, ...(result.unsure ? { unsure: true } : {}) }));
           if (!result.ok) {
@@ -2297,13 +2495,17 @@ export class Home extends DurableObject<Env> {
         return send({ type: "error", id: message.id, error: undone.length || failed ? "Undid " + undone.length + " of " + changes.length + " changes; " + rest : "Remy can't undo that yet." });
       }
       case "suggestions.get":
-        if (message.shape === 2) ws.serializeAttachment({ ...(ws.deserializeAttachment() as Partial<Attachment> | null), suggestions: true });
-        return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions() });
+        if (message.shape === 2) {
+          ws.serializeAttachment({ ...(ws.deserializeAttachment() as Partial<Attachment> | null), suggestions: true });
+          this.ctx.waitUntil(this.refreshMail(home, timeZone, ws));
+        }
+        return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions(ws) });
       case "suggestion.act": {
         const suggestion = message.suggestion === undefined ? undefined : this.suggestions.get(String(message.suggestion));
+        if (suggestion && !this.visibleSuggestion(suggestion.rule.id, attached(ws).mailActions === true)) throw new Refusal("That email action is no longer available.");
         if (message.action === "never") {
           this.suggestions.mute(String(message.rule ?? suggestion?.rule.id ?? ""));
-          return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions() });
+          return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions(ws) });
         }
         if (!suggestion) return send({ type: "error", id: message.id, error: "That suggestion has gone." });
         if (message.action === "snooze") {
@@ -2311,10 +2513,31 @@ export class Home extends DurableObject<Env> {
           if (!Number.isFinite(until) || until <= Date.now()) throw new Refusal("Choose when it should come back.");
           this.suggestions.act(suggestion.id, "snooze", until);
         } else if (message.action === "accept" || message.action === "dismiss") {
+          if (message.action === "accept" && suggestion.mail_actions) {
+            const { gmail } = await this.cloudReads(home, false);
+            const item = this.feed.newMail(gmail).find((one) => suggestion.id === `${MAIL_RULE.id}:${one.id}`);
+            const live = this.openSuggestions(ws).some((one) => one.id === suggestion.id);
+            const request = item && live ? mailActionRequest(item, message.mail_action, suggestion.mail_actions, this.mail.research(item.id, item.at)?.checkInAt) : undefined;
+            if (!request) throw new Refusal("That email action is no longer available.");
+            if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
+            if (request.scope.kind === "travel_profile") {
+              const already = this.passportAsked?.node === node && this.passportAsked && Date.now() - this.passportAsked.at < 10 * 60_000;
+              if (!already) this.passportAsked = { node, at: Date.now() };
+              await this.say(ws, message.id, request.scope.label, "typed", already ? "I'm waiting for your passport country in Chat."
+                : "Which country issued the passport you'll use? To save the country for future trips, say “Canada, remember it” (or your country). Say “not now” if you'd rather not save it. I don't need the number.", false);
+            } else await this.answer(ws, message.id, request.text, [], "typed", undefined, "", false, undefined, undefined, undefined, undefined, undefined, request.scope);
+            return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions(ws) });
+          }
+          if (message.action === "accept" && message.mail_action !== undefined) {
+            throw new Refusal("That email action is no longer available.");
+          }
+          if (message.action === "accept" && suggestion.rule.id === "gmail.reply" && suggestion.offer) {
+            throw new Refusal("Open the email in Inbox and use its reply box.");
+          }
           this.suggestions.act(suggestion.id, message.action);
           if (message.action === "accept" && suggestion.offer) await this.answer(ws, message.id, suggestion.offer.request, [], "typed");
         } else return send({ type: "error", id: message.id, error: "Unknown action." });
-        return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions() });
+        return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions(ws) });
       }
       case "catchup.get": {
         const suggestion = this.suggestions.get(String(message.suggestion ?? ""));
@@ -2322,12 +2545,12 @@ export class Home extends DurableObject<Env> {
         for (const [id, { at }] of this.catchups) if (Date.now() - at >= CATCHUP_KEEP_MS) this.catchups.delete(id);
         const kept = this.catchups.get(suggestion.id);
         if (kept) return send({ type: "catchup", id: message.id, suggestion: suggestion.id, ...kept.value });
-        const { apps, run } = await this.cloud(home);
+        const { apps, run, google } = await this.cloudReads(home);
         if (!run) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
         const now = Date.now();
-        const pings = (await this.feed.get(apps, run, undefined, timeZone, false, this.promiseReader(home))).items
+        const pings = (await this.feed.get(apps.filter((app) => app === "slack"), run, undefined, timeZone)).items
           .filter((item) => item.app === "slack" && item.kind === "mention").slice(0, CATCHUP_ITEMS);
-        const { calendars, events } = await this.calendar.get(apps, run, now, startOfDay(nextDay(localDay(now, timeZone), 15), timeZone), timeZone);
+        const { calendars, events } = await this.calendar.get(apps, run, now, startOfDay(nextDay(localDay(now, timeZone), 15), timeZone), timeZone, false, google);
         const { install } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
         const value = await catchup(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, pings, events, now, timeZone,
           new Set(calendars.filter((calendar) => calendar.writable).map((calendar) => calendar.id)));
@@ -2345,7 +2568,9 @@ export class Home extends DurableObject<Env> {
           const { install, macPlace, ipPlace, locationTimeZone } = attached(ws);
           looking = (async () => {
             const place = requestLocation(macPlace, ipPlace, macPlace || ipPlace ? undefined : await this.ctx.storage.get<Place>("placeSet"), locationTimeZone);
-            const value = await errand(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, task, Date.now(), timeZone, place);
+            const { verificationFailed, ...value } = await errand(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, task, Date.now(), timeZone, place);
+            if (verificationFailed) throw new Refusal("I couldn't verify an answer for this task. Try again.");
+            if (!value.facts.length && !value.options.length) return value;
             const kept = await this.ctx.storage.get<Record<string, Errand>>("errands") ?? {};
             if (this.wiped) return value;
             for (const [key, one] of Object.entries(kept)) if (Date.now() - one.checked_at >= ERRAND_KEEP_MS) delete kept[key];
@@ -2363,11 +2588,11 @@ export class Home extends DurableObject<Env> {
         const request = taskRequest(message.step === true, found);
         if (!request) return send({ type: "error", id: message.id, error: "That lookup has expired. Open the task again." });
         send({ type: "ok", id: message.id });
-        return void await this.answer(ws, message.id, request, [], "typed", undefined, "", false, undefined, undefined, undefined, taskNote(task, timeZone, found));
+        return void await this.answer(ws, message.id, request, [], "typed", undefined, "", false, undefined, undefined, undefined, undefined, taskNote(task, timeZone, found));
       }
       case "suggestion.feedback":
         this.suggestions.feedback(String(message.suggestion ?? ""), message.less ?? null);
-        return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions() });
+        return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions(ws) });
       case "suggestions.settings": {
         const settings = this.suggestions.configure(message);
         await this.schedule();
@@ -2498,8 +2723,13 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Every live suggestion, best first, leaving out any whose feed item he has already dealt with. */
-  private openSuggestions() {
-    return this.suggestions.open(Date.now(), (item) => this.feed.hidden(item));
+  private openSuggestions(ws?: WebSocket) {
+    return this.suggestions.open(Date.now(), (item) => this.feed.hidden(item))
+      .filter((suggestion) => this.visibleSuggestion(suggestion.rule.id, !ws || attached(ws).mailActions === true));
+  }
+
+  private visibleSuggestion(rule: string, mailActions: boolean): boolean {
+    return mailActions ? rule !== "gmail.reply" : rule !== MAIL_RULE.id;
   }
 
   /** The connected apps, and a runner for the calendar's and tasks' own reads and writes; none without Composio. */
@@ -2509,16 +2739,54 @@ export class Home extends DurableObject<Env> {
     return { apps: (await apps.connected()).map((app) => app.slug), run: (tool, args) => apps.execute(tool, args, signal) };
   }
 
+  private async cloudReads(home: string | undefined, checkCalendar = true, canDispatch?: () => boolean, signal?: AbortSignal): Promise<{
+    apps: string[]; feedApps: string[]; run?: Execute; gmail: GmailFeedAccount[]; google?: GoogleCalendarRoute; calendarUnavailable?: boolean;
+  }> {
+    const client = await this.apps(home, true, canDispatch);
+    if (!client) return { apps: [], feedApps: [], gmail: [] };
+    const active = await client.activeAccounts();
+    const calendars = active.filter(({ app }) => app === "googlecalendar");
+    const mailboxes = active.filter(({ app }) => app === "gmail");
+    const gmail = await Promise.all(mailboxes.map(async ({ id }) => ({
+      account: id, key: await sha256(id), multi: mailboxes.length > 1,
+      run: (tool: string, args: Record<string, unknown>) => client.execute(tool, args, signal, id),
+    })));
+    const defaultId = checkCalendar && calendars.length ? await client.connectedAccount("googlecalendar").catch(() => undefined) : undefined;
+    const selected = calendars.find(({ id }) => id === defaultId);
+    const route = selected ?? (checkCalendar && calendars.length === 1 ? calendars[0] : undefined);
+    const calendarUnavailable = checkCalendar && calendars.length > 0 && !route;
+    const apps = [...new Set(active.map(({ app }) => app))].filter((app) => app !== "googlecalendar" || route);
+    return {
+      apps, gmail, calendarUnavailable,
+      feedApps: selected ? apps : apps.filter((app) => app !== "googlecalendar"),
+      google: route ? {
+        account: route, key: await sha256(route.id), writable: selected !== undefined,
+        run: (tool, args) => client.execute(tool, args, signal, route),
+      } : undefined,
+      run: (tool, args) => client.execute(tool, args, signal),
+    };
+  }
+
   /** The brain's half of the calendar, for the range the window last asked for. */
   private async calendarNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>> {
     const today = startOfDay(localDay(Date.now(), timeZone), timeZone);
     const { from, to } = (await this.ctx.storage.get<{ from: number; to: number }>("calendarRange")) ?? { from: today, to: today + CALENDAR_DAYS * 24 * 60 * 60 * 1000 };
-    const { apps, run } = await this.cloud(home);
-    return { from, to, ...(await this.calendar.get(apps, run, from, to, timeZone)) };
+    const { apps, run, google } = await this.cloudReads(home);
+    return { from, to, ...(await this.calendar.get(apps, run, from, to, timeZone, false, google)) };
+  }
+
+  private async inviteRoute(home: string | undefined, id: string, timeZone: string) {
+    const { apps, run, google } = await this.cloudReads(home);
+    const invite = this.feed.item(id, true);
+    if (google && invite?.ref?.calendar === "primary" && invite.due_at !== undefined && !this.calendar.cached(id, google)) {
+      const day = localDay(invite.due_at, timeZone);
+      await this.calendar.cachePrimaryInvite(google, id, startOfDay(day, timeZone), startOfDay(nextDay(nextDay(day)), timeZone), timeZone);
+    }
+    return { apps, run, google };
   }
 
   private async tasksNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>> {
-    const { apps, run } = await this.cloud(home);
+    const { apps, run } = await this.cloudReads(home, false);
     return this.tasks.get(apps, run, timeZone);
   }
 
@@ -2588,7 +2856,7 @@ export class Home extends DurableObject<Env> {
     this.pendingAction = ask.action;
     this.receipts.set(ask.action, ask.receipt);
     this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
-    this.pendingConfirm.sent = { type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, app: ask.app, kind: "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS };
+    this.pendingConfirm.sent = { type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, app: ask.app, kind: ask.kind ?? "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS };
     ws.send(JSON.stringify(this.pendingConfirm.sent));
   }
 
@@ -2726,7 +2994,11 @@ export class Home extends DurableObject<Env> {
         what.add("tasks");
       }
     }
-    const receipt = asked && actions.some((line) => line.endsWith(`${asked.tool}: done`)) ? this.receipts.get(asked) : undefined;
+    const approved = asked && actions.some((line) => line.endsWith(`${asked.tool}: done`)) ? asked : undefined;
+    const receipt = approved && this.receipts.get(approved);
+    if (receipt && approved.account?.app === "googlecalendar" && approved.tool === "GOOGLECALENDAR_PATCH_EVENT") {
+      this.feed.hide(googleEventId(`googlecalendar:${await sha256(approved.account.id)}:`, String(approved.arguments.event_id)));
+    }
     if (what.size || receipt) await this.changed(ws, home, timeZone, receipt && activity(receipt), [...what]);
   }
 
@@ -2753,14 +3025,25 @@ export class Home extends DurableObject<Env> {
 
   /** Items whose drafts are being written, so a feed.get and a feed.draft never pay twice for one. */
   private readonly drafting = new Set<string>();
+  /** Requests waiting on an app's sign-in, by connection and app; memory only, so they never outlive this object. */
+  private readonly resumes = new Map<string, Resume>();
+
+  private withMailReply(item: FeedItem): FeedItem {
+    if (item.app !== "gmail" || item.kind !== "reply") return item;
+    const reply_expected = this.mail.get(item.id, item.at)?.reply_expected ?? null;
+    return { ...item, reply_expected, ...(reply_expected === false ? { draft: undefined } : {}) };
+  }
 
   /** Drafts a reply or a nudge for each item that has none, in one model call, and keeps them; how many it drafted. */
-  private async draftFeed(ws: WebSocket, items: Kept[]): Promise<number> {
-    const wanted = items.filter((item) => !this.feed.draft(item) && !this.drafting.has(item.id)).slice(0, DRAFTS_AT_ONCE);
+  private async draftFeed(ws: WebSocket, items: Kept[], explicit = false): Promise<number> {
+    const { install, home } = attached(ws);
+    const wanted = items.filter((item) => {
+      const expected = attached(ws).mailActions ? this.withMailReply(item).reply_expected : undefined;
+      return expected !== false && (expected !== null || explicit) && !this.feed.draft(item) && !this.drafting.has(item.id);
+    }).slice(0, DRAFTS_AT_ONCE);
     if (!wanted.length) return 0;
     for (const item of wanted) this.drafting.add(item.id);
     try {
-      const { install, home } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
       const written = await drafts(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, wanted);
       for (const [i, draft] of written.entries()) if (draft) this.feed.keepDraft(wanted[i], draft);
       return written.filter(Boolean).length;
@@ -2770,18 +3053,32 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The feed for this home's connected apps, from each app's cached read where it's fresh. */
-  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[]): Promise<{ items: unknown[]; at: number; partial?: string[] }> {
-    const apps = await this.apps(home);
-    if (!apps) return { items: [], at: Date.now() };
-    const connected = (await apps.connected()).map((app) => app.slug);
-    const { items, partial } = await this.feed.get(connected, (tool, args) => apps.execute(tool, args), kinds, timeZone, false, this.promiseReader(home));
-    return { items, at: Date.now(), ...(partial.length ? { partial } : {}) };
+  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false): Promise<{ items: unknown[]; at: number; partial?: string[] }> {
+    const { feedApps, run, gmail, google, calendarUnavailable } = await this.cloudReads(home, !kinds?.length || kinds.includes("invite"));
+    if (!run) return { items: [], at: Date.now() };
+    const { items, partial, failed } = await this.feed.get(feedApps, run, kinds, timeZone, false, this.promiseReader(home), gmail, google?.writable ? google : undefined);
+    if (calendarUnavailable) {
+      partial.push("googlecalendar");
+      failed.push("googlecalendar");
+    }
+    const shown = mailActions ? items.map((item) => this.withMailReply(item)).filter((item) => item.reply_expected !== false) : items;
+    if (reportFailure && !shown.length && failed.length) {
+      const names = failed.map((app) => APP_NAMES[app] ?? CALENDAR_APPS[app]?.name ?? app).join(", ");
+      throw new Refusal(`Couldn't check ${names}. Try again.`);
+    }
+    return { items: shown, at: Date.now(), ...(partial.length ? { partial } : {}) };
   }
 
   /** Turns deleted from the chat: what was learned from them goes, and so does the model's chat if they were in it. */
   private async forgetTurns(removed: { turns: { id: string; at: number; who: string; text: string }[]; exchanges: string[] }, home: string | undefined, ws?: WebSocket): Promise<void> {
     if (!removed.turns.length) return;
     this.deletions++;
+    const gone = new Set(removed.turns.map((turn) => turn.id));
+    for (const [key, resume] of this.resumes) {
+      if (!gone.has(resume.turn)) continue;
+      this.resumes.delete(key);
+      if (resume.offer) this.socketOf(resume.conn)?.send(JSON.stringify({ type: "resume.cleared", offer: resume.offer }));
+    }
     this.quick.drop(removed.turns.filter((turn) => turn.who === "you").map((turn) => turn.text));
     if (removed.exchanges.length) this.memoryFor(home).unlearn(removed.exchanges);
     await this.ctx.storage.delete(["history", "historyAt"]);
@@ -3207,6 +3504,7 @@ export class Home extends DurableObject<Env> {
   /** A node left, or a new connection of its install replaced it: its calls fail, and the runs it asked for stop, except an iPhone's, whose answer is pushed. Runs it only acted for go on. */
   private dropped(ws: WebSocket): void {
     const { conn, kind, registered, node, receiptGeneration } = attached(ws);
+    for (const [key, resume] of this.resumes) if (resume.conn === conn) this.resumes.delete(key);
     if (node && receiptGeneration !== undefined && !this.wiped) this.requestReceipts.close(node, receiptGeneration);
     if (conn && registered !== "ios") {
       for (const [run, work] of this.receiptWork) if (work.conn === conn && this.pendingRun?.id !== run) this.cancelReceipt(run);
@@ -3674,10 +3972,10 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Answers a request without starting a run: what was said and the reply go to the chat and the conversation. */
-  private async say(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, reply: string): Promise<void> {
+  private async say(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, reply: string, modelHistory = true): Promise<void> {
     ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "you", via, text }) }));
     ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "remy", text: reply }) }));
-    await this.appendHistory([user(text), assistant(reply)]);
+    if (modelHistory) await this.appendHistory([user(text), assistant(reply)]);
     await this.schedule();
     this.receiptDone(id, "done");
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state: "done", ms: 0, actions: [] }));
@@ -3706,7 +4004,7 @@ export class Home extends DurableObject<Env> {
 
   /** Answers one request; says how it ended, or nothing when a newer request replaced it or it steered the runs going. */
   private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed", lookingAt?: unknown, aside = "", speechTrusted = false,
-    devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, work?: ReceiptWork, task?: string): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
+    devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, work?: ReceiptWork, fresh?: { turn: string; until: number }, task?: string, mailScope?: MailScope): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
     const started = Date.now();
     if (isReceiptRun(id) && (!work || this.receiptWork.get(id) !== work || attached(ws).node !== work.node
       || !this.receiptOpen(id) || work.abort.signal.aborted)) return;
@@ -3716,7 +4014,33 @@ export class Home extends DurableObject<Env> {
     const from = attached(ws).conn;
     /** Whether the question waiting for a yes was asked of this install; another device's yes or no never touches it. */
     const { node: install, registered } = attached(ws);
-    let mine = this.pendingNode === install;
+    const passportPending = fresh === undefined && this.passportAsked?.node === install && this.passportAsked !== undefined && started - this.passportAsked.at < 10 * 60_000;
+    const passportPrivate = passportPending || passportInput(text);
+    if (!mailScope && passportNumberInput(text)) {
+      return void await this.say(ws, id, "Passport details withheld", via, "I don't need or save passport numbers. For travel checks, share only the issuing country.", false);
+    }
+    if (!fresh && !mailScope && (via === "typed" || (via === "voice" && speechTrusted))) {
+      const asked = passportPending && !this.waiting(ws);
+      const country = passportConsent(text, asked);
+      if (country) {
+        if (country === "declined") {
+          this.passportAsked = undefined;
+          return void await this.say(ws, id, "Passport country", via, "Okay. I didn't save a passport country.", false);
+        }
+        const { home, timeZone } = attached(ws);
+        const old = (await this.facts.recall("passport country for travel", 40)).filter((fact) => passportFromFact(fact.text)).map((fact) => fact.id);
+        if (work?.abort.signal.aborted || !this.receiptDispatch(id)) return;
+        this.passportAsked = undefined;
+        await this.facts.remember(passportNote(country), "person", old);
+        this.ctx.waitUntil(this.refreshMail(home, timeZone ?? "America/Los_Angeles", ws));
+        return void await this.say(ws, id, "Remember passport country", via, `I'll remember ${passportFromFact(passportNote(country))} as your passport country for travel.`, false);
+      }
+      if (asked && (passportInput(text) || passportConsent("Remember my passport country is " + text.trim(), false))) {
+        return void await this.say(ws, id, "Passport country", via, "I haven't saved a passport country. I only save it when you say “Canada, remember it” (with your country).", false);
+      }
+    }
+    /** A fresh request (a finished sign-in's Finish it) never reads, answers or clears a question waiting on this install. */
+    let mine = fresh === undefined && this.pendingNode === install;
     const owned = [...this.runs.values()].filter((run) => run.from === from || (registered === "ios" && install !== undefined && run.node === install));
     const offered = mine && this.pendingRun && isReceiptRun(this.pendingRun.id) ? this.pendingConfirm : undefined;
     const resuming = offered?.id === confirmId && offered !== undefined && this.pendingRun?.id === id;
@@ -3769,7 +4093,7 @@ export class Home extends DurableObject<Env> {
       return void await this.say(ws, id, text, undefined, CONTESTED_YES);
     }
     let carried: { label: string; slot: number } | undefined;
-    if (concurrent) {
+    if (concurrent && fresh === undefined) {
       const answering = mine && this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
       const steer = resuming || approveArchive ? undefined : control(text, [...this.runs.values()], answering);
       if (steer?.kind === "redirect") carried = this.replace(this.runs.get(steer.run)!, ws);
@@ -3791,7 +4115,17 @@ export class Home extends DurableObject<Env> {
       link.close();
       return void await this.say(ws, id, text, via, "Use the confirmation card to approve that action.");
     }
-    mine = this.pendingNode === attached(ws).node;
+    if (fresh && (!this.transcript.get(fresh.turn) || Date.now() > fresh.until || this.socketOf(from) !== ws || ws.readyState !== WebSocket.OPEN)) {
+      link.close();
+      console.log(JSON.stringify({ event: "apps_resume_dropped", reason: "gone" }));
+      return undefined;
+    }
+    if (fresh && ([...this.runs.values()].some((run) => run.from === from)
+      || (this.pendingNode === attached(ws).node && (this.pending !== undefined || this.pendingAction !== undefined || this.pendingConfirm !== undefined)))) {
+      link.close();
+      return void await this.say(ws, id, text, via, "Something else is waiting on you now, so I didn't start that. Ask me again when you're ready.");
+    }
+    mine = fresh === undefined && this.pendingNode === attached(ws).node;
     const cleanupPending = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
     if (cleanupPending && cleanupPending !== archive && archiveReply(text) === "yes") {
       link.close();
@@ -3828,7 +4162,7 @@ export class Home extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "confirm.cleared", id: answered, outcome }));
     }
     const deletions = this.deletions;
-    const said = this.transcript.add({ who: "you", via, text });
+    const said = this.transcript.add({ who: "you", via, text: mailScope?.label ?? text });
     ws.send(JSON.stringify({ type: "turn", turn: said }));
     const changes: { app: string; text: string; activity: string }[] = [];
     const noted = (item: ActivityItem) => {
@@ -3840,11 +4174,13 @@ export class Home extends DurableObject<Env> {
       noted(item);
       pushed?.(item);
     };
-    const turn = new Turn(link, text, work?.abort);
+    const turn = new Turn(link, text, work?.abort, mailScope);
     const canDispatch = isReceiptRun(id) ? () => !turn.abort.signal.aborted && !turn.uncertain && this.receiptDispatch(id) : undefined;
     turn.canDispatch = canDispatch;
     if (work) work.close = link.close;
+    turn.passportPrivate = passportPrivate;
     turn.openApps = apps;
+    turn.resumable = task === undefined;
     const progress: RunBudget = { handoff: isHandoff(text), steps: 0, ...approvedBudget };
     const background = BACKGROUND_TIER.test(text);
     turn.agent = background || others.length > 0;
@@ -3938,7 +4274,8 @@ export class Home extends DurableObject<Env> {
         targets: (scan) => unsubscribeTargets((tool, args) => cloud.execute(tool, args), scan) } : undefined;
     const model: ModelStats = { calls: 0, ms: 0, tiered: 0, usage: [] };
     const plans = {
-      calendar: this.calendar, tasks: this.tasks, timeZone, cloud: () => this.cloud(attachment.home, canDispatch, work?.abort.signal),
+      calendar: this.calendar, tasks: this.tasks, timeZone, cloud: (calendar?: boolean) => calendar
+        ? this.cloudReads(attachment.home, true, canDispatch, work?.abort.signal) : this.cloud(attachment.home, canDispatch, work?.abort.signal),
       changed: (item: ActivityItem, what: "calendar" | "tasks") => {
         noted(item);
         this.ctx.waitUntil(this.changed(ws, attachment.home, timeZone, item, [what]));
@@ -3960,7 +4297,7 @@ export class Home extends DurableObject<Env> {
     const weatherPlace = turn.location && "lat" in turn.location ? turn.location : undefined;
     const weatherZone = weatherPlace?.tz ?? timeZone;
     const forecast = weatherPlace && WEATHER.test(text) ? this.weather.get(weatherPlace, weatherZone).then(({ forecast }) => forecast) : undefined;
-    const lane = !approvedCleanup && !turn.pending && !background && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
+    const lane = !mailScope && !approvedCleanup && !turn.pending && !background && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
     let simple: string | undefined;
     if (lane === "weather") {
       const weather = await forecast;
@@ -3972,7 +4309,7 @@ export class Home extends DurableObject<Env> {
         });
     }
     const recalled = Date.now();
-    const facts = approvedCleanup || simple || turn.abort.signal.aborted ? "" : await memory.context(text);
+    const facts = mailScope || passportPrivate || approvedCleanup || simple || turn.abort.signal.aborted ? "" : await memory.context(text);
     const memoryMs = Date.now() - recalled;
     const weather = simple ? undefined : await forecast;
     let learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
@@ -4014,8 +4351,9 @@ export class Home extends DurableObject<Env> {
         const client = clientFor("agent");
         const agent = buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup);
         turn.abort.signal.throwIfAborted();
-        const input = [...history, system(notes), user(text)];
-        const check = windowCheck(clientFor("judge"), this.env.MODEL, turn, goal(history, text));
+        const context = mailScope ? [] : history;
+        const input = [...context, system(notes), user(text)];
+        const check = windowCheck(clientFor("judge"), this.env.MODEL, turn, goal(context, text));
         const attempt = (agent: Agent, asked: AgentInputItem[]) =>
           checkedRun(turn, async (input) => {
             const result = await runner.run(agent, input, { signal: turn.abort.signal, maxTurns: 40 });
@@ -4108,10 +4446,14 @@ export class Home extends DurableObject<Env> {
     }
     if (this.runs.get(id) === run) this.runs.delete(id);
     if (state !== "confirm" && !unsure && !turn.uncertain) this.receiptDone(id, stopped ? "stopped" : state);
+    if (turn.resume && state === "done" && !stopped && !turn.private && from && attachment.kind === "mac" && this.transcript.get(said.id)) {
+      await this.armResume({ slug: turn.resume, request: text, conn: from, turn: said.id, at: Date.now() }, attachment.home);
+    }
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}, with what its tools reported: ${untrusted(link.device, turn.actions.join("; "))}`));
     const kept = turn.private ? masked(reply) : reply;
     const told = state === "done" && turn.finalText !== undefined ? `I read out what the ${link.device}'s tool reported: ${untrusted(link.device, kept)}` : kept;
+    const passportExchange = passportPrivate || passportInput(told);
     items.push(assistant(told));
     const deleted = this.deletions !== deletions;
     if (this.transcript.get(said.id)) {
@@ -4119,7 +4461,8 @@ export class Home extends DurableObject<Env> {
         ? { who: "remy", text: "Local answer not saved." }
         : { who: "remy", text: kept, actions: turn.actions, ranOn: turn.ranOn, ...(state === "done" && !turn.private ? { sources: turn.sources } : {}) });
       ws.send(JSON.stringify({ type: "turn", turn: turn.location ? { ...answered, text: kept, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}) } : answered }));
-      if (state === "done" && !turn.abort.signal.aborted && learning && !turn.location && !turn.private && !deleted && !turn.forgotAll && !turn.forgotten.length) {
+      if (state === "done" && !turn.abort.signal.aborted && learning && !mailScope && !passportExchange
+        && !turn.location && !turn.private && !deleted && !turn.forgotAll && !turn.forgotten.length) {
         const exchange = memory.learn(`user: ${text}\nassistant: ${told}`, timeZone, turn.remembered);
         if (exchange) this.transcript.learned([said.id, answered.id], exchange);
       }
@@ -4165,8 +4508,8 @@ export class Home extends DurableObject<Env> {
     if (turn.asksForget) await this.ctx.storage.put("forgetAsked", { ...turn.asksForget, at: Date.now() });
     else if (turn.forgetAsked) await this.ctx.storage.delete("forgetAsked");
     if (turn.forgotAll || deleted) await this.ctx.storage.put({ history: [], historyAt: Date.now() });
-    else if (!turn.location || turn.forgotten.length) {
-      await this.appendHistory(turn.location ? [] : items, (item) => !mentionsForgotten(itemText(item), turn.forgotten));
+    else if ((!turn.location && !passportExchange) || turn.forgotten.length) {
+      await this.appendHistory(turn.location || passportExchange ? [] : items, (item) => !mentionsForgotten(itemText(item), turn.forgotten));
     }
     await this.schedule();
     const ms = Date.now() - started;
@@ -4183,7 +4526,7 @@ export class Home extends DurableObject<Env> {
     if (plan) await this.planned(attachment.home!, state !== "error" && !turn.abort.signal.aborted && (background || turn.actions.length >= TASK_STEPS), attachment.install);
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
-    return { state, deleted };
+    return passportExchange ? undefined : { state, deleted };
   }
 }
 

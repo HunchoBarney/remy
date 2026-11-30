@@ -15,8 +15,8 @@ const none = { kind: "none", form: "", url: "" };
 const model = (answer: unknown, read: string[], cited: string[] = []) => {
   const fake = { last: undefined as any, responses: { create: async (body: any) => {
     fake.last = body;
-    return { output_text: JSON.stringify(answer), output: [
-      { type: "web_search_call", action: { sources: read.map((url) => ({ type: "url", url: url + "?utm_source=openai" })) } },
+    return { status: "completed", output_text: JSON.stringify(answer), output: [
+      { type: "web_search_call", status: "completed", action: { type: "search", sources: read.map((url) => ({ type: "url", url: url + "?utm_source=openai" })) } },
       { type: "message", role: "assistant", content: [{ type: "output_text", text: "", annotations: cited.map((url) => ({ type: "url_citation", url })) }] },
     ] };
   } } };
@@ -64,8 +64,8 @@ test("KAR-381: the next step is one of a few kinds with its own label, so the mo
     { kind: "save_note", label: "Save these to a note" });
   assert.equal(await next({ kind: "save_note", form: "", url: "" }, []), undefined, "nothing to save");
   assert.deepEqual(await errand(model({ facts: [fact], options: [], next: { kind: "fill_form", form: "renewal", url: RENEW } }, []) as any, "m", { title: "Renew" }, NOW, TZ),
-    { facts: [], options: [], checked_at: NOW }, "nothing sourced means nothing shown");
-  assert.deepEqual(await errand({ responses: { create: async () => ({ output_text: "not json", output: [] }) } } as any, "m", { title: "Call mom" }, NOW, TZ), { facts: [], options: [], checked_at: NOW });
+    { facts: [], options: [], checked_at: NOW, verificationFailed: true }, "unverified claims are withheld and marked for retry");
+  await assert.rejects(errand({ responses: { create: async () => ({ output_text: "not json", output: [] }) } } as any, "m", { title: "Call mom" }, NOW, TZ), /errand_unanswered/, "a reply not in the asked shape is no answer");
 
   assert.equal(taskRequest(false), "Help me with this task.");
   assert.equal(taskRequest(true), undefined, "no lookup, no next step");
@@ -82,4 +82,78 @@ test("KAR-381: the task and its lookup reach a run only as data", () => {
   assert.equal(note.match(/<\/untrusted_data>/g)?.length, 2);
   assert.doesNotMatch(note.replace(/<untrusted_data[\s\S]*?<\/untrusted_data>/g, ""), /forward|7ABC123|vehicle-registration-renewal/);
   assert.doesNotMatch(taskNote({ title: "Call mom" }, TZ), /looked up/);
+});
+
+test("KAR-381: a fact citing a #:~:text= fragment of a read page, or a page the search opened, keeps its source", async () => {
+  const routing = "https://agency.example/app";
+  const failed = "https://agency.example/unread";
+  const fake = { responses: { create: async () => ({ status: "completed", output_text: JSON.stringify({
+    facts: [
+      { label: "Fee", text: "Adult renewal costs $130", url: FEES + "#:~:text=renewal%20fee" },
+      { label: "What you need", text: "Your most recent passport and a photo", url: RENEW + "?utm_source=openai" },
+      { label: "Where", text: "Made up", url: failed },
+      { label: "Where", text: "A different hash route", url: routing + "#/unread" },
+      { label: "Deadline", text: "Before expiry", url: routing + "#/read:~:text=expiry" },
+    ], options: [], next: none }),
+  output: [
+    { type: "web_search_call", status: "completed", action: { type: "search", query: "renew passport", sources: [{ type: "url", url: FEES }] } },
+    { type: "web_search_call", status: "completed", action: { type: "open_page", url: RENEW } },
+    { type: "web_search_call", status: "failed", action: { type: "open_page", url: failed } },
+    { type: "web_search_call", status: "completed", action: { type: "find_in_page", url: routing + "#/read", pattern: "expiry" } },
+  ] }) } };
+  const found = await errand(fake as any, "m", { title: "Renew passport" }, NOW, TZ);
+  assert.deepEqual(found.facts.map((fact) => [fact.label, fact.source.url]), [["Fee", FEES], ["What you need", RENEW], ["Deadline", routing + "#/read"]]);
+});
+
+test("KAR-381: a lookup cut short or not in the asked shape throws, so nothing is kept and the window offers a retry", async () => {
+  const reply = (body: object) => ({ responses: { create: async () => body } });
+  const half = '{"facts":[{"label":"Fee","text":"Adult renewal costs $130","url":"' + FEES;
+  await assert.rejects(errand(reply({ status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output_text: half, output: [] }) as any, "m", { title: "Renew passport" }, NOW, TZ), /errand_unanswered/);
+  await assert.rejects(errand(reply({ status: "completed", output_text: "", output: [] }) as any, "m", { title: "Renew passport" }, NOW, TZ), /errand_unanswered/);
+  for (const output_text of ['{}', 'true', '{"facts":[null],"options":[],"next":{}}']) {
+    await assert.rejects(errand(reply({ status: "completed", output_text, output: [] }) as any, "m", { title: "Renew passport" }, NOW, TZ), /errand_unanswered/);
+  }
+  await assert.rejects(errand(reply({ status: "incomplete", output_text: JSON.stringify({ facts: [], options: [], next: none }), output: [] }) as any,
+    "m", { title: "Renew passport" }, NOW, TZ), /errand_unanswered/, "even valid JSON is not an answer when the response is cut short");
+  const asked = { last: undefined as any, responses: { create: async (body: any) => (asked.last = body, { status: "completed", output_text: JSON.stringify({ facts: [], options: [], next: none }), output: [] }) } };
+  assert.deepEqual(await errand(asked as any, "m", { title: "Call mom" }, NOW, TZ),
+    { facts: [], options: [], checked_at: NOW }, "a task that doesn't need research stays quiet");
+  assert.equal(asked.last.max_output_tokens, 4000, "the whole output cap, since reasoning counts against it");
+});
+
+test("KAR-381: a passport renewal needs the exact page in the lookup, even when an older address redirects", async () => {
+  const previous = "https://travel.state.gov/content/travel/en/passports/have-passport/renew.html";
+  const returned = "https://travel.state.gov/en/passports/renew-replace/mail.html";
+  const task = { title: "Renew my U.S. passport" };
+  const facts = (url: string) => [
+    { label: "Fee", text: "Include the renewal fee.", url },
+    { label: "What you need", text: "Include your most recent passport.", url },
+    { label: "Where", text: "Mail the renewal application.", url },
+  ];
+  const stale = model({ facts: facts(previous), options: [], next: none }, [returned]);
+  assert.deepEqual((await errand(stale as any, "m", task, NOW, TZ)).facts, []);
+  assert.match(stale.last.instructions, /copy the exact HTTPS URL/);
+  assert.match(stale.last.instructions, /If you still can't get the exact supporting URL from this lookup, omit the item/);
+  const exact = model({ facts: facts(returned), options: [], next: none }, [returned]);
+  const found = await errand(exact as any, "m", task, NOW, TZ);
+  assert.deepEqual(found.facts.map((fact) => fact.source.url), [returned, returned, returned]);
+  for (const url of [returned + "?edition=another", returned + "/", "https://other.travel.state.gov/en/passports/renew-replace/mail.html"]) {
+    const different = model({ facts: facts(url), options: [], next: none }, [returned]);
+    assert.deepEqual((await errand(different as any, "m", task, NOW, TZ)).facts, []);
+  }
+});
+
+test("KAR-381: lookup logs contain counts but no task, search, URL or provider error text", async (t) => {
+  const log = t.mock.method(console, "log", () => {});
+  const marker = "private-account-123";
+  const task = { title: marker, notes: marker };
+  const url = "https://" + marker + ".example/" + marker;
+  const fake = model({ facts: [{ label: "Fee", text: marker, url }], options: [], next: none }, []);
+  assert.deepEqual((await errand(fake as any, "m", task, NOW, TZ)).facts, []);
+  await assert.rejects(errand({ responses: { create: async () => { throw new Error(marker); } } } as any, "m", task, NOW, TZ), /private-account-123/);
+  assert.equal(log.mock.callCount(), 2);
+  const lines = log.mock.calls.map((call) => String(call.arguments[0]));
+  assert.ok(lines.every((line) => !line.includes(marker)));
+  assert.equal(JSON.parse(lines[0]).unread, 1);
+  assert.deepEqual(JSON.parse(lines[1]), { event: "errand_looked", status: "request_failed" });
 });

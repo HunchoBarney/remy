@@ -137,6 +137,36 @@ test("feature negotiation preserves the old typed ack and requires a proved, opt
   await drain();
 });
 
+for (const stopped of [false, true]) test(`an opted-in passport save ${stopped ? "respects Stop before dispatch" : "dispatches before persisting"}`, async (t) => {
+  const { connect, frame, drain, access, sql, models } = fixture(t);
+  const ws = await connect("device-passport", { kind: "mac" });
+  const request = crypto.randomUUID();
+  const began = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const facts = access().facts;
+  const recall = facts.recall.bind(facts);
+  const remember = facts.remember.bind(facts);
+  facts.recall = async (query: string, limit: number) => {
+    began.resolve();
+    await release.promise;
+    return recall(query, limit);
+  };
+  facts.remember = (text: string, kind: string, old: number[]) => {
+    assert.equal(sql.exec("SELECT dispatched FROM request_receipts WHERE id = ?", request).toArray()[0]?.dispatched, 1);
+    return remember(text, kind, old);
+  };
+  await frame(ws, "request.reserve", { request });
+  await frame(ws, "request", { id: request, text: "Remember my passport country is Canada", via: "typed" });
+  await began.promise;
+  if (stopped) await frame(ws, "request.stop", { request });
+  release.resolve();
+  await drain();
+  await frame(ws, "request.status", { request });
+  assert.equal(receipt(ws).outcome, stopped ? "stopped" : "done");
+  assert.deepEqual(sql.exec("SELECT text FROM facts").toArray().map(({ text }) => text), stopped ? [] : ["Passport country for travel: CA"]);
+  assert.equal(models(), 0);
+});
+
 test("closed old socket cannot submit after replacement; only an older unsubmitted reservation is unsent", async (t) => {
   const { connect, frame, drain, access } = fixture(t);
   const request = crypto.randomUUID();
@@ -526,7 +556,7 @@ test("legacy work cannot take a receipt-owned run by supplying its server ID", a
     readingTools.resolve();
     if (reads === 1) await ready.promise;
   };
-  access().feed.item = () => ({ id: "example", kind: "reply", app: "gmail", ref: { thread: "example" } });
+  access().feed.item = () => ({ id: "example", kind: "mention", app: "slack", ref: { channel: "C1", ts: "1700000000.000001" } });
   access().feedNow = async () => ({});
   await frame(ws, "request.reserve", { request });
   await frame(ws, "request", { id: request, text: "Open a window" });
