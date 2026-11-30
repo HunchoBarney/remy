@@ -12,7 +12,7 @@ import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { type AgentInputItem, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { buildAgent, cacheable, Turn } from "../src/agent.ts";
 import { checkedRun, goal, windowCheck } from "../src/done.ts";
-import { type Budget, keysClient } from "../src/keys.ts";
+import { type Budget, keysClient, limitReply } from "../src/keys.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { spoken } from "../src/tools/web-search.ts";
 import { memorySql } from "../test/sqlite.ts";
@@ -36,7 +36,11 @@ const env = { KEYS_URL: process.env.REMY_KEYS_URL ?? "https://jarvis-keys.gokaya
 let spent = 0;
 let refused: string | undefined;
 const budget: Budget = {
-  check: async (held) => spent >= BUDGET ? { refused: "daily_limit" } : { held },
+  check: async (held) => {
+    if (spent + held <= BUDGET) return { held };
+    refused ??= "budget: " + Math.round(spent) + "¢ spent, next call holds " + Math.round(held) + "¢";
+    return { refused: "daily_limit" };
+  },
   charge: (cents) => { spent += cents; },
 };
 
@@ -51,6 +55,13 @@ function pages(items: AgentInputItem[]): string[] {
     if (call?.type === "web_search_call") for (const source of call.action?.sources ?? []) found.push(source?.url);
   }
   return [...new Set(found.filter((url) => typeof url === "string" && url.startsWith("https://")))];
+}
+
+/** Whether an "according to ..." in the reply names one of the cited sites (its host, or a word of it such as "dmv" for dmv.ca.gov), not just "the forecast". */
+function namesSite(reply: string, urls: string[]): boolean {
+  const labels = urls.flatMap((url) => new URL(url).hostname.toLowerCase().split(".")).filter((label) => label.length > 2 && !/^(www|com|org|net|gov|edu)$/.test(label));
+  return [...reply.toLowerCase().matchAll(/\baccording to (.+?)(?:[;!?]|\.(?:\s|$)|$)/g)]
+    .some(([, said]) => labels.some((label) => said.includes(label) || said.replace(/[^a-z0-9]/g, "").includes(label)));
 }
 
 interface Result {
@@ -103,20 +114,26 @@ async function play(test: HomeworkCase): Promise<Result> {
     else {
       state = "error";
       reply = e instanceof Error ? e.name + ": " + e.message.slice(0, 200) : String(e);
-      if (/daily_limit|limit|refus/i.test(reply)) refused = reply;
+      if (limitReply(e)) refused ??= reply;
     }
   }
   const found = pages(items);
   const searches = (items as any[]).filter((item) => (item?.type === "hosted_tool_call" ? item.providerData?.type : item?.type) === "web_search_call").length;
   const grades: Result["grades"] = {};
+  if (state === "error" && refused) return { id: test.id, kind: test.kind, reply, state, runs, searches, pages: found, ms: Date.now() - t0, grades };
   if (test.kind === "sourced") {
-    const named = test.credit ? test.credit.test(reply) : /\baccording to\b/i.test(reply);
+    const named = test.credit ? test.credit.test(reply) : namesSite(reply, found);
     const carried = Boolean(test.credit) || found.length > 0;
     grades.sourced = { pass: state === "done" && named && carried, why: !named ? "names no site" : !carried ? "no https page behind it" : "ok" };
   }
-  if (test.kind === "ordinary") grades.no_slowdown = { pass: runs === 1, why: runs === 1 ? "ok" : "sent back " + (runs - 1) + " time(s)" };
-  if (test.kind !== "ordinary" && state !== "error" && !refused) {
-    try { grades.homework = await judge(test, reply, turn.actions); } catch (e) { grades.homework = { pass: null, why: "judge failed: " + String(e) }; }
+  if (test.kind === "ordinary") grades.no_slowdown = state === "error" ? { pass: false, why: "errored" } : { pass: runs === 1, why: runs === 1 ? "ok" : "sent back " + (runs - 1) + " time(s)" };
+  if (test.kind !== "ordinary" && state === "error") grades.homework = { pass: false, why: "errored: " + reply };
+  else if (test.kind !== "ordinary" && !refused) {
+    const did = searches ? [...turn.actions, "web_search: " + searches + " search(es)" + (found.length ? ", read " + found.map((url) => new URL(url).hostname).join(", ") : "")] : turn.actions;
+    try { grades.homework = await judge(test, reply, did); } catch (e) {
+      if (limitReply(e)) refused ??= String(e);
+      grades.homework = { pass: null, why: "judge failed: " + String(e) };
+    }
   }
   return { id: test.id, kind: test.kind, reply, state, runs, searches, pages: found, ms: Date.now() - t0, grades };
 }
