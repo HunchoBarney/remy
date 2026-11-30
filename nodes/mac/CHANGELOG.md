@@ -7,6 +7,7 @@
 - When you ask Remy to type into a focused field in a web or Electron app, it checks that the full text appeared. If it can't verify the edit, it says so instead of telling you to “check the Mac.” It doesn't submit the text or try the same edit twice. (#328, #329; KAR-423)
 - Ask Remy to open its own Home, Settings, or Chat. It checks that the requested view is visible before saying it opened. If it can't verify the view, it points you to the keyboard shortcut. (#330; KAR-424)
 - **Retry** on a Gmail card that failed to load reloads just that email. A disconnected mailbox doesn't show Retry. (#334; KAR-364)
+- Counts physical trackpad, mouse and keyboard touches during hands-free use, locally, with no content. Accuracy check pending. (#336; KAR-433)
 
 ### Known limits
 
