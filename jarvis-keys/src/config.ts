@@ -149,6 +149,7 @@ export const DEFAULT_TIERS: Record<string, Tier> = {
 
 /** The plans a `member` install can be on (remy#113), with their default Live minutes a month, and the trial's for the whole trial. */
 export const MEMBER_PLANS = ["standard", "pro", "max", "trial"] as const;
+export type MemberPlan = (typeof MEMBER_PLANS)[number];
 export const DEFAULT_MEMBER_LIVE_MINUTES: Record<(typeof MEMBER_PLANS)[number], number> = { standard: 200, pro: 700, max: 1_200, trial: 90 };
 /** The trial's caps when MEMBER_PLAN_CAPS doesn't name it: a day, and the whole trial (KAR-295). */
 const DEFAULT_TRIAL_CAPS = { dailyCents: 300, monthlyCents: 800 };
@@ -206,6 +207,10 @@ export function loadPlans(env: Record<string, unknown>): Plans {
   };
 }
 
+export function configuredPause(value: unknown): boolean {
+  return typeof value === "string" && ["1", "true", "yes", "on"].includes(value.trim().toLowerCase());
+}
+
 /** Reads the Worker's secrets and vars. Throws when a required secret is missing. */
 export function loadConfig(env: Record<string, unknown>): Config {
   const text = (name: string) => (typeof env[name] === "string" ? (env[name] as string).trim() : "");
@@ -255,7 +260,7 @@ export function loadConfig(env: Record<string, unknown>): Config {
     adminToken: secret("ADMIN_TOKEN"),
     openAIBaseURL: (text("OPENAI_BASE_URL") || "https://api.openai.com").replace(/\/+$/, ""),
     typeSafeURL: text("TYPESAFE_URL") || "https://api.typesafe.ai/v1/systemone",
-    paused: ["1", "true", "yes", "on"].includes(text("PAUSED").toLowerCase()),
+    paused: configuredPause(env.PAUSED),
     liveModel: text("LIVE_MODEL") || "gpt-live-1.1",
     maxLiveBytes: number("MAX_LIVE_BYTES", 256 * 1024),
     responsesModels,

@@ -52,7 +52,7 @@ export async function accountState(request: Request, deps: StateDeps, address: (
   }
   const current = deps.accounts.accountRevocation(install);
   if (!state || revoke.pending || current.pending || current.generation !== revoke.generation
-      || deps.accounts.signingOut(install) || deps.accounts.pendingRelink(install)) return json({ state: "unavailable" }, 503);
+      || deps.accounts.signingOut(install) || deps.accounts.pendingRelink(install) || deps.accounts.deviceRemovalPending(install)) return json({ state: "unavailable" }, 503);
   if (!state.ok && state.error === "unknown_install" && (admitted === 401 || admitted === 403)) return json({ state: "unknown" }, 401);
   const account = deps.accounts.account(install);
   if (!state.ok || admitted !== 200 || account?.id !== bound) return json({ state: "unavailable" }, 503);

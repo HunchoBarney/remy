@@ -1,4 +1,19 @@
-import { billingSnapshot, type BetaGrant, type BillingRecord, type StoredBilling } from "./billing-state.ts";
+import { ACCOUNT_ID, billingSnapshot, type BetaGrant, type BillingRecord, type StoredBilling } from "./billing-state.ts";
+import { MEMBER_PLANS, type MemberPlan } from "./config.ts";
+
+export type PcJoinCommand = "activate" | "cancel" | "status" | "withdraw" | "confirm";
+export type PcJoinOutcome = "applied" | "confirmed" | "confirmed_revoked" | "revoked" | "expired" | "refused" | "pending" | "superseded";
+export type PcJoinInput = {
+  join: string;
+  applicant: string;
+  issuer: string;
+  home: string;
+  expires: number;
+  grant: { kind: "owner" } | { kind: "member"; plan?: MemberPlan; trialEndsAt?: number } | { kind: "billing" };
+};
+
+const PC_JOIN_ID = /^pcj_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const PC_JOIN_HASH = /^[0-9a-f]{64}$/;
 
 export type Route = "live" | "responses" | "jev";
 
@@ -220,6 +235,17 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS install_brain_accounts (
     install_id TEXT PRIMARY KEY,
     account_id TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS pc_join_receipts (
+    id TEXT PRIMARY KEY,
+    identity TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('applied', 'revoked'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS pc_join_grants (
+    install_id TEXT PRIMARY KEY,
+    join_id TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK (kind IN ('owner', 'member', 'billing')),
+    state TEXT NOT NULL DEFAULT 'unconfirmed' CHECK (state IN ('unconfirmed', 'confirmed', 'revoked'))
   )`,
   `CREATE TABLE IF NOT EXISTS billing_customers (
     account_id TEXT PRIMARY KEY,
@@ -682,6 +708,108 @@ export class Ledger {
     return "status" in access ? access : null;
   }
 
+  pcJoin(command: PcJoinCommand, input: PcJoinInput, now: number, configuredPaused: boolean): PcJoinOutcome {
+    if (command !== "activate" && command !== "cancel" && command !== "status" && command !== "withdraw" && command !== "confirm") return "refused";
+    if (!input || typeof input !== "object") return "refused";
+    const { join, applicant, issuer, home, expires, grant } = input;
+    if (typeof join !== "string" || !PC_JOIN_ID.test(join)
+      || typeof applicant !== "string" || !PC_JOIN_HASH.test(applicant)
+      || typeof issuer !== "string" || !PC_JOIN_HASH.test(issuer) || issuer === applicant
+      || typeof home !== "string" || !ACCOUNT_ID.test(home)
+      || !Number.isSafeInteger(expires) || expires <= 0 || !grant || typeof grant !== "object") return "refused";
+    const { kind } = grant;
+    if ((kind !== "owner" && kind !== "member" && kind !== "billing") || (kind === "owner") !== (home === "owner")) return "refused";
+    if (Object.keys(grant).some((key) => key !== "kind" && (kind !== "member" || (key !== "plan" && key !== "trialEndsAt")))) return "refused";
+    const plan = kind === "member" ? grant.plan : undefined;
+    const trialEndsAt = kind === "member" ? grant.trialEndsAt : undefined;
+    if ((plan !== undefined && !MEMBER_PLANS.includes(plan))
+      || (trialEndsAt !== undefined && (plan !== "trial" || !Number.isSafeInteger(trialEndsAt) || trialEndsAt <= 0))) return "refused";
+
+    const identity = JSON.stringify([applicant, issuer, home, expires, kind, plan ?? null, trialEndsAt ?? null]);
+    const receipt = this.sql.all<{ identity: string; outcome: "applied" | "revoked" }>(
+      "SELECT identity, outcome FROM pc_join_receipts WHERE id = ?", join)[0];
+    if (receipt) {
+      if (receipt.identity !== identity) return "refused";
+      if (receipt.outcome === "revoked") return "revoked";
+      if (command !== "withdraw") {
+        const current = this.installState({ tokenHash: applicant, now });
+        if (!current) return "superseded";
+        const grant = this.sql.all<{ state: "unconfirmed" | "confirmed" | "revoked" }>(
+          "SELECT state FROM pc_join_grants WHERE install_id = ? AND join_id = ? AND kind = ?", current.installID, join, kind)[0];
+        if (!grant) return current.revoked ? "revoked" : "superseded";
+        if (grant.state === "revoked") return "revoked";
+        const matches = kind === "owner" ? current.tier === "developer" && current.account === undefined
+          : current.account === home && (kind === "billing" || current.tier === "member");
+        if (!matches) return "superseded";
+        if (grant.state === "confirmed") return current.revoked ? "confirmed_revoked" : "confirmed";
+        if (current.revoked) return "revoked";
+        if (command !== "confirm") return "applied";
+        this.sql.all("UPDATE pc_join_grants SET state = 'confirmed' WHERE install_id = ? AND join_id = ?", current.installID, join);
+        return "confirmed";
+      }
+      this.withdrawPcJoin(join, applicant, home, kind);
+      this.sql.all("UPDATE pc_join_receipts SET outcome = 'revoked' WHERE id = ?", join);
+      return "revoked";
+    }
+    const record = (outcome: "applied" | "revoked") => {
+      this.sql.all("INSERT INTO pc_join_receipts (id, identity, outcome) VALUES (?, ?, ?)", join, identity, outcome);
+      return outcome;
+    };
+    if (command === "cancel" || command === "withdraw") return record("revoked");
+    if (expires <= now) return "expired";
+    if (command === "status") return "pending";
+    if (command === "confirm") return "refused";
+    if (configuredPaused || this.paused()) return "refused";
+
+    const candidate = this.sql.all<{ id: string; revoked_at: number | null; granted: number }>(
+      `SELECT i.id, i.revoked_at, (
+        EXISTS (SELECT 1 FROM install_tiers t WHERE t.install_id = i.id)
+        OR EXISTS (SELECT 1 FROM install_brain_accounts b WHERE b.install_id = i.id)
+        OR EXISTS (SELECT 1 FROM install_accounts a WHERE a.install_id = i.id)
+      ) AS granted FROM installs i WHERE i.token_hash = ?`, applicant)[0];
+    if (candidate && candidate.revoked_at !== null) return record("revoked");
+    const source = this.installState({ tokenHash: issuer, now });
+    if (source?.revoked) return record("revoked");
+    if (!candidate || candidate.granted || !source) return "refused";
+
+    if (kind === "billing") {
+      if (!this.billingEnabled || source.account !== home) return "refused";
+      if (this.linkBillingInstall({ installID: candidate.id, account: home }) !== true) return "refused";
+    } else {
+      const tier = kind === "owner" ? "developer" : "member";
+      if (!Object.hasOwn(this.plans.tiers, tier) || source.tier !== tier) return "refused";
+      if (kind === "owner") {
+        if (source.account !== undefined || this.sql.all("SELECT 1 FROM install_accounts WHERE install_id = ?", source.installID).length) return "refused";
+      } else if (this.billingEnabled || source.account !== home || source.plan !== (plan ?? null)
+        || (trialEndsAt !== undefined && (trialEndsAt > now + MAX_TRIAL_MS || source.trialEndsAt !== trialEndsAt))) {
+        return "refused";
+      }
+      if (this.setTier({
+        installID: candidate.id, tier, plan, account: kind === "member" ? home : null,
+        trial: plan === "trial" ? { now, endsAt: trialEndsAt } : undefined,
+      }) !== true) return "refused";
+    }
+    this.sql.all("INSERT INTO pc_join_grants (install_id, join_id, kind) VALUES (?, ?, ?)", candidate.id, join, kind);
+    return record("applied");
+  }
+
+  private withdrawPcJoin(join: string, applicant: string, home: string, kind: PcJoinInput["grant"]["kind"]): void {
+    const owned = this.sql.all<{ install_id: string }>(`DELETE FROM pc_join_grants WHERE join_id = ? AND kind = ?
+      AND install_id = (SELECT id FROM installs WHERE token_hash = ?) RETURNING install_id`, join, kind, applicant)[0];
+    if (!owned) return;
+    const installID = owned.install_id;
+    if (kind !== "owner" && !this.sql.all(
+      "DELETE FROM install_brain_accounts WHERE install_id = ? AND account_id = ? RETURNING install_id", installID, home,
+    ).length) return;
+    if (kind === "billing") {
+      this.sql.all("INSERT OR IGNORE INTO install_tiers (install_id, tier) VALUES (?, 'none')", installID);
+    } else if (this.sql.all(
+      "UPDATE install_tiers SET tier = 'none' WHERE install_id = ? AND tier = ? RETURNING install_id",
+      installID, kind === "owner" ? "developer" : "member",
+    ).length) this.sql.all("DELETE FROM install_plans WHERE install_id = ?", installID);
+    this.resetResponseComparisons(installID);
+  }
+
   private hostedSubject(input: { tokenHash: string; now: number }) {
     const found = this.lookup(input);
     if ("status" in found) return found;
@@ -727,6 +855,11 @@ export class Ledger {
       "SELECT started_at, ends_at FROM install_trials WHERE install_id = ?", trialKey)[0];
     if (running && endsAt !== undefined && endsAt !== running.ends_at
       && (running.ends_at <= (input.trial?.now ?? 0) || endsAt > running.started_at + MAX_TRIAL_MS)) return "trial_end_refused";
+    const currentAccount = linked?.account_id ?? null;
+    const accountChanged = input.account !== undefined && input.account !== currentAccount;
+    const retainedJoinKind = accountChanged ? null : currentAccount === null && input.tier === "developer" ? "owner"
+      : currentAccount !== null && input.tier === "member" ? "member" : null;
+    this.sql.all("DELETE FROM pc_join_grants WHERE install_id = ? AND kind IS NOT ?", input.installID, retainedJoinKind);
     this.sql.all(
       "INSERT INTO install_tiers (install_id, tier) VALUES (?, ?) ON CONFLICT (install_id) DO UPDATE SET tier = excluded.tier",
       input.installID, input.tier);
@@ -748,7 +881,7 @@ export class Ledger {
         "INSERT INTO brain_accounts (account_id, tier, plan) VALUES (?, ?, ?) ON CONFLICT (account_id) DO UPDATE SET tier = excluded.tier, plan = excluded.plan",
         input.account, input.tier, plan);
     }
-    if (input.account !== undefined && input.account !== (linked?.account_id ?? null)) {
+    if (accountChanged) {
       this.resetResponseComparisons(input.installID);
     }
     if (plan === "trial" && input.trial) {
@@ -796,6 +929,7 @@ export class Ledger {
     if (this.sql.all(
       `INSERT INTO install_brain_accounts (install_id, account_id) VALUES (?, ?) ON CONFLICT (install_id) DO NOTHING RETURNING install_id`,
       input.installID, input.account).length) {
+      this.sql.all("DELETE FROM pc_join_grants WHERE install_id = ? AND kind = 'owner'", input.installID);
       this.resetResponseComparisons(input.installID);
       return true;
     }
@@ -1301,12 +1435,16 @@ export class Ledger {
       paused ? "1" : "0");
   }
 
-  setRevoked(input: { installID: string; revoked: boolean; now: number }): boolean {
+  setRevoked(input: { installID: string; revoked: boolean; now: number }): boolean | "join_pending" {
     const install = this.sql.all<{ revoked_at: number | null }>("SELECT revoked_at FROM installs WHERE id = ?", input.installID)[0];
     if (!install) return false;
     if ((install.revoked_at !== null) !== input.revoked) {
+      if (!input.revoked && this.sql.all("SELECT 1 FROM pc_join_grants WHERE install_id = ? AND state <> 'confirmed'", input.installID).length) return "join_pending";
       this.sql.all("UPDATE installs SET revoked_at = ? WHERE id = ?", input.revoked ? input.now : null, input.installID);
-      if (input.revoked) this.resetResponseComparisons(input.installID);
+      if (input.revoked) {
+        this.sql.all("UPDATE pc_join_grants SET state = 'revoked' WHERE install_id = ? AND state = 'unconfirmed'", input.installID);
+        this.resetResponseComparisons(input.installID);
+      }
     }
     return true;
   }
@@ -1393,4 +1531,4 @@ export type LedgerClient = {
     | "openLiveSession" | "endLiveSession" | "linkBillingInstall" | "billingCustomer" | "bindBillingCustomer"
     | "seenBillingEvent" | "billingState" | "billingManaged" | "billingSnapshot" | "recordBillingEvent"]:
     (...args: Parameters<Ledger[K]>) => Promise<ReturnType<Ledger[K]>>;
-};
+} & { pcJoin(command: PcJoinCommand, input: PcJoinInput): Promise<PcJoinOutcome> };

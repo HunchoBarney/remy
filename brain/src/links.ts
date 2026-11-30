@@ -41,7 +41,7 @@ export type Claimed =
 export type MintedLink = { code: string; expires: number } | { error: "no_account" } | { error: "rate_limited"; reset_at?: number };
 
 export class Links {
-  constructor(private readonly sql: Sql, private readonly accounts: Accounts, private readonly devices: DeviceKeys) {
+  constructor(private readonly sql: Sql, private readonly accounts: Accounts, private readonly devices: DeviceKeys, private readonly committing: (install: string) => boolean = () => false) {
     sql.exec("CREATE TABLE IF NOT EXISTS link_codes (code TEXT PRIMARY KEY, home TEXT NOT NULL, by_install TEXT NOT NULL, expires INTEGER NOT NULL, at INTEGER NOT NULL, claimed_by TEXT, kind TEXT, name TEXT, decided TEXT, device_key TEXT, key_sha TEXT)");
   }
 
@@ -68,7 +68,7 @@ export class Links {
    * device allows it, every redeem by the same install with the same key waits, and it's in once allowed. The key is
    * registered only on the Allow, so a join that's denied or expires leaves none behind.
    */
-  async claim(install: string, code: string, device: unknown, key: string | null, now?: number): Promise<Claimed | { status: 401; error: "device_key_required" | "device_proof_invalid" } | undefined> {
+  async claim(install: string, code: string, device: unknown, key: string | null, now?: number): Promise<Claimed | { status: 401; error: "device_key_required" | "device_proof_invalid" } | { status: 503; error: "unavailable" } | undefined> {
     const plain = linkCode(code);
     if (!plain) return undefined;
     const [hash, keySha] = await Promise.all([sha256(plain), key ? sha256(key) : null]);
@@ -77,6 +77,7 @@ export class Links {
     if (blocked) return blocked;
     const row = this.sql.exec("SELECT home, by_install, expires, claimed_by, decided, device_key FROM link_codes WHERE code = ?", hash).toArray()[0];
     if (!row) return undefined;
+    if (this.committing(install)) return { status: 503, error: "unavailable" };
     if (this.accounts.retired(install)) return { status: 410, error: "used_up" };
     const home = row.home as string;
     const bound = this.accounts.home(install);
@@ -117,7 +118,7 @@ export class Links {
     const home = row.home as string;
     if (this.accounts.home(by) !== home) return null;
     const install = row.claimed_by as string;
-    if (this.accounts.relinkRefusal(install)) return null;
+    if (this.committing(install) || this.accounts.relinkRefusal(install)) return null;
     const bound = this.accounts.home(install);
     if (this.accounts.retired(install) || this.accounts.retired(by) || (bound && !bound.startsWith("install:")) || (allowed && !this.devices.register(install, row.device_key as string, now))) {
       this.sql.exec("UPDATE link_codes SET decided = 'denied' WHERE code = ?", link);

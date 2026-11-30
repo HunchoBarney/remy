@@ -5,7 +5,8 @@ import { type DeviceKeys, sentProof } from "./device-keys.ts";
 import { type OwnerPasskeys, removeMessage, rootChallenge, rootMessage } from "./passkeys.ts";
 import { KIND, type Kind } from "./devices.ts";
 import { type JoinAsk, linkCode, type Links } from "./links.ts";
-import { ACCOUNT, bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
+import { fencePCJoins, pcJoin, type PCJoinDeps, type PCJoinOperation } from "./pc-join-api.ts";
+import { ACCOUNT, bearer, type InstallAdmin, type InstallRef, type InstallState, type PCJoinGrant, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
 import { isPlan, type Plan } from "./plans.ts";
 import type { Inbox } from "./inbox.ts";
 import { isHome, type RequestStats, type TurnFilter, type TurnRow, type TurnSummary } from "./requests.ts";
@@ -20,6 +21,8 @@ export interface ApiDeps {
   accounts: Accounts;
   accountStateIP?: (request: Request) => Promise<string>;
   inviteReplacementReceipts?: boolean;
+  pcJoin?: PCJoinDeps;
+  pcJoinEnabled?: boolean;
   /** Each install's device key and challenge (src/device-keys.ts). */
   devices: DeviceKeys;
   /** Each install's approval key, and the nonces it signs (src/approval-keys.ts). */
@@ -38,6 +41,7 @@ export interface ApiDeps {
   signOut?(home: string): Promise<void>;
   /** Closes one install's sockets in its home (4003) after it signed itself out, and drops its push token and tools there. */
   installSignedOut?(home: string, install: string): Promise<void>;
+  removeInstall?(home: string, install: string): Promise<"removed" | "not_found" | "unavailable">;
   /** Whether a Mac may sign itself out (ACCOUNT_SIGN_OUT = "on"); off, the route signs nothing out. */
   signOutEnabled?: boolean;
   /** Has the Directory's alarm finish sign-outs that are still pending (finishSignOut) in a minute. */
@@ -137,6 +141,7 @@ async function relink(deps: ApiDeps, install: string, code: NonNullable<Awaited<
     if (!source) return error(503, "unavailable");
     if (!source.ok || source.revoked || deps.devices.key(code.install) !== null) return error(410, "used_up");
     if (deps.accounts.home(install) || deps.accounts.everSignedIn(install)) return error(409, "already_bound");
+    if (deps.pcJoin?.joins.committing(install)) return error(503, "unavailable");
     const moved = deps.accounts.relink(code.install, install, () => deps.devices.register(install, key));
     if (moved !== "moved") return error(moved === "used_up" ? 410 : 401, moved);
   }
@@ -194,7 +199,7 @@ export async function finishSignOut(deps: ApiDeps, install: string, revoked = fa
 }
 
 /** Drops installs' approval keys, and tells the owner's devices when that locked his home. */
-async function dropApprovals(deps: ApiDeps, installs: string[]): Promise<void> {
+export async function dropApprovals(deps: ApiDeps, installs: string[]): Promise<void> {
   if (deps.approvals.forget(installs)) await notice(deps, OWNER, "Your home's last approval key was removed. Until you trust a device with your dashboard passkey, no new device can approve purchases.");
 }
 
@@ -283,6 +288,13 @@ export async function repairInviteDemotions(deps: ApiDeps, home: string, install
   }
 }
 
+export function pcJoinGrant(deps: ApiDeps, home: string): PCJoinGrant {
+  if (home === OWNER) return { kind: "owner" };
+  if (deps.billingManaged) return { kind: "billing" };
+  const { plan, trialEndsAt } = grantFor(deps, home);
+  return { kind: "member", ...(plan ? { plan } : {}), ...(trialEndsAt != null ? { trialEndsAt } : {}) };
+}
+
 const revoking = new WeakMap<Accounts, Map<string, Promise<"revoked" | "refused" | "unknown">>>();
 
 /**
@@ -353,6 +365,12 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   const { pathname } = new URL(request.url);
   const method = request.method;
   const route = `${method} ${pathname}`;
+  const joining = /^POST \/v1\/account\/join(?:\/(status|cancel|complete))?$/.exec(route);
+  if (joining) {
+    if (!deps.pcJoinEnabled || !deps.pcJoin) return null;
+    const body = await readJSON(request, JSON_BYTES);
+    return body instanceof Response ? body : pcJoin(request, body, (joining[1] ?? "start") as PCJoinOperation, deps.pcJoin);
+  }
   const stateChallenge = route === "POST /v1/account/state/challenge";
   if (route === "GET /v1/account/state" || stateChallenge) {
     return deps.accountStateIP ? accountState(request, deps, deps.accountStateIP, stateChallenge) : null;
@@ -368,6 +386,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   if (justMoved !== null) return json({ error: "moved", at: justMoved }, 410);
   if (status === 401 || status === 403) return error(401, "unknown_install");
   if (status !== 200) return error(503, "unavailable");
+  if (route !== "POST /v1/device/challenge" && deps.pcJoin?.joins.committing(install)) return error(503, "unavailable");
   if (route !== "POST /v1/device/challenge" && route !== "POST /v1/account/redeem" && deps.accounts.pendingRelink(install)) return error(503, "unavailable");
   if ((route === "POST /v1/feedback" || route === "POST /v1/crash-reports") && !deps.accounts.account(install)) return error(403, "no_account");
   switch (route) {
@@ -382,10 +401,18 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       const home = deps.accounts.home(install);
       if (!home || !deps.accounts.account(install)) return error(403, "no_account");
       if (home === OWNER) return error(409, "owner_home");
+      const key = deps.devices.key(install);
       const checked = await deps.devices.check(install, "sign_out", sentProof(request), deps.deviceKeysRequired ?? false);
       if ("refused" in checked) return error(401, checked.refused);
-      if (deps.accounts.home(install) !== home || !deps.accounts.account(install)) return error(403, "no_account");
-      if (!deps.accounts.beginSignOut(install, deps.devices.key(install))) return error(409, "signing_out");
+      const begin = () => {
+        if (deps.devices.key(install) !== key) return error(401, "device_proof_invalid");
+        if (deps.accounts.home(install) !== home || !deps.accounts.account(install)) return error(403, "no_account");
+        return deps.accounts.beginSignOut(install, key) ? true : error(409, "signing_out");
+      };
+      const joins = deps.pcJoin;
+      const started = joins ? await joins.joins.duringChange("install", install, async () =>
+        await fencePCJoins(joins, (ticket) => ticket.issuer === install) ? begin() : undefined) : begin();
+      if (started !== true) return started ?? error(503, "unavailable");
       try {
         await deps.retrySignOuts();
       } catch {
@@ -447,7 +474,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       }
       if (needsRegisteredProof) return error(401, "device_key_required");
       let claimed = false;
-      const claim = () => !key || !fresh || (claimed = deps.devices.register(install, key));
+      const claim = () => !deps.pcJoin?.joins.committing(install) && (!key || !fresh || (claimed = deps.devices.register(install, key)));
       const redeemed = await deps.accounts.redeem(install, code, Date.now(), claim, key);
       if (!("account" in redeemed)) {
         if (redeemed.status === 429) return rateLimited(deps.accountStateIP ? deps.accounts.redeemReset(install, Date.now()) : undefined);
@@ -670,6 +697,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     }
     const issued = await deps.accounts.reissue(id, {
       expected,
+      fence: deps.pcJoin ? () => fencePCJoins(deps.pcJoin!, (ticket) => ticket.home === id) : undefined,
       repair: (holders) => repairInviteDemotions(deps, id, holders),
       schedule: deps.retrySignOuts,
       demote: async (holders) => {
@@ -694,7 +722,10 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
   const revoke = /^\/admin\/accounts\/([^/]+)\/revoke$/.exec(pathname);
   if (method === "POST" && revoke) {
     const id = revoke[1];
-    const intents = deps.accounts.revoke(id);
+    const joins = deps.pcJoin;
+    const intents = joins ? await joins.joins.duringChange("home", id, async () =>
+      await fencePCJoins(joins, (ticket) => ticket.home === id, "withdraw") ? deps.accounts.revoke(id) : undefined) : deps.accounts.revoke(id);
+    if (intents === undefined) return error(502, "keys_unavailable");
     if (!intents) return error(404, "not_found");
     const installs = [...intents.keys()];
     deps.devices.forget(installs);
@@ -840,7 +871,15 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
   const reset = /^\/admin\/installs\/([^/]+)\/device-key\/reset$/.exec(pathname);
   if (method === "POST" && reset) {
     if (!HASH.test(reset[1])) return error(400, "invalid");
-    deps.devices.forget([reset[1]]);
+    if (deps.pcJoin) {
+      const joins = deps.pcJoin;
+      const resetKey = await joins.joins.duringChange("install", reset[1], async () => {
+        if (!(await fencePCJoins(joins, (ticket) => ticket.issuer === reset[1] || ticket.applicant === reset[1]))) return false;
+        deps.devices.forget([reset[1]]);
+        return true;
+      });
+      if (!resetKey) return error(502, "keys_unavailable");
+    } else deps.devices.forget([reset[1]]);
     await dropApprovals(deps, [reset[1]]);
     const home = deps.accounts.home(reset[1]);
     if (home) await Promise.resolve(deps.reverify?.(home, reset[1])).catch(() => console.error(JSON.stringify({ event: "reverify_failed" })));
@@ -851,11 +890,17 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
   if (method === "POST" && unbind) {
     const install = unbind[1];
     if (!HASH.test(install)) return error(400, "invalid");
-    if (!deps.accounts.home(install)) return error(404, "not_found");
-    if (await revokeAll(deps.admission, [install])) return error(502, "keys_unavailable");
-    const home = deps.accounts.unbind(install)!;
-    deps.devices.forget([install]);
-    await dropApprovals(deps, [install]);
+    const home = deps.accounts.home(install);
+    if (!home) return error(404, "not_found");
+    if (deps.removeInstall) {
+      const result = await deps.removeInstall(home, install);
+      if (result !== "removed") return result === "not_found" ? error(404, "not_found") : error(502, "keys_unavailable");
+    } else {
+      if (await revokeAll(deps.admission, [install])) return error(502, "keys_unavailable");
+      deps.accounts.unbind(install);
+      deps.devices.forget([install]);
+      await dropApprovals(deps, [install]);
+    }
     await deps.signOut?.(home);
     return json({ install, home, revoked: true });
   }
@@ -881,6 +926,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     }
     const moved = deps.accounts.relinkRefusal(install);
     if (moved) return error(moved.status === 503 ? 409 : 410, moved.status === 503 ? "relink_pending" : "used_up");
+    if (deps.pcJoin?.joins.committing(install)) return error(409, "join_pending");
     const granted = await deps.accounts.withOwnerGrant(install, async () => {
       if (deps.accounts.home(install) !== bound) return error(409, "already_bound");
       if (!(await setTier(deps, install, { tier: "developer" }))) return error(502, "keys_unavailable");
