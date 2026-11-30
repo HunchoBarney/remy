@@ -1162,6 +1162,14 @@ final class NodeTools {
         let appName = front.localizedName ?? "the app"
         let label = Self.label(of: field)
         let place = label.map { "“\($0)” in \(appName)" } ?? appName
+        let codeKind = CodeSurfaces.kind(of: front.bundleIdentifier, label: label)
+        let priorCommand = codeKind == nil ? nil : CodeSurfaces.pending(in: pid)
+        var typingOutcome: FocusedTyping.Outcome?
+        defer {
+            if codeKind != nil, typingOutcome != .verified {
+                CodeSurfaces.remember(typingOutcome == .unconfirmed ? nil : priorCommand, in: pid)
+            }
+        }
         if let stop = await check("type_text", ["text": .string(text)], label: label, pid: pid, approval: approval) { return stop }
         let hid = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"))
         guard hid != 0 else { return .failed("I couldn't detect keyboard or mouse activity safely, so I didn't type.") }
@@ -1203,7 +1211,7 @@ final class NodeTools {
         guard let window = Self.focusedTypingWindow(pid: pid, frame: Panes.frame(of: axWindow)) else {
             return .failed("I couldn't identify the exact window for \(place), so I didn't type.")
         }
-        let terminal = CodeSurfaces.kind(of: front.bundleIdentifier, label: label) == .terminal
+        let terminal = codeKind == .terminal
         let directSelection = !terminal && native && settable(field, kAXSelectedTextAttribute)
         let keysEnabled = UserDefaults.standard.bool(forKey: FocusedTyping.experimentalKeysPreference)
         if current.map({ CFEqual($0, field) }) != true {
@@ -1331,6 +1339,7 @@ final class NodeTools {
             await Task.detached { try? await Task.sleep(for: .seconds(2)) }.value
             return .interrupted
         }, verify: { await verifies(text) })
+        typingOutcome = result
         var reply: NodeResult
         switch result {
         case .verified: reply = NodeResult(text: "Typed in \(place).", effect: "confirmed")
