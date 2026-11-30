@@ -665,7 +665,7 @@ export class Feed {
     const key = `${item.id}:detail:${item.at}`;
     const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
     if (cached && now - Number(cached.at) < DETAIL_CACHE_MS) return { ...base, ...JSON.parse(String(cached.value)) };
-    const found = await read(run, item, (name, find) => this.remembered(name, find));
+    const found = await read(run, item, (name, find) => this.remembered(item.app, name, find));
     this.sql.exec("DELETE FROM feed_cache WHERE key LIKE ? AND at < ?", "%:detail:%", now - DETAIL_CACHE_MS);
     this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, now, JSON.stringify(found));
     return { ...base, ...found };
@@ -696,7 +696,7 @@ export class Feed {
       try { this.sql.exec("DELETE FROM feed_cache WHERE key LIKE ? AND at <= ?", prefix + "gmail:headers:%", now - GMAIL_HEADER_AGE); }
       catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app, stage: "prune", ...feedFailure(error) })); }
     }
-    const cache = (name: string, find: () => Promise<string>) => this.remembered(prefix + name, find);
+    const cache = (name: string, find: () => Promise<string>) => this.remembered(app, prefix + name, find);
     const promised = extract && SAID[app] ? this.promises.items(app, run, extract, timeZone, cache, prefix).catch((error) => {
       console.error(JSON.stringify({ event: "feed_promises_failed", app, ...feedFailure(error) }));
       return [] as Kept[];
@@ -713,14 +713,14 @@ export class Feed {
         ...item, id: prefix + item.id.slice("gmail:".length), ...(account.multi ? { multi: true as const } : {}),
       })) : undefined;
       const result = Array.isArray(found) ? items : { ...found, items, ...(mail ? { mail } : {}) };
-      this.keepRead(app, key, complete ? now : this.now(), result);
+      this.keepCache(app, key, complete ? now : this.now(), result);
       console.log(JSON.stringify({ event: "feed_read", app, items: items.length, no_snippet: items.filter((item) => !item.snippet).length,
         direct: items.filter((item) => item.title === "Direct message").length, promised: items.filter((item) => item.kind === "promised").length }));
       return result;
     }).catch((error) => {
       console.error(JSON.stringify({ event: "feed_failed", app, stage: "read", ...feedFailure(error) }));
       const failed = { items: [], incomplete: true as const };
-      this.keepRead(app, key, this.now(), failed);
+      this.keepCache(app, key, this.now(), failed);
       return failed;
     }).finally(() => this.reading.delete(key));
     this.reading.set(key, reading);
@@ -729,16 +729,20 @@ export class Feed {
     return Promise.race([reading, new Promise<undefined>((resolve) => setTimeout(resolve, this.wait))]);
   }
 
-  private keepRead(app: string, key: string, at: number, result: AppRead): void {
-    try { this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, at, JSON.stringify(result)); }
+  private keepCache(app: string, key: string, at: number, value: AppRead | string): void {
+    try { this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, at, typeof value === "string" ? value : JSON.stringify(value)); }
     catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app, stage: "write", ...feedFailure(error) })); }
   }
 
-  private async remembered(key: string, find: () => Promise<string>): Promise<string> {
-    const row = this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", key).toArray()[0];
-    if (row) return String(row.value);
+  private async remembered(app: string, key: string, find: () => Promise<string>): Promise<string> {
+    try {
+      const row = this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", key).toArray()[0];
+      if (row) return String(row.value);
+    } catch (error) {
+      console.warn(JSON.stringify({ event: "feed_cache_failed", app, stage: "read", ...feedFailure(error) }));
+    }
     const value = await find();
-    if (value) this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, this.now(), value);
+    if (value) this.keepCache(app, key, this.now(), value);
     return value;
   }
 

@@ -135,6 +135,24 @@ test("a Gmail cache failure cannot make the Home feed lose healthy cards", async
   assert.doesNotMatch(JSON.stringify(events), /sam@example|fixture cache failure/);
 });
 
+test("Gmail keeps a verified card when its metadata cache is unavailable", async (t) => {
+  const sql = memorySql();
+  const exec = sql.exec.bind(sql);
+  sql.exec = (text, ...args) => {
+    if (args[0] === "gmail:headers:m1") throw new Error("fixture cache failure sam@example.test");
+    return exec(text, ...args);
+  };
+  const warn = t.mock.method(console, "warn", () => {});
+  const feed = new Feed(sql, () => {}, () => NOW);
+  const result = await feed.get(["gmail"], async (tool) => DATA[tool]);
+  assert.deepEqual(result.items.map((item) => item.id), ["gmail:m1"]);
+  assert.deepEqual(result.partial, []);
+  assert.deepEqual(warn.mock.calls.map((entry) => JSON.parse(String(entry.arguments[0]))), [
+    { event: "feed_cache_failed", app: "gmail", stage: "read", error_class: "Error" },
+    { event: "feed_cache_failed", app: "gmail", stage: "write", error_class: "Error" },
+  ]);
+});
+
 test("an invalid cached Gmail entry is refreshed without dropping healthy cards", async () => {
   const sql = memorySql();
   const feed = new Feed(sql, () => {}, () => NOW);
