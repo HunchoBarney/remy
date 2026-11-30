@@ -354,7 +354,7 @@ final class NodeTools {
             let guarded = named || beside.map { !Consequence.all(control: $0).isDisjoint(with: Self.tapConsequences) } == true
             return confirm(consequence.question(target: label ?? "", dropping: tool == "drag"), step: Self.pressStep(tool, args, pid: pid, label: label ?? ""), approval: approval,
                            tier: guarded ? .tap : .spoken,
-                           quiet: guarded || ![.send, .call].contains(consequence) || !CuaPolicy.pressTools.contains(tool) || tool == "invoke_menu"
+                           quiet: guarded || !(label ?? "").contains(Self.plainSend) || !CuaPolicy.pressTools.contains(tool) || tool == "invoke_menu"
                                || args["element_token"]?.string.flatMap { labels[$0] } != label)
         case .allow, .needsConfirm, .askFirst: break
         }
@@ -403,6 +403,10 @@ final class NodeTools {
         return NodeResult(ok: false, consent: question, consentToken: token, consentTier: tier.rawValue)
     }
 
+    /// A control label that plainly sends a message, post or call, so his yes to it counts from anywhere. Submit, Share and
+    /// the like say what the control is, not what it sends, so they keep the quiet-room rule.
+    static let plainSend = #/(?i)^\s*(send|send message|send email|send now|reply|reply all|post|forward|tweet|publish|call|facetime)\s*$/#
+
     /// The owner's line (KAR-353, 11-30): a tap only for paying, deleting, and account or security changes. A press
     /// takes the tier of what it does, so window control is never a way round it (JARA-116).
     static let tapConsequences: Set<Consequence> = [.pay, .account, .delete, .permission, .restart]
@@ -423,7 +427,7 @@ final class NodeTools {
         if ["a payment or order", "a sign-in approval", "a delete"].contains(where: question.contains) { return .tap }
         if question.hasPrefix("Press Return to send") || question.hasPrefix("Tap what looks like Send") { return .spoken }
         if question.hasPrefix("Press Return on your iPhone"), question.hasSuffix("showing a post?") { return .spoken }
-        guard let open = question.firstIndex(of: "\u{201C}"), let close = question[open...].firstIndex(of: "\u{201D}") else { return .tap }
+        guard let open = question.firstIndex(of: "\u{201C}"), let close = question.range(of: "\u{201D} on your iPhone")?.lowerBound, open < close else { return .tap }
         let label = String(question[question.index(after: open)..<close])
         if Consequence.all(control: label).isEmpty, !Set(ContactsLookup.words(label)).isDisjoint(with: ["publish", "tweet", "upload"]) { return .spoken }
         return tier(of: label)

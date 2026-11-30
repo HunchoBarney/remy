@@ -430,6 +430,8 @@ struct PhoneTests {
         #expect(NodeTools.phoneTier("Press Return on your iPhone in Instagram, on a screen showing a post?") == .spoken)
         #expect(NodeTools.phoneTier("Tap “Publish” on your iPhone in Medium?") == .spoken)
         #expect(NodeTools.phoneTier("Tap “Send” on your iPhone in Messages, on a screen showing a delete?") == .tap)
+        #expect(NodeTools.phoneTier("Tap “Post “Listing” and Pay $5” on your iPhone in Etsy?") == .tap, "a quote inside the label")
+        #expect(NodeTools.phoneTier("Tap “Post “Listing”” on your iPhone in Etsy?") == .spoken)
         #expect(NodeTools.phoneTier("Tap “Delete” on your iPhone in Photos, on a screen showing a delete?") == .tap)
         #expect(NodeTools.phoneTier("Tap “Send” on your iPhone in Cash App, on a screen showing a payment or order?") == .tap)
         #expect(NodeTools.tier(of: "Remove Post") == .tap)
