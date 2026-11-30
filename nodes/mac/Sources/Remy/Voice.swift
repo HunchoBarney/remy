@@ -674,12 +674,12 @@ final class Voice {
         health.withLock { health in
             if silence { health.recovered(.digitalSilence, at: now) } else { health.restarted(at: now) }
         }
+        microphone.stop()
         if newEngine {
             wakeWord.stop()
             wakeWord = VoskWakeWordDetector()
             hearInput()
         }
-        microphone.stop()
         do {
             try microphone.start()
             try listenForWake()
