@@ -24,7 +24,6 @@ export function FocusBeam({
           setLit(false);
       }}
     >
-      <div className="siri-glow" aria-hidden="true" />
       <BorderBeam
         size="md"
         colorVariant="colorful"

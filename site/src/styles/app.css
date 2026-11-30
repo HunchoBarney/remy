@@ -211,16 +211,12 @@ label {
   content: "\201D";
 }
 
-/* The site's one call to action and the header's button: ink with a soft top
-   light, the same on every page. */
+/* The site's one call to action and the header's button: flat ink with one
+   soft shadow, the same on every page. */
 .h-btn,
 .nav-cta {
-  background: linear-gradient(180deg, #3a3a40, #141416 60%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    0 0 0 1px #0b0b0c,
-    0 1px 2px rgba(0, 0, 0, 0.2),
-    0 8px 20px -8px rgba(20, 20, 40, 0.55);
+  background: #1d1d1f;
+  box-shadow: 0 6px 16px -8px rgba(20, 20, 20, 0.5);
   color: #fff !important;
   transition: transform 160ms var(--ease-out-quint);
 }
@@ -259,6 +255,29 @@ label {
   .h-btn svg,
   .nav-cta {
     transition: none;
+  }
+}
+
+/* Short pages (Support, Leave) mark themselves with data-short-page, and the
+   Pin UI footer then takes its drawn height instead of the whole screen. */
+@media (min-width: 1200px) {
+  :root:has([data-short-page]) .rf-page {
+    --u: min(calc(100vw / 1440), calc(100svh / 772), 1px);
+  }
+  :root:has([data-short-page]) .rf {
+    height: calc(772 * var(--u));
+  }
+}
+:root:has([data-short-page]) .rf-page {
+  height: auto;
+  min-height: 0;
+}
+@media (max-width: 1199px) {
+  :root:has([data-short-page]) .rf {
+    height: auto;
+  }
+  :root:has([data-short-page]) .rf__stage {
+    position: relative;
   }
 }
 

@@ -51,6 +51,8 @@ export type PresenceCardsProps = {
   fill?: boolean;
   /** The collaborators' loops. Off, the cursors arrive and rest at home. */
   autoplay?: boolean;
+  /** The Content card's two lines. */
+  copy?: Record<"title" | "subtitle", string>;
 };
 
 type Pt = [number, number];
@@ -304,6 +306,7 @@ export default function PresenceCards({
   theme = "light",
   fill = false,
   autoplay = true,
+  copy = { title: "Content", subtitle: "Welcome" },
 }: PresenceCardsProps) {
   const uid = useId().replace(/:/g, "");
   const rootRef = useRef<HTMLDivElement>(null);
@@ -349,10 +352,7 @@ export default function PresenceCards({
   /* ── the Content card's state ───────────────────────────────────────── */
   const radiusRef = useRef(RADIUS_REST);
   const [palette, setPalette] = useState(0);
-  const [text, setText] = useState<Record<Field, string>>({
-    title: "Content",
-    subtitle: "Welcome",
-  });
+  const [text, setText] = useState<Record<Field, string>>(copy);
   /* bumped on every commit, so an edited line is remounted rather than reconciled against what the visitor typed */
   const [version, setVersion] = useState(0);
   const [editing, setEditing] = useState<Field | null>(null);
