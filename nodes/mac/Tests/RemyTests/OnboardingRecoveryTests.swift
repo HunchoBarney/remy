@@ -102,6 +102,7 @@ final class OnboardingRecoveryTests: XCTestCase {
         onboarding.voiceChanged(fault)
         XCTAssertEqual(onboarding.voice, fault)
         XCTAssertEqual(Voice.stateAfterLiveClosed(.connectionLost, listening: false), .idle)
+        XCTAssertEqual(Voice.stateAfterLiveClosed(.connectionLost, listening: true, working: true), .thinking)
         XCTAssertEqual(Voice.stateAfterLiveClosed(.closeRequested, listening: true), .idle)
     }
 

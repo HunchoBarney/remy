@@ -8,6 +8,8 @@ import os
 final class BrainLink {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "brain")
     private static let disconnectedMessage = "Remy lost its connection before it could confirm the result. Check what happened before trying again."
+    private static let notSentMessage = "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment."
+    static let receiptsCapability = "request.receipts.v1"
 
     /// Whether a tool call stays out of the request log and the live
     /// thumbnail: every phone call (its screen can hold codes and messages),
@@ -59,6 +61,32 @@ final class BrainLink {
     private(set) var ending: Task<Void, Never>?
     /// Ended runs that stopped on a question to the person, by request id, until his yes starts the run that answers it.
     private var askers: [String: (tools: NodeTools, at: ContinuousClock.Instant)] = [:]
+    /// Requests that never reached a socket, by id: they go out once the next connection has said what it supports,
+    /// or settle as not sent after `holdFor`. Nothing in here was ever seen by the brain, so sending it later is safe.
+    private var held: [String: [String: Any]] = [:]
+    var holdFor: Duration = .seconds(20)
+    /// Whether this connection's `features` arrived, and whether they echoed `receiptsCapability`.
+    private var negotiated = false
+    private var receipts = false
+    /// Requests sent under a receipt (docs/node-protocol.md, "Reconnecting a request without replaying it"), by local id.
+    private var receiptOf: [String: Receipt] = [:]
+    /// Local request ids by the brain's run id for them.
+    private var localOf: [String: String] = [:]
+    /// Tests: takes each frame instead of the socket.
+    var frames: (([String: Any]) -> Void)?
+    /// How long a request the socket dropped under waits for the next connection to say what became of it.
+    var reconcileFor: Duration = .seconds(60)
+
+    /// A request the brain knows by a client UUID. `frame` is the request itself, kept until the brain accepts it;
+    /// `pending` while it waits for this connection's reservation; `lost` while a reconnect asks what became of it.
+    private struct Receipt {
+        let request: String
+        var frame: [String: Any]?
+        var run: String?
+        var pending = true
+        var lost = false
+        var stopping = false
+    }
 
     init(tools: NodeTools) {
         self.tools = tools
@@ -116,10 +144,14 @@ final class BrainLink {
         }
     }
 
-    private func disconnect(message: String, wasActive: Bool = true, closeSocket: Bool = true) {
+    /// `reconnecting`: the link will try again by itself, so requests that never reached the brain stay held, and
+    /// requests under a receipt wait for the next connection to say what became of them instead of settling now.
+    func disconnect(message: String, wasActive: Bool = true, closeSocket: Bool = true, reconnecting: Bool = false) {
         if closeSocket { socket?.cancel(with: .goingAway, reason: nil) }
         socket = nil
         connected = false
+        negotiated = false
+        receipts = false
         for call in calls.values { call.cancel() }
         calls.removeAll()
         answerRelink(.retry)
@@ -127,8 +159,21 @@ final class BrainLink {
         for run in Array(runs.keys) { finish(run, keepQuestion: false) }
         askers.removeAll()
         ended.removeAll()
-        let pending = Array(sentAt.keys)
-        for id in pending { failRequest(id, message: message) }
+        for id in Array(receiptOf.keys) where sentAt[id] == nil { forgetReceipt(id) }
+        for id in Array(sentAt.keys) {
+            if held[id] != nil {
+                if !reconnecting { settle(id, message == Self.disconnectedMessage ? Self.notSentMessage : message) }
+                continue
+            }
+            guard reconnecting, var receipt = receiptOf[id], !receipt.stopping else {
+                settle(id, message)
+                continue
+            }
+            receipt.lost = true
+            receipt.pending = false
+            receiptOf[id] = receipt
+            awaitOutcome(id)
+        }
         if wasActive { onConnected?(false) }
     }
 
@@ -139,7 +184,6 @@ final class BrainLink {
         Self.log.notice("request id=\(id, privacy: .public)")
         RequestLog.shared.write("request", ["id": id, "text": text, "aside_chars": aside.count])
         recordRequest(id)
-        let startedAt = sentAt[id]
         var message: [String: Any] = ["type": "request", "id": id, "text": text, "apps": AppNames.running.compactMap(\.localizedName)]
         message["via"] = speech == nil ? "typed" : "voice"
         if receipt { message["receipt"] = true }
@@ -162,10 +206,7 @@ final class BrainLink {
             message["place"] = MacPlace.shared.cached?.json as Any? ?? NSNull()
             message["time_zone"] = TimeZone.autoupdatingCurrent.identifier
         }
-        send(message) { [weak self] in
-            guard let self, sentAt[id] == startedAt else { return }
-            failRequest(id, message: "Remy can’t connect right now. Try again.")
-        }
+        submit(id, message)
         if local, connected {
             if case .provisional = speech { return }
             MacPlace.shared.requestPermission()
@@ -194,22 +235,143 @@ final class BrainLink {
 
     func recordRequest(_ id: String) { sentAt[id] = .now }
 
-    private func failRequest(_ id: String, message: String) {
+    /// Sends a request once this connection has said what it supports, under a receipt when it echoed
+    /// `receiptsCapability`: reserve a fresh client UUID, and send the request only once that's reserved.
+    func submit(_ id: String, _ message: [String: Any]) {
+        guard connected, negotiated else { return hold(id, message) }
+        let startedAt = sentAt[id]
+        guard receipts else {
+            return send(message) { [weak self] in
+                guard let self, sentAt[id] == startedAt else { return }
+                settle(id, "Remy can’t connect right now. Try again.")
+            }
+        }
+        let request = UUID().uuidString.lowercased()
+        receiptOf[id] = Receipt(request: request, frame: message.merging(["id": request]) { $1 })
+        send(["type": "request.reserve", "request": request])
+    }
+
+    private func hold(_ id: String, _ message: [String: Any]) {
+        held[id] = message
+        let startedAt = sentAt[id]
+        let wait = holdFor
+        Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard let self, held[id] != nil, sentAt[id] == startedAt else { return }
+            settle(id, Self.notSentMessage)
+        }
+    }
+
+    /// Settles a request the socket dropped under with today's warning if the next connection hasn't said what became of it in time.
+    private func awaitOutcome(_ id: String) {
+        let startedAt = sentAt[id]
+        let wait = reconcileFor
+        Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard let self, sentAt[id] == startedAt, receiptOf[id]?.lost == true else { return }
+            settle(id, Self.disconnectedMessage)
+        }
+    }
+
+    /// The new connection's features are in: ask what became of each request the old one dropped,
+    /// and send the requests that never reached a socket.
+    private func resume() {
+        for (id, receipt) in receiptOf where receipt.lost {
+            if receipts { send(["type": "request.status", "request": receipt.request]) } else { settle(id, Self.disconnectedMessage) }
+        }
+        for (id, message) in held {
+            held[id] = nil
+            submit(id, message)
+        }
+    }
+
+    /// The brain's receipt for a request. Only `unsent` sends it again; any other outcome after a reconnect
+    /// is reported as it is, and `unknown` keeps today's warning, since a step may already have gone out.
+    private func received(_ message: JSONValue) {
+        guard let request = message["request"]?.string, let entry = receiptOf.first(where: { $0.value.request == request }) else { return }
+        let id = entry.key
+        var receipt = entry.value
+        guard !receipt.stopping || receipt.run == nil else { return }
+        let state = message["state"]?.string
+        switch state {
+        case "reserved":
+            guard receipt.pending, let frame = receipt.frame else { return }
+            receipt.pending = false
+            receiptOf[id] = receipt
+            send(frame)
+        case "accepted":
+            guard let run = message["run"]?.string, receipt.run == nil else { return }
+            if receipt.frame?["receipt"] as? Bool == true { onHome?(.object(["type": .string("ok"), "id": .string(id)])) }
+            receipt.run = run
+            receipt.frame = nil
+            receiptOf[id] = receipt
+            localOf[run] = id
+        case "unsent":
+            guard receipt.lost, !receipt.stopping else { return }
+            receipt.lost = false
+            receipt.pending = true
+            receiptOf[id] = receipt
+            send(["type": "request.reserve", "request": request])
+        case "completed", "unknown":
+            guard receipt.lost || receipt.run == nil else { return }
+            if receipt.stopping { return settle(id, "Okay, I stopped.", state: "done") }
+            if let run = message["run"]?.string { send(["type": "request.result_ack", "request": request, "run": run]) }
+            switch state == "completed" ? message["outcome"]?.string : nil {
+            case "done": settle(id, "Remy finished that, but its reply was lost when the connection dropped.", state: "done")
+            case "error": settle(id, "Remy couldn’t finish that, and the connection dropped before it could say why.")
+            case "stopped": settle(id, "Remy lost its connection before it did anything, so nothing changed. Ask again when you’re ready.")
+            default: settle(id, receipt.lost ? Self.disconnectedMessage : "Remy couldn’t take that request just now, so it wasn’t sent. Try again in a moment.")
+            }
+        default: break
+        }
+    }
+
+    private func forgetReceipt(_ id: String) {
+        guard let receipt = receiptOf.removeValue(forKey: id) else { return }
+        if let run = receipt.run { localOf[run] = nil }
+    }
+
+    /// Settles a request here, without the brain's reply: it never reached the brain, the connection dropped, or a receipt said how it ended.
+    private func settle(_ id: String, _ message: String, state: String = "error") {
         guard let started = sentAt.removeValue(forKey: id) else { return }
+        held[id] = nil
+        forgetReceipt(id)
         if runs[id] != nil { finish(id, keepQuestion: false) }
         onReplyWithoutHistory?(id)
-        onReply?(id, message, "error", (ContinuousClock.now - started).milliseconds, false, [])
+        onReply?(id, message, state, (ContinuousClock.now - started).milliseconds, false, [])
     }
 
     /// Stops one agent run, or all of them, including requests whose first tool call hasn't arrived yet.
+    /// A request under a receipt stops by its client UUID, which works even from a newer connection; one that
+    /// never reached the brain, or whose connection dropped, settles here as stopped, as the brain's own reply would.
     func stopRun(_ run: String? = nil) {
         let stopping = run.map { Set([$0]) } ?? Set(sentAt.keys).union(runs.keys)
         for id in stopping { finish(id, keepQuestion: false) }
+        var local: [String] = []
+        for id in stopping {
+            if held.removeValue(forKey: id) != nil {
+                local.append(id)
+            } else if var receipt = receiptOf[id] {
+                receipt.stopping = true
+                receipt.frame = nil
+                receiptOf[id] = receipt
+                send(["type": "request.stop", "request": receipt.request])
+                if receipt.lost { local.append(id) }
+            }
+        }
+        if !local.isEmpty {
+            Task { [weak self] in for id in local { self?.settle(id, "Okay, I stopped.", state: "done") } }
+        }
+        if let run, held[run] == nil, receiptOf[run] != nil || local.contains(run) { return }
         send(["type": "stop"].merging(run.map { ["run": $0] } ?? [:]) { $1 })
     }
 
-    /// A Home window request for the brain, on this same socket.
-    func forward(_ message: [String: Any], failed: @escaping () -> Void) { send(message, failed: failed) }
+    /// A Home window request for the brain, on this same socket. A run Home names goes by the brain's id for it.
+    func forward(_ message: [String: Any], failed: @escaping () -> Void) {
+        var message = message
+        if let run = message["run"] as? String, let server = receiptOf[run]?.run { message["run"] = server }
+        send(message, failed: failed)
+    }
 
     private func connect(_ generation: Int) async {
         while isCurrent(generation) {
@@ -229,7 +391,8 @@ final class BrainLink {
                 let tv = TVSettings(.standard)
                 var hello: [String: Any] = ["type": "hello", "device": "mac", "remote_requester": true, "tools": tools, "time_zone": TimeZone.current.identifier,
                                             "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
-                                            "tv": tv.enabled, "tv_paired": tv.host != nil || tv.service != nil]
+                                            "tv": tv.enabled, "tv_paired": tv.host != nil || tv.service != nil,
+                                            "capabilities": [Self.receiptsCapability]]
                 if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
                 send(hello)
                 let ponged = OSAllocatedUnfairLock(initialState: true)
@@ -260,7 +423,7 @@ final class BrainLink {
                 }
             }
             guard isCurrent(generation) else { return }
-            disconnect(message: Self.disconnectedMessage)
+            disconnect(message: Self.disconnectedMessage, reconnecting: true)
             do { try await Task.sleep(for: .seconds(backoff)) } catch { return }
             backoff = min(backoff * 2, 30)
         }
@@ -286,6 +449,11 @@ final class BrainLink {
     }
 
     func handle(_ message: JSONValue) {
+        var message = message
+        if case .object(var fields) = message, !localOf.isEmpty {
+            for key in ["id", "run"] { if let run = fields[key]?.string, let id = localOf[run] { fields[key] = .string(id) } }
+            message = .object(fields)
+        }
         switch message["type"]?.string {
         case "ready":
             backoff = 1
@@ -324,8 +492,12 @@ final class BrainLink {
             default: break
             }
         case "reply":
-            guard let id = message["id"]?.string else { return }
+            guard let id = message["id"]?.string, !id.hasPrefix("rr_") else { return }
             acting = nil
+            if message["state"]?.string != "confirm", let receipt = receiptOf[id] {
+                if let run = receipt.run { send(["type": "request.result_ack", "request": receipt.request, "run": run]) }
+                forgetReceipt(id)
+            }
             let total = sentAt.removeValue(forKey: id).map { (ContinuousClock.now - $0).milliseconds } ?? 0
             Self.log.notice("reply id=\(id, privacy: .public) state=\(message["state"]?.string ?? "", privacy: .public) brain_ms=\(message["ms"]?.integer ?? 0, privacy: .public) round_trip_ms=\(total, privacy: .public)")
             let quiet = message["private"]?.bool == true || message["location_context"]?.bool == true
@@ -339,6 +511,7 @@ final class BrainLink {
         case "ended":
             guard let id = message["id"]?.string else { return }
             sentAt[id] = nil
+            forgetReceipt(id)
             finish(id)
             onRunEnded?(id)
         case "device.relink":
@@ -351,8 +524,14 @@ final class BrainLink {
                 }
             }
         case "features":
-            onFeatures?((message["types"]?.array ?? []).compactMap(\.string))
+            let types = (message["types"]?.array ?? []).compactMap(\.string)
+            negotiated = true
+            receipts = types.contains(Self.receiptsCapability)
+            onFeatures?(types)
             onHome?(message)
+            resume()
+        case "request.receipt":
+            received(message)
         case "confirm.cleared":
             if message["outcome"]?.string != "yes" { LocalConsent.shared.clear() }
             onHome?(message)
@@ -408,6 +587,7 @@ final class BrainLink {
     }
 
     private func send(_ object: [String: Any], failed: (() -> Void)? = nil) {
+        if let frames { return frames(object) }
         guard let socket, let data = try? JSONSerialization.data(withJSONObject: object),
               let text = String(data: data, encoding: .utf8) else {
             failed?()
