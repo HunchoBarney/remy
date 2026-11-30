@@ -10,7 +10,7 @@
 ### Known limits
 
 - Verified typing and opening Remy's own views need the matching brain updates. Both still need an end-to-end check in the signed Mac app. (#328, #329, #330)
-- “Hey Remy” can still fail to wake Remy. Open Home to type a request or use **Talk to Remy** for that turn. (KAR-395)
+- After room noise, Remy may briefly restart the microphone; a wake said during that restart can be missed. (KAR-429)
 - We haven't yet checked how often you'll be asked in normal use, whether minimize confirms the result in an Electron app, or a real Messages send from a signed build. (#297, KAR-417)
 - In a multi-step request, Remy doesn't yet recheck every button after earlier steps change the screen. Review sensitive actions in the app. (#297, KAR-397)
 - Unclear or delayed voice transcripts can still affect which confirmation is recognized. A Messages send can fail if the app refuses the selected chat and Remy can't read the message field. “Type this” can still miss if focus changes at the last moment. (#297, KAR-397)
