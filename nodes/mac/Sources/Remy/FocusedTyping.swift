@@ -34,8 +34,8 @@ enum FocusedTyping {
 
     @MainActor
     static func deliver(
-        tryAX: Bool, ax: () -> Attempt, fallback: () async -> Attempt,
-        verify: () async -> Bool
+        tryAX: Bool, ax: @MainActor () -> Attempt, fallback: @MainActor () async -> Attempt,
+        verify: @MainActor () async -> Bool
     ) async -> Outcome {
         var attempt = tryAX ? ax() : .refused
         if attempt == .refused { attempt = await fallback() }
@@ -62,7 +62,8 @@ enum FocusedTyping {
 
     @MainActor
     static func sendKeys(
-        _ text: String, canSend: () -> Bool, post: (String) -> Bool, confirmPrefix: (String) async -> Bool
+        _ text: String, canSend: @MainActor () -> Bool, post: @MainActor (String) -> Bool,
+        confirmPrefix: @MainActor (String) async -> Bool
     ) async -> Attempt {
         guard !text.isEmpty, text.allSatisfy({ $0.utf16.count <= 16 }) else { return .unavailable }
         var prefix = ""
