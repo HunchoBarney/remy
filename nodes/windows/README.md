@@ -73,6 +73,18 @@ Each run gets cua-driver's arrow (the same artwork and palette nodes/mac uses: s
 
 ## Build a signed installer
 
+Use the next patch version for every Windows build that goes to testers. Set the
+version in `pyproject.toml` and `uv.lock`, then move the relevant notes from
+**Unreleased** in [CHANGELOG.md](CHANGELOG.md) to a dated heading such as
+`## 0.1.4 - YYYY-MM-DD`, with the planned tag `win-v0.1.4`. Commit those changes
+before running the default beta build. It requires a clean checkout and checks
+the version tag locally and on `origin`.
+
+After a successful build, use the printed commands to create and push the annotated
+tag before sharing the installer. Never move a tag or replace a shared installer
+with different bytes; use the next patch version instead. Use `-Channel dev` for
+local-only experiments.
+
 Once KAR-326 is ready, Karanvir needs a public-trust certificate profile and the **Artifact Signing Certificate Profile Signer** role. Install the [Microsoft Artifact Signing client tools](https://learn.microsoft.com/en-us/azure/artifact-signing/how-to-signing-integrations) and their prerequisites, put the matching Windows SDK `signtool.exe` on PATH, and sign in with `az login` in the owner session. SignTool uses Microsoft's dlib and Azure's credential chain, so the build never takes credentials. From `nodes/windows` in PowerShell, run:
 
 ```powershell
