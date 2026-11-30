@@ -8,8 +8,9 @@ once the owner has a Team ID, a Developer ID certificate and a notary profile.
 flowchart LR
     bump["bump-version.sh<br/>version, build, notes"] --> dmg["make dmg<br/>hardened app + create-dmg"]
     dmg --> notarize["notarize.sh<br/>no-op without a Team ID"]
-    notarize --> publish["make publish-update<br/>EdDSA-sign DMG and appcast"]
-    publish --> r2[("R2 remy-updates<br/>appcast.xml + Remy-&lt;version&gt;-&lt;build&gt;.dmg")]
+    notarize --> publish["make publish-update<br/>upload the DMG"]
+    publish --> sign["Publish update workflow<br/>EdDSA-sign DMG and appcast"]
+    sign --> r2[("R2 remy-updates<br/>appcast.xml + Remy-&lt;version&gt;-&lt;build&gt;.dmg")]
     r2 --> pages["Pages remy-updates<br/>remy-updates.pages.dev"]
     pages --> app["Remy: Sparkle checks daily<br/>and on Check for Updates…"]
 ```
@@ -31,17 +32,35 @@ flowchart LR
 3. Tag the exact commit you built as `mac-vX.Y.Z` and push the tag before
    sharing it. `make install` runs the same preflight for a new owner build.
    Use `make app` for development builds you won't share or install for the owner.
-4. `make publish-update` signs the DMG and the appcast with the EdDSA key,
-   uploads the DMG to R2, checks the public URL serves every byte, uploads
-   the signed appcast, and deletes archives the appcast no longer lists (it
-   keeps 5). The key comes from the login Keychain through
-   `generate_keys` and must match `SUPublicEDKey`. It builds only on a live appcast whose signature
-   verifies with that key, and `generate_keys` and `sign_update` are
-   checked against pinned SHA-256s right before use. The upload uses the R2
-   API token when it's in the Keychain, otherwise the wrangler pinned in
-   `scripts/release/wrangler/pnpm-lock.yaml` with this Mac's Cloudflare
-   login (up to 300 MiB). `scripts/release/test-release-scripts.sh` checks
-   these guards with throwaway keys.
+4. After the signing-only migration below, `make publish-update` checks the DMG against Info.plist, uploads it to
+   R2 as `Remy-<version>-<build>.dmg`, checks the public URL serves every
+   byte, and prints its SHA-256. Nothing lists the archive yet. The upload
+   uses the R2 API token when it's in the Keychain, otherwise the wrangler
+   pinned in `scripts/release/wrangler/pnpm-lock.yaml` (installed fresh
+   each run, install scripts off) with this Mac's Cloudflare login (up to
+   300 MiB).
+5. In GitHub → HunchoBarney/remy-release
+   → Actions → **Publish update** → Run workflow on `main` with that
+   SHA-256. The workflow (`release-repo/publish-update.yml`, copied into
+   that signing-only repository, and `scripts/release/sign-update.sh`) is
+   the only place the EdDSA private key is used, and checks out this
+   repository at main. First it opens an issue
+   that mentions the owner with the version, build, SHA-256 and run link,
+   and waits 30 minutes (`DELAY_MINUTES`): cancel the run there if you
+   didn't start it. The sign job then checks every repo file it runs
+   against SHA-256s kept in the workflow, downloads the archive, checks its
+   SHA-256 and the app inside, checks the key matches `SUPublicEDKey`,
+   signs the DMG, and adds it to the live appcast only if that feed's
+   signature verifies with the key and its newest build is this build minus
+   one (the `previous_build` input overrides that; a missing feed is
+   refused). The key reaches `sign_update`, run from a fresh copy checked
+   against its pinned SHA-256, on stdin only, and no other process inherits
+   it. A separate publish job, on another runner with only the Cloudflare
+   token, uploads the signed appcast, deletes archives it no longer lists
+   (it keeps 5) and checks the live feed is the one signed. Changing a
+   pinned script means updating its SHA-256 in the workflow too.
+   `scripts/release/test-release-scripts.sh` checks these guards with
+   throwaway keys and a throwaway DMG.
 
 Before installing a hardened build, run its self-check. It never asks for a
 permission and prints counts only:
@@ -65,10 +84,10 @@ lists, so download links never change. `scripts/release/deploy-site.sh`
 deploys `site/` when it changes; releases only touch the bucket.
 
 `SUFeedURL` is baked into every build, so it stays
-`https://remy-updates.pages.dev/appcast.xml` for good. When the domain is
-bought, add it to the Pages project (Pages → remy-updates → Custom domains)
-and point download links at `https://<domain>/Remy.dmg`. Nothing in the app
-changes, and builds already out keep updating from pages.dev. The bucket's
+`https://remy-updates.pages.dev/appcast.xml` for good. `updates.heyremy.net`
+is a custom domain on the same Pages project, so download links use
+`https://updates.heyremy.net/Remy.dmg`. Nothing in the app changes, and
+builds keep updating from pages.dev. The bucket's
 r2.dev URL is no longer used.
 
 ## Owner steps
@@ -77,15 +96,58 @@ r2.dev URL is no longer used.
 
 - **The update key.** Done on 2026-11-25: `scripts/release/sparkle-keys.sh`
   made Remy's EdDSA key (login Keychain, account `remy`) and wrote the
-  public half to Info.plist's `SUPublicEDKey`. Its offline backup was
-  exported to `~/Remy-Sparkle-Key-Backup/remy-sparkle-private-key.txt`:
-  move it into a password manager or onto an offline drive, then delete the
-  folder. Every update and appcast must be signed with this key
+  public half to Info.plist's `SUPublicEDKey`. Its backup was exported to
+  `~/Remy-Sparkle-Key-Backup/remy-sparkle-private-key.txt`. Every update and appcast must be signed with this key
   (`SURequireSignedFeed`), so losing it strands installed copies until
-  people download Remy again. The key is to leave this Mac (where agents
-  run, and where `generate_keys` exports it without a prompt) for an
-  owner-approved signing workflow (KAR-250); until that exists, publishing
-  still reads it from the login Keychain.
+  people download Remy again.
+- **Move the update key to GitHub (once, KAR-250).** Signing happens
+  only in the Publish update workflow, so the key leaves this Mac, where
+  agents run and `generate_keys` exports it without a prompt. That only
+  helps once nothing agents hold can change the workflow, so **don't add
+  `SPARKLE_ED_PRIVATE_KEY` until both of these are done:**
+  - KAR-270: drop the `workflow` scope from this Mac's GitHub CLI login
+    (`gh auth refresh -h github.com --remove-scopes workflow`) and edit
+    workflows only on github.com.
+  - The signing workflow lives where no app agents use can write
+    workflows. The Capy GitHub App has Workflows: write and acts as you,
+    so it runs from its own repository, HunchoBarney/remy-release, that the
+    Capy App isn't installed on.
+
+  Then, on github.com in your browser:
+  1. Create the private repository HunchoBarney/remy-release, with Issues
+     on, and add `release-repo/publish-update.yml` from this repository's
+     main as its `.github/workflows/publish-update.yml`.
+  2. GitHub → Settings → Applications → Capy → Configure → Only select
+     repositories, leaving remy-release out.
+  3. Settings → Developer settings → Fine-grained tokens → Generate:
+     repository access HunchoBarney/remy only, Contents: Read-only. Add it
+     to remy-release as the repository secret `REMY_READ_TOKEN`.
+  4. Add `SPARKLE_ED_PRIVATE_KEY` to remy-release (Settings → Secrets and
+     variables → Actions), with the contents of the backup file (one base64
+     line).
+  5. Cloudflare → My Profile → API Tokens → Create Token → Custom, with
+     Account → Workers R2 Storage → Edit on this account only. Add it to
+     remy-release as `CLOUDFLARE_API_TOKEN`.
+  6. GitHub → Settings → Notifications: make sure @mentions reach you by
+     email or push, since that is how the alert issue reaches you.
+  7. Keep exactly one offline copy of the key (password manager or offline
+     drive) and delete `~/Remy-Sparkle-Key-Backup`.
+  8. After the first update the workflow signs installs on a beta Mac,
+     delete the Keychain item: Keychain Access → login → search
+     `sparkle-project.org` (account `remy`) → Delete.
+
+  The workflow pins every file it runs from this repository, so a change
+  to one of them means updating its SHA-256 in remy-release's copy too,
+  by hand on github.com.
+
+  What's left once that's done: anything that can dispatch the workflow
+  and write the R2 bucket can get a DMG signed, which the alert issue and
+  the 30-minute wait leave you time to cancel, and an agent driving this
+  Mac's signed-in browser could still edit the workflow on github.com. On a
+  private repository on GitHub Free, branch protection, environments and
+  CODEOWNERS aren't enforced. Before then, adding the secret is worse than
+  the Keychain: a stolen GitHub token or Capy App credential could read it
+  from anywhere.
 - **The signing certificate.** Until the Developer ID build, every beta
   build must be signed by the same self-signed "Jev Voice Local Dev"
   certificate (valid to 2036), or testers lose their permissions on the next
