@@ -139,12 +139,14 @@ type CloudHold = { step: RemoteStep & RemoteFields; requester: WebSocket; run: s
 
 const trustedSpeech = (message: { quiet?: unknown; final?: unknown }) => message.quiet === true && message.final === true;
 const LEGACY_SCREEN_SEND = /^(?:Pressing|Dropping that on) “[^”\r\n]+” sends this to other people\. Send it\? Say “yes, send it”, or “not yet”\.$/u;
+const LEGACY_KEY_SEND = /^That key in (?:“[^”\r\n]+”|this field) could submit it, and “Send” is right there\. Do you want me to press it\? Say “yes”, or “not yet”\.$/u;
 const spokenApproval = (action: AppAction | undefined, tier?: NodeResult["consent_tier"], prompt?: string): boolean => {
   if (!action) return false;
   if (action.tool === REMY_MAC) {
     if (tier !== undefined) return tier === "spoken";
     const { tool, args } = action.arguments as { tool: string; args: Record<string, unknown> };
-    return tool === "messages_send" || tool === "mail_send" || (!!prompt && screenWrite(tool, args) && LEGACY_SCREEN_SEND.test(prompt));
+    return tool === "messages_send" || tool === "mail_send" || (!!prompt && screenWrite(tool, args)
+      && (LEGACY_SCREEN_SEND.test(prompt) || (tool === "press_key" && /^(?:return|enter)$/i.test(String(args.key ?? "")) && LEGACY_KEY_SEND.test(prompt))));
   }
   if (action.tool !== REMY_BULK) return spokenEffect(action.tool, action.arguments);
   const bulk = action.arguments as unknown as Bulk;
@@ -4408,7 +4410,7 @@ export class Home extends DurableObject<Env> {
         clock(new Date(), timeZone),
       ].filter(Boolean).join("\n\n");
       if (chosenRecipient && recipient) {
-        const result = await turn.call("messages_send", { ...recipient.args, chat: chosenRecipient }, `Messaging ${chosenRecipient}`);
+        const result = await turn.call("messages_send", { ...recipient.args, chat: chosenRecipient }, `Messaging ${chosenRecipient}`, link, recipient.final);
         reply = result.ok ? result.text ?? "Sent." : result.error ?? "Messages didn't send it.";
         if (!result.ok && !turn.recipient) state = "error";
       } else if (replay && asked?.tool === REMY_MAC && turn.pending) {
@@ -4584,7 +4586,7 @@ export class Home extends DurableObject<Env> {
         const body = parts?.[1] ?? fresh?.[2] ?? args.text;
         if (typeof body === "string") reminder = `Text to ${who}: “${body}”. Tap Approve on the Mac to send it.`;
       }
-      confirm.mac = { request: replay?.mac?.request ?? text, reminder: turn.private ? masked(reminder) : reminder,
+      confirm.mac = { request: replay?.mac?.request ?? (chosenRecipient && recipient ? recipient.request : text), reminder: turn.private ? masked(reminder) : reminder,
         reminded: (!!replay && !turn.releasedMac) || turn.consentTier === "tap", tier: turn.consentTier, mailScope };
       confirm.answers = replay?.answers;
       if (confirm.mac.reminded) reply = confirm.mac.reminder;

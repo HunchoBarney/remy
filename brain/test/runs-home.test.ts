@@ -431,6 +431,43 @@ test("KAR-353: a legacy AX Send prompt accepts quiet final yes, but other effect
   }
 });
 
+for (const [version, target, accepted] of [
+  ["0.1.2", "Send", true], ["0.1.3", "Send", true], ["0.1.3", "Pay", false], ["0.1.3", "Delete", false], ["0.1.3", undefined, false],
+] as const) test(`KAR-353: Mac ${version} keyboard confirmation for ${target ?? "an unknown submit"} ${accepted ? "takes spoken yes" : "stays tap-only"}`, async () => {
+  const beside = target ? `“${target}” is right there` : "I couldn't check what it would submit";
+  const prompt = `That key in “Message” could submit it, and ${beside}. Do you want me to press it? Say “yes”, or “not yet”.`;
+  const args = { key: "Return", pid: 1, window_id: 2 };
+  const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => n === 1 ? toolCall(n, "press_key", args) : modelSays("Sent."));
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    const result = frame.args.approval === "legacy-key-1" ? { ok: true, text: "Sent.", effect: "confirmed" }
+      : { ok: false, consent: prompt, consent_token: `legacy-key-${calls.length}` };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+  };
+  try {
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "hello", device: "mac", tools: [
+      { name: "press_key", description: "Press a key", input_schema: { type: "object" } },
+    ] }));
+    await say("key-ask", "Send the draft", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "key-ask"));
+    await say("key-yes", "Yes, go ahead", "voice", { final: true, quiet: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "key-yes"));
+    assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
+    assert.equal(calls.length, accepted ? 2 : 1);
+    if (accepted) {
+      assert.deepEqual(calls[1].args, { ...args, approved: prompt, approval: "legacy-key-1" });
+      assert.equal(replies(sent).at(-1).text, "Sent.");
+    }
+  } finally {
+    await done();
+  }
+});
+
 test("KAR-353: an unaccepted spoken yes keeps one Messages confirm and says Tap Approve once", async () => {
   const question = "Send “I'm running late.” to Amrit, one-on-one, in Messages?";
   const reminder = "Text to Amrit: “I'm running late.”. Tap Approve on the Mac to send it.";
@@ -747,14 +784,17 @@ test("KAR-353: a read-derived send holds its text for an exact recipient clarifi
   }
 });
 
-test("KAR-353: a spoken yes sends once and continues the rest of the original request", async () => {
-  const original = "Text Sam hello, then add milk to my reminders";
+for (const clarified of [false, true]) test(`KAR-353: spoken yes sends once and continues the original plan ${clarified ? "after clarifying the recipient" : "with a known contact"}`, async () => {
+  const first = clarified ? "Alex" : "Sam";
+  const chosen = clarified ? "Alex Rivera" : "Sam";
+  const original = `Text ${first} hello, then add milk to my reminders`;
   const { home, ws, sent, say, settle, done } = scriptedMac((body, n) => {
     const input = JSON.stringify(body.input);
-    if (n === 1) return toolCall(n, "messages", { action: "send", chat: "Sam", text: "hello" });
-    assert.ok(input.includes(original));
+    if (n === 1) return toolCall(n, "messages", { action: "send", chat: first, text: "hello" });
+    const users = body.input.filter((item: any) => item.role === "user");
+    assert.equal(users.at(-2).content[0].text, original);
     assert.match(input, /approved messages_send step already completed/);
-    if (n === 2) return toolCall(n, "messages", { text: "hello", chat: "Sam", action: "send" });
+    if (n === 2) return toolCall(n, "messages", { text: "hello", chat: chosen, action: "send" });
     return toolCall(n, "reminders", { action: "add", title: "milk", final: true });
   });
   const send = ws.send;
@@ -766,16 +806,23 @@ test("KAR-353: a spoken yes sends once and continues the rest of the original re
     calls.push(frame);
     const result = frame.tool === "add_reminder" ? { ok: true, text: "Added milk." }
       : frame.args.approval === "send-first" ? { ok: true, text: "Sent." }
-        : { ok: false, consent: "Send “hello” to Sam?", consent_token: "send-first", consent_tier: "spoken" };
+        : clarified && frame.args.chat === first ? { ok: false, error: "Which one: Alex Kim or Alex Rivera?" }
+          : { ok: false, consent: `Send “hello” to ${chosen}?`, consent_token: "send-first", consent_tier: "spoken" };
     queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
   };
   try {
     await say("multi", original, "voice", { final: true });
     await settle(() => replies(sent).some((reply) => reply.id === "multi"));
+    if (clarified) {
+      assert.equal(replies(sent).at(-1).text, "Which one: Alex Kim or Alex Rivera?");
+      await say("pick", chosen, "voice", { final: true });
+      await settle(() => replies(sent).some((reply) => reply.id === "pick"));
+    }
     await say("multi-yes", "Yes, go ahead", "voice", { final: true, quiet: false });
     await settle(() => replies(sent).some((reply) => reply.id === "multi-yes"));
-    assert.deepEqual(calls.map((frame) => [frame.tool, frame.args.approval]), [
-      ["messages_send", undefined], ["messages_send", "send-first"], ["add_reminder", undefined],
+    assert.deepEqual(calls.map((frame) => [frame.tool, frame.args.chat, frame.args.approval]), [
+      ...(clarified ? [["messages_send", first, undefined]] : []),
+      ["messages_send", chosen, undefined], ["messages_send", chosen, "send-first"], ["add_reminder", undefined, undefined],
     ]);
     assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
     assert.equal(replies(sent).at(-1).text, "Added milk.");

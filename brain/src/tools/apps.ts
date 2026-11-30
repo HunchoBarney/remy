@@ -184,7 +184,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
         }
         const app = await apps.appOf(action.tool);
         if (!app) return "Run takes a tool name from find.";
-        if (asksFirst(action.tool, action.arguments)) {
+        if ((mail && action.tool === "GOOGLECALENDAR_CREATE_EVENT") || asksFirst(action.tool, action.arguments)) {
           if (tooLarge(action.arguments)) return "That change has more in it than I can read out to him, so it can't run. Split it into smaller changes.";
           turn.consent = question(action, app);
           turn.consentAction = action;

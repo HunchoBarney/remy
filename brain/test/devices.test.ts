@@ -719,6 +719,44 @@ test("KAR-353: a final Mac-local voice yes can approve a cloud send without quie
   assert.match(outputs(bodies.at(-1)).get("y1")!, /Cloud apps aren't available/);
 });
 
+test("KAR-353: a spoken yes posts one Discord message through the connector", async () => {
+  const tool = "DISCORDBOT_CREATE_MESSAGE";
+  const args = { channel_id: "fixture-channel", content: "hello" };
+  const original = globalThis.fetch;
+  const executed: unknown[] = [];
+  globalThis.fetch = (async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/tool_router/session")) return Response.json({ session_id: "fixture-session" }, { status: 201 });
+    if (path.includes("/toolkits")) return Response.json({ items: [{ slug: "discordbot", name: "Discord", connected_account: { id: "fixture-connection" } }] });
+    if (path.endsWith(`/tools/${tool}`)) return Response.json({ toolkit: { slug: "discordbot", name: "Discord" } });
+    if (path.endsWith("/execute")) {
+      executed.push(JSON.parse(String(init?.body)));
+      return Response.json({ result_type: "completed", data: { id: "fixture-message" } });
+    }
+    assert.fail(`unexpected test fetch: ${path}`);
+  }) as typeof fetch;
+  try {
+    const { tell, settled, connect, directory } = home((body) => {
+      if (outputs(body).has("approved")) return [say("Posted.")];
+      if (JSON.stringify(body.input.at(-1)).includes("Yes, go ahead")) return [call("approved", "confirm_pending", {})];
+      return [call("post", "apps", { action: "run", tool, arguments: args })];
+    }, { COMPOSIO_API_KEY: "test-composio" });
+    directory.callsTake = async () => ({ granted: 30 });
+    const mac = await connect("discord-mac", { device: MAC }, 1);
+    mac.serializeAttachment({ ...mac.deserializeAttachment(), keyed: true });
+    await tell(mac, { type: "request", id: "discord-post", text: "Post hello in my Discord channel", via: "voice", quiet: true, final: true });
+    await settled();
+    assert.equal(mac.sent.filter((message) => message.type === "confirm").length, 1);
+    assert.deepEqual(executed, []);
+    await tell(mac, { type: "request", id: "discord-yes", text: "Yes, go ahead", via: "voice", quiet: true, final: true });
+    await settled();
+    assert.deepEqual(executed, [{ tool_slug: tool, arguments: args }]);
+    assert.equal(replies(mac).at(-1).text, "Posted.");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test("KAR-353: Slack edits, cloud deletion, account changes and grouped cancellation don't take a spoken yes", async () => {
   const { instance, tell, settled, connect, bodies } = home(() => [say("No action.")]);
   const mac = await connect("mac-1", { device: MAC }, 1);

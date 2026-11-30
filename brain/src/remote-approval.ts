@@ -138,7 +138,8 @@ export function tapEffect(tool: string, args: Record<string, unknown>): boolean 
 
 export function spokenEffect(tool: string, args: Record<string, unknown>): boolean {
   const name = slug(tool);
-  return cloudLabel(tool) === "send" && SPOKEN_EFFECT.test(name) && !EDIT_EFFECT.test(name) && !tapEffect(tool, args);
+  return cloudLabel(tool) === "send" && (SPOKEN_EFFECT.test(name) || name === "DISCORDBOT_CREATE_MESSAGE")
+    && !EDIT_EFFECT.test(name) && !tapEffect(tool, args);
 }
 
 export function remoteSpoken(step: RemoteStep): boolean {

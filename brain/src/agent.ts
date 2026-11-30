@@ -166,7 +166,7 @@ export class Turn {
   uncertain = false;
   unconfirmed?: string;
   releasedMac?: { action: AppAction; result: NodeResult };
-  recipient?: { args: Record<string, unknown>; question: string };
+  recipient?: { args: Record<string, unknown>; question: string; final?: boolean };
   canDispatch?: () => boolean;
   /** Remy asked the person, in the last few minutes, to confirm forgetting everything. */
   forgetAllAsked = false;
@@ -275,7 +275,7 @@ export class Turn {
       throw new Error("needs consent");
     }
     if (tool === "messages_send" && !result.ok && !result.unsure && /^Which one: .+\?$/s.test(result.error ?? "")) {
-      this.recipient = { args, question: result.error! };
+      this.recipient = { args, question: result.error!, ...(final ? { final } : {}) };
       this.finalText = result.error;
     }
     const consented = this.approved !== undefined && gated(tool, args);
