@@ -179,6 +179,9 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
             repair_asked = False
             resume_link = yes and for_link
             if yes:
+                if voice is not None:
+                    voice.stop_turn()
+                surface.set_voice_answer(None)
                 loop.call_soon_threadsafe(forget)
 
         surface.ask_confirm("local-account-repair", question, "This PC", answer)
@@ -186,6 +189,9 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
     def choose_brain(url: str) -> None:
         if url not in config.brain_choices().values() or not config.developer_build():
             return
+        if voice is not None:
+            voice.stop_turn()
+        surface.set_voice_answer(None)
 
         def switch() -> None:
             nonlocal repair_code, continue_code, resume_link
@@ -223,22 +229,24 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
     home.autostart_toggled.connect(toggle_autostart)
 
     def save_listening(on: bool) -> bool:
-        try:
-            preferences.set_listening(on)
-        except OSError as error:
-            log.warning("voice preference not saved: %s", type(error).__name__)
-            surface.notice("Remy isn't listening. Windows couldn't save this change; it may not stick after restart.")
-            return False
+        preferences.set_listening(on)
         return on
 
     voice = None
-    try:
-        from .voice import run as voice_run
 
-        voice = voice_run.start(loop, node, surface, lambda: get_token(register=False),
-                                enabled=preferences.listening(), save_enabled=save_listening)
-    except Exception as error:
-        log.warning("voice off: %s", type(error).__name__)
+    def start_voice() -> None:
+        nonlocal voice
+        if voice is not None:
+            return
+        try:
+            from .voice import run as voice_run
+            voice = voice_run.start(loop, node, surface, lambda: get_token(register=False),
+                                    enabled=preferences.listening(), save_enabled=save_listening)
+        except Exception as error:
+            log.warning("voice off: %s", type(error).__name__)
+            from .voice.recovery import WIRING
+            surface.set_voice_recovery(WIRING, surface.repair_voice)
+    start_voice()
 
     def restart_update(update: updates.Update) -> None:
         if update.prepared is None or exe is None:

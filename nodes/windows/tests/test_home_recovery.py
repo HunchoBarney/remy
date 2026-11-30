@@ -109,6 +109,28 @@ def test_home_displays_unsaved_autostart_without_triggering_another_write(home):
     assert toggled == [False]
 
 
+def test_sources_are_separate_from_restart_and_cleared_with_the_voice_answer(home, monkeypatch):
+    from PySide6.QtCore import QDateTime
+    from PySide6.QtGui import QDesktopServices
+    from remy_windows.voice.recovery import VoiceAnswer, VoiceSource
+
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    home.set_update("0.2.0", "Synthetic release note.", lambda: pytest.fail("restarted"))
+    home.update_source.click()
+    answer = VoiceAnswer("According to example.org, the update is available.",
+                         (VoiceSource("example.org", "https://example.org/read",
+                                      QDateTime.currentMSecsSinceEpoch()),))
+    home.set_voice_answer(answer)
+    source = home.answer_sources.itemAt(0).widget()
+    assert source.text() == "example.org  ↗"
+    assert home.answer_checked.isVisible() and home.answer_checked.text().startswith("Checked ")
+    source.click()
+    home.set_voice_answer(None)
+    assert not home.voice_answer.isVisible() and home.answer_sources.count() == 0
+    assert opened == [config.UPDATE_MANIFEST, "https://example.org/read"]
+
+
 def test_unset_pc_id_is_hidden_and_failed_updates_offer_exactly_two_actions(home, monkeypatch):
     from PySide6.QtGui import QDesktopServices
     from PySide6.QtWidgets import QPushButton

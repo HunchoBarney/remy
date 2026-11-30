@@ -10,19 +10,23 @@ import re
 import threading
 import time
 from ctypes import wintypes
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
+from urllib.parse import urlsplit
 
-from PySide6.QtCore import (QEasingCurve, QObject, QPointF, QRectF, QSignalBlocker, Qt, QTimer,
+from PySide6.QtCore import (QDateTime, QEasingCurve, QLocale, QObject, QPointF, QRectF, QSignalBlocker, Qt, QTimer,
                             QVariantAnimation, Signal, Slot)
 from PySide6.QtCore import QUrl
 from PySide6.QtCore import QSize
 from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QIcon, QImage,
                            QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
-                               QPushButton, QSizePolicy, QSystemTrayIcon, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QSizePolicy, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from . import config, cursor as look, devicelink, theme
 from .surface import Rect, Surface
+
+if TYPE_CHECKING:
+    from .voice.recovery import VoiceAnswer, VoiceIssue
 
 LISTEN_LABEL = "Listen for Hey Remy"
 
@@ -602,6 +606,41 @@ class HomeWindow(QWidget):
         self.listen_for_wake = Switch(LISTEN_LABEL)
         self.listen_for_wake.setEnabled(False)
         layout.addWidget(self.listen_for_wake)
+        self.talk_button = QPushButton("Talk to Remy", objectName="quiet")
+        self._talk: Callable[[], None] | None = None
+        self.talk_button.clicked.connect(lambda: self._talk() if self._talk else None)
+        self.talk_button.hide()
+        layout.addWidget(self.talk_button, 0, Qt.AlignmentFlag.AlignLeft)
+        self.voice_issue = QFrame(objectName="card")
+        voice_layout = QVBoxLayout(self.voice_issue)
+        self.voice_summary = QLabel("", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        self.voice_detail = QLabel("", wordWrap=True, textFormat=Qt.TextFormat.PlainText, objectName="muted")
+        self.voice_action = QPushButton("", objectName="quiet")
+        self._voice_action: Callable[[], None] | None = None
+        self.voice_action.clicked.connect(lambda: self._voice_action() if self._voice_action else None)
+        voice_layout.addWidget(self.voice_summary)
+        voice_layout.addWidget(self.voice_detail)
+        voice_layout.addWidget(self.voice_action, 0, Qt.AlignmentFlag.AlignLeft)
+        self.voice_issue.hide()
+        layout.addWidget(self.voice_issue)
+
+        self.voice_answer = QFrame(objectName="card")
+        self._shown_answer: VoiceAnswer | None = None
+        answer_layout = QVBoxLayout(self.voice_answer)
+        answer_layout.addWidget(QLabel("Voice answer", objectName="label"))
+        self.answer_text = QLabel("", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        self.answer_scroll = QScrollArea(frameShape=QFrame.Shape.NoFrame, widgetResizable=True,
+                                         objectName="answerScroll")
+        self.answer_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.answer_scroll.setWidget(self.answer_text)
+        answer_layout.addWidget(self.answer_scroll)
+        self.answer_sources = QVBoxLayout()
+        answer_layout.addLayout(self.answer_sources)
+        self.answer_checked = QLabel("", objectName="faint")
+        self.answer_checked.hide()
+        answer_layout.addWidget(self.answer_checked)
+        self.voice_answer.hide()
+        layout.addWidget(self.voice_answer)
 
         if autostart is not None:
             self.autostart = Switch("Open Remy when I sign in to Windows", checked=autostart)
@@ -676,6 +715,10 @@ class HomeWindow(QWidget):
             f" border: 1px solid {p.line2}; }}"
             f"QPushButton#quiet:hover, QPushButton#small:hover {{ background: {p.sunken}; }}"
             f"QPushButton#small {{ padding: 4px 12px; border-radius: 11px; font-weight: 500; }}"
+            f"QScrollArea#answerScroll, QScrollArea#answerScroll QWidget {{ background: transparent; }}"
+            f"QPushButton#sourceChip {{ padding: 3px 9px; border-radius: 12px; font-weight: 500;"
+            f" background: {p.sunken}; border: 1px solid {p.line2}; color: {p.fg}; }}"
+            f"QPushButton#sourceChip:hover {{ text-decoration: underline; }}"
             f"QComboBox {{ background: {p.raised}; color: {p.fg}; border: 1px solid {p.line2}; border-radius: 8px;"
             f" padding: 4px 8px; }}")
         self.update()
@@ -870,6 +913,49 @@ class HomeWindow(QWidget):
             self.autostart.setChecked(saved)
         self.autostart_message.setText(message)
         self.autostart_message.setVisible(bool(message))
+        self.adjustSize()
+
+    def set_voice_recovery(self, issue: VoiceIssue | None, act: Callable[[], None] | None) -> None:
+        self._voice_action = act if issue else None
+        self.voice_summary.setText(issue.summary if issue else "")
+        self.voice_detail.setText(issue.detail if issue else "")
+        self.voice_action.setText(issue.action_label if issue else "")
+        self.voice_action.setVisible(bool(issue and act))
+        self.voice_issue.setVisible(issue is not None)
+        self.adjustSize()
+
+    def set_voice_answer(self, answer: VoiceAnswer | None) -> None:
+        if answer == self._shown_answer:
+            return
+        self._shown_answer = answer
+        while self.answer_sources.count():
+            button = self.answer_sources.takeAt(0).widget()
+            button.hide()
+            button.deleteLater()
+        self.answer_text.setText(answer.text if answer else "")
+        margins = self.layout().contentsMargins()
+        card_margins = self.voice_answer.layout().contentsMargins()
+        width = self.width() - margins.left() - margins.right() - card_margins.left() - card_margins.right()
+        height = self.answer_text.heightForWidth(width - 18) if answer else 0
+        self.answer_text.setMinimumHeight(height)
+        self.answer_scroll.setFixedHeight(min(height, 134))
+        self.answer_scroll.verticalScrollBar().setValue(0)
+        if answer:
+            for source in answer.sources[:3]:
+                domain = (urlsplit(source.url).hostname or "Source").removeprefix("www.")
+                button = QPushButton(f"{domain}  ↗", objectName="sourceChip")
+                button.setMinimumHeight(24)
+                button.setToolTip(source.url)
+                button.clicked.connect(lambda _checked=False, url=source.url: QDesktopServices.openUrl(QUrl(url)))
+                self.answer_sources.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
+        checked = [source.checked_at for source in answer.sources if source.checked_at is not None] if answer else []
+        if checked:
+            at = QDateTime.fromMSecsSinceEpoch(min(checked))
+            shown = QLocale().toString(at.time() if at.date() == QDateTime.currentDateTime().date() else at.date(),
+                                       QLocale.FormatType.ShortFormat)
+            self.answer_checked.setText(f"Checked {shown}")
+        self.answer_checked.setVisible(bool(checked))
+        self.voice_answer.setVisible(answer is not None)
         self.adjustSize()
 
     def set_redeem_result(self, ok: bool, message: str, action: str = "") -> None:
@@ -1315,6 +1401,27 @@ class QtSurface(QObject, Surface):
         self.voice_text = text
         self.voice_badge = badge
         self._on_state(self.last_state, self.last_detail)
+
+    def set_voice_recovery(self, issue, action=None):
+        if self.home is not None:
+            self.home.set_voice_recovery(issue, action)
+
+    def set_voice_answer(self, answer):
+        if self.home is not None:
+            self.home.set_voice_answer(answer)
+
+    def set_voice_talk(self, enabled: bool, action=None):
+        if self.home is not None:
+            self.home._talk = action
+            self.home.talk_button.setVisible(enabled)
+            self.home.adjustSize()
+
+    def repair_voice(self):
+        self.show_home()
+        if self.home is not None and self.home.update_banner.isVisible():
+            self.home.update_action.setFocus()
+        else:
+            QDesktopServices.openUrl(QUrl(config.UPDATE_PAGE))
 
     @Slot(str, str)
     def _on_state(self, state, detail):
