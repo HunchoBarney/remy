@@ -5,6 +5,8 @@ build of the same revision. The latter uses the JARA-122 patch. The daemon
 checks each socket peer's audit token for Remy's designated requirement, or
 the driver's designated requirement and a Remy parent.
 
+A pin bump requires re-verifying `CUA_PRE_DISPATCH_REFUSALS` in `brain/src/index.ts` against the new driver source.
+
 To independently test the peer-check source on ARM64 macOS, run from
 `nodes/mac` with Xcode 26.3 (17C529), git, Python 3 and rustup. The upstream
 checkout pins Rust 1.97.1. This checks the source and patch pins, builds,

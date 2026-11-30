@@ -244,6 +244,8 @@ const HISTORY_ITEMS = 30;
 /** The conversation is dropped an hour after the last request. */
 const HISTORY_TTL_MS = 60 * 60 * 1000;
 const CALL_TIMEOUT_MS = 30_000;
+// Verified against Cua Driver 0.38.0 (cua-driver-rs-v0.38.0, nodes/mac/ThirdParty/Cua/pin.json).
+// Re-verify this list against the driver source whenever that pin changes.
 const CUA_PRE_DISPATCH_REFUSALS = new Set([
   "window_not_found", "owner_pid_mismatch", "off_space_or_ax_unresolved", "minimized_or_hidden_window",
   "same_pid_keyboard_ambiguity", "element_outside_target_window", "screen_locked",
