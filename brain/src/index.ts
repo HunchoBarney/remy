@@ -44,8 +44,8 @@ import { asksLocal, checkedPlace, edgePlace, locationNote, requestLocation, time
 import { simpleAnswer, simpleLane } from "./simple.ts";
 import { appOf, errorClass, isRequestId, type Milestone, recording, RequestStats, type TurnFilter, TurnLog, type TurnRow, turnRow, type TurnSummary } from "./requests.ts";
 import { REQUEST_RECEIPTS_CAPABILITY, RequestReceipts, isReceiptRun, validReceiptID, type ReceiptOutcome } from "./request-receipts.ts";
-import { checkedRun, goal, windowCheck } from "./done.ts";
-import { joinAppRequest, typingNote, typingText, windowNote } from "./tools/window.ts";
+import { checkedRun, goal, screenWrite, windowCheck } from "./done.ts";
+import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, isHandoff, listed, runLabel, runLimit, type Tier } from "./runs.ts";
 import { type Bulk, builtUndo, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
@@ -135,11 +135,13 @@ type RemoteHold = {
 type CloudHold = { step: RemoteStep & RemoteFields; requester: WebSocket; run: string };
 
 const trustedSpeech = (message: { quiet?: unknown; final?: unknown }) => message.quiet === true && message.final === true;
-const spokenApproval = (action: AppAction | undefined, tier?: NodeResult["consent_tier"]): boolean => {
+const LEGACY_SCREEN_SEND = /^(?:Pressing|Dropping that on) “[^”\r\n]+” sends this to other people\. Send it\? Say “yes, send it”, or “not yet”\.$/u;
+const spokenApproval = (action: AppAction | undefined, tier?: NodeResult["consent_tier"], prompt?: string): boolean => {
   if (!action) return false;
   if (action.tool === REMY_MAC) {
     if (tier !== undefined) return tier === "spoken";
-    return action.arguments.tool === "messages_send" || action.arguments.tool === "mail_send";
+    const { tool, args } = action.arguments as { tool: string; args: Record<string, unknown> };
+    return tool === "messages_send" || tool === "mail_send" || (!!prompt && screenWrite(tool, args) && LEGACY_SCREEN_SEND.test(prompt));
   }
   if (action.tool !== REMY_BULK) return spokenEffect(action.tool, action.arguments);
   const bulk = action.arguments as unknown as Bulk;
@@ -1745,7 +1747,7 @@ export class Home extends DurableObject<Env> {
         }
         const answering = !this.pending || this.pendingNode !== attachment.node;
         const devicePlace = attachment.kind === "mac" && Object.hasOwn(message, "place") ? { place: message.place, timeZone: message.time_zone } : undefined;
-        const request = joinAppRequest(message.text, typeof message.aside === "string" ? message.aside : "");
+        const aside = typeof message.aside === "string" ? message.aside : "";
         const at = Date.now();
         const own = typeof message.text === "string" ? saidWords(message.text) : [];
         const who = attachment.node ?? attachment.conn;
@@ -1756,10 +1758,10 @@ export class Home extends DurableObject<Env> {
         }
         const recent = (who ? this.requestWords.get(who) ?? [] : []).slice(-63);
         if (who && own.length && own.length <= 4_096) this.requestWords.set(who, [...recent, { at, words: own }]);
-        this.ctx.waitUntil(this.answer(ws, id, request.text, message.apps ?? [], message.via, message.looking_at, request.aside, trustedSpeech(message), devicePlace, undefined, work, message.final === true, [own, ...recent.map((entry) => entry.words)]).then((outcome) => {
+        this.ctx.waitUntil(this.answer(ws, id, message.text, message.apps ?? [], message.via, message.looking_at, aside, trustedSpeech(message), devicePlace, undefined, work, message.final === true, [own, ...recent.map((entry) => entry.words)]).then((outcome) => {
           if (!answering || !outcome || outcome.state === "error" || outcome.deleted) return;
           const before = JSON.stringify(this.quick.items());
-          this.quick.record(request.text, outcome.state === "confirm");
+          this.quick.record(message.text, outcome.state === "confirm");
           const items = this.quick.items();
           if (JSON.stringify(items) !== before) ws.send(JSON.stringify({ type: "quick", items }));
         }).finally(() => {
@@ -2127,7 +2129,7 @@ export class Home extends DurableObject<Env> {
             return send({ type: "confirm.cleared", id: message.id, outcome });
           }
         }
-        if (!cloud && message.source === "spoken" && (!spokenApproval(action, pending.mac?.tier)
+        if (!cloud && message.source === "spoken" && (!spokenApproval(action, pending.mac?.tier, this.pending)
           || message.final !== true || (action?.tool === REMY_MAC && pending.mac?.tier === undefined && !trustedSpeech(message)))) {
           return send({ type: "error", id: message.id, error: "tap_required" });
         }
@@ -3798,7 +3800,7 @@ export class Home extends DurableObject<Env> {
       if (pending.busy || (mac.reminded && !speechFinal)) {
         return "It's still waiting for your approval.";
       }
-      if (!spokenApproval(this.pendingAction, mac.tier)) return mac.reminded ? "It's still waiting for your approval." : mac.reminder;
+      if (!spokenApproval(this.pendingAction, mac.tier, this.pending)) return mac.reminded ? "It's still waiting for your approval." : mac.reminder;
       if (via === "voice" && (!speechFinal || (mac.tier === undefined && !speechTrusted))) return mac.reminder;
     };
     const archive = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
@@ -3945,17 +3947,20 @@ export class Home extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "confirm.cleared", id: archive.id, outcome: "refused" }));
       return void await this.say(ws, id, text, via, "Approve that action on a verified device.");
     }
-    const replay = liveApproval() && admittedCard?.mac && (affirmative(text) || legacyRepeat) ? admittedCard : undefined;
+    const matched = liveApproval() && admittedCard?.mac ? admittedCard : undefined;
+    const heldMac = admittedAction?.tool === REMY_MAC ? admittedAction.arguments as { tool: string; args: Record<string, unknown> } : undefined;
+    const freshScreen = matched && legacyRepeat && heldMac && screenWrite(heldMac.tool, heldMac.args);
+    const replay = matched && !freshScreen && (affirmative(text) || legacyRepeat) ? matched : undefined;
     if (replay) replay.busy = true;
     let approvedBudget = replay ? this.pendingRun?.budget : undefined;
     if (mine && this.pendingConfirm && !replay) {
       const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS;
-      const outcome = expired ? "expired" : cleanupPending ? approvedCleanup ? "yes" : "no" : !affirmative(text) ? "no" : unkeyed ? "refused" : "yes";
+      const outcome = expired || freshScreen ? "expired" : cleanupPending ? approvedCleanup ? "yes" : "no" : !affirmative(text) ? "no" : unkeyed ? "refused" : "yes";
       const answered = this.pendingConfirm.id;
       if (outcome === "yes") approvedBudget = this.pendingRun?.budget;
       if (this.pendingRun && isReceiptRun(this.pendingRun.id) && !(resuming && outcome === "yes")) this.clearConfirm();
       else if (cleanupPending) this.clearConfirm(resuming);
-      else if (expired || this.pendingConfirm.cloud) this.pending = this.pendingToken = this.pendingAction = undefined;
+      else if (outcome === "expired" || this.pendingConfirm.cloud) this.pending = this.pendingToken = this.pendingAction = undefined;
       this.pendingConfirm = undefined;
       ws.send(JSON.stringify({ type: "confirm.cleared", id: answered, outcome }));
     }
@@ -4040,7 +4045,6 @@ export class Home extends DurableObject<Env> {
     }
     const history = await this.history();
     const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
-    const typing = link.kind === "mac" && link.tools.some((tool) => tool.name === "type_focused") ? typingText(text) : undefined;
     if (attachment.home && isRequestId(id)) this.tell((directory) => directory.runStarted(attachment.home!, id));
     let workingIn: string | undefined;
     turn.working = (app) => {
@@ -4051,7 +4055,7 @@ export class Home extends DurableObject<Env> {
     const deviceZone = timeZoneOf(devicePlace?.timeZone) ?? attachment.locationTimeZone;
     const macPlace = devicePlace ? checkedPlace(devicePlace.place, "mac") : attachment.macPlace;
     const timeZone = deviceZone ?? attachment.ipPlace?.tz ?? "America/Los_Angeles";
-    if (typing === undefined && (devicePlace || asksLocal(text))) {
+    if (devicePlace || asksLocal(text)) {
       const pinned = macPlace || attachment.ipPlace ? undefined : await this.ctx.storage.get<Place>("placeSet");
       turn.location = requestLocation(macPlace, attachment.ipPlace, pinned, deviceZone);
     }
@@ -4095,7 +4099,7 @@ export class Home extends DurableObject<Env> {
     const weatherPlace = turn.location && "lat" in turn.location ? turn.location : undefined;
     const weatherZone = weatherPlace?.tz ?? timeZone;
     const forecast = weatherPlace && WEATHER.test(text) ? this.weather.get(weatherPlace, weatherZone).then(({ forecast }) => forecast) : undefined;
-    const lane = !approvedCleanup && !chosenRecipient && typing === undefined && !turn.pending && !background && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
+    const lane = !approvedCleanup && !chosenRecipient && !turn.pending && !background && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
     let simple: string | undefined;
     if (lane === "weather") {
       const weather = await forecast;
@@ -4107,7 +4111,7 @@ export class Home extends DurableObject<Env> {
         });
     }
     const recalled = Date.now();
-    const facts = approvedCleanup || replay || chosenRecipient || typing !== undefined || simple || turn.abort.signal.aborted ? "" : await memory.context(text);
+    const facts = approvedCleanup || replay || chosenRecipient || simple || turn.abort.signal.aborted ? "" : await memory.context(text);
     const memoryMs = Date.now() - recalled;
     const weather = simple ? undefined : await forecast;
     let learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
@@ -4128,15 +4132,11 @@ export class Home extends DurableObject<Env> {
     let legacyRearmed = false;
     try {
       const notes = [
-        facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text), windowNote(text), typingNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : "", task ?? "",
+        facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text), windowNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : "", task ?? "",
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
         clock(new Date(), timeZone),
       ].filter(Boolean).join("\n\n");
-      if (typing !== undefined) {
-        const result = await turn.call("type_focused", { text: typing }, "Typing in the front window");
-        reply = result.ok ? result.text ?? "Typed in the front window." : result.error ?? "Which field should I type in?";
-        if (!result.ok && !reply.endsWith("?")) state = "error";
-      } else if (chosenRecipient && recipient) {
+      if (chosenRecipient && recipient) {
         const result = await turn.call("messages_send", { ...recipient.args, chat: chosenRecipient }, `Messaging ${chosenRecipient}`);
         reply = result.ok ? result.text ?? "Sent." : result.error ?? "Messages didn't send it.";
         if (!result.ok && !turn.recipient) state = "error";
@@ -4342,7 +4342,7 @@ export class Home extends DurableObject<Env> {
         ? { who: "remy", text: "Local answer not saved." }
         : { who: "remy", text: kept, actions: turn.actions, ranOn: turn.ranOn, ...(state === "done" && !turn.private ? { sources: turn.sources } : {}) });
       ws.send(JSON.stringify({ type: "turn", turn: turn.location ? { ...answered, text: kept, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}) } : answered }));
-      if (state === "done" && !turn.abort.signal.aborted && learning && typing === undefined && !chosenRecipient && !turn.recipient
+      if (state === "done" && !turn.abort.signal.aborted && learning && !chosenRecipient && !turn.recipient
         && !turn.location && !turn.private && !deleted && !turn.forgotAll && !turn.forgotten.length) {
         const exchange = memory.learn(`user: ${text}\nassistant: ${told}`, timeZone, turn.remembered);
         if (exchange) this.transcript.learned([said.id, answered.id], exchange);

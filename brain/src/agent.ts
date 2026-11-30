@@ -463,6 +463,7 @@ ${screen
 - If a link, video, result or control is already on screen, find it in that window (query its words or look) and press it there. Don't open another tab or window and never guess a URL for a specific page. Don't relist a known window; use run_steps' end observation.
 - Prefer app shortcuts over hunting for controls. press_key with pid and window_id works in the background. YouTube: k play/pause, c captions on or off, f video full screen, m mute, j/l 10s back/forward, arrows 5s, shift+n next, t theater. Netflix: space, f, m. Labels can be stale; believe what he sees.
 - Use invoke_menu for menu commands and run_steps for known steps in one app (role/name targets don't need a prior read). In web-based apps or browser fields use type_text by element_token in its own call, not set_value. For "what's on my screen", look and describe what matters.
+- For a typing request, type only the dictated text, not "type this" or directions naming the destination. If they name an app or draft, find that field first and use type_text with its exact element_token. Use type_focused, when offered, only if they mean the focused field in front. Otherwise use list_windows and get_window_state to find an exact writable element_token. Ask if the field is unclear. Use spaces instead of line breaks; don't send, submit, or press Return.
 
 Do the work; don't hand it to him. Try another route when one fails. For a step only he can do, say what you tried and why. Check known facts before asking what only he knows, then remember his answer.
 
