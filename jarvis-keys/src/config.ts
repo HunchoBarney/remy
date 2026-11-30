@@ -89,12 +89,14 @@ export const ULTRAFAST_RISE = { at: Date.parse("2027-03-01T08:00:00Z"), multipli
 export const CACHE_WRITE_MULTIPLIERS = { "30m": 1.25, "12h": 2.5 };
 
 /**
- * What bounds a Responses call's cost before OpenAI answers, from OpenAI's
- * model and vision docs (read 2026-11-27). Both allowed models take at most
+ * Inputs to the Responses reserve estimate, from OpenAI's
+ * model and vision docs (read 2026-11-27). The default models take at most
  * 922,000 input tokens. An image is billed by 32-pixel patches, at most
  * 30,000 an image, at 1.2 tokens a patch from GPT-5.2 on. Web search runs at
  * most `webSearchCalls` searches (the Worker sets `max_tool_calls`), each
  * adding search content billed as input and another pass over the context.
+ * The ordinary search allowance is an estimate, not a provider limit; see
+ * the reserve notes in the README for the evidence and the wider allowance.
  * `overheadTokens` covers what OpenAI adds around the request, such as tool
  * prompts and message framing.
  */
@@ -106,6 +108,7 @@ export const RESPONSES_BOUNDS = {
   tokensPerPatch: 1.2,
   webSearchCalls: 3,
   webSearchContentTokens: 30_000,
+  webSearchWindowTokens: 128_000,
 };
 
 /** What `tier` multiplies Standard prices by at `now`: 1 when it's absent, undefined when it isn't allowed. */
