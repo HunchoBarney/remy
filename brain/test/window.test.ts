@@ -29,6 +29,7 @@ const { Directory, Home } = await import("../src/index.ts");
 
 const accountKey = (account: string) => createHash("sha256").update(account).digest("hex");
 const googleId = (account: string, id: string) => `googlecalendar:${accountKey(account)}:${id}`;
+const googleEvent = (account: string, id: string, calendar?: string) => googleId(account, `${calendar === undefined ? "p" : "c:" + calendar}:${id}`);
 const gmailFixtureKey = "6959097001d10501ac7d54c0bdb8db61420f658f2922cc26e46d536119a31126";
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -1524,7 +1525,7 @@ test("a proactive check pushes each new suggestion once, ranked, and the window 
     await instance.alarm();
     const pushed = sent.filter((message) => message.type === "suggestion").map((message) => message.suggestion);
     assert.deepEqual(pushed.map((suggestion) => [suggestion.id, suggestion.kind, suggestion.title]), [
-      [`calendar.rsvp:${googleId("ca1", "e1")}`, "nudge", "Design review"], ["github.review:github:7", "nudge", "Add retries"],
+      [`calendar.rsvp:${googleEvent("ca1", "e1")}`, "nudge", "Design review"], ["github.review:github:7", "nudge", "Add retries"],
     ]);
     assert.match(pushed[0].why, /^Starts (tomorrow )?at .+ and you haven't answered Lee$/);
     assert.ok(Number(stored.get("checkAt")) > now);
@@ -1542,7 +1543,7 @@ test("a proactive check pushes each new suggestion once, ranked, and the window 
       return sent.pop().suggestions.map((suggestion: { rule: { id: string } }) => suggestion.rule.id);
     };
     assert.deepEqual(await list({ type: "suggestions.get", id: "g1" }), ["calendar.rsvp", "github.review"]);
-    assert.deepEqual(await list({ type: "suggestion.act", id: "a1", suggestion: `calendar.rsvp:${googleId("ca1", "e1")}`, action: "dismiss" }), ["github.review"]);
+    assert.deepEqual(await list({ type: "suggestion.act", id: "a1", suggestion: `calendar.rsvp:${googleEvent("ca1", "e1")}`, action: "dismiss" }), ["github.review"]);
     assert.deepEqual(await list({ type: "suggestion.act", id: "a2", rule: "github.review", action: "never" }), []);
     await say({ type: "suggestions.settings", id: "s1", unmute: "github.review" });
     assert.deepEqual(sent.pop().muted, []);
@@ -1673,7 +1674,7 @@ test("the morning brief leaves out a stopped rule and a dismissed suggestion", a
     await say({ type: "suggestions.settings", id: "s0", kinds: { brief: false } });
     stored.set("checkAt", now - 1);
     await instance.alarm();
-    await say({ type: "suggestion.act", id: "a1", suggestion: `calendar.rsvp:${googleId("ca1", "e1")}`, action: "dismiss" });
+    await say({ type: "suggestion.act", id: "a1", suggestion: `calendar.rsvp:${googleEvent("ca1", "e1")}`, action: "dismiss" });
     await say({ type: "suggestion.act", id: "a2", rule: "github.review", action: "never" });
     await say({ type: "suggestions.settings", id: "s1", kinds: { brief: true }, brief_at: thisMinute() });
 
@@ -2160,7 +2161,7 @@ test("the morning brief leaves out what he asked to see less of, and the window 
     await say({ type: "suggestions.settings", id: "s0", kinds: { brief: false } });
     stored.set("checkAt", now - 1);
     await instance.alarm();
-    await say({ type: "suggestion.feedback", id: "f1", suggestion: `calendar.rsvp:${googleId("ca1", "e1")}`, less: "rule" });
+    await say({ type: "suggestion.feedback", id: "f1", suggestion: `calendar.rsvp:${googleEvent("ca1", "e1")}`, less: "rule" });
     const answered = sent.pop();
     assert.deepEqual([answered.type, answered.id, answered.suggestions.map((suggestion: { rule: { id: string } }) => suggestion.rule.id)], ["suggestions", "f1", ["github.review", "calendar.rsvp"]]);
     await say({ type: "suggestion.feedback", id: "f2", suggestion: "github.review:github:7", less: "kind" });
@@ -3594,7 +3595,7 @@ test("a non-default Calendar is read-only and its ids and cache cannot write thr
 
     provider.selectCalendar("ca-cal");
     await get("verified");
-    assert.deepEqual(frame("verified").events.map(({ id, title }: any) => ({ id, title })), [{ id: googleId("ca-cal", "shared-event"), title: "Fixture meeting" }]);
+    assert.deepEqual(frame("verified").events.map(({ id, title }: any) => ({ id, title })), [{ id: googleEvent("ca-cal", "shared-event"), title: "Fixture meeting" }]);
     assert.equal(frame("verified").calendars.find((cal: any) => cal.id === googleId("ca-cal", "calendar"))?.writable, true);
     await say({ type: "calendar.update", id: "mixed", event: { ...alternate, calendar: googleId("ca-cal", "calendar") } });
     assert.equal(frame("mixed")?.type, "error");
@@ -3628,11 +3629,13 @@ test("switching the default Calendar separates overlapping IDs and never reroute
   await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
   await get("a");
   const [a] = frame("a").events;
-  assert.deepEqual([a.id, a.title], [googleId("ca-cal", "same-event"), "Account A"]);
+  assert.deepEqual([a.id, a.title], [googleEvent("ca-cal", "same-event"), "Account A"]);
   await say({ type: "calendar.create", id: "create-a", event: { ...a, title: "Made by Remy" } });
   const created = sent.find((entry) => entry.type === "activity").item;
   const undos = new Undos(sql);
-  assert.deepEqual(undos.peek(created.id)?.account, { app: "googlecalendar", id: "ca-cal" });
+  const undo = undos.peek(created.id);
+  assert.equal(undo?.tool, "REMY_DELETE_GOOGLE_EVENT", "older Workers must not dispatch a native delete on rollback");
+  assert.deepEqual(undo?.account, { app: "googlecalendar", id: "ca-cal" });
   undos.noted("make", created);
   undos.keep("old", { tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: { calendar_id: "same-calendar", event_id: "legacy" } });
   undos.noted("old-run", { ...created, id: "old" });
@@ -3644,7 +3647,7 @@ test("switching the default Calendar separates overlapping IDs and never reroute
   provider.selectCalendar("ca-b");
   await get("b");
   const [b] = frame("b").events;
-  assert.deepEqual([b.id, b.title], [googleId("ca-b", "same-event"), "Account B"]);
+  assert.deepEqual([b.id, b.title], [googleEvent("ca-b", "same-event"), "Account B"]);
   assert.notEqual(b.calendar, a.calendar);
   for (const type of ["calendar.create", "calendar.update", "calendar.delete", "event.rsvp"]) {
     await say({ type, id: type, event: type === "event.rsvp" ? a.id : a, answer: "yes" });
@@ -3676,6 +3679,55 @@ test("switching the default Calendar separates overlapping IDs and never reroute
   await say({ type: "calendar.update", id: "update-b", event: { ...b, title: "Moved in B" } });
   assert.equal(frame("update-b")?.type, "calendar");
   assert.deepEqual(writes.at(-1), { tool: "GOOGLECALENDAR_PATCH_EVENT", account: "ca-b", calendar: "same-calendar", event: "same-event" });
+});
+
+test("an invite retains its source calendar when another calendar in the same account has the same event ID", async (t) => {
+  const now = Date.now();
+  const writes: { account?: string; calendar: unknown; event: unknown }[] = [];
+  const provider = homeReadProvider((tool, args, account) => {
+    const done = (data: unknown) => Response.json({ result_type: "completed", data });
+    if (tool === "GMAIL_FETCH_EMAILS") return done({ messages: [] });
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [
+      { id: "secondary", accessRole: "owner" }, { id: "home-calendar", primary: true, accessRole: "owner" },
+    ] });
+    if (tool === "GOOGLECALENDAR_EVENTS_LIST") return done({ items: [{
+      id: "overlap", status: "confirmed", summary: args.calendarId === "secondary" ? "Secondary event" : "Primary invite",
+      created: new Date(now - 1000).toISOString(), start: { dateTime: new Date(now + HOUR).toISOString() },
+      end: { dateTime: new Date(now + 2 * HOUR).toISOString() }, organizer: { email: "owner@example.test" },
+      attendees: [{ email: "owner@example.test", organizer: true }, { email: "guest@example.test", self: true, responseStatus: "needsAction" }],
+    }] });
+    assert.equal(tool, "GOOGLECALENDAR_PATCH_EVENT");
+    writes.push({ account, calendar: args.calendar_id, event: args.event_id });
+    return done({ response_data: { attendees: [{ self: true, responseStatus: args.rsvp_response }] } });
+  });
+  t.after(provider.restore);
+  const { say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+  const frame = (id: string) => sent.find((entry) => entry.id === id);
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+  await say({ type: "calendar.get", id: "calendar", from: now, to: now + 3 * HOUR });
+  const [secondary, primary] = frame("calendar").events;
+  assert.deepEqual([secondary.id, primary.id], [googleEvent("ca-cal", "overlap", "secondary"), googleEvent("ca-cal", "overlap")]);
+  await say({ type: "feed.get", id: "invite", kinds: ["invite"] });
+  assert.deepEqual(frame("invite").items.map((item: FeedItem) => [item.id, item.title]), [[primary.id, "Primary invite"]]);
+  for (const type of ["calendar.update", "calendar.delete"]) {
+    await say({ type, id: type, event: { ...primary, calendar: secondary.calendar } });
+    assert.equal(frame(type)?.type, "error");
+  }
+  assert.equal(sent.some((entry) => entry.type === "confirm"), false);
+
+  await say({ type: "feed.act", id: "rsvp", item: primary.id, action: "rsvp", answer: "yes" });
+  const confirm = sent.find((entry) => entry.type === "confirm");
+  assert.match(confirm?.prompt, /accept "Primary invite"/);
+  assert.deepEqual(writes, []);
+  await say({ type: "confirm.answer", id: confirm.id, yes: true });
+  await say({ type: "feed.get", id: "after", kinds: ["invite"] });
+  assert.deepEqual(frame("after")?.items, []);
+  await say({ type: "event.rsvp", id: "secondary-rsvp", event: secondary.id, answer: "no" });
+  assert.equal(frame("secondary-rsvp")?.type, "calendar");
+  assert.deepEqual(writes, [
+    { account: "ca-cal", calendar: "home-calendar", event: "overlap" },
+    { account: "ca-cal", calendar: "secondary", event: "overlap" },
+  ]);
 });
 
 test("Home does not guess which Google Calendar to read when no active account matches the default", async () => {
@@ -3738,7 +3790,7 @@ test("a Home feed source still reading at the window deadline stays partial, not
   }
 });
 
-test("a Gmail reply with an uncertain pre-upgrade send isn't sent again under its new account-scoped id", async () => {
+test("dismissing a stale Gmail card cannot clear its unresolved pre-upgrade send or allow a duplicate", async () => {
   const now = Date.now();
   const provider = homeReadProvider((tool, args) => {
     if (tool === "GOOGLECALENDAR_EVENTS_LIST") return Response.json({ result_type: "completed", data: { items: [] } });
@@ -3755,6 +3807,11 @@ test("a Gmail reply with an uncertain pre-upgrade send isn't sent again under it
   try {
     const { say, sent, sql } = home({ COMPOSIO_API_KEY: "fixture" });
     sql.exec("INSERT INTO feed_unsure (item, at, text) VALUES (?, ?, ?)", "gmail:m1", now, "Fixture reply.");
+    for (const action of ["done", "snooze"]) {
+      await say({ type: "feed.act", id: action, item: "gmail:m1", action, until: now + HOUR });
+      assert.equal(sent.find((entry) => entry.id === action)?.type, "error");
+    }
+    assert.equal(sql.exec("SELECT at FROM feed_unsure WHERE item = ?", "gmail:m1").toArray()[0]?.at, now);
     await say({ type: "feed.get", id: "feed" });
     const items = sent.find((frame) => frame.id === "feed").items as FeedItem[];
     assert.equal(items.length, 2);

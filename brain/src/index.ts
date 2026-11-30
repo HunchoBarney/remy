@@ -3,9 +3,9 @@ import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
 import { type ActivityItem, type AppAction, type AppStatus, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
-import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay, Undos } from "./calendar.ts";
+import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
-import { type Execute, Feed, type GmailFeedAccount, type FeedItem, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES } from "./feed.ts";
+import { type Execute, Feed, type GmailFeedAccount, type FeedItem, googleEventId, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES } from "./feed.ts";
 import { Quick } from "./quick.ts";
 import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
@@ -2055,6 +2055,7 @@ export class Home extends DurableObject<Env> {
         const item = this.feed.item(String(message.item ?? ""), true);
         const apps = await this.apps(home);
         if (message.action === "done" || message.action === "snooze") {
+          if (!item && String(message.item).startsWith("gmail:")) throw new Refusal("That item has gone; refresh the feed.");
           this.feed.hide(String(message.item), message.action === "snooze" ? Number(message.until) || undefined : undefined);
           const done = item && item.kind !== "waiting" && item.kind !== "promised" && message.action === "done" && apps ? SOURCES[item.app]?.done : undefined;
           if (done && item && apps) {
@@ -2071,7 +2072,7 @@ export class Home extends DurableObject<Env> {
         if (message.action !== "reply" && message.action !== "rsvp") return send({ type: "error", id: message.id, error: "Unknown action." });
         if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
         if (message.action === "reply" && item.gmailAccount) {
-          if (this.feed.legacyUnsent(item.id)) throw new Refusal("It may already have sent. Check Gmail before sending again.");
+          if (this.feed.unsent(item.id) || this.feed.legacyUnsent(item.id)) throw new Refusal("It may already have sent. Check Gmail before sending again.");
           const gmail = (await apps?.activeAccounts())?.filter(({ app }) => app === "gmail");
           if (gmail?.length !== 1 || gmail[0].id !== item.gmailAccount || await apps?.connectedAccount("gmail") !== item.gmailAccount) {
             return send({ type: "error", id: message.id, error: "Use the reply box on this email so it comes from the right Gmail account." });
@@ -2130,6 +2131,7 @@ export class Home extends DurableObject<Env> {
           }
           const run: Execute = (tool, args) => apps.execute(tool, args, undefined, item.gmailAccount);
           const answered = (proof: Proof, text: string) => {
+            this.feed.sure(item.id);
             this.feed.hide(item.id);
             sent.push(item.id);
             const quoted = text.replace(/\s+/g, " ");
@@ -2460,11 +2462,15 @@ export class Home extends DurableObject<Env> {
         for (const change of changes) {
           const action = this.undos.take(change.activity);
           if (!action) continue;
-          if (action.tool === "GOOGLECALENDAR_DELETE_EVENT" && !action.account) { failed++; continue; }
+          const googleUndo = action.tool === REMY_DELETE_GOOGLE_EVENT;
+          if (action.tool === "GOOGLECALENDAR_DELETE_EVENT" || (googleUndo && action.account?.app !== "googlecalendar")) {
+            failed++;
+            continue;
+          }
           const result = action.tool === REMY_DELETE_EVENT ? { ok: this.calendar.deleteOwn(String(action.arguments.id)), unsure: false }
             : action.tool === REMY_DELETE_TASK ? { ok: this.tasks.deleteOwn(String(action.arguments.id)), unsure: false }
             : action.tool === REMY_BULK_UNDO ? await settle(this.local(action, { home })!)
-            : apps ? await settle(apps.run(action)).then((ran) => (ran.data as { successful?: unknown } | undefined)?.successful === false ? { ...ran, ok: false } : ran)
+            : apps ? await settle(apps.run(googleUndo ? { ...action, tool: "GOOGLECALENDAR_DELETE_EVENT" } : action)).then((ran) => (ran.data as { successful?: unknown } | undefined)?.successful === false ? { ...ran, ok: false } : ran)
             : { ok: false, unsure: false };
           console.log(JSON.stringify({ event: "run_undo", app: change.app, ok: result.ok, ...(result.unsure ? { unsure: true } : {}) }));
           if (!result.ok) {
@@ -2988,7 +2994,7 @@ export class Home extends DurableObject<Env> {
     const approved = asked && actions.some((line) => line.endsWith(`${asked.tool}: done`)) ? asked : undefined;
     const receipt = approved && this.receipts.get(approved);
     if (receipt && approved.account?.app === "googlecalendar" && approved.tool === "GOOGLECALENDAR_PATCH_EVENT") {
-      this.feed.hide(`googlecalendar:${await sha256(approved.account.id)}:${approved.arguments.event_id}`);
+      this.feed.hide(googleEventId(`googlecalendar:${await sha256(approved.account.id)}:`, String(approved.arguments.event_id)));
     }
     if (what.size || receipt) await this.changed(ws, home, timeZone, receipt && activity(receipt), [...what]);
   }

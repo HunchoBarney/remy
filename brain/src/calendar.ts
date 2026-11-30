@@ -1,5 +1,5 @@
 import type { AccountRoute, ActivityItem, AppAction } from "./apps.ts";
-import { endOfDay, type Execute, FEED_CACHE_MS, googleCalendarEvents, type Related, time } from "./feed.ts";
+import { endOfDay, type Execute, FEED_CACHE_MS, googleCalendarEvents, googleEventId, type Related, time } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 
 /**
@@ -85,6 +85,7 @@ export class Undos {
 
 /** The action a yes runs to delete an event from Remy's own calendar; the home runs it itself. */
 export const REMY_DELETE_EVENT = "REMY_DELETE_EVENT";
+export const REMY_DELETE_GOOGLE_EVENT = "REMY_DELETE_GOOGLE_EVENT";
 
 export const REMY = "remy";
 const REMY_COLOR = "#8E6CEF";
@@ -373,9 +374,14 @@ export class Calendar {
     const found = await Promise.all(read.map((app) => {
       const route = app === "googlecalendar" ? google : undefined;
       return this.cache.read(`${calendarKey(app, route)}:calendars`, () => CALENDAR_APPS[app].calendars(route?.run ?? run!))
-        .then((calendars) => route ? calendars.map((calendar) => ({
-          ...calendar, id: googleScope(route) + native(calendar.id), writable: route.writable && calendar.writable,
-        })) : calendars)
+        .then((calendars) => {
+          if (!route) return calendars;
+          const primary = calendars.filter((calendar) => calendar.default);
+          return calendars.map(({ default: _, ...calendar }, index) => ({
+            ...calendar, id: googleScope(route) + native(calendar.id), writable: route.writable && calendar.writable,
+            ...(primary.length === 1 && primary[0] === calendars[index] ? { default: true } : {}),
+          }));
+        })
         .catch((error) => {
           if (strict || error instanceof Refusal) throw error;
           console.error(JSON.stringify({ event: "calendars_failed", app, error: error instanceof Error ? error.name : "error" }));
@@ -401,7 +407,7 @@ export class Calendar {
       return this.cache.read(`${eventKey(calendar.source, route)}${id}:${from}:${end}`,
         async () => {
           const events = await CALENDAR_APPS[calendar.source].events(route?.run ?? run!, id, from, end, timeZone);
-          return route ? events.map((event) => ({ ...event, id: scope + native(event.id) })) : events;
+          return route ? events.map((event) => ({ ...event, id: googleEventId(scope, native(event.id), calendar.default ? undefined : id) })) : events;
         })
         .then((found) => found.map(({ attendees, ...event }) => ({
           ...event, calendar: calendar.id,
@@ -451,7 +457,17 @@ export class Calendar {
 
   /** Whether the event `id` is in a calendar read Remy still holds. */
   cached(id: string, google?: GoogleCalendarRoute): boolean {
-    return this.cache.entries<CalEvent[]>(eventKey(id.split(":")[0], google)).some(([, events]) => events.some((event) => event.id === id));
+    return this.cachedEvent(id, eventKey(id.split(":")[0], google)) !== undefined;
+  }
+
+  private cachedEvent(id: string, prefix: string, calendar?: string): { cached: CalEvent; calendar: string } | undefined {
+    for (const [key, events] of this.cache.entries<CalEvent[]>(prefix)) {
+      const source = key.slice(prefix.length).split(":").slice(0, -2).join(":");
+      if (calendar !== undefined && source !== calendar) continue;
+      const cached = events.find((event) => event.id === id);
+      if (cached) return { cached, calendar: source };
+    }
+    return undefined;
   }
 
   /**
@@ -469,8 +485,7 @@ export class Calendar {
     const scope = app === "googlecalendar" && google ? googleScope(google) : undefined;
     if (scope && (!google!.writable || !event.startsWith(scope))) throw new Refusal("Refresh the calendar first.");
     const prefix = eventKey(app, google);
-    const found = this.cache.entries<CalEvent[]>(prefix).flatMap(([key, events]) => events.filter((cached) => cached.id === event)
-      .map((cached) => ({ cached, calendar: key.slice(prefix.length).split(":").slice(0, -2).join(":") })))[0];
+    const found = this.cachedEvent(event, prefix);
     if (!found) throw new Refusal("Refresh the calendar first.");
     if (found.cached.attendees?.some((attendee) => attendee.you && attendee.organizer)) throw new Refusal("That's your own event.");
     if (!found.cached.attendees?.some((attendee) => attendee.organizer && !attendee.you)) throw new Refusal("That event isn't an invite.");
@@ -478,7 +493,7 @@ export class Calendar {
     const said = answer === "yes" ? "Accepted" : answer === "no" ? "Declined" : "Said maybe to";
     const title = `"${found.cached.title}" on ${when(found.cached.start, timeZone, found.cached.all_day, this.now())}`;
     const wanted = { yes: "accepted", no: "declined", maybe: "tentative" }[answer];
-    const args = { calendar_id: found.calendar, event_id: scope ? event.slice(scope.length) : native(event), rsvp_response: wanted };
+    const args = { calendar_id: found.calendar, event_id: scope ? event.slice(scope.length).replace(/^(?:p:|c:[^:]+:)/, "") : native(event), rsvp_response: wanted };
     if (confirm) {
       if (app !== "googlecalendar" || !google?.writable) throw new Refusal("Refresh the calendar first.");
       const verb = answer === "yes" ? "accept" : answer === "no" ? "decline" : "say maybe to";
@@ -544,7 +559,7 @@ export class Calendar {
       this.undos.keep(created.id, { tool: REMY_DELETE_EVENT, arguments: { id } });
       return created;
     }
-    const app = await this.writable(made.calendar, apps, run, google);
+    const { source: app } = await this.writable(made.calendar, apps, run, google);
     const route = app === "googlecalendar" ? google : undefined;
     const calendar = route ? made.calendar.slice(googleScope(route).length) : native(made.calendar);
     const execute = route?.run ?? run!;
@@ -554,7 +569,7 @@ export class Calendar {
     this.cache.drop(eventKey(app, route));
     console.log(JSON.stringify({ event: "calendar_write", app, op: "create" }));
     const item = activity({ app, text: said, undoable: false, ...proof(written.url) });
-    if (written.id) this.undos.keep(item.id, { ...CALENDAR_APPS[app].remove(calendar, written.id), ...(route ? { account: route.account } : {}) });
+    if (written.id) this.undos.keep(item.id, { ...CALENDAR_APPS[app].remove(calendar, written.id), ...(route ? { tool: REMY_DELETE_GOOGLE_EVENT, account: route.account } : {}) });
     return item;
   }
 
@@ -570,14 +585,17 @@ export class Calendar {
       console.log(JSON.stringify({ event: "calendar_write", app: REMY, op: "update" }));
       return activity({ app: REMY, text: said(Number(before.start_at)), undoable: false, verified: true });
     }
-    const app = await this.writable(changed.calendar, apps, run, google);
+    const target = await this.writable(changed.calendar, apps, run, google);
+    const app = target.source;
     const route = app === "googlecalendar" ? google : undefined;
     const scope = route ? googleScope(route) : `${app}:`;
-    if (!changed.id.startsWith(scope)) throw new Refusal("That event isn't on that calendar.");
-    const before = this.cache.values<CalEvent[]>(eventKey(app, route)).flat().find((cached) => cached.id === changed.id);
+    const calendar = changed.calendar.slice(scope.length);
+    const eventScope = route ? googleEventId(scope, "", target.default ? undefined : calendar) : scope;
+    if (!changed.id.startsWith(eventScope)) throw new Refusal("That event isn't on that calendar.");
+    const before = this.cachedEvent(changed.id, eventKey(app, route), calendar)?.cached;
     if (app === "outlook" && !before) throw new Refusal("Refresh the calendar first.");
     if (app === "outlook" && before?.guests) throw new Refusal("That event has guests, and Outlook would email them about any change, so change it in Outlook.");
-    const written = await CALENDAR_APPS[app].update(route?.run ?? run!, changed.calendar.slice(scope.length), changed.id.slice(scope.length), changed, timeZone, before);
+    const written = await CALENDAR_APPS[app].update(route?.run ?? run!, calendar, changed.id.slice(eventScope.length), changed, timeZone, before);
     this.cache.drop(eventKey(app, route));
     console.log(JSON.stringify({ event: "calendar_write", app, op: "update" }));
     return activity({ app, text: said(before?.start), undoable: false, ...proof(written.url) });
@@ -603,10 +621,14 @@ export class Calendar {
     if (!CALENDAR_APPS[app] || route?.writable === false || !gone.calendar.startsWith(scope) || !gone.id.startsWith(scope)) {
       throw new Refusal("That event isn't on that calendar.");
     }
-    const guests = this.cache.values<CalEvent[]>(eventKey(app, route)).flat().find((cached) => cached.id === gone.id)?.guests;
+    const calendar = gone.calendar.slice(scope.length);
+    const cached = this.cachedEvent(gone.id, eventKey(app, route), calendar)?.cached;
+    if (route && !cached) throw new Refusal("Refresh the calendar first.");
+    const guests = cached?.guests;
+    const eventId = route ? gone.id.slice(scope.length).replace(/^(?:p:|c:[^:]+:)/, "") : native(gone.id);
     return {
       prompt: prompt(CALENDAR_APPS[app].name, guests ? " Outlook will tell its guests it's cancelled." : ""), app: CALENDAR_APPS[app].name,
-      action: { ...CALENDAR_APPS[app].remove(gone.calendar.slice(scope.length), gone.id.slice(scope.length)), ...(route ? { account: route.account } : {}) },
+      action: { ...CALENDAR_APPS[app].remove(calendar, eventId), ...(route ? { account: route.account } : {}) },
       receipt: { app, text: said, undoable: false, afterYes: true, verified: false },
     };
   }
@@ -630,13 +652,13 @@ export class Calendar {
     if (!app || app === "gmail") this.sql.exec("DELETE FROM calendar_prep");
   }
 
-  private async writable(calendar: string, apps: string[], run?: Execute, google?: GoogleCalendarRoute): Promise<string> {
+  private async writable(calendar: string, apps: string[], run?: Execute, google?: GoogleCalendarRoute): Promise<CalendarSource & { default?: boolean }> {
     const app = calendar.split(":")[0];
     if (!CALENDAR_APPS[app]) throw new Refusal("Remy can't reach that calendar.");
     if (!run || !apps.includes(app)) throw new Refusal(`Connect ${CALENDAR_APPS[app].name} first.`);
     const found = (await this.calendars(apps, run, false, google)).find((source) => source.id === calendar);
     if (!found) throw new Refusal("That calendar has gone; refresh the calendar.");
     if (!found.writable) throw new Refusal(`You can't change the "${found.name}" calendar.`);
-    return app;
+    return found;
   }
 }

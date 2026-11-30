@@ -93,6 +93,9 @@ const GMAIL_UNREAD = "in:inbox is:unread newer_than:3d -from:me";
 const GMAIL_REPLY_MAX = 20;
 const GMAIL_HEADER_AGE = 3 * DAY;
 const feedKey = (app: string, key?: string) => `items:${app}${app === "gmail" ? ":v3" : ""}${key ? ":" + key : ""}`;
+export const googleEventId = (scope: string, event: string, calendar?: string) =>
+  scope + (calendar === undefined ? "p:" : `c:${encodeURIComponent(calendar)}:`) + event;
+
 const legacyGmailId = (id: string) => {
   const old = id.replace(/^gmail:[0-9a-f]{64}:/, "gmail:");
   return old === id ? undefined : old;
@@ -559,7 +562,7 @@ export const SOURCES: Record<string, {
           id: `googlecalendar:${event.id}`, app: "googlecalendar", kind: "invite",
           from: event.organizer ? sender({ name: String(event.organizer.displayName || event.organizer.email), handle: event.organizer.email }) : undefined,
           title: line(event.summary, 200) ?? "(no title)", at: time(event.created, now), due_at: time(event.start?.dateTime ?? event.start?.date, now),
-          url: event.htmlLink, ref: { event: String(event.id) }, ...(clash ? { clash: line(clash.summary, 80) ?? "(no title)" } : {}),
+          url: event.htmlLink, ref: { event: String(event.id), calendar: "primary" }, ...(clash ? { clash: line(clash.summary, 80) ?? "(no title)" } : {}),
         };
       });
     },
@@ -668,7 +671,8 @@ export class Feed {
         ...promises.filter((item) => item.app !== "gmail" || !gmailMachine(item.from))];
       const items = account ? read.map((item) => ({ ...item, id: prefix + item.id.slice("gmail:".length), gmailAccount: account.account,
         ...(account.multi ? { gmailMulti: true as const, url: undefined } : {}) }))
-        : googleKey ? read.map((item) => ({ ...item, id: `googlecalendar:${googleKey}:${item.ref?.event}` })) : read;
+        : googleKey ? read.flatMap((item) => item.ref?.event && item.ref.calendar === "primary"
+          ? [{ ...item, id: googleEventId(`googlecalendar:${googleKey}:`, item.ref.event) }] : []) : read;
       const complete = !incompleteRead(found);
       const mail = !Array.isArray(found) && found.mail && account ? found.mail.map((item) => ({
         ...item, id: prefix + item.id.slice("gmail:".length), ...(account.multi ? { multi: true as const } : {}),
@@ -730,10 +734,9 @@ export class Feed {
     this.sql.exec("DELETE FROM feed_hidden WHERE until <= ?", this.now());
     this.sql.exec("INSERT OR REPLACE INTO feed_hidden (id, until) VALUES (?, ?)", id, until);
     this.sql.exec("DELETE FROM feed_drafts WHERE item = ?", id);
-    this.sql.exec("DELETE FROM feed_unsure WHERE item = ?", id);
   }
 
-  /** A reply to `id` whose send timed out, so it may have posted: kept until the item is answered or hidden, at most 7 days. */
+  /** A reply to `id` whose send timed out, so it may have posted: kept until readback settles it, with a seven-day warning for a migrated id. */
   unsure(id: string, text: string, at: number): void {
     this.sql.exec("DELETE FROM feed_unsure WHERE at < ?", this.now() - UNSURE_AGE);
     this.sql.exec("INSERT OR REPLACE INTO feed_unsure (item, at, text) VALUES (?, ?, ?)", id, at, text);
@@ -750,7 +753,7 @@ export class Feed {
     return !!old && (this.unsent(old)?.at ?? -Infinity) > this.now() - UNSURE_AGE;
   }
 
-  /** It's settled: the reply is known not to have posted. */
+  /** It's settled: readback says whether the reply posted. */
   sure(id: string): void {
     this.sql.exec("DELETE FROM feed_unsure WHERE item = ?", id);
   }
