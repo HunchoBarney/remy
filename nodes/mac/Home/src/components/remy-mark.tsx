@@ -1,11 +1,11 @@
 import { useEffect, useId } from "react"
-import { animate, motion, useMotionValue, useReducedMotion } from "motion/react"
+import { animate, motion, useMotionValue, useReducedMotionConfig } from "motion/react"
 
 const eye = "M0,5.6 C0,1.6 2,0 4.3,0 C6.6,0 8.6,1.6 8.6,5.6 C8.6,9.6 6.6,11.2 4.3,11.2 C2,11.2 0,9.6 0,5.6Z"
 
 export function RemyMark({ size = 28, blink = true, className }: { size?: number; blink?: boolean; className?: string }) {
   const id = useId().replace(/:/g, "")
-  const reduce = useReducedMotion()
+  const reduce = useReducedMotionConfig()
   const lids = useMotionValue(1)
   useEffect(() => {
     if (!blink || reduce) return
