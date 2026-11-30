@@ -82,6 +82,8 @@ def sign_in(base: str, token: str, code: str, key: devicekey.DeviceKey, name: st
     if not code:
         return SignIn(False, EMPTY)
     device = {"kind": "windows", "name": name}
+    uncertain = ("Remy couldn't verify whether sign-in finished. It's checking this PC's connection "
+                 "instead of submitting the code again.")
     deadline = None
     mine = ""
     try:
@@ -104,8 +106,7 @@ def sign_in(base: str, token: str, code: str, key: devicekey.DeviceKey, name: st
                     continue
             except devicekey.Retryable:
                 if deadline is None:
-                    return SignIn(False, "Remy couldn't verify whether sign-in finished. It's checking this PC's "
-                                  "connection instead of submitting the code again.", action="recheck")
+                    return SignIn(False, uncertain, action="recheck")
             else:
                 if answer.get("waiting") is not True:
                     break
@@ -131,6 +132,8 @@ def sign_in(base: str, token: str, code: str, key: devicekey.DeviceKey, name: st
                 return SignIn(False, EXPIRED, action="fresh")
     except devicekey.RedeemCancelled:
         return SignIn(False, STOPPED)
+    except devicekey.RedeemUncertain:
+        return SignIn(False, uncertain, action="recheck")
     except devicekey.NoTpm as error:
         return SignIn(False, str(error), action="tpm")
     except (devicekey.KeyLost, devicekey.SignedOut) as error:

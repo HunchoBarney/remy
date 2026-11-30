@@ -64,6 +64,25 @@ def test_a_lost_redeem_response_is_checked_not_replayed():
     assert requests == ["challenge", "redeem"]
 
 
+def test_a_proof_error_after_redeem_never_requests_another_challenge_or_replays():
+    requests = []
+
+    def http(_method, url, *_args):
+        requests.append(url.rsplit("/", 1)[-1])
+        if len(requests) == 1:
+            return 200, {"nonce": "fresh"}
+        if len(requests) == 2:
+            return 401, {"error": "device_proof_invalid"}
+        return 503, {}
+
+    result = account.sign_in("https://test.invalid", token.dev_token(), "23APQY", devicekey.DeviceKey(FakeProvider()),
+                             "Test PC", http=http, sleep=lambda _delay: pytest.fail("replayed redeem"))
+
+    assert not result.ok and result.action == "recheck"
+    assert "couldn't verify whether sign-in finished" in result.message
+    assert requests == ["challenge", "redeem"]
+
+
 def test_joining_home_has_cancel_and_repairs_inline(home):
     cancelled, repair = [], []
     home.redeem_cancelled.connect(lambda: cancelled.append(True))
