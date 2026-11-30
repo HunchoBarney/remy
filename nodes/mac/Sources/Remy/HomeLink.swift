@@ -13,7 +13,7 @@ final class HomeLink {
         "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
         "apps.list", "apps.connect", "apps.disconnect", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
-        "suggestions.settings", "suggestion.feedback", "feed.detail", "event.rsvp", "run.review", "usage.get",
+        "suggestions.settings", "suggestion.feedback", "catchup.get", "feed.detail", "event.rsvp", "run.review", "usage.get",
         "devices.link", "devices.list", "device.remove", "billing.open", "weather.get",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just

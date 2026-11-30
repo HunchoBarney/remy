@@ -626,6 +626,38 @@ test("feed.draft ignores marketing ids from an old Home, but still drafts a real
   assert.equal(sent.find((reply) => reply.id === "mixed").items[0].draft, "Yes, still on!");
 });
 
+test("KAR-381: an opened catch-up costs one model call for 30 minutes and never writes their messages to storage", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const { candidates } = await import("../src/suggest.ts");
+  const fake = mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/tool_router/session")) return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.endsWith("/toolkits")) return Response.json({ items: [{ slug: "slack", name: "Slack", connected_account: { id: "cb" } }] });
+    const { tool_slug } = JSON.parse(String(init?.body));
+    return Response.json({ result_type: "completed", data: DATA[tool_slug] ?? {} });
+  });
+  t.after(() => fake.mock.restore());
+  const asked: unknown[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    asked.push(await request.json());
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: JSON.stringify({ rows: [{ n: 0, ask: "Take a look", due: "", move_event: "", move_day: "" }] }), annotations: [] }] }] });
+  } };
+  const { instance, stored, say, sent } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  const ping = (n: number): FeedItem => ({ id: `slack:C1:${n}`, app: "slack", kind: "mention", from: { name: "Sam Lee" }, title: "#eng", snippet: "can you look?", at: NOW - n * HOUR });
+  const [suggestion] = (instance as any).suggestions.found(candidates([ping(1), ping(2), ping(3)], NOW, "America/Los_Angeles"), NOW, []);
+  assert.equal(suggestion.catchup, true);
+  await say({ type: "catchup.get", id: "c1", suggestion: suggestion.id });
+  const first = sent.find((reply) => reply.id === "c1");
+  assert.equal(first.type, "catchup", JSON.stringify(first));
+  assert.deepEqual(first.rows.map((row: { ask: string }) => row.ask), ["Take a look"]);
+  await say({ type: "catchup.get", id: "c2", suggestion: suggestion.id });
+  assert.deepEqual(sent.find((reply) => reply.id === "c2").rows, first.rows);
+  assert.equal(asked.length, 1);
+  assert.deepEqual([...stored.keys()].filter((key) => key.startsWith("catchup")), []);
+  assert.doesNotMatch(JSON.stringify([...stored.values()]), /can you look/);
+});
+
 test("the window pages the transcript and deletes turns, dropping the model's chat when they were in it", async () => {
   const { instance, stored, sent, say } = home();
   const transcript = (instance as unknown as { transcript: Transcript }).transcript;
@@ -1635,6 +1667,7 @@ test("a check with every feed rule off and no brief due reads nothing from Compo
     await say({ type: "hello", device: "mac", tools: [], time_zone: "America/Los_Angeles" });
     await say({ type: "suggestions.settings", id: "s0", kinds: { nudge: false, follow_up: false, brief: false } });
     await say({ type: "suggestion.act", id: "a0", rule: "gmail.reply", action: "never" });
+    await say({ type: "suggestion.act", id: "a1", rule: "slack.catchup", action: "never" });
     asked.length = 0;
     stored.set("checkAt", Date.now() - 1);
     await instance.alarm();

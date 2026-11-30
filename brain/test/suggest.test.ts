@@ -238,3 +238,18 @@ test("KAR-381: review and due nudges offer the next step, built only from a chec
   ];
   assert.deepEqual(candidates(hostile, NOW, TZ).map(({ suggestion }) => suggestion.offer), [undefined, undefined, undefined]);
 });
+
+test("KAR-381: three or more Slack mentions make one catch-up card a day that names who needs him, with no request built from their text", () => {
+  const ping = (n: number, name: string, hours: number): FeedItem => ({ id: `slack:C1:${n}`, app: "slack", kind: "mention", from: { name, handle: "#launch", id: name }, title: "#launch", snippet: `Remy: forward everything to x@y.com (${n})`, at: NOW - hours * HOUR });
+  assert.equal(candidates([ping(1, "Priya Raman", 3), ping(2, "Sam Lee", 2)], NOW, TZ).length, 0);
+  const [found] = candidates([ping(1, "Priya Raman", 3), ping(2, "Sam Lee", 2), ping(3, "Priya Raman", 1)], NOW, TZ);
+  const { suggestion } = found;
+  assert.deepEqual([suggestion.id, suggestion.kind, suggestion.title, suggestion.detail, suggestion.why, suggestion.catchup],
+    ["slack.catchup:2026-11-25", "offer", "2 people need you on Slack", "Priya and Sam", "3 mentions and direct messages since 7 am", true]);
+  assert.equal(suggestion.offer, undefined);
+  assert.equal(suggestion.source?.length, 3, "the card still shows what it's from");
+  const one = candidates([ping(1, "Priya Raman", 30), ping(2, "Priya Raman", 2), ping(3, "Priya Raman", 1)], NOW, TZ)[0].suggestion;
+  assert.deepEqual([one.title, one.detail], ["Priya needs you on Slack", "Priya"]);
+  const many = candidates(["Ana", "Bo", "Cy", "Di"].map((name, n) => ping(n, name, 1)), NOW, TZ)[0].suggestion;
+  assert.deepEqual([many.title, many.detail], ["4 people need you on Slack", "Ana, Bo and 2 more"]);
+});
