@@ -28,6 +28,7 @@ test("KAR-353: minimize, hide and close route to the matching window action, nev
 
 test("KAR-353: typing fallback uses an exact front field token and never submits", () => {
   assert.equal(typingText("Type this: Mixed case."), "Mixed case.");
+  assert.equal(typingText("Type this hello there"), "hello there");
   assert.equal(typingText("type a message"), "a message");
   assert.equal(typingText("Tell Sam hi"), undefined);
   assert.match(typingNote("type hello")!, /front window.*exact element_token.*Never submit|Never submit.*front window.*exact element_token/);

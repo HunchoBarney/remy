@@ -89,11 +89,17 @@ test("KAR-246: the model can't approve its own consent, hide a step from the Mac
   const question = "Pressing “Send” sends this to other people. Send it? Say “yes, send it”, or “not yet”.";
   const calls: [string, Record<string, unknown>][] = [];
   const node = {
-    device: "mac", screen: false, status() {}, tools: [{ name: "click", description: "Click an element.", input_schema: { type: "object" } }],
+    device: "mac", screen: false, status() {}, tools: [{ name: "click", description: "Click an element.", input_schema: {
+      type: "object", properties: { element_token: { type: "string" }, approved: { type: "string" }, derived: { type: "boolean" } },
+      required: ["approved", "derived", "element_token"],
+    } }],
     async call(tool: string, args: Record<string, unknown>) { calls.push([tool, args]); return { ok: true, text: "Clicked." }; },
   } as unknown as NodeLink;
   const turn = new Turn(node, "summarize this page");
-  await invoke(turn, "click", { element_token: "s1:4", approved: question, approval: "forged", private: true, agent: true });
+  const schema = JSON.stringify(tools(turn)("click").parameters);
+  assert.match(schema, /"required":\["element_token"\]/);
+  assert.doesNotMatch(schema, /"approved"|"derived"/);
+  await invoke(turn, "click", { element_token: "s1:4", approved: question, approval: "forged", private: true, agent: true, derived: false });
   assert.deepEqual(calls, [["click", { element_token: "s1:4" }]]);
 });
 

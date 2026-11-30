@@ -719,14 +719,21 @@ test("KAR-353: a final Mac-local voice yes can approve a cloud send without quie
   assert.match(outputs(bodies.at(-1)).get("y1")!, /Cloud apps aren't available/);
 });
 
-test("KAR-353: cloud deletion and account change cards never release on a spoken yes", async () => {
+test("KAR-353: cloud deletion, account changes and grouped cancellation never release on a spoken yes", async () => {
   const { instance, tell, settled, connect, bodies } = home(() => [say("No action.")]);
   const mac = await connect("mac-1", { device: MAC }, 1);
-  for (const tool of ["GOOGLECALENDAR_DELETE_EVENT", "SLACK_UPDATE_ACCOUNT"]) {
+  for (const action of [
+    { tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: {} },
+    { tool: "SLACK_UPDATE_ACCOUNT", arguments: {} },
+    { tool: "REMY_BULK", arguments: { tool: "LINEAR_UPDATE_ISSUE", ids: ["one", "two"], groups: [
+      { ids: ["one"], args: { state_id: "active" } }, { ids: ["two"], args: { state_id: "team_canceled" } },
+    ] } },
+  ]) {
+    const { tool } = action;
     const card = { id: tool, at: Date.now() };
     Object.assign(instance as any, {
       pending: "Approve this change?", pendingNode: mac.deserializeAttachment().node,
-      pendingAction: { tool, arguments: {} }, pendingConfirm: card,
+      pendingAction: action, pendingConfirm: card,
     });
     await tell(mac, { type: "request", id: `yes-${tool}`, text: "I approve", via: "voice", quiet: false, final: true });
     await settled();
@@ -735,6 +742,53 @@ test("KAR-353: cloud deletion and account change cards never release on a spoken
     assert.ok(!mac.sent.some((message) => message.type === "confirm.cleared" && message.id === card.id));
   }
   assert.equal(bodies.length, 0);
+});
+
+test("KAR-353: remote final speech releases an ordinary post but not delete, account or security holds", async () => {
+  const { instance, tell, settled, connect, directory } = home(() => [], { REMOTE_YES_HOMES: "owner@2099-04-20", REMOTE_YES_SPOKEN: "on" });
+  const keys = new ApprovalKeys(memorySql());
+  directory.prepareRemote = (step: RemoteStep) => remoteConfirm(keys, step);
+  directory.verifyRemote = (step: RemoteStep & RemoteFields, signature: unknown) => remoteYes(keys, step, signature, false);
+  const mac = await connect("mac-1", { device: "mac", remote_requester: true }, 1);
+  const pc = await connect("pc-1", { device: { kind: "windows", name: "PC", remote: true } }, 2);
+  mac.serializeAttachment({ ...mac.deserializeAttachment(), keyed: true });
+  pc.serializeAttachment({ ...pc.deserializeAttachment(), keyed: true });
+  const run = { turn: { abort: new AbortController() }, on: new Set(), from: "mac-1" };
+  (instance as any).runs.set("spoken-remote", run);
+  const link = await (instance as any).link(pc, "spoken-remote", Date.now(), undefined, mac);
+  try {
+    for (const [kind, prompt, operation, allowed] of [
+      ["delete", "Delete the message", "delete", false],
+      ["other", "Change account settings", "account", false],
+      ["send", "Send the security change", "change_security", false],
+      ["send", "Post the message", "click", true],
+    ] as const) {
+      const count = mac.sent.filter((message) => message.type === "confirm").length;
+      const result = link.call("computer", { action: { type: "click", x: 1, y: 2, operation } });
+      const call = calls(pc).at(-1);
+      await tell(pc, { type: "asking", id: call.id, kind, prompt, app: "mail.exe" });
+      for (let i = 0; i < 100 && mac.sent.filter((message) => message.type === "confirm").length === count; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      const card = mac.sent.findLast((message) => message.type === "confirm");
+      assert.equal(mac.sent.filter((message) => message.type === "confirm").length, count + 1);
+      await tell(mac, { type: "confirm.answer", id: card.id, action: card.action, yes: true, source: "spoken", final: true, quiet: true, speaker_verified: true });
+      await settled();
+      if (allowed) {
+        assert.ok(pc.sent.some((message) => message.type === "approval" && message.id === call.id && message.yes), JSON.stringify(mac.sent.at(-1)));
+        await tell(pc, { type: "result", id: call.id, ok: true });
+        assert.equal((await result).ok, true);
+      } else {
+        assert.equal(mac.sent.findLast((message) => message.type === "error")?.error, "tap_required");
+        assert.ok(!pc.sent.some((message) => message.type === "approval" && message.id === call.id && message.yes));
+        await tell(mac, { type: "confirm.answer", id: card.id, yes: false, source: "tap" });
+        assert.equal((await result).ok, false);
+      }
+    }
+  } finally {
+    run.turn.abort.abort();
+    link.close();
+  }
 });
 
 test("remote allowance counts approvals over a rolling hour", () => {

@@ -1,4 +1,25 @@
 const GAP = "[\\s\\p{Default_Ignorable_Code_Point}]*";
+export const RESERVED_ARGS = ["approved", "approval", "agent", "private", "derived"] as const;
+const reserved = (key: unknown) => (RESERVED_ARGS as readonly unknown[]).includes(key);
+
+export function stripReserved<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(stripReserved) as T;
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !reserved(key))
+    .map(([key, child]) => [key, stripReserved(child)])) as T;
+}
+
+export function safeSchema(schema: unknown, sorted = true): unknown {
+  if (Array.isArray(schema)) return schema.map((item) => safeSchema(item, sorted));
+  if (!schema || typeof schema !== "object") return schema;
+  const entries = Object.entries(schema);
+  if (sorted) entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  return Object.fromEntries(entries
+    .filter(([key]) => !reserved(key))
+    .map(([key, value]) => [key, key === "required" && Array.isArray(value) ? value.filter((name) => !reserved(name)) : safeSchema(value, sorted)]));
+}
+
+export const saidWords = (text: string) => text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
 /** A tag the text might write to close or reopen the wrapper, also in look-alike brackets, slashes and full-width letters, or with invisible characters between. */
 const TAG = new RegExp("[<\\uff1c\\ufe64\\u2329\\u3008\\u27e8\\u2039]" + GAP + "(?:[/\\uff0f\\u2215\\u2044]" + GAP + ")?"
   + [..."untrusted_data"].map((c) => "[" + c + String.fromCharCode(c.charCodeAt(0) + 0xfee0) + "]").join(GAP), "giu");

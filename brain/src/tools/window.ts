@@ -16,7 +16,7 @@ export function windowNote(text: string): string | undefined {
 }
 
 export function typingText(text: string): string | undefined {
-  return /^\s*type(?:\s+this\s*:|\s*:|\s+)\s*(\S[\s\S]*)$/i.exec(text)?.[1].trimEnd();
+  return /^\s*type(?:\s+this(?:\s*:\s*|\s+)|\s*:\s*|\s+)\s*(\S[\s\S]*)$/i.exec(text)?.[1].trimEnd();
 }
 
 export function typingNote(text: string): string | undefined {

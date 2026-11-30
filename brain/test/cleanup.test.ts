@@ -802,7 +802,7 @@ test("in a home: a run card Undo whose app times out keeps the undo, so Undo aga
   }
 });
 
-test("in a home: a spoken undo asks first, and his yes puts back the newest cleanup once", async () => {
+test("in a home: a spoken undo asks first, ignores spoken release, and his tap puts back the newest cleanup once", async () => {
   const fake = gmail(SMALL, { sent: SENT });
   const { sent, say } = cleanupHome(fake);
   const log = console.log;
@@ -810,14 +810,17 @@ test("in a home: a spoken undo asks first, and his yes puts back the newest clea
   try {
     await say({ type: "hello", device: "mac", tools: [] });
     await say({ type: "request", id: "r1", text: "clean up my inbox" });
-    await say({ type: "request", id: "r2", text: "yes", via: "voice", final: true, quiet: true });
+    await say({ type: "request", id: "r2", text: "yes", via: "typed" });
     const before = fake.executed.length;
     sent.length = 0;
     await say({ type: "request", id: "r3", text: "undo that" });
-    assert.match(sent.find((message) => message.type === "confirm").prompt, /^Gmail: undo “Archived and marked read 6 emails”, putting 6 emails back as they were\. Should I go ahead\?$/);
+    const card = sent.find((message) => message.type === "confirm");
+    assert.match(card.prompt, /^Gmail: undo “Archived and marked read 6 emails”, putting 6 emails back as they were\. Should I go ahead\?$/);
     assert.equal(fake.executed.length, before);
     sent.length = 0;
     await say({ type: "request", id: "r4", text: "yes", via: "voice", final: true, quiet: true });
+    assert.equal(fake.executed.length, before);
+    await say({ type: "confirm.answer", id: card.id, yes: true, source: "tap" });
     assert.deepEqual(fake.executed.slice(before).map((call) => call.args.addLabelIds), [["INBOX"], ["UNREAD"]]);
     assert.equal(sent.find((message) => message.type === "activity").item.undone, true);
     sent.length = 0;

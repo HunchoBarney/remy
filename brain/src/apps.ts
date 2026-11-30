@@ -7,6 +7,9 @@
  * its own tool list stays small.
  */
 
+import { safeSchema, stripReserved } from "./untrusted.ts";
+import { tapEffect } from "./remote-approval.ts";
+
 /** A toolkit in Composio's catalog. */
 export interface App { slug: string; name: string }
 
@@ -216,7 +219,7 @@ const GRAPHQL = /_(MUTATION|GRAPHQL)(_|$)/;
  * tool elsewhere may change things or fetch a URL (JARA-139-13).
  */
 const READ_APPS = new Set(["GMAIL", "GOOGLECALENDAR", "SLACK", "NOTION", "LINEAR", "GITHUB", "GOOGLEDRIVE", "TODOIST", "SPOTIFY", "OUTLOOK", "ASANA", "GOOGLETASKS"]);
-const CREATE_PLAN = /^(GOOGLECALENDAR_CREATE_EVENT|OUTLOOK_CALENDAR_CREATE_EVENT|GOOGLETASKS_INSERT_TASK|TODOIST_CREATE_TASK|ASANA_CREATE_TASK)$/;
+const PERSONAL_PLAN = /^(GOOGLECALENDAR_(CREATE_EVENT|PATCH_EVENT)|OUTLOOK_(CALENDAR_CREATE_EVENT|UPDATE_CALENDAR_EVENT)|GOOGLETASKS_(INSERT|PATCH)_TASK|TODOIST_(CREATE_TASK|UPDATE_TASK|CLOSE_TASK_V1|REOPEN_TASK2)|ASANA_(CREATE_TASK|CREATE_A_TASK|UPDATE_A_TASK))$/;
 const REACHES_OTHERS = /attendees?|participants?|guests?|invitees?|recipients?|followers?|collaborators?|assignees?|send_?updates|send_?notifications/i;
 
 export function appRead(tool: string, args: Record<string, unknown> = {}): boolean {
@@ -229,10 +232,13 @@ export function appRead(tool: string, args: Record<string, unknown> = {}): boole
 }
 
 export function asksFirst(tool: string, args: Record<string, unknown> = {}): boolean {
-  if (CREATE_PLAN.test(tool)) {
+  if (PERSONAL_PLAN.test(tool)) {
+    if (tapEffect(tool, args)) return true;
     const nested = [args];
     while (nested.length) {
       for (const [key, value] of Object.entries(nested.pop()!)) {
+        if (/^(assignee|assignee_?id|user_?id)$/i.test(key) && value === "me") continue;
+        if (/^(user_?id|rsvp_?response|deleted|cancelled|canceled|send_?response)$/i.test(key) && value != null && value !== false) return true;
         if (REACHES_OTHERS.test(key) && value != null && value !== false && value !== "none" && !(Array.isArray(value) && !value.length)) return true;
         if (value && typeof value === "object") nested.push(value as Record<string, unknown>);
       }
@@ -496,7 +502,7 @@ export class ComposioApps implements Apps {
 
   /** Runs `tool` for the home's own reads (the Home feed) and returns its data; a failure throws without the app's words. */
   async execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal, gmailAccount?: string): Promise<unknown> {
-    const done = await this.call<{ result_type: string; data?: unknown }>("POST", "/execute", { tool_slug: tool, arguments: args }, signal, gmailAccount);
+    const done = await this.call<{ result_type: string; data?: unknown }>("POST", "/execute", { tool_slug: tool, arguments: stripReserved(args) }, signal, gmailAccount);
     if (done.result_type !== "completed") throw Object.assign(new Error(`${tool} answered ${done.result_type}`), { name: "AppError" });
     const data = done.data as { data?: unknown; successful?: unknown } | undefined;
     if (data && typeof data === "object" && data.successful === false) throw Object.assign(new Error(`${tool} wasn't successful`), { name: "AppError" });
@@ -513,7 +519,7 @@ export class ComposioApps implements Apps {
     const slugs = [...(result?.primary_tool_slugs ?? []), ...(result?.related_tool_slugs ?? [])].filter((slug) => !META.test(slug)).slice(0, 5);
     const lines = slugs.map((slug) => {
       const schema = found.tool_schemas?.[slug];
-      return `${slug}: ${(schema?.description ?? "").slice(0, 300)}${schema?.input_schema ? ` Arguments: ${JSON.stringify(schema.input_schema).slice(0, 1500)}` : ""}`;
+      return `${slug}: ${(schema?.description ?? "").slice(0, 300)}${schema?.input_schema ? ` Arguments: ${JSON.stringify(safeSchema(schema.input_schema, false)).slice(0, 1500)}` : ""}`;
     });
     const missing = (found.toolkit_connection_statuses ?? []).filter((status) => !status.has_active_connection && status.toolkit !== "composio")
       .map((status) => status.toolkit);
@@ -538,7 +544,7 @@ export class ComposioApps implements Apps {
 
   async run(action: AppAction, signal?: AbortSignal): Promise<{ ok: boolean; text: string; data?: unknown }> {
     const done = await this.call<{ result_type: string; data?: unknown; error?: string | null; message?: string }>(
-      "POST", "/execute", { tool_slug: action.tool, arguments: action.arguments }, signal);
+      "POST", "/execute", { tool_slug: action.tool, arguments: stripReserved(action.arguments) }, signal);
     if (done.result_type !== "completed") return { ok: false, text: done.error ?? done.message ?? `The app answered ${done.result_type}.` };
     if ((done.data as { successful?: unknown } | undefined)?.successful === false) return { ok: false, text: JSON.stringify(done.data).slice(0, MAX_RESULT), data: done.data };
     return { ok: true, text: shown(done.data), data: done.data };

@@ -8,11 +8,11 @@ import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES } from "./feed.ts";
 import { Quick } from "./quick.ts";
 import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
-import { untrusted } from "./untrusted.ts";
+import { saidWords, untrusted } from "./untrusted.ts";
 import { type Catchup, catchup } from "./catchup.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
-import { cloudLabel, pays, remoteConfirm, remoteYes, remoteYesHome, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
+import { cloudLabel, pays, remoteConfirm, remoteSpoken, remoteYes, remoteYesHome, spokenEffect, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
 import { ApprovalKeys, fingerprint } from "./approval-keys.ts";
 import { billingAccounts, billingAction, billingEnabled, BillingHandoffs, type BillingAction, type BillingResult, billingSession, billingSite, type BillingView, fetchBilling, type Offer } from "./billing.ts";
@@ -47,7 +47,7 @@ import { checkedRun, goal, windowCheck } from "./done.ts";
 import { joinAppRequest, typingNote, typingText, windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
-import { builtUndo, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
+import { type Bulk, builtUndo, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
 import { archiveReply, archiveResult, type InboxScope, isCleanup, KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
@@ -134,16 +134,24 @@ type RemoteHold = {
 type CloudHold = { step: RemoteStep & RemoteFields; requester: WebSocket; run: string };
 
 const trustedSpeech = (message: { quiet?: unknown; final?: unknown }) => message.quiet === true && message.final === true;
-const spokenApproval = (action: AppAction | undefined, tier?: NodeResult["consent_tier"]) => action?.tool === REMY_MAC
-  ? tier === undefined ? action.arguments.tool === "messages_send" || action.arguments.tool === "mail_send" : tier === "spoken"
-  : action !== undefined && cloudLabel(action.tool) === "send"
-    && /(^|_)(SEND|REPLY|POST|FORWARD|PUBLISH|TWEET|RETWEET|COMMENT|MESSAGE)(_|$)/i.test(action.tool)
-    && !tapOnly(action);
+const spokenApproval = (action: AppAction | undefined, tier?: NodeResult["consent_tier"], prompt = ""): boolean => {
+  if (!action) return false;
+  if (action.tool === REMY_MAC) {
+    const { tool, args } = action.arguments as { tool: string; args: Record<string, unknown> };
+    return tier !== "tap" && !tapEffect(tool, args) && (tool === "messages_send" || tool === "mail_send"
+      || (tier === "spoken" && gated(tool, args) && /^(?:Pressing [“"])?(?:send|reply|post|forward|publish)\b/i.test(prompt)));
+  }
+  if (action.tool !== REMY_BULK) return spokenEffect(action.tool, action.arguments);
+  const { tool, args, groups, ids } = action.arguments as unknown as Bulk;
+  return groups?.length ? groups.every((group) => group.ids.length > 0 && spokenEffect(tool, { ...args, ...group.args }))
+    : ids.length > 0 && spokenEffect(tool, args ?? {});
+};
 const tapOnly = (action: AppAction) => {
   if (action.tool === REMY_UNDO || action.tool === REMY_BULK_UNDO || isCleanup(action)) return false;
-  const tool = action.tool === REMY_BULK ? String(action.arguments.tool) : action.tool;
-  const label = cloudLabel(tool);
-  return label === "pay" || /(^|_)(ACCOUNT|SECURITY|AUTH|PASSWORD|PASSKEY|PERMISSION|TOKEN|KEY|MEMBER|ROLE|INVITE|SHARE|TRANSFER|DELETE|CANCEL|TRASH|REMOVE)(_|$)/i.test(tool);
+  if (action.tool !== REMY_BULK) return cloudLabel(action.tool) === "pay" || tapEffect(action.tool, action.arguments);
+  const { tool, args, groups } = action.arguments as unknown as Bulk;
+  return cloudLabel(tool) === "pay" || tapEffect(tool, args ?? {})
+    || !!groups?.some((group) => tapEffect(tool, { ...args, ...group.args }));
 };
 const remoteText = (value: unknown, limit: number) => typeof value === "string"
   ? [...value.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim()].slice(0, limit).join("")
@@ -901,8 +909,9 @@ export class Home extends DurableObject<Env> {
   private pendingRun?: SavedCleanup["run"];
   private pendingAction?: AppAction;
   /** The confirm the Home window shows for `pending`, when it was asked, and the message it went out as, sent again to the install's next socket. */
-  private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean; mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; derived: boolean } };
+  private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean; answers?: Set<string>; mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; derived: boolean } };
   private pendingRecipient?: NonNullable<Turn["recipient"]> & { node?: string; at: number; request: string; derived: boolean };
+  private readonly requestWords = new Map<string, { at: number; words: string[] }[]>();
   /** Another question was still waiting on the same install when `pending` was asked, so a bare yes can't tell which it answers. */
   private pendingContested = false;
   private readonly requestReceipts = new RequestReceipts(this.ctx.storage.sql);
@@ -1665,6 +1674,10 @@ export class Home extends DurableObject<Env> {
           ws.send(JSON.stringify({ type: "reply", id: message.id, text: "That request can't be resent here.", state: "error", ms: 0, actions: [], history: false }));
           break;
         }
+        if (!this.wiped && attachment.node && this.requestReceipts.legacyUnknown(attachment.node, message.id)) {
+          ws.send(JSON.stringify({ type: "reply", id: message.id, text: "That request might already have changed something. Check what happened before trying again.", state: "error", ms: 0, actions: [], history: false }));
+          break;
+        }
         if (negotiated && (!validReceiptID(message.id) || typeof message.text !== "string" || !message.text.trim() || !this.receiptSocket(ws))) break;
         if (!(await this.allow("request"))) {
           if (receipt) ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST }));
@@ -1705,7 +1718,17 @@ export class Home extends DurableObject<Env> {
         const answering = !this.pending || this.pendingNode !== attachment.node;
         const devicePlace = attachment.kind === "mac" && Object.hasOwn(message, "place") ? { place: message.place, timeZone: message.time_zone } : undefined;
         const request = joinAppRequest(message.text, typeof message.aside === "string" ? message.aside : "");
-        this.ctx.waitUntil(this.answer(ws, id, request.text, message.apps ?? [], message.via, message.looking_at, request.aside, trustedSpeech(message), devicePlace, undefined, work, message.final === true).then((outcome) => {
+        const at = Date.now();
+        const own = typeof message.text === "string" ? saidWords(message.text) : [];
+        const who = attachment.node ?? attachment.conn;
+        for (const [node, prior] of this.requestWords) {
+          const live = prior.filter((said) => at - said.at < 10 * 60_000);
+          if (live.length) this.requestWords.set(node, live);
+          else this.requestWords.delete(node);
+        }
+        const recent = (who ? this.requestWords.get(who) ?? [] : []).slice(-63);
+        if (who && own.length && own.length <= 4_096) this.requestWords.set(who, [...recent, { at, words: own }]);
+        this.ctx.waitUntil(this.answer(ws, id, request.text, message.apps ?? [], message.via, message.looking_at, request.aside, trustedSpeech(message), devicePlace, undefined, work, message.final === true, [own, ...recent.map((entry) => entry.words)]).then((outcome) => {
           if (!answering || !outcome || outcome.state === "error" || outcome.deleted) return;
           const before = JSON.stringify(this.quick.items());
           this.quick.record(request.text, outcome.state === "confirm");
@@ -2019,16 +2042,19 @@ export class Home extends DurableObject<Env> {
       case "confirm.answer": {
         const hold = this.remoteHolds.get(message.id);
         if (hold) return this.remoteAnswer(ws, message, hold);
+        const expired = () => send(this.waiting(ws) && this.pendingConfirm?.id !== message.id
+          ? { type: "error", id: message.id, error: "confirmation_changed" }
+          : { type: "confirm.cleared", id: message.id, outcome: "expired" });
         const archive = this.pendingConfirm;
         const receiptRun = this.pendingRun && isReceiptRun(this.pendingRun.id) ? this.pendingRun.id : undefined;
         if (receiptRun && archive?.id === message.id) {
           if (!(await this.receiptAdmission(ws)) || !this.receiptSocket(ws)) return;
           if (this.pendingConfirm !== archive || this.pendingRun?.id !== receiptRun || !this.receiptOpen(receiptRun)) {
-            return send({ type: "confirm.cleared", id: message.id, outcome: "expired" });
+            return expired();
           }
         }
         if (!receiptRun && archive?.id === message.id && !archive.cloud && this.pendingNode === attached(ws).node && isCleanup(this.pendingAction) && message.yes === true) {
-          if (message.source === "spoken" && !trustedSpeech(message)) return send({ type: "error", id: message.id, error: "tap_required" });
+          if (message.source === "spoken") return send({ type: "error", id: message.id, error: "tap_required" });
           const request = typeof message.request === "string" && !isReceiptRun(message.request) && /^[\w-]{1,80}$/.test(message.request) ? message.request : crypto.randomUUID();
           await this.answer(ws, request, "yes", [], "typed", undefined, "", false, undefined, archive.id);
           return;
@@ -2038,7 +2064,7 @@ export class Home extends DurableObject<Env> {
         const cloud = pending?.cloud;
         if (!pending || pending.id !== message.id || this.pendingNode !== attached(ws).node || Date.now() - pending.at > CONFIRM_TTL_MS
             || (cloud && cloud.requester !== ws)) {
-          return send({ type: "confirm.cleared", id: message.id, outcome: "expired" });
+          return expired();
         }
         if (message.yes !== true) {
           this.clearConfirm();
@@ -2048,7 +2074,7 @@ export class Home extends DurableObject<Env> {
         if (cloud) {
           const { step } = cloud;
           if (pending.busy) return;
-          if (!remoteYesSource(message, this.env.REMOTE_YES_SPOKEN) || (message.source === "spoken" && pays(step))) {
+          if (!remoteYesSource(message, this.env.REMOTE_YES_SPOKEN) || (message.source === "spoken" && !remoteSpoken(step))) {
             return send({ type: "error", id: message.id, error: "tap_required" });
           }
           pending.busy = true;
@@ -2065,17 +2091,14 @@ export class Home extends DurableObject<Env> {
             return send({ type: "confirm.cleared", id: message.id, outcome });
           }
         }
-        if (action && !cloud && message.source === "spoken" && (spokenApproval(action, pending.mac?.tier)
-          ? message.final !== true : action.tool === REMY_MAC || tapOnly(action) || !trustedSpeech(message))) {
+        if (!cloud && message.source === "spoken" && (!spokenApproval(action, pending.mac?.tier, this.pending)
+          || message.final !== true || (action?.tool === REMY_MAC && pending.mac?.tier === undefined && !trustedSpeech(message)))) {
           return send({ type: "error", id: message.id, error: "tap_required" });
         }
         if (action && action.tool !== REMY_MAC && !this.mayApprove(ws)) {
           console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", kind: attached(ws).kind ?? "mac" }));
           this.clearConfirm();
           return send({ type: "confirm.cleared", id: message.id, outcome: "refused" });
-        }
-        if (receiptRun && !action && message.source === "spoken" && !trustedSpeech(message)) {
-          return send({ type: "error", id: message.id, error: "tap_required" });
         }
         if (receiptRun && (!action || action.tool === REMY_MAC || (isCleanup(action) && !cloud))) {
           if (pending.busy) return;
@@ -2779,7 +2802,7 @@ export class Home extends DurableObject<Env> {
   }
 
   /** What the screens tool does for one request from ws, whose own words are text. */
-  private screenOps(ws: WebSocket, me: Device, text: string, turn: Turn): ScreenOps {
+  private screenOps(ws: WebSocket, me: Device, text: string, turn: Turn, receiptRun: boolean): ScreenOps {
     const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
     const refused = (reason: string, said: string) => {
       console.log(JSON.stringify({ event: "screen_refused", reason }));
@@ -2848,7 +2871,7 @@ export class Home extends DurableObject<Env> {
             return this.screenSessions.has(session.id) ? `Showing ${where}.` : `Couldn't show ${where}.`;
           }
           session.launcher = mine.conn;
-          const dispatch = turn.canDispatch;
+          const dispatch = receiptRun ? turn.canDispatch : undefined;
           const joined = dispatch && new Promise<boolean>((finish) => { session.receiptJoin = { dispatch, finish }; });
           session.timers.push(setTimeout(() => { if (session.state === "joining") this.screenEnd(session, "viewer_missing"); }, JOIN_MS));
           const launched = await turn.call("tv_screen", { action: "launch", session: session.id }, "Opening Remy Screens on the TV");
@@ -3286,7 +3309,7 @@ export class Home extends DurableObject<Env> {
     }
     if (message.yes === false) return hold.finish("no");
     if (message.yes !== true || hold.busy || hold.step.expires <= Date.now()) return;
-    if (!remoteYesSource(message, this.env.REMOTE_YES_SPOKEN) || (message.source === "spoken" && pays(hold.step))) {
+    if (!remoteYesSource(message, this.env.REMOTE_YES_SPOKEN) || (message.source === "spoken" && !remoteSpoken(hold.step))) {
       ws.send(JSON.stringify({ type: "error", id: message.id, error: "tap_required" }));
       return;
     }
@@ -3398,6 +3421,7 @@ export class Home extends DurableObject<Env> {
         if (going) {
           going.turn.uncertain = true;
           going.turn.unconfirmed ??= `I couldn't confirm whether the step ${app ? "in " + app : "on " + where} went through. Check ${where} before trying again.`;
+          if (!this.wiped && going.node && !isReceiptRun(id)) this.requestReceipts.markLegacyUnknown(going.node, id);
         }
         return { ok: false, unsure: true, error: `${error.replace(/\.$/, "")}, so whether it went through is unknown. Don't run it again; tell the person to check ${where} before asking again.` };
       };
@@ -3675,7 +3699,8 @@ export class Home extends DurableObject<Env> {
 
   /** Answers one request; says how it ended, or nothing when a newer request replaced it or it steered the runs going. */
   private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed", lookingAt?: unknown, aside = "", speechTrusted = false,
-    devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, work?: ReceiptWork, speechFinal = false): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
+    devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, work?: ReceiptWork, speechFinal = false,
+    ownWords?: readonly string[][]): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
     const started = Date.now();
     if (isReceiptRun(id) && (!work || this.receiptWork.get(id) !== work || attached(ws).node !== work.node
       || !this.receiptOpen(id) || work.abort.signal.aborted)) return;
@@ -3700,20 +3725,30 @@ export class Home extends DurableObject<Env> {
       if (pending.busy || (mac.reminded && !speechFinal)) {
         return "It's still waiting for your approval.";
       }
-      if (!spokenApproval(this.pendingAction, mac.tier)) return mac.reminded ? "It's still waiting for your approval." : mac.reminder;
-      if (via === "voice" && !speechFinal) return "It's waiting for your approval.";
+      if (!spokenApproval(this.pendingAction, mac.tier, this.pending)) return mac.reminded ? "It's still waiting for your approval." : mac.reminder;
+      if (via === "voice" && (!speechFinal || (mac.tier === undefined && !speechTrusted))) return mac.reminder;
     };
     const archive = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
     const archiveAnswer = archive || owned.some((run) => run.archive) ? archiveReply(text) ?? (archive && affirmative(text) ? "clarify" : undefined) : undefined;
     const approveArchive = archive && !archive.cloud && archiveAnswer === "yes";
+    const approving = confirmId !== undefined || affirmative(text) || archiveAnswer === "yes";
+    const admittedCard = approving && this.waiting(ws) ? this.pendingConfirm : undefined;
+    const admittedAction = this.pendingAction;
+    const admittedToken = this.pendingToken;
+    const admittedPrompt = this.pending;
+    const admittedTier = admittedCard?.mac?.tier;
+    const liveApproval = () => admittedCard !== undefined && this.pendingConfirm === admittedCard && this.waiting(ws)
+      && admittedAction === this.pendingAction && admittedToken === this.pendingToken && admittedPrompt === this.pending
+      && admittedTier === admittedCard.mac?.tier;
     const archiveGone = () => this.say(ws, id, text, via, "That Gmail cleanup plan is no longer waiting for approval.");
     const cardOnly = () => {
       if (!(affirmative(text) || (archiveAnswer === "yes" && !confirmId)) || !this.waiting(ws) || this.pendingContested) return false;
       if ((!confirmId && offered !== undefined && offered === this.pendingConfirm) || this.pendingConfirm?.cloud) return true;
       const action = this.pendingAction;
-      if (!action || action.tool === REMY_MAC) return false;
+      if (action?.tool === REMY_MAC) return false;
+      if (!action) return via === "voice";
       if (!archive && tapOnly(action)) return true;
-      return via !== "typed" && (via !== "voice" || !(spokenApproval(action) ? speechFinal : speechTrusted));
+      return via !== "typed" && (via !== "voice" || !speechFinal || !spokenApproval(action));
     };
     const held = owned.filter((run) => run.asking);
     if (held.length && !confirmId && (affirmative(text) || archiveAnswer === "yes" || /^\s*(?:no|nope|don't|do not|cancel|never mind)[\s.!]*$/i.test(text))) {
@@ -3776,6 +3811,14 @@ export class Home extends DurableObject<Env> {
       link.close();
       return;
     }
+    if (approving && (admittedCard ? !liveApproval() : this.waiting(ws))) {
+      link.close();
+      return void await this.say(ws, id, text, via, "That confirmation changed. Answer the current question.");
+    }
+    if (admittedCard?.answers?.has(id)) {
+      link.close();
+      return void await this.say(ws, id, text, via, "It's still waiting for your approval.");
+    }
     if (approveArchive && (this.pendingConfirm !== archive || !this.cleanupLive())) {
       link.close();
       return void await archiveGone();
@@ -3823,7 +3866,7 @@ export class Home extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "confirm.cleared", id: archive.id, outcome: "refused" }));
       return void await this.say(ws, id, text, via, "Approve that action on a verified device.");
     }
-    const replay = mine && this.waiting(ws) && this.pendingConfirm?.mac && affirmative(text) ? this.pendingConfirm : undefined;
+    const replay = liveApproval() && admittedCard?.mac && affirmative(text) ? admittedCard : undefined;
     if (replay) replay.busy = true;
     if (mine && this.pendingConfirm && !replay) {
       const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS;
@@ -3849,9 +3892,10 @@ export class Home extends DurableObject<Env> {
       pushed?.(item);
     };
     const turn = new Turn(link, text, work?.abort);
+    if (ownWords) turn.ownWords = ownWords;
     turn.derived = replay?.mac?.derived ?? (chosenRecipient !== undefined && recipient?.derived === true);
     const canDispatch = () => !turn.abort.signal.aborted && !turn.uncertain && this.receiptDispatch(id);
-    if (isReceiptRun(id)) turn.canDispatch = canDispatch;
+    turn.canDispatch = canDispatch;
     if (work) work.close = link.close;
     turn.openApps = apps;
     const handoff = HANDOFF.test(text);
@@ -3910,7 +3954,7 @@ export class Home extends DurableObject<Env> {
     if (work) work.close = () => { link.close(); for (const other of away) other.close(); };
     turn.others = away;
     if (this.screensMode() !== "off" && attached(ws).share && (asksScreen(text) || (adjustsScreen(text) && this.screenSessions.size > 0))) {
-      turn.screens = screensTool(this.screenOps(ws, me, text, turn));
+      turn.screens = screensTool(this.screenOps(ws, me, text, turn, isReceiptRun(id)));
     }
     const history = await this.history();
     const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
@@ -4014,9 +4058,19 @@ export class Home extends DurableObject<Env> {
         reply = result.ok ? result.text ?? "Sent." : result.error ?? "Messages didn't send it.";
         if (!result.ok && !turn.recipient) state = "error";
       } else if (replay && asked?.tool === REMY_MAC && turn.pending) {
-        const result = await turn.replayMac(asked, turn.pending, turn.pendingToken);
-        reply = result.ok ? spoken(result.text ?? "Done.") : result.error ?? "That action didn't go through.";
-        if (!result.ok) state = "error";
+        if (!liveApproval()) {
+          if (this.pendingConfirm === replay) {
+            this.clearConfirm(true);
+            ws.send(JSON.stringify({ type: "confirm.cleared", id: replay.id, outcome: "expired" }));
+          }
+          state = "error";
+          reply = "That confirmation is no longer current. Nothing was sent.";
+        } else {
+          (replay.answers ??= new Set()).add(id);
+          const result = await turn.replayMac(asked, turn.pending, turn.pendingToken);
+          reply = result.ok ? spoken(result.text ?? "Done.") : result.error ?? "That action didn't go through.";
+          if (!result.ok) state = "error";
+        }
       } else if (approvedCleanup) {
         const result = await archiveResult(turn.local(approvedCleanup));
         reply = result.text;
@@ -4085,7 +4139,9 @@ export class Home extends DurableObject<Env> {
       if (!run.replaced) for (const other of this.ctx.getWebSockets()) if (run.on.has(attached(other).conn ?? "")) other.send(JSON.stringify({ type: "ended", id }));
     }
     const unconfirmed = turn.uncertain;
-    const sameConsent = state === "confirm" && replay?.mac && turn.consentAction === asked;
+    if (unconfirmed && !this.wiped && install && !isReceiptRun(id)) this.requestReceipts.markLegacyUnknown(install, id);
+    const sameConsent = state === "confirm" && replay && turn.consentAction === admittedAction && turn.consent === admittedPrompt
+      && turn.consentToken === admittedToken && turn.consentTier === admittedTier;
     const keepConfirm = sameConsent && !unconfirmed && this.pendingConfirm === replay ? replay : undefined;
     const confirm: NonNullable<Home["pendingConfirm"]> = keepConfirm ?? { id: crypto.randomUUID(), at: Date.now() };
     if (!run.replaced && !unconfirmed && state === "confirm" && this.receiptOpen(id) && remoteCloud && turn.consentAction && turn.consentAction.tool !== REMY_MAC) {
@@ -4139,7 +4195,7 @@ export class Home extends DurableObject<Env> {
         this.clearConfirm(true);
         ws.send(JSON.stringify({ type: "confirm.cleared", id: replay.id, outcome: "yes" }));
       }
-    } else if (sameConsent && state === "confirm") {
+    } else if (replay && state === "confirm") {
       state = "done";
       reply = "That action is no longer waiting for approval.";
     }
@@ -4163,9 +4219,10 @@ export class Home extends DurableObject<Env> {
         const body = parts?.[1] ?? fresh?.[2] ?? args.text;
         if (typeof body === "string") reminder = `Text to ${who}: “${body}”. Tap Approve on the Mac to send it.`;
       }
-      confirm.mac = { request: text, reminder: turn.private ? masked(reminder) : reminder,
-        reminded: turn.consentTier === "tap", tier: turn.consentTier, derived: turn.derived };
-      if (turn.consentTier === "tap") reply = confirm.mac.reminder;
+      confirm.mac = { request: replay?.mac?.request ?? text, reminder: turn.private ? masked(reminder) : reminder,
+        reminded: !!replay || turn.consentTier === "tap", tier: turn.consentTier, derived: turn.derived };
+      confirm.answers = replay?.answers;
+      if (confirm.mac.reminded) reply = confirm.mac.reminder;
     }
     if (state !== "confirm" && !unsure && !turn.uncertain) this.receiptDone(id, stopped ? "stopped" : state);
     const items: AgentInputItem[] = [user(text)];

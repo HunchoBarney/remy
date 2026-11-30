@@ -116,6 +116,32 @@ export function cloudLabel(name: string): "pay" | "send" | "delete" | "other" {
   return OTHER_TOOL.test(tool) ? "other" : "pay";
 }
 
+const TAP_EFFECT = /(^|_)(PAY|BUY|PURCHASE|ACCOUNT|SECURITY|AUTH|PASSWORD|PASSKEY|PERMISSIONS?|TOKEN|KEY|MEMBERS?|ROLES?|INVITE|SHARE|TRANSFER|DELETE|CANCEL|CANCELLED|CANCELED|TRASH|REMOVE)(_|$)/i;
+const SPOKEN_EFFECT = /(^|_)(SEND|REPLY|POST|FORWARD|PUBLISH|TWEET|RETWEET|COMMENT|MESSAGE)(_|$)/i;
+
+export function tapEffect(tool: string, args: Record<string, unknown>): boolean {
+  if (TAP_EFFECT.test(slug(tool))) return true;
+  const nested = [args];
+  while (nested.length) {
+    for (const [key, value] of Object.entries(nested.pop()!)) {
+      if (value == null || value === false) continue;
+      if (TAP_EFFECT.test(slug(key)) || (/(^|_)(action|operation|state|status|intent)(_|$)/i.test(slug(key))
+        && typeof value === "string" && TAP_EFFECT.test(slug(value)))) return true;
+      if (typeof value === "object") nested.push(value as Record<string, unknown>);
+    }
+  }
+  return false;
+}
+
+export function spokenEffect(tool: string, args: Record<string, unknown>): boolean {
+  return cloudLabel(tool) === "send" && SPOKEN_EFFECT.test(slug(tool)) && !tapEffect(tool, args);
+}
+
+export function remoteSpoken(step: RemoteStep): boolean {
+  return step.said === "send" && !pays(step) && !tapEffect(step.tool, step.args) && (spokenEffect(step.tool, step.args)
+    || (SCREEN_INPUT.test(slug(step.tool)) && /^(?:[^:\n]+:\s*)?(?:Pressing [“"])?(?:send|reply|post|forward|publish)\b/i.test(step.prompt)));
+}
+
 /** The fields a remote confirm carries: the action's hash, and for the pay tier a single-use approve nonce good until the confirm expires. */
 export async function remoteConfirm(approvals: ApprovalKeys, step: RemoteStep, now = Date.now()): Promise<RemoteFields> {
   const action = await actionHash(step);

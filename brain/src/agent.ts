@@ -4,7 +4,7 @@ import {
 import type OpenAI from "openai";
 import { type ActivityItem, type AppAction, type Apps, receipt, settle } from "./apps.ts";
 import { MAX_OUTPUT_TOKENS } from "./keys.ts";
-import { untrusted, UNTRUSTED_GUIDE } from "./untrusted.ts";
+import { safeSchema, saidWords, stripReserved, untrusted, UNTRUSTED_GUIDE } from "./untrusted.ts";
 import type { Memory } from "./memory.ts";
 import { confirmedPlayback, findTrack, trackURI, type SpotifyEnv } from "./spotify.ts";
 import { MEMORY_GUIDE, memoryTools } from "./tools/memory.ts";
@@ -124,7 +124,7 @@ export const macAction = (tool: string, args: Record<string, unknown>, step: str
 
 /** Arguments only the brain sets on a node call. A model that writes them could approve its own consent question, act without the
  * agent cursor or keep its steps out of the Mac's request log, so they're dropped from whatever the model passes. */
-export const RESERVED_ARGS = ["approved", "approval", "agent", "private", "derived"] as const;
+export { RESERVED_ARGS } from "./untrusted.ts";
 
 /** Facts and a topic the person is asked to confirm forgetting. */
 export interface ForgetTarget { ids: number[]; about?: string }
@@ -162,6 +162,8 @@ export class Turn {
   uncertain = false;
   unconfirmed?: string;
   derived = false;
+  ownWords: readonly string[][];
+  private replaying = false;
   recipient?: { args: Record<string, unknown>; question: string };
   canDispatch?: () => boolean;
   /** Remy asked the person, in the last few minutes, to confirm forgetting everything. */
@@ -212,7 +214,9 @@ export class Turn {
   screenless = false;
 
   /** @param request what the person said this turn. */
-  constructor(readonly node: NodeLink, readonly request: string, readonly abort = new AbortController()) {}
+  constructor(readonly node: NodeLink, readonly request: string, readonly abort = new AbortController()) {
+    this.ownWords = [saidWords(request)];
+  }
 
   /** Stops the run on `question`, his one yes for `action`. */
   ask(question: string, action: AppAction, app?: string): never {
@@ -228,11 +232,13 @@ export class Turn {
     const { tool, args, step } = action.arguments as { tool: string; args: Record<string, unknown>; step: string };
     this.approved = question;
     this.approval = token;
+    this.replaying = true;
     try {
       return await this.call(tool, args, step);
     } finally {
       if (this.consent === question) this.consentAction = action;
       this.approved = this.approval = undefined;
+      this.replaying = false;
     }
   }
 
@@ -243,19 +249,24 @@ export class Turn {
     const started = Date.now();
     const phone = tool.startsWith("phone_");
     if (phone) this.private = true;
-    args = Object.fromEntries(Object.entries(args).filter(([key]) => !(RESERVED_ARGS as readonly string[]).includes(key)));
+    args = stripReserved(args);
+    if (tool === "messages_send" && !this.replaying) {
+      const words = typeof args.text === "string" ? saidWords(args.text) : [];
+      this.derived ||= !words.length || !this.ownWords.some((said) => said.some((word, at) =>
+        word === words[0] && words.every((part, n) => said[at + n] === part)));
+    }
     if (this.unverified?.observed && tool !== "list_windows") this.unverified.observed = undefined;
     const result = await this.node.call(tool, {
       ...args,
       ...(this.approved ? { approved: this.approved, ...(this.approval ? { approval: this.approval } : {}) } : {}),
       ...(this.agent ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
-      ...(tool === "messages_send" && this.derived ? { derived: true } : {}),
+      ...(tool === "messages_send" ? { derived: this.derived } : {}),
     });
     this.toolMs += Date.now() - started;
     const app = appOf(tool, args, this.openApps);
     this.steps.push({ tool, ...(app ? { app } : {}), ms: Date.now() - started, ok: result.ok, ...(result.ok ? {} : { error: result.unsure ? "unconfirmed" : result.busy ? "app_busy" : errorClass(result.error, "tool_failed") }) });
     if (app) this.working?.(app);
-    if (result.ok && (["mail_inbox", "mail_read", "mail_search", "messages_read", "get_window_state"].includes(tool)
+    if (result.ok && (["mail_inbox", "mail_read", "mail_search", "messages_read", "get_window_state", "clipboard_read", "calendar_events", "phone_read", "run_steps"].includes(tool)
       || (tool === "computer" && (args.action as { type?: string } | undefined)?.type === "screenshot"))) this.derived = true;
     if (result.consent) {
       this.consent = result.consent;
@@ -309,7 +320,8 @@ export class Turn {
     }
     node.status({ state: "acting", device: node.device, step: where });
     const started = Date.now();
-    const result = await node.call(tool, Object.fromEntries(Object.entries(args).filter(([key]) => !(RESERVED_ARGS as readonly string[]).includes(key))));
+    const result = await node.call(tool, stripReserved(args));
+    if (result.ok && (result.text || result.image)) this.derived = true;
     this.toolMs += Date.now() - started;
     const answered: NodeResult = result.consent
       ? { ok: false, error: `The ${node.label ?? node.device} asks for a yes on the ${node.label ?? node.device} itself; it can't be approved from here, so ask the person to answer it there.` }
@@ -504,12 +516,6 @@ const deviceStep = (name: string, args: Record<string, unknown>) => name === "op
 /** A tool report fit to be spoken: no web addresses. */
 const spoken = (text: string) => text.replace(/https?:\/\/[^\s;,)]+/g, "the page").replace(/;\s*/g, ". ");
 
-function stableSchema(schema: unknown): unknown {
-  if (Array.isArray(schema)) return schema.map(stableSchema);
-  if (!schema || typeof schema !== "object") return schema;
-  return Object.fromEntries(Object.keys(schema).sort().map((key) => [key, stableSchema((schema as Record<string, unknown>)[key])]));
-}
-
 const compareToolNames = (a: Tool, b: Tool) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 
 export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string, memory: Memory, apps?: Apps, plans?: Plans, cleanup?: Cleanup): Agent {
@@ -687,7 +693,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   const deviceTool = (node: NodeLink, t: NodeTool, name: string) => tool({
     name,
     description: node === turn.node ? t.description.slice(0, 1000) : `On the ${node.label ?? node.device}: ${plain(t.description, DEVICE_TOOL_DESCRIPTION)}`,
-    parameters: stableSchema(node === turn.node ? t.input_schema : bare(t.input_schema)) as any,
+    parameters: safeSchema(node === turn.node ? t.input_schema : bare(t.input_schema)) as any,
     strict: false,
     execute: async (args: any) => {
       const result = await turn.call(t.name, args ?? {}, deviceStep(t.name, args ?? {}), node);
@@ -699,7 +705,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   const passthrough = mac ? turn.node.tools.filter((t) => CUA_TOOLS.has(t.name) && !(turn.screenless && !/Screen Recording/i.test(turn.screenFailed ?? ""))).map((t) => tool({
     name: t.name,
     description: t.description.slice(0, 1000),
-    parameters: stableSchema(t.input_schema) as any,
+    parameters: safeSchema(t.input_schema) as any,
     strict: false,
     execute: (args: any) => call(t.name, args ?? {}, t.name.replaceAll("_", " ")),
   })) : usable(turn.node).map((t) => deviceTool(turn.node, t, t.name));

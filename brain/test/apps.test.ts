@@ -54,6 +54,17 @@ test("KAR-353: plain calendar and task creates skip approval but invites, deleti
   assert.equal(asksFirst("GOOGLETASKS_DELETE_TASK"), true);
 });
 
+test("KAR-353: actual personal plan edits and completions don't ask, but reaching another person or canceling does", () => {
+  assert.equal(asksFirst("ASANA_CREATE_A_TASK", { data: { name: "Buy milk", assignee: "me" } }), false);
+  assert.equal(asksFirst("ASANA_CREATE_A_TASK", { data: { name: "Buy milk", assignee: "other" } }), true);
+  assert.equal(asksFirst("GOOGLECALENDAR_PATCH_EVENT", { calendar_id: "primary", event_id: "event", summary: "New title", send_updates: "none" }), false);
+  assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT", { user_id: "me", event_id: "event", subject: "New title" }), false);
+  assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT", { user_id: "other", event_id: "event" }), true);
+  assert.equal(asksFirst("GOOGLETASKS_PATCH_TASK", { task_id: "task", status: "completed" }), false);
+  assert.equal(asksFirst("GOOGLETASKS_PATCH_TASK", { task_id: "task", status: "cancelled" }), true);
+  assert.equal(asksFirst("TODOIST_CLOSE_TASK_V1", { task_id: "task" }), false);
+});
+
 test("the consent question names the app, the action and every detail, who it reaches first", () => {
   const gmail = { slug: "gmail", name: "Gmail" };
   assert.equal(question({ tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com", subject: "Dinner", body: "See you\nat 7", is_html: false, extra: { a: 1 } } }, gmail),
@@ -119,7 +130,10 @@ function fakeComposio() {
     if (path.endsWith("/search")) return Response.json({
       results: [{ primary_tool_slugs: ["LINEAR_LIST_LINEAR_ISSUES", "COMPOSIO_REMOTE_WORKBENCH"], related_tool_slugs: ["GMAIL_FETCH_EMAILS"], execution_guidance: "List, then read." }],
       tool_schemas: {
-        LINEAR_LIST_LINEAR_ISSUES: { description: "List issues.", input_schema: { type: "object", properties: { assignee_id: { type: "string" } } } },
+        LINEAR_LIST_LINEAR_ISSUES: { description: "List issues.", input_schema: { type: "object", properties: {
+          assignee_id: { type: "string" }, derived: { type: "boolean" },
+          filters: { type: "object", properties: { approval: { type: "string" } }, required: ["approval"] },
+        }, required: ["derived", "assignee_id"] } },
         GMAIL_FETCH_EMAILS: { description: "Fetch emails." },
       },
       toolkit_connection_statuses: [{ toolkit: "linear", has_active_connection: false }, { toolkit: "gmail", has_active_connection: true }],
@@ -208,6 +222,8 @@ test("find lists any app's tools with their arguments, never Composio's own, and
   assert.match(text, /^Tools:\nLINEAR_LIST_LINEAR_ISSUES: List issues\. Arguments: \{"type":"object"/);
   assert.match(text, /\nGMAIL_FETCH_EMAILS: Fetch emails\./);
   assert.doesNotMatch(text, /WORKBENCH/);
+  assert.doesNotMatch(text, /"derived"|"approval"/);
+  assert.match(text, /"required":\["assignee_id"\]/);
   assert.match(text, /Not connected yet: linear\. Use connect first\./);
 });
 
@@ -412,6 +428,22 @@ function todoist() {
   };
   return { apps, calls, execute };
 }
+
+test("KAR-353: an ordinary cloud task create with an unknown outcome can't dispatch again", async () => {
+  const turn = new Turn(node([]), "Add milk to my Todoist");
+  turn.canDispatch = () => !turn.uncertain;
+  let sent = 0;
+  const { apps } = todoist();
+  const tool = appsTool({ ...apps, run: async () => {
+    sent++;
+    throw Object.assign(new Error("didn't answer"), { name: "TimeoutError" });
+  } }, turn, async () => "") as any;
+  const args = JSON.stringify({ action: "run", tool: "TODOIST_CREATE_TASK", arguments: { content: "Milk" } });
+  await tool.invoke({}, args);
+  assert.equal(turn.uncertain, true);
+  assert.match(await tool.invoke({}, args), /previous change is unconfirmed/);
+  assert.equal(sent, 1);
+});
 
 test("scan reads every page and filters it; bulk asks once with the count, and nothing changes before the yes", async () => {
   const { apps, calls } = todoist();
