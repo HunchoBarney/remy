@@ -78,6 +78,7 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   /** "on" lets a Mac sign itself out (POST /v1/account/sign-out) and shows Sign Out in its Settings; off by default. */
   ACCOUNT_SIGN_OUT?: string;
   ACCOUNT_STATE?: string;
+  INVITE_REPLACEMENT_RECEIPTS?: string;
   /** "on" lets a locked owner's home with no passkey add one, for 30 minutes from the first add (src/approval-keys.ts). */
   APPROVAL_RECOVERY?: string;
   /** Eye tracking for testers: unset (owner only), "windows", or "buttons". */
@@ -695,6 +696,7 @@ export class Directory extends DurableObject<Env> {
       inbox: this.inbox,
       cliToken: this.env.CLI_TOKEN,
       ownerGrant: this.env.ADMIN_OWNER_GRANT === "on",
+      inviteReplacementReceipts: this.env.INVITE_REPLACEMENT_RECEIPTS === "on",
       signOutEnabled: this.env.ACCOUNT_SIGN_OUT === "on",
       approvalRecovery: this.env.APPROVAL_RECOVERY === "on",
       usage: () => this.spend.usage(caps(this.env)),

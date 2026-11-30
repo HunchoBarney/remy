@@ -1042,3 +1042,75 @@ test("JARA-139-08: the daily crash limit counts stored UTF-8 bytes, not characte
   for (let n = 0; n < 100; n++) if ("id" in inbox.crash(`install-${n}`, wide)) stored++;
   assert.equal(stored, 50);
 });
+
+test("invite replacement retries return only the current receipt and never rotate the code again", async () => {
+  const { call, invite, deps, keys } = brain();
+  deps.inviteReplacementReceipts = true;
+  const { account, code } = await invite({ name: "Fixture home" });
+  await call("POST", "/v1/account/redeem", install(1), { code });
+  const path = `/admin/accounts/${account.id}/code/replacement`;
+  assert.deepEqual(await call("GET", path, ADMIN), { status: 200, body: { generation: 0, hash: null } });
+  const issued = await call("POST", path, ADMIN, { expected_generation: 0 });
+  assert.equal(issued.status, 201);
+  assert.equal(issued.body?.signedOut, 1);
+  const receipt = issued.body?.receipt;
+  assert.equal(receipt.generation, 1);
+  assert.match(receipt.hash, /^[0-9a-f]{64}$/);
+  assert.notEqual(receipt.hash, await sha256(normalizeCode(issued.body?.code)!));
+  assert.deepEqual(await call("GET", path, ADMIN), { status: 200, body: receipt });
+  const calls = [...keys.calls];
+  assert.deepEqual(await call("POST", path, ADMIN, { expected_generation: 0 }), {
+    status: 412, body: { error: "stale_generation", receipt },
+  });
+  assert.deepEqual(keys.calls, calls, "a stale generation does not even start tier changes");
+  assert.equal((await call("POST", "/v1/account/redeem", install(2), { code })).status, 400);
+  assert.equal((await call("POST", "/v1/account/redeem", install(2), { code: issued.body?.code })).status, 200);
+});
+
+test("generation-aware replacement is off by default and remains binding-only when enabled", async () => {
+  const { call, invite, deps } = brain();
+  const { account } = await invite();
+  const legacy = `/admin/accounts/${account.id}/code`;
+  const path = legacy + "/replacement";
+  assert.deepEqual(await call("GET", path, ADMIN), { status: 404, body: { error: "not_found" } });
+  assert.deepEqual(await call("POST", path, ADMIN, { expected_generation: 0 }), { status: 404, body: { error: "not_found" } });
+  const issued = await call("POST", legacy, ADMIN);
+  assert.deepEqual(Object.keys(issued.body!).sort(), ["account", "code", "signedOut"]);
+  deps.inviteReplacementReceipts = true;
+  assert.deepEqual(await call("GET", path, CLI), { status: 403, body: { error: "binding_only" } });
+  assert.deepEqual(await call("POST", path, CLI, { expected_generation: 0 }), { status: 403, body: { error: "binding_only" } });
+  assert.equal((await call("POST", path, ADMIN, {})).status, 400, "no unguarded rotation on the new route");
+  const receipt = (await call("GET", path, ADMIN)).body;
+  assert.equal(receipt?.generation, 1, "legacy replacement advances the same receipt");
+  assert.deepEqual(await call("POST", path, ADMIN, { expected_generation: 0 }), { status: 412, body: { error: "stale_generation", receipt } });
+});
+
+test("only one invite replacement can demote holders, and a failed demotion leaves the generation unchanged", async () => {
+  const { call, invite, deps, keys } = brain();
+  deps.inviteReplacementReceipts = true;
+  const { account, code } = await invite();
+  assert.equal((await call("POST", "/v1/account/redeem", install(1), { code })).status, 200);
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const original = keys.admin.setTier;
+  keys.admin.setTier = async (...args) => {
+    if (args[1] === "none") {
+      started.resolve();
+      await resume.promise;
+      return { ok: false, error: "unknown_tier" };
+    }
+    return original(...args);
+  };
+  const path = `/admin/accounts/${account.id}/code/replacement`;
+  const replace = () => call("POST", path, ADMIN, { expected_generation: 0 });
+  const first = replace();
+  await started.promise;
+  try {
+    assert.deepEqual(await replace(), { status: 409, body: { error: "replacement_pending" } });
+    assert.equal((await call("POST", path.replace(/\/replacement$/, ""), ADMIN)).status, 409);
+  } finally { resume.resolve(); }
+  assert.deepEqual(await first, { status: 502, body: { error: "keys_unavailable" } });
+  assert.deepEqual(await call("GET", path, ADMIN), { status: 200, body: { generation: 0, hash: null } });
+  keys.admin.setTier = original;
+  assert.equal((await replace()).status, 201);
+});
