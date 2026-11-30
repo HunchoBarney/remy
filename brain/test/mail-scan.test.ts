@@ -117,3 +117,33 @@ test("older replies require a complete sent check and suppress questions answere
   assert.equal(await feed.scanMail([account]), false);
   assert.deepEqual(feed.newMail([account]).map(({ subject, canReply }) => [subject, canReply]), [["Can you review?", true]]);
 });
+
+test("Home reclassifies legacy and changed reply eligibility without bringing back dismissed cards", async () => {
+  const sql = memorySql();
+  const mail = new MailActions(sql);
+  const suggestions = new Suggestions(sql);
+  const item = { id: "gmail:fixture", thread: "thread", from: { name: "Fixture" }, at: NOW - DAY,
+    subject: "Flight confirmed", text: "Flight departs Dec 20.", canReply: false };
+  sql.exec("INSERT INTO mail_intents (id, at, value) VALUES (?, ?, ?)", item.id, item.at,
+    JSON.stringify({ intent: "ignore", actions: [], reply_expected: false, summary: "" }));
+
+  let calls = 0;
+  const check = (canReply: boolean) => mail.check([{ ...item, canReply }], NOW, async ([source]) => {
+    calls++;
+    return [{ intent: "travel", actions: ["calendar"], reply_expected: source.canReply, summary: "Upcoming flight." }];
+  });
+  const initial = await check(false);
+  assert.equal(calls, 1);
+  assert.deepEqual(initial[0]?.suggestion.mail_actions?.map(({ kind }) => kind), ["calendar"]);
+  suggestions.found(initial, NOW, ["gmail"]);
+  suggestions.found([], NOW, ["gmail"]);
+  const verified = await check(true);
+  assert.equal(calls, 2);
+  assert.deepEqual(verified[0]?.suggestion.mail_actions?.map(({ kind }) => kind), ["draft_reply", "calendar"]);
+  suggestions.found(verified, NOW, ["gmail"]);
+  assert.equal(suggestions.open(NOW, () => false).length, 1);
+  suggestions.act(verified[0].suggestion.id, "dismiss");
+  suggestions.found(await check(true), NOW, ["gmail"]);
+  assert.equal(calls, 2);
+  assert.deepEqual(suggestions.open(NOW, () => false), []);
+});

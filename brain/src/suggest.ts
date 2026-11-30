@@ -290,10 +290,11 @@ export class Suggestions {
       const held = this.sql.exec("SELECT state, value FROM suggestions WHERE id = ?", suggestion.id).toArray()[0];
       if (held) {
         const value = JSON.stringify(suggestion);
-        if (suggestion.mail_actions && (held.state === "open" || held.state === "snoozed") && held.value !== value) {
-          this.sql.exec("UPDATE suggestions SET value = ?, deadline = ?, expires = ? WHERE id = ?", value, deadline ?? null,
-            suggestion.expires_at ?? Number.MAX_SAFE_INTEGER, suggestion.id);
-          if (held.state === "open") fresh.push(suggestion);
+        if (suggestion.mail_actions && (held.state === "gone" || ((held.state === "open" || held.state === "snoozed") && held.value !== value))) {
+          const state = held.state === "snoozed" ? "snoozed" : "open";
+          this.sql.exec("UPDATE suggestions SET state = ?, value = ?, deadline = ?, expires = ? WHERE id = ?", state, value,
+            deadline ?? null, suggestion.expires_at ?? Number.MAX_SAFE_INTEGER, suggestion.id);
+          if (state === "open") fresh.push(suggestion);
         }
         continue;
       }

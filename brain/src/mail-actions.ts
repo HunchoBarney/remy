@@ -9,9 +9,10 @@ import { mailHint } from "./gmail-metadata.ts";
 import { MAIL_HISTORY_DAYS, MAIL_WINDOW_DAYS } from "./mail-scan.ts";
 
 export const MAIL_RULE = { id: "gmail.next", label: "Next steps from email" };
-export const MAIL_MODEL = "gpt-6-luna";
-export const MAIL_BATCH = 6;
+const MAIL_MODEL = "gpt-6-luna";
+const MAIL_BATCH = 6;
 const MAIL_BATCHES = 4;
+const VERDICT_VERSION = 2;
 const DAY = 86_400_000;
 
 const ACTIONS = {
@@ -35,8 +36,8 @@ const verdict = z.object({
   reply_expected: z.boolean(), summary: z.string(), due_at: z.string().nullable().optional(), due_quote: z.string().nullable().optional(),
   research: researchDetails.nullable().optional(),
 });
-export type MailVerdict = Omit<z.infer<typeof verdict>, "n">;
-type Verdict = MailVerdict;
+type Verdict = Omit<z.infer<typeof verdict>, "n">;
+type CachedVerdict = Verdict & { cacheVersion?: number; canReply?: boolean };
 type CalendarAction = (typeof options)[number];
 const permitted: Record<Verdict["intent"], readonly CalendarAction[]> = {
   travel: ["calendar"], invite: ["rsvp", "calendar"], bill: ["reminder"], delivery: ["tracking"],
@@ -46,7 +47,7 @@ const enumOf = (values: readonly string[]) => ({ type: "string", enum: [...value
 const rank: Partial<Record<Verdict["intent"], number>> = { travel: 1, bill: 2, invite: 3, delivery: 4 };
 const hintRank = (item: IncomingMail) => rank[mailHint(item.subject) ?? "ignore"] ?? (item.canReply ? 0 : 5);
 
-export function selectMail(items: IncomingMail[], limit = MAIL_BATCH * MAIL_BATCHES): IncomingMail[] {
+function selectMail(items: IncomingMail[], limit = MAIL_BATCH * MAIL_BATCHES): IncomingMail[] {
   if (items.length <= Math.min(limit, MAIL_BATCH)) return items;
   const buckets = Array.from({ length: 6 }, (_, priority) => items.filter((item) => hintRank(item) === priority).sort((a, b) => b.at - a.at));
   const batch: IncomingMail[] = [];
@@ -60,7 +61,7 @@ export function selectMail(items: IncomingMail[], limit = MAIL_BATCH * MAIL_BATC
   return batch;
 }
 
-export const mailRank = (found: Verdict, canReply: boolean) => found.reply_expected && canReply ? 0 : rank[found.intent] ?? 5;
+const mailRank = (found: Verdict, canReply: boolean) => found.reply_expected && canReply ? 0 : rank[found.intent] ?? 5;
 
 export async function classifyMail(client: OpenAI, items: IncomingMail[], day: string, signal?: AbortSignal): Promise<(Verdict | undefined)[]> {
   if (!items.length) return [];
@@ -132,9 +133,11 @@ export class MailActions {
     sql.exec("CREATE TABLE IF NOT EXISTS mail_research (id TEXT PRIMARY KEY, at INTEGER NOT NULL, profile TEXT NOT NULL, value TEXT NOT NULL)");
   }
 
-  get(id: string, at: number): Verdict | undefined {
+  get(id: string, at: number, canReply?: boolean): Verdict | undefined {
     const row = this.sql.exec("SELECT value FROM mail_intents WHERE id = ? AND at = ?", id, at).toArray()[0];
-    return row ? JSON.parse(String(row.value)) as Verdict : undefined;
+    if (!row) return;
+    const { cacheVersion, canReply: classifiedWithReply, ...value } = JSON.parse(String(row.value)) as CachedVerdict;
+    if (canReply === undefined || (cacheVersion === VERDICT_VERSION && classifiedWithReply === canReply)) return value;
   }
 
   research(id: string, at: number): ResearchResult | undefined {
@@ -145,13 +148,14 @@ export class MailActions {
   async check(items: IncomingMail[], now: number, classify: (items: IncomingMail[]) => Promise<(Verdict | undefined)[]>, lookups?: Lookups): Promise<Candidate[]> {
     this.sql.exec("DELETE FROM mail_intents WHERE at < ?", now - MAIL_HISTORY_DAYS * DAY);
     if (!this.reading) {
-      const batch = selectMail(items.filter((item) => !this.get(item.id, item.at)));
+      const batch = selectMail(items.filter((item) => !this.get(item.id, item.at, item.canReply)));
       if (batch.length) this.reading = (async () => {
         for (let i = 0; i < batch.length; i += MAIL_BATCH) {
           const part = batch.slice(i, i + MAIL_BATCH);
           const found = await classify(part);
           for (const [n, item] of part.entries()) {
-            if (found[n]) this.sql.exec("INSERT OR REPLACE INTO mail_intents (id, at, value) VALUES (?, ?, ?)", item.id, item.at, JSON.stringify(found[n]));
+            if (found[n]) this.sql.exec("INSERT OR REPLACE INTO mail_intents (id, at, value) VALUES (?, ?, ?)", item.id, item.at,
+              JSON.stringify({ ...found[n], cacheVersion: VERDICT_VERSION, canReply: item.canReply }));
           }
         }
       })().finally(() => { this.reading = undefined; });
@@ -168,7 +172,7 @@ export class MailActions {
       const mark = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(lookups.profile)));
       const profile = Array.from(new Uint8Array(mark), (byte) => byte.toString(16).padStart(2, "0")).join("");
       const fresh = items.flatMap((item) => {
-        const request = researchItem(this.get(item.id, item.at));
+        const request = researchItem(this.get(item.id, item.at, item.canReply));
         if (!request || this.sql.exec("SELECT 1 FROM mail_research WHERE id = ? AND at = ? AND profile = ?",
           item.id, item.at, request.intent === "travel" ? profile : "").toArray().length) return [];
         return [{ item, request }];
@@ -185,7 +189,7 @@ export class MailActions {
 
   candidates(items: IncomingMail[], now: number, profile: TravelProfile = {}): Candidate[] {
     return items.flatMap((item) => {
-      const found = this.get(item.id, item.at);
+      const found = this.get(item.id, item.at, item.canReply);
       if (!found || found.intent === "ignore" || found.intent === "informational" || item.at + MAIL_HISTORY_DAYS * DAY <= now) return [];
       const reply = found.reply_expected && item.canReply;
       const due = found.due_at ? Date.parse(found.due_at) : found.research?.departure ? Date.parse(found.research.departure) : undefined;
