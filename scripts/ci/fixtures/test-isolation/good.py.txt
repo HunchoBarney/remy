@@ -1,0 +1,6 @@
+# A comment may mention Path.home() and a user's log path.
+with tempfile.TemporaryDirectory() as directory:
+    load_model(directory)
+    model.fetch(directory=directory)
+logs.setup(to_file=False)
+example = "Path.home() is not evaluated here"

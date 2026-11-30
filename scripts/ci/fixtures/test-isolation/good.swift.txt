@@ -1,0 +1,14 @@
+/* A comment may mention NSHomeDirectory().
+   /* Even nested examples of UserDefaults.standard are inert. */
+   ~/Library/Logs isn't read here. */
+let defaults = UserDefaults(suiteName: UUID().uuidString)!
+let temporary = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+let domain = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
+let library = FileManager.default.urls(for: .libraryDirectory, in: .localDomainMask)
+let log = RequestLog(
+    directory: temporary
+)
+let eyes = Eyes(defaults: defaults, file: temporary)
+let onboarding = Onboarding(defaults: defaults)
+let message = "the code example UserDefaults.standard is not a call"
+link.handle(.object(["type": .string("reply"), "id": .string("a")]))

@@ -1,0 +1,4 @@
+// A comment may mention os.homedir() and ~/Library/Logs.
+const directory = mkdtempSync(join(tmpdir(), "remy-test-"));
+const url = "https://home/callback";
+const example = "process.env['HOME'] is not evaluated here";

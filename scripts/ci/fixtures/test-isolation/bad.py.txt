@@ -1,0 +1,7 @@
+one = Path.home()
+two = os.environ.get("LOCALAPPDATA")
+three = os.path.expanduser(".")
+four = Path(r"C:\Users\example\AppData")
+logs.setup()
+load_model()
+run_node("fixture", "fixture", voice=True)
