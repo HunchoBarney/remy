@@ -33,12 +33,13 @@ export function freeSlot(taken: Iterable<number>, limit: number): number | undef
 }
 
 const REQUEST_PREFIX = /^(?:(?:hey remy|remy|please|(?:can|could|would|will) you|i (?:want|need) you to)[,\s]+)+/i;
-const DELEGATE = /^(?:(?:ask|have|get|let|use)\s+(?:(?:an?|the|another|new|one|two|\d+)\s+)*(?:(?:ai|background)\s+)?agents?\s+[^.?!\s]|(?:start|launch|spin up)\s+(?:(?:an?|the|another|new)\s+)*(?:(?:ai|background)\s+)?agents?\b|(?:delegate|hand off)\b[^.?!]*\bto\s+(?:(?:an?|the|another)\s+)?agents?\b)/i;
+const DELEGATE = /^(?:(?:ask|have|get|let|use|run)\s+(?:(?:an?|the|another|new|one|two|\d+)\s+)*(?:(?:ai|background)\s+)?agents?\s+[^.?!\s]|(?:start|launch|spin up)\s+(?:(?:an?|the|another|new)\s+)*(?:(?:ai|background)\s+)?agents?\b|(?:delegate|hand off)\b[^.?!]*\bto\s+(?:(?:an?|the|another)\s+)?agents?\b)/i;
 const BACKGROUND = /^(?:in the background[,:]\s+|(?:do|run|handle|work on|find|look up|research|compare|search|book|draft|check)\b[^.?!]*\bin the background[.?!\s]*$)/i;
+const BACKGROUND_QUESTION = /^(?:check|find out|look up|research)\s+(?:how|what|which|whether|if|why)\b[^,.;?!]*\b(?:runs?|running|works?|working)\s+in the background[.?!\s]*$/i;
 
 export function isHandoff(text: string): boolean {
   const request = text.trim().replace(REQUEST_PREFIX, "");
-  return DELEGATE.test(request) || BACKGROUND.test(request);
+  return DELEGATE.test(request) || (BACKGROUND.test(request) && !BACKGROUND_QUESTION.test(request));
 }
 
 const FILLER = new Set(("hey remy hi hello ok okay so please can could would will you u i me my we our us let lets let's want need like have has "

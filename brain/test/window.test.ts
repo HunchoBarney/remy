@@ -2436,6 +2436,7 @@ test("once a paid home's budget is used its calls run on the light model at Stan
   assert.deepEqual(await ask("about-agents", "what is an AI agent?"), ["Done.", "done"]);
   assert.deepEqual(await ask("capability", "Can you use agents?"), ["Done.", "done"]);
   assert.deepEqual(await ask("about-background", "What runs in the background?"), ["Done.", "done"]);
+  assert.deepEqual(await ask("check-background", "Could you check whether agents run in the background?"), ["Done.", "done"]);
   script = [[task(1)], [said("Added it.")]];
   assert.deepEqual(await ask("single", "add a task"), ["Added it.", "done"]);
   assert.equal(rows(), 1);
