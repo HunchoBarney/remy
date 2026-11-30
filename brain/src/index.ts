@@ -8,8 +8,6 @@ import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type GmailFeedAccount, type FeedItem, googleEventId, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
 import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
-import { GMAIL_DIAGNOSTIC_CAP_MICRO_USD, GMAIL_DIAGNOSTIC_EXPIRY, GMAIL_DIAGNOSTIC_ROUTE, gmailDiagnosticEnabled, gmailDiagnosticHttp, gmailDiagnosticNotFound, gmailDiagnosticResponse, readGmailDiagnostic } from "./gmail-diagnostic.ts";
-import { compareGmailDiagnostic } from "./gmail-diagnostic-comparison.ts";
 import { untrusted } from "./untrusted.ts";
 import { type Catchup, catchup } from "./catchup.ts";
 import { type Errand, type ErrandTask, errand, taskNote, taskRequest } from "./errand.ts";
@@ -84,7 +82,6 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   WEB_SEARCH_SOURCES?: string;
   /** admin.mjs's bearer token on the public URL, good only for its reads and the backfill; without it the public URL has no admin routes. */
   CLI_TOKEN?: string;
-  KAR_432_GMAIL_DIAGNOSTIC?: string;
   /** Workers' rate limiter for admin calls on the public URL, keyed by the caller's IP; without it they're all refused. */
   ADMIN_RATE?: { limit(options: { key: string }): Promise<{ success: boolean }> };
   /** "on" lets the dashboard put a Mac in the owner's home (owner-code, bind-owner); set it only for that, then unset it. */
@@ -436,11 +433,6 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
-    if (pathname === GMAIL_DIAGNOSTIC_ROUTE) return gmailDiagnosticHttp(request, {
-      flag: env.KAR_432_GMAIL_DIAGNOSTIC, token: env.CLI_TOKEN,
-      limit: async () => await env.ADMIN_RATE?.limit({ key: limitKey(request.headers.get("cf-connecting-ip") ?? "") }) ?? { success: false },
-      run: () => env.HOME.get(env.HOME.idFromName(OWNER)).gmailDiagnostic(),
-    });
     if (pathname === "/") return new Response("Remy brain\n");
     if (pathname === "/v1/apps/connected") {
       const name = url.searchParams.get("home") ?? "";
@@ -495,7 +487,6 @@ export default {
  */
 export class BrainAdmin extends WorkerEntrypoint<Env> {
   async fetch(request: Request): Promise<Response> {
-    if (new URL(request.url).pathname === GMAIL_DIAGNOSTIC_ROUTE) return gmailDiagnosticNotFound();
     if (!new URL(request.url).pathname.startsWith("/admin/")) return new Response("Not found\n", { status: 404 });
     return this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).admin(request, "binding");
   }
@@ -1159,47 +1150,6 @@ export class Home extends DurableObject<Env> {
     ws.send(JSON.stringify({ type: "ok", id }));
     console.log(JSON.stringify({ event: "apps_resumed", app: resume.slug }));
     await this.answer(ws, id, resume.request, [], "typed", undefined, "", false, undefined, undefined, undefined, false, undefined, { turn: resume.turn, until: resume.at + RESUME_MS });
-  }
-
-  private gmailDiagnosticRunning = false;
-
-  async gmailDiagnostic(): Promise<Response> {
-    if (!gmailDiagnosticEnabled(this.env.KAR_432_GMAIL_DIAGNOSTIC)
-      || !this.ctx.id.equals(this.env.HOME.idFromName(OWNER))) return gmailDiagnosticNotFound();
-    if (!this.env.COMPOSIO_API_KEY || !this.env.KEYS_TOKEN || !this.env.KEYS_URL) return gmailDiagnosticResponse({ error: "unavailable" }, 503);
-    if (this.gmailDiagnosticRunning) return gmailDiagnosticResponse({ error: "busy" }, 409);
-    this.gmailDiagnosticRunning = true;
-    try {
-      const { rows, coverage, snapshotAt } = await readGmailDiagnostic(this.env.COMPOSIO_API_KEY);
-      if (coverage.reason === "expired" || Date.now() >= GMAIL_DIAGNOSTIC_EXPIRY) return gmailDiagnosticNotFound();
-      const metadataMs = Date.now() - snapshotAt;
-      let modelReservedMicroUsd = 0;
-      let modelCostMicroUsd = 0;
-      let modelCalls = 0;
-      const budget: Budget = {
-        check: async (hold) => {
-          const reserve = Math.ceil(hold * 10_000);
-          if (Date.now() >= GMAIL_DIAGNOSTIC_EXPIRY || reserve <= 0 || !Number.isFinite(reserve) || modelCalls >= 6
-            || coverage.reservedMicroUsd + modelReservedMicroUsd + reserve > GMAIL_DIAGNOSTIC_CAP_MICRO_USD) {
-            return { refused: "daily_limit" };
-          }
-          modelReservedMicroUsd += reserve;
-          modelCalls++;
-          return { held: hold };
-        },
-        charge: (cents) => { modelCostMicroUsd += Math.ceil(cents * 10_000); },
-      };
-      const status = coverage.reason === "mailbox_unavailable" ? 409 : coverage.reason === "upstream" ? 502 : coverage.reason === "deadline" ? 504 : 200;
-      const mark = Date.now();
-      const result = status === 200 ? await compareGmailDiagnostic(keysClient(this.env, undefined, undefined, undefined, budget, undefined, { retry: false }),
-        rows, snapshotAt, AbortSignal.timeout(Math.max(1, Math.min(30_000, GMAIL_DIAGNOSTIC_EXPIRY - mark)))).catch(() => null) : null;
-      if (Date.now() >= GMAIL_DIAGNOSTIC_EXPIRY) return gmailDiagnosticNotFound();
-      console.log(JSON.stringify({ event: "gmail_diagnostic", messages: coverage.messages, pages: coverage.pages, dispatches: coverage.dispatches, modelCalls }));
-      return gmailDiagnosticResponse({ coverage, metadataMs, modelMs: Date.now() - mark, modelCalls, modelCostMicroUsd,
-        reservedMicroUsd: coverage.reservedMicroUsd + modelReservedMicroUsd, comparison: result }, status === 200 && !result ? 503 : status);
-    } finally {
-      this.gmailDiagnosticRunning = false;
-    }
   }
 
   /** Only the Worker reaches a home, after it has checked the connection. */
