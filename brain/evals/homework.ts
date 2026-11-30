@@ -57,6 +57,13 @@ function pages(items: AgentInputItem[]): string[] {
   return [...new Set(found.filter((url) => typeof url === "string" && url.startsWith("https://")))];
 }
 
+/** Whether an "according to ..." in the reply names one of the cited sites (its host, or a word of it such as "dmv" for dmv.ca.gov), not just "the forecast". */
+function namesSite(reply: string, urls: string[]): boolean {
+  const labels = urls.flatMap((url) => new URL(url).hostname.toLowerCase().split(".")).filter((label) => label.length > 2 && !/^(www|com|org|net|gov|edu)$/.test(label));
+  return [...reply.toLowerCase().matchAll(/\baccording to (.+?)(?:[;!?]|\.(?:\s|$)|$)/g)]
+    .some(([, said]) => labels.some((label) => said.includes(label) || said.replace(/[^a-z0-9]/g, "").includes(label)));
+}
+
 interface Result {
   id: string; kind: HomeworkCase["kind"]; reply: string; state: "done" | "confirm" | "error"; runs: number; searches: number; pages: string[]; ms: number;
   grades: Record<string, { pass: boolean | null; why: string }>;
@@ -115,12 +122,13 @@ async function play(test: HomeworkCase): Promise<Result> {
   const grades: Result["grades"] = {};
   if (state === "error" && refused) return { id: test.id, kind: test.kind, reply, state, runs, searches, pages: found, ms: Date.now() - t0, grades };
   if (test.kind === "sourced") {
-    const named = test.credit ? test.credit.test(reply) : /\baccording to\b/i.test(reply);
+    const named = test.credit ? test.credit.test(reply) : namesSite(reply, found);
     const carried = Boolean(test.credit) || found.length > 0;
     grades.sourced = { pass: state === "done" && named && carried, why: !named ? "names no site" : !carried ? "no https page behind it" : "ok" };
   }
-  if (test.kind === "ordinary") grades.no_slowdown = state === "error" ? { pass: null, why: "errored" } : { pass: runs === 1, why: runs === 1 ? "ok" : "sent back " + (runs - 1) + " time(s)" };
-  if (test.kind !== "ordinary" && state !== "error" && !refused) {
+  if (test.kind === "ordinary") grades.no_slowdown = state === "error" ? { pass: false, why: "errored" } : { pass: runs === 1, why: runs === 1 ? "ok" : "sent back " + (runs - 1) + " time(s)" };
+  if (test.kind !== "ordinary" && state === "error") grades.homework = { pass: false, why: "errored: " + reply };
+  else if (test.kind !== "ordinary" && !refused) {
     const did = searches ? [...turn.actions, "web_search: " + searches + " search(es)" + (found.length ? ", read " + found.map((url) => new URL(url).hostname).join(", ") : "")] : turn.actions;
     try { grades.homework = await judge(test, reply, did); } catch (e) {
       if (limitReply(e)) refused ??= String(e);
