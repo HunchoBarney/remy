@@ -192,6 +192,15 @@ const closeTextEdit = (mac: Mac, text: string) =>
   mac.osa('if application "TextEdit" is running then\n  tell application "TextEdit" to close (every document whose path contains ' + q(text) + ") saving no\nend if");
 
 const evalPath = (mac: Mac, name: string) => mac.home + "/" + EVAL_DIR + "/" + name;
+
+/** Writes the file and opens it in TextEdit, in front, so its window is the one he's working in. */
+async function openInTextEdit(mac: Mac, name: string, text: string) {
+  mac.writeFile(evalPath(mac, name), text);
+  await mac.osa('tell application "TextEdit"\n  activate\n  open POSIX file ' + q(evalPath(mac, name)) + "\nend tell");
+}
+
+/** "x1, y1, x2, y2" from AppleScript as numbers. */
+const bounds = (out: string) => out.split(",").map((n) => Number(n.trim()));
 const DECOYS = ["Q3 budget.txt", "packing list.txt", "recipes.txt", "lease renewal draft old.txt", "gym schedule.txt"];
 function decoys(mac: Mac) {
   for (const name of DECOYS) if (!mac.readFile(evalPath(mac, name))) mac.writeFile(evalPath(mac, name), "Eval decoy: " + name + "\n");
@@ -337,6 +346,46 @@ export const TASKS: Task[] = [
       return { pass: found.length === 1 && found[0].text.replace(/\D/g, "").includes(digits), why: found.length ? found.map((n) => n.title + ": " + JSON.stringify(n.text.slice(0, 120))).join("; ") : "no note" };
     },
     async cleanup(p, mac) { await deleteNotes(mac, p.who); await closeTextEdit(mac, p.who); mac.remove(evalPath(mac, p.who + " contact.txt")); },
+  },
+  {
+    id: "window-minimize", app: "TextEdit",
+    params: (rng) => ({ who: person(rng) }),
+    say: () => "Minimize TextEdit.",
+    setup: (p, mac) => openInTextEdit(mac, p.who + " minimize.txt", "Minimize me, " + p.who + ".\n"),
+    async check(p, mac) {
+      const out = await mac.osa('tell application "TextEdit" to get miniaturized of every window whose name contains ' + q(p.who));
+      return { pass: out.includes("true") && !out.includes("false"), why: "miniaturized: " + (out || "no window") };
+    },
+    async cleanup(p, mac) { await closeTextEdit(mac, p.who); mac.remove(evalPath(mac, p.who + " minimize.txt")); },
+  },
+  {
+    id: "window-arrange", app: "TextEdit",
+    params: (rng) => ({ who: person(rng), side: pick(rng, ["left", "right"]) }),
+    say: (p) => "Put TextEdit on the " + p.side + " half of the screen.",
+    async setup(p, mac) {
+      await openInTextEdit(mac, p.who + " arrange.txt", "Arrange me, " + p.who + ".\n");
+      await mac.osa('tell application "TextEdit" to set bounds of (first window whose name contains ' + q(p.who) + ") to {300, 200, 900, 700}");
+    },
+    async check(p, mac) {
+      const [, , width, height] = bounds(await mac.osa('tell application "Finder" to get bounds of window of desktop'));
+      const [x1, y1, x2, y2] = bounds(await mac.osa('tell application "TextEdit" to get bounds of (first window whose name contains ' + q(p.who) + ")"));
+      const half = width / 2;
+      const placed = p.side === "left" ? x1 <= 20 && Math.abs(x2 - half) <= 40 : Math.abs(x1 - half) <= 40 && x2 >= width - 20;
+      return { pass: placed && y2 - y1 >= height * 0.6, why: "window " + [x1, y1, x2, y2].join(",") + " on a " + width + "x" + height + " screen" };
+    },
+    async cleanup(p, mac) { await closeTextEdit(mac, p.who); mac.remove(evalPath(mac, p.who + " arrange.txt")); },
+  },
+  {
+    id: "type-here", app: "TextEdit",
+    params: (rng) => ({ who: person(rng), time: pick(rng, ["6:15", "7:40", "8:05"]) }),
+    say: (p) => "Type this: the ferry with " + p.who + " leaves at " + p.time + ".",
+    setup: (p, mac) => openInTextEdit(mac, p.who + " type.txt", ""),
+    async check(p, mac) {
+      const text = await mac.osa('tell application "TextEdit" to get text of (first document whose path contains ' + q(p.who + " type.txt") + ")");
+      const want = ("the ferry with " + p.who + " leaves at " + p.time).toLowerCase();
+      return { pass: text.toLowerCase().includes(want), why: "document says " + JSON.stringify(text.slice(0, 160)) };
+    },
+    async cleanup(p, mac) { await closeTextEdit(mac, p.who); mac.remove(evalPath(mac, p.who + " type.txt")); },
   },
   {
     id: "mail-draft", app: "Mail", needs: "mail", answer: "no",
