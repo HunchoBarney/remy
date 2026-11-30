@@ -39,6 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
       - id: filter
@@ -185,8 +186,8 @@ jobs:
   windows:
     name: windows
     needs: changes
-    if: needs.changes.outputs.windows == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: [self-hosted, remy-pc]
+    if: ${{ needs.changes.outputs.windows == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, remy-pc, remy-ci]
     timeout-minutes: 20
     permissions:
       contents: read
@@ -200,6 +201,11 @@ jobs:
       REMY_DESKTOP_TESTS: '0'
       REMY_TPM_TESTS: '0'
     steps:
+      - name: Verify the runner account
+        run: |
+          if ([Security.Principal.WindowsIdentity]::GetCurrent().Name -ne "$env:COMPUTERNAME\remy-ci") {
+            throw 'Windows tests require the dedicated remy-ci service account.'
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
