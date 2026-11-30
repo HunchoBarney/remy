@@ -3722,6 +3722,45 @@ test("KAR-432: Gmail reconnect pushes one sourced flight offer to a capable Home
   assert.ok(sent.some((frame) => frame.type === "feed"));
 });
 
+for (const inFlight of ["mail refresh", "feed read"]) test(`KAR-432: Gmail reconnect refreshes again after an in-flight ${inFlight}`, async () => {
+  const { instance, ws, stored, work } = home();
+  const inside = instance as any;
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let signedIn = false;
+  let waitingReads = 0;
+  ws.serializeAttachment({ home: "owner", suggestions: true, install: "fixture-install", mailActions: true });
+  stored.set("appsKey", "fixture-key");
+  inside.apps = async () => ({ list: async () => [{ slug: "gmail", status: "connected" }] });
+  const run = async (tool: string, args: Record<string, unknown>) => {
+    if (tool !== "GMAIL_FETCH_EMAILS" || !String(args.query).startsWith("newer_than:14d")) return { messages: [] };
+    waitingReads++;
+    if (!signedIn) {
+      started.resolve();
+      await release.promise;
+      return { messages: [] };
+    }
+    return { messages: [{
+      messageId: "flight", threadId: "trip", labelIds: ["CATEGORY_UPDATES"],
+      sender: "Airline <trips@example.test>", subject: "Fixture flight", messageTimestamp: new Date(Date.now() - DAY).toISOString(),
+    }] };
+  };
+  const gmail = [{ key: accountKey("fixture"), account: "fixture", multi: false, run }];
+  inside.cloudReads = async () => ({ gmail, run });
+  inside.checkMail = async () => [];
+  const previous = inFlight === "mail refresh"
+    ? inside.refreshMail("owner", "UTC", ws)
+    : inside.feed.get(["gmail"], run, undefined, "UTC", true, undefined, gmail);
+  await started.promise;
+  signedIn = true;
+  await instance.appsConnected("fixture-key", "gmail");
+  release.resolve();
+  await previous;
+  while (work.length) await Promise.all(work.splice(0));
+  assert.equal(waitingReads, 2);
+  assert.deepEqual(inside.feed.newMail(gmail).map(({ subject }: IncomingMail) => subject), ["Fixture flight"]);
+});
+
 test("Home reads both active Gmail accounts independently of the default session and uses the verified default Calendar", async () => {
   const now = Date.now();
   const provider = homeReadProvider((tool, args, account) => {

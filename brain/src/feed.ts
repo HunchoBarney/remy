@@ -833,6 +833,12 @@ export class Feed {
     catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app: "gmail", stage: "invalidate", ...feedFailure(error) })); }
   }
 
+  async invalidateGmailAfterRead(): Promise<void> {
+    const key = feedKey("gmail");
+    await Promise.all([...this.reading].flatMap(([name, read]) => name === key || name.startsWith(key + ":") ? [read] : []));
+    this.invalidate("gmail");
+  }
+
   /** Forgets every cached read, for when an app is connected or disconnected. */
   invalidate(app?: string): void {
     if (app) {

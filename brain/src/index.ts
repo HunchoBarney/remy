@@ -1073,7 +1073,7 @@ export class Home extends DurableObject<Env> {
     }
     this.offerResumes(listed);
     if (mail && (app === "gmail" || app === undefined) && listed.some(({ slug, status }) => slug === "gmail" && status === "connected")) {
-      this.ctx.waitUntil(this.refreshMail(home, timeZoneOf(attached(mail).timeZone) ?? "America/Los_Angeles", mail));
+      this.ctx.waitUntil(this.refreshMail(home, timeZoneOf(attached(mail).timeZone) ?? "America/Los_Angeles", mail, true));
     }
   }
 
@@ -1605,9 +1605,11 @@ export class Home extends DurableObject<Env> {
 
   private refreshingMail?: Promise<void>;
 
-  private async refreshMail(home: string | undefined, timeZone: string, ws: WebSocket): Promise<void> {
+  private async refreshMail(home: string | undefined, timeZone: string, ws: WebSocket, afterSignIn = false): Promise<void> {
+    if (afterSignIn && this.refreshingMail) await this.refreshingMail;
     if (!attached(ws).install || !attached(ws).mailActions || !this.mailEnabled() || this.refreshingMail) return;
     this.refreshingMail = (async () => {
+      if (afterSignIn) await this.feed.invalidateGmailAfterRead();
       const { run, gmail } = await this.cloudReads(home, false);
       if (!run || !gmail.length) return;
       const { items, partial } = await this.feed.get(["gmail"], run, undefined, timeZone, true, this.promiseReader(home), gmail);
