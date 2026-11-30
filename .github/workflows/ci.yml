@@ -50,6 +50,7 @@ jobs:
               - '**/*{[Tt]est,[Ss]pec,e2e}*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,py}'
               - '**/conftest.py'
               - 'scripts/ci/*test-isolation*'
+              - 'scripts/ci/install-guard-python.ps1'
               - 'scripts/ci/fixtures/test-isolation/**'
               - '.github/workflows/ci.yml'
             brain:
@@ -73,6 +74,7 @@ jobs:
               - 'nodes/windows/packaging/build.ps1'
               - 'nodes/windows/tests/test_release_build.py'
               - 'scripts/ci/*release-version.py'
+              - 'scripts/ci/install-guard-python.ps1'
               - '.github/workflows/ci.yml'
 
   release-version:
@@ -89,8 +91,18 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - run: py -3.13 -I -B scripts/ci/test-release-version.py -v
-      - run: py -3.13 -I -B scripts/ci/check-release-version.py pr "$env:PR_BASE"
+      - name: Prepare runner-local Python
+        run: ./scripts/ci/install-guard-python.ps1
+        env:
+          AGENT_TOOLSDIRECTORY: ${{ runner.temp }}/guard-tool-cache
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+        env:
+          AGENT_TOOLSDIRECTORY: ${{ runner.temp }}/guard-tool-cache
+      - run: python -I -B scripts/ci/test-release-version.py -v
+      - run: python -I -B scripts/ci/check-release-version.py pr "$env:PR_BASE"
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
 
@@ -109,10 +121,15 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - run: corepack enable
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm test
+          package-manager-cache: false
+      - run: |
+          Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Value @(
+            "COREPACK_HOME=$env:RUNNER_TEMP\corepack",
+            "npm_config_store_dir=$env:RUNNER_TEMP\pnpm-store"
+          )
+      - run: corepack pnpm install --frozen-lockfile
+      - run: corepack pnpm typecheck
+      - run: corepack pnpm test
 
   admin:
     name: admin
@@ -129,6 +146,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+          package-manager-cache: false
+      - run: Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Value "npm_config_cache=$env:RUNNER_TEMP\npm-cache"
       - run: npm ci
       - run: npm run build
       - run: npm test
@@ -148,6 +167,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+          package-manager-cache: false
+      - run: Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Value "npm_config_cache=$env:RUNNER_TEMP\npm-cache"
       - run: npm ci
       - run: npm run build
       - run: npx vitest run
@@ -171,6 +192,12 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+          package-manager-cache: false
+      - run: |
+          Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Value @(
+            "COREPACK_HOME=$env:RUNNER_TEMP\corepack",
+            "npm_config_store_dir=$env:RUNNER_TEMP\pnpm-store"
+          )
       - name: Install
         run: corepack pnpm install --frozen-lockfile
       - name: Typecheck
@@ -209,8 +236,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: py -3.13 -I -B scripts/ci/test-test-isolation.py -v
-      - run: py -3.13 -I -B scripts/ci/check-test-isolation.py
+      - name: Prepare runner-local Python
+        run: ./scripts/ci/install-guard-python.ps1
+        env:
+          AGENT_TOOLSDIRECTORY: ${{ runner.temp }}/guard-tool-cache
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+        env:
+          AGENT_TOOLSDIRECTORY: ${{ runner.temp }}/guard-tool-cache
+      - run: python -I -B scripts/ci/test-test-isolation.py -v
+      - run: python -I -B scripts/ci/check-test-isolation.py
 
   source-pins:
     name: source-pins
