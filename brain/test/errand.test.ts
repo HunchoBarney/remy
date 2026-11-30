@@ -132,6 +132,7 @@ test("KAR-381: a passport renewal needs the exact page in the lookup, even when 
   const stale = model({ facts: facts(previous), options: [], next: none }, [returned]);
   assert.deepEqual((await errand(stale as any, "m", task, NOW, TZ)).facts, []);
   assert.match(stale.last.instructions, /copy the exact HTTPS URL/);
+  assert.match(stale.last.instructions, /If you still can't get the exact supporting URL from this lookup, omit the item/);
   const exact = model({ facts: facts(returned), options: [], next: none }, [returned]);
   const found = await errand(exact as any, "m", task, NOW, TZ);
   assert.deepEqual(found.facts.map((fact) => fact.source.url), [returned, returned, returned]);
