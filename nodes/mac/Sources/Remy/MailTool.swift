@@ -52,7 +52,12 @@ enum MailTool {
                 return .failed("There's no open draft \(draft) in Mail any more.")
             }
             if let stop = confirm("Send the email \(described)?", "\(draft)|\(whole)") { return stop }
-            switch await integrations.script(sendScript, [draft, whole]) {
+            let snapshot = FileManager.default.temporaryDirectory.appendingPathComponent("remy-mail-\(UUID().uuidString)")
+            guard FileManager.default.createFile(atPath: snapshot.path, contents: Data(whole.utf8), attributes: [.posixPermissions: 0o600]) else {
+                return .failed("Mail didn't send it; the draft is still open.")
+            }
+            defer { try? FileManager.default.removeItem(at: snapshot) }
+            switch await integrations.script(sendScript, [draft, snapshot.path]) {
             case "sent": return NodeResult(text: "Sent the email \(described).")
             case "changed": return .failed("The draft changed after you approved it, so I didn't send it. Ask me again to send what's there now.")
             default: return .failed("Mail didn't send it; the draft is still open.")
@@ -282,18 +287,20 @@ enum MailTool {
         end run
         """
 
-    /// argv: draft id, and the draft as describeScript read it when he approved. Sends that open draft only when it
-    /// still reads exactly the same in this one run, else answers "changed".
+    /// argv: draft id, and a private file holding the draft as describeScript read it when he approved (a long body
+    /// doesn't fit in argv). Sends that open draft only when it still reads exactly the same in this one run, else
+    /// answers "changed".
     static let sendScript = describeHandler + """
         on run argv
             set theID to (item 2 of argv) as integer
+            set approved to read (POSIX file (item 3 of argv)) as «class utf8»
             tell application id "com.apple.mail"
                 set found to (outgoing messages whose id is theID)
                 if found is {} then return ""
                 set o to item 1 of found
             end tell
             considering case
-                if my described(o) is not (item 3 of argv) then return "changed"
+                if my described(o) is not approved then return "changed"
             end considering
             tell application id "com.apple.mail"
                 if send o then return "sent"

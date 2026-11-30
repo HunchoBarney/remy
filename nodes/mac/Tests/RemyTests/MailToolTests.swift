@@ -4,22 +4,31 @@ import Testing
 
 @MainActor
 struct MailToolTests {
-    private final class Sent: @unchecked Sendable { var arguments: [String]? }
+    private final class Sent: @unchecked Sendable { var arguments: [String]?; var approved: String? }
 
-    /// JARA-116: the send script gets the draft as he approved it and sends only if it still reads the same.
-    @Test func theSendScriptChecksTheApprovedDraftInTheSameRun() async {
-        let whole = "Sam <sam@example.com>\u{1F}Plans\u{1F}See you at 6\u{1F}\u{1F}"
+    /// JARA-116: the send script gets the draft as he approved it and sends only if it still reads the same. The draft
+    /// goes in a private file, not argv, so a long body still fits, and the file is gone once the send answers.
+    @Test func theSendScriptChecksTheApprovedDraftInTheSameRun() async throws {
+        let whole = "Sam <sam@example.com>\u{1F}Plans\u{1F}" + String(repeating: "See you at 6. ", count: 40_000) + "\u{1F}\u{1F}"
         let sent = Sent()
         let describe = MailTool.describeScript, send = MailTool.sendScript
         let integrations = AppIntegrations(
             script: { source, arguments in
                 if source == describe { return whole }
-                if source == send { sent.arguments = arguments; return "changed" }
+                if source == send {
+                    sent.arguments = arguments
+                    sent.approved = arguments.count == 2 ? try? String(contentsOfFile: arguments[1], encoding: .utf8) : nil
+                    return "changed"
+                }
                 return nil
             },
             openInFront: { _, _ in 0 }, addEvent: { _ in .failed }, addReminder: { _, _, _ in .failed })
         let result = await MailTool.run("mail_send", ["draft_id": .number(7)], integrations) { _, _ in nil }
-        #expect(sent.arguments == ["7", whole])
+        let arguments = try #require(sent.arguments)
+        #expect(arguments.count == 2 && arguments[0] == "7" && arguments[1].utf8.count < 1_000)
+        #expect(sent.approved == whole)
+        #expect(!FileManager.default.fileExists(atPath: arguments[1]))
+        #expect(MailTool.sendScript.contains("set approved to read (POSIX file (item 3 of argv)) as «class utf8»"))
         #expect(!result.ok && result.error?.contains("changed after you approved") == true)
     }
 

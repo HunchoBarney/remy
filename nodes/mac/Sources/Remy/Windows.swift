@@ -43,7 +43,8 @@ enum Windows {
         if action == "minimize" {
             let element = AXUIElementCreateApplication(app.processIdentifier)
             let eligible = { (window: AXUIElement) in
-                (value(window, kAXSubroleAttribute) as? String) == kAXStandardWindowSubrole && (value(window, kAXMinimizedAttribute) as? Bool) == false
+                (value(window, kAXSubroleAttribute) as? String) == kAXStandardWindowSubrole && (value(window, kAXMinimizedAttribute) as? Bool) != true
+                    && frame(of: window).map { $0.width > 1 && $0.height > 1 } != false
             }
             let focused = [kAXFocusedWindowAttribute, kAXMainWindowAttribute].lazy.compactMap { value(element, $0) }
                 .filter { CFGetTypeID($0) == AXUIElementGetTypeID() }.map { $0 as! AXUIElement }.first(where: eligible)
@@ -223,21 +224,22 @@ enum Windows {
         }
     }
 
-    /// The window an action means: the focused one, else the main one, else the frontmost standard window, each only
-    /// when it's a standard window that is (with `minimized`) or isn't minimized. Electron apps (Capy, Slack) report no
-    /// focused window while they're behind, and can list a hidden or zero-size helper window first.
+    /// The window an action means, as on main: the focused one, else the main one, whatever its kind (a floating panel
+    /// he's in moves, not the document behind it). Each must be (with `minimized`) or not be minimized, and have a size.
+    /// Only then the first standard window: Electron apps (Capy, Slack) report no focused window while they're behind,
+    /// and can list a hidden or zero-size helper window first.
     private static func window(of app: NSRunningApplication, minimized: Bool = false) -> AXUIElement? {
         let element = AXUIElementCreateApplication(app.processIdentifier)
-        let fits = { (window: AXUIElement) in
-            (value(window, kAXSubroleAttribute) as? String) == kAXStandardWindowSubrole
-                && (value(window, kAXMinimizedAttribute) as? Bool ?? false) == minimized
+        let usable = { (window: AXUIElement) in
+            (value(window, kAXMinimizedAttribute) as? Bool ?? false) == minimized
                 && (minimized || frame(of: window).map { $0.width > 1 && $0.height > 1 } == true)
         }
         for attribute in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
-            if let found = value(element, attribute), CFGetTypeID(found) == AXUIElementGetTypeID(), fits(found as! AXUIElement) { return (found as! AXUIElement) }
+            if let found = value(element, attribute), CFGetTypeID(found) == AXUIElementGetTypeID(), usable(found as! AXUIElement) { return (found as! AXUIElement) }
         }
         let windows = value(element, kAXWindowsAttribute) as? [AXUIElement] ?? []
-        return windows.first(where: fits) ?? (minimized ? nil : windows.first { (value($0, kAXMinimizedAttribute) as? Bool) != true })
+        return windows.first { (value($0, kAXSubroleAttribute) as? String) == kAXStandardWindowSubrole && usable($0) }
+            ?? (minimized ? nil : windows.first { (value($0, kAXMinimizedAttribute) as? Bool) != true })
     }
 
     /// The window Close means, as on main: the focused one whatever its kind (a floating panel he's in closes, not the
