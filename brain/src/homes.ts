@@ -90,6 +90,14 @@ export async function sha256(text: string): Promise<string> {
 
 export const bearer = (request: Request) => /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1] ?? "";
 
+export async function operatorAuthorized(request: Request, token: string): Promise<boolean> {
+  const encoder = new TextEncoder();
+  const expected = encoder.encode(token);
+  const key = await crypto.subtle.importKey("raw", expected, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+  const signature = await crypto.subtle.sign("HMAC", key, expected);
+  return crypto.subtle.verify("HMAC", key, signature, encoder.encode(bearer(request)));
+}
+
 export async function route(request: Request, routing: Routing): Promise<Route> {
   const token = bearer(request);
   if (!INSTALL_TOKEN.test(token)) return { refused: 401, reason: "Unknown node" };

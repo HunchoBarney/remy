@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Feed, HOME_MAIL_REFRESH_MS } from "../src/feed.ts";
+import { MailActions } from "../src/mail-actions.ts";
+import { scanHomeMail } from "../src/mail-scan.ts";
+import { Suggestions } from "../src/suggest.ts";
+import { memorySql } from "./sqlite.ts";
+
+const DAY = 86_400_000;
+const NOW = Date.parse("2026-12-01T18:00:00Z");
+
+const message = (id: string, subject: string, days: number, sender: string, labelIds = ["INBOX"], threadId = id) => ({
+  messageId: id, threadId, subject, sender, labelIds, messageTimestamp: new Date(NOW - days * DAY).toISOString(),
+  messageText: subject,
+});
+
+test("the 14-day mail read follows cursors after empty pages and reports a repeated cursor as partial", async () => {
+  const calls: [string, unknown][] = [];
+  const found = await scanHomeMail(async (tool, args) => {
+    assert.equal(tool, "GMAIL_FETCH_EMAILS");
+    const query = String(args.query);
+    calls.push([query, args.page_token]);
+    if (query.includes("subject:invitation")) return { resultSizeEstimate: 0 };
+    assert.equal(query, `after:${(NOW - 14 * DAY) / 1000} before:${NOW / 1000 + 1} {in:inbox in:sent category:updates subject:flight subject:itinerary subject:reservation subject:booking}`);
+    assert.equal(args.include_spam_trash, false);
+    if (!args.page_token) return { messages: [], nextPageToken: "second" };
+    return { messages: [message("flight", "Flight confirmed", 9, "no-reply@airline.test")], next_page_token: "second" };
+  }, NOW);
+  assert.equal(found.partial, true);
+  assert.equal(found.pages, 3);
+  assert.equal(found.requests, 3);
+  assert.equal(found.cutoff, NOW - 14 * DAY);
+  assert.deepEqual(found.messages.map((row) => row.messageId), ["flight"]);
+  assert.deepEqual(calls.filter(([, token]) => token).map(([, token]) => token), ["second"]);
+});
+
+test("Home keeps the older future booking and a read reply, ranks Gmail, and leaves noise unoffered", async () => {
+  let now = NOW;
+  const sql = memorySql();
+  const feed = new Feed(sql, () => {}, () => now);
+  const mail = new MailActions(sql);
+  const suggestions = new Suggestions(sql);
+  const recent = [
+    message("update-flight", "Flight confirmed", 8, "no-reply@airline.test", ["CATEGORY_UPDATES"]),
+    message("question", "Which version should we use?", 10, "pat@example.test"),
+    message("bill", "Internet bill due", 3, "billing@isp.test"),
+    message("delivery", "Delivery on Friday", 2, "no-reply@shipper.test"),
+    message("github", "Re: [org/repo] Codex review running", 1, "notifications@github.com"),
+    { ...message("security", "Security alert", 1, "no-reply@accounts.google.com"), messageText: "Composio was granted access" },
+    message("newsletter", "Weekly digest", 1, "news@example.test"),
+    message("receipt", "Your receipt", 4, "receipt@shop.test", ["INBOX", "CATEGORY_UPDATES"]),
+    message("asked", "Can you reply?", 6, "lee@example.test", ["INBOX", "UNREAD"], "answered"),
+    message("answered", "Re: Can you reply?", 5, "me@example.test", ["SENT"], "answered"),
+  ];
+  const old = [
+    message("future", "Hotel booking Dec 20", 45, "no-reply@hotel.test", ["IMPORTANT"]),
+    message("past", "Hotel booking Nov 25", 45, "no-reply@hotel.test", ["IMPORTANT"]),
+  ];
+  let pages = 0;
+  const gmail = [{ key: "a".repeat(64), account: "fixture-gmail", multi: false, run: async (_tool: string, args: Record<string, unknown>) => {
+    pages++;
+    return { messages: String(args.query).includes("subject:invitation") ? old : recent };
+  } }];
+  assert.equal(await feed.scanMail(gmail), false);
+  assert.equal(await feed.scanMail(gmail), false);
+  assert.equal(pages, 2);
+  const items = feed.newMail(gmail);
+  assert.deepEqual(items.map((row) => row.id.split(":").at(-1)).sort(), ["bill", "delivery", "future", "past", "question", "receipt", "update-flight"]);
+  assert.equal(items.find((row) => row.subject === "Flight confirmed")?.canReply, false);
+  assert.equal(items.find((row) => row.subject === "Which version should we use?")?.canReply, true);
+  const found = await mail.check(items, now, async (batch) => batch.map(({ subject }) => {
+    if (subject === "Which version should we use?") return { intent: "request", actions: [], reply_expected: true, summary: "Pat asked which version to use." };
+    if (subject === "Your receipt") return { intent: "informational", actions: [], reply_expected: false, summary: "Purchase receipt." };
+    if (subject === "Internet bill due") return { intent: "bill", actions: ["reminder"], reply_expected: false, summary: "Internet bill is due soon." };
+    if (subject === "Delivery on Friday") return { intent: "delivery", actions: ["tracking"], reply_expected: false, summary: "Delivery expected Friday." };
+    const due_at = subject.includes("Dec 20") ? "2026-12-20T18:00:00Z" : subject.includes("Nov 25") ? "2026-11-25T18:00:00Z" : undefined;
+    return { intent: "travel", actions: ["calendar"], reply_expected: false, summary: subject, due_at };
+  }));
+  suggestions.found(found, now, ["gmail"]);
+  const cards = suggestions.open(now, () => false);
+  assert.deepEqual(cards.map((card) => card.mail_rank), [0, 1, 1, 2, 4]);
+  assert.ok(cards.some((card) => card.title === "Hotel booking Dec 20"));
+  assert.match(cards[0].detail!, /Draft reply\?/);
+  assert.match(cards[0].source![0].url!, /#all\/question$/);
+  now += HOME_MAIL_REFRESH_MS;
+  assert.equal(await feed.scanMail(gmail), false);
+  assert.equal(pages, 4);
+});

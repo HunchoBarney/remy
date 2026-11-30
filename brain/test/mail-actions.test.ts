@@ -33,7 +33,7 @@ test("mail classification is bounded and read-only; automated senders and malfor
   const [first, joined] = await Promise.all([mail.check(items, now, classify), mail.check(items, now, classify)]);
   assert.equal(requests, 1);
   assert.deepEqual(first, joined);
-  assert.deepEqual(first.map(({ suggestion }) => suggestion.mail_actions?.map((one) => one.kind)), [["calendar"], []]);
+  assert.deepEqual(first.map(({ suggestion }) => suggestion.mail_actions?.map((one) => one.kind)), [["calendar"]]);
   assert.match(first[0].suggestion.mail_facts![0].text, /^I couldn’t verify/);
   assert.equal(new URL(first[0].suggestion.mail_facts![0].sources[0].url).hostname, "travel.gc.ca");
   assert.equal(mail.get("gmail:m32", now)?.reply_expected, false);

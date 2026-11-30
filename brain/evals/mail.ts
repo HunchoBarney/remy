@@ -54,20 +54,21 @@ const mail = new MailActions(sql);
 const flightCase = "flight";
 const messages = MAIL_CASES.map((test, i) => ({
   messageId: test.id, threadId: `thread-${test.id}`, sender: test.sender, subject: test.subject,
-  messageText: test.text, messageTimestamp: new Date(MAIL_NOW - (test.id === flightCase ? 86_400_000 : i * 1000)).toISOString(),
+  messageText: test.text, messageTimestamp: new Date(MAIL_NOW - (test.id === flightCase ? 8 * 86_400_000 : i * 1000)).toISOString(),
   labelIds: ["INBOX", ...(test.id === flightCase ? [] : ["UNREAD"]), ...(test.category ? [test.category] : [])],
   payload: { headers: [{ name: "From", value: test.sender }] },
 }));
 const run = async (tool: string, args: Record<string, unknown>) => {
   if (tool !== "GMAIL_FETCH_EMAILS") throw new Error("Unexpected Gmail tool in mail eval");
   const query = String(args.query);
-  return { messages: query.includes("is:unread") ? messages.filter((message) => message.labelIds.includes("UNREAD"))
-    : query.includes("category:updates") ? messages.filter((message) => !message.labelIds.includes("UNREAD")) : [] };
+  if (query.startsWith("after:")) return { messages: query.includes("subject:invitation") ? [] : messages };
+  return { messages: query.includes("is:unread") ? messages.filter((message) => message.labelIds.includes("UNREAD")) : [] };
 };
 const account = "mail-eval-fixture";
 const key = await sha256(account);
 const gmail = [{ account, key, multi: false, run }];
 const { items } = await feed.get(["gmail"], run, undefined, timezone, true, undefined, gmail);
+if (await feed.scanMail(gmail)) throw new Error("Incomplete fixture mail scan");
 const transport = live ? await makeClient() : model;
 const client = {
   responses: { create: (request: OpenAI.Responses.ResponseCreateParamsNonStreaming, options?: { signal?: AbortSignal }) => {
@@ -116,10 +117,15 @@ console.table(rows.map(({ sourceGrades: _sourceGrades, ...row }) => row));
 const verified = rows.reduce((n, row) => n + row.sourceGrades.verified.length, 0);
 const fallback = rows.reduce((n, row) => n + row.sourceGrades.fallback.length, 0);
 const sourcePossible = rows.reduce((n, row) => n + gradeMailSources(row.case).invalid.length, 0);
+const expectedCards = rows.filter((row) => row.expected);
+const shown = rows.filter((row) => row.after);
+const relevant = shown.filter((row) => row.expected).length;
 console.log(JSON.stringify({
   lane: live ? "live" : missingSources ? "missing sources fixture" : "model fixture",
   messages: rows.length, before: rows.reduce((n, row) => n + row.beforeScore, 0),
   after: rows.reduce((n, row) => n + row.afterScore, 0), possible: rows.length * 2,
+  cards: { shown: shown.length, relevant, expected: expectedCards.length,
+    precision: shown.length ? relevant / shown.length : null, recall: expectedCards.length ? relevant / expectedCards.length : null },
   sources: { before: 0, verified, fallback, possible: sourcePossible },
   calls: classifyCalls + researchCalls, classifyCalls, researchCalls, cents, centsPerEmail: cents / rows.length,
 }));

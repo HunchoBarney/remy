@@ -1844,13 +1844,13 @@ test("KAR-353: an email calendar readback accepts a spoken yes without a tap", a
 test("a check with only legacy nodes keeps cached mail offers for a capable Mac without exposing them to old Home", async () => {
   const now = Date.now();
   const known: IncomingMail = { id: `gmail:${accountKey("ca-first")}:cached`, thread: "cached", from: { name: "Synthetic sender" },
-    subject: "A cached update", text: "Synthetic fixture", at: now, canReply: false };
+    subject: "A cached deadline", text: "Synthetic fixture", at: now, canReply: false };
   const unknown = { ...known, id: `gmail:${accountKey("ca-first")}:pending`, thread: "pending" };
   const { instance, sql, sent, say } = home();
   await say({ type: "hello", device: "mac", tools: [] });
   sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${accountKey("ca-first")}`, now, JSON.stringify({ items: [], mail: [known, unknown] }));
   const cached = await new MailActions(sql).check([known], now, async () => [
-    { intent: "informational", actions: [], reply_expected: false, summary: "Cached information." },
+    { intent: "bill", actions: ["reminder"], reply_expected: false, summary: "Cached deadline." },
   ]);
   const suggestions = new Suggestions(sql);
   suggestions.found(cached, now, ["gmail"]);
