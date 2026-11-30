@@ -1,0 +1,291 @@
+import Foundation
+import Testing
+@testable import Remy
+
+/// Requests go in through recordRequest and submit, never request(), so no test writes to his request log or local consent.
+@MainActor
+struct BrainLinkReceiptsTests {
+    final class Wire {
+        var frames: [[String: Any]] = []
+        var replies: [(id: String, text: String, state: String)] = []
+        var types: [String] { frames.compactMap { $0["type"] as? String } }
+        func last(_ type: String) -> [String: Any]? { frames.last { $0["type"] as? String == type } }
+    }
+
+    func link(receipts: Bool, connect: Bool = true) -> (BrainLink, Wire) {
+        let link = BrainLink(tools: NodeTools())
+        let wire = Wire()
+        link.frames = { wire.frames.append($0) }
+        link.onReply = { id, text, state, _, _, _ in wire.replies.append((id, text, state)) }
+        if connect { open(link, receipts: receipts) }
+        return (link, wire)
+    }
+
+    func open(_ link: BrainLink, receipts: Bool) {
+        link.handle(.object(["type": .string("ready")]))
+        let types: [JSONValue] = [.string("run.review")] + (receipts ? [.string(BrainLink.receiptsCapability)] : [])
+        link.handle(.object(["type": .string("features"), "types": .array(types)]))
+    }
+
+    func ask(_ link: BrainLink, _ id: String, _ text: String, typed: Bool = false) {
+        link.recordRequest(id)
+        var message: [String: Any] = ["type": "request", "id": id, "text": text]
+        if typed { message["receipt"] = true }
+        link.submit(id, message)
+    }
+
+    func receipt(_ request: String, _ state: String, _ extra: [String: JSONValue] = [:]) -> JSONValue {
+        .object(["type": .string("request.receipt"), "request": .string(request), "state": .string(state)].merging(extra) { $1 })
+    }
+
+    static let warning = "Remy lost its connection before it could confirm the result"
+
+    @Test func withoutTheEchoARequestGoesOutAsToday() {
+        let (link, wire) = link(receipts: false)
+        ask(link, "a", "open Notes")
+        #expect(wire.types == ["request"])
+        #expect(wire.last("request")?["id"] as? String == "a")
+    }
+
+    @Test func aRequestWaitsForTheConnectionToSayWhatItSupports() {
+        let (link, wire) = link(receipts: false, connect: false)
+        ask(link, "a", "open Notes")
+        #expect(wire.frames.isEmpty)
+        link.handle(.object(["type": .string("ready")]))
+        #expect(wire.frames.isEmpty)
+        link.handle(.object(["type": .string("features"), "types": .array([])]))
+        #expect(wire.types == ["request"])
+        #expect(wire.replies.isEmpty)
+    }
+
+    @Test func aRequestThatNeverReachedASocketSettlesAsNotSent() async throws {
+        let (link, wire) = link(receipts: false, connect: false)
+        link.holdFor = .milliseconds(20)
+        ask(link, "a", "open Notes")
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(wire.frames.isEmpty)
+        #expect(wire.replies.map(\.state) == ["error"])
+        #expect(wire.replies.first?.text.contains("wasn’t sent") == true)
+    }
+
+    @Test func aReceiptRequestIsReservedBeforeItsTextGoesOut() throws {
+        let (link, wire) = link(receipts: true)
+        var oks: [String] = []
+        link.onHome = { if $0["type"]?.string == "ok", let id = $0["id"]?.string { oks.append(id) } }
+        ask(link, "a", "open Notes", typed: true)
+        #expect(wire.types == ["request.reserve"])
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        #expect(UUID(uuidString: request) != nil)
+
+        link.handle(receipt(request, "reserved"))
+        #expect(wire.types == ["request.reserve", "request"])
+        #expect(wire.last("request")?["id"] as? String == request)
+        #expect(wire.last("request")?["text"] as? String == "open Notes")
+        link.handle(receipt(request, "reserved"))
+        #expect(wire.types.filter { $0 == "request" }.count == 1)
+
+        var statuses: [String] = []
+        link.onRunStatus = { statuses.append($0["id"]?.string ?? "") }
+        link.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        #expect(oks == ["a"])
+        link.handle(.object(["type": .string("status"), "id": .string("rr_1"), "state": .string("thinking")]))
+        link.handle(.object(["type": .string("reply"), "id": .string("rr_1"), "text": .string("Opened Notes."), "state": .string("done")]))
+        #expect(statuses == ["a"])
+        #expect(wire.replies.map(\.id) == ["a"])
+        #expect(wire.last("request.result_ack")?["run"] as? String == "rr_1")
+        #expect(wire.last("request.result_ack")?["request"] as? String == request)
+    }
+
+    @Test func aReplyForARunThisMacDoesNotKnowIsDropped() {
+        let (link, wire) = link(receipts: true)
+        link.handle(.object(["type": .string("reply"), "id": .string("rr_other"), "text": .string("x"), "state": .string("done")]))
+        #expect(wire.replies.isEmpty)
+    }
+
+    func dropped(accepted: Bool) throws -> (BrainLink, Wire, String) {
+        let (link, wire) = link(receipts: true)
+        ask(link, "a", "send the report")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        if accepted { link.handle(receipt(request, "accepted", ["run": .string("rr_1")])) }
+        link.disconnect(message: "lost", reconnecting: true)
+        #expect(wire.replies.isEmpty)
+        wire.frames.removeAll()
+        return (link, wire, request)
+    }
+
+    @Test func afterAReconnectOnlyUnsentGoesOutAgainUnderTheSameUUID() throws {
+        let (link, wire, request) = try dropped(accepted: false)
+        open(link, receipts: true)
+        #expect(wire.types == ["request.status"])
+        #expect(wire.last("request.status")?["request"] as? String == request)
+        link.handle(receipt(request, "unsent"))
+        #expect(wire.types == ["request.status", "request.reserve"])
+        link.handle(receipt(request, "reserved"))
+        #expect(wire.last("request")?["id"] as? String == request)
+        #expect(wire.last("request")?["text"] as? String == "send the report")
+        #expect(wire.replies.isEmpty)
+    }
+
+    @Test func anUnknownOutcomeKeepsTheWarningAndNeverResends() throws {
+        let (link, wire, request) = try dropped(accepted: true)
+        open(link, receipts: true)
+        link.handle(receipt(request, "unknown", ["run": .string("rr_1"), "stop_requested": .bool(true)]))
+        #expect(!wire.types.contains("request") && !wire.types.contains("request.reserve"))
+        #expect(wire.replies.map(\.state) == ["error"])
+        #expect(wire.replies.first?.text.hasPrefix(Self.warning) == true)
+        #expect(!wire.types.contains("request.result_ack"))
+    }
+
+    @Test func anUnknownOutcomeAfterTheResendIsNeverCalledUnsent() throws {
+        let (link, wire, request) = try dropped(accepted: false)
+        open(link, receipts: true)
+        link.handle(receipt(request, "unsent"))
+        link.handle(receipt(request, "reserved"))
+        link.handle(receipt(request, "unknown"))
+        #expect(wire.replies.count == 1)
+        #expect(wire.replies.first?.text.contains("wasn’t sent") == false)
+        #expect(wire.replies.first?.text.contains("Check what happened") == true)
+    }
+
+    @Test func aStopWhileTheLinkIsDownGoesOutOnTheNextConnection() throws {
+        let (link, wire, request) = try dropped(accepted: true)
+        link.stopRun("a")
+        #expect(wire.frames.isEmpty)
+        try #require(wire.replies.isEmpty)
+        open(link, receipts: true)
+        #expect(wire.types == ["request.stop"])
+        #expect(wire.last("request.stop")?["request"] as? String == request)
+        link.handle(receipt(request, "unknown", ["run": .string("rr_1"), "stop_requested": .bool(true)]))
+        #expect(wire.replies.first?.text.contains("a step may already have gone out") == true)
+        #expect(!wire.types.contains("request"))
+    }
+
+    @Test func aHeldApprovalKeepsItsReceiptForAStopAfterAReconnect() throws {
+        let (link, wire) = link(receipts: true)
+        ask(link, "a", "send the report")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        link.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        link.handle(.object(["type": .string("reply"), "id": .string("rr_1"), "text": .string("Send it?"), "state": .string("confirm")]))
+        link.disconnect(message: "lost", reconnecting: true)
+        wire.frames.removeAll()
+        open(link, receipts: true)
+        #expect(!wire.types.contains("request.status"))
+        link.stopRun()
+        #expect(wire.last("request.stop")?["request"] as? String == request)
+    }
+
+    @Test func aCompletedOutcomeSaysHowItEndedAndIsAcknowledged() throws {
+        let (link, wire, request) = try dropped(accepted: true)
+        open(link, receipts: true)
+        link.handle(receipt(request, "completed", ["run": .string("rr_1"), "outcome": .string("done"), "reply_available": .bool(false)]))
+        #expect(wire.replies.map(\.state) == ["done"])
+        #expect(wire.replies.first?.text.contains("reply was lost") == true)
+        #expect(wire.last("request.result_ack")?["run"] as? String == "rr_1")
+        #expect(!wire.types.contains("request"))
+    }
+
+    @Test func aStoppedOutcomeSaysNothingChanged() throws {
+        let (link, wire, request) = try dropped(accepted: true)
+        open(link, receipts: true)
+        link.handle(receipt(request, "completed", ["run": .string("rr_1"), "outcome": .string("stopped")]))
+        #expect(wire.replies.first?.text.contains("nothing changed") == true)
+        #expect(!wire.types.contains("request"))
+    }
+
+    @Test func aConnectionWithoutTheEchoKeepsTodaysWarning() throws {
+        let (link, wire, _) = try dropped(accepted: true)
+        open(link, receipts: false)
+        #expect(!wire.types.contains("request.status") && !wire.types.contains("request"))
+        #expect(wire.replies.first?.text.hasPrefix(Self.warning) == true)
+    }
+
+    @Test func noAnswerAfterAReconnectKeepsTodaysWarning() async throws {
+        let (link, wire) = link(receipts: true)
+        link.reconcileFor = .milliseconds(20)
+        ask(link, "a", "send the report")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        ask(link, "b", "open Notes")
+        link.disconnect(message: "lost", reconnecting: true)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(wire.replies.first { $0.id == "a" }?.text.hasPrefix(Self.warning) == true)
+        #expect(wire.replies.first { $0.id == "b" }?.text.contains("wasn’t sent") == true)
+    }
+
+    @Test func stopGoesByTheClientUUIDAndTheTextNeverFollows() throws {
+        let (link, wire) = link(receipts: true)
+        ask(link, "a", "send the report")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.stopRun("a")
+        #expect(wire.last("request.stop")?["request"] as? String == request)
+        #expect(!wire.types.contains("stop"))
+        link.handle(receipt(request, "reserved"))
+        #expect(!wire.types.contains("request"))
+        link.handle(receipt(request, "completed", ["outcome": .string("stopped"), "stop_requested": .bool(true)]))
+        #expect(wire.replies.map(\.text) == ["Okay, I stopped."])
+    }
+
+    @Test func aPauseSettlesARequestThatNeverReachedASocket() {
+        let (link, wire) = link(receipts: false, connect: false)
+        ask(link, "a", "open Notes")
+        link.stop(pausing: true)
+        #expect(wire.replies.map(\.text) == ["Remy paused before this request finished."])
+        #expect(!wire.types.contains("request"))
+    }
+
+    @Test func aReplyByTheClientUUIDReachesTheRequest() throws {
+        let (link, wire) = link(receipts: true)
+        ask(link, "a", "open Notes")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        link.handle(.object(["type": .string("reply"), "id": .string(request), "text": .string("Slow down."), "state": .string("error")]))
+        #expect(wire.replies.map(\.id) == ["a"])
+    }
+
+    @Test func aLiveConnectionThatNeverAnswersAsksForTheStatus() async throws {
+        let (link, wire) = link(receipts: true)
+        link.receiptFor = .milliseconds(20)
+        ask(link, "a", "open Notes")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(wire.last("request.status")?["request"] as? String == request)
+        link.handle(receipt(request, "reserved"))
+        #expect(wire.last("request")?["id"] as? String == request)
+        try await Task.sleep(for: .milliseconds(300))
+        link.handle(receipt(request, "unknown"))
+        #expect(wire.replies.first?.text.contains("couldn’t confirm whether that request ran") == true)
+    }
+
+    @Test func undoAfterTheReplyNamesTheBrainsRun() throws {
+        let (link, wire) = link(receipts: true)
+        ask(link, "a", "archive that email")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        link.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        link.handle(.object(["type": .string("reply"), "id": .string("rr_1"), "text": .string("Archived."), "state": .string("done")]))
+        link.forward(["type": "run.review", "id": "home-1", "run": "a", "keep": false]) {}
+        #expect(wire.last("run.review")?["run"] as? String == "rr_1")
+        var reviewed: String?
+        link.onHome = { reviewed = $0["run"]?.string }
+        link.handle(.object(["type": .string("run.reviewed"), "id": .string("home-1"), "run": .string("rr_1")]))
+        #expect(reviewed == "a")
+    }
+
+    @Test func aRequestStillRunningAfterAReconnectKeepsItsReply() async throws {
+        let (link, wire) = link(receipts: true)
+        link.reconcileFor = .milliseconds(20)
+        ask(link, "a", "send the report")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        link.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        link.disconnect(message: "lost", reconnecting: true)
+        open(link, receipts: true)
+        link.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(wire.replies.isEmpty)
+        link.handle(.object(["type": .string("reply"), "id": .string("rr_1"), "text": .string("Sent."), "state": .string("done")]))
+        #expect(wire.replies.map(\.id) == ["a"])
+    }
+}
