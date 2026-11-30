@@ -431,11 +431,59 @@ test("KAR-353: a legacy AX Send prompt accepts quiet final yes, but other effect
   }
 });
 
+async function legacyMacApproval(
+  name: string, input: Record<string, unknown>, tool: string, args: Record<string, unknown>, prompt: string, trusted: boolean, tier?: "tap",
+) {
+  const { home, ws, sent, say, settle, stored, done } = scriptedMac((_body, n) => n === 1
+    ? toolCall(n, name, input) : modelSays("Done."), { phone: name === "phone" });
+  if (name === "click") stored.set("nodeTools:n1", [{ name, description: "Press a control", input_schema: { type: "object" } }]);
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    const result = frame.args.approval === "legacy-mac-token" ? { ok: true, text: "Done.", effect: "confirmed" }
+      : { ok: false, consent: prompt, consent_token: "legacy-mac-token", consent_tier: tier };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+  };
+  try {
+    await say("ask", "Do this for me", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "ask"));
+    const cards = sent.filter((frame) => frame.type === "confirm");
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].prompt, prompt);
+    assert.deepEqual(calls.map((frame) => [frame.tool, frame.args]), [[tool, args]]);
+    if (trusted) {
+      await say("noisy", "Yes, go ahead", "voice", { final: true, quiet: false });
+      await settle(() => replies(sent).some((reply) => reply.id === "noisy"));
+      assert.equal(calls.length, 1);
+    }
+    await say("quiet", "Yes, go ahead", "voice", { final: true, quiet: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "quiet"));
+    assert.equal(calls.length, trusted ? 2 : 1);
+    if (trusted) {
+      assert.equal(calls[1].tool, tool);
+      assert.deepEqual(calls[1].args, { ...args, approved: prompt, approval: "legacy-mac-token" });
+      assert.equal(replies(sent).at(-1).text, "Done.");
+    }
+  } finally {
+    await done();
+  }
+}
+
 for (const [action, args, prompt, trusted, tier] of [
   ["tap", { text: "Send" }, "Tap “Send” on your iPhone in Messages?", true],
   ["tap", { text: "Send Message" }, "Tap “Send Message” on your iPhone?", true],
   ["tap", { text: "Reply" }, "Tap “Reply” on your iPhone in Mail?", true],
+  ...["Post", "Publish", "Send Email", "Tweet", "Reply"].flatMap((label) => ["", ", on a screen showing a post"].map((context) =>
+    ["tap", { text: label }, `Tap “${label}” on your iPhone in Threads${context}?`, true, undefined] as const)),
+  ["tap", { text: "Post" }, "Tap “Post” on your iPhone in Instagram?", true],
+  ["tap", { text: "Post" }, "Tap “Post” on your iPhone, on a screen showing a post?", true],
   ["tap", { text: "Send" }, "Tap “Send” on your iPhone in Messages, on a screen showing a payment or order?", false],
+  ["tap", { text: "Publish" }, "Tap “Publish” on your iPhone in Threads, on a screen showing a delete?", false],
+  ["tap", { text: "Post" }, "Tap “Post” on your iPhone in Threads, on a screen showing a sign-in approval?", false],
   ["tap", { text: "Send Money" }, "Tap “Send Money” on your iPhone in Wallet?", false],
   ["tap", { text: "Delete" }, "Tap “Delete” on your iPhone in Photos?", false],
   ["tap", { text: "Send" }, "Tap “Send” on your iPhone in Messages, on a screen showing a sign-in approval?", false],
@@ -446,48 +494,97 @@ for (const [action, args, prompt, trusted, tier] of [
   ["tap", { x: 300, y: 640 }, "Tap what looks like Send on your iPhone in Messages?", false],
   ["type", { text: "", submit: true }, "Press Return to send what's typed on your iPhone in Messages?", true],
   ["type", { text: "Fixture", submit: true }, "Press Return to send what's typed on your iPhone?", true],
+  ["type", { text: "", submit: true }, "Press Return on your iPhone in Threads, on a screen showing a post?", true],
+  ["type", { text: "", submit: true }, "Press Return on your iPhone, on a screen showing a post?", true],
   ["type", { text: "", submit: true }, "Press Return on your iPhone in Messages, on a screen showing a sign-in approval?", false],
   ["type", { text: "", submit: true }, "Press Return on your iPhone in Wallet, on a screen showing a payment or order?", false],
   ["type", { text: "", submit: true }, "Press Return on your iPhone in Photos, on a screen showing a delete?", false],
   ["type", { text: "Fixture", submit: false }, "Press Return to send what's typed on your iPhone in Messages?", false],
-] as const) test(`KAR-353: iPhone confirmation ${prompt} ${tier ? "(explicit tap tier) " : "long" in args ? "(long press) " : "submit" in args && !args.submit ? "(without submit) " : ""}${trusted ? "takes quiet final yes" : "stays tap-only"}`, async () => {
-  const tool = `phone_${action}`;
-  const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => n === 1
-    ? toolCall(n, "phone", { action, ...args }) : modelSays("Done."), { phone: true });
-  const send = ws.send;
-  const calls: any[] = [];
-  ws.send = (raw) => {
-    send(raw);
-    const frame = JSON.parse(raw);
-    if (frame.type !== "call") return;
-    calls.push(frame);
-    const result = frame.args.approval === "legacy-phone-token" ? { ok: true, text: "Done." }
-      : { ok: false, consent: prompt, consent_token: "legacy-phone-token", consent_tier: tier };
-    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
-  };
-  try {
-    await say("phone-ask", "Use my iPhone", "voice", { final: true });
-    await settle(() => replies(sent).some((reply) => reply.id === "phone-ask"));
-    const cards = sent.filter((frame) => frame.type === "confirm");
-    assert.equal(cards.length, 1);
-    assert.equal(cards[0].prompt, prompt);
-    assert.deepEqual(calls.map((frame) => [frame.tool, frame.args]), [[tool, { ...args, private: true }]]);
-    if (trusted) {
-      await say("phone-noisy", "Yes, go ahead", "voice", { final: true, quiet: false });
-      await settle(() => replies(sent).some((reply) => reply.id === "phone-noisy"));
-      assert.equal(calls.length, 1);
-    }
-    await say("phone-yes", "Yes, go ahead", "voice", { final: true, quiet: true });
-    await settle(() => replies(sent).some((reply) => reply.id === "phone-yes"));
-    assert.equal(calls.length, trusted ? 2 : 1);
-    if (trusted) {
-      assert.equal(calls[1].tool, tool);
-      assert.deepEqual(calls[1].args, { ...args, private: true, approved: prompt, approval: "legacy-phone-token" });
-      assert.equal(replies(sent).at(-1).text, "Done.");
-    }
-  } finally {
-    await done();
-  }
+] as const) test(`KAR-353: iPhone confirmation ${prompt} ${tier ? "(explicit tap tier) " : "long" in args ? "(long press) " : "submit" in args && !args.submit ? "(without submit) " : ""}${trusted ? "takes quiet final yes" : "stays tap-only"}`, () =>
+  legacyMacApproval("phone", { action, ...args }, `phone_${action}`, { ...args, private: true }, prompt, trusted, tier));
+
+for (const [name, input, tool, args, prompt, trusted] of [
+  ["calendar", { action: "move", id: "e1", start: "2025-11-25T15:00:00-08:00" }, "move_event", { id: "e1", start: "2025-11-25T15:00:00-08:00" },
+    "Move “Standup” to Tue, Nov 25, 3:00 PM? Its 2 guests will get an update.", true],
+  ["calendar", { action: "move", id: "e1", start: "2025-11-25" }, "move_event", { id: "e1", start: "2025-11-25" },
+    "Move “Standup” to Tue, Nov 25? Its 1 guest will get an update.", true],
+  ["calendar", { action: "delete", id: "e1" }, "delete_event", { id: "e1" },
+    "Delete “Standup” on Tue, Nov 25, 3:00 PM from your calendar? Only this one, not the rest of the series. Its 2 guests will be told.", false],
+  ["click", { element_token: "control" }, "click", { element_token: "control" },
+    "Pressing “Call” starts a call. Call now? Say “yes, call”, or “not yet”.", true],
+  ["click", { element_token: "control" }, "click", { element_token: "control" },
+    "Pressing “Call” changes your account. Do you want me to press it? Say “yes”, or “not yet”.", false],
+  ["window", { action: "quit_app", app: "Messages" }, "window", { action: "quit_app", app: "Messages" }, "Quit Messages?", true],
+  ["window", { action: "quit_app", app: "Messages" }, "window", { action: "quit_app", app: "Messages" }, "Messages has unsaved changes. Quit it anyway?", false],
+  ["mail", { action: "send", draft_id: 1 }, "mail_send", { draft_id: 1 }, "Send the email to sam@example.test, “Notes”, saying “Looks good”?", true],
+  ["messages", { action: "send", chat: "Sam", text: "Hello." }, "messages_send", { chat: "Sam", text: "Hello." }, "Send “Hello.” to Sam, one-on-one, in Messages?", true],
+  ["messages", { action: "send", chat: "Sam", text: "Hello." }, "messages_send", { chat: "Sam", text: "Hello." }, "Start a new chat with Sam and send “Hello.”?", true],
+  ["messages", { action: "send", chat: "Team", group: true, text: "Hello." }, "messages_send", { chat: "Team", group: true, text: "Hello." }, "Send “Hello.” to Team in Messages?", true],
+] as const) test(`KAR-353: legacy Mac confirmation ${prompt} ${trusted ? "takes quiet final yes" : "stays tap-only"}`, () =>
+  legacyMacApproval(name, input, tool, args, prompt, trusted));
+
+test("KAR-353: other released Mac confirmation families remain tap-only", () => {
+  const { home } = setup({});
+  for (const [tool, prompt] of [
+    ["phone_type", "Type that on your iPhone in GitHub, on a sign-in approval?"],
+    ["phone_tap", "Tap “Continue” on your iPhone in GitHub, on a sign-in approval?"],
+    ["phone_tap", "Tap “Continue” on your iPhone in Threads, on a screen showing a post?"],
+    ["phone_swipe", "Swipe across your iPhone in Mail? On a list row, a swipe can delete or archive it."],
+    ["phone_drag", "Dragging “Send” on your iPhone needs your screen for about a second. Okay?"],
+    ["phone_drag", "Tap “Post” on your iPhone in Threads, on a screen showing a post?"],
+    ["click", "Pressing “Send Money” spends money. Do you want me to press it? Say “yes”, or “not yet”."],
+    ["click", "Pressing “Delete” deletes or erases something. Do you want me to press it? Say “yes”, or “not yet”."],
+    ["click", "Pressing “Allow” gives an app new access to your Mac. Do you want me to press it? Say “yes”, or “not yet”."],
+    ["click", "Pressing “Restart” restarts or shuts down your Mac, and anything you haven't saved could be lost. Do you want me to press it? Say “yes”, or “not yet”."],
+    ["click", "I'm about to press something on screen I can't name for sure, near “Call”. Do you want me to press it? Say “yes”, or “not yet”."],
+    ["launch_app", "“Fixture.command” runs as a program on this Mac. Go ahead? Say “yes, run it”, or “not yet”."],
+    ["press_key", "Run this in Terminal: “echo hello”? Say “yes, run it”, or “not yet”."],
+    ["press_key", "Press Return in Terminal? I can't read the command it would run. Say “yes”, or “not yet”."],
+    ["click", "Run this script in Script Editor: “return 1”? Say “yes, run it”, or “not yet”."],
+    ["click", "Run the script in Script Editor? I can't read it. Say “yes”, or “not yet”."],
+    ["open_url", "Open example.test with what you copied in its address? Say “yes”, or “not yet”."],
+    ["run_shortcut", "Run your shortcut “Fixture” with “Hello”? It does whatever its actions do, which can send, post, pay or delete. Say “yes”, or “not yet”."],
+    ["system", "Turning Wi-Fi off takes me offline until it's back. I'll turn it on again in 10 minutes. Turn it off?"],
+    ["set_bluetooth", "Turning Bluetooth off can cut your keyboard, mouse or AirPods. Turn it off?"],
+    ["tv_setup", "Switch the TV from tv-one.test to tv-two.test?"],
+    ["tv_setup", "What answers at tv-two.test isn't the Fire TV Remy was set up with. Set it up as your TV now?"],
+    ["tv_open", "Open the Appstore on the TV? One select there can install or buy an app."],
+    ["tv_key", "Select “Network” in the TV's Settings? Settings changes need your yes."],
+    ["tv_key", "Select “Get” in the Appstore? It can install or buy an app."],
+    ["tv_key", "I can't read the TV's screen to check what select chooses. Press it?"],
+    ["tv_key", "Select “Rent” on the TV? It may buy, rent or subscribe."],
+    ["tv_key", "Select “Get” on the TV? It may install or buy something."],
+    ["tv_key", "Select “Uninstall” on the TV?"],
+    ["tv_key", "The TV shows a buy, rent or subscribe option and I can't tell what's selected. Press select?"],
+    ["tv_open", "Open the Channel Store on the TV? One select there can add a channel or buy one."],
+    ["tv_key", "Choose this in the Channel Store? One select there can add a channel or buy one."],
+    ["tv_type", "A Roku doesn't show me its screen, so I can't check what this select chooses on the Home screen. Press it?"],
+    ["tv_open", "Open the Samsung app store? It can install or buy apps."],
+    ["tv_key", "The Samsung TV doesn’t show me what Select will choose. Press it?"],
+    ["tv_type", "The Samsung TV doesn’t show me what submitting will do. Type the text and submit it?"],
+    ["tv_open", "Open the LG app store? It can install or buy apps."],
+    ["tv_key", "LG webOS doesn’t show me what Select will choose. Press it?"],
+    ["tv_type", "LG webOS doesn’t show what Enter will choose. Type the text and press Enter?"],
+    ["tv_key", "Google TV doesn’t show me what Select will choose. Press it?"],
+    ["tv_key", "Google TV doesn’t show me what Enter will choose. Press it?"],
+    ["tv_type", "Google TV doesn’t show what Enter will choose. Type the text and press Enter?"],
+  ]) assert.equal(home["approvalTier"]({ tool: "REMY_MAC", arguments: { tool, args: { key: "Return", submit: true } } }, undefined, prompt), "tap", prompt);
+});
+
+test("KAR-353: legacy trusted names cannot absorb context or transfer approval to another action", () => {
+  const { home } = setup({});
+  for (const [tool, args, prompt] of [
+    ["phone_tap", {}, "Tap “Post” on your iPhone in “Threads”, on a screen showing a post?"],
+    ["phone_type", { submit: true }, "Press Return on your iPhone in Threads, on a screen showing a post, on a screen showing a delete?"],
+    ["move_event", {}, "Move “Standup, new guests” to Tue, Nov 25? Its 2 guests will get an update."],
+    ["move_event", {}, "Move “Standup “private”” to Tue, Nov 25? Its 2 guests will get an update."],
+    ["delete_event", {}, "Move “Standup” to Tue, Nov 25? Its 2 guests will get an update."],
+    ["window", { action: "quit_app" }, "Quit Messages, losing unsaved changes?"],
+    ["window", { action: "quit_app" }, "Quit “Messages”?"],
+    ["window", { action: "close" }, "Quit Messages?"],
+    ["phone_tap", {}, "Pressing “Call” starts a call. Call now? Say “yes, call”, or “not yet”."],
+    ["click", {}, "Pressing “Call now and grant access” starts a call. Call now? Say “yes, call”, or “not yet”."],
+  ] as const) assert.equal(home["approvalTier"]({ tool: "REMY_MAC", arguments: { tool, args } }, undefined, prompt), "tap", prompt);
 });
 
 for (const [version, target, accepted, tier] of [
@@ -520,6 +617,11 @@ for (const [version, target, accepted, tier] of [
     ] }));
     await say("key-ask", "Send the draft", "voice", { final: true });
     await settle(() => replies(sent).some((reply) => reply.id === "key-ask"));
+    if (accepted) {
+      await say("key-noisy", "Yes, go ahead", "voice", { final: true, quiet: false });
+      await settle(() => replies(sent).some((reply) => reply.id === "key-noisy"));
+      assert.equal(calls.length, 1);
+    }
     await say("key-yes", "Yes, go ahead", "voice", { final: true, quiet: true });
     await settle(() => replies(sent).some((reply) => reply.id === "key-yes"));
     assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);

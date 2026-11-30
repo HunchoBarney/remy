@@ -140,8 +140,22 @@ type CloudHold = { step: RemoteStep & RemoteFields; requester: WebSocket; run: s
 const trustedSpeech = (message: { quiet?: unknown; final?: unknown }) => message.quiet === true && message.final === true;
 const LEGACY_SCREEN_SEND = /^(?:Pressing|Dropping that on) “[^”\r\n]+” sends this to other people\. Send it\? Say “yes, send it”, or “not yet”\.$/u;
 const LEGACY_KEY_SEND = /^That key in (?:“[^”\r\n]+”|this field) could submit it, and “(?:Send|Send message)” is right there\. Do you want me to press it\? Say “yes”, or “not yet”\.$/u;
-const LEGACY_PHONE_SEND = /^Tap “(?:Send(?: Message)?|Reply)” on your iPhone(?: in [^,“”?\r\n\u2028\u2029]+)?\?$/iu;
-const LEGACY_PHONE_RETURN = /^Press Return to send what's typed on your iPhone(?: in [^,“”?\r\n\u2028\u2029]+)?\?$/u;
+const LEGACY_QUESTION_NAME = String.raw`[^,"'“”‘’«»?\r\n\u2028\u2029]+`;
+const LEGACY_PHONE_PLACE = String.raw`(?: in ${LEGACY_QUESTION_NAME})?`;
+const LEGACY_PHONE_SEND = new RegExp(String.raw`^Tap “(?:Send(?: Message| Email)?|Reply|Post|Publish|Tweet)” on your iPhone${LEGACY_PHONE_PLACE}(?:, on a screen showing a post)?\?$`, "iu");
+const LEGACY_PHONE_RETURN = new RegExp(String.raw`^Press Return(?: to send what's typed on your iPhone${LEGACY_PHONE_PLACE}| on your iPhone${LEGACY_PHONE_PLACE}, on a screen showing a post)\?$`, "u");
+const LEGACY_CALENDAR_MOVE = new RegExp(String.raw`^Move “${LEGACY_QUESTION_NAME}” to [^?"“”\r\n\u2028\u2029]+\? Its (?:1 guest|(?:[2-9]|[1-9]\d+) guests) will get an update\.$`, "u");
+const LEGACY_SCREEN_CALL = /^(?:Pressing|Dropping that on) “(?:Call|FaceTime|Start Video|Join Call)” starts a call\. Call now\? Say “yes, call”, or “not yet”\.$/iu;
+const LEGACY_QUIT = new RegExp(String.raw`^Quit ${LEGACY_QUESTION_NAME}\?$`, "u");
+const LEGACY_MAC_QUESTIONS: ReadonlyArray<readonly [RegExp, (tool: string, args: Record<string, unknown>) => boolean]> = [
+  [LEGACY_SCREEN_SEND, screenWrite],
+  [LEGACY_KEY_SEND, (tool, args) => tool === "press_key" && /^(?:return|enter)$/i.test(String(args.key ?? ""))],
+  [LEGACY_PHONE_SEND, (tool, args) => tool === "phone_tap" && args.long !== true],
+  [LEGACY_PHONE_RETURN, (tool, args) => tool === "phone_type" && args.submit === true],
+  [LEGACY_CALENDAR_MOVE, (tool) => tool === "move_event"],
+  [LEGACY_SCREEN_CALL, screenWrite],
+  [LEGACY_QUIT, (tool, args) => tool === "window" && args.action === "quit_app"],
+];
 const isUndo = (action: AppAction | undefined) => action?.tool === REMY_UNDO || action?.tool === REMY_BULK_UNDO;
 const remoteText = (value: unknown, limit: number) => typeof value === "string"
   ? [...value.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim()].slice(0, limit).join("")
@@ -2864,10 +2878,7 @@ export class Home extends DurableObject<Env> {
     if (action.tool === REMY_MAC) {
       if (tier !== undefined) return tier;
       const { tool, args } = action.arguments as { tool: string; args: Record<string, unknown> };
-      if (tool === "phone_tap" && args.long !== true && LEGACY_PHONE_SEND.test(question)) return "trusted";
-      if (tool === "phone_type" && args.submit === true && LEGACY_PHONE_RETURN.test(question)) return "trusted";
-      return tool === "messages_send" || tool === "mail_send" || (screenWrite(tool, args)
-        && (LEGACY_SCREEN_SEND.test(question) || (tool === "press_key" && /^(?:return|enter)$/i.test(String(args.key ?? "")) && LEGACY_KEY_SEND.test(question))))
+      return tool === "messages_send" || tool === "mail_send" || LEGACY_MAC_QUESTIONS.some(([prompt, matchesTool]) => matchesTool(tool, args) && prompt.test(question))
         ? "trusted" : "tap";
     }
     if (isCleanup(action)) return "trusted";
