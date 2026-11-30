@@ -2080,7 +2080,9 @@ export class Home extends DurableObject<Env> {
           if (!this.mayApprove(ws)) throw new Refusal("device_key_required");
           if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
           const { apps, run, google } = await this.inviteRoute(home, item.id, timeZone);
-          this.ask(ws, await this.calendar.rsvp(apps, run, item.id, message.answer ?? "yes", timeZone, google, true));
+          const ask = await this.calendar.rsvp(apps, run, item.id, message.answer ?? "yes", timeZone, google, true);
+          if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
+          this.ask(ws, ask);
           return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
         }
         const request = message.action === "rsvp" ? rsvpRequest(item, message.answer ?? "yes") : replyRequest(item);

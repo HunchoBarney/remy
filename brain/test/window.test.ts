@@ -3773,6 +3773,49 @@ test("hiding a Calendar before upgrade doesn't unhide it or prevent answering th
   assert.equal(sql.exec("SELECT shown FROM calendar_shown WHERE id = ?", "googlecalendar:hidden-home-calendar").toArray()[0]?.shown, 0);
 });
 
+test("looking up a Calendar invite does not replace a confirmation opened during the read", async (t) => {
+  const now = Date.now();
+  const lookup = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const provider = homeReadProvider(async (tool, args) => {
+    const done = (data: unknown) => Response.json({ result_type: "completed", data });
+    if (tool === "GMAIL_FETCH_EMAILS") return done({ messages: [] });
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "home-calendar", primary: true, accessRole: "owner" }] });
+    assert.equal(tool, "GOOGLECALENDAR_EVENTS_LIST");
+    if (args.calendarId === "home-calendar") {
+      lookup.resolve();
+      await release.promise;
+    }
+    return done({ items: [{
+      id: "invite", summary: "Fixture invite", start: { dateTime: new Date(now + HOUR).toISOString() },
+      end: { dateTime: new Date(now + 2 * HOUR).toISOString() }, organizer: { email: "host@example.test" },
+      attendees: [{ email: "host@example.test", organizer: true }, { email: "guest@example.test", self: true, responseStatus: "needsAction" }],
+    }] });
+  });
+  t.after(provider.restore);
+  t.after(release.resolve);
+  const { say, sent, ws, instance, work } = home({ COMPOSIO_API_KEY: "fixture" });
+  const event = { calendar: "remy", title: "Local event", start: now, end: now + HOUR };
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+  await say({ type: "calendar.show", id: "hide", calendar: googleId("ca-cal", "home-calendar"), shown: false });
+  await say({ type: "calendar.create", id: "create", event });
+  const [created] = sent.find((frame) => frame.id === "create").events;
+  await say({ type: "feed.get", id: "feed", kinds: ["invite"] });
+  const [invite] = sent.find((frame) => frame.id === "feed").items;
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "feed.act", id: "rsvp", item: invite.id, action: "rsvp", answer: "yes" }));
+  const preparing = work.shift();
+  await lookup.promise;
+  await say({ type: "calendar.delete", id: "delete", event: created });
+  const confirm = sent.find((frame) => frame.type === "confirm");
+  assert.match(confirm.prompt, /delete "Local event"/);
+  release.resolve();
+  await preparing;
+  assert.deepEqual(sent.filter((frame) => frame.type === "confirm"), [confirm]);
+  assert.match(sent.find((frame) => frame.id === "rsvp")?.error, /answer the open confirmation first/i);
+  await say({ type: "confirm.answer", id: confirm.id, yes: false, source: "tap" });
+  assert.ok(sent.some((frame) => frame.type === "confirm.cleared" && frame.id === confirm.id && frame.outcome === "no"));
+});
+
 test("Home signals unverified Calendar reads and keeps good cards from other providers", async () => {
   let withMail = false;
   const provider = homeReadProvider((tool, args) => {
