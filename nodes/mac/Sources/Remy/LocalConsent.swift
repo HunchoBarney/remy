@@ -19,15 +19,11 @@ enum SpeechTrust {
 /// (so it can't be told which one he answered) drops every open question.
 @MainActor
 final class LocalConsent {
-    static let shared = LocalConsent(ledger: .standard)
+    static let shared = LocalConsent()
     /// How long a question stays open: the brain's own confirm lifetime (CONFIRM_TTL_MS).
     static let questionLifetime: Duration = .seconds(5 * 60)
     /// How long the person's yes stays good for its one step.
     static let yesLifetime: Duration = .seconds(30)
-    /// How far back his own words count as asking for a text (JARA-116's "in this conversation").
-    static let conversation: Duration = .seconds(10 * 60)
-    /// Texts to his contacts that go without a question each hour; past this, a text asks (JARA-116).
-    static let unaskedTextsPerHour = 10
 
     /// What a question needs (owner, KAR-353, 11-30): his yes, spoken or typed, is enough for sending email, messaging
     /// someone new or posting; paying, deleting and account or security changes take a tap on Approve (JARA-229).
@@ -44,22 +40,9 @@ final class LocalConsent {
     private var open: [String: Ask] = [:]
     /// The questions open when each spoken request began, so a yes that ends after its question was replaced answers nothing.
     private var openWhenSpoken: [(run: String, tokens: Set<String>)] = []
-    /// Where the texts that went without a question are kept, so a restart doesn't refill the hour; nil keeps them in memory.
-    private let ledger: UserDefaults?
-    private static let ledgerKey = "remy.unaskedTexts"
-    /// The Mac's date, for the kept texts: a monotonic clock doesn't survive a restart.
-    var date: () -> Date = Date.init
-
-    init(ledger: UserDefaults? = nil) {
-        self.ledger = ledger
-        unaskedTexts = (ledger?.array(forKey: Self.ledgerKey) as? [Double] ?? []).map { (UUID().uuidString, Date(timeIntervalSince1970: $0), nil) }
-    }
     /// What the person said or typed for each recent request, by its id. Only `trusted` words (typed, or spoken in a
-    /// quiet room) can name a command (CodeSurfaces); any of them can ask for a text.
-    private var words: [(run: String, text: String, spoken: Bool, trusted: Bool, at: ContinuousClock.Instant)] = []
-    /// The texts that went without a question: the Mac's date (kept across restarts) and, in this process, the
-    /// monotonic clock, so a date change alone never frees a place.
-    private var unaskedTexts: [(id: String, at: Date, since: ContinuousClock.Instant?)] = []
+    /// quiet room) can name a command (CodeSurfaces).
+    private var words: [(run: String, text: String, spoken: Bool, trusted: Bool)] = []
     private struct StagedSpeech {
         let text: String
         var waiters: [CheckedContinuation<Bool, Never>] = []
@@ -109,49 +92,6 @@ final class LocalConsent {
         }
     }
 
-    /// Whether a text to `chat` may go without a question, and if so reserves one of this hour's
-    /// `unaskedTextsPerHour` (JARA-116): one of his own requests in the last `conversation` asked to text that name
-    /// as he said it, with a texting verb before it and no "not" or question anywhere in it. A send that doesn't go
-    /// out gives its place back with `releaseUnaskedText`; one whose outcome is unknown keeps it.
-    /// The request must open with the texting verb (after only filler like "can you" or "please") and name `chat` right
-    /// after it, or after "to": "text Sam I'm late", "can you message Sam Lee", "send Sam a text". Returns the
-    /// reservation, or nil when the text must ask.
-    func reserveUnaskedText(to chat: String) -> String? {
-        let now = now()
-        let today = date()
-        unaskedTexts = unaskedTexts.filter { entry in
-            let byDate = abs(today.timeIntervalSince(entry.at)) < 3600 || (entry.at > today && entry.at.timeIntervalSince(today) < 86_400)
-            return byDate || entry.since.map { now - $0 < .seconds(3600) } == true
-        }
-        let wanted = ContactsLookup.words(chat)
-        guard !wanted.isEmpty, unaskedTexts.count < Self.unaskedTextsPerHour else { return nil }
-        let asked = words.contains { entry in
-            guard now - entry.at < Self.conversation, !entry.text.contains("?"), !Consequence.hasNegation(entry.text) else { return false }
-            let said = ContactsLookup.words(entry.text)
-            guard let verb = said.firstIndex(where: { !Self.filler.contains($0) }), Self.textVerbs.contains(said[verb]) else { return false }
-            let name = said.count > verb + 1 && said[verb + 1] == "to" ? verb + 2 : verb + 1
-            return said.count >= name + wanted.count && Array(said[name..<name + wanted.count]) == wanted
-        }
-        guard asked else { return nil }
-        let id = UUID().uuidString
-        unaskedTexts.append((id, today, now))
-        saveLedger()
-        return id
-    }
-
-    /// The text reserved as `id` didn't go out.
-    func releaseUnaskedText(_ id: String) {
-        unaskedTexts.removeAll { $0.id == id }
-        saveLedger()
-    }
-
-    private func saveLedger() { ledger?.set(unaskedTexts.map(\.at.timeIntervalSince1970), forKey: Self.ledgerKey) }
-
-    private static let filler: Set<String> = ["please", "can", "could", "would", "will", "you", "hey", "hi", "remy", "ok", "okay", "just", "now", "and",
-                                              "also", "quickly", "go", "ahead"]
-
-    private static let textVerbs: Set<String> = ["text", "message", "tell", "imessage", "msg", "send", "reply"]
-
     /// Live handed over spoken request `run`: the questions open now are the only ones its words can answer, whenever
     /// they are dispatched (a yes waits for its final transcript).
     func speechBegan(run: String) {
@@ -185,8 +125,7 @@ final class LocalConsent {
     }
 
     private func remember(_ text: String?, run: String, spoken: Bool, trusted: Bool) {
-        let at = now()
-        words = (words.filter { $0.run != run } + (text.map { [(run, $0, spoken, trusted, at)] } ?? [])).suffix(16)
+        words = (words.filter { $0.run != run } + (text.map { [(run, $0, spoken, trusted)] } ?? [])).suffix(16)
     }
 
     /// The person tapped Approve on this Mac; request `run` carries the yes.

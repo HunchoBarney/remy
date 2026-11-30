@@ -156,7 +156,6 @@ final class NodeTools {
         args.removeValue(forKey: "private")
         args.removeValue(forKey: "approved")
         let approval = args.removeValue(forKey: "approval")?.string
-        let ownWords = args.removeValue(forKey: "derived")?.bool == false
         let tier: LocalConsent.Tier = Self.tapSteps.contains(tool) ? .tap : .spoken
         let confirm = { [unowned self] (question: String) in self.confirm(question, step: tool, approval: approval, tier: tier) }
         if Self.passthrough.contains(tool) || ["computer", "scroll_page", "scroll_until"].contains(tool) { await showAgentCursor(agent) }
@@ -212,8 +211,6 @@ final class NodeTools {
                 return await MessagesTool.run(tool, args, confirm: { [unowned self] question, send in
                                                   self.confirm(question, step: "\(tool)|\(Self.digest(send))", approval: approval, tier: tier)
                                               },
-                                              reserveUnasked: { [unowned self] chat in ownWords ? self.consent.reserveUnaskedText(to: chat) : nil },
-                                              releaseUnasked: { [unowned self] in self.consent.releaseUnaskedText($0) },
                                               live: { [unowned self] in !self.finished && !Task.isCancelled },
                                               script: { await AppIntegrations.runAppleScriptOutcome($0, arguments: $1) }) { pid, window in
                     guard !finished, !Task.isCancelled else { throw RunEnded() }

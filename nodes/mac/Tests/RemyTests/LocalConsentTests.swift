@@ -409,48 +409,6 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertTrue(LocalConsent.couldBeYes("Yeah, I"))
     }
 
-    /// Owner and JARA-116, KAR-353: "text Sam I'm running late" goes to his contact with no question, only when his own
-    /// words in this conversation named Sam, and only for 10 texts an hour.
-    func testATextHeAskedForHimselfNeedsNoQuestion() {
-        let consent = LocalConsent()
-        XCTAssertNil(consent.reserveUnaskedText(to: "Sam"), "nobody asked")
-        consent.heard("I told Sam about the movie", run: "talk-run")
-        XCTAssertNil(consent.reserveUnaskedText(to: "Sam"), "a mention isn't a request to text him")
-        consent.heard("don't text Sam yet", run: "no-run")
-        XCTAssertNil(consent.reserveUnaskedText(to: "Sam"), "a refusal isn't a request")
-        consent.heard("show me how to text Alex", run: "how-run")
-        XCTAssertNil(consent.reserveUnaskedText(to: "Alex"), "a question about texting isn't a request")
-        consent.heard("text Sam I'm running late", run: "text-run", spoken: true, quiet: false)
-        let first = consent.reserveUnaskedText(to: "Sam")
-        XCTAssertNotNil(first)
-        XCTAssertNil(consent.reserveUnaskedText(to: "Alex"), "a name from a message Remy read")
-        consent.heard("Text Sam that Alex is running late", run: "about-run")
-        XCTAssertNil(consent.reserveUnaskedText(to: "Alex"), "only the name right after the verb is the recipient")
-        consent.heard("can you message Sam Lee", run: "full-run")
-        XCTAssertNotNil(consent.reserveUnaskedText(to: "Sam Lee"))
-        let later = consent.reserveUnaskedText(to: "sam")
-        first.map(consent.releaseUnaskedText)
-        for _ in 0..<(LocalConsent.unaskedTextsPerHour - 2) { XCTAssertNotNil(consent.reserveUnaskedText(to: "sam")) }
-        XCTAssertNil(consent.reserveUnaskedText(to: "Sam"), "past ten an hour, he says yes")
-        later.map(consent.releaseUnaskedText)
-        XCTAssertNotNil(consent.reserveUnaskedText(to: "Sam"), "a refused send gives back only its own place")
-    }
-
-    /// JARA-229: the hour's count survives a restart, through the Mac's date.
-    func testTheUnaskedTextCountSurvivesARestart() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "remy.tests.unasked.\(UUID().uuidString)"))
-        let first = LocalConsent(ledger: defaults)
-        first.heard("text Sam I'm running late", run: "text-run")
-        for _ in 0..<LocalConsent.unaskedTextsPerHour { XCTAssertNotNil(first.reserveUnaskedText(to: "Sam")) }
-        first.date = { Date().addingTimeInterval(3601) }
-        XCTAssertNil(first.reserveUnaskedText(to: "Sam"), "moving the date alone doesn't refill the hour")
-        let restarted = LocalConsent(ledger: defaults)
-        restarted.heard("text Sam I'm running late", run: "again-run")
-        XCTAssertNil(restarted.reserveUnaskedText(to: "Sam"), "a restart doesn't refill the hour")
-        restarted.date = { Date().addingTimeInterval(3601) }
-        XCTAssertNotNil(restarted.reserveUnaskedText(to: "Sam"), "an hour later it does")
-    }
-
     /// JARA-229: only a tap releases a tap question; a typed or spoken yes leaves it open, and a re-ask at another tier is
     /// another question.
     func testOnlyATapReleasesATapQuestion() {
