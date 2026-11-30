@@ -1,6 +1,7 @@
 import { tool, type Tool } from "@openai/agents";
 import { type Direct, FINAL, type Turn } from "../agent.ts";
 import { type ActivityItem, type Calendar, instant, nextDay, Refusal, REMY, startOfDay } from "../calendar.ts";
+import { unknownOutcome } from "../apps.ts";
 import type { Execute } from "../feed.ts";
 import type { Tasks } from "../tasks.ts";
 
@@ -35,6 +36,7 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
       return `${item.text}.`;
     } catch (error) {
       if (turn.abort.signal.aborted) throw error;
+      turn.uncertain ||= unknownOutcome(error);
       console.error(JSON.stringify({ event: "plan_tool_failed", step, error: error instanceof Error ? error.name : "error" }));
       return error instanceof Refusal ? `Not done: ${error.message}` : "Failed: the app didn't take it.";
     }
@@ -70,6 +72,7 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
           }, `Adding ${args.title} to Calendar`);
         }
         const event = { calendar, title: args.title, start, end, ...(allDay ? { all_day: true } : {}), place: args.place, notes: args.notes };
+        if (calendar === REMY && turn.canDispatch?.() === false) return "Stopped before adding the event.";
         return plans.calendar.create(apps, run, event, plans.timeZone, true);
       }),
     }),
@@ -92,6 +95,7 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
         const list = await plans.tasks.target(apps, run, String(args.list ?? ""));
         turn.abort.signal.throwIfAborted();
         const due = args.due ? { due: instant(args.due, plans.timeZone), ...(BARE.test(String(args.due)) ? { due_all_day: true } : {}) } : {};
+        if (list === REMY && turn.canDispatch?.() === false) return "Stopped before adding the task.";
         return plans.tasks.create(apps, run, { list, title: args.title, notes: args.notes, ...due }, plans.timeZone);
       }),
     }),

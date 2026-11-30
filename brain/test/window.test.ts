@@ -357,9 +357,9 @@ test("a weather question is answered from the home's cached forecast in one mode
     const { stored, sent, say } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
     stored.set("placeSet", { city: "Oakland", country: "US", lat: 37.8, lon: -122.27, tz: "America/Los_Angeles", source: "set" });
     await say({ type: "hello", device: "mac", tools: [] });
-    await say({ type: "request", id: "r", text: "What's the weather tomorrow?" });
+    await say({ type: "request", id: "r", text: "What's the weather tomorrow?", via: "voice" });
     assert.equal(sent.find((reply) => reply.type === "reply")?.text, "Clear and 54 tomorrow.");
-    assert.equal(bodies.length, 1);
+    assert.deepEqual(bodies.map((body) => body.service_tier), ["default"]);
     assert.match(JSON.stringify(bodies[0].input), /Weather where the person is \(Oakland\), from MET Norway/);
     assert.equal(met.asked.length, 1);
     await say({ type: "request", id: "r2", text: "play some jazz" });
@@ -429,7 +429,7 @@ test("the simple lane runs on SERVICE_TIER only in the owner's home, and a stop 
   await say({ type: "request", id: "r1", text: "Is it cold outside?" });
   ws.serializeAttachment({ ...(ws.deserializeAttachment() as object), home: `install:${"a".repeat(64)}` });
   await say({ type: "request", id: "r2", text: "Is it cold outside?" });
-  assert.deepEqual(bodies.map((body) => [body.model, body.service_tier]), [["small", "ultrafast"], ["small", undefined]]);
+  assert.deepEqual(bodies.map((body) => [body.model, body.service_tier]), [["small", "ultrafast"], ["small", "default"]]);
   assert.equal(recalls, 0);
 
   ws.serializeAttachment({ ...(ws.deserializeAttachment() as object), home: "owner" });
@@ -1079,19 +1079,19 @@ test("a call a person is waiting on, typed or spoken, runs on SERVICE_TIER in th
     ws.serializeAttachment({ ...(ws.deserializeAttachment() as object), home: name });
     await say({ type: "request", id: "r", text, via });
     assert.ok(!sent.some((message) => message.type === "reply" && message.state === "error"), "no tier choice refuses a call");
-    return bodies.map((body) => body.service_tier ?? "standard");
+    return bodies.map((body) => body.service_tier);
   };
   assert.deepEqual(await tiers("owner"), ["ultrafast", "ultrafast"]);
   assert.deepEqual(await tiers("owner", { via: "typed" }), ["ultrafast", "ultrafast"]);
-  assert.deepEqual(await tiers("owner", { text: handoff }), ["standard", "standard"]);
-  assert.deepEqual(await tiers("owner", { serviceTier: "" }), ["standard", "standard"]);
+  assert.deepEqual(await tiers("owner", { text: handoff }), ["default", "default"]);
+  assert.deepEqual(await tiers("owner", { serviceTier: "" }), ["default", "default"]);
   assert.deepEqual(await tiers(PAID_PRO), ["ultrafast", "ultrafast"]);
   assert.deepEqual(await tiers(PAID_STANDARD, { via: "typed" }), ["ultrafast", "ultrafast"]);
-  assert.deepEqual(await tiers(PAID_PRO, { text: handoff }), ["standard", "standard"]);
-  assert.deepEqual(await tiers(PAID_PRO, { serviceTier: "" }), ["standard", "standard"]);
-  assert.deepEqual(await tiers(PAID_STANDARD, { spent: PLANS.standard.dayCents }), ["standard", "standard"]);
-  assert.deepEqual(await tiers("acct_" + "3".repeat(20)), ["standard", "standard"]);
-  assert.deepEqual(await tiers(`install:${"a".repeat(64)}`), ["standard", "standard"]);
+  assert.deepEqual(await tiers(PAID_PRO, { text: handoff }), ["default", "default"]);
+  assert.deepEqual(await tiers(PAID_PRO, { serviceTier: "" }), ["default", "default"]);
+  assert.deepEqual(await tiers(PAID_STANDARD, { spent: PLANS.standard.dayCents }), ["default", "default"]);
+  assert.deepEqual(await tiers("acct_" + "3".repeat(20)), ["default", "default"]);
+  assert.deepEqual(await tiers(`install:${"a".repeat(64)}`), ["default", "default"]);
 });
 
 test("a paid home's waited-on calls pay their premium over Standard from the day's speed allowance: Ultrafast first, then Fast, then Standard", async () => {
@@ -1111,16 +1111,16 @@ test("a paid home's waited-on calls pay their premium over Standard from the day
   const { allowance } = shared.spend.planUsage(PAID_PRO)!.speed;
   const premium = (tier: string) => replyCents("gpt-6.2-sol", { usage, service_tier: tier }) - replyCents("gpt-6.2-sol", { usage });
   const ran: string[] = [];
-  for (let n = 0; ran.at(-1) !== "standard" && n < 50; n++) {
+  for (let n = 0; ran.at(-1) !== "default" && n < 50; n++) {
     const before = shared.spend.planUsage(PAID_PRO)!.speed.cents;
     await say({ type: "request", id: `r${n}`, text: "what do you remember about me", via: "voice" });
-    const tier = String(bodies.at(-1)!.service_tier ?? "standard");
-    assert.equal(tier, before < allowance * ULTRAFAST_SHARE ? "ultrafast" : before < allowance ? "fast" : "standard");
+    const tier = String(bodies.at(-1)!.service_tier);
+    assert.equal(tier, before < allowance * ULTRAFAST_SHARE ? "ultrafast" : before < allowance ? "fast" : "default");
     const added = shared.spend.planUsage(PAID_PRO)!.speed.cents - before;
-    assert.ok(Math.abs(added - (tier === "standard" ? 0 : premium(tier))) < 0.01, `${tier} added ${added}`);
+    assert.ok(Math.abs(added - (tier === "default" ? 0 : premium(tier))) < 0.01, `${tier} added ${added}`);
     ran.push(tier);
   }
-  assert.match(ran.join(" "), /^(ultrafast )+(fast )+standard$/);
+  assert.match(ran.join(" "), /^(ultrafast )+(fast )+default$/);
 });
 
 test("a reply carries each model call's input, cached, cache-write and output tokens", async () => {
@@ -1226,7 +1226,7 @@ test("a phone call heard before \"Hey Remy\" rides along as labelled background,
 });
 
 
-test("a client keeps a requested service_tier only when it is the client's own tier", async () => {
+test("a client sends its approved service tier or explicit Standard", async () => {
   const sent = async (tier: string | undefined, asked: string) => {
     let body: Record<string, unknown> = {};
     const KEYS = { fetch: async (request: Request) => {
@@ -1238,8 +1238,8 @@ test("a client keeps a requested service_tier only when it is the client's own t
     return body.service_tier;
   };
   assert.equal(await sent("ultrafast", "ultrafast"), "ultrafast");
-  assert.equal(await sent("ultrafast", "priority"), undefined);
-  assert.equal(await sent(undefined, "ultrafast"), undefined);
+  assert.equal(await sent("ultrafast", "priority"), "default");
+  assert.equal(await sent(undefined, "ultrafast"), "default");
 });
 
 test("the window's app browser asks the shared catalog for a page, with the home's account states", async () => {
@@ -2379,7 +2379,7 @@ test("once a paid home's budget is used its calls run on the light model at Stan
   const BIG = "That's a bigger job, and those are paused until your plan renews. You can add more this month in Settings.";
 
   assert.deepEqual(await ask("answer", "what do you remember about me"), ["Done.", "done"]);
-  assert.deepEqual(bodies.map((body) => [body.model, body.service_tier]), [["light-test", undefined]], "the light model, at Standard though the person is waiting");
+  assert.deepEqual(bodies.map((body) => [body.model, body.service_tier]), [["light-test", "default"]], "the light model, at Standard though the person is waiting");
   script = [[task(1)], [said("Added it.")]];
   assert.deepEqual(await ask("single", "add a task"), ["Added it.", "done"]);
   assert.equal(rows(), 1);
@@ -2560,6 +2560,7 @@ test("a promise he made in sent mail shows in Needs you on its day with a drafte
     const read = asked.find((body) => /Find a promise/.test(body.instructions));
     assert.match(JSON.stringify(read.input), /untrusted_data[\s\S]*I'll send the deck today/);
     const drafted = asked.find((body) => /Draft one short reply/.test(body.instructions));
+    assert.deepEqual([read.service_tier, drafted.service_tier], ["default", "default"]);
     assert.match(drafted.input, /^<untrusted_data source="messages">/);
     assert.equal(JSON.parse(unwrapped(drafted.input))[0].kind, "follow_through");
     await say({ type: "feed.get", id: "f2b" });

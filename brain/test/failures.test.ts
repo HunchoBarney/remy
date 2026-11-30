@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
-import { screenTrouble } from "../src/agent.ts";
+import { screenlessNote, screenPane, screenTrouble, steering, stuckNote } from "../src/agent.ts";
 import { failedReply, transient } from "../src/keys.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -212,7 +212,7 @@ test("KAR-320: a model 5xx before anything was done is retried once; after a ste
 
   const partway = await request("open Notes and write a list", (n) => (n === 1 ? open({ app: "Notes" }) : 502), () => ({ ok: true, text: "Opened Notes." }));
   assert.equal(partway.bodies.length, 2, "not retried once a step ran");
-  assert.deepEqual([partway.reply.text, partway.reply.state], ["Something went wrong partway through, so check what changed before you try again.", "error"]);
+  assert.deepEqual([partway.reply.text, partway.reply.state], ["Something went wrong partway through. Ask me to finish it and I'll look at what's already done first, so nothing happens twice.", "error"]);
 });
 
 test("KAR-320: screenTrouble turns the node's error into one plain sentence that says what to do", () => {
@@ -235,4 +235,39 @@ test("KAR-320: only timeouts, 5xx and dropped connections are worth asking again
   assert.equal(transient(new Error("needs consent")), false);
   const leaked = new Error("ECONNRESET at keys.internal:8443 token=jv1_secret");
   for (const acted of [false, true]) assert.doesNotMatch(failedReply(leaked, acted), /ECONNRESET|keys\.internal|jv1_/);
+});
+
+test("KAR-381: a missing screen permission opens its exact Settings page, and the reply says only the switch is his", () => {
+  const note = screenlessNote({ actions: [], node: { device: "mac" } } as any, "Remy needs Accessibility to click.");
+  assert.match(note, /open x-apple\.systempreferences:com\.apple\.preference\.security\?Privacy_Accessibility with the open tool/);
+  assert.match(note, /I've opened that setting: switch Remy on there, which only you can do, and I'll carry on\./);
+  assert.match(note, /If that page doesn't open, reply with exactly this instead: I can't control the screen because Remy doesn't have Accessibility\. Turn it on/);
+  assert.equal(screenPane("Remy can't see the screen without Screen Recording."), "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+  assert.equal(screenPane(CUA_DOWN), undefined);
+  assert.doesNotMatch(screenlessNote({ actions: [], node: { device: "mac" } } as any, CUA_DOWN), /open x-apple/);
+  assert.doesNotMatch(screenlessNote({ actions: [], node: { device: "windows" } } as any, "Remy needs Accessibility to click."), /open x-apple/);
+});
+
+test("KAR-381: a run that looks stuck is told once to change route, and again only when it gets stuck anew", () => {
+  let stuck: string | undefined;
+  const filter = steering(() => stuck);
+  const call = () => filter({ modelData: { input: [{ role: "user", content: "book a table" }] as any, instructions: "guide" } } as any).input.map((item: any) => JSON.stringify(item));
+  assert.equal(call().length, 2);
+  stuck = "No progress on clicking for 2 min, trying another way";
+  assert.match(call().at(-1)!, /looks stuck \(No progress on clicking for 2 min, trying another way\)\. Don't repeat/);
+  assert.equal(call().length, 2, "said once per spell");
+  stuck = undefined;
+  call();
+  stuck = "Repeating typing without getting anywhere, trying another way";
+  assert.match(call().at(-1)!, /Repeating typing/);
+  stuck = undefined;
+  call();
+  stuck = "Repeating typing without getting anywhere, trying another way";
+  assert.match(call().at(-1)!, /Repeating typing/, "the same stuck reason again is a new spell");
+  assert.match(stuckNote("x"), /the one step that's his/);
+});
+
+test("KAR-381: too many steps offers to keep going instead of asking him to split the request", () => {
+  assert.equal(failedReply(Object.assign(new Error("max"), { name: "MaxTurnsExceededError" }), false),
+    "That took more steps than I take in one go, so I stopped. Say \"keep going\" and I'll carry on from where I got to.");
 });

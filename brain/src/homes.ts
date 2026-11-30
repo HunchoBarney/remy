@@ -36,6 +36,11 @@ export type TopupState =
   | { ok: true; installID: string; tier: string | null; plan: Plan | null; revoked: boolean; trialEndsAt: number | null; topups: number; liveSecondsLimit: number | null }
   | { ok: false; error: "unknown_install" | "bad_request" | "wrong_month" | "topup_limit" };
 
+export type PCJoinGrant = { kind: "owner" } | { kind: "member"; plan?: Plan; trialEndsAt?: number } | { kind: "billing" };
+export type PCJoinActivation = { join: string; applicant: string; issuer: string; home: string; expires: number; grant: PCJoinGrant };
+export type PCJoinCommand = "activate" | "cancel" | "status" | "withdraw" | "confirm";
+export type PCJoinOutcome = "applied" | "confirmed" | "confirmed_revoked" | "revoked" | "expired" | "refused" | "pending" | "superseded";
+
 /** jarvis-keys' InstallAdmin entrypoint, reached only over the KEYS_ADMIN service binding. Each call is idempotent; a throw is a transport failure to retry. */
 export interface InstallAdmin {
   /**
@@ -46,6 +51,7 @@ export interface InstallAdmin {
    */
   setTier(install: InstallRef, tier: InstallTier, plan?: Plan, options?: { account?: string; trialEndsAt?: number }): Promise<InstallState>;
   linkInstall?(install: InstallRef, options: { account: string }): Promise<{ ok: boolean }>;
+  pcJoin(command: PCJoinCommand, input: PCJoinActivation): Promise<PCJoinOutcome>;
   /**
    * Adds one "Add more this month" top-up's Live minutes (jarvis-keys' own config) for `month`, the current UTC month
    * as "YYYY-MM"; on an install linked to an account it counts once per account and `purchaseId`, so one install of
@@ -64,7 +70,7 @@ export interface Directory {
   /** The home an install is bound to, if any. */
   home(install: string): Promise<string | null>;
   /** Checks the device proof a connection carries for an install (src/device-keys.ts). */
-  proof(install: string, sent: SentProof): Promise<Checked>;
+  proof(install: string, sent: SentProof): Promise<Checked & { registeredKey?: string }>;
 }
 
 export interface Routing {
@@ -75,7 +81,7 @@ export interface Routing {
 
 /** The home and the install token to bill, or the refusal. */
 /** `keyed`: the connection proved the install's registered device key. `proven`: it proved a key the install hasn't registered. */
-export type Route = { home: string; install: string; keyed?: true; proven?: string } | { refused: number; reason: string };
+export type Route = { home: string; install: string; keyed?: true; registeredKey?: string; proven?: string } | { refused: number; reason: string };
 
 export async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -95,5 +101,5 @@ export async function route(request: Request, routing: Routing): Promise<Route> 
   if (bound !== OWNER && !(bound && ACCOUNT.test(bound))) return { refused: 403, reason: INVITE_REQUIRED };
   const checked = await routing.directory.proof(install, sentProof(request));
   if ("refused" in checked) return { refused: 401, reason: checked.refused };
-  return { home: bound, install: token, ...("keyed" in checked && checked.keyed ? { keyed: true as const } : {}), ...("unregistered" in checked && checked.unregistered ? { proven: checked.unregistered } : {}) };
+  return { home: bound, install: token, ...("keyed" in checked && checked.keyed ? { keyed: true as const, ...(checked.registeredKey ? { registeredKey: checked.registeredKey } : {}) } : {}), ...("unregistered" in checked && checked.unregistered ? { proven: checked.unregistered } : {}) };
 }

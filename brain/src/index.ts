@@ -1,7 +1,7 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
-import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, type Status, Turn } from "./agent.ts";
+import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
 import { type ActivityItem, type AppAction, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
@@ -17,7 +17,10 @@ import { ApprovalKeys, fingerprint } from "./approval-keys.ts";
 import { billingAccounts, billingAction, billingEnabled, BillingHandoffs, type BillingAction, type BillingResult, billingSession, billingSite, type BillingView, fetchBilling, type Offer } from "./billing.ts";
 import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
 import { OwnerPasskeys } from "./passkeys.ts";
-import { admin, type AdminVia, api, type ApiDeps, finishSignOut, relinkOpen, revokeAll } from "./api.ts";
+import { retryWindow } from "./account-state.ts";
+import { fencePCJoins, freshInstall, installRecord, sweepPCJoins, type PCJoinDeps } from "./pc-join-api.ts";
+import { PC_JOIN_ID, PCJoins } from "./pc-joins.ts";
+import { admin, type AdminVia, api, type ApiDeps, dropApprovals, finishSignOut, pcJoinGrant, relinkOpen, repairInviteDemotions, revokeAll } from "./api.ts";
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
@@ -34,9 +37,11 @@ import { tvAllowed } from "./tools/tv.ts";
 import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 import { homePlace, type Place, Weather, WEATHER, weatherNote } from "./weather.ts";
+import { forecastSource, sourcesOf } from "./sources.ts";
 import { asksLocal, checkedPlace, edgePlace, locationNote, requestLocation, timeZoneOf } from "./location.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
 import { errorClass, isRequestId, type Milestone, recording, RequestStats, type TurnFilter, TurnLog, type TurnRow, turnRow, type TurnSummary } from "./requests.ts";
+import { REQUEST_RECEIPTS_CAPABILITY, RequestReceipts, isReceiptRun, validReceiptID, type ReceiptOutcome } from "./request-receipts.ts";
 import { checkedRun, goal, windowCheck } from "./done.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
@@ -75,6 +80,10 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   ADMIN_OWNER_GRANT?: string;
   /** "on" lets a Mac sign itself out (POST /v1/account/sign-out) and shows Sign Out in its Settings; off by default. */
   ACCOUNT_SIGN_OUT?: string;
+  ACCOUNT_STATE?: string;
+  PC_SIGN_IN?: string;
+  REQUEST_RECEIPTS?: string;
+  INVITE_REPLACEMENT_RECEIPTS?: string;
   /** "on" lets a locked owner's home with no passkey add one, for 30 minutes from the first add (src/approval-keys.ts). */
   APPROVAL_RECOVERY?: string;
   /** Eye tracking for testers: unset (owner only), "windows", or "buttons". */
@@ -128,8 +137,11 @@ const remoteText = (value: unknown, limit: number) => typeof value === "string"
   : "";
 
 /** Node → brain. */
+type ReceiptMessage = { type: "request.reserve" | "request.status" | "request.stop" | "request.result_ack"; id?: unknown; request: unknown; run?: unknown };
+
 type Inbound =
-  | { type: "hello"; device?: unknown; remote_requester?: unknown; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tv_paired?: boolean; onboarded?: boolean; screens?: unknown }
+  | ReceiptMessage
+  | { type: "hello"; capabilities?: unknown; device?: unknown; remote_requester?: unknown; pc_join_issuer?: unknown; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tv_paired?: boolean; onboarded?: boolean; screens?: unknown }
   | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed"; receipt?: true; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
@@ -173,10 +185,10 @@ type Inbound =
   | { type: "suggestion.act"; id: string; suggestion?: string; rule?: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number }
   | { type: "suggestion.feedback"; id: string; suggestion: string; less: "rule" | "kind" | null }
   | { type: "suggestions.settings"; id: string; on?: boolean; brief_at?: string; kinds?: Record<string, boolean>; unmute?: string | string[] }
-  | { type: "devices.link"; id: string }
+  | { type: "devices.link"; id: string; pc_sign_in?: boolean }
   | { type: "devices.list"; id: string }
   | { type: "device.remove"; id: string; device: string }
-  | { type: "devices.join.answer"; id: string; join: string; fingerprint: string; allow: boolean; endorse?: { nonce?: unknown; signature?: unknown } }
+  | { type: "devices.join.answer"; id: string; join: string; fingerprint: string; allow: boolean; source?: unknown; endorse?: { nonce?: unknown; signature?: unknown } }
   | ScreenMessage;
 
 /** Screen setup between two devices (src/screens.ts, docs/node-protocol.md). */
@@ -198,11 +210,12 @@ type ScreenMessage =
 /** `node`: the SHA-256 of its install token, which keys its socket (one per install); `conn`: this connection's own id, which a call's result must come back on. */
 /** `kind` and `name`: what its hello said it is (src/devices.ts); `at`: when it connected; `cancels`: it speaks the device protocol (docs/node-protocol.md) and hears `cancel`. */
 /** `registered`: the kind the Directory registered its install as, checked at hello; iPhone-only behaviour (push, a run that outlives its socket) keys on it, never on the hello alone. */
-interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; keyed?: boolean; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
 /** `from`: the connection that asked; `on`: the other devices' connections it has called; `asking`: one of them holds a call while it asks the person for a yes. */
+interface ReceiptWork { abort: AbortController; conn?: string; node?: string; close?: () => void }
 interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
@@ -234,6 +247,7 @@ const mine = (devices: HomeDevice[], node: string | undefined) => devices.map((d
 const joinMessage = (ask: JoinOffer) => ({
   type: "devices.join", join: ask.link, device: { id: ask.install, name: ask.name, ...(ask.kind ? { kind: ask.kind } : {}), fingerprint: ask.fingerprint }, expires_at: ask.expires,
   ...(ask.approval ? { approval: ask.approval } : {}),
+  ...(PC_JOIN_ID.test(ask.link) ? { pc_sign_in: true } : {}),
 });
 /** Each iPhone install's APNs registration, by the SHA-256 of its install token (src/push.ts). */
 const pushKey = (node: string) => `push:${node}`;
@@ -264,6 +278,7 @@ const BILLING = "x-remy-billing";
 const KEYED = "x-remy-device-keyed";
 /** Set only by the Worker: the device key a connection proved that its install hasn't registered, for a re-link (K-02). */
 const PROVEN = "x-remy-device-proven";
+const REGISTERED_KEY = "x-remy-device-registered-key";
 const HOME = "x-remy-home";
 /** Set only by the Worker: the connection's city-level place, from Cloudflare's IP location. */
 const PLACE = "x-remy-place";
@@ -366,13 +381,17 @@ export default {
       return new Response(`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>Add a device to Remy</title><div style="font:17px -apple-system,system-ui,sans-serif;margin:3em auto;max-width:28em;padding:0 1em"><p>To add this device to your Remy home, open Remy on it and enter this code:</p><p style="font-size:2em;letter-spacing:.2em;font-weight:600">${code}</p><p><a href="remy://link?code=${code}">Open Remy</a></p><p style="color:#666">The device that showed you this code then asks you to allow it. The code works once, for 10 minutes.</p></div>`,
         { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" } });
     }
+    const accountState = pathname === "/v1/account/state" || pathname === "/v1/account/state/challenge";
+    const pcSignIn = /^\/v1\/account\/join(?:\/(status|cancel|complete))?$/.test(pathname);
+    if (pcSignIn && env.PC_SIGN_IN !== "on") return new Response("Not found\n", { status: 404 });
+    if (accountState && env.ACCOUNT_STATE !== "on") return new Response("Not found\n", { status: 404 });
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName("directory"));
     if (pathname.startsWith("/admin/")) {
       const { success } = (await env.ADMIN_RATE?.limit({ key: limitKey(request.headers.get("cf-connecting-ip") ?? "") })) ?? { success: false };
       if (!success) return Response.json({ error: "rate_limited" }, { status: 429, headers: { "retry-after": "60" } });
       return directory.admin(request, "cli");
     }
-    if (DIRECTORY_ROUTES.test(pathname)) return directory.fetch(request);
+    if (accountState || pcSignIn || DIRECTORY_ROUTES.test(pathname)) return directory.fetch(request);
     if (pathname !== "/v1/node") return new Response("Not found\n", { status: 404 });
     const home = (name: string) => env.HOME.get(env.HOME.idFromName(name));
     const found = await route(request, { checkInstall: installStatus(env), directory: { home: (install) => directory.home(install), proof: (install, sent) => directory.deviceProof(install, "node", sent) } });
@@ -382,6 +401,8 @@ export default {
     headers.set(HOME, found.home);
     headers.delete(KEYED);
     if (found.keyed) headers.set(KEYED, "1");
+    headers.delete(REGISTERED_KEY);
+    if (found.registeredKey) headers.set(REGISTERED_KEY, found.registeredKey);
     headers.delete(PROVEN);
     if (found.proven) headers.set(PROVEN, found.proven);
     headers.delete(PLACE);
@@ -432,13 +453,16 @@ export class Directory extends DurableObject<Env> {
   private readonly devices = new DeviceKeys(this.sql);
   private readonly approvals = new ApprovalKeys(this.sql);
   private readonly passkeys = new OwnerPasskeys(this.sql);
-  private readonly links = new Links(this.sql, this.accounts, this.devices);
+  private readonly pcJoins = new PCJoins(this.sql, this.accounts, this.devices);
+  private readonly links = new Links(this.sql, this.accounts, this.devices, (install) => this.pcJoins.committing(install));
   private readonly inbox = new Inbox(this.sql);
   private readonly billingAllowed = billingAccounts(this.env);
   private readonly spend = new Spend(this.sql, billingEnabled(this.env) ? this.billingAllowed : null);
   private readonly billingHandoffs = billingSite(this.env) ? new BillingHandoffs(this.sql) : undefined;
   private readonly billingReads = new Map<string, Promise<void>>();
   private readonly requests = new RequestStats(this.sql, (home) => this.accounts.revoked(home));
+  private alarmWrites = Promise.resolve();
+  private readonly removalFlights = new Map<string, Promise<boolean>>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -446,7 +470,7 @@ export class Directory extends DurableObject<Env> {
   }
 
   home(install: string): string | null {
-    return this.accounts.pendingRelink(install) ? null : this.accounts.home(install);
+    return this.accounts.pendingRelink(install) || this.accounts.deviceRemovalPending(install) || this.pcJoins.committing(install) ? null : this.accounts.home(install);
   }
 
   private async syncBilling(account: string, fresh = false): Promise<void> {
@@ -515,8 +539,8 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** A device link code for the signed-in install `by` to show (src/links.ts). */
-  linkMint(by: string): Promise<{ code: string; expires: number } | { error: "no_account" | "rate_limited" }> {
-    return this.links.mint(by);
+  linkMint(by: string) {
+    return this.links.mint(by, undefined, this.env.ACCOUNT_STATE === "on");
   }
 
   /**
@@ -534,9 +558,29 @@ export class Directory extends DurableObject<Env> {
     return { ...decided, endorsed };
   }
 
+  async pcJoinMint(by: string, key: string, home: string) {
+    if (this.env.PC_SIGN_IN !== "on") return { error: "not_allowed" };
+    const install = await installRecord(this.env.KEYS_ADMIN, by);
+    return install?.ok && !install.revoked ? this.pcJoins.mint(by, key, home) : { error: "unavailable" };
+  }
+
+  async pcJoinDecide(link: string, by: string, key: string, home: string, shown: string, allow: boolean) {
+    if (this.env.PC_SIGN_IN !== "on") return null;
+    const ticket = this.pcJoins.get(link);
+    if (!ticket?.applicant || ticket.issuer !== by || ticket.issuer_key !== key || ticket.home !== home || !this.pcJoins.eligible(ticket.applicant)) return null;
+    const [issuer, applicant] = await Promise.all([installRecord(this.env.KEYS_ADMIN, by), installRecord(this.env.KEYS_ADMIN, ticket.applicant)]);
+    if ((issuer?.ok && issuer.revoked) || (applicant?.ok && applicant.revoked) || this.pcJoins.applicantRetired(ticket.applicant) || !this.pcJoins.issuerLive(ticket)) {
+      this.pcJoins.change(ticket.id, "pending", "revoked");
+      return null;
+    }
+    if (!issuer?.ok || !freshInstall(applicant) || !this.pcJoins.eligible(ticket.applicant)) return null;
+    return this.pcJoins.decide(ticket, by, shown, allow);
+  }
+
   /** The joins still waiting on device `by`, as it's asked them. */
-  linkAsks(by: string): JoinOffer[] {
-    return this.links.asks(by).map((ask) => this.offer(ask));
+  linkAsks(by: string, pcKey?: string): JoinOffer[] {
+    return [...this.links.asks(by).map((ask) => this.offer(ask)),
+      ...(pcKey && this.env.PC_SIGN_IN === "on" ? this.pcJoins.asks(by, pcKey) : [])];
   }
 
   /**
@@ -557,14 +601,46 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** Takes an install out of `home` from another of its devices: revoked at jarvis-keys first, then unbound, and its keys forgotten. */
-  async deviceRemove(home: string, install: string): Promise<"removed" | "not_found" | "unavailable"> {
-    if (this.accounts.home(install) !== home) return "not_found";
-    if (await revokeAll(this.env.KEYS_ADMIN, [install])) return "unavailable";
-    this.accounts.unbind(install);
-    this.devices.forget([install]);
-    this.approvals.forget([install]);
-    console.log(JSON.stringify({ event: "device_removed", install: install.slice(0, 12) }));
-    return "removed";
+  async deviceRemove(home: string, install: string, adminRemoval = false): Promise<"removed" | "not_found" | "unavailable"> {
+    const pending = this.accounts.deviceRemovalPending(install);
+    if (this.env.PC_SIGN_IN !== "on" && !pending && !this.pcJoins.pending().some((ticket) => ticket.issuer === install && ticket.authorization)) {
+      if (this.accounts.home(install) !== home) return "not_found";
+      if (await revokeAll(this.env.KEYS_ADMIN, [install])) return "unavailable";
+      this.accounts.unbind(install);
+      this.devices.forget([install]);
+      if (adminRemoval) await dropApprovals(this.deps(), [install]);
+      else this.approvals.forget([install]);
+      return "removed";
+    }
+    if (!this.accounts.startDeviceRemoval(install, home)) return "not_found";
+    return await this.removeDevice(home, install, !pending) ? "removed" : "unavailable";
+  }
+
+  private removeDevice(home: string, install: string, justStarted = false, recovering = false): Promise<boolean> {
+    const existing = this.removalFlights.get(install);
+    if (existing) return existing;
+    const operation = Promise.resolve().then(async () => {
+      if (!recovering) {
+        try { await this.scheduleDirectoryAlarm(SIGN_OUT_RETRY_MS); }
+        catch {
+          if (justStarted) this.accounts.abandonDeviceRemoval(install, home);
+          return false;
+        }
+      }
+      if (!(await fencePCJoins(this.pcJoinDeps(), (ticket) => ticket.issuer === install))) return false;
+      if (this.env.KEYS_ADMIN) {
+        const state = await this.env.KEYS_ADMIN.revoke({ tokenHash: install }).catch(() => null);
+        if (!(state?.ok ? state.revoked : state?.error === "unknown_install")) return false;
+      }
+      this.accounts.finishDeviceRemoval(install, home);
+      this.devices.forget([install]);
+      this.ctx.waitUntil(dropApprovals(this.deps(), [install]));
+      if (recovering) this.ctx.waitUntil(this.env.HOME.get(this.env.HOME.idFromName(home)).installSignedOut(install).catch(() => {}));
+      console.log(JSON.stringify({ event: "device_removed", install: install.slice(0, 12) }));
+      return true;
+    }).finally(() => this.removalFlights.delete(install));
+    this.removalFlights.set(install, operation);
+    return operation;
   }
 
   /** The kind of device an install was registered as (src/accounts.ts), or null when it isn't bound; a hello of that kind keeps its name. */
@@ -583,8 +659,12 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** Checks an install's device proof (src/device-keys.ts). A connect never registers a key. */
-  deviceProof(install: string, purpose: ProofPurpose, sent: SentProof) {
-    return this.devices.check(install, purpose, sent, this.env.DEVICE_KEYS === "required");
+  async deviceProof(install: string, purpose: ProofPurpose, sent: SentProof) {
+    const key = this.devices.key(install);
+    const checked = await this.devices.check(install, purpose, sent, this.env.DEVICE_KEYS === "required");
+    if (purpose !== "node" || this.env.PC_SIGN_IN !== "on" || !("keyed" in checked) || !key) return checked;
+    if (this.devices.key(install) !== key) return { refused: "device_proof_invalid" as const };
+    return { ...checked, registeredKey: key };
   }
 
   /** The device key an install registered (base64url P-256 point), or null: screens pin it when a viewer is paired. */
@@ -647,7 +727,17 @@ export class Directory extends DurableObject<Env> {
 
   async requestRecorded(home: string, row: TurnSummary): Promise<void> {
     this.requests.recorded(home, row);
-    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + PRUNE_EVERY_MS);
+    await this.scheduleDirectoryAlarm(PRUNE_EVERY_MS);
+  }
+
+  private scheduleDirectoryAlarm(delay: number): Promise<void> {
+    const writing = this.alarmWrites.then(async () => {
+      const at = await this.ctx.storage.getAlarm();
+      const now = Date.now();
+      if (at === null || at > now + delay) await this.ctx.storage.setAlarm(now + delay);
+    });
+    this.alarmWrites = writing.catch(() => {});
+    return writing;
   }
 
   /**
@@ -659,8 +749,13 @@ export class Directory extends DurableObject<Env> {
     let pending = false;
     for (const install of this.accounts.signOuts()) if (!(await finishSignOut(deps, install))) pending = true;
     if (this.accounts.signOuts().length) pending = true;
+    if (await this.accounts.repairInviteDemotions((home, installs) => repairInviteDemotions(deps, home, installs))) pending = true;
+    for (const { install, home } of this.accounts.deviceRemovals()) {
+      if (!(await this.removeDevice(home, install, false, true))) pending = true;
+    }
+    if (await sweepPCJoins(this.pcJoinDeps())) pending = true;
     const kept = this.requests.prune();
-    if (pending || kept) await this.ctx.storage.setAlarm(Date.now() + (pending ? SIGN_OUT_RETRY_MS : PRUNE_EVERY_MS));
+    if (pending || kept) await this.scheduleDirectoryAlarm(pending ? SIGN_OUT_RETRY_MS : PRUNE_EVERY_MS);
   }
 
   milestone(home: string, kind: Milestone): void {
@@ -677,9 +772,26 @@ export class Directory extends DurableObject<Env> {
     return admin(request, this.deps(), via);
   }
 
+  private pcJoinDeps(): PCJoinDeps {
+    return {
+      joins: this.pcJoins,
+      devices: this.devices,
+      admission: this.env.KEYS_ADMIN,
+      checkInstall: installStatus(this.env),
+      ip: (request) => sha256(limitKey(request.headers.get("cf-connecting-ip") ?? "")),
+      schedule: () => this.scheduleDirectoryAlarm(SIGN_OUT_RETRY_MS),
+      grant: (home) => pcJoinGrant(this.deps(), home),
+      ask: (ask, key) => this.env.HOME.get(this.env.HOME.idFromName(ask.home)).joinAsk(ask, key),
+      added: (home, install) => this.ctx.waitUntil(
+        this.env.HOME.get(this.env.HOME.idFromName(home)).deviceAdded(install, "windows", "Windows PC").catch(() => {}),
+      ),
+    };
+  }
+
   private deps(): ApiDeps {
     return {
       checkInstall: installStatus(this.env),
+      ...(this.env.ACCOUNT_STATE === "on" ? { accountStateIP: (request: Request) => sha256(limitKey(request.headers.get("cf-connecting-ip") ?? "")) } : {}),
       accounts: this.accounts,
       devices: this.devices,
       deviceKeysRequired: this.env.DEVICE_KEYS === "required",
@@ -689,6 +801,9 @@ export class Directory extends DurableObject<Env> {
       inbox: this.inbox,
       cliToken: this.env.CLI_TOKEN,
       ownerGrant: this.env.ADMIN_OWNER_GRANT === "on",
+      pcJoin: this.pcJoinDeps(),
+      pcJoinEnabled: this.env.PC_SIGN_IN === "on",
+      inviteReplacementReceipts: this.env.INVITE_REPLACEMENT_RECEIPTS === "on",
       signOutEnabled: this.env.ACCOUNT_SIGN_OUT === "on",
       approvalRecovery: this.env.APPROVAL_RECOVERY === "on",
       usage: () => this.spend.usage(caps(this.env)),
@@ -697,11 +812,9 @@ export class Directory extends DurableObject<Env> {
       signOut: async (home) => { await this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(); },
       added: (home, install, kind) => this.env.HOME.get(this.env.HOME.idFromName(home)).deviceAdded(install, kind),
       reverify: (home, install, retired) => this.env.HOME.get(this.env.HOME.idFromName(home)).reverify(install, retired),
+      removeInstall: (home, install) => this.deviceRemove(home, install, true),
       installSignedOut: (home, install) => this.env.HOME.get(this.env.HOME.idFromName(home)).installSignedOut(install),
-      retrySignOuts: async () => {
-        const at = await this.ctx.storage.getAlarm();
-        if (at === null || at > Date.now() + SIGN_OUT_RETRY_MS) await this.ctx.storage.setAlarm(Date.now() + SIGN_OUT_RETRY_MS);
-      },
+      retrySignOuts: () => this.scheduleDirectoryAlarm(SIGN_OUT_RETRY_MS),
       links: this.links,
       askJoin: (ask) => this.env.HOME.get(this.env.HOME.idFromName(ask.home)).joinAsk(this.offer(ask)),
       setPlan: (id, plan) => {
@@ -749,7 +862,7 @@ export class Directory extends DurableObject<Env> {
  */
 export class Home extends DurableObject<Env> {
   /** The calls waiting on a node, each with the connection and install it went to: only that install may answer it, from the newer connection an iPhone's call was sent on after it reconnected. */
-  private calls = new Map<string, { conn?: string; node?: string; resolve: (result: NodeResult) => void; asking: (message: Asking) => void; remote?: true }>();
+  private calls = new Map<string, { conn?: string; node?: string; resolve: (result: NodeResult) => void; lost?: () => void; asking: (message: Asking) => void; remote?: true }>();
   private remoteHolds = new Map<string, RemoteHold>();
   private remoteWrites = new Map<CloudHold, AbortController>();
   private readonly remoteUsage = new RemoteUsage(this.ctx.storage.sql);
@@ -773,6 +886,8 @@ export class Home extends DurableObject<Env> {
   private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean };
   /** Another question was still waiting on the same install when `pending` was asked, so a bare yes can't tell which it answers. */
   private pendingContested = false;
+  private readonly requestReceipts = new RequestReceipts(this.ctx.storage.sql);
+  private readonly receiptWork = new Map<string, ReceiptWork>();
   private savedCleanup = this.restoreCleanup();
   private readonly facts = new SqlMemory(this.ctx.storage.sql);
   private readonly transcript = new Transcript(this.ctx.storage.sql);
@@ -880,11 +995,12 @@ export class Home extends DurableObject<Env> {
       this.dropped(old);
       old.close(4000, "replaced by a new connection");
     }
+    const receiptGeneration = node && this.env.REQUEST_RECEIPTS === "on" ? this.requestReceipts.open(node) : undefined;
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
     const place = request.headers.get(PLACE);
     const ipPlace = place ? checkedPlace(JSON.parse(decodeURIComponent(place)), "ip") : undefined;
-    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now(), keyed: request.headers.get(KEYED) === "1", proven: request.headers.get(PROVEN) ?? undefined, ...(ipPlace ? { ipPlace } : {}) } satisfies Partial<Attachment>);
+    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now(), receiptGeneration, keyed: request.headers.get(KEYED) === "1", registeredKey: request.headers.get(REGISTERED_KEY) ?? undefined, proven: request.headers.get(PROVEN) ?? undefined, ...(ipPlace ? { ipPlace } : {}) } satisfies Partial<Attachment>);
     const home = request.headers.get(HOME);
     if (home) await this.ctx.storage.put("homeName", home);
     if (home === OWNER) await this.ctx.storage.delete("nodeTokenHash");
@@ -1023,8 +1139,8 @@ export class Home extends DurableObject<Env> {
         const day = new Date().toISOString().slice(0, 10);
         const held = this.allowances.get(service);
         if (held?.day === day && held.left > 0) {
-          if (canDispatch && init?.method === "POST" && String(input).endsWith("/execute") && !canDispatch()) {
-            throw new Error("Remote approval expired before the step was sent.");
+          if (canDispatch && init?.method === "POST" && /\/(execute|auth_configs|link)$/.test(String(input)) && !canDispatch()) {
+            throw new Error("The request was stopped or its approval expired before dispatch.");
           }
           held.left--;
           const body = init?.body;
@@ -1110,8 +1226,10 @@ export class Home extends DurableObject<Env> {
 
   /** Signs one connection out (4003): its install's push token goes, every run its install asked for stops (an iPhone's from a socket already gone too), and its screens end. */
   private async signedOut(ws: WebSocket): Promise<void> {
-    const { conn, node } = attached(ws);
-    if (node && node === this.pendingNode && isCleanup(this.pendingAction)) this.clearConfirm();
+    const { conn, node, receiptGeneration } = attached(ws);
+    if (node && node === this.pendingNode && (isCleanup(this.pendingAction) || (this.pendingRun && isReceiptRun(this.pendingRun.id)))) this.clearConfirm();
+    if (node) for (const [run, work] of this.receiptWork) if (work.node === node) this.cancelReceipt(run);
+    if (node && receiptGeneration !== undefined && !this.wiped) this.requestReceipts.close(node, receiptGeneration);
     for (const run of this.runs.values()) if (run.from === conn || (node !== undefined && run.node === node)) run.turn.abort.abort();
     if (node) await this.ctx.storage.delete(pushKey(node));
     for (const session of [...this.screenSessions.values()]) if (conn && (session.source.conn === conn || session.viewer.conn === conn)) this.screenEnd(session, "signed_out");
@@ -1125,7 +1243,8 @@ export class Home extends DurableObject<Env> {
    */
   async reverify(node: string, retired = false): Promise<void> {
     if (retired) await this.ctx.storage.put(`retiredNode:${node}`, true);
-    if (node === this.pendingNode && isCleanup(this.pendingAction)) this.clearConfirm();
+    if (node === this.pendingNode && (isCleanup(this.pendingAction) || (this.pendingRun && isReceiptRun(this.pendingRun.id)))) this.clearConfirm();
+    for (const [run, work] of this.receiptWork) if (work.node === node) this.cancelReceipt(run);
     for (const session of [...this.screenSessions.values()]) if (session.source.node === node || session.viewer.node === node) this.screenEnd(session, "reverified");
     for (const ws of this.ctx.getWebSockets()) {
       if (attached(ws).node !== node) continue;
@@ -1201,6 +1320,7 @@ export class Home extends DurableObject<Env> {
         .catch((error) => console.error(JSON.stringify({ event: "suggest_failed", error: error instanceof Error ? error.name : "error" })))
         .finally(() => clearTimeout(timer));
     }
+    if (this.pendingRun && isReceiptRun(this.pendingRun.id) && !this.cleanupLive()) this.clearConfirm();
     await this.schedule();
   }
 
@@ -1221,8 +1341,8 @@ export class Home extends DurableObject<Env> {
     const expires = this.turns.prune(now);
     const held = (await this.ctx.storage.get<Record<string, ScreenRecord>>(SCREEN_TURN)) ?? {};
     const revoke = Object.keys(held).some((session) => !this.screenSessions.has(session)) ? now + REVOKE_RETRY_MS : Infinity;
-    const cleanup = this.savedCleanup && this.pendingConfirm ? this.pendingConfirm.at + CONFIRM_TTL_MS : Infinity;
-    const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, expires ?? Infinity, revoke, cleanup);
+    const cleanup = (this.savedCleanup || (this.pendingRun && isReceiptRun(this.pendingRun.id))) && this.pendingConfirm ? this.pendingConfirm.at + CONFIRM_TTL_MS : Infinity;
+    const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, expires ?? Infinity, revoke, cleanup, this.requestReceipts.prune(now) ?? Infinity);
     if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
   }
 
@@ -1264,6 +1384,87 @@ export class Home extends DurableObject<Env> {
     if (spoken.count !== (said?.day === today ? said.count : 0)) await this.ctx.storage.put("spokenAlerts", spoken);
   }
 
+  private receiptSocket(ws: WebSocket): { install: string; generation: number } | null {
+    const { node, home, install, registered, keyed, registeredKey, receiptGeneration, requestReceipts } = attached(ws);
+    return !this.wiped && this.env.REQUEST_RECEIPTS === "on" && requestReceipts && home && install && registered && keyed && registeredKey && node
+      && ws.readyState < 2 && this.ctx.getWebSockets().includes(ws) && receiptGeneration !== undefined
+      && this.requestReceipts.current(node, receiptGeneration) ? { install: node, generation: receiptGeneration } : null;
+  }
+
+  private receiptLive(run: string): boolean {
+    return this.receiptOpen(run) && (this.receiptWork.has(run) || this.runs.has(run) || (this.pendingRun?.id === run && this.cleanupLive()));
+  }
+
+  private async receiptAdmission(ws: WebSocket): Promise<{ install: string; generation: number } | null> {
+    const source = this.receiptSocket(ws);
+    if (!source || !(await this.admitted(ws, true))) return null;
+    const key = await this.directory().deviceKey(source.install).catch(() => null);
+    return key && key === attached(ws).registeredKey ? this.receiptSocket(ws) : null;
+  }
+
+  private receiptOpen(run: string): boolean {
+    return !isReceiptRun(run) || (!this.wiped && this.env.REQUEST_RECEIPTS === "on" && this.requestReceipts.openRun(run));
+  }
+
+  private receiptDispatch(run: string): boolean {
+    return !isReceiptRun(run) || (!this.wiped && this.env.REQUEST_RECEIPTS === "on" && this.requestReceipts.dispatch(run));
+  }
+
+  private receiptDone(run: string, outcome: ReceiptOutcome): void {
+    if (isReceiptRun(run) && !this.wiped) this.requestReceipts.complete(run, outcome);
+  }
+
+  private finishReceiptWork(run: string, work: ReceiptWork): void {
+    if (this.receiptWork.get(run) !== work) return;
+    this.receiptWork.delete(run);
+    const going = this.runs.get(run);
+    if (going?.turn.abort !== work.abort) return;
+    clearTimeout(going.alone);
+    work.abort.abort();
+    work.close?.();
+    this.runs.delete(run);
+  }
+
+  private cancelReceipt(run: string): void {
+    if (!isReceiptRun(run) || this.wiped) return;
+    this.requestReceipts.stop(run);
+    this.receiptWork.get(run)?.abort.abort();
+    const going = this.runs.get(run);
+    if (going) {
+      going.stopped = true;
+      going.turn.abort.abort();
+    }
+    for (const hold of this.remoteHolds.values()) if (hold.run === run) hold.finish("no");
+    for (const [write, abort] of this.remoteWrites) if (write.run === run) abort.abort();
+    if (this.pendingRun?.id === run && this.pendingConfirm) {
+      const { id, cloud } = this.pendingConfirm;
+      const target = cloud?.requester ?? this.ctx.getWebSockets().find((ws) => attached(ws).node === this.pendingNode);
+      this.clearConfirm();
+      try { target?.send(JSON.stringify({ type: "confirm.cleared", id, outcome: "no" })); } catch {}
+    }
+  }
+
+  private async receiptMessage(ws: WebSocket, message: ReceiptMessage): Promise<void> {
+    if (!this.receiptSocket(ws) || !validReceiptID(message.request) || (message.type !== "request.stop" && !(await this.allow("window")))) return;
+    const source = await this.receiptAdmission(ws);
+    if (!source) return;
+    const { install, generation } = source;
+    const request = message.request.toLowerCase();
+    if (message.type === "request.result_ack" && typeof message.run === "string") {
+      const before = this.requestReceipts.status(install, generation, request, () => false);
+      if (before.state === "completed" && before.run === message.run) this.requestReceipts.acknowledge(install, generation, request);
+    }
+    if (message.type === "request.stop") {
+      const run = this.requestReceipts.stopRequest(install, generation, request);
+      if (run) this.cancelReceipt(run);
+    }
+    const reserved = message.type === "request.reserve" ? this.requestReceipts.reserve(install, generation, request) : undefined;
+    const status = reserved?.state === "reserved" ? reserved
+      : this.requestReceipts.status(install, generation, request, (run) => this.receiptLive(run));
+    if (message.type === "request.reserve" && status.state === "reserved") this.ctx.waitUntil(this.schedule());
+    ws.send(JSON.stringify({ type: "request.receipt", ...(typeof message.id === "string" && message.id.length <= 80 ? { id: message.id } : {}), request, ...status }));
+  }
+
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
     let message: Inbound;
     try { message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); } catch { return; }
@@ -1299,6 +1500,9 @@ export class Home extends DurableObject<Env> {
           device: KIND[device.kind].prefix, kind: device.kind, registered: before.install && before.node ? device.kind : undefined, name: device.name, cancels: typeof message.device === "object" && message.device !== null,
           remote: (message.device as { remote?: unknown } | null | undefined)?.remote === true,
           remoteRequester: message.remote_requester === true,
+          pcJoinIssuer: message.pc_join_issuer === true,
+          requestReceipts: attached(ws).requestReceipts === true || (this.env.REQUEST_RECEIPTS === "on" && before.keyed === true && Boolean(before.registeredKey)
+            && before.receiptGeneration !== undefined && Array.isArray(message.capabilities) && message.capabilities.includes(REQUEST_RECEIPTS_CAPABILITY)),
           timeZone, ...(locationTimeZone ? { locationTimeZone } : {}),
           screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true, tv: message.tv === true, tvPaired: typeof message.tv_paired === "boolean" ? message.tv_paired : undefined,
           ...(typeof message.screens === "object" && message.screens !== null
@@ -1320,12 +1524,12 @@ export class Home extends DurableObject<Env> {
         ws.send(JSON.stringify({ type: "ready" }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         const billing = this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && billingAccounts(this.env).includes(before.home ?? "");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
         const waiting = this.pendingConfirm;
-        if (waiting?.sent && (!waiting.cloud || waiting.cloud.requester === ws) && before.node && this.pendingNode === before.node && Date.now() - waiting.at <= CONFIRM_TTL_MS) ws.send(JSON.stringify(waiting.sent));
+        if (waiting?.sent && (!this.pendingRun || !isReceiptRun(this.pendingRun.id) || (this.receiptSocket(ws) && this.receiptOpen(this.pendingRun.id))) && (!waiting.cloud || waiting.cloud.requester === ws) && before.node && this.pendingNode === before.node && Date.now() - waiting.at <= CONFIRM_TTL_MS) ws.send(JSON.stringify(waiting.sent));
         if (place) this.ctx.waitUntil(this.forecast(ws, true));
         break;
       }
@@ -1345,11 +1549,29 @@ export class Home extends DurableObject<Env> {
         call.resolve(message);
         break;
       }
+      case "request.reserve":
+      case "request.status":
+      case "request.stop":
+      case "request.result_ack":
+        return this.receiptMessage(ws, message);
       case "stop": {
+        if (typeof message.run === "string" && isReceiptRun(message.run)) {
+          if (attached(ws).home && await this.admitted(ws, true) && ws.readyState < 2 && this.ctx.getWebSockets().includes(ws)) this.cancelReceipt(message.run);
+          break;
+        }
+        const { conn, node, registered, receiptGeneration } = attached(ws);
+        if (message.run === undefined && (receiptGeneration !== undefined || this.env.REQUEST_RECEIPTS === "on")
+            && (this.wiped || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws)
+              || (receiptGeneration !== undefined && (!node || !this.requestReceipts.current(node, receiptGeneration))))) break;
         const pending = this.pendingConfirm;
         const cloud = pending?.cloud;
         if (cloud && (message.run === cloud.run || (message.run === undefined && cloud.requester === ws))) this.cancelCloudConfirm();
-        const { conn, node, registered } = attached(ws);
+        if (message.run === undefined) {
+          for (const [run, work] of this.receiptWork) {
+            if (work.conn === conn || (registered === "ios" && node && work.node === node)) this.cancelReceipt(run);
+          }
+          if (pending && this.pendingNode === node && this.pendingRun) this.cancelReceipt(this.pendingRun.id);
+        }
         if (pending && !cloud && node && node === this.pendingNode && isCleanup(this.pendingAction)
             && (message.run === undefined || message.run === this.pendingRun?.id)) {
           this.clearConfirm();
@@ -1362,6 +1584,7 @@ export class Home extends DurableObject<Env> {
         if (message.run !== undefined && !run) break;
         const asked = (going: Run) => going.from === conn || (registered === "ios" && node !== undefined && going.node === node);
         for (const going of run ? [run] : [...this.runs.values()].filter((going) => asked(going) || (conn !== undefined && going.on.has(conn)))) {
+          if (isReceiptRun(going.id)) this.cancelReceipt(going.id);
           going.stopped = true;
           going.turn.abort.abort();
         }
@@ -1414,26 +1637,59 @@ export class Home extends DurableObject<Env> {
       }
       case "request": {
         const receipt = message.receipt === true && message.via === "typed";
+        const attachment = attached(ws);
+        const negotiated = attachment.requestReceipts === true;
+        if (isReceiptRun(message.id)) {
+          ws.send(JSON.stringify({ type: "reply", id: message.id, text: "That request can't be resent here.", state: "error", ms: 0, actions: [], history: false }));
+          break;
+        }
+        if (negotiated && (!validReceiptID(message.id) || typeof message.text !== "string" || !message.text.trim() || !this.receiptSocket(ws))) break;
         if (!(await this.allow("request"))) {
           if (receipt) ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST }));
           ws.send(JSON.stringify({ type: "reply", id: message.id, text: TOO_FAST, state: "error", ms: 0, actions: [], history: false }));
           break;
         }
-        if (receipt) {
+        let id = message.id;
+        let work: ReceiptWork | undefined;
+        if (negotiated) {
+          const source = await this.receiptAdmission(ws);
+          if (!source || !this.receiptSocket(ws)) break;
+          const request = message.id.toLowerCase();
+          const run = this.requestReceipts.submit(source.install, source.generation, request);
+          if (!run) {
+            const status = this.requestReceipts.status(source.install, source.generation, request, (run) => this.receiptLive(run));
+            ws.send(JSON.stringify({ type: "request.receipt", request, ...status }));
+            break;
+          }
+          id = run;
+          work = { abort: new AbortController(), conn: attachment.conn, node: attachment.node };
+          this.receiptWork.set(run, work);
+          try {
+            ws.send(JSON.stringify({ type: "request.receipt", request, run, state: "accepted" }));
+          } catch {
+            this.receiptWork.delete(run);
+            break;
+          }
+        } else if (!this.wiped && attachment.node && this.requestReceipts.has(attachment.node, id)) {
+          ws.send(JSON.stringify({ type: "reply", id, text: "That request can't be resent here.", state: "error", ms: 0, actions: [], history: false }));
+          break;
+        } else if (receipt) {
           if (typeof message.text !== "string" || !message.text.trim()) {
             ws.send(JSON.stringify({ type: "error", id: message.id, error: "Write a request first." }));
             break;
           }
           ws.send(JSON.stringify({ type: "ok", id: message.id }));
         }
-        const answering = !this.pending || this.pendingNode !== attached(ws).node;
-        const devicePlace = attached(ws).kind === "mac" && Object.hasOwn(message, "place") ? { place: message.place, timeZone: message.time_zone } : undefined;
-        this.ctx.waitUntil(this.answer(ws, message.id, message.text, message.apps ?? [], message.via, message.looking_at, typeof message.aside === "string" ? message.aside : "", trustedSpeech(message), devicePlace).then((outcome) => {
+        const answering = !this.pending || this.pendingNode !== attachment.node;
+        const devicePlace = attachment.kind === "mac" && Object.hasOwn(message, "place") ? { place: message.place, timeZone: message.time_zone } : undefined;
+        this.ctx.waitUntil(this.answer(ws, id, message.text, message.apps ?? [], message.via, message.looking_at, typeof message.aside === "string" ? message.aside : "", trustedSpeech(message), devicePlace, undefined, work).then((outcome) => {
           if (!answering || !outcome || outcome.state === "error" || outcome.deleted) return;
           const before = JSON.stringify(this.quick.items());
           this.quick.record(message.text, outcome.state === "confirm");
           const items = this.quick.items();
           if (JSON.stringify(items) !== before) ws.send(JSON.stringify({ type: "quick", items }));
+        }).finally(() => {
+          if (work) this.finishReceiptWork(id, work);
         }));
         break;
       }
@@ -1512,7 +1768,7 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The Home window's requests: the chat transcript, connected apps, the feed, confirms, the Memory page, the calendar and tasks. */
-  private async window(ws: WebSocket, message: Exclude<Inbound, { type: "hello" | "request" | "result" | "stop" }>): Promise<void> {
+  private async window(ws: WebSocket, message: Exclude<Inbound, ReceiptMessage | { type: "hello" | "request" | "result" | "stop" }>): Promise<void> {
     const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
     const { home, install, node, timeZone = "America/Los_Angeles" } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     const open = OPEN_WINDOW.has(message.type)
@@ -1740,13 +1996,20 @@ export class Home extends DurableObject<Env> {
         const hold = this.remoteHolds.get(message.id);
         if (hold) return this.remoteAnswer(ws, message, hold);
         const archive = this.pendingConfirm;
-        if (archive?.id === message.id && !archive.cloud && this.pendingNode === attached(ws).node && isCleanup(this.pendingAction) && message.yes === true) {
+        const receiptRun = this.pendingRun && isReceiptRun(this.pendingRun.id) ? this.pendingRun.id : undefined;
+        if (receiptRun && archive?.id === message.id) {
+          if (!(await this.receiptAdmission(ws)) || !this.receiptSocket(ws)) return;
+          if (this.pendingConfirm !== archive || this.pendingRun?.id !== receiptRun || !this.receiptOpen(receiptRun)) {
+            return send({ type: "confirm.cleared", id: message.id, outcome: "expired" });
+          }
+        }
+        if (!receiptRun && archive?.id === message.id && !archive.cloud && this.pendingNode === attached(ws).node && isCleanup(this.pendingAction) && message.yes === true) {
           if (message.source === "spoken" && !trustedSpeech(message)) return send({ type: "error", id: message.id, error: "tap_required" });
-          const request = typeof message.request === "string" && /^[\w-]{1,80}$/.test(message.request) ? message.request : crypto.randomUUID();
+          const request = typeof message.request === "string" && !isReceiptRun(message.request) && /^[\w-]{1,80}$/.test(message.request) ? message.request : crypto.randomUUID();
           await this.answer(ws, request, "yes", [], "typed", undefined, "", false, undefined, archive.id);
           return;
         }
-        if (!(await this.admitted(ws, true))) return;
+        if (!receiptRun && !(await this.admitted(ws, true))) return;
         const pending = this.pendingConfirm;
         const cloud = pending?.cloud;
         if (!pending || pending.id !== message.id || this.pendingNode !== attached(ws).node || Date.now() - pending.at > CONFIRM_TTL_MS
@@ -1768,7 +2031,7 @@ export class Home extends DurableObject<Env> {
           const verdict = action?.tool === step.tool && action.arguments === step.args && attached(ws).keyed === true && message.action === step.action
             ? await this.directory().verifyRemote(step, message.signature).catch(() => "refused" as const)
             : "refused";
-          if (this.pendingConfirm !== pending) return;
+          if (this.pendingConfirm !== pending || (receiptRun && (!this.receiptOpen(receiptRun) || !this.receiptSocket(ws)))) return;
           const now = Date.now();
           const outcome = verdict !== "ok" ? verdict : step.expires <= now || !remoteYesHome(this.env.REMOTE_YES_HOMES, step.home, now)
             || attached(ws).home !== step.home || attached(ws).keyed !== true || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws) ? "expired"
@@ -1786,30 +2049,54 @@ export class Home extends DurableObject<Env> {
           this.clearConfirm();
           return send({ type: "confirm.cleared", id: message.id, outcome: "refused" });
         }
+        if (receiptRun && message.source === "spoken" && !trustedSpeech(message)) {
+          return send({ type: "error", id: message.id, error: "tap_required" });
+        }
+        if (receiptRun && (!action || action.tool === REMY_MAC || (isCleanup(action) && !cloud))) {
+          if (pending.busy) return;
+          pending.busy = true;
+          const { conn, node } = attached(ws);
+          const work = { abort: new AbortController(), conn, node };
+          this.receiptWork.set(receiptRun, work);
+          try {
+            await this.answer(ws, receiptRun, "yes", [], "typed", undefined, "", false, undefined, pending.id, work);
+          } finally {
+            this.finishReceiptWork(receiptRun, work);
+            if (this.pendingConfirm === pending) pending.busy = false;
+          }
+          return;
+        }
         if (!action || action.tool === REMY_MAC) {
-          const request = typeof message.request === "string" && /^[\w-]{1,80}$/.test(message.request) ? message.request : crypto.randomUUID();
+          const request = typeof message.request === "string" && !isReceiptRun(message.request) && /^[\w-]{1,80}$/.test(message.request) ? message.request : crypto.randomUUID();
           this.pendingContested = false;
           await this.answer(ws, request, "yes", [], "typed");
           return;
         }
-        this.clearConfirm();
-        send({ type: "confirm.cleared", id: message.id, outcome: "yes" });
-        const stop = cloud ? new AbortController() : undefined;
-        const canDispatch = cloud ? () => remoteYesHome(this.env.REMOTE_YES_HOMES, cloud.step.home) : undefined;
+        const stop = cloud || receiptRun ? new AbortController() : undefined;
+        const { conn, node } = attached(ws);
+        const work = receiptRun && stop ? { abort: stop, conn, node } : undefined;
+        if (receiptRun && work) this.receiptWork.set(receiptRun, work);
+        this.clearConfirm(true);
+        const remoteAllowed = () => !cloud || remoteYesHome(this.env.REMOTE_YES_HOMES, cloud.step.home);
+        const canDispatch = cloud || receiptRun
+          ? () => !stop?.signal.aborted && remoteAllowed() && (!receiptRun || this.receiptDispatch(receiptRun)) : undefined;
         if (cloud && stop) {
           this.remoteWrites.set(cloud, stop);
           this.remoteActivity(cloud.step, cloud.run, "in a connected app", Date.now());
         }
         const { apps, result } = await (async () => {
+          send({ type: "confirm.cleared", id: message.id, outcome: "yes" });
           const apps = await this.apps(home, true, canDispatch);
-          const expired = canDispatch?.() === false;
+          const expired = !remoteAllowed();
           const ran = expired || stop?.signal.aborted ? undefined
-            : this.local(action, { home, apps: cloud ? apps : undefined, signal: stop?.signal, canDispatch, receipt: (item) => this.activity(ws, item), updated: (item) => this.activity(ws, item) }) ?? apps?.run(action, stop?.signal);
+            : this.local(action, { home, apps: cloud || receiptRun ? apps : undefined, signal: stop?.signal, canDispatch, receipt: (item) => this.activity(ws, item), updated: (item) => this.activity(ws, item) }) ?? apps?.run(action, stop?.signal);
           const result: { ok: boolean; text: string; data?: unknown; unsure?: boolean } = isCleanup(action) && ran ? await archiveResult(ran) : ran ? await settle(ran)
             : { ok: false, text: expired ? "Remote approval expired before the step was sent." : stop?.signal.aborted ? "Stopped before the step was sent." : "Cloud apps aren't available." };
+          if (receiptRun && !result.unsure) this.receiptDone(receiptRun, result.ok ? "done" : "error");
           return { apps, result };
         })().finally(() => {
           if (cloud) this.remoteWrites.delete(cloud);
+          if (receiptRun && work) this.finishReceiptWork(receiptRun, work);
         });
         const app = apps && !this.receipted(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
         if (app) this.activity(ws, { id: message.id, at: Date.now(), ...receipt(action, app, result) });
@@ -2000,13 +2287,34 @@ export class Home extends DurableObject<Env> {
         return devices ? send({ type: "devices", id: message.id, devices: mine(devices, node) }) : send({ type: "error", id: message.id, error: "unavailable" });
       }
       case "devices.link": {
+        if (message.pc_sign_in === true) {
+          const key = this.pcJoinKey(ws);
+          if (!node || !key || !home || !(await this.admitted(ws, true))) return send({ type: "devices.link", id: message.id, error: "not_allowed" });
+          const minted = await this.directory().pcJoinMint(node, key, home).catch(() => ({ error: "unavailable" }));
+          return send({ type: "devices.link", id: message.id, pc_sign_in: true, ...minted });
+        }
         const minted = node && this.env.BRAIN_URL ? await this.directory().linkMint(node).catch(() => ({ error: "unavailable" as const })) : { error: "unavailable" as const };
-        if ("error" in minted) return send({ type: "devices.link", id: message.id, error: minted.error });
+        if ("error" in minted) return send({ type: "devices.link", id: message.id, error: minted.error,
+          ...("reset_at" in minted && minted.reset_at !== undefined ? retryWindow(minted.reset_at) : {}) });
         return send({ type: "devices.link", id: message.id, code: minted.code, url: `${this.env.BRAIN_URL}/link/${minted.code}`, app_url: `remy://link?code=${minted.code}`, expires_at: minted.expires });
       }
       case "devices.join.answer": {
         if (!node || typeof message.join !== "string" || typeof message.fingerprint !== "string" || typeof message.allow !== "boolean") {
           return send({ type: "error", id: message.id, error: "invalid" });
+        }
+        if (PC_JOIN_ID.test(message.join)) {
+          const key = this.pcJoinKey(ws);
+          if (!key || !home || message.source !== "tap" || message.endorse !== undefined || !(await this.admitted(ws, true))) {
+            return send({ type: "error", id: message.id, error: "not_allowed" });
+          }
+          const decided = await this.directory().pcJoinDecide(message.join, node, key, home, message.fingerprint, message.allow).catch(() => undefined);
+          if (decided === undefined) return send({ type: "error", id: message.id, error: "unavailable" });
+          if (!decided) return send({ type: "error", id: message.id, error: "not_allowed" });
+          const cleared = { type: "devices.join.cleared", join: message.join, outcome: message.allow ? "allowed" : "denied" };
+          for (const other of this.ctx.getWebSockets()) {
+            if (other !== ws && attached(other).node === node && this.pcJoinKey(other) === key) other.send(JSON.stringify(cleared));
+          }
+          return send({ ...cleared, id: message.id });
         }
         const endorse = message.endorse && typeof message.endorse === "object" ? { nonce: message.endorse.nonce, signature: message.endorse.signature } : undefined;
         const decided = await this.directory().linkDecide(message.join, node, message.fingerprint, message.allow, endorse).catch(() => undefined);
@@ -2072,15 +2380,29 @@ export class Home extends DurableObject<Env> {
     for (const ws of sockets) if (ws !== except) ws.send(JSON.stringify({ type: "devices", devices: mine(devices, attached(ws).node) }));
   }
 
+  private pcJoinKey(ws: WebSocket): string | undefined {
+    const { keyed, registeredKey, kind, pcJoinIssuer, install, home } = attached(ws);
+    return this.env.PC_SIGN_IN === "on" && pcJoinIssuer && keyed && kind && install && home ? registeredKey : undefined;
+  }
+
   /** A join waiting on device `ask.by`'s Allow (src/links.ts): every socket of that device is asked. One that is offline is asked when it connects. */
-  async joinAsk(ask: JoinOffer): Promise<void> {
-    for (const ws of this.ctx.getWebSockets()) if (attached(ws).node === ask.by && attached(ws).kind) ws.send(JSON.stringify(joinMessage(ask)));
+  async joinAsk(ask: JoinOffer, pcKey?: string): Promise<void> {
+    for (const ws of this.ctx.getWebSockets()) {
+      if (attached(ws).node !== ask.by || !attached(ws).kind) continue;
+      if (PC_JOIN_ID.test(ask.link) && (!pcKey || this.pcJoinKey(ws) !== pcKey || attached(ws).home !== ask.home)) continue;
+      ws.send(JSON.stringify(joinMessage(ask)));
+    }
   }
 
   /** A device came online: it's asked about any join still waiting on it, and every device hears the new list. */
   private async online(ws: WebSocket, node: string): Promise<void> {
-    const asks = await Promise.resolve().then(() => this.directory().linkAsks(node)).catch(() => [] as JoinOffer[]);
-    for (const ask of asks) ws.send(JSON.stringify(joinMessage(ask)));
+    const key = this.pcJoinKey(ws);
+    const pcKey = key && await this.admitted(ws, true) ? key : undefined;
+    const asks = await Promise.resolve().then(() => this.directory().linkAsks(node, pcKey)).catch(() => [] as JoinOffer[]);
+    for (const ask of asks) {
+      if (PC_JOIN_ID.test(ask.link) && (!pcKey || this.pcJoinKey(ws) !== pcKey || attached(ws).home !== ask.home)) continue;
+      ws.send(JSON.stringify(joinMessage(ask)));
+    }
     await this.pushDevices();
   }
 
@@ -2090,10 +2412,10 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The connected apps, and a runner for the calendar's and tasks' own reads and writes; none without Composio. */
-  private async cloud(home: string | undefined): Promise<{ apps: string[]; run?: Execute }> {
-    const apps = await this.apps(home);
+  private async cloud(home: string | undefined, canDispatch?: () => boolean, signal?: AbortSignal): Promise<{ apps: string[]; run?: Execute }> {
+    const apps = await this.apps(home, true, canDispatch);
     if (!apps) return { apps: [] };
-    return { apps: (await apps.connected()).map((app) => app.slug), run: (tool, args) => apps.execute(tool, args) };
+    return { apps: (await apps.connected()).map((app) => app.slug), run: (tool, args) => apps.execute(tool, args, signal) };
   }
 
   /** The brain's half of the calendar, for the range the window last asked for. */
@@ -2135,6 +2457,10 @@ export class Home extends DurableObject<Env> {
       return false;
     }
     const saved = JSON.parse(String(row.plan)) as SavedCleanup;
+    if (!this.receiptOpen(saved.run.id)) {
+      sql.exec("DELETE FROM cleanup_confirm WHERE slot = 1");
+      return false;
+    }
     this.pending = saved.prompt;
     this.pendingNode = saved.node;
     this.pendingAction = saved.action;
@@ -2153,7 +2479,8 @@ export class Home extends DurableObject<Env> {
     this.savedCleanup = false;
   }
 
-  private clearConfirm(): void {
+  private clearConfirm(continueReceipt = false): void {
+    if (!continueReceipt && !this.wiped && this.pendingRun && isReceiptRun(this.pendingRun.id)) this.requestReceipts.stop(this.pendingRun.id);
     this.forgetCleanup();
     this.pending = this.pendingToken = this.pendingAction = this.pendingRun = this.pendingConfirm = undefined;
     this.pendingContested = false;
@@ -2161,8 +2488,9 @@ export class Home extends DurableObject<Env> {
 
   /** Asks the person before a delete, with the same confirm a run that stops for consent sends. */
   private ask(ws: WebSocket, ask: Ask): void {
-    this.pendingContested = this.waiting(ws);
-    this.forgetCleanup();
+    const contested = this.waiting(ws);
+    this.clearConfirm();
+    this.pendingContested = contested;
     this.pending = ask.prompt;
     this.pendingNode = attached(ws).node;
     this.pendingToken = undefined;
@@ -2180,6 +2508,7 @@ export class Home extends DurableObject<Env> {
     if (action.tool === REMY_UNDO) return this.undoReceipt(String(action.arguments.receipt ?? ""), context);
     if (action.tool === REMY_UNSUBSCRIBE) return this.unsubscribe(action, context);
     if (action.tool !== REMY_DELETE_EVENT) return undefined;
+    if (context.canDispatch?.() === false) return Promise.resolve({ ok: false, text: "Stopped before deleting." });
     return Promise.resolve(this.calendar.deleteOwn(String(action.arguments.id)) ? { ok: true, text: "Deleted." } : { ok: false, text: "That event had already gone." });
   }
 
@@ -2210,7 +2539,7 @@ export class Home extends DurableObject<Env> {
 
   /** One yes to a bulk change (src/bulk.ts): it runs in batches, the home keeps its undo, and its receipt goes to the run, whose Undo takes it back. */
   private async bulk(action: AppAction, context: Local): Promise<{ ok: boolean; text: string; unsure?: boolean }> {
-    const apps = context.apps ?? await this.apps(context.home);
+    const apps = context.apps ?? await this.apps(context.home, true, context.canDispatch);
     const bulk = action.arguments as unknown as Parameters<typeof runBulk>[1];
     const account = bulk.gmailCleanup?.account;
     if (bulk.gmailCleanup && (!account || !apps)) return { ok: false, text: "Gmail isn't connected, so I archived 0 emails." };
@@ -2231,7 +2560,7 @@ export class Home extends DurableObject<Env> {
 
   /** One yes to an unsubscribe: a one-click POST or an email to each sender's list address, with one receipt. */
   private async unsubscribe(action: AppAction, context: Local): Promise<{ ok: boolean; text: string; unsure?: boolean }> {
-    const apps = context.apps ?? await this.apps(context.home);
+    const apps = context.apps ?? await this.apps(context.home, true, context.canDispatch);
     if (!apps) return { ok: false, text: "Cloud apps aren't available." };
     const post = async (url: string) => {
       if (context.canDispatch?.() === false) return false;
@@ -2247,7 +2576,7 @@ export class Home extends DurableObject<Env> {
 
   /** A bulk change taken back. */
   private async unbulk(action: AppAction, context: Local): Promise<{ ok: boolean; text: string }> {
-    const apps = context.apps ?? await this.apps(context.home);
+    const apps = context.apps ?? await this.apps(context.home, true, context.canDispatch);
     if (!apps) return { ok: false, text: "Cloud apps aren't available." };
     this.inboxScan = undefined;
     const account = typeof action.arguments.account === "string" ? action.arguments.account : undefined;
@@ -2284,7 +2613,7 @@ export class Home extends DurableObject<Env> {
     console.log(JSON.stringify({ event: "bulk_undone", app: action.arguments.app, ok: result.ok, ...(result.unsure ? { unsure: true } : {}) }));
     if (!result.ok) {
       this.undos.keep(id, action);
-      return result.unsure ? { ok: false, unsure: true, text: "The app didn't say whether everything went back. Check it, then ask me again." }
+      return result.unsure ? { ok: false, unsure: true, text: "The app didn't say whether everything went back. Want me to look?" }
         : { ok: false, text: "The app didn't take it, so not everything went back. Ask me again in a moment." };
     }
     this.undos.undone(undefined, id);
@@ -2461,34 +2790,40 @@ export class Home extends DurableObject<Env> {
         if (still?.key !== viewerKey || still.at !== pairs[viewerNode].at) return refused("unpaired", `His ${KIND[ends.viewer].label} was unpaired from his ${KIND[ends.source].label}.`);
         if (turn.abort.signal.aborted) return refused("cancelled", "He stopped the request.");
         this.screenSessions.set(session.id, session);
-        await this.screenKeep(session);
         const cancel = () => { if (session.state !== "live") this.screenEnd(session, "cancelled"); };
         turn.abort.signal.addEventListener("abort", cancel, { once: true });
         try {
+          await this.screenKeep(session);
+          if (turn.abort.signal.aborted) return refused("cancelled", "He stopped the request.");
           session.timers.push(setTimeout(() => this.screenEnd(session, "expired"), SESSION_MS));
           const where = `his ${KIND[ends.source].label}'s screen on his ${KIND[ends.viewer].label}`;
           if (!(await this.screenAsk(session, me))) return `He didn't say yes on his ${KIND[ends.source].label}, so ${where} isn't showing.`;
           session.state = "joining";
           console.log(JSON.stringify({ event: "screen_started", session: session.id.slice(0, 8), source: ends.source, viewer: ends.viewer }));
           if (to) {
-            await this.screenBegin(session);
+            await this.screenBegin(session, turn.canDispatch);
             return this.screenSessions.has(session.id) ? `Showing ${where}.` : `Couldn't show ${where}.`;
           }
           session.launcher = mine.conn;
+          const dispatch = turn.canDispatch;
+          const joined = dispatch && new Promise<boolean>((finish) => { session.receiptJoin = { dispatch, finish }; });
           session.timers.push(setTimeout(() => { if (session.state === "joining") this.screenEnd(session, "viewer_missing"); }, JOIN_MS));
           const launched = await turn.call("tv_screen", { action: "launch", session: session.id }, "Opening Remy Screens on the TV");
           if (!launched.ok) {
             this.screenEnd(session, "launch_failed");
             return `Couldn't open it on the TV: ${untrusted(turn.node.device, launched.error ?? "unknown error")}`;
           }
+          if (joined) return await joined ? `Showing ${where}.` : `Couldn't show ${where}.`;
           return `Opening ${where}.`;
         } finally {
           turn.abort.signal.removeEventListener("abort", cancel);
+          if (session.receiptJoin) this.screenEnd(session, "cancelled");
         }
       },
       layout: async ({ size, corner, session: named }) => {
         const session = this.screenFor(attached(ws).conn, named);
         if (typeof session === "string") return session;
+        if (turn.canDispatch?.() === false) return "He stopped the request.";
         if (size) session.size = size;
         if (corner) session.corner = corner;
         this.socketOf(session.viewer.conn)?.send(JSON.stringify({ type: "screen.layout", session: session.id, size: session.size, ...(session.corner ? { corner: session.corner } : {}) }));
@@ -2499,6 +2834,7 @@ export class Home extends DurableObject<Env> {
       close: async ({ session: named }) => {
         const session = this.screenFor(attached(ws).conn, named);
         if (typeof session === "string") return session;
+        if (turn.canDispatch?.() === false) return "He stopped the request.";
         this.screenEnd(session, "closed");
         await tvCall(session, "close");
         return `Closed his ${KIND[session.source.kind].label}'s screen on his ${KIND[session.viewer.kind].label}.`;
@@ -2536,21 +2872,31 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Both ends are connected: each gets its peer and its own TURN credential, and every device hears the screen is showing. */
-  private async screenBegin(session: Session): Promise<void> {
+  private async screenBegin(session: Session, canDispatch?: () => boolean): Promise<void> {
     const source = this.socketOf(session.source.conn);
     const viewer = this.socketOf(session.viewer.conn);
     if (!source || !viewer) return this.screenEnd(session, "disconnected");
     if (!(await this.admitted(source, true)) || !(await this.admitted(viewer, true))) return this.screenEnd(session, "signed_out");
     const { day, live, limit } = await this.screenMinutesLeft();
+    if (!this.screenSessions.has(session.id)) return;
+    const dispatch = canDispatch ?? session.receiptJoin?.dispatch;
+    if (this.env.TURN_KEY_ID && this.env.TURN_KEY_API_TOKEN && dispatch?.() === false) return this.screenEnd(session, "cancelled");
     const ttl = credentialSeconds(session.expires, limit - day.minutes - live);
     const [forSource, forViewer] = await Promise.all([iceServers(this.env, ttl), iceServers(this.env, ttl)]);
     for (const { username } of [forSource, forViewer]) if (username) session.turn.push(username);
     await this.screenKeep(session);
     if (!this.screenSessions.has(session.id)) return this.screenReleasing(session.id, session.turn);
-    session.state = "live";
+    if (dispatch?.() === false) return this.screenEnd(session, "cancelled");
     const peer = (party: Session["source"]) => ({ id: deviceId(party.node), kind: party.kind, name: party.name, key: party.key });
-    source.send(JSON.stringify({ type: "screen.start", session: session.id, viewer: peer(session.viewer), ice_servers: forSource.servers, size: session.size, expires: session.expires }));
-    viewer.send(JSON.stringify({ type: "screen.view", session: session.id, sender: peer(session.source), ice_servers: forViewer.servers, size: session.size, expires: session.expires }));
+    try {
+      source.send(JSON.stringify({ type: "screen.start", session: session.id, viewer: peer(session.viewer), ice_servers: forSource.servers, size: session.size, expires: session.expires }));
+      viewer.send(JSON.stringify({ type: "screen.view", session: session.id, sender: peer(session.source), ice_servers: forViewer.servers, size: session.size, expires: session.expires }));
+    } catch {
+      return this.screenEnd(session, "disconnected");
+    }
+    session.state = "live";
+    session.receiptJoin?.finish(true);
+    session.receiptJoin = undefined;
     const showing = { type: "screen.live", session: session.id, source: { kind: session.source.kind, name: session.source.name }, viewer: { kind: session.viewer.kind, name: session.viewer.name } };
     for (const other of this.ctx.getWebSockets()) if (attached(other).kind) other.send(JSON.stringify(showing));
   }
@@ -2558,6 +2904,8 @@ export class Home extends DurableObject<Env> {
   /** A session ends: its timers stop, its TURN credentials are revoked, its time is counted, and every device hears it. */
   private screenEnd(session: Session, reason: string): void {
     if (!this.screenSessions.delete(session.id)) return;
+    session.receiptJoin?.finish(false);
+    session.receiptJoin = undefined;
     session.answer?.(false);
     for (const timer of session.timers) clearTimeout(timer);
     const minutes = (Date.now() - session.started) / 60_000;
@@ -2767,13 +3115,18 @@ export class Home extends DurableObject<Env> {
 
   /** A node left, or a new connection of its install replaced it: its calls fail, and the runs it asked for stop, except an iPhone's, whose answer is pushed. Runs it only acted for go on. */
   private dropped(ws: WebSocket): void {
-    const { conn, kind, registered, node } = attached(ws);
+    const { conn, kind, registered, node, receiptGeneration } = attached(ws);
+    if (node && receiptGeneration !== undefined && !this.wiped) this.requestReceipts.close(node, receiptGeneration);
+    if (conn && registered !== "ios") {
+      for (const [run, work] of this.receiptWork) if (work.conn === conn && this.pendingRun?.id !== run) this.cancelReceipt(run);
+    }
     if (this.pendingConfirm?.cloud?.requester === ws) this.cancelCloudConfirm("expired");
     for (const [write, stop] of this.remoteWrites) if (write.requester === ws) stop.abort();
     for (const hold of this.remoteHolds.values()) if (hold.requester === ws || hold.target === ws) hold.finish("expired");
     for (const [id, call] of this.calls) {
       if (call.conn !== conn) continue;
       this.calls.delete(id);
+      call.lost?.();
       call.resolve({ ok: false, error: `The ${KIND[kind ?? "mac"].label} disconnected.` });
     }
     for (const run of this.runs.values()) {
@@ -2970,9 +3323,9 @@ export class Home extends DurableObject<Env> {
     const watching = () => {
       if (watch || closed) return;
       watch = setInterval(() => {
-        if (stuck || Date.now() - finished < STUCK_MS) return;
+        if (stuck || this.runs.get(id)?.asking || Date.now() - finished < STUCK_MS) return;
         const minutes = Math.max(1, Math.round((Date.now() - finished) / 60_000));
-        stuck = what() ? `Stuck on ${what()} for ${minutes} min` : `No progress for ${minutes} min`;
+        stuck = what() ? `No progress on ${what()} for ${minutes} min, trying another way` : `No progress for ${minutes} min, trying another way`;
         send();
       }, 15_000);
     };
@@ -2992,8 +3345,8 @@ export class Home extends DurableObject<Env> {
       }
       const call = crypto.randomUUID();
       const going = this.runs.get(id);
-      const abort = attachment.cancels || requester ? going?.turn.abort.signal : undefined;
-      if (abort?.aborted) return resolve({ ok: false, error: "stopped" });
+      const abort = attachment.cancels || requester || isReceiptRun(id) ? going?.turn.abort.signal : undefined;
+      if (abort?.aborted || (going?.turn.canDispatch?.() ?? this.receiptDispatch(id)) === false) return resolve({ ok: false, error: "stopped" });
       let confirm: string | undefined;
       let relayStarted = false;
       const clear = (outcome: RemoteOutcome) => {
@@ -3010,6 +3363,7 @@ export class Home extends DurableObject<Env> {
       };
       const cancel = (result: NodeResult) => {
         if (!this.calls.has(call)) return;
+        if (going && isReceiptRun(id)) going.turn.uncertain = true;
         try {
           if (attachment.cancels) ws.send(JSON.stringify({ type: "cancel", id: call }));
         } catch {}
@@ -3022,6 +3376,7 @@ export class Home extends DurableObject<Env> {
         conn: attachment.conn,
         node: attachment.node,
         ...(requester ? { remote: true as const } : {}),
+        ...(going && isReceiptRun(id) ? { lost: () => { going.turn.uncertain = true; } } : {}),
         resolve: (result) => {
           finished = Date.now();
           settle(relayStarted && (!confirm || this.remoteHolds.has(confirm)) ? { ok: false, error: "remote approval did not finish" } : result);
@@ -3032,9 +3387,13 @@ export class Home extends DurableObject<Env> {
             relayStarted = true;
             const finish = (outcome: RemoteOutcome) => {
               if (!this.calls.has(call)) return;
+              if (outcome === "yes" && (abort?.aborted || (going?.turn.canDispatch?.() ?? this.receiptDispatch(id)) === false)) outcome = "no";
               clear(outcome);
               try { ws.send(JSON.stringify({ type: "approval", id: call, yes: outcome === "yes" })); }
-              catch { return settle({ ok: false, error: "remote target disconnected" }); }
+              catch {
+                if (outcome === "yes" && going && isReceiptRun(id)) going.turn.uncertain = true;
+                return settle({ ok: false, error: "remote target disconnected" });
+              }
               if (outcome === "yes") {
                 if (going) going.asking = false;
                 clearTimeout(timer);
@@ -3076,6 +3435,7 @@ export class Home extends DurableObject<Env> {
               if (!this.remoteLive(hold)) return finish("expired");
               origin.send(JSON.stringify({
                 type: "confirm", id: confirm, kind: "other", remote: true, prompt: shown,
+                ...(isReceiptRun(id) ? { run: id } : {}),
                 device: node.prefix ?? attachment.device, target: step.target, tier: payment ? "payment" : "ordinary",
                 expires_at: step.expires, ...fields,
               }));
@@ -3092,13 +3452,18 @@ export class Home extends DurableObject<Env> {
           send();
         },
       });
-      ws.send(JSON.stringify({ type: "call", id: call, tool, args, ...(run ? { run: id, label: run.label, slot: run.slot } : {}), ...(from ? { from } : {}) }));
+      try {
+        ws.send(JSON.stringify({ type: "call", id: call, tool, args, ...(run ? { run: id, label: run.label, slot: run.slot } : {}), ...(from ? { from } : {}) }));
+      } catch {
+        if (going && isReceiptRun(id)) going.turn.uncertain = true;
+        settle({ ok: false, error: "node disconnected" });
+      }
     });
     const status = (status: Status) => {
       last = status;
       finished = Date.now();
       const looping = recent.length === 3 && recent.every((key) => key === recent[0]);
-      stuck = looping && what() ? `Repeating ${what()} without getting anywhere` : undefined;
+      stuck = looping && what() ? `Repeating ${what()} without getting anywhere, trying another way` : undefined;
       send();
       watching();
     };
@@ -3108,6 +3473,7 @@ export class Home extends DurableObject<Env> {
       ...(remote() ? { remoteYes: true } : {}),
       kind: attachment.kind ?? "mac",
       label,
+      stuck: () => stuck,
       tools: (await this.ctx.storage.get<NodeTool[]>(toolsKey(attachment.node))) ?? [],
       screen: attachment.screen ?? true,
       phone: attachment.phone === true && attachment.home === OWNER,
@@ -3198,6 +3564,7 @@ export class Home extends DurableObject<Env> {
    */
   private replace(run: Run, ws: WebSocket): { label: string; slot: number } {
     run.replaced = true;
+    this.cancelReceipt(run.id);
     run.turn.abort.abort();
     this.runs.delete(run.id);
     ws.send(JSON.stringify({ type: "ended", id: run.id }));
@@ -3220,6 +3587,7 @@ export class Home extends DurableObject<Env> {
     ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "remy", text: reply }) }));
     await this.appendHistory([user(text), assistant(reply)]);
     await this.schedule();
+    this.receiptDone(id, "done");
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state: "done", ms: 0, actions: [] }));
   }
 
@@ -3228,6 +3596,7 @@ export class Home extends DurableObject<Env> {
     const runs = steer.runs.map((run) => this.runs.get(run)).filter((run): run is Run => run !== undefined);
     if (steer.kind === "stop") {
       for (const run of runs) {
+        this.cancelReceipt(run.id);
         run.quiet = true;
         run.stopped = true;
         run.turn.abort.abort();
@@ -3245,8 +3614,10 @@ export class Home extends DurableObject<Env> {
 
   /** Answers one request; says how it ended, or nothing when a newer request replaced it or it steered the runs going. */
   private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed", lookingAt?: unknown, aside = "", speechTrusted = false,
-    devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
+    devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, work?: ReceiptWork): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
     const started = Date.now();
+    if (isReceiptRun(id) && (!work || this.receiptWork.get(id) !== work || attached(ws).node !== work.node
+      || !this.receiptOpen(id) || work.abort.signal.aborted)) return;
     const requester = ws;
     if (attached(ws).registered === "ios") ws = this.outliving(ws);
     const concurrent = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).runs === true;
@@ -3255,18 +3626,22 @@ export class Home extends DurableObject<Env> {
     const { node: install, registered } = attached(ws);
     let mine = this.pendingNode === install;
     const owned = [...this.runs.values()].filter((run) => run.from === from || (registered === "ios" && install !== undefined && run.node === install));
+    const offered = mine && this.pendingRun && isReceiptRun(this.pendingRun.id) ? this.pendingConfirm : undefined;
+    const resuming = offered?.id === confirmId && offered !== undefined && this.pendingRun?.id === id;
+    if (isReceiptRun(id) && confirmId && !resuming) return;
     const archive = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
     const archiveAnswer = archive || owned.some((run) => run.archive) ? archiveReply(text) ?? (archive && affirmative(text) ? "clarify" : undefined) : undefined;
     const approveArchive = archive && !archive.cloud && archiveAnswer === "yes";
     const archiveGone = () => this.say(ws, id, text, via, "That Gmail cleanup plan is no longer waiting for approval.");
     const cardOnly = () => (affirmative(text) || (archiveAnswer === "yes" && !confirmId)) && this.waiting(ws)
-      && (this.pendingConfirm?.cloud || (this.pendingAction && this.pendingAction.tool !== REMY_MAC
+      && ((!confirmId && offered !== undefined && offered === this.pendingConfirm) || this.pendingConfirm?.cloud || (this.pendingAction && this.pendingAction.tool !== REMY_MAC
         && via !== "typed" && (via !== "voice" || !speechTrusted)));
     const held = owned.filter((run) => run.asking);
     if (held.length && !confirmId && (affirmative(text) || archiveAnswer === "yes" || /^\s*(?:no|nope|don't|do not|cancel|never mind)[\s.!]*$/i.test(text))) {
       const where = KIND[attached(ws).kind ?? "mac"].label;
       if (affirmative(text) || archiveAnswer === "yes") return void await this.say(ws, id, text, undefined, `Answer the question on the ${where} itself.`);
       for (const run of held) {
+        this.cancelReceipt(run.id);
         run.quiet = true;
         run.turn.abort.abort();
       }
@@ -3275,7 +3650,7 @@ export class Home extends DurableObject<Env> {
     if (cardOnly()) {
       return void await this.say(ws, id, text, via, "Use the confirmation card to approve that action.");
     }
-    if (confirmId && (!approveArchive || archive.id !== confirmId)) return void await archiveGone();
+    if (confirmId && !resuming && (!approveArchive || archive.id !== confirmId)) return void await archiveGone();
     if (!archive && archiveAnswer === "yes") return void await this.say(ws, id, text, via, "I'm already running that Gmail cleanup.");
     if (archive && archiveAnswer) {
       if (!this.cleanupLive()) {
@@ -3296,7 +3671,7 @@ export class Home extends DurableObject<Env> {
       }
       if (this.pendingConfirm !== archive || !this.cleanupLive()) return void await archiveGone();
     }
-    if (!approveArchive && mine && this.pendingContested && this.waiting(ws) && affirmative(text)) {
+    if (!resuming && !approveArchive && mine && this.pendingContested && this.waiting(ws) && affirmative(text)) {
       ws.send(JSON.stringify({ type: "confirm.cleared", id: this.pendingConfirm!.id, outcome: "expired" }));
       this.clearConfirm();
       return void await this.say(ws, id, text, undefined, CONTESTED_YES);
@@ -3304,7 +3679,7 @@ export class Home extends DurableObject<Env> {
     let carried: { label: string; slot: number } | undefined;
     if (concurrent) {
       const answering = mine && this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
-      const steer = approveArchive ? undefined : control(text, [...this.runs.values()], answering);
+      const steer = resuming || approveArchive ? undefined : control(text, [...this.runs.values()], answering);
       if (steer?.kind === "redirect") carried = this.replace(this.runs.get(steer.run)!, ws);
       else if (steer) return void await this.steer(ws, id, text, via, steer);
     }
@@ -3312,6 +3687,10 @@ export class Home extends DurableObject<Env> {
     carried ??= mine && this.pending ? this.pendingRun : undefined;
     const tag = { label: carried?.label ?? runLabel(withoutDevice(text) || text, apps), slot: 0 };
     const link = await this.link(ws, id, started, concurrent ? tag : undefined);
+    if (!this.receiptOpen(id) || work?.abort.signal.aborted || (resuming && (this.pendingConfirm !== offered || !this.cleanupLive() || !this.receiptSocket(requester)))) {
+      link.close();
+      return;
+    }
     if (approveArchive && (this.pendingConfirm !== archive || !this.cleanupLive())) {
       link.close();
       return void await archiveGone();
@@ -3348,7 +3727,8 @@ export class Home extends DurableObject<Env> {
       const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS;
       const outcome = expired ? "expired" : cleanupPending ? approvedCleanup ? "yes" : "no" : !affirmative(text) ? "no" : unkeyed ? "refused" : "yes";
       const answered = this.pendingConfirm.id;
-      if (cleanupPending) this.clearConfirm();
+      if (this.pendingRun && isReceiptRun(this.pendingRun.id) && !(resuming && outcome === "yes")) this.clearConfirm();
+      else if (cleanupPending) this.clearConfirm(resuming);
       else if (expired || this.pendingConfirm.cloud) this.pending = this.pendingToken = this.pendingAction = undefined;
       this.pendingConfirm = undefined;
       ws.send(JSON.stringify({ type: "confirm.cleared", id: answered, outcome }));
@@ -3366,7 +3746,10 @@ export class Home extends DurableObject<Env> {
       noted(item);
       pushed?.(item);
     };
-    const turn = new Turn(link, text);
+    const turn = new Turn(link, text, work?.abort);
+    const canDispatch = isReceiptRun(id) ? () => !turn.abort.signal.aborted && !turn.uncertain && this.receiptDispatch(id) : undefined;
+    turn.canDispatch = canDispatch;
+    if (work) work.close = link.close;
     turn.openApps = apps;
     const handoff = HANDOFF.test(text);
     turn.agent = handoff || others.length > 0;
@@ -3421,6 +3804,7 @@ export class Home extends DurableObject<Env> {
       };
       return other;
     }));
+    if (work) work.close = () => { link.close(); for (const other of away) other.close(); };
     turn.others = away;
     if (this.screensMode() !== "off" && attached(ws).share && (asksScreen(text) || (adjustsScreen(text) && this.screenSessions.size > 0))) {
       turn.screens = screensTool(this.screenOps(ws, me, text, turn));
@@ -3442,13 +3826,13 @@ export class Home extends DurableObject<Env> {
       turn.location = requestLocation(macPlace, attachment.ipPlace, pinned, deviceZone);
     }
     const memory = this.memoryFor(attachment.home);
-    const connected = await this.apps(attachment.home);
+    const connected = await this.apps(attachment.home, true, canDispatch);
     const cloud = connected && recording(connected, (step) => {
       turn.steps.push(step);
       if (step.app) turn.working?.(step.app);
     });
     const here: Local = {
-      home: attachment.home, apps: cloud, signal: turn.abort.signal, receipt: (item) => link.activity?.(item), updated: (item) => this.activity(ws, item),
+      home: attachment.home, apps: cloud, signal: turn.abort.signal, canDispatch, receipt: (item) => link.activity?.(item), updated: (item) => this.activity(ws, item),
       status: (step) => link.status({ state: "acting", device: "cloud", step }),
     };
     turn.local = (action) => this.local(action, here);
@@ -3459,7 +3843,7 @@ export class Home extends DurableObject<Env> {
         targets: (scan) => unsubscribeTargets((tool, args) => cloud.execute(tool, args), scan) } : undefined;
     const model: ModelStats = { calls: 0, ms: 0, tiered: 0, usage: [] };
     const plans = {
-      calendar: this.calendar, tasks: this.tasks, timeZone, cloud: () => this.cloud(attachment.home),
+      calendar: this.calendar, tasks: this.tasks, timeZone, cloud: () => this.cloud(attachment.home, canDispatch, work?.abort.signal),
       changed: (item: ActivityItem, what: "calendar" | "tasks") => {
         noted(item);
         this.ctx.waitUntil(this.changed(ws, attachment.home, timeZone, item, [what]));
@@ -3503,13 +3887,14 @@ export class Home extends DurableObject<Env> {
     if (forgetAsked && Date.now() - forgetAsked.at <= CONFIRM_TTL_MS) turn.forgetAsked = forgetAsked;
     const runner = new Runner({
       tracingDisabled: true,
-      callModelInputFilter: cacheable,
+      callModelInputFilter: steering(() => link.stuck?.()),
     });
     link.status({ state: "thinking" });
     let reply: string;
     let state: "done" | "confirm" | "error" = "done";
     let failure: string | undefined;
     let stopped = false;
+    let unsure = false;
     try {
       const notes = [
         facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : "",
@@ -3519,21 +3904,29 @@ export class Home extends DurableObject<Env> {
       if (approvedCleanup) {
         const result = await archiveResult(turn.local(approvedCleanup));
         reply = result.text;
+        unsure = result.unsure === true;
         turn.actions.push(`${approvedCleanup.tool}: ${result.unsure ? "unconfirmed" : result.ok ? "done" : "failed"}`);
         stopped = turn.abort.signal.aborted;
         if (!result.ok && !stopped) {
           state = "error";
           failure = "app_error";
         }
-      } else if (simple) reply = spoken(simple);
+      } else if (simple) {
+        reply = spoken(simple);
+        turn.sources = [forecastSource((await forecast)!)];
+      }
       else {
         const client = clientFor("agent");
         const agent = buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup);
         turn.abort.signal.throwIfAborted();
         const input = [...history, system(notes), user(text)];
         const check = windowCheck(clientFor("judge"), this.env.MODEL, turn, goal(history, text));
-        const attempt = (agent: Agent, input: AgentInputItem[]) =>
-          checkedRun(turn, (input) => runner.run(agent, input, { signal: turn.abort.signal, maxTurns: 40 }), input, check);
+        const attempt = (agent: Agent, asked: AgentInputItem[]) =>
+          checkedRun(turn, async (input) => {
+            const result = await runner.run(agent, input, { signal: turn.abort.signal, maxTurns: 40 });
+            turn.sources = sourcesOf(result.history.slice(asked.length), Date.now());
+            return result;
+          }, asked, check);
         let answer: string | undefined;
         for (let retried = false; answer === undefined && !turn.screenFailed; retried = true) {
           try {
@@ -3545,9 +3938,10 @@ export class Home extends DurableObject<Env> {
         if (turn.screenFailed && turn.finalText === undefined) {
           turn.screenless = true;
           answer = await attempt(buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup),
-            [...input, system(screenlessNote(turn, screenTrouble(turn.screenFailed)))]);
+            [...input, system(screenlessNote(turn, turn.screenFailed))]);
         }
         reply = spoken(answer ?? "") || "Done.";
+        if (!turn.sources.length && weather && /MET Norway/.test(reply)) turn.sources = [forecastSource(weather)];
       }
     } catch (error) {
       if (turn.consent) {
@@ -3574,8 +3968,9 @@ export class Home extends DurableObject<Env> {
       for (const other of away) other.close();
       if (!run.replaced) for (const other of this.ctx.getWebSockets()) if (run.on.has(attached(other).conn ?? "")) other.send(JSON.stringify({ type: "ended", id }));
     }
+    const unconfirmed = isReceiptRun(id) && turn.uncertain;
     const confirm: NonNullable<Home["pendingConfirm"]> = { id: crypto.randomUUID(), at: Date.now() };
-    if (!run.replaced && state === "confirm" && remoteCloud && turn.consentAction && turn.consentAction.tool !== REMY_MAC) {
+    if (!run.replaced && !unconfirmed && state === "confirm" && this.receiptOpen(id) && remoteCloud && turn.consentAction && turn.consentAction.tool !== REMY_MAC) {
       const { node, home, keyed } = attachment;
       const { tool, arguments: args } = turn.consentAction;
       const enabled = remoteYesHome(this.env.REMOTE_YES_HOMES, home);
@@ -3600,13 +3995,24 @@ export class Home extends DurableObject<Env> {
       this.recordTurn(attachment.home, turnRow(id, started, turn.steps, "stopped", "replaced", cents));
       return;
     }
+    if (isReceiptRun(id) && (!this.receiptOpen(id) || (state !== "confirm" && turn.abort.signal.aborted))) {
+      this.cancelReceipt(id);
+      state = "done";
+      stopped = true;
+      reply = "Okay, I stopped. Check any steps already sent before trying again.";
+    }
     if ((confirm.cloud || isCleanup(turn.consentAction)) && (run.stopped
         || (confirm.cloud && (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester))))) {
       state = "done";
       stopped = true;
       reply = "Okay, I stopped.";
     }
+    if (unconfirmed && !stopped) {
+      state = "error";
+      reply = "I didn't confirm whether a step went through. Check what already happened before trying again.";
+    }
     if (this.runs.get(id) === run) this.runs.delete(id);
+    if (state !== "confirm" && !unsure && !turn.uncertain) this.receiptDone(id, stopped ? "stopped" : state);
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}, with what its tools reported: ${untrusted(link.device, turn.actions.join("; "))}`));
     const kept = turn.private ? masked(reply) : reply;
@@ -3616,9 +4022,9 @@ export class Home extends DurableObject<Env> {
     if (this.transcript.get(said.id)) {
       const answered = this.transcript.add(turn.location
         ? { who: "remy", text: "Local answer not saved." }
-        : { who: "remy", text: kept, actions: turn.actions, ranOn: turn.ranOn });
-      ws.send(JSON.stringify({ type: "turn", turn: turn.location ? { ...answered, text: kept } : answered }));
-      if (state === "done" && learning && !turn.location && !turn.private && !deleted && !turn.forgotAll && !turn.forgotten.length) {
+        : { who: "remy", text: kept, actions: turn.actions, ranOn: turn.ranOn, ...(state === "done" && !turn.private ? { sources: turn.sources } : {}) });
+      ws.send(JSON.stringify({ type: "turn", turn: turn.location ? { ...answered, text: kept, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}) } : answered }));
+      if (state === "done" && !turn.abort.signal.aborted && learning && !turn.location && !turn.private && !deleted && !turn.forgotAll && !turn.forgotten.length) {
         const exchange = memory.learn(`user: ${text}\nassistant: ${told}`, timeZone, turn.remembered);
         if (exchange) this.transcript.learned([said.id, answered.id], exchange);
       }
@@ -3631,8 +4037,9 @@ export class Home extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "history.deleted", turns: forgotten.turns.map((gone) => gone.id) }));
     }
     if (state === "confirm") {
-      this.pendingContested = this.waiting(ws);
-      this.forgetCleanup();
+      const contested = this.waiting(ws);
+      this.clearConfirm();
+      this.pendingContested = contested;
       this.pending = turn.consent;
       this.pendingNode = attached(ws).node;
       this.pendingToken = turn.consentToken;
@@ -3642,7 +4049,7 @@ export class Home extends DurableObject<Env> {
       const tool = this.pendingAction?.tool ?? "";
       if (!confirm.cloud && attachment.registered === "ios") this.ctx.waitUntil(this.notify({ ...attachment, node: this.pendingNode }, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
       this.pendingConfirm.sent = {
-        type: "confirm", id: this.pendingConfirm.id, prompt: reply, ...(this.pendingAction ? { app: turn.consentApp ?? reply.split(":")[0] } : {}),
+        type: "confirm", id: this.pendingConfirm.id, prompt: reply, ...(isReceiptRun(id) ? { run: id } : {}), ...(this.pendingAction ? { app: turn.consentApp ?? reply.split(":")[0] } : {}),
         kind: /_(SEND|REPLY|POST|FORWARD|INVITE|SHARE)(_|$)/.test(tool) ? "send" : /_(DELETE|TRASH|REMOVE)(_|$)/.test(tool) ? "delete" : /_PAY(_|$)/.test(tool) ? "pay" : "other",
         expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS,
         ...(confirm.cloud ? { kind: "other", remote: true, device: "cloud", target: CLOUD_TARGET,
@@ -3676,7 +4083,8 @@ export class Home extends DurableObject<Env> {
       : stopped ? turnRow(id, started, turn.steps, "stopped", "user_stopped", cents) : turnRow(id, started, turn.steps, "ok", undefined, cents));
     if (attachment.registered === "ios" && state !== "confirm" && !run.quiet && !turn.private && !turn.abort.signal.aborted) this.ctx.waitUntil(this.notify(attachment, replyPush(id, reply)));
     if (changes.length) link.finish(changes);
-    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}), ...(turn.location ? { location_context: true } : {}) }));
+    if (isReceiptRun(id) && state === "confirm" && this.pendingConfirm !== confirm) return;
+    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}), ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}), ...(turn.location ? { location_context: true } : {}) }));
     if (plan) await this.planned(attachment.home!, state !== "error" && !turn.abort.signal.aborted && (handoff || turn.actions.length >= TASK_STEPS), attachment.install);
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));

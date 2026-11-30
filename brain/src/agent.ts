@@ -23,6 +23,7 @@ import { TV_GUIDE, tvTool } from "./tools/tv.ts";
 import { batchObservation, consequentialPress, screenWrite, type Write } from "./done.ts";
 import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
 import type { Location } from "./location.ts";
+import { MAX_SEARCHES, SEARCH_SOURCES_INCLUDE, type Source } from "./sources.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step, and `consent_token` the
  * node's one-time key for that step, which the brain sends back as `approval` only after the person's yes; `busy` names the app
@@ -76,6 +77,25 @@ export interface NodeLink {
   status(status: Status): void;
   /** A receipt for the Home window's Activity. */
   activity?(item: ActivityItem): void;
+  /** Why the run looks stuck right now (no step finished for a while, or the same step three times), if it does. */
+  stuck?(): string | undefined;
+}
+
+/** Said to the model once per stuck spell, before its next call: change route rather than wait or hand it back. */
+export const stuckNote = (stuck: string) => `This run looks stuck (${stuck}). Don't repeat what you were doing. Try a different route now: the app's own cloud tool, `
+  + "a direct page or setting, or another tool. If nothing else can get there, stop and say plainly what's blocking, what you tried and the one step that's his.";
+
+/** The run's input filter: `cacheable`, plus the stuck note once each time the run starts to look stuck. */
+export function steering(stuck: () => string | undefined) {
+  let steered: string | undefined;
+  return (args: Parameters<typeof cacheable>[0]) => {
+    const data = cacheable(args);
+    const now = stuck();
+    if (now === steered) return data;
+    steered = now;
+    if (!now) return data;
+    return { ...data, input: [...data.input, system(stuckNote(now))] };
+  };
 }
 
 /**
@@ -109,7 +129,6 @@ export interface ForgetTarget { ids: number[]; about?: string }
 
 /** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
 export class Turn {
-  readonly abort = new AbortController();
   location?: Location;
   consent?: string;
   /** The node's key for the step `consent` asks about. It never reaches the model. */
@@ -137,6 +156,8 @@ export class Turn {
   forgotten: string[] = [];
   /** The person asked to forget everything, so the conversation history goes too. */
   forgotAll = false;
+  uncertain = false;
+  canDispatch?: () => boolean;
   /** Remy asked the person, in the last few minutes, to confirm forgetting everything. */
   forgetAllAsked = false;
   /** This turn asked the person to confirm forgetting everything. */
@@ -158,6 +179,8 @@ export class Turn {
   consequential = false;
   /** The window the run last read, where a write by element_token alone went (its tokens come from the run's own reads). */
   private read?: { pid?: unknown; window_id?: unknown };
+  /** The web pages this turn's answer took its facts from. */
+  sources: Source[] = [];
   /** Time spent waiting on the Mac's tools this turn. */
   toolMs = 0;
   /** Each tool call this turn, for the request log: tool, app, time and error class, never arguments or words. */
@@ -183,7 +206,7 @@ export class Turn {
   screenless = false;
 
   /** @param request what the person said this turn. */
-  constructor(readonly node: NodeLink, readonly request: string) {}
+  constructor(readonly node: NodeLink, readonly request: string, readonly abort = new AbortController()) {}
 
   /** Stops the run on `question`, his one yes for `action`. */
   ask(question: string, action: AppAction, app?: string): never {
@@ -220,7 +243,7 @@ export class Turn {
       throw new Error("needs consent");
     }
     const consented = this.approved !== undefined && gated(tool, args);
-    if (result.ok && screenWrite(tool, args) && (consented || consequentialPress(tool, args, result.text ?? ""))) this.consequential = true;
+    if (consented || (result.ok && screenWrite(tool, args) && consequentialPress(tool, args, result.text ?? ""))) this.consequential = true;
     if (result.ok && this.approved && gated(tool, args)) this.approved = this.approval = undefined;
     if (result.ok && tool === "get_window_state") this.read = { pid: args.pid, window_id: args.window_id };
     if (result.ok && screenWrite(tool, args)) {
@@ -279,18 +302,30 @@ export const SCREENSHOT_RETRY_MS = 300;
 /** A screen action's error that means the screen can't be used at all, not that one click missed. */
 const SCREEN_BROKEN = /Screen Recording|Accessibility|Cua Driver|before connecting|driver/i;
 
-/** What the person hears when the screen failed: what broke and what to do, from the node's error, never the error itself. */
-export function screenTrouble(error: string): string {
+/** The exact Settings page for a missing screen permission, which the Mac's open tool can bring up; the switch itself stays his. */
+export function screenPane(error: string): string | undefined {
+  if (/Screen Recording/i.test(error)) return "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+  if (/Accessibility/i.test(error)) return "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+  return undefined;
+}
+
+/** What the person hears when the screen failed: what broke and what to do, from the node's error, never the error itself; `opened` once Remy opened the setting for him. */
+export function screenTrouble(error: string, opened = false): string {
+  const which = /Screen Recording/i.test(error) ? "Screen Recording" : /Accessibility/i.test(error) ? "Accessibility" : undefined;
+  if (which && opened) return `I can't ${which === "Screen Recording" ? "see your screen" : "control the screen"} because Remy doesn't have ${which}. I've opened that setting: switch Remy on there, which only you can do, and I'll carry on.`;
   if (/Screen Recording/i.test(error)) return "I can't see your screen because Remy doesn't have Screen Recording. Turn it on in System Settings, Privacy & Security, Screen Recording.";
   if (/Accessibility/i.test(error)) return "I can't control the screen because Remy doesn't have Accessibility. Turn it on in System Settings, Privacy & Security, Accessibility.";
   if (/Cua Driver|before connecting|driver/i.test(error)) return "I can't control the screen right now because Remy's screen helper didn't start. Quit and reopen Remy, then try again.";
   return "I couldn't use the screen just now. Try again in a moment.";
 }
 
-/** The note for the run that tries again without the screen: other tools if they can, else exactly `trouble`. */
-export function screenlessNote(turn: Turn, trouble: string): string {
+/** The note for the run that tries again without the screen: other tools if they can, else open the missing permission's page and say exactly why. */
+export function screenlessNote(turn: Turn, error: string): string {
   const done = turn.actions.length ? ` What was already done this turn: ${untrusted(turn.node.device, turn.actions.join("; "))}. Don't repeat a step that worked.` : "";
-  return `The screen can't be used this turn, so there are no screenshots, clicks or screen reads.${done} Do the request with the Mac's other tools if they can do it. If they can't, reply with exactly this sentence and nothing else: ${trouble}`;
+  const pane = turn.node.device === "mac" ? screenPane(error) : undefined;
+  const fallback = pane ? `open ${pane} with the open tool (background: false), then reply with exactly this sentence and nothing else: ${screenTrouble(error, true)} If that page doesn't open, reply with exactly this instead: ${screenTrouble(error)}`
+    : `reply with exactly this sentence and nothing else: ${screenTrouble(error)}`;
+  return `The screen can't be used this turn, so there are no screenshots, clicks or screen reads.${done} Do the request with the Mac's other tools if they can do it. If they can't, ${fallback}`;
 }
 
 /** GPT-6.2's computer tool, executed by the node through cua-driver's desktop scope. */
@@ -396,9 +431,11 @@ ${screen
 
 Be exact: the exact song, page, event, text or setting. A near match is wrong. Every tool reports what it found afterwards; read it before you say something is done.
 
+Do the work; don't hand it to him. Before you answer, work out what this means for him, what you can do about it right now with your tools (look it up, read his apps, open the exact page or setting, try another route when one fails), what needs his yes (the step asks for it by itself, so just make the call), and what only he knows (check the facts that came with the request first; ask once, then remember his answer). Never end on a step for him that one of your tools can do: no "check X", "try again", "open X and ..." or "turn on X in Settings". When a route fails, try another before you tell him. When only he can do it (a permission prompt, a sign-in, a physical step, a choice that's his), say what you tried, the one step and why.
+
 Verify before you say done: say only what a tool's report or a fresh look confirms. A press or key that reports success only means it was sent; when its effect matters (the chat opened, captions went off, Mission Control closed), check with get_window_state, a screenshot or the window tool's report. If you can't confirm it, say what you did and that you couldn't confirm the result; never claim it worked. When he says it didn't work, believe him: look again and try another way. If spotify_play says the song does NOT match, it isn't done: try again (web_search for the right version's open.spotify.com/track page and pass that url). Corrections ("no, not that one", "I meant the other one", "the live version") refer to what you just did: fix it.
 
-Safety: never send, post, buy, pay, share or delete anything unless the person asked for exactly that, and even then the Mac asks them first. Never sign in or out, change account or privacy settings, or answer a permission prompt. Never type passwords. If a change is ambiguous in a way that matters, ask one short question instead of guessing; a read never waits on a question. If something fails, say plainly what happened.
+Safety: never send, post, buy, pay, share or delete anything unless the person asked for exactly that, and even then the Mac asks them first. Never sign in or out, change account or privacy settings, or answer a permission prompt. Never type passwords. If a change is ambiguous in a way that matters, ask one short question instead of guessing; a read never waits on a question. If something fails and no other route works, say plainly what happened and what you tried.
 
 When the person says yes to a question you asked about a consequential step, call confirm_pending, then do the step. If instead they ask for something new, the question is dropped: do the new request.`;
 }
@@ -419,7 +456,8 @@ export const DATA_GUIDE = `Working with his data, in any app:
 - Replies: "reply to <someone>" answers their latest message to him, in the channel it came in. Find it first (his email and his texts); an email gets an email reply in its thread (GMAIL_REPLY_TO_THREAD, or the mail tool's reply), a text gets a text, and his one yes sends it. An email already in the conversation means an email reply. Only "text" or "message" someone means Messages.
 - Names and times: when a name matches several things, take the exact match ("design" over "design-crit", "Gym" over "Gym 2023") or the one the conversation points to, and ask only when nothing decides it. Apps give times in their own zones (18:00-05:00 is 3 PM Pacific): convert to his time zone before you match "my 3pm" or say a time.`;
 
-export type BrainEnv = SpotifyEnv & { RESPONSES_MAX_TOOLS?: string };
+/** WEB_SEARCH_SOURCES "on" asks hosted search for its page list; it stays unset in production until jarvis-keys allows it (remy#262). */
+export type BrainEnv = SpotifyEnv & { RESPONSES_MAX_TOOLS?: string; WEB_SEARCH_SOURCES?: string };
 
 const DEFAULT_RESPONSES_MAX_TOOLS = 32;
 
@@ -592,6 +630,8 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
           const ran = turn.local?.(action) ?? apps?.run(action);
           if (!ran) return "Cloud apps aren't available, so nothing was done.";
           const result = await settle(ran);
+          turn.consequential = true;
+          turn.uncertain ||= result.unsure === true;
           turn.actions.push(`${action.tool}: ${result.ok ? "done" : result.unsure ? "unconfirmed, it may have gone through" : `failed (${result.text.slice(0, 160)})`}`);
           const app = apps && !turn.receipted?.(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
           if (app) turn.node.activity?.({ id: crypto.randomUUID(), at: Date.now(), ...receipt(action, app, result) });
@@ -674,7 +714,9 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       maxTokens: MAX_OUTPUT_TOKENS,
       store: false,
       parallelToolCalls: false,
-      providerData: { include: ["reasoning.encrypted_content"] },
+      providerData: env.WEB_SEARCH_SOURCES === "on"
+        ? { include: ["reasoning.encrypted_content", SEARCH_SOURCES_INCLUDE], max_tool_calls: MAX_SEARCHES }
+        : { include: ["reasoning.encrypted_content"] },
     },
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }

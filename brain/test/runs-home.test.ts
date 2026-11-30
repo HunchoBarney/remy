@@ -84,7 +84,7 @@ test("while an agent works, the newest request that isn't a handoff (a correctio
   const fetch = async (request: Request) => {
     const body = await request.clone().json();
     return new Promise<Response>((resolve, reject) => {
-      calls.push({ tier: body.service_tier ?? "standard", answer: (output) => resolve(Response.json({ id: `r${calls.length}`, object: "response", status: "completed", output, usage })) });
+      calls.push({ tier: body.service_tier, answer: (output) => resolve(Response.json({ id: `r${calls.length}`, object: "response", status: "completed", output, usage })) });
       request.signal.addEventListener("abort", () => reject(request.signal.reason));
     });
   };
@@ -105,7 +105,7 @@ test("while an agent works, the newest request that isn't a handoff (a correctio
     await settle(() => calls.length === 6);
     calls[2].answer(recall);
     await settle(() => calls.length === 7);
-    assert.deepEqual(calls.map((call) => call.tier), ["ultrafast", "ultrafast", "standard", "ultrafast", "standard", "ultrafast", "standard"]);
+    assert.deepEqual(calls.map((call) => call.tier), ["ultrafast", "ultrafast", "default", "ultrafast", "default", "ultrafast", "default"]);
   } finally {
     await done();
   }

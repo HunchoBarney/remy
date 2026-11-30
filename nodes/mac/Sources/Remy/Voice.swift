@@ -86,6 +86,8 @@ final class Voice {
     private var speech: [Range<Int>] = []
     private var captureStart: TimeInterval?
     private var working: Set<String> = []
+    /// Whether this wake's Live connection was already retried once after failing to start.
+    private var retriedStart = false
     /// When the person last spoke to Remy (a wake or a request) or Remy last
     /// spoke. Speech that gets no answer doesn't count: that's the room.
     private var lastActivity = ProcessInfo.processInfo.systemUptime { didSet { ambient = false } }
@@ -304,6 +306,7 @@ final class Voice {
         captureStart = moment - microphone.relay.lead
         record(turns.woke(phraseEnded: moment, at: ProcessInfo.processInfo.systemUptime, warm: session != nil))
         wokeAt = moment
+        retriedStart = false
         heard = []
         spoke = []
         speech = []
@@ -421,7 +424,17 @@ final class Voice {
             } catch {
                 Self.log.error("live_start_failed \(error.localizedDescription, privacy: .public)")
                 guard let self, self.session === session else { return }
-                self.ended(closing: session, state: .error("Remy's voice couldn't connect. Try again."))
+                guard !self.retriedStart, self.armed, let woke = self.wokeAt else {
+                    return self.ended(closing: session, state: .error("Remy's voice couldn't connect. Say “Hey Remy” to try again."))
+                }
+                self.retriedStart = true
+                let generation = self.armLifetime.generation
+                self.session = nil
+                Task { _ = await session.close() }
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard self.armLifetime.accepts(generation), self.session == nil, self.wokeAt == woke else { return }
+                Self.log.notice("live_start_retry")
+                self.start(self.makeSession())
             }
         }
     }
@@ -486,7 +499,7 @@ final class Voice {
         case .usage(let usage):
             logUsage(usage, closed: nil)
         case .closed(let reason, _):
-            ended(state: Self.stateAfterLiveClosed(reason, listening: !awaitingConfirm && !gated))
+            ended(state: Self.stateAfterLiveClosed(reason, listening: !awaitingConfirm && !gated, working: !working.isEmpty))
         case .started, .paused:
             break
         }
@@ -544,9 +557,11 @@ final class Voice {
         }
     }
 
-    static func stateAfterLiveClosed(_ reason: LiveCloseReason, listening: Bool) -> RemyState {
-        if reason == .connectionLost, listening { return .error("Remy's voice lost its connection. Try again.") }
-        return .idle
+    /// `working`: a request this conversation sent is still with the brain, which has its own connection,
+    /// so its answer still arrives and the voice dropping is no reason to show an error or ask again.
+    static func stateAfterLiveClosed(_ reason: LiveCloseReason, listening: Bool, working: Bool = false) -> RemyState {
+        guard reason == .connectionLost, listening else { return .idle }
+        return working ? .thinking : .error("Remy's voice dropped. Say “Hey Remy” to pick it back up.")
     }
 
     private func ended(closing: LiveSession? = nil, state: RemyState = .idle) {
@@ -679,7 +694,7 @@ final class Voice {
         - The person is complaining or chatting; respond kindly, and delegate only if they ask for something to be done.
 
         When you delegate, say at most two or three words first, like "On it." Then wait. Never say something is done before the backend's result arrives, and never guess the result.
-        When the backend's result arrives, say it in your own words, briefly. If it asks a question, ask it.
+        When the backend's result arrives, say it in your own words, briefly. Keep any "according to" it gives, naming the same site: that's where a fact came from. Never add a source it didn't give. If it asks a question, ask it.
 
         Interruption policy: stop speaking as soon as the person talks.
         """

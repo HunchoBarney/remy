@@ -1,6 +1,7 @@
 import { type CalEvent, instant, localDay, nextDay, Refusal, startOfDay } from "./calendar.ts";
 import type { FeedItem, Message, Related } from "./feed.ts";
 import type { Sql } from "./memory.ts";
+import { forecastSource, type Source } from "./sources.ts";
 import type { Forecast } from "./weather.ts";
 
 /**
@@ -18,6 +19,8 @@ export interface Suggestion {
   title: string;
   /** The one line of context under the title. */
   detail?: string;
+  /** Where the detail's facts came from on the web (the brief's weather). */
+  detail_sources?: Source[];
   /** Why the rule fired, behind the window's info button. */
   why?: string;
   at: number;
@@ -89,13 +92,18 @@ export function candidates(items: FeedItem[], now: number, timeZone: string): Ca
   for (const item of items) {
     if (item.kind === "invite" && item.due_at !== undefined && item.due_at > now && item.due_at - now <= DAY) {
       const starts = `Starts${localDay(item.due_at, timeZone) === today ? "" : " tomorrow"} at ${clock(item.due_at, timeZone)}`;
-      add("calendar.rsvp", item.app, item.id, { title: item.title, detail: starts, why: `${starts} and you haven't answered${item.from ? ` ${item.from.name}` : ""}`,
+      const clash = item.clash ? `, when you have ${item.clash}` : "";
+      add("calendar.rsvp", item.app, item.id, { title: item.title, detail: `${starts}${clash}`, why: `${starts}${clash ? `${clash}, and` : " and"} you haven't answered${item.from ? ` ${item.from.name}` : ""}`,
         event: item.id, ...filled({ source: said(item, item.title) }) }, item.id, item.due_at);
     } else if (item.app === "linear" && item.kind === "due" && item.due_at !== undefined && localDay(item.due_at, timeZone) === today) {
-      add("linear.due", item.app, item.id, { title: item.title, why: `${item.title.split(" ")[0]} is due today` }, item.id, item.due_at);
+      const issue = /^linear:([A-Z][A-Z0-9]*-\d+)$/.exec(item.id)?.[1];
+      add("linear.due", item.app, item.id, { title: item.title, why: `${item.title.split(" ")[0]} is due today`,
+        ...(issue ? { offer: { label: "Where it stands", request: `Look up ${issue} in Linear and tell me where it stands and what's left before it's due today. Offer to move the due date or hand it to someone, and ask me before changing anything.` } } : {}) }, item.id, item.due_at);
     } else if (item.kind === "review" && now - item.at > DAY) {
       const ago = localDay(item.at, timeZone) === localDay(now - DAY, timeZone) ? "yesterday" : `on ${weekday(item.at, timeZone)}`;
+      const pull = item.url && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(item.url) ? item.url : undefined;
       add("github.review", item.app, item.id, { title: item.title, ...(item.snippet ? { detail: item.snippet } : {}), why: `${item.from?.name ?? "Someone"} asked for your review ${ago}`,
+        ...(pull ? { offer: { label: "Summarise", request: `Read the pull request at ${pull} and tell me in two sentences what it changes and what needs my judgment. Don't comment, approve or merge anything.` } } : {}),
         ...filled({ source: said(item, item.title), related: [{ kind: "pr", app: item.app, title: item.title, at: item.at, ...(item.snippet ? { meta: item.snippet } : {}), ...(item.url ? { url: item.url } : {}) }] }) }, item.id);
     }
   }
@@ -119,16 +127,20 @@ export function candidates(items: FeedItem[], now: number, timeZone: string): Ca
 /** The morning brief: today's events still ahead, the top suggestions, and the day's weather. */
 export function brief(found: Candidate[], events: (CalEvent & { app: string })[], forecast: Forecast | undefined, now: number, timeZone: string): Candidate {
   const day = localDay(now, timeZone);
+  const timed = events.filter((event) => !event.all_day && localDay(event.start, timeZone) === day);
   const items = [
-    ...events.filter((event) => !event.all_day && event.start > now && localDay(event.start, timeZone) === day)
-      .map((event) => ({ app: event.app, title: event.title, why: `At ${clock(event.start, timeZone)}`, ...(event.link ? { url: event.link } : {}), due_at: event.start })),
+    ...timed.filter((event) => event.start > now).map((event) => {
+      const clash = timed.find((other) => other !== event && !(other.title === event.title && other.start === event.start)
+        && other.attendees?.find((attendee) => attendee.you)?.status !== "no" && other.start < event.end && other.end > event.start);
+      return { app: event.app, title: event.title, why: `At ${clock(event.start, timeZone)}${clash ? `, when you also have ${clash.title}` : ""}`, ...(event.link ? { url: event.link } : {}), due_at: event.start };
+    }),
     ...ranked(found).map(({ suggestion, app }) => ({ app, title: suggestion.title, ...(suggestion.why ? { why: suggestion.why } : {}) })),
   ].slice(0, BRIEF_ITEMS);
   const unit = forecast?.units === "c" ? "°C" : "°F";
   const today = forecast?.days.find((entry) => entry.date === day);
   const weather = today ? `${today.text[0].toUpperCase()}${today.text.slice(1)}, high ${Math.round(today.high)}${unit}, low ${Math.round(today.low)}${unit}` : undefined;
   return {
-    suggestion: { id: `${BRIEF}:${day}`, kind: "brief", rule: rule(BRIEF), title: "Your morning", ...(weather ? { detail: weather } : {}), at: now, expires_at: midnight(now, timeZone), items },
+    suggestion: { id: `${BRIEF}:${day}`, kind: "brief", rule: rule(BRIEF), title: "Your morning", ...(weather ? { detail: weather, detail_sources: [forecastSource(forecast!)] } : {}), at: now, expires_at: midnight(now, timeZone), items },
     app: "remy",
   };
 }

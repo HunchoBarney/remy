@@ -1,10 +1,10 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { createInstallAdmin, type InstallRef, type InstallTier, type MemberPlan } from "./admin.ts";
-import { type AlertDelivery, createApp, type CrashStore, type RateLimiter } from "./app.ts";
+import { type AlertDelivery, createApp, type CrashStore, type MeteredSession, type RateLimiter } from "./app.ts";
 import { type BillingAccountClient, billingUnavailable, createBillingAccount, createBillingRoutes, stripeClient, stripeWebhook } from "./billing.ts";
 import { loadBetaFallbackUntil, loadStripeBilling } from "./billing-state.ts";
-import { type Config, loadConfig, loadPlans } from "./config.ts";
-import { type Alert, Ledger, type LedgerClient, type Sql } from "./ledger.ts";
+import { type Config, configuredPause, loadConfig, loadPlans } from "./config.ts";
+import { type Alert, Ledger, type LedgerClient, type PcJoinCommand, type PcJoinInput, type PcJoinOutcome, type Sql } from "./ledger.ts";
 import { Meter, type MeterState, type SidebandHandlers, type SidebandSocket } from "./meter.ts";
 
 interface Env {
@@ -15,13 +15,6 @@ interface Env {
   IP_LIMITER?: RateLimiter;
   ALERTS?: { send(message: { to: string; from: string; subject: string; text: string }): Promise<unknown> };
   [name: string]: unknown;
-}
-
-interface MeteredSession {
-  sessionID: string;
-  installID: string;
-  /** Set for a session that starts talking: the meter closes it after this long. */
-  maxSeconds?: number;
 }
 
 const ledgerOf = (env: Env) => env.LEDGER.get(env.LEDGER.idFromName("ledger")) as unknown as LedgerClient;
@@ -57,12 +50,20 @@ export class LedgerObject extends DurableObject<Env> {
   registerSignedIn(input: Parameters<Ledger["registerSignedIn"]>[0]) {
     return this.ctx.storage.transactionSync(() => this.ledger.registerSignedIn(input));
   }
-  admit(input: Parameters<Ledger["admit"]>[0]) { return this.ledger.admit(input); }
-  charge(input: Parameters<Ledger["charge"]>[0]) {
-    if (input.returnedResponse) return this.ctx.storage.transactionSync(() => this.ledger.charge(input));
-    return this.ledger.charge(input);
+  admit(input: Parameters<Ledger["admit"]>[0]) {
+    return this.ctx.storage.transactionSync(() => this.ledger.admit(input));
+  }
+  settle(input: Parameters<Ledger["settle"]>[0]) {
+    return this.ctx.storage.transactionSync(() => this.ledger.settle(input));
+  }
+  noteUnresolvedSettlement(input: Parameters<Ledger["noteUnresolvedSettlement"]>[0]) {
+    return this.ledger.noteUnresolvedSettlement(input);
+  }
+  charge(input: Parameters<Ledger["settleLegacy"]>[0]) {
+    return this.ctx.storage.transactionSync(() => this.ledger.settleLegacy(input));
   }
   pruneResponseComparisons(now: number) { return this.ledger.pruneResponseComparisons(now); }
+  pruneReservations(now: number) { return this.ledger.pruneReservations(now); }
   setPaused(paused: boolean) { return this.ledger.setPaused(paused); }
   setRevoked(input: Parameters<Ledger["setRevoked"]>[0]) {
     return this.ctx.storage.transactionSync(() => this.ledger.setRevoked(input));
@@ -70,12 +71,18 @@ export class LedgerObject extends DurableObject<Env> {
   usage(now: number) { return this.ledger.usage(now); }
   lookup(input: Parameters<Ledger["lookup"]>[0]) { return this.ledger.lookup(input); }
   checkHostedAccess(input: Parameters<Ledger["checkHostedAccess"]>[0]) { return this.ledger.checkHostedAccess(input); }
+  pcJoin(command: PcJoinCommand, input: PcJoinInput): PcJoinOutcome {
+    const run = () => this.ledger.pcJoin(command, input, Date.now(), configuredPause(this.env.PAUSED));
+    return command === "status" ? run() : this.ctx.storage.transactionSync(run);
+  }
   setTier(input: Parameters<Ledger["setTier"]>[0]) {
     return this.ctx.storage.transactionSync(() => this.ledger.setTier(input));
   }
   installState(input: Parameters<Ledger["installState"]>[0]) { return this.ledger.installState(input); }
   addTopup(input: Parameters<Ledger["addTopup"]>[0]) { return this.ledger.addTopup(input); }
-  addLiveUsage(input: Parameters<Ledger["addLiveUsage"]>[0]) { return this.ledger.addLiveUsage(input); }
+  addLiveUsage(input: Parameters<Ledger["addLiveUsage"]>[0]) {
+    return this.ctx.storage.transactionSync(() => this.ledger.addLiveUsage({ ...input, legacy: input.budget === undefined }));
+  }
   liveStatus(installID: string, now: number) { return this.ledger.liveStatus(installID, now); }
   linkAccount(input: Parameters<Ledger["linkAccount"]>[0]) {
     return this.ctx.storage.transactionSync(() => this.ledger.linkAccount(input));
@@ -102,7 +109,10 @@ export class LedgerObject extends DurableObject<Env> {
   noteWebhookFailure(now: number) { return this.ledger.noteWebhookFailure(now); }
   dueAlerts(input: Parameters<Ledger["dueAlerts"]>[0]) { return this.ledger.dueAlerts(input); }
   openLiveSession(input: Parameters<Ledger["openLiveSession"]>[0]) { return this.ledger.openLiveSession(input); }
-  endLiveSession(input: Parameters<Ledger["endLiveSession"]>[0]) { return this.ledger.endLiveSession(input); }
+  endLiveSession(input: Parameters<Ledger["endLiveSession"]>[0]) {
+    this.ctx.storage.transactionSync(() => this.ledger.endLiveSession(input));
+    if (input.unresolved) console.warn(JSON.stringify({ event: "live_close_unresolved" }));
+  }
 }
 
 const ALERT_TEXT: Record<Alert["kind"], (alert: Alert) => [string, string]> = {
@@ -159,6 +169,7 @@ async function attachSideband(config: Config, sessionID: string, handlers: Sideb
   try {
     response = await fetch(`${config.openAIBaseURL}/v1/live/sessions/${encodeURIComponent(sessionID)}/attach`, {
       headers: { Upgrade: "websocket", Authorization: `Bearer ${config.openAIKey}` },
+      signal: AbortSignal.timeout(5_000),
     });
   } catch {
     return "failed";
@@ -183,33 +194,50 @@ export class LiveMeter extends DurableObject<Env> {
   private meter?: Meter;
 
   async start(session: MeteredSession) {
-    if (!(await this.ctx.storage.get("session"))) await this.ctx.storage.put("session", session);
-    await (await this.load())?.start();
+    const storage = this.ctx.storage;
+    await storage.transaction(async () => {
+      if (await storage.get("session")) return;
+      const enrolledAt = Date.now();
+      await Promise.all([storage.put("session", { ...session, enrolledAt }), storage.setAlarm(enrolledAt)]);
+    });
   }
 
   async alarm() {
+    if (await this.ctx.storage.get("completed")) {
+      await this.ctx.storage.deleteAll();
+      this.meter = undefined;
+      return;
+    }
     await (await this.load())?.alarm();
   }
 
   private async load(): Promise<Meter | undefined> {
     if (this.meter) return this.meter;
     const storage = this.ctx.storage;
-    const session = (await storage.get("session")) as MeteredSession | undefined;
+    const session = (await storage.get("session")) as (MeteredSession & { enrolledAt?: number }) | undefined;
     if (!session) return undefined;
     const config = loadConfig(this.env);
-    const ledger = ledgerOf(this.env);
-    this.meter = new Meter({ ...config.metering, unattachedCents: config.prices.liveSessionCents, maxSeconds: session.maxSeconds }, {
+    this.meter = new Meter({
+      ...config.metering, unattachedCents: config.prices.liveSessionCents, maxSeconds: session.maxSeconds, startedAt: session.enrolledAt,
+    }, {
       now: Date.now,
       attach: (handlers) => attachSideband(config, session.sessionID, handlers),
-      report: (usage) => ledger.addLiveUsage({
-        installID: session.installID, sessionID: session.sessionID, globalDailyCents: config.limits.globalDailyCents,
+      report: (usage) => ledgerOf(this.env).addLiveUsage({
+        installID: session.installID, sessionID: session.sessionID, budget: session.budget, globalDailyCents: config.limits.globalDailyCents,
         anonymousDailyCents: config.limits.anonymousDailyCents, memberCaps: config.limits.memberCaps, ...usage,
       }),
-      wakeAt: (at) => (at === null ? storage.deleteAlarm() : storage.setAlarm(at)),
+      wakeAt: (at) => storage.setAlarm(at ?? Date.now() + 60_000),
       save: async (state) => {
-        if (!state.done) return storage.put("state", state);
-        await ledger.endLiveSession({ sessionID: session.sessionID });
-        await storage.deleteAll();
+        await storage.put("state", state);
+        if (!state.done) return;
+        await ledgerOf(this.env).endLiveSession({
+          sessionID: session.sessionID,
+          unresolved: state.terminal?.unresolved ? {
+            installID: session.installID, budget: session.budget, observedAt: state.terminal.observedAt ?? Date.now(),
+            recordedAt: Date.now(), seconds: state.billed.weighted, cents: state.billed.cents,
+          } : undefined,
+        });
+        await storage.put("completed", true);
       },
     }, (await storage.get("state")) as MeterState | undefined);
     return this.meter;
@@ -248,6 +276,9 @@ export class InstallAdmin extends WorkerEntrypoint<Env> {
   fetch(request: Request) { return createBillingRoutes(billingOf(this.env)).fetch(request); }
   getInstall(install: InstallRef) { return this.#admin().getInstall(install); }
   linkInstall(install: InstallRef, options: { account: string }) { return this.#admin().linkInstall(install, options); }
+  pcJoin(command: PcJoinCommand, input: PcJoinInput): Promise<PcJoinOutcome> {
+    return ledgerOf(this.env).pcJoin(command, input);
+  }
   setTier(install: InstallRef, tier: InstallTier, plan?: MemberPlan, options?: { account?: string; trialEndsAt?: number }) {
     return this.#admin().setTier(install, tier, plan, options);
   }
@@ -274,6 +305,8 @@ export default {
     const app = createApp({
       config,
       ledger: ledgerOf(env),
+      settle: (settlement) => ledgerOf(env).settle(settlement),
+      noteUnresolvedSettlement: (record) => ledgerOf(env).noteUnresolvedSettlement(record),
       upstream: (url, init) => fetch(url, init),
       crashReports: env.CRASH_REPORTS,
       ipLimiter: env.IP_LIMITER,
@@ -282,7 +315,7 @@ export default {
       clientIP: (c) => c.req.header("cf-connecting-ip"),
       startMeter: (session) => {
         const meter = env.LIVE_METER.get(env.LIVE_METER.idFromName(session.sessionID)) as unknown as LiveMeter;
-        ctx.waitUntil(meter.start(session));
+        return meter.start(session);
       },
     });
     return app.fetch(request, env, ctx as never);
@@ -291,6 +324,9 @@ export default {
   async scheduled(_controller: unknown, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(ledgerOf(env).pruneResponseComparisons(Date.now()).catch(() => {
       console.log(JSON.stringify({ event: "response_comparisons_prune_failed" }));
+    }));
+    ctx.waitUntil(ledgerOf(env).pruneReservations(Date.now()).catch(() => {
+      console.log(JSON.stringify({ event: "reservations_prune_failed" }));
     }));
     let config;
     try {

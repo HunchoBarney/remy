@@ -13,6 +13,7 @@ import { RemyCharacter } from "@/components/remy-character"
 import { RemyMark } from "@/components/remy-mark"
 import { useCharacterState } from "@/components/status-line"
 import { InlineError } from "@/components/inline-error"
+import { SourceChips } from "@/components/source-chips"
 import { clock, dayLabel } from "@/lib/format"
 import { spring, useClient, useRemyState } from "@/state"
 
@@ -118,6 +119,7 @@ export function Chat() {
                             <RemyMark size={22} blink={false} className="mt-px shrink-0" />
                             <div className="min-w-0 flex-1">
                               <p className="text-[13.5px] leading-[20px] text-pretty wrap-anywhere">{turn.text}</p>
+                              <SourceChips sources={turn.sources} className="mt-2" />
                               {turn.actions && turn.actions.length > 0 && (
                                 <div className="mt-2 flex flex-wrap gap-1.5">
                                   {turn.actions.map((a, j) => (

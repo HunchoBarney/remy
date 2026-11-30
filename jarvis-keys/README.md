@@ -78,7 +78,7 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 | --- | --- | --- |
 | `POST /v1/installs` | none | `{ device? }` → `{ installID, token }`. `device` is the app's 32-hex-character device id; apps before it send no body |
 | `POST /v1/live/sessions` | install token with hosted AI access | GPT-Live WebRTC session: `{ sdp, instructions?, input?, voice?, idle_timeout_s?, vad_threshold?, speaks_first? }` → OpenAI's 201 `{ session: { id }, transport: { type, sdp } }` unchanged. The Worker fixes the model, client delegation with no tools, `store: false`, the speech wake policy (`idle_timeout_s` defaults to 8), a hashed safety identifier and the data-channel client events (`LIVE_CLIENT_EVENTS`); any other field is `field_not_allowed`. A provider 400 passes through. `speaks_first: true` starts inference at once, with no wake policy, so Remy can say a line before anyone speaks. GPT-Live's standby exists only under the speech wake policy, so such a session stays active until it closes: it needs Live metering, takes no `idle_timeout_s` or `vad_threshold`, counts against `LIVE_SPEAKS_FIRST_PER_DAY` per Mac (`speaks_first_limit` past it), and its meter closes it after `LIVE_SPEAKS_FIRST_MAX_SECONDS` |
-| `POST /v1/responses` | install token with hosted AI access | Responses API, allowed models only, `store: false`, no streaming. The Worker sets `safety_identifier` to the install's hashed id, as Live does, and drops `user`, whatever the app sends. `tools` may hold only `function` and `computer` tools (the Mac runs both) and OpenAI's `web_search`, at most 32; other hosted tools such as file search, code interpreter, MCP, shell or image generation are `field_not_allowed`. `tool_choice` is `auto`, `none`, `required` or a function, computer or web_search tool, `parallel_tool_calls` a boolean, and `include` may hold only `reasoning.encrypted_content`. A request with `web_search` gets `max_tool_calls: 3`. The Worker checks hosted AI access before reading the body, and the body (at most `MAX_RESPONSES_BYTES`) is read and parsed once |
+| `POST /v1/responses` | install token with hosted AI access | Responses API, allowed models only, `store: false`, no streaming. The Worker sets `safety_identifier` to the install's hashed id, as Live does, and drops `user`, whatever the app sends. `tools` may hold only `function` and `computer` tools (the Mac runs both) and OpenAI's `web_search`, at most 32; other hosted tools such as file search, code interpreter, MCP, shell or image generation are `field_not_allowed`. `tool_choice` is `auto`, `none`, `required` or a function, computer or web_search tool, `parallel_tool_calls` a boolean, and `include` may hold only `reasoning.encrypted_content` and `web_search_call.action.sources`. `max_tool_calls`, if set, must be an integer from 1 to 3 and is forwarded unchanged. If omitted on a request with `web_search`, the Worker sets it to 3. The Worker checks hosted AI access before reading the body, and the body (at most `MAX_RESPONSES_BYTES`) is read and parsed once |
 | `POST /v1/jev` | install token with hosted AI access | TypeSafe System One, allowed models only |
 | `GET /v1/usage` | install token | Not charged, and open to anonymous installs: `{ metering, tier, period: "YYYY-MM", periodEnds, liveSeconds, liveSecondsLimit, warnAt, capped, tasksLimit }`. `liveSeconds` is OpenAI's billed seconds, in which a Standby second counts 0.4; `liveSecondsLimit` and `tasksLimit` are null when uncapped; `warnAt` is the fraction of the limit to warn at. With metering off, `liveSeconds` is 0, the limit null and `capped` false |
 | `GET /v1/auth/google/start?code_challenge&state` | none | Redirects to Google with the app's PKCE S256 challenge, scope `openid email`; until sign-in is set up, back to `remy-auth://google?error=sign_in_unavailable` |
@@ -358,6 +358,14 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `ALERT_FROM` | none (`remy-alerts@gokayakusa.com` in wrangler.toml) | Sender of operator alerts; its domain needs Email Routing |
 | `ALERT_EMAIL` (secret) | none | Where alerts go. It must be a verified Email Routing destination address; until it is set and verified, alerts are only logged |
 
+For `gpt-6.1-terra`, `gpt-6.2-sol`, and `gpt-6-luna`,
+`RESPONSES_CENTS_PER_MTOK` gives the short-context Standard rates.
+Above 272,000 input tokens, [OpenAI's long-context
+pricing](https://developers.openai.com/api/docs/pricing?context-length=long)
+doubles input and cache rates and multiplies output by 1.5 for the entire
+request. The gateway selects a rate from the maximum possible input before
+admitting the request and from OpenAI's reported input when settling it.
+
 ## Launch switches
 
 Each one is a deliberate step on launch day, run in this order; the owner's
@@ -385,7 +393,7 @@ scripts/admin.sh account-tier <his Google email>        # → {"accountID":"goog
 then shows no monthly limit in Settings → Usage.
 
 **3. Sign-in required and `DEFAULT_TIER = "none"` (KAR-213).** Both take
-effect at the next deploy from main, so deploy only after step 2 succeeds
+effect at the next approved deployment, so deploy only after step 2 succeeds
 and the brain has backfilled its installs' tiers ("Brain admin interface").
 From then on an install needs a signed-in account or a `member` or
 `developer` tier from the brain; any other install gets 401
@@ -397,7 +405,7 @@ Keep it in wrangler.toml, not `wrangler deploy --var`: a `--var` lasts only
 until the next deploy from the file.
 
 1. Note the current version for rollback: `corepack pnpm dlx wrangler@4.165.0 deployments list`.
-2. Deploy from main with `corepack pnpm run deploy`.
+2. Follow the owner's deploy runbook from the approved billing-free source tree.
 3. Confirm the deployed value: `corepack pnpm dlx wrangler@4.165.0 versions view <new version> --json` shows `DEFAULT_TIER` = `none`.
 4. `scripts/admin.sh probe-default` → `tier: "none"`, `liveSecondsLimit: 0`, `capped: true`. It registers one throwaway install with a fixed probe device id, so only its first run a day counts against the network, and revokes it.
 5. On the owner's Mac, Settings → Usage still shows no limit and a Live conversation still connects. An install without either grant gets `sign_in_required` on hosted calls.
@@ -406,7 +414,7 @@ until the next deploy from the file.
 
 Rollback: `corepack pnpm dlx wrangler@4.165.0 rollback <previous version>`.
 Sign-in is required in code, not by a variable, so undoing it for good needs a
-code change; a rollback alone lasts until the next deploy from main.
+code change; a rollback alone lasts until the next deployment.
 
 **4. Stripe test mode (KAR-334).** Verify the [staged Worker](#staged-billing-kar-338)
 end to end without touching production. A live cutover isn't part of v1.
@@ -417,6 +425,59 @@ screenshots) costs about $0.01–0.05, so `INSTALL_DAILY_CENTS = 100` allows
 roughly 20–100 tasks per Mac a day and `GLOBAL_DAILY_CENTS = 500` roughly
 100–500 across all installs. Both stay as they are until the owner raises them
 in wrangler.toml.
+
+## Production backport gate (KAR-380)
+
+Do not deploy from Remy `main`. Backport to the approved billing-free
+tree and get the owner's approval. Before an approved cutover, prove
+that the old Worker has no in-flight work whose budget attribution
+can't be recovered:
+
+1. Freeze admissions using the existing admin pause. Separately freeze
+   entitlement writes at their callers: HTTP admin tier/revoke/restore
+   and account changes, and the brain's install admin writes, including
+   queued jobs and retries. Pause alone does not block all of those writes.
+2. While both gates stay closed, use an approved **read-only inspection
+   of the old deployment** to verify zero rows in its ledger's
+   `live_open` and `in_flight` tables, zero active legacy Live meter
+   sessions or alarms, and zero active legacy proxy invocations, including
+   Jev and flat-priced Live, which have no entry in `in_flight`. The old
+   rows can expire before an invocation or meter ends. Neither a quiet
+   traffic log nor `/admin/usage` proves the drain.
+3. If any count is nonzero, unknown, or unavailable with approved
+   tooling, stop the cutover. Keep the gates closed while draining or
+   reconciling from trustworthy records; don't delete accounting rows or
+   credit a guessed account. If inspection is unavailable, review and
+   validate a read-only inspection path against the legacy tree separately
+   before scheduling the rollout. Recheck before switching versions and
+   reopen only after the approved verification steps pass.
+
+During a provider outage, the meter retries closure within a bounded
+window. With no final provider snapshot, it accounts for usage through
+the last observed contact or drop, or uses the existing unattached price
+if it never connected. The meter keeps that timestamp when retrying a
+ledger call, even across midnight. Retry exhaustion isn't confirmation:
+the ledger retains an `unresolved_live` reconciliation record and releases
+the finite user hold without charging for the unobserved outage. The
+same record preserves a bound session if its slot ages out before the
+ledger sees its end. Monitor `live_close_unresolved` and
+`live_meter_enrollment_unresolved`; reconcile these records against
+verified provider data before treating the liability as cleared.
+
+[OpenAI's GPT-Live guide](https://developers.openai.com/api/docs/guides/live-conversations)
+treats a lost transport before `session.closed` as incomplete
+finalization. The documented
+[HTTP hangup](https://developers.openai.com/api/reference/resources/live/subresources/sessions/methods/hangup/index.md)
+is for SIP, not this WebRTC path. No verified WebRTC lifetime or
+out-of-band termination guarantee is assumed; include an approved
+reconciliation procedure for unknown provider spend in the backport
+review.
+
+Monitor `reservation_settlement_unresolved` for ordinary proxy calls. The
+ledger keeps any recorded reconciliation and its reservation past normal
+expiry. If ledger storage was unavailable even for the reconciliation
+write, use the logged reservation ID and known charge before the
+reservation ages out. Don't treat an unresolved warning as a second debit.
 
 ## Develop
 

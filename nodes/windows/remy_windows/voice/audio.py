@@ -22,6 +22,8 @@ from typing import Callable
 
 import numpy as np
 
+from .recovery import MIC_DEVICE, MIC_PRIVACY, VoiceIssue
+
 log = logging.getLogger("remy.voice.audio")
 
 RATE = 48_000
@@ -30,6 +32,12 @@ FRAME = RATE // 100
 
 class AudioCloseError(Exception):
     pass
+
+
+class CaptureError(Exception):
+    def __init__(self, issue: VoiceIssue):
+        super().__init__(issue.code)
+        self.issue = issue
 
 
 def _close_stream(stream) -> None:
@@ -56,11 +64,14 @@ class Playback:
         self._earcon = np.zeros(0, dtype=np.int16)
         self._playing = False
         self._cut = False
+        self._suspended = False
         self._loud_at = 0.0
         self.last_sound = 0.0
 
     def add(self, samples: np.ndarray) -> None:
         with self._lock:
+            if self._suspended:
+                return
             if self._cut:
                 if not np.any(np.abs(samples) > 64):
                     return
@@ -88,6 +99,18 @@ class Playback:
             self._playing = False
             self._cut = True
             self._loud_at = time.monotonic()
+
+    def suspend(self) -> None:
+        with self._lock:
+            self._suspended = True
+            self._voice = np.zeros(0, dtype=np.int16)
+            self._earcon = np.zeros(0, dtype=np.int16)
+            self._playing = False
+
+    def resume(self) -> None:
+        with self._lock:
+            self._suspended = False
+            self._cut = False
 
     def take(self, count: int) -> np.ndarray:
         out = np.zeros(count, dtype=np.int32)
@@ -149,13 +172,31 @@ class EchoCanceller:
             self._apm.set_stream_delay_ms(max(0, min(ms, 500)))
 
 
-def _wasapi() -> tuple[int | None, int | None]:
+def microphone_blocked() -> bool:
+    import winreg
+
+    path = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for suffix in ("", r"\NonPackaged"):
+            try:
+                with winreg.OpenKey(hive, path + suffix) as key:
+                    value, kind = winreg.QueryValueEx(key, "Value")
+            except OSError:
+                continue
+            if kind == winreg.REG_SZ and str(value).casefold() == "deny":
+                return True
+    return False
+
+
+def _wasapi() -> tuple[int, int]:
     import sounddevice as sd
 
     for api in sd.query_hostapis():
         if "WASAPI" in api["name"]:
-            return api["default_input_device"], api["default_output_device"]
-    return None, None
+            if api["default_input_device"] >= 0:
+                return api["default_input_device"], api["default_output_device"]
+            break
+    raise CaptureError(MIC_DEVICE)
 
 
 class AudioEngine:
@@ -174,6 +215,22 @@ class AudioEngine:
         self.silent_since: float | None = None
         self._streams: list = []
         self._lock = threading.Lock()
+        self._capture = threading.Event()
+
+    @staticmethod
+    def probe() -> tuple[int, int]:
+        if microphone_blocked():
+            raise CaptureError(MIC_PRIVACY)
+        return _wasapi()
+
+    def refresh_devices(self) -> None:
+        import sounddevice as sd
+
+        with self._lock:
+            if not self._streams:
+                refresh = getattr(sd._lib, "PaWasapi_UpdateDeviceList", None)
+                if refresh is not None:
+                    sd._check(refresh())
 
     # capture thread
     def input_frame(self, samples: np.ndarray, end: float | None = None) -> None:
@@ -206,24 +263,31 @@ class AudioEngine:
         with self._lock:
             if self._streams or stopped():
                 return
-            mic, speaker = _wasapi()
+            mic, speaker = self.probe()
+            if speaker is not None and speaker < 0:
+                raise OSError("Windows has no default audio output.")
             settings = sd.WasapiSettings(auto_convert=True)
             channels = max(1, min(2, sd.query_devices(speaker)["max_output_channels"])) if speaker is not None else 2
             pending = np.zeros(0, dtype=np.int16)
+            capture = threading.Event()
+            self.heard_at = time.monotonic()
+            self.silent_since = None
 
             def captured(data, frames, info, status) -> None:
                 nonlocal pending
-                if stopped():
+                if stopped() or not capture.is_set():
                     return
                 pending = np.concatenate([pending, data[:, 0]])
                 end = time.monotonic()
-                while len(pending) >= FRAME:
+                while len(pending) >= FRAME and capture.is_set() and not stopped():
                     chunk, pending = pending[:FRAME], pending[FRAME:]
                     self.input_frame(chunk, end - len(pending) / RATE)
 
             def played(out, frames, info, status) -> None:
-                frame = self.output_frame(frames)
-                out[:] = frame[:, None]
+                if capture.is_set() and not stopped():
+                    out[:] = self.output_frame(frames)[:, None]
+                else:
+                    out.fill(0)
 
             with ExitStack() as rollback:
                 if stopped():
@@ -247,12 +311,15 @@ class AudioEngine:
                 if stopped():
                     return
                 self._streams = [inp, out]
+                self._capture = capture
+                capture.set()
                 rollback.pop_all()
             self.heard_at = time.monotonic()
             log.info("audio_started in_ms=%d out_ms=%d", inp.latency * 1000, out.latency * 1000)
 
     def stop(self) -> None:
         with self._lock:
+            self._capture.clear()
             streams, self._streams = self._streams, []
         self.playback.flush()
         with ExitStack() as closing:

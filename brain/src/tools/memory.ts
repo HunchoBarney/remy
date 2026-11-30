@@ -3,7 +3,7 @@ import { FINAL, type Turn } from "../agent.ts";
 import { FACT_KINDS, type Fact, type FactKind, type Memory, SECRETS } from "../memory.ts";
 import { untrusted } from "../untrusted.ts";
 
-export const MEMORY_GUIDE = `Memory: you remember facts across conversations; the ones that matter for this request come with it, each with its id. When the person tells you something worth keeping about themselves (a preference, a person, a place such as home or work, a routine) or says "remember", call remember with one short fact in the third person ("His sister is Priya."). If it updates a fact you already have, pass that fact's id in replaces. "Forget that" or "forget X" is forget with the ids of the facts it means; "forget everything about X" is forget with about: X, which also drops what you learned about X from conversations. Forget asks the person first; when they say "yes, forget it", call forget again and what they confirmed is forgotten. "What do you remember about me" is recall, then say the facts in a sentence or two. Never remember passwords, codes or card numbers.`;
+export const MEMORY_GUIDE = `Memory: you remember facts across conversations; the ones that matter for this request come with it, each with its id. When the person tells you something worth keeping about themselves (a preference, a person, a place such as home or work, a routine) or says "remember", call remember with one short fact in the third person ("His sister is Priya."). If it updates a fact you already have, pass that fact's id in replaces. "Forget that" or "forget X" is forget with the ids of the facts it means; "forget everything about X" is forget with about: X, which also drops what you learned about X from conversations. Forget asks the person first; when they say "yes, forget it", call forget again and what they confirmed is forgotten. "What do you remember about me" is recall, then say the facts in a sentence or two. Before you ask him anything about himself (his home airport, citizenship, car, a preference), look in the facts that came with the request and recall; ask only when you don't have it, ask once, and remember his answer. Never remember passwords, codes or card numbers.`;
 
 const kinds = (fact: Fact) => `#${fact.id} ${fact.kind}: ${fact.text}`;
 
@@ -45,6 +45,7 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
         if (turn.location && turn.location.source !== "set") return "Not saved: inferred device locality is only used for the current request.";
         if (turn.learning === false && !ASKED.test(turn.request)) return "Not saved: the person turned memory learning off, so save only what they ask you to remember.";
         const kind: FactKind = FACT_KINDS.includes(args.kind) ? args.kind : "note";
+        if (turn.canDispatch?.() === false) return "Stopped before saving that.";
         const fact = await memory.remember(String(args.fact), kind, Array.isArray(args.replaces) ? args.replaces.map(Number) : []);
         turn.remembered.push(fact.id);
         turn.actions.push(`remembered ${kinds(fact)}`);
@@ -86,13 +87,14 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
           return `Nothing is forgotten yet: the person must confirm first, and they've been asked to confirm forgetting ${untrusted("memory", [...facts.map(kinds), ...(topic ? [`what's about ${topic}`] : [])].join("; "))}`;
         }
         const target = all ? undefined : turn.forgetAsked;
+        if (turn.canDispatch?.() === false) return "Stopped before forgetting that.";
         const gone = await memory.forget(target ? target.ids : "all");
         if (all) turn.forgotAll = true;
         if (all && !gone.length) {
           if (args.final === true) turn.finalText = "Done, I've forgotten everything.";
           return "There were no facts; the conversation history is cleared.";
         }
-        const about = target?.about ? await memory.forgetAbout(target.about) : [];
+        const about = target?.about && turn.canDispatch?.() !== false ? await memory.forgetAbout(target.about) : [];
         if (target?.about && about.length) {
           turn.forgotten.push(target.about, ...about);
           turn.actions.push(`forgot what was about ${target.about}`);

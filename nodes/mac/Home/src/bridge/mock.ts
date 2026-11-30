@@ -68,6 +68,11 @@ function seed(now: number) {
     { id: "r-307:remy", at: now - 3 * MIN + 3000, who: "remy", text: "Opening it in PowerPoint on your PC now.", actions: [{ tool: "open_app", app: "PowerPoint", summary: "Opened Q4 Review.pptx", device_id: "pc" }] },
     { id: "r-305", at: now - 6 * MIN, who: "you", via: "voice", text: "Compare standing desks under 600 dollars and put the best three in a note" },
     { id: "r-305:remy", at: now - 6 * MIN + 3000, who: "remy", text: "On it. I'm reading reviews in Safari now and will drop the top three in Notes." },
+    { id: "r-308", at: now - 2 * MIN, who: "you", via: "voice", text: "How much is it to renew my car registration?" },
+    { id: "r-308:remy", at: now - 2 * MIN + 4000, who: "remy", text: "For a sample sedan it's $84 plus a $25 smog fee, according to dmv.ca.gov. Want me to fill in the renewal form? Paying stays with you.", sources: [
+      { url: "https://www.dmv.ca.gov/portal/vehicle-registration/registration-fees/", site: "dmv.ca.gov", checked_at: now - 2 * MIN },
+      { url: "https://www.bar.ca.gov/consumer/smog-check-program", site: "bar.ca.gov", checked_at: now - 2 * MIN },
+    ] },
   ])
 
   const evening = daypart(now) === "evening"
@@ -110,7 +115,7 @@ function seed(now: number) {
   const morning = daypart(now) === "morning"
   const time = (ms: number) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
   const suggestions: Suggestion[] = [
-    ...(morning ? [{ id: "brief", kind: "brief" as const, title: "Your morning, in 4 things", detail: "Design review 9:30 · Alex is waiting · REM-212 due tonight", at: at(8, 0), items: [
+    ...(morning ? [{ id: "brief", kind: "brief" as const, title: "Your morning, in 4 things", detail: "Partly cloudy, high 62°F, low 48°F", detail_sources: [{ url: "https://www.met.no/en", site: "MET Norway", checked_at: at(7, 45) }], at: at(8, 0), items: [
       { app: "googlecalendar", title: "Design review at 9:30, then lunch with Jordan at 1", why: "4 meetings today, the first in 9 min" },
       { app: "gmail", title: "Alex is waiting on a time for Friday", why: "Asked 3 h ago", url: "https://mail.google.com" },
       { app: "slack", title: "Priya wants onboarding notes before 4", why: "Mentioned you in #remy-launch", url: "https://slack.com" },

@@ -105,7 +105,8 @@ final class PhoneVoice {
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-    private func open() async {
+    /// `retrying`: the first session failed to start, and this is the one quiet retry before saying so.
+    private func open(retrying: Bool = false) async {
         guard session == nil else { return }
         let generation = generation
         let granted = await AVAudioApplication.requestRecordPermission()
@@ -143,6 +144,18 @@ final class PhoneVoice {
         } catch {
             Self.log.error("live_start_failed \(error.localizedDescription, privacy: .public)")
             guard self.session === session else { return }
+            if !retrying {
+                self.session = nil
+                self.transport = nil
+                Task { _ = await session.close() }
+                try? await Task.sleep(for: .milliseconds(500))
+                guard generation == self.generation, self.session == nil else { return }
+                if hearing || latched {
+                    Self.log.notice("live_start_retry")
+                    return await open(retrying: true)
+                }
+            }
+            guard generation == self.generation else { return }
             end()
             self.error = "Remy's voice couldn't connect. Try again."
         }
@@ -220,7 +233,7 @@ final class PhoneVoice {
         - It's plain conversation or a fact you know. Answer it yourself.
 
         When you delegate, say at most two or three words first, like "On it." Then wait. Never say something is done before the backend's result arrives, and never guess the result.
-        When the backend's result arrives, say it in your own words, briefly. If it asks a question, ask it.
+        When the backend's result arrives, say it in your own words, briefly. Keep any "according to" it gives, naming the same site: that's where a fact came from. Never add a source it didn't give. If it asks a question, ask it.
 
         Interruption policy: stop speaking as soon as the person talks.
         """

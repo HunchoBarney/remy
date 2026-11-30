@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.ts";
 import { Ledger, type Sql } from "../src/ledger.ts";
-import { Meter, type MeterHost, type MeterSettings, type SidebandHandlers } from "../src/meter.ts";
+import { Meter, type MeterHost, type MeterSettings, type MeterState, type SidebandHandlers } from "../src/meter.ts";
 
 const START = Date.UTC(2026, 10, 20, 12, 0, 0);
 const INSTALL = "install-fixture";
@@ -23,23 +23,27 @@ const fixtures: [string, Fixture][] = readdirSync(dir).filter((file) => file.end
   .map((file) => [file, JSON.parse(readFileSync(new URL(file, dir), "utf8"))]);
 
 /** A meter on a fake clock and fake sideband, reporting to a real ledger on Node's SQLite. */
-function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"], settings: Partial<MeterSettings> = {}) {
+function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"], settings: Partial<MeterSettings> = {}, start = START) {
   const config = loadConfig({ OPENAI_API_KEY: "a", TYPESAFE_API_KEY: "b", ADMIN_TOKEN: "c", DEFAULT_TIER: "jarvis", ...vars });
   const db = new DatabaseSync(":memory:");
   const sql: Sql = { all: (query, ...params) => db.prepare(query).all(...params) as any };
   const ledger = new Ledger(sql, config.metering);
-  ledger.register({ installID: INSTALL, tokenHash: "hash", ipKey: "ip", limits: config.limits, now: START });
-  let clock = START;
+  ledger.register({ installID: INSTALL, tokenHash: "hash", ipKey: "ip", limits: config.limits, now: start });
+  let clock = start;
   let wake: number | null = null;
   const pending = [...attaches];
   const attachedAt: number[] = [];
   const reports: number[] = [];
   const sent: unknown[] = [];
   let socket: SidebandHandlers | null = null;
+  let saved: MeterState | undefined;
+  let reportFailure: "before" | "after" | undefined;
+  let endFailure: "before" | "after" | undefined;
+  let wakeFailure = false;
   const host: MeterHost = {
     now: () => clock,
     attach: async (handlers) => {
-      attachedAt.push(clock - START);
+      attachedAt.push(clock - start);
       const result = pending.shift() ?? "failed";
       if (result !== "ok") return result;
       socket = handlers;
@@ -50,22 +54,47 @@ function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"], set
     },
     report: async (usage) => {
       reports.push(usage.weightedSeconds);
-      return ledger.addLiveUsage({
+      const failure = reportFailure;
+      reportFailure = undefined;
+      if (failure === "before") throw new Error("report failed before commit");
+      const result = ledger.addLiveUsage({
         installID: INSTALL, sessionID: "live_fixture",
         globalDailyCents: vars.GLOBAL_DAILY_CENTS ? config.limits.globalDailyCents : undefined, ...usage,
       });
+      if (failure === "after") throw new Error("report acknowledgement lost");
+      return result;
     },
-    wakeAt: (at) => { wake = at; },
-    save: () => {},
+    wakeAt: (at) => {
+      if (wakeFailure) {
+        wakeFailure = false;
+        throw new Error("alarm write failed");
+      }
+      wake = at;
+    },
+    save: (state) => {
+      saved = structuredClone(state);
+      if (!state.done) return;
+      const failure = endFailure;
+      endFailure = undefined;
+      if (failure === "before") throw new Error("end failed before commit");
+      ledger.endLiveSession({
+        sessionID: "live_fixture",
+        unresolved: state.terminal?.unresolved ? {
+          installID: INSTALL, observedAt: state.terminal.observedAt ?? clock, recordedAt: clock,
+          seconds: state.billed.weighted, cents: state.billed.cents,
+        } : undefined,
+      });
+      if (failure === "after") throw new Error("end acknowledgement lost");
+    },
   };
-  const meter = new Meter({ ...config.metering, ...settings }, host);
+  let meter = new Meter({ ...config.metering, ...settings }, host);
   const advanceTo = async (at: number) => {
-    for (let i = 0; i < 10_000 && wake !== null && wake <= START + at; i++) {
+    for (let i = 0; i < 10_000 && wake !== null && wake <= start + at; i++) {
       clock = Math.max(clock, wake);
       wake = null;
       await meter.alarm();
     }
-    clock = Math.max(clock, START + at);
+    clock = Math.max(clock, start + at);
   };
   const step = async ({ at, event, drop }: Step) => {
     await advanceTo(at);
@@ -80,14 +109,34 @@ function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"], set
     await meter.idle();
   };
   return {
-    meter, ledger, sent, reports, attachedAt, pending, advanceTo, step,
+    get meter() { return meter; },
+    ledger, sent, reports, attachedAt, pending, advanceTo, step,
+    restart: () => {
+      socket = null;
+      meter = new Meter({ ...config.metering, ...settings }, host, structuredClone(saved));
+      return meter.start();
+    },
+    failReport: (when: "before" | "after") => { reportFailure = when; },
+    failEnd: (when: "before" | "after") => { endFailure = when; },
+    failWake: () => { wakeFailure = true; },
+    elapseWithoutWake: (at: number) => { clock = start + at; },
+    openSlots: () => db.prepare("SELECT slot FROM live_open").all().length,
+    unresolved: () => db.prepare("SELECT session_id, observed_at, seconds FROM unresolved_live").all(),
+    openWithHold: (sessionID = "live_fixture") => {
+      ledger.setTier({ installID: INSTALL, tier: "member" });
+      expect(ledger.admit({
+        tokenHash: "hash", route: "live", reserveCents: 10, limits: config.limits, now: clock, live: true,
+        slot: { id: sessionID, perInstall: 1, global: 1 },
+      })).toMatchObject({ installID: INSTALL });
+      ledger.openLiveSession({ slot: sessionID, sessionID });
+    },
     socket: () => socket,
-    wake: () => (wake === null ? null : wake - START),
+    wake: () => (wake === null ? null : wake - start),
     usage: (at: number, seconds: number, id = `u${seconds}`) =>
       step({ at, event: { type: "session.usage.updated", event_id: id, usage: { seconds } } }),
     event: (at: number, type: string, id: string) => step({ at, event: { type, event_id: id } }),
-    liveSeconds: () => ledger.liveStatus(INSTALL, START).liveSeconds,
-    cents: () => ledger.usage(START).globalCents,
+    liveSeconds: () => ledger.liveStatus(INSTALL, start).liveSeconds,
+    cents: () => ledger.usage(start).globalCents,
   };
 }
 
@@ -285,6 +334,179 @@ describe("billing", () => {
 });
 
 describe("reattaching", () => {
+  it("keeps a capped close pending through a dropped socket and a restart, then bills the final usage", async () => {
+    const r = rig({ TIERS: TINY, DEFAULT_TIER: "tiny" }, ["ok", "failed", "ok", "ok"]);
+    await r.meter.start();
+    await r.event(59_000, "session.paused", "p1");
+    await r.usage(60_000, 60);
+    expect(r.sent).toHaveLength(1);
+    await r.step({ at: 61_000, drop: true });
+    expect(r.meter.state.done).toBe(false);
+    await r.advanceTo(62_000);
+    expect(r.sent).toHaveLength(2);
+    await r.usage(63_000, 63);
+    expect(r.sent).toHaveLength(2);
+    await r.restart();
+    expect(r.sent).toHaveLength(3);
+    await r.step({ at: 64_000, event: { type: "session.closed", usage: { seconds: 64 } } });
+    expect(r.meter.state.done).toBe(true);
+    expect(r.liveSeconds()).toBe(64);
+    expect(r.wake()).toBeNull();
+  });
+
+  it("keeps the hold after sending a duration close and settles it when a reattach confirms the session is gone", async () => {
+    const r = rig({}, ["ok", "ok", "gone"], { maxSeconds: 30 });
+    r.openWithHold();
+    await r.meter.start();
+    await r.advanceTo(30_000);
+    expect(r.sent).toHaveLength(1);
+    expect(r.cents()).toBe(10);
+    await r.step({ at: 31_000, drop: true });
+    expect(r.sent).toHaveLength(2);
+    expect(r.cents()).toBe(10);
+    await r.step({ at: 32_000, drop: true });
+    expect(r.meter.state.done).toBe(false);
+    await r.advanceTo(33_000);
+    expect(r.meter.state.done).toBe(true);
+    expect(r.liveSeconds()).toBe(32);
+    expect(r.cents()).toBeCloseTo(32 * 5 / 60);
+    expect(r.unresolved()).toEqual([]);
+    expect(r.wake()).toBeNull();
+  });
+
+  it("backs off and bounds reconnects even when a close stays pending", async () => {
+    const r = rig({}, ["ok"], { maxSeconds: 30 });
+    r.openWithHold();
+    await r.meter.start();
+    await r.step({ at: 31_000, drop: true });
+    await r.advanceTo(30_000 + 86_400_000 - 1);
+    expect(r.meter.state.done).toBe(false);
+    expect(r.meter.state.closePending).toBe(true);
+    await r.advanceTo(30_000 + 86_400_000);
+    expect(r.meter.state.done).toBe(true);
+    expect(r.liveSeconds()).toBe(31);
+    expect(r.openSlots()).toBe(0);
+    expect(r.unresolved()).toEqual([{ session_id: "live_fixture", observed_at: START + 31_000, seconds: 31 }]);
+    expect(r.wake()).toBeNull();
+  });
+
+  it("latches a duration deadline while detached and backs off on repeated socket flaps", async () => {
+    const r = rig({}, ["ok", "failed", "ok", "ok", "ok", "gone"], { maxSeconds: 30 });
+    await r.meter.start();
+    await r.step({ at: 29_500, drop: true });
+    expect(r.wake()).toBe(30_000);
+    await r.advanceTo(30_000);
+    expect(r.meter.state.closePending).toBe(true);
+    expect(r.sent).toHaveLength(0);
+    await r.step({ at: 30_600, drop: true });
+    expect(r.wake()).toBe(32_600);
+    await r.step({ at: 32_700, drop: true });
+    expect(r.wake()).toBe(36_700);
+    await r.step({ at: 36_800, drop: true });
+    expect(r.wake()).toBe(44_800);
+    await r.advanceTo(44_800);
+    expect(r.sent).toHaveLength(3);
+    expect(r.attachedAt).toEqual([0, 29_500, 30_500, 32_600, 36_700, 44_800]);
+    expect(r.meter.state.done).toBe(true);
+  });
+
+  it("retries a close on a silent sideband and stops at the close deadline without guessing usage", async () => {
+    const r = rig({}, ["ok"], { maxSeconds: 30 });
+    r.openWithHold();
+    await r.meter.start();
+    await r.usage(15_000, 15);
+    await r.advanceTo(30_000);
+    expect(r.sent).toHaveLength(1);
+    await r.advanceTo(330_000);
+    expect(r.sent).toHaveLength(2);
+    await r.advanceTo(30_000 + 86_400_000);
+    expect(r.meter.state.done).toBe(true);
+    expect(r.liveSeconds()).toBe(15);
+    expect(r.openSlots()).toBe(0);
+    expect(r.unresolved()).toEqual([{ session_id: "live_fixture", observed_at: START + 15_000, seconds: 15 }]);
+  });
+
+  it.each(["before", "after"] as const)("books final usage at its cutoff with a UTC rollover after failure %s commit", async (when) => {
+    const start = Date.UTC(2026, 10, 30, 23, 59, 0);
+    const r = rig({}, ["ok"], {}, start);
+    r.openWithHold();
+    await r.meter.start();
+    await r.usage(30_000, 30);
+    r.failReport(when);
+    await r.step({ at: 59_000, event: { type: "session.closed", usage: { seconds: 59 } } });
+    await r.advanceTo(89_000);
+    expect(r.ledger.usage(start).globalCents).toBeCloseTo(59 * 5 / 60);
+    expect(r.ledger.usage(start + 89_000).globalCents).toBe(0);
+    expect(r.ledger.liveStatus(INSTALL, start).liveSeconds).toBe(59);
+    expect(r.ledger.liveStatus(INSTALL, start + 89_000).liveSeconds).toBe(0);
+  });
+
+  it("keeps an unresolved session's replay watermark after the age sweep when a ledger acknowledgement was lost", async () => {
+    const r = rig();
+    r.openWithHold();
+    await r.meter.start();
+    r.failReport("after");
+    await r.step({ at: 30_000, event: { type: "session.closed", usage: { seconds: 30 } } });
+    expect(r.cents()).toBe(2.5);
+    const later = 8 * 86_400_000;
+    r.elapseWithoutWake(later);
+    r.openWithHold("live_next");
+    r.ledger.addLiveUsage({ installID: INSTALL, sessionID: "live_next", weightedSeconds: 1, cents: 1, now: START + later });
+    expect(r.unresolved()).toEqual([{ session_id: "live_fixture", observed_at: START + 30_000, seconds: 30 }]);
+    await r.meter.alarm();
+    expect(r.reports).toEqual([30, 30]);
+    expect(r.cents()).toBe(2.5);
+    expect(r.liveSeconds()).toBe(31);
+    expect(r.unresolved()).toEqual([]);
+  });
+
+  it("surfaces an alarm-write failure and handles a subsequent invocation on the same queue", async () => {
+    const r = rig({}, ["ok"], { maxSeconds: 30 });
+    await r.meter.start();
+    r.failWake();
+    await expect(r.advanceTo(30_000)).rejects.toThrow("alarm write failed");
+    expect(r.wake()).toBeNull();
+    expect(r.meter.state.closePending).toBe(true);
+    await r.meter.alarm();
+    expect(r.wake()).toBe(330_000);
+    await r.event(31_000, "session.closed", "final");
+    expect(r.meter.state.done).toBe(true);
+    expect(r.wake()).toBeNull();
+  });
+
+  it.each(["before", "after"] as const)("retries persisted final usage after a ledger error %s report commit", async (when) => {
+    const r = rig();
+    r.openWithHold();
+    await r.meter.start();
+    r.failReport(when);
+    await r.step({ at: 30_000, event: { type: "session.closed", event_id: "final", usage: { seconds: 30 } } });
+    expect(r.meter.state.done).toBe(false);
+    expect(r.wake()).toBe(60_000);
+    expect(r.openSlots()).toBe(1);
+    if (when === "before") await r.advanceTo(60_000);
+    else await r.restart();
+    expect(r.reports).toEqual([30, 30]);
+    expect(r.liveSeconds()).toBe(30);
+    expect(r.cents()).toBe(2.5);
+    expect(r.openSlots()).toBe(0);
+    expect(r.wake()).toBeNull();
+  });
+
+  it.each(["before", "after"] as const)("retries hold cleanup after a ledger error %s close commit", async (when) => {
+    const r = rig();
+    r.openWithHold();
+    await r.meter.start();
+    r.failEnd(when);
+    await r.event(1_000, "session.closed", "final");
+    expect(r.wake()).toBe(31_000);
+    expect(r.openSlots()).toBe(when === "before" ? 1 : 0);
+    if (when === "before") await r.advanceTo(31_000);
+    else await r.restart();
+    expect(r.openSlots()).toBe(0);
+    expect(r.cents()).toBe(0);
+    expect(r.wake()).toBeNull();
+  });
+
   it("backs off on the injected clock and keeps trying until OpenAI says the session is gone", async () => {
     const r = rig({}, ["ok", ...Array<Attach>(9).fill("failed"), "gone"]);
     await r.meter.start();
