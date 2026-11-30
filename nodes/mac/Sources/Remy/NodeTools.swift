@@ -1600,6 +1600,7 @@ final class NodeTools {
             case .none: name = asked
             }
         }
+        if Self.namesRemy(name) { return .failed(Self.ownWindowRefusal) }
         if let why = CuaPolicy.neverReason(text: name) { return .failed(why) }
         if name.localizedCaseInsensitiveCompare("Mission Control") == .orderedSame { return await MissionControl.open() }
         if !background, MissionControl.isOpen, !(await MissionControl.close()) {
