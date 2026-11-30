@@ -166,7 +166,7 @@ export function RemyCharacter({ state = "idle", level = 0, size = 28, className,
         offsets[i].x.set(arm.dir[0] * reach)
         offsets[i].y.set(arm.dir[1] * reach)
       })
-      if (moving || listening.get() > 0 || waving.get() > 0) id = requestAnimationFrame(frame)
+      if (!reduce && (moving || listening.get() > 0 || waving.get() > 0)) id = requestAnimationFrame(frame)
     }
     id = requestAnimationFrame(frame)
     return () => cancelAnimationFrame(id)
