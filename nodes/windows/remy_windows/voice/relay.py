@@ -79,13 +79,16 @@ class InputRelay:
         with self._lock:
             self.sending = True
 
-    def stop(self) -> None:
+    def stop(self, *, clear_ring: bool = False) -> None:
         """Stops capturing and sending; the input track hears silence again."""
         with self._lock:
             self.capturing = False
             self.sending = False
             self._queue = np.zeros(0, dtype=np.float32)
             self._head = 0
+            if clear_ring:
+                self._ring = np.zeros(0, dtype=np.float32)
+                self._ring_end = 0.0
 
     @property
     def behind(self) -> float:

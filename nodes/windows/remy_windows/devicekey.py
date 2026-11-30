@@ -47,6 +47,7 @@ SIGNED_OUT = "This PC was signed out of Remy. Sign in again with a new code."
 LOST = ("This PC's Remy security key is gone (the TPM was cleared, or this is a new PC or Windows user). "
         "Sign in to Remy again with a new code.")
 RELINK = "relink_required"
+REDEEM_UNSUPPORTED = "This brain doesn't accept device keys yet."
 
 
 class DeviceKeyError(Exception):
@@ -54,6 +55,14 @@ class DeviceKeyError(Exception):
 
 
 class Retryable(DeviceKeyError):
+    pass
+
+
+class RetryableBeforeRedeem(Retryable):
+    pass
+
+
+class RedeemUncertain(DeviceKeyError):
     pass
 
 
@@ -244,36 +253,37 @@ def redeem(base: str, token: str, code: str, key: DeviceKey, http: Http = brain_
     if renew:
         key.renew()
     install = sha256_hex(token)
-    for attempt in range(2):
-        if stopped():
-            raise RedeemCancelled
+    if stopped():
+        raise RedeemCancelled
+    try:
         nonce = challenge(base, token, http)
-        if stopped():
-            raise RedeemCancelled
-        if nonce is None:
-            raise DeviceKeyError("This brain doesn't accept device keys yet.")
-        payload: dict[str, Any] = {"code": code, **({"device": device} if device else {})}
-        headers = key.headers("redeem", nonce, install)
-        if stopped():
-            raise RedeemCancelled
-        status, body = http("POST", f"{base}/v1/account/redeem", token, payload, headers)
-        if stopped():
-            raise RedeemCancelled
-        if status == 202:
-            return {**body, "waiting": True}
-        if status == 200:
-            log.info("redeemed; device key %s", body.get("device_key", "not registered"))
-            return body
-        error = str(body.get("error", f"HTTP {status}"))
-        log.warning("redeem refused: %s %s", status, error)
-        if error == "device_proof_invalid" and attempt == 0:
-            continue
-        if error in ("device_proof_invalid", "device_proof_required", "device_key_required"):
-            raise KeyLost(LOST)
-        if status in (500, 502, 503, 504):
-            raise Retryable(error)
-        raise DeviceKeyError(error)
-    raise KeyLost(LOST)
+    except Retryable as error:
+        raise RetryableBeforeRedeem from error
+    if stopped():
+        raise RedeemCancelled
+    if nonce is None:
+        raise DeviceKeyError(REDEEM_UNSUPPORTED)
+    payload: dict[str, Any] = {"code": code, **({"device": device} if device else {})}
+    headers = key.headers("redeem", nonce, install)
+    if stopped():
+        raise RedeemCancelled
+    status, body = http("POST", f"{base}/v1/account/redeem", token, payload, headers)
+    if stopped():
+        raise RedeemCancelled
+    if status == 202:
+        return {**body, "waiting": True}
+    if status == 200:
+        log.info("redeemed; device key %s", body.get("device_key", "not registered"))
+        return body
+    error = str(body.get("error", f"HTTP {status}"))
+    log.warning("redeem refused: HTTP %s", status)
+    if error == "device_proof_invalid":
+        raise RedeemUncertain
+    if error in ("device_proof_required", "device_key_required"):
+        raise KeyLost(LOST)
+    if status in (500, 502, 503, 504):
+        raise Retryable(error)
+    raise DeviceKeyError(error)
 
 
 def relink(key: DeviceKey, store) -> None:

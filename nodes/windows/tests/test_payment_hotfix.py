@@ -17,13 +17,14 @@ def test_local_payment_never_opens_a_tap_prompt(label, dialog):
         async with session("yes", desktop) as (brain, _, surface, _):
             result = await brain.run_call("computer", CLICK)
             assert result["ok"] is False and result["error"] == "declined"
+            assert result["code"] == "payment_approval_unavailable"
             assert not desktop.actions and not surface.asked and not brain.messages("asking")
             assert any("Windows Hello" in notice for notice in surface.notices)
     run(body())
 
 
-@pytest.mark.parametrize("label,kind", [("", "pay"), ("Send", "send"), ("Grant", "other")])
-def test_unnamed_and_ordinary_local_consent_keep_their_tap_policy(label, kind):
+@pytest.mark.parametrize("label,kind", [("Send", "send"), ("Grant", "other")])
+def test_ordinary_local_consent_keeps_its_tap_policy(label, kind):
     async def body():
         desktop = FakeDesktop()
         desktop.label = label
@@ -34,6 +35,17 @@ def test_unnamed_and_ordinary_local_consent_keep_their_tap_policy(label, kind):
                 assert (await brain.result(call))["ok"] is (tap == "yes")
                 assert len(surface.asked) == 1 and not surface.notices
                 assert bool(desktop.actions) is (tap == "yes")
+    run(body())
+
+
+def test_an_unidentified_control_does_not_display_a_payment_or_tap_prompt():
+    async def body():
+        desktop = FakeDesktop()
+        desktop.label = ""
+        async with session("yes", desktop) as (brain, _, surface, _):
+            result = await brain.run_call("computer", CLICK)
+            assert not result["ok"] and result["code"] == "unresolved_action"
+            assert not desktop.actions and not surface.asked and not surface.notices and not brain.messages("asking")
     run(body())
 
 

@@ -117,9 +117,9 @@ THINKING = "session.thinking.append"
 COMMENTARY = "session.commentary.append"
 
 
-def append(kind: str, content: str, delegation_id: str | None) -> str:
+def append(kind: str, content: str, delegation_id: str | None, *, event_id: str | None = None) -> str:
     """delegation_id is present even when null, as the API requires."""
-    return json.dumps({"type": kind, "event_id": "remy_" + uuid.uuid4().hex, "content": content,
+    return json.dumps({"type": kind, "event_id": event_id or ("remy_" + uuid.uuid4().hex), "content": content,
                        "delegation_id": delegation_id}, sort_keys=True)
 
 
@@ -148,6 +148,10 @@ class LiveBrokerError(Exception):
     def __init__(self, status: int, code: str | None, message: str):
         super().__init__(message)
         self.status, self.code = status, code
+
+
+class LiveOfferError(ConnectionError):
+    pass
 
 
 def read_answer(status: int, body: bytes) -> tuple[str, str]:
@@ -223,7 +227,7 @@ class Transport(Protocol):
     def send(self, message: str) -> None: ...
     async def incoming(self) -> str | None:
         """The next data-channel message, or None once the connection ended."""
-    def close(self) -> None: ...
+    def close(self) -> asyncio.Task | None: ...
 
 
 @dataclass
@@ -249,6 +253,7 @@ class LiveSession:
         self._started: asyncio.Future | None = None
         self._ended: asyncio.Future | None = None
         self._pump: asyncio.Task | None = None
+        self._transport_close: asyncio.Task | None = None
         self.ending: Ending | None = None
 
     def prepare(self) -> None:
@@ -272,7 +277,10 @@ class LiveSession:
 
         try:
             offering, self._offering = self._offering or asyncio.ensure_future(self.transport.offer()), None
-            offer = await offering
+            try:
+                offer = await asyncio.wait_for(offering, min(timeout, 2))
+            except (TimeoutError, ConnectionError, OSError) as error:
+                raise LiveOfferError("Could not prepare the local voice connection.") from error
             self._still_connecting()
             step("offer")
             self.session_id, answer = await self.broker.create(offer, self.config)
@@ -296,39 +304,47 @@ class LiveSession:
         if self.phase != "connecting":
             raise ConnectionError("The voice session ended before it started.")
 
-    def send(self, message: str) -> None:
+    def send(self, message: str) -> bool:
         """Dropped once the session isn't running."""
         if self.phase not in ("standby", "active"):
-            return
+            return False
         try:
             self.transport.send(message)
         except Exception as error:
             log.info("live_append_failed %s", type(error).__name__)
+            return False
+        return True
 
-    async def close(self, timeout: float = 5) -> Ending:
-        if self.ending:
-            return self.ending
-        if self.phase in ("idle", "connecting"):
-            if self._offering:
-                self._offering.cancel()
-            self._end(Ending("close_requested", None))
-            return self.ending
+    async def close(self, timeout: float = 1) -> Ending:
         if self.phase in ("standby", "active"):
             try:
                 self.transport.send(close_event())
             except Exception:
                 self._end(Ending("close_requested", None))
-                return self.ending
-            self.phase = "closing"
-        try:
-            return await asyncio.wait_for(asyncio.shield(self._ended), timeout)
-        except asyncio.TimeoutError:
+            else:
+                self.phase = "closing"
+        if self.phase == "closing":
+            try:
+                await asyncio.wait_for(asyncio.shield(self._ended), timeout)
+            except TimeoutError:
+                pass
+            finally:
+                self._end(Ending("close_requested", None))
+        if not self.ending:
+            if self._offering:
+                self._offering.cancel()
             self._end(Ending("close_requested", None))
-            return self.ending
+        if self._transport_close is not None:
+            await asyncio.wait_for(asyncio.shield(self._transport_close), timeout)
+        return self.ending
 
     async def _receive(self) -> None:
         while True:
-            raw = await self.transport.incoming()
+            try:
+                raw = await self.transport.incoming()
+            except Exception as error:
+                log.info("live_transport_failed %s", type(error).__name__)
+                raw = None
             if raw is None:
                 log.info("live_transport_closed")
                 self._end(Ending("connection_lost", None))
@@ -367,7 +383,7 @@ class LiveSession:
         if self._started and not self._started.done():
             self._started.set_exception(ConnectionError("The voice session ended before it started."))
             self._started.exception()
-        self.transport.close()
+        self._transport_close = self.transport.close()
         if self._pump and self._pump is not asyncio.current_task():
             self._pump.cancel()
         if self._ended and not self._ended.done():

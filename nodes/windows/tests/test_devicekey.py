@@ -87,7 +87,7 @@ def test_a_wrong_code_registers_nothing():
     assert brain.keys == {}
 
 
-def test_redeem_retries_a_refused_proof_once_with_a_new_challenge():
+def test_redeem_does_not_replay_a_refused_proof():
     brain = DeviceBrain()
     real = brain.http
     spoiled = []
@@ -98,18 +98,19 @@ def test_redeem_retries_a_refused_proof_once_with_a_new_challenge():
             brain.nonces.clear()
         return real(method, url, token, body, headers)
 
-    assert devicekey.redeem("https://brain", TOKEN, "GOOD-CODE", new_key(), http)["device_key"] == "registered"
-    assert brain.challenges == 2 and [ok for _, ok in brain.proofs] == [False, True]
+    with pytest.raises(devicekey.RedeemUncertain):
+        devicekey.redeem("https://brain", TOKEN, "GOOD-CODE", new_key(), http)
+    assert brain.challenges == 1 and brain.proofs == [("redeem", False)] and not brain.keys
 
 
-def test_redeem_with_another_key_registered_is_a_lost_key_after_one_retry():
+def test_redeem_with_another_key_registered_preserves_it_without_replay():
     brain = DeviceBrain()
     other = new_key()
     other.renew()
     brain.keys[INSTALL] = other.public_key()
-    with pytest.raises(KeyLost, match="Sign in to Remy again"):
+    with pytest.raises(devicekey.RedeemUncertain):
         devicekey.redeem("https://brain", TOKEN, "GOOD-CODE", new_key(), brain.http)
-    assert brain.challenges == 2 and len(brain.redeems) == 2
+    assert brain.challenges == 1 and len(brain.redeems) == 1 and brain.keys[INSTALL] == other.public_key()
 
 
 def test_no_tpm_fails_clearly_with_no_software_fallback():
