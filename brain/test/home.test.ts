@@ -279,3 +279,37 @@ test("KAR-381: a sign-in Remy opened mid-request finishes that request once it l
   assert.equal(stored.has("appsResume"), false);
 });
 
+
+test("KAR-381: a sign-in that lands while he's mid-request or has a question waiting doesn't cut in with the old request", async () => {
+  const stored = new Map<string, unknown>();
+  const sockets = [{ deserializeAttachment: () => ({ conn: "c1", home: "owner", node: "n1" }), send() {} }];
+  const ctx = {
+    storage: {
+      sql: memorySql(),
+      get: async (key: string) => structuredClone(stored.get(key)),
+      put: async (key: string, value: unknown) => { stored.set(key, structuredClone(value)); },
+      delete: async (key: string) => stored.delete(key),
+    },
+    getWebSockets: () => sockets,
+    waitUntil: () => {},
+  };
+  const home = new Home(ctx as never, {} as never) as any;
+  home.apps = async () => ({ list: async () => [{ slug: "notion", name: "Notion", status: "connected" }] });
+  const ran: unknown[] = [];
+  home.answer = async (...args: unknown[]) => { ran.push(args); };
+  stored.set("appsKey", "k");
+  const resume = () => stored.set("appsResume", { slug: "notion", request: "summarise my Notion pages", conn: "c1", at: Date.now() });
+  resume();
+  home.runs.set("r1", { from: "c1" });
+  await home.appsConnected("k");
+  assert.equal(ran.length, 0, "his current run on that connection isn't replaced");
+  assert.equal(stored.has("appsResume"), false);
+  home.runs.clear();
+  resume();
+  home.pendingNode = "n1";
+  home.pending = "send the email?";
+  home.pendingConfirm = { id: "q1", at: Date.now() };
+  await home.appsConnected("k");
+  assert.equal(ran.length, 0, "the question waiting for his yes isn't answered no by the re-run");
+  assert.equal(home.pendingConfirm?.id, "q1");
+});

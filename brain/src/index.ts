@@ -295,12 +295,12 @@ const SIGN_OUT_RETRY_MS = 60 * 1000;
 const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
 const DRAFTS_AT_ONCE = 10;
-/** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
 /** A request waiting on an app's sign-in, and the connection it came from. */
 interface Resume { slug: string; request: string; conn: string; at: number }
 const RESUME = "appsResume";
 /** A sign-in that lands later than this doesn't run the request again: he has likely moved on. */
 const RESUME_MS = 15 * 60 * 1000;
+/** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
 const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -895,6 +895,9 @@ export class Home extends DurableObject<Env> {
     await this.ctx.storage.delete(RESUME);
     const ws = this.socketOf(resume.conn);
     if (!ws || Date.now() - resume.at > RESUME_MS) return;
+    const busy = [...this.runs.values()].some((run) => run.from === resume.conn)
+      || (this.pendingNode === attached(ws).node && (this.pending !== undefined || this.pendingAction !== undefined || this.pendingConfirm !== undefined));
+    if (busy) return void console.log(JSON.stringify({ event: "apps_resume_dropped", reason: "busy" }));
     console.log(JSON.stringify({ event: "apps_resumed", app: resume.slug }));
     this.ctx.waitUntil(this.answer(ws, crypto.randomUUID(), resume.request, [], "typed"));
   }
