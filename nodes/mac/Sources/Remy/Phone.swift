@@ -197,6 +197,8 @@ enum PhoneSafety {
         (#/(?i)\b(?:delete|erase|are you sure)\b/#, "a delete"),
         (#/(?i)\b(?:new post|share to|caption|publish)\b/#, "a post"),
     ]
+    /// The buttons of a real sign-in approval, which chat text that reads like one doesn't have.
+    static let approvalControl = #/(?i)^(allow|don['’]?t allow|deny|approve|it['’]?s me|not me|this wasn['’]?t me|yes,? it['’]?s me|no,? it['’]?s not me)$/#
     /// A compose box's placeholder ("iMessage", Slack's "Message #general",
     /// "Signal message"), where an unlabeled button near the bottom right is Send.
     static let compose = #/(?i)^(imessage|text message|rcs message|signal message|message|message( .+|…|\.\.\.)|type a message|(add a comment|write a (message|reply|comment)|send a message|reply)( .+|…|\.\.\.)?)$/#
@@ -251,25 +253,29 @@ enum PhoneSafety {
     /// unlabeled spot) at point in a capture of size; "type" and "submit"
     /// are typing and pressing Return. drafted means text was typed into a
     /// message and not sent yet, so Return or a tap in the Send corner asks
-    /// whatever the screen shows. The status bar (the top 7%) never counts,
-    /// so the question stays the same from one look to the next.
-    static func question(action: String, label: String?, point: CGPoint?, size: CGSize, screen: [PhoneText], app: String?, drafted: Bool = false) -> String? {
+    /// whatever the screen shows; draftedElsewhere means that draft was typed
+    /// in another app, so this screen isn't its composer. In a composer, a
+    /// Send-only control or Return ignores what the chat says, and sign-in
+    /// text counts only beside an approval button. The status bar (the top
+    /// 7%) never counts, so the question stays the same from one look to the next.
+    static func question(action: String, label: String?, point: CGPoint?, size: CGSize, screen: [PhoneText], app: String?, drafted: Bool = false, draftedElsewhere: Bool = false) -> String? {
         let place = app.map { " in \($0)" } ?? ""
         let body = screen.filter { $0.box.minY > size.height * 0.07 }
         let context = contexts.first { context in body.contains { $0.text.contains(context.pattern) } }?.about
-        let approval = context == "a sign-in approval"
-        let target = label.map { "“" + $0 + "”" } ?? "the unlabeled button"
         let composing = composing(body)
+        let composer = composing || (drafted && !draftedElsewhere)
+        let approval = context == "a sign-in approval" && (!composer || body.contains { $0.text.contains(approvalControl) })
+        let target = label.map { "“" + $0 + "”" } ?? "the unlabeled button"
         switch action {
         case "type":
             return approval ? "Type that on your iPhone\(place), on a sign-in approval?" : nil
         case "submit":
-            if let context, !(composing || drafted) || approval { return "Press Return on your iPhone\(place), on a screen showing \(context)?" }
+            if let context, !composer || approval { return "Press Return on your iPhone\(place), on a screen showing \(context)?" }
             return composing || drafted ? "Press Return to send what's typed on your iPhone\(place)?" : nil
         default:
             if let label, label.contains(consequential) {
                 let named = Consequence.all(control: label)
-                let shown = (composing || drafted) && !named.isEmpty && named.isSubset(of: [.send, .call]) ? nil : context
+                let shown = composer && !named.isEmpty && named.isSubset(of: [.send, .call]) ? nil : context
                 return "Tap \(target) on your iPhone\(place)" + (shown.map { ", on a screen showing \($0)" } ?? "") + "?"
             }
             if approval { return "Tap \(target) on your iPhone\(place), on a sign-in approval?" }
@@ -315,6 +321,8 @@ final class Phone {
     /// Text was typed into a message and hasn't been sent. Leaving the app
     /// keeps the draft on the phone, so this holds until Return or Send runs.
     fileprivate var draft = false
+    /// The app the draft was typed in.
+    fileprivate var draftApp: String?
     /// What a typing step typed before asking to press Return. The yes
     /// repeats that step, which must not type it twice.
     fileprivate var held: String?
@@ -500,11 +508,12 @@ private struct Step {
             try await typeKeys(text)
             await hands.pause(ms: 700)
             now = try await phone.look(pid, window, hands, input: false)
-            if PhoneSafety.drafting(text, before: shot.texts, after: now.texts, size: now.size) { phone.draft = true }
+            if PhoneSafety.drafting(text, before: shot.texts, after: now.texts, size: now.size) { (phone.draft, phone.draftApp) = (true, phone.app) }
         }
         if submit {
             if launch, let blocked = now.texts.lazy.compactMap({ settings.blockedName($0.text) }).first { return returnBlocked(blocked) }
-            if let question = PhoneSafety.question(action: "submit", label: nil, point: nil, size: now.size, screen: now.texts, app: phone.app, drafted: phone.draft) {
+            if let question = PhoneSafety.question(action: "submit", label: nil, point: nil, size: now.size, screen: now.texts, app: phone.app,
+                                                   drafted: phone.draft, draftedElsewhere: phone.draft && phone.draftApp != phone.app) {
                 if let stop = confirm(question) {
                     if !text.isEmpty { phone.held = text }
                     return stop
@@ -612,7 +621,8 @@ private struct Step {
             return .failed("Refused: that spot on the Home Screen has no app name under it (the Dock or a widget), so I can't tell it isn't a blocked app. Open apps with phone_open instead.")
         }
         if let handoff = PhoneSafety.handoff(label) { return .failed(handoff) }
-        guard let question = PhoneSafety.question(action: action, label: label, point: point, size: shot.size, screen: shot.texts, app: phone.app, drafted: phone.draft) else { return nil }
+        guard let question = PhoneSafety.question(action: action, label: label, point: point, size: shot.size, screen: shot.texts, app: phone.app,
+                                                  drafted: phone.draft, draftedElsewhere: phone.draft && phone.draftApp != phone.app) else { return nil }
         return confirm(question)
     }
 

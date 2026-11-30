@@ -42,7 +42,7 @@ enum Addressed {
             let earlier = before.filter { $0.startMs < lead.startMs }.map(\.text).joined()
             let said = earlier.trimmingCharacters(in: trim).lowercased()
             let refused: Set<String> = ["don't", "don\u{2019}t", "dont", "not", "never", "no", "stop", "avoid", "without"]
-            if Self.joinableVerbs.contains(verb), refused.isDisjoint(with: said.split(whereSeparator: \.isWhitespace).suffix(3).map(String.init)) {
+            if Self.joinableVerbs.contains(verb), refused.isDisjoint(with: said.split(whereSeparator: \.isWhitespace).suffix(3).map { $0.trimmingCharacters(in: trim) }) {
                 log.notice("addressed_joined_verb \(verb, privacy: .public)")
                 aside = earlier
                 request = lead.text.trimmingCharacters(in: .whitespacesAndNewlines) + " " + request.trimmingCharacters(in: .whitespacesAndNewlines)

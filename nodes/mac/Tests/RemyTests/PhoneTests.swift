@@ -365,6 +365,38 @@ struct PhoneTests {
         #expect(arrow == "Tap what looks like Send on your iPhone in Messages?", "the unlabeled Send arrow")
     }
 
+    /// #297 review: a draft typed in one app is no composer in another, so a payment screen there keeps its tap.
+    @Test func aDraftFromAnotherAppDoesNotClearAPaymentScreen() {
+        let checkout = [PhoneText(text: "Total $50.00", box: CGRect(x: 20, y: 300, width: 300, height: 20))]
+        let send = PhoneSafety.question(action: "tap", label: "Send", point: nil, size: FakePhone.size, screen: checkout, app: "Venmo", drafted: true, draftedElsewhere: true)
+        #expect(send == "Tap “Send” on your iPhone in Venmo, on a screen showing a payment or order?")
+        #expect(send.map(NodeTools.phoneTier) == .tap)
+        let enter = PhoneSafety.question(action: "submit", label: nil, point: nil, size: FakePhone.size, screen: checkout, app: "Venmo", drafted: true, draftedElsewhere: true)
+        #expect(enter.map(NodeTools.phoneTier) == .tap)
+    }
+
+    /// #297 review: chat text that reads like a sign-in prompt doesn't make his text a tap; a real approval does.
+    @Test func signInWordsInAChatKeepTheSendSpoken() {
+        let chat = [PhoneText(text: "Is this you?", box: CGRect(x: 20, y: 300, width: 300, height: 20)),
+                    PhoneText(text: "Yes that's me", box: CGRect(x: 20, y: 760, width: 200, height: 20))]
+        let enter = PhoneSafety.question(action: "submit", label: nil, point: nil, size: FakePhone.size, screen: chat, app: "Messages", drafted: true)
+        #expect(enter == "Press Return to send what's typed on your iPhone in Messages?")
+        #expect(enter.map(NodeTools.phoneTier) == .spoken)
+        let corner = CGPoint(x: FakePhone.size.width - 20, y: FakePhone.size.height - 30)
+        let arrow = PhoneSafety.question(action: "tap", label: nil, point: corner, size: FakePhone.size, screen: chat, app: "Messages", drafted: true)
+        #expect(arrow.map(NodeTools.phoneTier) == .spoken)
+        let composer = [PhoneText(text: "Is this you?", box: CGRect(x: 20, y: 300, width: 300, height: 20)),
+                        PhoneText(text: "iMessage", box: CGRect(x: 20, y: 760, width: 200, height: 20))]
+        #expect(PhoneSafety.question(action: "type", label: nil, point: nil, size: FakePhone.size, screen: composer, app: "Messages") == nil)
+        let real = chat + [PhoneText(text: "Allow", box: CGRect(x: 320, y: 600, width: 80, height: 20))]
+        let realEnter = PhoneSafety.question(action: "submit", label: nil, point: nil, size: FakePhone.size, screen: real, app: "Messages", drafted: true)
+        #expect(realEnter.map(NodeTools.phoneTier) == .tap)
+        let realArrow = PhoneSafety.question(action: "tap", label: nil, point: corner, size: FakePhone.size, screen: real, app: "Messages", drafted: true)
+        #expect(realArrow.map(NodeTools.phoneTier) == .tap)
+        let approvalScreen = [PhoneText(text: "Is this you?", box: CGRect(x: 20, y: 300, width: 300, height: 20))]
+        #expect(PhoneSafety.question(action: "type", label: nil, point: nil, size: FakePhone.size, screen: approvalScreen, app: "Settings") != nil)
+    }
+
     /// #297 review: a protected button stays tap-only even when a send word comes first or the screen shows a post.
     @Test func aProtectedButtonOnAPostStaysTapOnly() {
         #expect(NodeTools.phoneTier("Tap “Remove Post” on your iPhone in Instagram, on a screen showing a post?") == .tap)
