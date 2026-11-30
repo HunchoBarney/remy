@@ -549,13 +549,11 @@ export class Feed {
   /** Reads still running, so a refresh joins one instead of paying for another. */
   private readonly reading = new Map<string, Promise<AppRead>>();
   /** Apps whose last read failed, so a proactive check doesn't take their empty read for "nothing waiting". */
-  private readonly failed = new Set<string>();
-
   /**
    * The feed across `apps` (the connected ones), newest first, within FEED_WAIT_MS unless `patient`; apps still reading or incomplete are in `partial`.
    * With `extract`, a fresh read also finds his promises in what he sent.
    */
-  async get(apps: string[], run: Execute, kinds?: string[], timeZone = "UTC", patient = false, extract?: Extract, gmail?: readonly GmailFeedAccount[]): Promise<{ items: FeedItem[]; partial: string[] }> {
+  async get(apps: string[], run: Execute, kinds?: string[], timeZone = "UTC", patient = false, extract?: Extract, gmail?: readonly GmailFeedAccount[]): Promise<{ items: FeedItem[]; partial: string[]; failed: string[] }> {
     const now = this.now();
     const fed = apps.filter((app) => SOURCES[app]).flatMap<{ app: string; account?: GmailFeedAccount }>((app) =>
       app === "gmail" && gmail ? gmail.map((account) => ({ app, account })) : [{ app }]);
@@ -573,7 +571,15 @@ export class Feed {
         const maybeSent = unsure.has(item.id) || (old && (unsure.get(old) ?? -Infinity) > now - UNSURE_AGE);
         return { ...item, ...(reason ? { why: reason } : {}), ...(draft && draft.at === item.at ? { draft: draft.draft } : {}), ...(maybeSent ? { maybe_sent: true } : {}) };
       });
-    return { items: arrange(items, now, timeZone), partial: [...new Set(fed.filter((_, i) => !Array.isArray(results[i])).map(({ app }) => app))] };
+    const partial = new Set<string>();
+    const failed = new Set<string>();
+    for (const [i, { app }] of fed.entries()) {
+      const result = results[i];
+      if (Array.isArray(result)) continue;
+      partial.add(app);
+      if (result) failed.add(app);
+    }
+    return { items: arrange(items, now, timeZone), partial: [...partial], failed: [...failed] };
   }
 
   /**
@@ -597,12 +603,6 @@ export class Feed {
     return { ...base, ...found };
   }
 
-  /** Whether `app`'s last read failed, so its empty list says nothing about what's waiting. */
-  readFailed(app: string): boolean {
-    const key = feedKey(app);
-    return [...this.failed].some((failed) => failed === key || failed.startsWith(key + ":"));
-  }
-
   /** One app's items from the cache, or a fresh read; undefined if the read is still running at FEED_WAIT_MS. */
   private async read(app: string, run: Execute, now: number, timeZone: string, patient = false, extract?: Extract, account?: GmailFeedAccount): Promise<AppRead | undefined> {
     const key = feedKey(app, account?.key);
@@ -610,10 +610,7 @@ export class Feed {
     if (cached && now - Number(cached.at) < FEED_CACHE_MS) {
       const found = JSON.parse(String(cached.value)) as AppRead;
       if (Array.isArray(found)) return found;
-      if (now - Number(cached.at) < FEED_RETRY_MS) {
-        this.failed.add(key);
-        return found;
-      }
+      if (now - Number(cached.at) < FEED_RETRY_MS) return found;
     }
     const running = this.reading.get(key);
     if (running) return patient ? running : Promise.race([running, new Promise<undefined>((resolve) => setTimeout(resolve, this.wait))]);
@@ -632,14 +629,11 @@ export class Feed {
       const complete = Array.isArray(found);
       const result = complete ? items : { items };
       this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, complete ? now : this.now(), JSON.stringify(result));
-      if (complete) this.failed.delete(key);
-      else this.failed.add(key);
       console.log(JSON.stringify({ event: "feed_read", app, items: items.length, no_snippet: items.filter((item) => !item.snippet).length,
         direct: items.filter((item) => item.title === "Direct message").length, promised: items.filter((item) => item.kind === "promised").length }));
       return result;
     }, (error) => {
       console.error(JSON.stringify({ event: "feed_failed", app, error: error instanceof Error ? error.name : "error" }));
-      this.failed.add(key);
       const failed = { items: [] };
       this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, this.now(), JSON.stringify(failed));
       return failed;
@@ -733,11 +727,7 @@ export class Feed {
     if (app) {
       const key = feedKey(app);
       this.sql.exec("DELETE FROM feed_cache WHERE key = ? OR key LIKE ? OR key LIKE ?", key, key + ":%", `${app}:%`);
-      for (const failed of this.failed) if (failed === key || failed.startsWith(key + ":")) this.failed.delete(failed);
-    } else {
-      this.sql.exec("DELETE FROM feed_cache");
-      this.failed.clear();
-    }
+    } else this.sql.exec("DELETE FROM feed_cache");
   }
 }
 

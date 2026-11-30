@@ -1958,11 +1958,7 @@ export class Home extends DurableObject<Env> {
         return send({ type: "apps", id: message.id, apps: apps ? await apps.list() : [] });
       }
       case "feed.get": {
-        const feed = await this.feedNow(home, timeZone, message.kinds);
-        if (!feed.items.length && feed.partial?.length) {
-          const names = feed.partial.map((app) => APP_NAMES[app] ?? app).join(", ");
-          return send({ type: "error", id: message.id, error: `Couldn't check ${names}. Try again.` });
-        }
+        const feed = await this.feedNow(home, timeZone, message.kinds, true);
         send({ type: "feed", id: message.id, ...feed });
         const waiting = (feed.items as FeedItem[]).filter((item) => (item.kind === "waiting" || item.kind === "promised") && !item.draft).map((item) => this.feed.item(item.id))
           .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply));
@@ -2892,10 +2888,14 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The feed for this home's connected apps, from each app's cached read where it's fresh. */
-  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[]): Promise<{ items: unknown[]; at: number; partial?: string[] }> {
+  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false): Promise<{ items: unknown[]; at: number; partial?: string[] }> {
     const { apps, run, gmail } = await this.cloudReads(home);
     if (!run) return { items: [], at: Date.now() };
-    const { items, partial } = await this.feed.get(apps, run, kinds, timeZone, false, this.promiseReader(home), gmail);
+    const { items, partial, failed } = await this.feed.get(apps, run, kinds, timeZone, false, this.promiseReader(home), gmail);
+    if (reportFailure && !items.length && failed.length) {
+      const names = failed.map((app) => APP_NAMES[app] ?? app).join(", ");
+      throw new Refusal(`Couldn't check ${names}. Try again.`);
+    }
     return { items, at: Date.now(), ...(partial.length ? { partial } : {}) };
   }
 

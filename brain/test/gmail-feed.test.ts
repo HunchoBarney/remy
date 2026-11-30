@@ -105,18 +105,19 @@ test("Gmail keeps verified replies available and retries a transient metadata fa
   const seen = await first.get(["gmail"], run, undefined, "UTC", true);
   assert.deepEqual(seen.items.map((item) => item.id), ["gmail:clear"]);
   assert.deepEqual(seen.partial, ["gmail"]);
-  assert.equal(first.readFailed("gmail"), true);
+  assert.deepEqual(seen.failed, ["gmail"]);
   assert.ok(first.item("gmail:clear"));
   assert.equal(first.item("gmail:retry"), undefined);
 
   const woken = feed();
-  assert.deepEqual((await woken.get(["gmail"], run, undefined, "UTC", true)).partial, ["gmail"]);
-  assert.equal(woken.readFailed("gmail"), true);
+  const cached = await woken.get(["gmail"], run, undefined, "UTC", true);
+  assert.deepEqual(cached.partial, ["gmail"]);
+  assert.deepEqual(cached.failed, ["gmail"]);
   assert.equal(attempts, 1);
   now += 60_000;
   const recovered = await woken.get(["gmail"], run, undefined, "UTC", true);
   assert.deepEqual(recovered.items.map((item) => item.id), ["gmail:clear", "gmail:retry"]);
   assert.deepEqual(recovered.partial, []);
-  assert.equal(woken.readFailed("gmail"), false);
+  assert.deepEqual(recovered.failed, []);
   assert.equal(attempts, 2);
 });

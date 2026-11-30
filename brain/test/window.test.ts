@@ -123,7 +123,7 @@ test("an app's read is reused for an hour, a slow app comes back as partial, and
   feed.hide("gmail:m1");
   now += 10 * DAY;
   const slow = (tool: string) => new Promise((resolve) => setTimeout(() => resolve(DATA[tool]), 60));
-  assert.deepEqual(await feed.get(["gmail", "github"], slow), { items: [], partial: ["gmail", "github"] });
+  assert.deepEqual(await feed.get(["gmail", "github"], slow), { items: [], partial: ["gmail", "github"], failed: [] });
   await Promise.all(pending);
   assert.deepEqual((await feed.get(["gmail", "github"], slow)).items.map((item) => item.id), ["github:7"]);
   now += HOUR;
@@ -3243,7 +3243,7 @@ test("KAR-381: a task's buttons send a reference, so its synced title reaches th
 });
 
 
-function homeReadProvider(read: (tool: string, args: Record<string, unknown>, account?: string) => Response) {
+function homeReadProvider(read: (tool: string, args: Record<string, unknown>, account?: string) => Response | Promise<Response>) {
   const original = globalThis.fetch;
   const calls: { tool: string; account?: string }[] = [];
   const account = (id: string, slug: string, status = "ACTIVE", user_id = "owner", is_disabled = false) =>
@@ -3347,6 +3347,28 @@ test("an empty Home feed and calendar show read errors rather than claiming ther
     const calendar = sent.find((frame) => frame.id === "failed-calendar");
     assert.equal(calendar?.type, "error");
     assert.doesNotMatch(calendar.error, /fixture permission error|unrecognized/i);
+  } finally {
+    provider.restore();
+  }
+});
+
+test("a Home feed source still reading at the window deadline stays partial, not failed", { timeout: 6500 }, async () => {
+  const provider = homeReadProvider(async (tool) => {
+    if (tool === "GOOGLECALENDAR_EVENTS_LIST") {
+      await new Promise((resolve) => setTimeout(resolve, 2100));
+      return Response.json({ result_type: "completed", data: { items: [] } });
+    }
+    if (tool === "GMAIL_FETCH_EMAILS") return Response.json({ result_type: "completed", data: { messages: [] } });
+    throw new Error("Unexpected fixture tool: " + tool);
+  });
+  try {
+    const { say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+    await say({ type: "feed.get", id: "first" });
+    const first = sent.find((frame) => frame.id === "first");
+    assert.deepEqual([first?.type, first?.items, first?.partial], ["feed", [], ["googlecalendar"]]);
+    await say({ type: "feed.get", id: "second" });
+    const second = sent.find((frame) => frame.id === "second");
+    assert.deepEqual([second?.type, second?.items, second?.partial], ["feed", [], undefined]);
   } finally {
     provider.restore();
   }
