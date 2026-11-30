@@ -49,7 +49,8 @@ export function confirmedPlayback(report: string | undefined, track: string, art
   const playing = report.slice(0, end);
   const match = /^Spotify is playing “(.+)”(?: by (.+))?$/.exec(playing);
   const words = (text: string) => text.normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-  if (match && words(match[1]) === words(track) && (!artist || (match[2] && words(match[2]) === words(artist)))) return playing + ".";
+  const title = (text: string) => words(text.replace(/\s*[([](?:feat\.?|ft\.?|with)\s[^)\]]*[)\]]/giu, "").replace(/\s+-\s+(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?(?:\s+version)?$/iu, ""));
+  if (match && title(match[1]) === words(track) && (!artist || (match[2] && words(match[2]) === words(artist)))) return playing + ".";
 }
 
 /** The best Web API match for the track (and artist), skipping `skip` matches; undefined without keys or a match. */
