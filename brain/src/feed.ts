@@ -51,7 +51,7 @@ export interface Related { kind: "thread" | "event" | "task" | "pr"; app: string
 export type Detail = Pick<FeedItem, "thread" | "files" | "history">;
 
 /** A feed item as the home keeps it: with the native ids an action needs, which never go to the node. */
-export interface Kept extends FeedItem { ref?: Record<string, string>; gmailAccount?: string }
+export interface Kept extends FeedItem { ref?: Record<string, string>; gmailAccount?: string; gmailMulti?: true }
 
 type AppRead = Kept[] | { items: Kept[] };
 const readItems = (read: AppRead) => Array.isArray(read) ? read : read.items;
@@ -59,7 +59,7 @@ const readItems = (read: AppRead) => Array.isArray(read) ? read : read.items;
 /** Runs one Composio tool for the home and returns its data. */
 export type Execute = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 
-export interface GmailFeedAccount { account: string; key: string; run: Execute }
+export interface GmailFeedAccount { account: string; key: string; run: Execute; multi: boolean }
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -357,7 +357,7 @@ export const SOURCES: Record<string, {
       const sent = await run("GMAIL_REPLY_TO_THREAD", { thread_id: item.ref.thread, recipient_email: item.from.handle, message_body: text, is_html: false, include_signature: false }) as any;
       const thread = String(sent?.threadId ?? item.ref.thread);
       return { verified: list([sent]).some((message) => Array.isArray(message.labelIds) && message.labelIds.includes("SENT")),
-        proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${thread}` } };
+        ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${thread}` } } : {}) };
     },
     async sent(run, item, text, since) {
       if (!item.ref?.thread) throw new Error("That email has no thread.");
@@ -365,7 +365,7 @@ export const SOURCES: Record<string, {
       if (!Array.isArray(data?.messages)) throw new Error("Gmail didn't list the thread.");
       const found = list(data.messages).some((message) => Array.isArray(message.labelIds) && message.labelIds.includes("SENT")
         && time(message.messageTimestamp, 0) >= since - SENT_SLACK_MS && same(message.messageText ?? message.preview?.body, text));
-      return found ? { verified: true, proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : undefined;
+      return found ? { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : {}) } : undefined;
     },
     async detail(run, item) {
       const threadId = item.ref?.thread;
@@ -379,14 +379,15 @@ export const SOURCES: Record<string, {
         }) : undefined,
       ]);
       if (!Array.isArray(data?.messages)) throw new Error("Gmail didn't list the thread.");
-      const url = `https://mail.google.com/mail/u/0/#all/${threadId}`;
+      const url = item.gmailMulti ? undefined : `https://mail.google.com/mail/u/0/#all/${threadId}`;
       const messages = list(data.messages).sort((a, b) => time(a.messageTimestamp, 0) - time(b.messageTimestamp, 0)).slice(-THREAD_MAX);
       const earlier = new Map<string, Related>();
       for (const message of list(past?.messages)) {
         const thread = String(message.threadId ?? "");
         if (!thread || thread === threadId || earlier.has(thread) || earlier.size >= HISTORY_MAX) continue;
         const at = time(message.messageTimestamp, 0);
-        earlier.set(thread, { kind: "thread", app: "gmail", title: line(message.subject, 200) ?? "(no subject)", ...(at ? { at } : {}), url: `https://mail.google.com/mail/u/0/#all/${thread}` });
+        earlier.set(thread, { kind: "thread", app: "gmail", title: line(message.subject, 200) ?? "(no subject)", ...(at ? { at } : {}),
+          ...(!item.gmailMulti ? { url: `https://mail.google.com/mail/u/0/#all/${thread}` } : {}) });
       }
       return {
         thread: messages.map((message): Message => {
@@ -560,7 +561,7 @@ export class Feed {
     const unsure = new Set(this.sql.exec("SELECT item FROM feed_unsure").toArray().map((row) => String(row.item)));
     const items = results.flatMap((result) => result ? readItems(result) : [])
       .filter((item) => !((hidden.get(item.id) ?? 0) > now) && !(item.from?.id && muted.has(`${item.app}:${item.from.id}`)) && (!kinds?.length || kinds.includes(item.kind)))
-      .sort((a, b) => b.at - a.at).map(({ ref, gmailAccount, ...item }): FeedItem => {
+      .sort((a, b) => b.at - a.at).map(({ ref, gmailAccount, gmailMulti, ...item }): FeedItem => {
         const reason = why(item, now, timeZone);
         const draft = drafts.get(item.id);
         return { ...item, ...(reason ? { why: reason } : {}), ...(draft && draft.at === item.at ? { draft: draft.draft } : {}), ...(unsure.has(item.id) ? { maybe_sent: true } : {}) };
@@ -574,7 +575,7 @@ export class Feed {
    */
   async detail(item: Kept, run: Execute, timeZone = "UTC"): Promise<FeedItem> {
     const now = this.now();
-    const { ref, gmailAccount, ...shown } = item;
+    const { ref, gmailAccount, gmailMulti, ...shown } = item;
     const reason = why(item, now, timeZone);
     const draft = this.draft(item);
     const base: FeedItem = { ...shown, ...(reason ? { why: reason } : {}), ...(draft ? { draft } : {}), ...(this.unsent(item.id) ? { maybe_sent: true } : {}) };
@@ -619,7 +620,8 @@ export class Feed {
     const reading = Promise.all([SOURCES[app].read(run, now, cache, timeZone), promised]).then(([found, promises]) => {
       const read = [...readItems(found).filter((item) => !(item.kind === "waiting" && promises.some((one) => one.ref?.message === item.ref?.message))),
         ...promises.filter((item) => item.app !== "gmail" || !gmailMachine(item.from))];
-      const items = account ? read.map((item) => ({ ...item, id: prefix + item.id.slice("gmail:".length), gmailAccount: account.account })) : read;
+      const items = account ? read.map((item) => ({ ...item, id: prefix + item.id.slice("gmail:".length), gmailAccount: account.account,
+        ...(account.multi ? { gmailMulti: true as const, url: undefined } : {}) })) : read;
       const complete = Array.isArray(found);
       const result = complete ? items : { items };
       this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, complete ? now : this.now(), JSON.stringify(result));

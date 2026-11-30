@@ -3303,7 +3303,7 @@ test("Home reads both active Gmail accounts and the active Calendar without rely
     assert.equal(feed?.type, "feed");
     assert.deepEqual(feed.items.map((item: any) => item.title).sort(), ["Message from ca-first", "Message from ca-second"]);
     assert.equal(new Set(feed.items.map((item: any) => item.id)).size, 2);
-    assert.ok(feed.items.every((item: any) => !("gmailAccount" in item) && !("ref" in item) && !item.id.includes("ca-")));
+    assert.ok(feed.items.every((item: any) => !("gmailAccount" in item) && !("gmailMulti" in item) && !("ref" in item) && !item.id.includes("ca-") && !item.url));
     const second = feed.items.find((item: any) => item.title.endsWith("ca-second"));
     await say({ type: "feed.detail", id: "second-thread", item: second.id });
     const detail = sent.find((frame) => frame.id === "second-thread");

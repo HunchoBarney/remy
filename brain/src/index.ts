@@ -2612,8 +2612,10 @@ export class Home extends DurableObject<Env> {
     if (!client) return { apps: [], gmail: [] };
     const active = await client.activeAccounts();
     const calendars = active.filter(({ app }) => app === "googlecalendar");
-    const gmail = await Promise.all(active.filter(({ app }) => app === "gmail").map(async ({ id }) => ({
-      account: id, key: await sha256(id), run: (tool: string, args: Record<string, unknown>) => client.execute(tool, args, undefined, id),
+    const mailboxes = active.filter(({ app }) => app === "gmail");
+    const gmail = await Promise.all(mailboxes.map(async ({ id }) => ({
+      account: id, key: await sha256(id), multi: mailboxes.length > 1,
+      run: (tool: string, args: Record<string, unknown>) => client.execute(tool, args, undefined, id),
     })));
     return {
       apps: [...new Set(active.map(({ app }) => app))], gmail,
