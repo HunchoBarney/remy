@@ -18,6 +18,18 @@ struct VoiceReadinessTests {
         #expect(!voice.listenNow())
     }
 
+    @Test func earlyLiveStaysOffUnlessSetAndStartsAtMostTwentyAnHour() {
+        var early = Voice.EarlyLive()
+        let off = early.allow(at: 0, enabled: false)
+        #expect(!off)
+        let hour = (0..<Voice.EarlyLive.perHour).map { early.allow(at: Double($0) * 60, enabled: true) }
+        #expect(hour.allSatisfy { $0 })
+        let capped = early.allow(at: 1_200, enabled: true)
+        #expect(!capped)
+        let nextHour = early.allow(at: 3_600, enabled: true)
+        #expect(nextHour)
+    }
+
     @Test func priorSessionCannotRestartTheMicAfterDisarmAndRearm() {
         var lifetime = Voice.ArmLifetime()
         lifetime.start()
