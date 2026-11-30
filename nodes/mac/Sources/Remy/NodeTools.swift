@@ -1159,11 +1159,6 @@ final class NodeTools {
               stillFocused.map({ !secure($0) }) != false else {
             return .failed("The focused field changed before I could type.")
         }
-        if focused(in: pid).map({ CFEqual($0, field) }) != true {
-            AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        }
-        guard sameField() else { return .failed("I couldn't focus \(place), so I didn't type.") }
-
         var ancestor: AXUIElement? = field
         var web = false
         for _ in 0..<32 {
@@ -1171,54 +1166,81 @@ final class NodeTools {
             if Self.attribute(element, kAXRoleAttribute) == "AXWebArea" { web = true; break }
             ancestor = Self.parent(of: element)
         }
-        let window = Self.focusedTypingWindow(pid: pid, frame: Panes.frame(of: axWindow))
+        guard let window = Self.focusedTypingWindow(pid: pid, frame: Panes.frame(of: axWindow)) else {
+            return .failed("I couldn't identify the exact window for \(place), so I didn't type.")
+        }
+        let keysFirst = web || !settable(field, kAXSelectedTextAttribute)
+        if current.map({ CFEqual($0, field) }) != true {
+            guard !keysFirst else { return .failed("I couldn't establish focus in \(place), so I didn't type.") }
+            AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        }
+        guard sameField() else { return .failed("I couldn't focus \(place), so I didn't type.") }
+
         let before = Self.attribute(field, kAXValueAttribute)
         let placeholder = before?.isEmpty != false ? Self.attribute(field, kAXPlaceholderValueAttribute as String) : nil
         let selection = Self.typingSelection(field)
-        let driver = window == nil ? nil : (try? await cua())
+        let driver = CGPreflightScreenCaptureAccess() ? (try? await cua()) : nil
         let fieldFrame = Panes.frame(of: field)
         let beforeImage: CGImage?
-        if let driver, let window, let fieldFrame, sameField() {
+        if let driver, let fieldFrame, sameField() {
             beforeImage = await Self.typingCapture(driver, session: session, pid: pid, window: window, field: fieldFrame)
         } else {
             beforeImage = nil
         }
         func unchanged() -> Bool {
-            sameField() && Self.attribute(field, kAXValueAttribute) == before && Self.typingSelection(field) == selection
+            sameField() && Self.focusedTypingWindow(pid: pid, frame: Panes.frame(of: axWindow))?.id == window.id
+                && Self.attribute(field, kAXValueAttribute) == before && Self.typingSelection(field) == selection
         }
         guard unchanged() else { return .failed("The text or selection in \(place) changed before I could type.") }
 
-        let result = await FocusedTyping.deliver(keysFirst: web || !settable(field, kAXSelectedTextAttribute), ax: {
+        let result = await FocusedTyping.deliver(keysFirst: keysFirst, ax: {
             let status = AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFTypeRef)
             if status == .success { return .sent }
-            if [.attributeUnsupported, .notImplemented].contains(status), unchanged() { return .refused }
+            if [.attributeUnsupported, .notImplemented].contains(status), before != nil, selection != nil, unchanged() { return .refused }
             return .unknown
         }, keys: {
-            guard let window, let driver, unchanged(), current.map({ CFEqual($0, field) }) == true,
-                  front.bundleIdentifier != "com.apple.ScreenSharing" else { return .unavailable }
+            guard unchanged(), current.map({ CFEqual($0, field) }) == true,
+                  front.bundleIdentifier != "com.apple.ScreenSharing", CGPreflightPostEventAccess(),
+                  let source = CGEventSource(stateID: .privateState) else { return .unavailable }
             let deadline = ContinuousClock.now + .seconds(15)
             return await FocusedTyping.sendKeys(text, canSend: {
                 ContinuousClock.now < deadline && sameField()
                     && Self.focusedTypingWindow(pid: pid, frame: Panes.frame(of: axWindow))?.id == window.id
-            }, send: { chunk in
-                _ = try await driver.callResult("type_text", arguments: [
-                    "pid": .number(Double(pid)), "window_id": .number(Double(window.id)), "text": .string(chunk),
-                    "delivery_mode": .string("foreground"), "delay_ms": .number(5), "session": .string(session)
-                ], timeout: 3.5)
+            }, post: { key in
+                guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+                      let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else { return false }
+                let units = Array(key.utf16)
+                units.withUnsafeBufferPointer { buffer in
+                    down.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+                    up.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+                }
+                down.flags = []; up.flags = []
+                guard sameField() else { return false }
+                down.postToPid(pid)
+                up.postToPid(pid)
+                return true
             })
         }, verify: {
-            for _ in 0..<8 {
-                guard sameField() else { return false }
-                if FocusedTyping.inserted(text, before: before, after: Self.attribute(field, kAXValueAttribute), selection: selection) { return true }
-                try? await Task.sleep(for: .milliseconds(65))
+            if web {
+                try? await Task.sleep(for: .milliseconds(520))
+            } else {
+                for _ in 0..<8 {
+                    guard sameField() else { return false }
+                    let after = Self.attribute(field, kAXValueAttribute)
+                    if FocusedTyping.inserted(text, before: before, after: after, selection: selection), sameField() { return true }
+                    try? await Task.sleep(for: .milliseconds(65))
+                }
             }
-            guard sameField(), let driver, let window, let beforeImage, let fieldFrame, Panes.frame(of: field) == fieldFrame,
+            guard sameField(), let driver, let beforeImage, let fieldFrame, Panes.frame(of: field) == fieldFrame,
                   let afterImage = await Self.typingCapture(driver, session: session, pid: pid, window: window, field: fieldFrame),
                   sameField(), Panes.frame(of: field) == fieldFrame else { return false }
             async let earlier = LivePhoneHands.recognize(beforeImage)
             async let later = LivePhoneHands.recognize(afterImage)
             guard let (old, new) = try? await (earlier, later), sameField() else { return false }
-            return FocusedTyping.rendered(text, before: old.map(\.text), after: new.map(\.text), placeholder: placeholder)
+            let after = Self.attribute(field, kAXValueAttribute)
+            guard sameField() else { return false }
+            return FocusedTyping.rendered(text, before: old.map(\.text), after: new.map(\.text),
+                                          beforeValue: before, afterValue: after, selection: selection, placeholder: placeholder)
         })
         switch result {
         case .verified: return NodeResult(text: "Typed in \(place).", effect: "confirmed")

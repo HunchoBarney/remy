@@ -1,7 +1,7 @@
 import Foundation
 
 enum FocusedTyping {
-    enum Attempt: Equatable { case refused, sent, unknown, unavailable }
+    enum Attempt: Equatable { case refused, sent, unknown, interrupted, unavailable }
     enum Outcome: Equatable { case verified, notTyped, unconfirmed }
 
     @MainActor
@@ -18,47 +18,44 @@ enum FocusedTyping {
         }
         switch attempt {
         case .refused, .unavailable: return .notTyped
+        case .interrupted: return .unconfirmed
         case .sent, .unknown: return await verify() ? .verified : .unconfirmed
         }
     }
 
     static func inserted(_ text: String, before: String?, after: String?, selection: NSRange? = nil) -> Bool {
-        guard let before, let after, before != after, !text.isEmpty else { return false }
-        if let selection {
-            guard selection.location >= 0, selection.length >= 0, selection.location <= before.utf16.count,
-                  selection.length <= before.utf16.count - selection.location, let range = Range(selection, in: before) else { return false }
-            return before.replacingCharacters(in: range, with: text) == after
-        }
-        guard after.utf16.count == before.utf16.count + text.utf16.count else { return false }
-        var start = after.startIndex
-        while let range = after.range(of: text, range: start..<after.endIndex) {
-            if String(after[..<range.lowerBound]) + after[range.upperBound...] == before { return true }
-            start = after.index(after: range.lowerBound)
-        }
-        return false
+        guard let before, let after, before != after, !text.isEmpty, let selection,
+              selection.location >= 0, selection.length >= 0, selection.location <= before.utf16.count,
+              selection.length <= before.utf16.count - selection.location, let range = Range(selection, in: before) else { return false }
+        return before.replacingCharacters(in: range, with: text) == after
     }
 
     @MainActor
-    static func sendKeys(_ text: String, canSend: () -> Bool, send: (String) async throws -> Void) async -> Attempt {
+    static func sendKeys(_ text: String, canSend: () -> Bool, post: (String) -> Bool) async -> Attempt {
+        guard text.allSatisfy({ $0.utf16.count <= 16 }) else { return .unavailable }
         var sent = false
-        var start = text.startIndex
-        while start < text.endIndex {
-            guard canSend() else { return sent ? .unknown : .unavailable }
-            let end = text.index(start, offsetBy: 32, limitedBy: text.endIndex) ?? text.endIndex
-            do { try await send(String(text[start..<end])) } catch { return .unknown }
+        for character in text {
+            guard canSend() else { return sent ? .interrupted : .unavailable }
+            guard post(String(character)) else { return sent ? .interrupted : .unavailable }
             sent = true
-            start = end
+            try? await Task.sleep(for: .milliseconds(12))
         }
-        return .sent
+        return sent ? .sent : .unavailable
     }
 
-    static func rendered(_ text: String, before: [String], after: [String], placeholder: String? = nil) -> Bool {
-        let joined: ([String]) -> String = { $0.joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ") }
-        let text = joined([text]), before = joined(before), after = joined(after)
-        guard !text.isEmpty, before != after else { return false }
-        if before.isEmpty || placeholder.map({ joined([$0]) == before }) == true { return after == text }
-        return inserted(text, before: before, after: after)
-            || inserted(text + " ", before: before, after: after)
-            || inserted(" " + text, before: before, after: after)
+    static func rendered(
+        _ text: String, before: [String], after: [String], beforeValue: String?, afterValue: String?,
+        selection: NSRange?, placeholder: String?
+    ) -> Bool {
+        guard after.count == 1, let new = after.first, before != after, !text.isEmpty,
+              text.first?.isWhitespace == false, text.last?.isWhitespace == false,
+              !text.contains("  "), !text.contains(where: { $0.isWhitespace && $0 != " " }) else { return false }
+        let startedAtPlaceholder = placeholder.map { before == [$0] } == true
+        if before.isEmpty || startedAtPlaceholder {
+            return (beforeValue == "" || (beforeValue == nil && startedAtPlaceholder))
+                && (afterValue == nil || afterValue == text) && new == text
+        }
+        guard before.count == 1, let old = before.first, beforeValue == old, afterValue == new, let selection else { return false }
+        return inserted(text, before: old, after: new, selection: selection)
     }
 }
