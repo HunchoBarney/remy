@@ -508,6 +508,16 @@ export class ComposioApps implements Apps {
     return [...new Map(active.map((account) => [JSON.stringify([account.app, account.id]), account])).values()];
   }
 
+  async activeAccount({ app, id }: AccountRoute): Promise<boolean> {
+    const query = new URLSearchParams({ user_ids: this.user, toolkit_slugs: app, connected_account_ids: id });
+    const reply = await this.request("GET", `/connected_accounts?${query}`);
+    if (!reply.ok) throw new ComposioError(reply.status, "/connected_accounts", "Couldn't verify the app connection.");
+    const { items } = await reply.json() as { items?: ConnectedRow[] };
+    if (!Array.isArray(items)) throw new ComposioError(502, "/connected_accounts", "The app connections were unreadable.");
+    return items.some((row) => row?.id === id && row.toolkit?.slug === app && (row.user_id === undefined || row.user_id === this.user)
+      && row.status === "ACTIVE" && !row.is_disabled);
+  }
+
   /** Every app this home has a Composio account for, with whether it works: connected, waiting for a sign-in, or failed. */
   async list(): Promise<AppStatus[]> {
     const items = await this.accountRows();
