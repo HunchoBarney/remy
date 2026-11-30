@@ -1,13 +1,14 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Remy
 
 struct FocusedTypingTests {
-    @MainActor @Test func browserComposerSkipsAXAndWaitsForVerification() async {
+    @MainActor @Test func unsupportedAXSkipsTheSetterAndWaitsForVerification() async {
         var calls: [String] = []
-        let result = await FocusedTyping.deliver(keysFirst: true, ax: {
+        let result = await FocusedTyping.deliver(tryAX: false, ax: {
             calls.append("ax"); return .sent
-        }, keys: {
+        }, fallback: {
             calls.append("keys"); return .sent
         }, verify: {
             calls.append("verify"); return true
@@ -19,7 +20,7 @@ struct FocusedTypingTests {
     @MainActor @Test func onlyARefusedAXWriteSwitchesToKeystrokes() async {
         for attempt: FocusedTyping.Attempt in [.refused, .sent, .unknown] {
             var keys = 0
-            let result = await FocusedTyping.deliver(keysFirst: false, ax: { attempt }, keys: {
+            let result = await FocusedTyping.deliver(tryAX: true, ax: { attempt }, fallback: {
                 keys += 1
                 return .unknown
             }, verify: { false })
@@ -30,10 +31,10 @@ struct FocusedTypingTests {
 
     @MainActor @Test func uncertainKeystrokesAreVerifiedButNeverRepeated() async {
         var attempts = 0
-        let result = await FocusedTyping.deliver(keysFirst: true, ax: {
+        let result = await FocusedTyping.deliver(tryAX: false, ax: {
             Issue.record("Keyboard route must not retry with AX")
             return .sent
-        }, keys: {
+        }, fallback: {
             attempts += 1
             return .unknown
         }, verify: { true })
@@ -103,11 +104,62 @@ struct FocusedTypingTests {
     }
 
     @MainActor @Test func partialDeliveryStaysUnconfirmedEvenIfAReadbackCouldPass() async {
-        let result = await FocusedTyping.deliver(keysFirst: true, ax: { .sent }, keys: { .interrupted }, verify: {
+        let result = await FocusedTyping.deliver(tryAX: false, ax: { .sent }, fallback: { .interrupted }, verify: {
             Issue.record("An interrupted delivery cannot be promoted to success")
             return true
         })
         #expect(result == .unconfirmed)
+    }
+
+    @MainActor @Test func aVerifiedPasteDoesNotRunAnotherMethodOrVerification() async {
+        var pastes = 0
+        let result = await FocusedTyping.deliver(tryAX: true, ax: { .refused }, fallback: {
+            pastes += 1
+            return .verified
+        }, verify: {
+            Issue.record("Paste was already verified while the clipboard was held")
+            return false
+        })
+        #expect(result == .verified)
+        #expect(pastes == 1)
+    }
+
+    @Test func refusesSecretLookingClipboardText() {
+        #expect(FocusedTypingClipboard.ordinaryText("Scratch composer text"))
+        #expect(!FocusedTypingClipboard.ordinaryText("password: example"))
+        #expect(!FocusedTypingClipboard.ordinaryText("AbCdEfGh1234567"))
+        #expect(!FocusedTypingClipboard.ordinaryText("https://example.invalid/?token=not-a-real-token"))
+    }
+
+    @MainActor @Test func concealedPasteRestoresOnlyIfItStillOwnsTheBoard() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        #expect(board.setString("Original clipboard", forType: .string))
+        let first = try #require(FocusedTypingClipboard(board))
+        #expect(first.install("Scratch phrase"))
+        #expect(board.string(forType: .string) == "Scratch phrase")
+        #expect(board.types?.contains(NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")) == true)
+        first.restore()
+        #expect(board.string(forType: .string) == "Original clipboard")
+        let second = try #require(FocusedTypingClipboard(board))
+        #expect(second.install("Scratch phrase"))
+        board.clearContents()
+        #expect(board.setString("Different clipboard", forType: .string))
+        second.restore()
+        #expect(board.string(forType: .string) == "Different clipboard")
+    }
+
+    @MainActor @Test func refusesAnAlreadyConcealedClipboard() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let item = NSPasteboardItem()
+        #expect(item.setString("Scratch marker only", forType: .string))
+        #expect(item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType")))
+        board.clearContents()
+        #expect(board.writeObjects([item]))
+        #expect(FocusedTypingClipboard(board) == nil)
+        #expect(board.string(forType: .string) == "Scratch marker only")
     }
 
     @MainActor @Test func unsupportedGraphemeRefusesBeforeAnyKeystroke() async {

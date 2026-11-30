@@ -3,7 +3,7 @@ import IOKit
 
 enum FocusedTyping {
     static let experimentalKeysPreference = "experimentalFocusedTypingKeys"
-    enum Attempt: Equatable { case refused, sent, unknown, interrupted, unavailable }
+    enum Attempt: Equatable { case refused, sent, verified, unknown, interrupted, unavailable }
     enum Outcome: Equatable { case verified, notTyped, unconfirmed }
 
     static func lastPhysicalInput(_ service: io_service_t) -> TimeInterval? {
@@ -18,18 +18,14 @@ enum FocusedTyping {
 
     @MainActor
     static func deliver(
-        keysFirst: Bool, ax: () -> Attempt, keys: () async -> Attempt,
+        tryAX: Bool, ax: () -> Attempt, fallback: () async -> Attempt,
         verify: () async -> Bool
     ) async -> Outcome {
-        var attempt: Attempt
-        if keysFirst {
-            attempt = await keys()
-        } else {
-            attempt = ax()
-            if attempt == .refused { attempt = await keys() }
-        }
+        var attempt = tryAX ? ax() : .refused
+        if attempt == .refused { attempt = await fallback() }
         switch attempt {
         case .refused, .unavailable: return .notTyped
+        case .verified: return .verified
         case .interrupted: return .unconfirmed
         case .sent, .unknown: return await verify() ? .verified : .unconfirmed
         }

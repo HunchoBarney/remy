@@ -25,6 +25,9 @@ struct NodeResult: Sendable {
     var unsure = false
     /// For a brain without `reads_unsure`: main's done text when main reported this write done, else main's failure.
     var legacyDone: String?
+    var typingMethod: String?
+    var typingVerification: String?
+    var resultCode: String?
 
     static func failed(_ error: String) -> NodeResult { NodeResult(ok: false, error: error) }
     static func unsure(_ error: String) -> NodeResult { NodeResult(ok: false, error: error, unsure: true) }
@@ -143,8 +146,18 @@ final class NodeTools {
 
     // MARK: dispatch
 
+    private static var clipboardInUse = false
+    private static let clipboardTools: Set<String> = ["type_focused", "type_text", "clipboard_read", "clipboard_write",
+                                                       "run_steps", "computer", "press_key", "hotkey", "invoke_menu"]
+
     func run(_ tool: String, _ args: [String: JSONValue], onMinimized: ((Windows.MinimizedWindow) -> Void)? = nil) async -> NodeResult {
         guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
+        let usesClipboard = Self.clipboardTools.contains(tool) || Phone.names.contains(tool)
+        if usesClipboard {
+            guard !Self.clipboardInUse else { return .failed("I was finishing another clipboard action, so this one didn't start.") }
+            Self.clipboardInUse = true
+        }
+        defer { if usesClipboard { Self.clipboardInUse = false } }
         var result = await perform(tool, args, onMinimized: onMinimized)
         if result.ok, Self.screenTools.contains(tool) || Self.passthrough.contains(tool),
            result.text?.contains("Mission Control") != true, MissionControl.isOpen {
@@ -1111,7 +1124,10 @@ final class NodeTools {
         try claim(pid)
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
-        AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        let chromium = front.bundleIdentifier.map {
+            $0.hasPrefix("com.google.Chrome") || ["company.thebrowser.Browser", "com.brave.Browser", "com.microsoft.edgemac"].contains($0)
+        } == true
+        AXUIElementSetAttributeValue(app, (chromium ? "AXEnhancedUserInterface" : "AXManualAccessibility") as CFString, kCFBooleanTrue)
         func frontWindow() -> AXUIElement? {
             var value: CFTypeRef?
             guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success,
@@ -1130,7 +1146,8 @@ final class NodeTools {
         AXUIElementSetMessagingTimeout(axWindow, 0.12)
         let field: AXUIElement
         let current = focused(in: pid)
-        if let current, secure(current) { return .failed("Refused: I never type passwords.") }
+        let secureRefusal = NodeResult(ok: false, error: "Refused: I never type passwords.", resultCode: "secure_field")
+        if let current, secure(current) { return secureRefusal }
         if let current, Self.textEntry.contains(Self.attribute(current, kAXRoleAttribute) ?? "") {
             field = current
         } else {
@@ -1141,7 +1158,7 @@ final class NodeTools {
             field = candidates[0]
         }
         AXUIElementSetMessagingTimeout(field, 0.12)
-        guard !secure(field) else { return .failed("Refused: I never type passwords.") }
+        guard !secure(field) else { return secureRefusal }
         let appName = front.localizedName ?? "the app"
         let label = Self.label(of: field)
         let place = label.map { "“\($0)” in \(appName)" } ?? appName
@@ -1186,20 +1203,19 @@ final class NodeTools {
         guard let window = Self.focusedTypingWindow(pid: pid, frame: Panes.frame(of: axWindow)) else {
             return .failed("I couldn't identify the exact window for \(place), so I didn't type.")
         }
-        let keysFirst = !native || !settable(field, kAXSelectedTextAttribute)
+        let terminal = CodeSurfaces.kind(of: front.bundleIdentifier, label: label) == .terminal
+        let directSelection = !terminal && native && settable(field, kAXSelectedTextAttribute)
         let keysEnabled = UserDefaults.standard.bool(forKey: FocusedTyping.experimentalKeysPreference)
-        if keysFirst && !keysEnabled {
-            return .failed("\(place) doesn't offer a verified text insertion path, so I didn't type.")
-        }
         if current.map({ CFEqual($0, field) }) != true {
-            guard !keysFirst else { return .failed("I couldn't establish focus in \(place), so I didn't type.") }
+            guard directSelection else { return .failed("I couldn't establish focus in \(place), so I didn't type.") }
             AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         }
         guard sameField() else { return .failed("I couldn't focus \(place), so I didn't type.") }
 
         let before = Self.typingValue(field)
         let placeholder = before?.isEmpty != false ? Self.attribute(field, kAXPlaceholderValueAttribute as String) : nil
-        let selection = Self.typingSelection(field)
+        let selection = Self.typingSelection(field) ?? (before == "" ? NSRange(location: 0, length: 0) : nil)
+        let directValue = !terminal && before == "" && selection == NSRange(location: 0, length: 0) && settable(field, kAXValueAttribute)
         let driver = CGPreflightScreenCaptureAccess() ? (try? await cua()) : nil
         let fieldFrame = Panes.frame(of: field)
         let beforeImage: CGImage?
@@ -1209,11 +1225,16 @@ final class NodeTools {
             beforeImage = nil
         }
         func unchanged() -> Bool {
-            sameField() && Self.focusedTypingWindow(pid: pid, frame: Panes.frame(of: axWindow))?.id == window.id
-                && Self.typingValue(field) == before && Self.typingSelection(field) == selection && inputUnchanged()
+            let currentValue = Self.typingValue(field)
+            let currentSelection = Self.typingSelection(field) ?? (currentValue == "" ? NSRange(location: 0, length: 0) : nil)
+            return sameField() && Self.focusedTypingWindow(pid: pid, frame: Panes.frame(of: axWindow))?.id == window.id
+                && currentValue == before && currentSelection == selection && inputUnchanged()
         }
         guard unchanged() else { return .failed("The text or selection in \(place) changed before I could type.") }
         var beforeOCR: [PhoneText]?
+        var method: String?
+        var verification = "none"
+        var refusal = "I couldn't find a safe way to type into \(place), so I didn't type."
         func confirmsAX(_ typed: String, until deadline: ContinuousClock.Instant) async -> Bool {
             for _ in 0..<8 {
                 guard ContinuousClock.now < deadline, sameField() else { return false }
@@ -1228,6 +1249,7 @@ final class NodeTools {
             if !native {
                 try? await Task.sleep(for: .milliseconds(180))
             } else if await confirmsAX(typed, until: .now + .seconds(1)) {
+                verification = "ax"
                 return true
             }
             guard sameField(), let driver, let beforeImage, let fieldFrame, Panes.frame(of: field) == fieldFrame,
@@ -1237,47 +1259,140 @@ final class NodeTools {
             guard sameField(), let old = beforeOCR, let new = try? await LivePhoneHands.recognize(afterImage), sameField() else { return false }
             let after = Self.typingValue(field)
             guard sameField() else { return false }
-            return FocusedTyping.rendered(typed, before: old.map(\.text), after: new.map(\.text),
-                                          beforeValue: before, afterValue: after, selection: selection, placeholder: placeholder)
+            let matched = FocusedTyping.rendered(typed, before: old.map(\.text), after: new.map(\.text),
+                                                 beforeValue: before, afterValue: after, selection: selection, placeholder: placeholder)
+            if matched { verification = "ocr" }
+            return matched
         }
 
-        let result = await FocusedTyping.deliver(keysFirst: keysFirst, ax: {
-            let status = AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFTypeRef)
+        let result = await FocusedTyping.deliver(tryAX: directSelection || directValue, ax: {
+            method = "ax"
+            let status = AXUIElementSetAttributeValue(field, (directSelection ? kAXSelectedTextAttribute : kAXValueAttribute) as CFString, text as CFTypeRef)
             if status == .success { return .sent }
             if [.attributeUnsupported, .notImplemented].contains(status), before != nil, selection != nil, unchanged() { return .refused }
             return .unknown
-        }, keys: {
-            guard keysEnabled, unchanged(), current.map({ CFEqual($0, field) }) == true,
-                  front.bundleIdentifier != "com.apple.ScreenSharing", CGPreflightPostEventAccess(),
-                  native || (beforeImage != nil && before != nil && selection != nil),
-                  let source = CGEventSource(stateID: .privateState) else { return .unavailable }
+        }, fallback: {
+            guard unchanged(), current.map({ CFEqual($0, field) }) == true, front.bundleIdentifier != "com.apple.ScreenSharing" else { return .unavailable }
             let deadline = ContinuousClock.now + .seconds(15)
             let blockedModifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
-            return await FocusedTyping.sendKeys(text, canSend: {
-                ContinuousClock.now < deadline && inputUnchanged()
-            }, post: { key in
-                guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
-                      let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else { return false }
-                let units = Array(key.utf16)
-                units.withUnsafeBufferPointer { buffer in
-                    down.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
-                    up.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+            func eligible() -> Bool {
+                Self.focusedTypingWindow(pid: pid, frame: Panes.frame(of: axWindow))?.id == window.id && sameField()
+                    && ContinuousClock.now < deadline && CGEventSource.flagsState(.hidSystemState).intersection(blockedModifiers).isEmpty
+                    && inputUnchanged()
+            }
+            let menu = Self.pasteItem(in: app)
+            let source = CGPreflightPostEventAccess() ? CGEventSource(stateID: .privateState) : nil
+            if case .unavailable = menu { return .unavailable }
+            if terminal {
+                guard case .item = menu, Self.idleTerminal(front.bundleIdentifier) else {
+                    refusal = "I couldn't verify that the terminal was at an idle shell prompt, so I didn't paste."
+                    return .unavailable
                 }
-                down.flags = []; up.flags = []
-                guard Self.focusedTypingWindow(pid: pid, frame: Panes.frame(of: axWindow))?.id == window.id,
-                      sameField(), ContinuousClock.now < deadline,
-                      CGEventSource.flagsState(.hidSystemState).intersection(blockedModifiers).isEmpty,
-                      inputUnchanged() else { return false }
-                down.postToPid(pid)
-                up.postToPid(pid)
-                return true
-            }, confirmPrefix: { await confirmsAX($0, until: deadline) })
+            }
+            func keys() async -> FocusedTyping.Attempt {
+                guard !terminal, keysEnabled, let source, before != nil, selection != nil else { return .unavailable }
+                method = "keys"
+                return await FocusedTyping.sendKeys(text, canSend: eligible, post: { key in
+                    guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+                          let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else { return false }
+                    let units = Array(key.utf16)
+                    units.withUnsafeBufferPointer { buffer in
+                        down.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+                        up.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+                    }
+                    down.flags = []; up.flags = []
+                    guard eligible() else { return false }
+                    down.postToPid(pid)
+                    up.postToPid(pid)
+                    return true
+                }, confirmPrefix: { await confirmsAX($0, until: deadline) })
+            }
+            if case .missing = menu, source == nil { return await keys() }
+            guard let clipboard = FocusedTypingClipboard(.general) else {
+                refusal = "I left the current clipboard alone, so I didn't paste."
+                return .unavailable
+            }
+            defer { clipboard.restore() }
+            guard eligible(), clipboard.install(text) else { return .unavailable }
+            if !eligible() { try? await Task.sleep(for: .milliseconds(80)) }
+            switch menu {
+            case .item(let item):
+                guard !terminal || Self.idleTerminal(front.bundleIdentifier) else { return .unavailable }
+                guard Self.pasteEnabled(item), eligible(), clipboard.ownsClipboard, inputUnchanged() else { return .unavailable }
+                method = "edit_paste"
+                _ = AXUIElementPerformAction(item, kAXPressAction as CFString)
+            case .missing:
+                guard let source, let chord = Self.pasteChord(source), eligible(), clipboard.ownsClipboard, inputUnchanged() else { return .unavailable }
+                method = "cmd_v"
+                chord.forEach { $0.postToPid(pid) }
+            case .unavailable: return .unavailable
+            }
+            if sameField(), await verifies(text) { return .verified }
+            await Task.detached { try? await Task.sleep(for: .seconds(2)) }.value
+            return .interrupted
         }, verify: { await verifies(text) })
+        var reply: NodeResult
         switch result {
-        case .verified: return NodeResult(text: "Typed in \(place).", effect: "confirmed")
-        case .notTyped: return .failed("I couldn't deliver keystrokes to \(place), so I didn't type.")
-        case .unconfirmed: return .unsure("I couldn't confirm the words appeared in \(place), so I didn't type them again.")
+        case .verified: reply = NodeResult(text: "Typed in \(place).", effect: "confirmed")
+        case .notTyped: reply = .failed(refusal)
+        case .unconfirmed: reply = .unsure("I couldn't confirm the words appeared in \(place), so I didn't type them again.")
         }
+        reply.typingMethod = method
+        reply.typingVerification = verification
+        return reply
+    }
+
+    private enum PasteItem { case item(AXUIElement), missing, unavailable }
+
+    private static func pasteItem(in app: AXUIElement) -> PasteItem {
+        var value: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute as CFString, &value)
+        if result == .attributeUnsupported || result == .noValue { return .missing }
+        guard result == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return .unavailable }
+        let bar = value as! AXUIElement
+        var menuItems: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(bar, kAXChildrenAttribute as CFString, &menuItems) == .success,
+              let menus = menuItems as? [AXUIElement] else { return .unavailable }
+        let edit = menus.filter { attribute($0, kAXTitleAttribute) == "Edit" }
+        guard edit.count <= 1 else { return .unavailable }
+        guard let edit = edit.first else { return .missing }
+        let items = children(of: edit).flatMap(children)
+        guard !items.isEmpty else { return .unavailable }
+        let paste = items.filter { attribute($0, kAXTitleAttribute) == "Paste" }
+        guard paste.count <= 1 else { return .unavailable }
+        guard let item = paste.first else { return .missing }
+        AXUIElementSetMessagingTimeout(item, 0.3)
+        return pasteEnabled(item) ? .item(item) : .unavailable
+    }
+
+    private static func pasteEnabled(_ item: AXUIElement) -> Bool {
+        var enabled: CFTypeRef?
+        return AXUIElementCopyAttributeValue(item, kAXEnabledAttribute as CFString, &enabled) == .success
+            && (enabled as? Bool) == true
+    }
+
+    private static func pasteChord(_ source: CGEventSource) -> [CGEvent]? {
+        let keys: [(CGKeyCode, Bool, CGEventFlags)] = [(55, true, .maskCommand), (9, true, .maskCommand),
+                                                      (9, false, .maskCommand), (55, false, [])]
+        let events = keys.compactMap { code, down, flags -> CGEvent? in
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { return nil }
+            event.flags = flags
+            return event
+        }
+        return events.count == keys.count ? events : nil
+    }
+
+    private static func idleTerminal(_ bundle: String?) -> Bool {
+        guard bundle == "com.apple.Terminal" else { return false }
+        let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.Terminal")
+        guard AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr else { return false }
+        var error: NSDictionary?
+        let script = NSAppleScript(source: """
+            with timeout of 1 second
+                tell application id "com.apple.Terminal" to return (busy of selected tab of front window) is false
+            end timeout
+            """)
+        return script?.executeAndReturnError(&error).booleanValue == true && error == nil
     }
 
     private static func typingValue(_ field: AXUIElement) -> String? {
@@ -1665,19 +1780,11 @@ final class NodeTools {
                 }
             }
         }
-        let previous = Self.pasting
-        let paste = Task { () async throws -> NodeResult in
-            await previous?.value
-            return try await self.paste(text, focus: focus, window: window)
-        }
-        Self.pasting = Task { _ = await paste.result }
-        return try await paste.value
+        return try await paste(text, focus: focus, window: window)
     }
 
     /// The pasteboard is shared by every run's tools, so pastes go one at a time: a run never pastes another's text,
     /// and each puts back the clipboard it found.
-    private static var pasting: Task<Void, Never>?
-
     private func paste(_ text: String, focus: [String: JSONValue], window: [String: JSONValue]) async throws -> NodeResult {
         let board = NSPasteboard.general
         let saved = (board.pasteboardItems ?? []).map { item in

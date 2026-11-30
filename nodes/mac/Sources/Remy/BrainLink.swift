@@ -573,8 +573,14 @@ final class BrainLink {
                 Self.log.notice("tool \(tool, privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
                 let argsText = (try? JSONSerialization.data(withJSONObject: JSONValue.object(args).foundation ?? [:]))
                     .flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                RequestLog.shared.write("tool", ["tool": tool, "args": quiet || personal ? "private" : String(argsText.prefix(400)), "ok": result.ok, "ms": ms,
-                                                 "result": quiet || personal ? "private" : String((result.text ?? result.error ?? result.consent ?? (result.image == nil ? "" : "screenshot")).prefix(300))])
+                var logged: [String: Any] = ["tool": tool, "args": quiet || personal ? "private" : String(argsText.prefix(400)), "ok": result.ok, "ms": ms,
+                                             "result": quiet || personal ? "private" : String((result.text ?? result.error ?? result.consent ?? (result.image == nil ? "" : "screenshot")).prefix(300))]
+                if tool == "type_focused" {
+                    logged["typing_method"] = result.typingMethod
+                    logged["typing_verification"] = result.typingVerification ?? "none"
+                    logged["result_code"] = result.resultCode
+                }
+                RequestLog.shared.write("tool", logged)
                 send(["type": "result", "id": id].merging(Self.wire(result, readsUnsure: self.readsUnsure)) { $1 })
             }
         case "status":
