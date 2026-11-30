@@ -1,5 +1,6 @@
 import { localDay, startOfDay } from "./calendar.ts";
 import type { IncomingMail } from "./feed.ts";
+import { clutterCategories, mailHint } from "./gmail-metadata.ts";
 import { departureFromQuote } from "./mail-research.ts";
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -15,6 +16,12 @@ const SHORT_RANGE = /^\s*(?:[-–—/]|or\b|to\b|through\b|until\b)\s*\d{1,2}(?!
 const OUTBOUND_LABEL = /\boutbound(?:\s+flight)?(?:\s+(?:on|departs|departing|departure)\s+|\s*[:–—-]\s*)/gi;
 const ZONED_DATE = new RegExp(`^${WEEKDAY}((${DATE}):?\\s+\\d{1,2}:[0-5]\\d(?:\\s+(?:am|pm))?\\s+(?:UTC|GMT|[ECMP][SD]T|(?:UTC|GMT)?[+-]\\d{2}:?\\d{2}))(?![a-z0-9]|[+-]\\d)`, "i");
 const CANCELLED = /\b(?:cancel(?:led|ed)|refunded|void(?:ed)?|unconfirmed|not (?:yet )?confirmed|pending confirmation|no (?:action|payment) (?:is )?(?:required|due))\b/i;
+const UNLINKED = /\b(?:if|whether|unless|once|only|until|should|may|might|could|never|not|old|original|previous|prior|example|quoted)\b|["“”]/i;
+const ROUTE = /^\s+from\s+[\p{L}\p{N}\s'-]{1,100}?\(([A-Z]{3})\)(?:, arriving [^.!?;\r\n]+)?$/iu;
+const DATE_END = new RegExp(`^\\s*(?:\\(${PRINTED_DAY}\\)\\s*)?$`, "i");
+const HOTEL_RECORD = new RegExp(`^(?:your )?hotel (?:booking|reservation) (?:is |has been )?confirmed\\s*[:;–—]\\s*(?:check[- ]in(?: date)?|arrival date)\\s*(?::|on)?\\s*${WEEKDAY}(${DATE})`, "gi");
+const CHECK_IN = /\b(?:check[- ]in(?: date)?|arrival date)\s*(?::|on\b)/gi;
+const TRIP_DETAIL = /\b(?:boarding pass|booking (?:reference|confirmation)|(?:hotel|flight) (?:booking|confirmation|confirmed|itinerary|reservation)|(?:outbound|return) flight)\b|\b(?:outbound|check[- ]in(?: date)?)\s*:/i;
 
 export interface LocalMailEvidence {
   intent: "travel" | "invite" | "bill" | "delivery" | "request" | "meeting";
@@ -62,26 +69,30 @@ function explicitFutureDate(text: string, label: RegExp, now: number, timeZone: 
 export function localMailEvidence(item: IncomingMail, now: number, timeZone: string): LocalMailEvidence | undefined {
   const text = `${item.subject}\n${item.text}`;
   if (CANCELLED.test(text)) return;
-  if (/\b(?:confirmed (?:your |the )?(?:outbound )?(?:flight|itinerary)|(?:outbound )?flight (?:is |has been )?confirmed)\b/i.test(text)) {
-    const airport = /\bfrom\s+[^.!?\n]{1,100}?\(([A-Z]{3})\)/i.exec(text)?.[1].toUpperCase() ?? null;
-    const labeled = [...text.matchAll(OUTBOUND_LABEL)];
-    const departures = labeled.map((match) => {
-      const start = match.index + match[0].length;
-      const zoned = ZONED_DATE.exec(text.slice(start));
-      if (!zoned) return;
+  const body = item.text.trim();
+  const [outbound, otherOutbound] = body.matchAll(OUTBOUND_LABEL);
+  const intro = outbound && body.slice(0, outbound.index).trim().toLowerCase();
+  if (outbound && !otherOutbound && !UNLINKED.test(intro ?? "")
+    && (intro === "confirmed your" || intro === "we confirmed your" || intro === `${item.from.name.toLowerCase()} confirmed your`)) {
+    const start = outbound.index + outbound[0].length;
+    const zoned = ZONED_DATE.exec(body.slice(start));
+    if (zoned) {
       const from = start + zoned[0].indexOf(zoned[1]);
-      if (!checkedDay(text, zoned[2], from, start + zoned[0].length)) return;
-      return departureFromQuote(zoned[1], text.slice(0, start) + text.slice(from), airport);
-    });
-    const due_at = departures[0];
-    if (due_at && departures.every((date) => date === due_at) && Date.parse(due_at) > now) {
-      const day = new Intl.DateTimeFormat("en-US", { timeZone, month: "short", day: "numeric" }).format(Date.parse(due_at));
-      return { intent: "travel", actions: ["calendar"], reply_expected: false, summary: `Confirmed flight on ${day}.`, due_at };
+      const to = start + zoned[0].length;
+      const tail = body.slice(to).split(/[.!?;\r\n]/, 1)[0];
+      const route = ROUTE.exec(tail);
+      const due_at = (DATE_END.test(tail) || route) && !UNLINKED.test(tail) && checkedDay(body, zoned[2], from, to)
+        ? departureFromQuote(zoned[1], body.slice(0, start) + body.slice(from, to), route?.[1].toUpperCase() ?? null) : undefined;
+      if (due_at) {
+        if (Date.parse(due_at) <= now) return;
+        const day = new Intl.DateTimeFormat("en-US", { timeZone, month: "short", day: "numeric" }).format(Date.parse(due_at));
+        return { intent: "travel", actions: ["calendar"], reply_expected: false, summary: `Confirmed flight on ${day}.`, due_at };
+      }
     }
   }
-  if (/\b(?:hotel|stay|reservation|booking)\b/i.test(item.subject)
-    && /\b(?:(?:hotel (?:booking|reservation)|your stay) (?:is |has been )?confirmed|confirmed (?:your |the )?(?:hotel (?:booking|reservation)|stay))\b/i.test(text)) {
-    const date = explicitFutureDate(text, new RegExp(`\\b(?:check[- ]in(?: date)?|arrival date)\\s*(?::|on)?\\s*${WEEKDAY}(${DATE})`, "gi"), now, timeZone);
+  const [hotel] = body.matchAll(HOTEL_RECORD);
+  if (hotel && [...body.matchAll(CHECK_IN)].length === 1 && DATE_END.test(body.slice(hotel[0].length).split(/[.!?;\r\n]/, 1)[0])) {
+    const date = explicitFutureDate(body, HOTEL_RECORD, now, timeZone);
     if (date) return { intent: "travel", actions: ["calendar"], reply_expected: false, summary: `Confirmed booking for ${date.label}.`, due_at: date.iso };
   }
   if (/\b(?:you(?:’|')re invited|you are invited|invitation|please rsvp)\b/i.test(text)) {
@@ -100,5 +111,9 @@ export function localMailEvidence(item: IncomingMail, now: number, timeZone: str
     const times = /\b(?:times you(?:’|')re free|your availability)\b/i.test(text);
     return { intent: times ? "meeting" : "request", actions: times ? ["availability"] : [],
       reply_expected: true, summary: times ? "They asked when you’re free." : "They asked for a reply." };
+  }
+  if (mailHint(text) === "travel" && TRIP_DETAIL.test(text)
+    && clutterCategories(new Set(item.labels)).every((category) => category === "updates")) {
+    return { intent: "travel", actions: [], reply_expected: false, summary: "Review travel email" };
   }
 }

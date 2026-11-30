@@ -31,12 +31,42 @@ test("local date offers require an unambiguous future date in the source", () =>
   assert.equal(localMailEvidence({ ...invite, text: "You’re invited Friday, Dec 11, 2026. Please RSVP by Dec 8, 2026." }, NOW, "UTC")?.due_at,
     "2026-12-11T00:00:00.000Z");
   assert.equal(localMailEvidence({ ...invite, text: "You’re invited Thursday, Dec 11, 2026." }, NOW, "UTC"), undefined);
-  const flight = { ...item, subject: "Flight confirmation", text: "Airline confirmed your outbound flight on Dec 20, 2026: 6:30 pm UTC." };
-  assert.ok(localMailEvidence(flight, NOW, "UTC"));
-  assert.equal(localMailEvidence({ ...flight, text: flight.text + " Outbound: Feb 31, 2027: 9:00 am UTC." }, NOW, "UTC"), undefined);
-  assert.equal(localMailEvidence({ ...flight, text: "Your hotel is confirmed. Outbound: Dec 20, 2026: 6:30 pm UTC." }, NOW, "UTC"), undefined);
-  assert.equal(localMailEvidence({ ...flight, text: "Airline confirmed your outbound flight on Friday, Dec 20, 2026: 6:30 pm UTC." }, NOW, "UTC"), undefined);
-  assert.equal(localMailEvidence({ ...flight, text: flight.text.replace("UTC.", "UTC or Dec 21, 2026.") }, NOW, "UTC"), undefined);
+  const flight = { ...item, from: { name: "Airline" }, subject: "Flight confirmation", text: "Airline confirmed your outbound flight on Dec 20, 2026: 6:30 pm UTC." };
+  assert.ok(localMailEvidence(flight, NOW, "UTC")?.due_at);
+  assert.equal(localMailEvidence({ ...flight, text: flight.text + " Outbound: Feb 31, 2027: 9:00 am UTC." }, NOW, "UTC")?.due_at, undefined);
+  assert.equal(localMailEvidence({ ...flight, text: "Your hotel is confirmed. Outbound: Dec 20, 2026: 6:30 pm UTC." }, NOW, "UTC")?.due_at, undefined);
+  assert.equal(localMailEvidence({ ...flight, text: "Airline confirmed your outbound flight on Friday, Dec 20, 2026: 6:30 pm UTC." }, NOW, "UTC")?.due_at, undefined);
+  assert.equal(localMailEvidence({ ...flight, text: flight.text.replace("UTC.", "UTC or Dec 21, 2026.") }, NOW, "UTC")?.due_at, undefined);
+});
+
+test("a travel offer binds the date and confirmation to the same source record", () => {
+  const flight = { id: "gmail:fixture", thread: "thread", from: { name: "Airline" }, subject: "Flight confirmed",
+    text: "Airline confirmed your outbound flight on Dec 20, 2026: 6:30 pm UTC.", at: NOW, canReply: false };
+  const mail = new MailActions(memorySql());
+  function checkFallback(item: typeof flight) {
+    const [card] = mail.candidates([item], NOW, {}, { timeZone: "UTC", localOnly: true });
+    assert.equal(card?.suggestion.title, "Review travel email", item.text);
+    assert.deepEqual(card.suggestion.mail_actions, []);
+    assert.equal(card.deadline, undefined);
+    assert.equal(card.suggestion.mail_facts, undefined);
+    assert.equal(card.suggestion.source?.[0].url, "https://mail.google.com/mail/u/0/#all/thread");
+  }
+  assert.deepEqual(localMailEvidence(flight, NOW, "UTC")?.actions, ["calendar"]);
+  for (const text of [
+    "Outbound: Dec 20, 2026: 6:30 pm UTC.",
+    "The original flight was confirmed. Outbound: Dec 20, 2026: 6:30 pm UTC.",
+    "If Airline confirmed your outbound flight on Dec 20, 2026: 6:30 pm UTC, save it.",
+    "They wrote “Airline confirmed your flight.” The other itinerary is pending. Outbound: Dec 20, 2026: 6:30 pm UTC.",
+    "Airline confirmed your outbound flight on Dec 20, 2026: 6:30 pm UTC if the waitlist clears.",
+  ]) checkFallback({ ...flight, text });
+  const hotel = { ...flight, subject: "Hotel booking confirmed", text: "Your hotel reservation is confirmed — check-in: Dec 20, 2026." };
+  assert.deepEqual(localMailEvidence(hotel, NOW, "UTC")?.actions, ["calendar"]);
+  for (const text of [
+    "Check-in: Dec 20, 2026.",
+    "Your hotel reservation is confirmed. For the other hotel: check-in: Dec 20, 2026.",
+    "If your hotel reservation is confirmed — check-in: Dec 20, 2026.",
+    "Your hotel reservation is confirmed — check-in: Dec 20, 2026 for a different booking.",
+  ]) checkFallback({ ...hotel, text });
 });
 
 test("the 14-day mail read follows cursors after empty pages and reports a repeated cursor as partial", async () => {

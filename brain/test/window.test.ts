@@ -3777,7 +3777,9 @@ test("KAR-432 sends only the legacy cohort to the model; a periodic refresh reco
   const legacy = { ...fields, messageId: "legacyOnly", threadId: "legacyThread", subject: "A question", messageText: "Private fixture body",
     messageTimestamp: new Date(now - HOUR).toISOString(), labelIds: ["INBOX", "UNREAD"] };
   const widened = { ...fields, messageId: "localBooking", threadId: "bookingThread", subject: "Hotel booking Dec 20, 2026",
-    messageText: "Your hotel reservation is confirmed. Check-in: Dec 20, 2026. A private fixture itinerary.", messageTimestamp: new Date(now - 8 * DAY).toISOString(), labelIds: ["CATEGORY_UPDATES"] };
+    messageText: "Your hotel reservation is confirmed — check-in: Dec 20, 2026. A private fixture itinerary.", messageTimestamp: new Date(now - 8 * DAY).toISOString(), labelIds: ["CATEGORY_UPDATES"] };
+  const ambiguous = { ...widened, messageId: "unlinked", threadId: "unlinkedBooking", subject: "Flight confirmed",
+    messageText: "They wrote “Your flight is confirmed.” A different itinerary is pending. Outbound: Dec 24, 2026: 6:30 pm UTC." };
   const pending = { ...legacy, messageId: "localReply", threadId: "pendingThread", subject: "Local pending question", messageText: "Please reply." };
   const answered = { ...pending, messageId: "localSent", labelIds: ["SENT"], messageTimestamp: new Date(now).toISOString() };
   let replied = false;
@@ -3786,7 +3788,7 @@ test("KAR-432 sends only the legacy cohort to the model; a periodic refresh reco
   const run = async (_tool: string, args: Record<string, unknown>) => {
     const query = String(args.query);
     if (query.startsWith("after:") && !query.includes("subject:invitation")) {
-      return { messages: [legacy, widened, pending, ...(replied && !partialWide ? [answered] : [])],
+      return { messages: [legacy, widened, ambiguous, pending, ...(replied && !partialWide ? [answered] : [])],
         ...(partialWide ? { nextPageToken: "repeated" } : {}) };
     }
     return { messages: query.includes("is:unread") ? [legacy, pending] : [] };
@@ -3808,6 +3810,9 @@ test("KAR-432 sends only the legacy cohort to the model; a periodic refresh reco
   const titles = () => sent.findLast((frame) => frame.type === "suggestions")?.suggestions.map((entry: any) => entry.title);
   assert.ok(titles()?.includes(widened.subject));
   assert.ok(titles()?.includes(pending.subject));
+  const review = sent.findLast((frame) => frame.type === "suggestions")?.suggestions.find((entry: any) => entry.title === "Review travel email");
+  assert.deepEqual(review?.mail_actions, []);
+  assert.doesNotMatch(review.detail, /confirmed|Dec 24/i);
 
   replied = true;
   t.mock.timers.setTime(now + HOME_MAIL_REFRESH_MS + 1);

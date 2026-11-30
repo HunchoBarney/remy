@@ -201,26 +201,27 @@ export class MailActions {
     return items.flatMap((item) => {
       const local = policy && localMailEvidence(item, now, policy.timeZone);
       const cached = policy?.localOnly ? undefined : this.get(item.id, item.at, item.canReply);
-      const found: Verdict | undefined = local ?? (policy && cached ? {
+      const found: Verdict | undefined = local ?? (policy && cached ? (cached.intent === "travel" ? undefined : {
         ...cached, actions: cached.actions.filter((action) => action === "tracking" || action === "availability"),
         due_at: null, research: null,
-      } : cached);
+      }) : cached);
       if (!found || found.intent === "ignore" || found.intent === "informational" || item.at + MAIL_HISTORY_DAYS * DAY <= now) return [];
       const reply = found.reply_expected && item.canReply;
       const due = found.due_at ? Date.parse(found.due_at) : found.research?.departure ? Date.parse(found.research.departure) : undefined;
       if (!reply && (due !== undefined && due <= now || (item.at + MAIL_WINDOW_DAYS * DAY <= now && (due === undefined || !Number.isFinite(due))))) return [];
+      const sourceOnly = local?.intent === "travel" && !local.due_at;
       const actions: MailAction[] = [...found.actions];
       const target = researchItem(found);
-      const lookup = (!policy || (cached && local && !policy.localOnly) ? this.research(item.id, item.at) : undefined)
+      const lookup = (!policy || (cached && local && !sourceOnly && !policy.localOnly) ? this.research(item.id, item.at) : undefined)
         ?? (target && composeMailFacts(target, profile));
       if (lookup?.checkInAt && Date.parse(lookup.checkInAt) > now) actions.push("check_in_reminder");
       if (target?.intent === "travel" && target.details.crossBorder === true && !profile.passport) actions.push("travel_profile");
       if (reply) actions.unshift("draft_reply");
-      if (!actions.length) return [];
-      const why = [found.summary, ACTIONS[actions[0]] + "?"].filter(Boolean).join(" ");
+      if (!actions.length && !sourceOnly) return [];
+      const why = sourceOnly ? "Open the original email to check the itinerary." : [found.summary, ACTIONS[actions[0]] + "?"].filter(Boolean).join(" ");
       return [{ app: "gmail", item: item.id, ...(due !== undefined && due > now ? { deadline: due } : {}), suggestion: {
-        id: `${MAIL_RULE.id}:${item.id}`, kind: "offer", rule: MAIL_RULE, title: item.subject,
-        detail: why, why, mail_rank: mailRank(found, item.canReply),
+        id: `${MAIL_RULE.id}:${item.id}`, kind: "offer", rule: MAIL_RULE, title: sourceOnly ? found.summary : item.subject,
+        detail: why, why, mail_rank: sourceOnly ? 5 : mailRank(found, item.canReply),
         ...(local ? { mail_local: true as const } : {}),
         ...(lookup ? { mail_facts: lookup.facts } : {}),
         at: item.at, expires_at: due !== undefined && due > now ? due : item.at + (reply && item.at + MAIL_WINDOW_DAYS * DAY <= now ? MAIL_HISTORY_DAYS : MAIL_WINDOW_DAYS) * DAY,
