@@ -5,6 +5,31 @@ import Testing
 struct HomeLinkTests {
     private func home() -> HomeLink { HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent()))) }
 
+    @Test func nativeShowCallsOnlyKnownViewsAndReturnsTheWindowVerdict() async {
+        let tools = NodeTools(consent: LocalConsent())
+        var called: [HomeWindow.View] = []
+        tools.showRemyView = { view in
+            called.append(view)
+            return view == .activity ? .failed("Window not visible.") : NodeResult(text: "Verified \(view.title).")
+        }
+
+        let unrecognized = await tools.run("remy_show_view", ["view": .string("approve")])
+        let visible = await tools.run("remy_show_view", ["view": .string("chat")])
+        let hidden = await tools.run("remy_show_view", ["view": .string("activity")])
+        #expect(!unrecognized.ok)
+        #expect(called == [.chat, .activity])
+        #expect(visible.ok && visible.text == "Verified Chat.")
+        #expect(!hidden.ok && hidden.error == "Window not visible.")
+    }
+
+    @Test func regularAppAndWindowCallsCannotTargetRemy() async {
+        let tools = NodeTools(consent: LocalConsent())
+        let open = await tools.run("open_app", ["name": .string("Remy Home")])
+        let show = await tools.run("window", ["action": .string("show_app"), "app": .string("Remy")])
+        let list = await tools.run("list_windows", ["app": .string("Remy")])
+        #expect([open, show, list].allSatisfy { !$0.ok && $0.error == NodeTools.ownWindowRefusal })
+    }
+
     private func turns(_ home: HomeLink, who: String, text: String) -> Int {
         home.made.filter { ($0["turn"] as? [String: Any]).map { $0["who"] as? String == who && $0["text"] as? String == text } == true }.count
     }

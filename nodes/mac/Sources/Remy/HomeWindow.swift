@@ -12,29 +12,65 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "home")
     private static let scheme = "remy-home"
 
+    enum View: String {
+        case home, settings, chat, activity
+
+        var title: String { rawValue.capitalized }
+    }
+
     var onMessage: (([String: Any]) -> Void)?
     private var window: NSWindow?
     private(set) var webView: WKWebView?
     private var pageReady = false
-    private var settingsRequested = false
+    private var requestedView: View?
+    private var renderedView: (view: View, revision: Int)?
+    private var showRevision = 0
 
     func show() {
         let window = window ?? make()
         NSApp.activate()
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
     }
 
     func showSettings() {
-        settingsRequested = true
+        showRevision += 1
+        requestedView = .settings
         show()
-        deliverSettingsRequest()
+        deliverViewRequest()
     }
 
-    private func deliverSettingsRequest() {
-        guard settingsRequested, pageReady, let webView else { return }
-        settingsRequested = false
+    func showVerified(_ view: View) async -> NodeResult {
+        guard !Task.isCancelled else { return .failed("This request was stopped.") }
+        showRevision += 1
+        let revision = showRevision
+        defer { if showRevision == revision { requestedView = nil } }
+        requestedView = view
+        show()
+        guard let target = window else { return .failed("I couldn't open Remy's window.") }
+        deliverViewRequest()
+        let deadline = ContinuousClock.now + .seconds(4)
+        while ContinuousClock.now < deadline {
+            guard !Task.isCancelled, window === target, showRevision == revision else {
+                return .failed("I couldn't finish opening Remy \(view.title); its window was closed or the request changed.")
+            }
+            if renderedView?.view == view, renderedView?.revision == revision,
+               NSApp.isActive, target.isVisible, target.isKeyWindow, target.isOnActiveSpace, !target.isMiniaturized, !MissionControl.isOpen,
+               let number = CGWindowID(exactly: target.windowNumber),
+               let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]],
+               windows.contains(where: { $0[kCGWindowNumber as String] as? CGWindowID == number }) {
+                return NodeResult(text: "Remy \(view.title) is open and in front.")
+            }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { break }
+        }
+        return .failed("I couldn't verify Remy \(view.title) was visible. Open Remy with Control–Option–Space.")
+    }
+
+    private func deliverViewRequest() {
+        guard let view = requestedView, pageReady, let webView else { return }
+        requestedView = nil
         webView.evaluateJavaScript("""
-            window.dispatchEvent(new CustomEvent("remy:navigate", {detail: {type: "navigate", view: "settings"}}))
+            window.dispatchEvent(new CustomEvent("remy:navigate", {detail: {type: "navigate", view: "\(view.rawValue)", revision: \(showRevision)}}))
             """)
     }
 
@@ -102,14 +138,25 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         webView = nil
         window = nil
         pageReady = false
-        settingsRequested = false
+        requestedView = nil
+        renderedView = nil
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.webView === webView, let body = message.body as? [String: Any] else { return }
+        if body["type"] as? String == "view.rendered" {
+            guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.scheme == Self.scheme else { return }
+            if let revision = body["revision"] as? Int,
+               let view = (body["view"] as? String).flatMap(View.init(rawValue:)) {
+                renderedView = (view, revision)
+            } else {
+                renderedView = nil
+            }
+            return
+        }
         if body["type"] as? String == "hello" {
             pageReady = true
-            deliverSettingsRequest()
+            deliverViewRequest()
         }
         onMessage?(body)
     }
@@ -124,6 +171,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         Self.log.error("home_web_process_terminated")
         pageReady = false
+        renderedView = nil
         webView.reload()
     }
 }

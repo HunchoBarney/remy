@@ -166,6 +166,7 @@ export function Shell({ native }: { native: boolean }) {
   const { learning, connection, loaded, link, quick, settings, paused } = useRemyState()
   const { resolvedTheme, setTheme } = useTheme()
   const [view, setView] = useState<View>("home")
+  const [nativeViewRevision, setNativeViewRevision] = useState<number>()
   const [settingsOpen, setSettingsOpen] = useState<{ section?: SettingsSection; n: number }>({ n: 0 })
   const openSettings = (section?: SettingsSection) => {
     if (section) setSettingsOpen(({ n }) => ({ section, n: n + 1 }))
@@ -183,12 +184,20 @@ export function Shell({ native }: { native: boolean }) {
   useLayoutEffect(() => {
     if (!native) return
     const navigate = (event: Event) => {
-      const { detail } = event as CustomEvent<{ type: "navigate"; view: View; section?: string }>
-      if (detail?.type === "navigate" && detail.view === "settings") openSettings(detail.section as SettingsSection | undefined)
+      const { detail } = event as CustomEvent<{ type: "navigate"; view: View; section?: string; revision?: number }>
+      if (detail?.type !== "navigate") return
+      if (detail.view === "settings") openSettings(detail.section as SettingsSection | undefined)
+      else if (detail.view === "home" || detail.view === "chat" || detail.view === "activity") setView(detail.view)
+      else return
+      setNativeViewRevision(detail.revision)
     }
     window.addEventListener("remy:navigate", navigate)
     return () => window.removeEventListener("remy:navigate", navigate)
   }, [native])
+
+  useLayoutEffect(() => {
+    if (native) window.webkit?.messageHandlers?.remy?.postMessage({ type: "view.rendered", view, revision: nativeViewRevision ?? null })
+  }, [native, view, nativeViewRevision])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

@@ -103,6 +103,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         diagnostics.start()
         OpenAtLogin.turnOnOnce()
         home.paused(paused)
+        tools.showRemyView = { [weak self] view in
+            guard let self, !self.held else { return .failed("Remy's window isn't available here.") }
+            return await self.home.window.showVerified(view)
+        }
         buildMenu()
         nextEvent.openHome = { [weak self] in self?.home.window.show() }
         nextEvent.paused = paused
