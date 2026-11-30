@@ -553,6 +553,12 @@ const tvCases = {
 for (const [mode, title] of Object.entries(tvCases)) test(title, async (t) => {
   const { connect, frame, drain, hooks, stored, access, sql } = fixture(t);
   access().env.SCREENS = "on";
+  let turnMints = 0;
+  if (mode === "expired") {
+    access().env.TURN_KEY_ID = "fake-turn-key";
+    access().env.TURN_KEY_API_TOKEN = "fake-turn-token";
+    t.mock.method(globalThis, "fetch", async () => { turnMints++; return new Response(null, { status: 503 }); });
+  }
   const output = (id: string, message: unknown) => Response.json({
     id, object: "response", status: "completed", output: [message],
     usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
@@ -605,6 +611,7 @@ for (const [mode, title] of Object.entries(tvCases)) test(title, async (t) => {
     await drain();
     assert.equal(mac.last("screen.start")?.session, mode === "normal" ? session : undefined);
     assert.equal(tv.last("screen.view")?.session, mode === "normal" ? session : undefined);
+    assert.equal(turnMints, 0);
     await frame(mac, "request.status", { request });
     assert.equal(receipt(mac).state, mode === "normal" ? "completed" : "unknown");
   } finally {

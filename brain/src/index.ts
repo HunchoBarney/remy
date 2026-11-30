@@ -2878,12 +2878,15 @@ export class Home extends DurableObject<Env> {
     if (!source || !viewer) return this.screenEnd(session, "disconnected");
     if (!(await this.admitted(source, true)) || !(await this.admitted(viewer, true))) return this.screenEnd(session, "signed_out");
     const { day, live, limit } = await this.screenMinutesLeft();
+    if (!this.screenSessions.has(session.id)) return;
+    const dispatch = canDispatch ?? session.receiptJoin?.dispatch;
+    if (this.env.TURN_KEY_ID && this.env.TURN_KEY_API_TOKEN && dispatch?.() === false) return this.screenEnd(session, "cancelled");
     const ttl = credentialSeconds(session.expires, limit - day.minutes - live);
     const [forSource, forViewer] = await Promise.all([iceServers(this.env, ttl), iceServers(this.env, ttl)]);
     for (const { username } of [forSource, forViewer]) if (username) session.turn.push(username);
     await this.screenKeep(session);
     if (!this.screenSessions.has(session.id)) return this.screenReleasing(session.id, session.turn);
-    if ((canDispatch ?? session.receiptJoin?.dispatch)?.() === false) return this.screenEnd(session, "cancelled");
+    if (dispatch?.() === false) return this.screenEnd(session, "cancelled");
     const peer = (party: Session["source"]) => ({ id: deviceId(party.node), kind: party.kind, name: party.name, key: party.key });
     try {
       source.send(JSON.stringify({ type: "screen.start", session: session.id, viewer: peer(session.viewer), ice_servers: forSource.servers, size: session.size, expires: session.expires }));
