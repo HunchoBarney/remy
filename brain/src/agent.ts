@@ -220,7 +220,7 @@ export class Turn {
       throw new Error("needs consent");
     }
     const consented = this.approved !== undefined && gated(tool, args);
-    if (result.ok && screenWrite(tool, args) && (consented || consequentialPress(tool, args, result.text ?? ""))) this.consequential = true;
+    if (consented || (result.ok && screenWrite(tool, args) && consequentialPress(tool, args, result.text ?? ""))) this.consequential = true;
     if (result.ok && this.approved && gated(tool, args)) this.approved = this.approval = undefined;
     if (result.ok && tool === "get_window_state") this.read = { pid: args.pid, window_id: args.window_id };
     if (result.ok && screenWrite(tool, args)) {
@@ -594,6 +594,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
           const ran = turn.local?.(action) ?? apps?.run(action);
           if (!ran) return "Cloud apps aren't available, so nothing was done.";
           const result = await settle(ran);
+          turn.consequential = true;
           turn.actions.push(`${action.tool}: ${result.ok ? "done" : result.unsure ? "unconfirmed, it may have gone through" : `failed (${result.text.slice(0, 160)})`}`);
           const app = apps && !turn.receipted?.(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
           if (app) turn.node.activity?.({ id: crypto.randomUUID(), at: Date.now(), ...receipt(action, app, result) });

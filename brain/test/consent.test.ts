@@ -88,6 +88,8 @@ test("a reply is drafted, the Mac's question to send it is his one yes, and that
   const approved = yes(node, asked);
   assert.match(await tools(approved)("confirm_pending").invoke({}, "{}"), /^Approved and done: .*Sent the email to Jordan Lee/s);
   assert.deepEqual(calls.at(-1), ["mail_send", { draft_id: 7, approved: question }]);
+  assert.equal(asked.consequential, false);
+  assert.equal(approved.consequential, true);
 });
 
 test("KAR-246: the model can't approve its own consent, hide a step from the Mac's log or drop the agent cursor through reserved arguments", async () => {
