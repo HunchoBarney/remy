@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
 import { DEVICE_KEY, DEVICE_PROOF, DeviceKeys, proofMessage, type ProofPurpose } from "../src/device-keys.ts";
 import { type InstallState, type PCJoinActivation, type PCJoinCommand, type PCJoinOutcome, sha256 } from "../src/homes.ts";
@@ -27,6 +27,7 @@ async function fixture(enabled = true) {
   const confirmed = new Set<string>();
   let grants = 0;
   let revokes = 0;
+  let pcCode = 0;
   const control = { alarmFails: false, grantFails: false, confirmFails: false, appliedHold: undefined as (() => Promise<void>) | undefined, revokeFails: false, cancelHold: undefined as (() => Promise<void>) | undefined, withdrawHold: undefined as (() => Promise<void>) | undefined, gatewayAt: undefined as number | undefined, revokeHold: undefined as (() => Promise<void>) | undefined, grantHold: undefined as (() => Promise<void>) | undefined };
   const ctx = { waitUntil: (task: Promise<unknown>) => { void task; }, storage: { sql, getAlarm: async () => alarm, setAlarm: async (at: number) => {
     if (control.alarmFails) throw new Error("alarm unavailable");
@@ -162,7 +163,7 @@ async function fixture(enabled = true) {
     while (work.length) await Promise.all(work.splice(0));
   }
   return { sql, accounts, devices, directory, sockets, env, request, node, tell, control, superseded, confirmed, grants: () => grants,
-    revokes: () => revokes, alarm: () => alarm, forwarded: () => forwarded, resetAlarm: () => { alarm = null; },
+    nextPCCode: () => pcCode++, revokes: () => revokes, alarm: () => alarm, forwarded: () => forwarded, resetAlarm: () => { alarm = null; },
     restartDirectory: () => (directory = new Directory(ctx as never, env as never)) };
 }
 
@@ -205,13 +206,27 @@ async function http(b: Fixture, node: Node, op: "start" | "status" | "cancel" | 
 }
 
 async function mint(b: Fixture, ws: Awaited<ReturnType<typeof connect>>, id = "mint") {
-  await b.tell(ws, { type: "devices.link", pc_sign_in: true, id });
-  return ws.sent.find((message) => message.id === id)!;
+  const random = crypto.getRandomValues.bind(crypto);
+  const entropy = mock.method(crypto, "getRandomValues", (bytes: Uint8Array) => {
+    if (!(bytes instanceof Uint8Array) || bytes.length !== 8) return random(bytes);
+    const serial = b.nextPCCode();
+    bytes.fill(0);
+    bytes[0] = (serial >> 8) & 15;
+    bytes[1] = (serial >> 4) & 15;
+    bytes[2] = serial & 15;
+    return bytes;
+  });
+  try {
+    await b.tell(ws, { type: "devices.link", pc_sign_in: true, id });
+    return ws.sent.find((message) => message.id === id)!;
+  } finally {
+    entropy.mock.restore();
+  }
 }
 
 async function pending(b: Fixture, ws: Awaited<ReturnType<typeof connect>>, pc: Node, id?: string) {
   const minted = await mint(b, ws, id);
-  assert.match(minted.code, /^PC-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  assert.match(minted.code, /^PC-[A-Z2-9]{4}-[A-Z2-9]{4}$/, `PC join mint: ${minted.error ?? "no valid code"}`);
   const input = { code: minted.code, operation: crypto.randomUUID() };
   const start = await http(b, pc, "start", input);
   assert.equal(start.body.state, "pending");
