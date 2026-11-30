@@ -1192,6 +1192,28 @@ final class NodeTools {
                 && Self.attribute(field, kAXValueAttribute) == before && Self.typingSelection(field) == selection
         }
         guard unchanged() else { return .failed("The text or selection in \(place) changed before I could type.") }
+        var beforeOCR: [PhoneText]?
+        func verifies(_ typed: String) async -> Bool {
+            if web {
+                try? await Task.sleep(for: .milliseconds(180))
+            } else {
+                for _ in 0..<8 {
+                    guard sameField() else { return false }
+                    let after = Self.attribute(field, kAXValueAttribute)
+                    if FocusedTyping.inserted(typed, before: before, after: after, selection: selection), sameField() { return true }
+                    try? await Task.sleep(for: .milliseconds(65))
+                }
+            }
+            guard sameField(), let driver, let beforeImage, let fieldFrame, Panes.frame(of: field) == fieldFrame,
+                  let afterImage = await Self.typingCapture(driver, session: session, pid: pid, window: window, field: fieldFrame),
+                  sameField(), Panes.frame(of: field) == fieldFrame else { return false }
+            if beforeOCR == nil { beforeOCR = try? await LivePhoneHands.recognize(beforeImage) }
+            guard sameField(), let old = beforeOCR, let new = try? await LivePhoneHands.recognize(afterImage), sameField() else { return false }
+            let after = Self.attribute(field, kAXValueAttribute)
+            guard sameField() else { return false }
+            return FocusedTyping.rendered(typed, before: old.map(\.text), after: new.map(\.text),
+                                          beforeValue: before, afterValue: after, selection: selection, placeholder: placeholder)
+        }
 
         let result = await FocusedTyping.deliver(keysFirst: keysFirst, ax: {
             let status = AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFTypeRef)
@@ -1201,6 +1223,7 @@ final class NodeTools {
         }, keys: {
             guard unchanged(), current.map({ CFEqual($0, field) }) == true,
                   front.bundleIdentifier != "com.apple.ScreenSharing", CGPreflightPostEventAccess(),
+                  !web || beforeImage != nil,
                   let source = CGEventSource(stateID: .privateState) else { return .unavailable }
             let deadline = ContinuousClock.now + .seconds(15)
             return await FocusedTyping.sendKeys(text, canSend: {
@@ -1219,29 +1242,8 @@ final class NodeTools {
                 down.postToPid(pid)
                 up.postToPid(pid)
                 return true
-            })
-        }, verify: {
-            if web {
-                try? await Task.sleep(for: .milliseconds(520))
-            } else {
-                for _ in 0..<8 {
-                    guard sameField() else { return false }
-                    let after = Self.attribute(field, kAXValueAttribute)
-                    if FocusedTyping.inserted(text, before: before, after: after, selection: selection), sameField() { return true }
-                    try? await Task.sleep(for: .milliseconds(65))
-                }
-            }
-            guard sameField(), let driver, let beforeImage, let fieldFrame, Panes.frame(of: field) == fieldFrame,
-                  let afterImage = await Self.typingCapture(driver, session: session, pid: pid, window: window, field: fieldFrame),
-                  sameField(), Panes.frame(of: field) == fieldFrame else { return false }
-            async let earlier = LivePhoneHands.recognize(beforeImage)
-            async let later = LivePhoneHands.recognize(afterImage)
-            guard let (old, new) = try? await (earlier, later), sameField() else { return false }
-            let after = Self.attribute(field, kAXValueAttribute)
-            guard sameField() else { return false }
-            return FocusedTyping.rendered(text, before: old.map(\.text), after: new.map(\.text),
-                                          beforeValue: before, afterValue: after, selection: selection, placeholder: placeholder)
-        })
+            }, confirmPrefix: { await verifies($0) })
+        }, verify: { await verifies(text) })
         switch result {
         case .verified: return NodeResult(text: "Typed in \(place).", effect: "confirmed")
         case .notTyped: return .failed("I couldn't deliver keystrokes to \(place), so I didn't type.")

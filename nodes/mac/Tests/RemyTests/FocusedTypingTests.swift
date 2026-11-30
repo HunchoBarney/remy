@@ -66,19 +66,32 @@ struct FocusedTypingTests {
     }
 
     @MainActor @Test func keystrokesKeepEveryGraphemeAndItsOrder() async {
-        let text = "a👨‍👧 e\u{301}"
+        let text = String(repeating: "a👨‍👧 e\u{301}", count: 6)
         var chunks: [String] = []
-        let result = await FocusedTyping.sendKeys(text, canSend: { true }, post: { chunks.append($0); return true })
+        var prefixes: [String] = []
+        let result = await FocusedTyping.sendKeys(text, canSend: { true }, post: { chunks.append($0); return true },
+                                                 confirmPrefix: { prefixes.append($0); return chunks.joined() == $0 })
         #expect(result == .sent)
-        #expect(chunks.allSatisfy { $0.count == 1 })
+        #expect(chunks.count > 1)
+        #expect(chunks.allSatisfy { $0.utf16.count <= 16 })
         #expect(chunks.joined() == text)
+        #expect(prefixes.count == chunks.count - 1)
     }
 
     @MainActor @Test func focusOrPhysicalInputChangeStopsTheRemainingKeys() async {
         var sent: [String] = []
-        let result = await FocusedTyping.sendKeys("abc", canSend: { sent.isEmpty }, post: { sent.append($0); return true })
+        let result = await FocusedTyping.sendKeys("0123456789abcdefghijklmnopqrstuvwxyz", canSend: { sent.isEmpty },
+                                                  post: { sent.append($0); return true }, confirmPrefix: { _ in true })
         #expect(result == .interrupted)
-        #expect(sent == ["a"])
+        #expect(sent == ["0123456789abcdef"])
+    }
+
+    @MainActor @Test func anUnverifiedChunkStopsTheRemainingKeys() async {
+        var sent: [String] = []
+        let result = await FocusedTyping.sendKeys("0123456789abcdefghijklmnopqrstuvwxyz", canSend: { true },
+                                                  post: { sent.append($0); return true }, confirmPrefix: { _ in false })
+        #expect(result == .interrupted)
+        #expect(sent == ["0123456789abcdef"])
     }
 
     @MainActor @Test func partialDeliveryStaysUnconfirmedEvenIfAReadbackCouldPass() async {
@@ -94,7 +107,7 @@ struct FocusedTypingTests {
         let result = await FocusedTyping.sendKeys(text, canSend: { true }, post: { _ in
             Issue.record("No event should be posted for an unsupported payload")
             return true
-        })
+        }, confirmPrefix: { _ in true })
         #expect(result == .unavailable)
     }
 }

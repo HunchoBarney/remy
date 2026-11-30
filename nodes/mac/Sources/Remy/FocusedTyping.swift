@@ -31,16 +31,29 @@ enum FocusedTyping {
     }
 
     @MainActor
-    static func sendKeys(_ text: String, canSend: () -> Bool, post: (String) -> Bool) async -> Attempt {
-        guard text.allSatisfy({ $0.utf16.count <= 16 }) else { return .unavailable }
-        var sent = false
-        for character in text {
-            guard canSend() else { return sent ? .interrupted : .unavailable }
-            guard post(String(character)) else { return sent ? .interrupted : .unavailable }
-            sent = true
-            try? await Task.sleep(for: .milliseconds(12))
+    static func sendKeys(
+        _ text: String, canSend: () -> Bool, post: (String) -> Bool, confirmPrefix: (String) async -> Bool
+    ) async -> Attempt {
+        guard !text.isEmpty, text.allSatisfy({ $0.utf16.count <= 16 }) else { return .unavailable }
+        var start = text.startIndex
+        while start < text.endIndex {
+            var end = start
+            var units = 0
+            var endOfVisibleText: String.Index?
+            while end < text.endIndex, units + text[end].utf16.count <= 16 {
+                let character = text[end]
+                units += character.utf16.count
+                text.formIndex(after: &end)
+                if !character.isWhitespace { endOfVisibleText = end }
+            }
+            if end < text.endIndex, let endOfVisibleText { end = endOfVisibleText }
+            guard canSend(), post(String(text[start..<end])) else {
+                return start == text.startIndex ? .unavailable : .interrupted
+            }
+            if end < text.endIndex, !(await confirmPrefix(String(text[..<end]))) { return .interrupted }
+            start = end
         }
-        return sent ? .sent : .unavailable
+        return .sent
     }
 
     static func rendered(
@@ -53,7 +66,7 @@ enum FocusedTyping {
         let startedAtPlaceholder = placeholder.map { before == [$0] } == true
         if before.isEmpty || startedAtPlaceholder {
             return (beforeValue == "" || (beforeValue == nil && startedAtPlaceholder))
-                && (afterValue == nil || afterValue == text) && new == text
+                && (afterValue == nil || afterValue == beforeValue || afterValue == text) && new == text
         }
         guard before.count == 1, let old = before.first, beforeValue == old, afterValue == new, let selection else { return false }
         return inserted(text, before: old, after: new, selection: selection)
