@@ -425,6 +425,7 @@ final class NodeTools {
     /// (or Return after typing a message or on a post) can take a spoken yes.
     static func phoneTier(_ question: String) -> LocalConsent.Tier {
         if ["a payment or order", "a sign-in approval", "a delete"].contains(where: question.contains) { return .tap }
+        if question.hasPrefix("Swipe across") { return .tap }
         if question.hasPrefix("Press Return to send") || question.hasPrefix("Tap what looks like Send") { return .spoken }
         if question.hasPrefix("Press Return on your iPhone"), question.hasSuffix("showing a post?") { return .spoken }
         guard let open = question.firstIndex(of: "\u{201C}"), let close = question[open...].firstIndex(of: "\u{201D}") else { return .tap }

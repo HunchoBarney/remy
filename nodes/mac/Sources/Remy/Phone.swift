@@ -199,8 +199,8 @@ enum PhoneSafety {
         (#/(?i)\b(?:delete|erase|are you sure)\b/#, "a delete"),
         (#/(?i)\b(?:new post|share to|caption|publish)\b/#, "a post"),
     ]
-    /// A control that is plainly a message's Send, the only label a chat's own words are left out for.
-    static let sendLabel = #/(?i)^send( message)?$/#
+    /// Text Remy writes into a question, with curly quotes made straight, so the label's own quotes stay unambiguous.
+    static func quoted(_ text: String) -> String { text.replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"") }
     /// A compose box's placeholder ("iMessage", Slack's "Message #general",
     /// "Signal message"), where an unlabeled button near the bottom right is Send.
     static let compose = #/(?i)^(imessage|text message|rcs message|signal message|message|message( .+|…|\.\.\.)|type a message|(add a comment|write a (message|reply|comment)|send a message|reply)( .+|…|\.\.\.)?)$/#
@@ -247,7 +247,7 @@ enum PhoneSafety {
     static func sideways(from: CGPoint, to: CGPoint, size: CGSize, app: String?) -> String? {
         let (dx, dy) = (abs(to.x - from.x), abs(to.y - from.y))
         guard dx > dy, dx >= size.width / 3 else { return nil }
-        return "Swipe across your iPhone\(app.map { " in \($0)" } ?? "")? On a list row, a swipe can delete or archive it."
+        return "Swipe across your iPhone\(app.map { " in \(quoted($0))" } ?? "")? On a list row, a swipe can delete or archive it."
     }
 
     /// The question to ask before a step, or nil when it just runs. "tap",
@@ -255,22 +255,18 @@ enum PhoneSafety {
     /// unlabeled spot) at point in a capture of size; "type" and "submit"
     /// are typing and pressing Return. drafted means text was typed into a
     /// message and not sent yet, so Return or a tap in the Send corner asks
-    /// whatever the screen shows; draftedElsewhere means that draft was typed
-    /// in another app, or something was tapped since, so this screen may not be
-    /// its composer. In a composer, only a control plainly labeled Send leaves
-    /// out a delete or post the chat mentions: Return or an unlabeled press
-    /// could land on a dialog in front of it, and payment and sign-in wording
-    /// always counts, since OCR can't tell a chat from a checkout or an
-    /// approval behind it. The status bar (the top 7%) never counts, so
-    /// the question stays the same from one look to the next.
-    static func question(action: String, label: String?, point: CGPoint?, size: CGSize, screen: [PhoneText], app: String?, drafted: Bool = false, draftedElsewhere: Bool = false) -> String? {
-        let place = app.map { " in \($0)" } ?? ""
+    /// whatever the screen shows. Payment, sign-in and delete wording on the
+    /// screen always counts, even in a chat, since OCR can't tell a chat from
+    /// a checkout, an approval or a delete dialog in front of it (KAR-397).
+    /// The status bar (the top 7%) never counts, so the question stays the
+    /// same from one look to the next.
+    static func question(action: String, label: String?, point: CGPoint?, size: CGSize, screen: [PhoneText], app: String?, drafted: Bool = false) -> String? {
+        let place = app.map { " in \(quoted($0))" } ?? ""
         let body = screen.filter { $0.box.minY > size.height * 0.07 }
         let context = contexts.first { context in body.contains { $0.text.contains(context.pattern) } }?.about
         let composing = composing(body)
-        let chat = (composing || (drafted && !draftedElsewhere)) && (context == "a delete" || context == "a post")
         let approval = context == "a sign-in approval"
-        let target = label.map { "“" + $0.replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"") + "”" } ?? "the unlabeled button"
+        let target = label.map { "“" + quoted($0) + "”" } ?? "the unlabeled button"
         switch action {
         case "type":
             return approval ? "Type that on your iPhone\(place), on a sign-in approval?" : nil
@@ -279,8 +275,7 @@ enum PhoneSafety {
             return composing || drafted ? "Press Return to send what's typed on your iPhone\(place)?" : nil
         default:
             if let label, label.contains(consequential) || !Consequence.all(control: label).isEmpty {
-                let shown = chat && label.contains(sendLabel) ? nil : context
-                return "Tap \(target) on your iPhone\(place)" + (shown.map { ", on a screen showing \($0)" } ?? "") + "?"
+                return "Tap \(target) on your iPhone\(place)" + (context.map { ", on a screen showing \($0)" } ?? "") + "?"
             }
             if approval { return "Tap \(target) on your iPhone\(place), on a sign-in approval?" }
             let corner = point.map { drafted ? sendCorner($0, size: size) : label == nil && composing && $0.y > size.height * 0.75 && $0.x > size.width * 0.6 } ?? false
@@ -323,8 +318,6 @@ final class Phone {
     /// Text was typed into a message and hasn't been sent. Leaving the app
     /// keeps the draft on the phone, so this holds until Return or Send runs.
     fileprivate var draft = false
-    /// The app the draft was typed in.
-    fileprivate var draftApp: String?
     /// What a typing step typed before asking to press Return. The yes
     /// repeats that step, which must not type it twice.
     fileprivate var held: String?
@@ -487,7 +480,7 @@ private struct Step {
             return .failed("Tap needs the text to tap, or x and y from the last read.")
         }
         if let stop = guarded(action: long ? "long_press" : "tap", label: label, point: point) { return stop }
-        if phone.draft { PhoneSafety.sendCorner(point, size: shot.size) ? (phone.draft = false) : (phone.draftApp = nil) }
+        if phone.draft, PhoneSafety.sendCorner(point, size: shot.size) { phone.draft = false }
         phone.place = nil
         let name = label.map { "“" + $0 + "”" } ?? "(\(Int(point.x)), \(Int(point.y)))"
         if long { return try await gesture(done: "Long-pressed \(name)", doing: "Long-pressing \(name)", from: point, to: point, ms: 900) }
@@ -510,12 +503,12 @@ private struct Step {
             try await typeKeys(text)
             await hands.pause(ms: 700)
             now = try await phone.look(pid, window, hands, input: false)
-            if PhoneSafety.drafting(text, before: shot.texts, after: now.texts, size: now.size) { (phone.draft, phone.draftApp) = (true, phone.app) }
+            if PhoneSafety.drafting(text, before: shot.texts, after: now.texts, size: now.size) { phone.draft = true }
         }
         if submit {
             if launch, let blocked = now.texts.lazy.compactMap({ settings.blockedName($0.text) }).first { return returnBlocked(blocked) }
             if let question = PhoneSafety.question(action: "submit", label: nil, point: nil, size: now.size, screen: now.texts, app: phone.app,
-                                                   drafted: phone.draft, draftedElsewhere: phone.draft && (phone.draftApp == nil || phone.draftApp != phone.app)) {
+                                                   drafted: phone.draft) {
                 if let stop = confirm(question) {
                     if !text.isEmpty { phone.held = text }
                     return stop
@@ -624,7 +617,7 @@ private struct Step {
         }
         if let handoff = PhoneSafety.handoff(label) { return .failed(handoff) }
         guard let question = PhoneSafety.question(action: action, label: label, point: point, size: shot.size, screen: shot.texts, app: phone.app,
-                                                  drafted: phone.draft, draftedElsewhere: phone.draft && (phone.draftApp == nil || phone.draftApp != phone.app)) else { return nil }
+                                                  drafted: phone.draft) else { return nil }
         return confirm(question)
     }
 

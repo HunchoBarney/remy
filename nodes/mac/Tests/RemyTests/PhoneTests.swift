@@ -337,16 +337,15 @@ struct PhoneTests {
         #expect(PhoneScreen.lines(texts, query: "github").contains(code))
     }
 
-    /// #297 review: a chat that mentions deleting doesn't turn a plainly labeled Send into a tap. Return and an unlabeled
-    /// press could land on a delete dialog in front of the composer, so they keep it, and payment and sign-in wording
-    /// always does, since OCR can't tell a chat from a checkout or an approval behind it (KAR-397).
-    @Test func onlyADeleteMentionIsLeftOutOfASend() {
+    /// #297 review: payment, sign-in and delete wording on screen always takes a tap, even in a chat, since OCR can't tell
+    /// a chat from a checkout, an approval or a delete dialog in front of the composer (KAR-397). A plain chat stays spoken.
+    @Test func protectedWordingOnScreenAlwaysTakesATap() {
         let corner = CGPoint(x: FakePhone.size.width - 20, y: FakePhone.size.height - 30)
         let deleting = [PhoneText(text: "Please delete the old copy", box: CGRect(x: 20, y: 300, width: 300, height: 20)),
                         PhoneText(text: "iMessage", box: CGRect(x: 20, y: 760, width: 200, height: 20))]
         let send = PhoneSafety.question(action: "tap", label: "Send", point: nil, size: FakePhone.size, screen: deleting, app: "Messages")
-        #expect(send == "Tap “Send” on your iPhone in Messages?")
-        #expect(send.map(NodeTools.phoneTier) == .spoken)
+        #expect(send == "Tap “Send” on your iPhone in Messages, on a screen showing a delete?")
+        #expect(send.map(NodeTools.phoneTier) == .tap)
         let enter = PhoneSafety.question(action: "submit", label: nil, point: nil, size: FakePhone.size, screen: deleting, app: "Messages")
         #expect(enter == "Press Return on your iPhone in Messages, on a screen showing a delete?")
         #expect(enter.map(NodeTools.phoneTier) == .tap)
@@ -354,19 +353,21 @@ struct PhoneTests {
                      PhoneText(text: "iMessage", box: CGRect(x: 20, y: 760, width: 200, height: 20))]
         #expect(PhoneSafety.question(action: "submit", label: nil, point: nil, size: FakePhone.size, screen: plain, app: "Messages")
                 .map(NodeTools.phoneTier) == .spoken)
+        #expect(PhoneSafety.question(action: "tap", label: "Send", point: nil, size: FakePhone.size, screen: plain, app: "Messages")
+                .map(NodeTools.phoneTier) == .spoken)
+        let swipe = PhoneSafety.sideways(from: CGPoint(x: 500, y: 600), to: CGPoint(x: 100, y: 600), size: FakePhone.size, app: "Mail “Send” Pro")
+        #expect(swipe.map(NodeTools.phoneTier) == .tap, "a quoted app name can't stand in for a label")
+        let quotedApp = PhoneSafety.question(action: "tap", label: "Pay", point: nil, size: FakePhone.size, screen: [], app: "“Send”")
+        #expect(quotedApp.map(NodeTools.phoneTier) == .tap)
         let tip = [PhoneText(text: "Tip $5", box: CGRect(x: 20, y: 300, width: 300, height: 20))]
         #expect(PhoneSafety.question(action: "tap", label: "Send Tip", point: nil, size: FakePhone.size, screen: tip, app: "Uber")
                 .map(NodeTools.phoneTier) == .tap, "a tip is a payment")
         let filled = [PhoneText(text: "Are you sure?", box: CGRect(x: 20, y: 300, width: 300, height: 20)),
                       PhoneText(text: "Yes, I sent it", box: CGRect(x: 20, y: 760, width: 200, height: 20))]
         let draftSend = PhoneSafety.question(action: "tap", label: "Send", point: nil, size: FakePhone.size, screen: filled, app: "Messages", drafted: true)
-        #expect(draftSend.map(NodeTools.phoneTier) == .spoken, "a filled draft with no placeholder")
+        #expect(draftSend.map(NodeTools.phoneTier) == .tap, "a delete dialog's wording over a draft")
         let arrow = PhoneSafety.question(action: "tap", label: nil, point: corner, size: FakePhone.size, screen: filled, app: "Messages", drafted: true)
         #expect(arrow.map(NodeTools.phoneTier) == .tap, "an unlabeled press could be the dialog's Delete")
-        let away = PhoneSafety.question(action: "tap", label: "Send", point: nil, size: FakePhone.size, screen: filled, app: "Messages", drafted: true, draftedElsewhere: true)
-        #expect(away.map(NodeTools.phoneTier) == .tap, "a draft that may not be this screen's")
-        let submit = PhoneSafety.question(action: "tap", label: "Submit", point: nil, size: FakePhone.size, screen: deleting, app: "Messages")
-        #expect(submit.map(NodeTools.phoneTier) == .tap, "only a plain Send label leaves the chat out")
 
         let paying = [PhoneText(text: "Did the payment go through?", box: CGRect(x: 20, y: 300, width: 300, height: 20)),
                       PhoneText(text: "iMessage", box: CGRect(x: 20, y: 760, width: 200, height: 20))]
@@ -386,7 +387,7 @@ struct PhoneTests {
         #expect(submit.map(NodeTools.phoneTier) == .tap)
         let enter = PhoneSafety.question(action: "submit", label: nil, point: nil, size: FakePhone.size, screen: checkout, app: "Etsy", drafted: true)
         #expect(enter.map(NodeTools.phoneTier) == .tap)
-        let send = PhoneSafety.question(action: "tap", label: "Send", point: nil, size: FakePhone.size, screen: checkout, app: "Venmo", drafted: true, draftedElsewhere: true)
+        let send = PhoneSafety.question(action: "tap", label: "Send", point: nil, size: FakePhone.size, screen: checkout, app: "Venmo", drafted: true)
         #expect(send == "Tap “Send” on your iPhone in Venmo, on a screen showing a payment or order?")
         #expect(send.map(NodeTools.phoneTier) == .tap)
     }
