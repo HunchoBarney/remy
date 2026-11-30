@@ -3950,6 +3950,7 @@ export class Home extends DurableObject<Env> {
     turn.canDispatch = canDispatch;
     if (work) work.close = link.close;
     turn.openApps = apps;
+    turn.resumable = task === undefined;
     const handoff = HANDOFF.test(text);
     turn.agent = handoff || others.length > 0;
     for (const other of others) other.turn.agent = true;

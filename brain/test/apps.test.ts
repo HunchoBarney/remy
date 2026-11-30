@@ -249,6 +249,11 @@ test("KAR-381: a request that needed a signed-out app opens its sign-in, says wh
   assert.equal(await kept("please sign back in to Notion"), undefined);
   assert.equal(await kept("reconnect Notion and summarise this week's pages"), "notion");
   assert.equal(await kept("search Notion for pages that say log in"), "notion");
+  const task = new Turn(node([]), "Help me with this task.");
+  task.resumable = false;
+  await (appsTool(fakeComposio().apps, task, async () => "opened") as any).invoke({}, JSON.stringify({ action: "connect", app: "Notion" }));
+  assert.deepEqual([task.resume, task.finalText], [undefined, "I've opened Notion in your browser. Sign in there and it's connected."],
+    "a task button's request means nothing without its task note, so it isn't kept for Finish it");
 });
 
 test("a yes runs exactly the stored action once; anything else drops it", async () => {

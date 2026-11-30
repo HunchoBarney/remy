@@ -136,7 +136,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
         if ("refused" in connection) return connection.refused;
         const opened = await direct("open_url", { url: connection.url }, `Opening ${connection.app.name} to connect it`);
         if (opened.startsWith("Failed")) return opened;
-        if ((turn.node.kind ?? "mac") === "mac" && !connectOnly(turn.request)) {
+        if ((turn.node.kind ?? "mac") === "mac" && turn.resumable && !connectOnly(turn.request)) {
           turn.resume = connection.app.slug;
           turn.finalText = `I need you signed in to ${connection.app.name} for that, so I've opened its sign-in in your browser. Once you're in, tap Finish it on this Mac and I'll do the rest.`;
           return turn.finalText;
