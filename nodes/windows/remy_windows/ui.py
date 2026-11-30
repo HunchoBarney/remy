@@ -610,10 +610,10 @@ class HomeWindow(QWidget):
         self._restart_update: Callable[[], None] | None = None
         self.update_action = QPushButton("Download")
         self.update_action.clicked.connect(self._on_update_action)
-        self.update_source = QPushButton("Official update feed", objectName="quiet")
-        self.update_source.setMinimumHeight(29)
-        self.update_source.setAccessibleName("Official Windows update feed")
-        self.update_source.clicked.connect(self._open_update_source)
+        self.update_fallback = QPushButton("Download from heyremy.net", objectName="quiet")
+        self.update_fallback.setMinimumHeight(29)
+        self.update_fallback.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(config.UPDATE_PAGE)))
+        self.update_fallback.hide()
         self.update_detail = QLabel("", wordWrap=True, textFormat=Qt.TextFormat.PlainText, objectName="muted")
         self.update_detail.hide()
         self._retry_update: Callable[[], None] | None = None
@@ -623,7 +623,7 @@ class HomeWindow(QWidget):
         update_layout.addWidget(self.update_detail)
         update_links = QHBoxLayout()
         update_links.addWidget(self.update_action)
-        update_links.addWidget(self.update_source)
+        update_links.addWidget(self.update_fallback)
         update_links.addStretch()
         update_layout.addLayout(update_links)
         self.update_banner.hide()
@@ -1080,9 +1080,6 @@ class HomeWindow(QWidget):
             self.update_action.setEnabled(False)
             self._restart_update()
 
-    def _open_update_source(self) -> None:
-        QDesktopServices.openUrl(QUrl(config.UPDATE_PAGE if self._retry_update else config.UPDATE_MANIFEST))
-
     def set_update(self, version: str, notes: str, restart: Callable[[], None] | None = None,
                    detail: str = "", retry: Callable[[], None] | None = None) -> None:
         self._restart_update = restart
@@ -1090,8 +1087,7 @@ class HomeWindow(QWidget):
         self.update_detail.setText(detail)
         self.update_detail.setMinimumHeight(self.update_detail.heightForWidth(372) if detail else 0)
         self.update_detail.setVisible(bool(detail))
-        self.update_source.setText("Download from heyremy.net" if retry else "Official update feed")
-        self.update_source.setAccessibleName(self.update_source.text())
+        self.update_fallback.setVisible(retry is not None)
         self.update_action.setText("Try again" if retry else "Restart to update" if restart else "Download")
         self.update_action.setEnabled(True)
         first_sentence = re.split(r"(?<=[.!?])\s+", " ".join(notes.split()), maxsplit=1)[0]
