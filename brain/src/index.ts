@@ -1416,11 +1416,12 @@ export class Home extends DurableObject<Env> {
    * storage kept, when Composio or Supermemory refuses, so the admin's revoke can be run again.
    */
   async wipe(home: string): Promise<void> {
+    const audit = connectorRemoval("admin.account.revoke");
     this.wiped = true;
     this.resumes.clear();
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
     for (const run of this.runs.values()) run.turn.abort.abort();
-    await (await this.apps(home, false))?.disconnectAll();
+    await (await this.apps(home, false))?.disconnectAll(audit);
     this.memory = undefined;
     this.catchups.clear();
     this.errandsLooking.clear();

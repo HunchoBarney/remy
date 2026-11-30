@@ -548,8 +548,7 @@ export class ComposioApps implements Apps {
    * until the list comes back empty. Throws when the list names another user's account (the filter was ignored) or
    * still holds one it already deleted, so the removal fails and can be run again.
    */
-  async disconnectAll(): Promise<void> {
-    const audit = connectorRemoval("admin.account.revoke");
+  async disconnectAll(audit = connectorRemoval("admin.account.revoke")): Promise<void> {
     const deleted = new Set<string>();
     for (;;) {
       const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&limit=100`);
