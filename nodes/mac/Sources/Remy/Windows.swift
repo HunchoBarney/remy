@@ -40,7 +40,7 @@ enum Windows {
         }
         guard let window = window(of: app, minimized: action == "restore"), let frame = frame(of: window) else { return .failed("\(name) has no window to move.") }
         let screens = displays()
-        guard let here = screens.first(where: { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) }) ?? screens.first else {
+        guard let here = display(containing: frame, in: screens) else {
             return .failed("I can't read this Mac's displays.")
         }
         switch action {
@@ -102,6 +102,55 @@ enum Windows {
         default:
             return .failed("Unknown window action \(action).")
         }
+    }
+
+    static func sideBySide(left: String?, right: String?, claim: (Int32) throws -> Void) throws -> NodeResult {
+        guard let left, !left.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let right, !right.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return .failed("Name the two apps to place side by side.")
+        }
+        let leftApp: NSRunningApplication
+        let rightApp: NSRunningApplication
+        switch application(named: left) {
+        case .success(let app): leftApp = app
+        case .failure(let error): return .failed(error.message)
+        }
+        switch application(named: right) {
+        case .success(let app): rightApp = app
+        case .failure(let error): return .failed(error.message)
+        }
+        guard leftApp.processIdentifier != rightApp.processIdentifier else { return .failed("Choose two different apps.") }
+        let leftName = leftApp.localizedName ?? left
+        let rightName = rightApp.localizedName ?? right
+        try claim(leftApp.processIdentifier)
+        try claim(rightApp.processIdentifier)
+        guard let leftWindow = window(of: leftApp), let leftFrame = frame(of: leftWindow) else {
+            return .failed("\(leftName) has no window to move.")
+        }
+        guard let rightWindow = window(of: rightApp), frame(of: rightWindow) != nil else {
+            return .failed("\(rightName) has no window to move.")
+        }
+        guard let area = display(containing: leftFrame, in: displays()) else { return .failed("I can't read this Mac's displays.") }
+        let (leftHalf, rightHalf) = area.divided(atDistance: area.width / 2, from: .minXEdge)
+        let first = place(leftWindow, at: leftHalf, name: leftName, what: "moved to the left")
+        guard first.ok else { return first }
+        let second = place(rightWindow, at: rightHalf, name: rightName, what: "moved to the right")
+        guard second.ok else { return .failed("\(leftName) moved to the left. \(second.error ?? "\(rightName) didn't move.")") }
+        return NodeResult(text: "\(leftName) and \(rightName) are side by side.")
+    }
+
+    static func waitForWindow(_ app: NSRunningApplication) async throws {
+        for _ in 0..<10 {
+            try Task.checkCancellation()
+            if app.isTerminated { return }
+            if let ready = window(of: app), frame(of: ready) != nil { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try Task.checkCancellation()
+    }
+
+    private static func display(containing frame: CGRect, in screens: [CGRect]) -> CGRect? {
+        screens.first { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) } ?? screens.first
     }
 
     /// Apps he keeps open all day: quitting one asks first.
