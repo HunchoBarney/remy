@@ -302,6 +302,7 @@ interface Resume { slug: string; request: string; conn: string; turn: string; at
 const RESUME_MS = 15 * 60 * 1000;
 /** Requests longer than this aren't kept to finish, and a home keeps at most this many at once. */
 const RESUME_CHARS = 280;
+const RESUME_LINES = 6;
 const RESUMES = 10;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
 const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get"];
@@ -901,7 +902,7 @@ export class Home extends DurableObject<Env> {
    * connected (a sign-in can land before the turn ends). Never a confirmation's answer: that belongs to its own question.
    */
   private async armResume(resume: Resume, home: string | undefined): Promise<void> {
-    if (affirmative(resume.request) || resume.request.length > RESUME_CHARS) return;
+    if (affirmative(resume.request) || resume.request.length > RESUME_CHARS || resume.request.split("\n").length > RESUME_LINES) return;
     const key = `${resume.conn}:${resume.slug}`;
     this.resumes.delete(key);
     this.resumes.set(key, resume);
@@ -964,7 +965,7 @@ export class Home extends DurableObject<Env> {
     this.resumes.delete(key);
     ws.send(JSON.stringify({ type: "ok", id }));
     console.log(JSON.stringify({ event: "apps_resumed", app: resume.slug }));
-    await this.answer(ws, id, resume.request, [], "typed", undefined, "", false, undefined, undefined, true);
+    await this.answer(ws, id, resume.request, [], "typed", undefined, "", false, undefined, undefined, { turn: resume.turn, until: resume.at + RESUME_MS });
   }
 
   /** Only the Worker reaches a home, after it has checked the connection. */
@@ -3361,7 +3362,7 @@ export class Home extends DurableObject<Env> {
 
   /** Answers one request; says how it ended, or nothing when a newer request replaced it or it steered the runs going. */
   private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed", lookingAt?: unknown, aside = "", speechTrusted = false,
-    devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, fresh = false): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
+    devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, fresh?: { turn: string; until: number }): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
     const started = Date.now();
     const requester = ws;
     if (attached(ws).registered === "ios") ws = this.outliving(ws);
@@ -3370,7 +3371,7 @@ export class Home extends DurableObject<Env> {
     /** Whether the question waiting for a yes was asked of this install; another device's yes or no never touches it. */
     const { node: install, registered } = attached(ws);
     /** A fresh request (a finished sign-in's Finish it) never reads, answers or clears a question waiting on this install. */
-    let mine = !fresh && this.pendingNode === install;
+    let mine = fresh === undefined && this.pendingNode === install;
     const owned = [...this.runs.values()].filter((run) => run.from === from || (registered === "ios" && install !== undefined && run.node === install));
     const archive = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
     const archiveAnswer = archive || owned.some((run) => run.archive) ? archiveReply(text) ?? (archive && affirmative(text) ? "clarify" : undefined) : undefined;
@@ -3419,7 +3420,7 @@ export class Home extends DurableObject<Env> {
       return void await this.say(ws, id, text, undefined, CONTESTED_YES);
     }
     let carried: { label: string; slot: number } | undefined;
-    if (concurrent && !fresh) {
+    if (concurrent && fresh === undefined) {
       const answering = mine && this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
       const steer = approveArchive ? undefined : control(text, [...this.runs.values()], answering);
       if (steer?.kind === "redirect") carried = this.replace(this.runs.get(steer.run)!, ws);
@@ -3437,12 +3438,17 @@ export class Home extends DurableObject<Env> {
       link.close();
       return void await this.say(ws, id, text, via, "Use the confirmation card to approve that action.");
     }
+    if (fresh && (!this.transcript.get(fresh.turn) || Date.now() > fresh.until || this.socketOf(from) !== ws || ws.readyState !== WebSocket.OPEN)) {
+      link.close();
+      console.log(JSON.stringify({ event: "apps_resume_dropped", reason: "gone" }));
+      return undefined;
+    }
     if (fresh && ([...this.runs.values()].some((run) => run.from === from)
       || (this.pendingNode === attached(ws).node && (this.pending !== undefined || this.pendingAction !== undefined || this.pendingConfirm !== undefined)))) {
       link.close();
       return void await this.say(ws, id, text, via, "Something else is waiting on you now, so I didn't start that. Ask me again when you're ready.");
     }
-    mine = !fresh && this.pendingNode === attached(ws).node;
+    mine = fresh === undefined && this.pendingNode === attached(ws).node;
     const cleanupPending = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
     if (cleanupPending && cleanupPending !== archive && archiveReply(text) === "yes") {
       link.close();

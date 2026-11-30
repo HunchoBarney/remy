@@ -637,21 +637,23 @@ test("JARA-148-01: the question says every recipient, label and nested grant in 
 });
 
 
-test("KAR-381: a connected app carries its account's display name only when there's exactly one safe one", async () => {
+test("KAR-381: a connected app carries its account's display name only when it has exactly one active account with a safe one", async () => {
   const accounts = [
     { toolkit: { slug: "notion" }, status: "ACTIVE", state: { val: { displayName: "Karanvir Kang", oauth_token: "secret" } } },
     { toolkit: { slug: "slack" }, status: "ACTIVE", state: { val: { displayName: "karan@work" } } },
     { toolkit: { slug: "slack" }, status: "ACTIVE", state: { val: { displayName: "karan@home" } } },
     { toolkit: { slug: "gmail" }, status: "ACTIVE", state: { val: { displayName: "ca_8f2b1c" } } },
     { toolkit: { slug: "linear" }, status: "EXPIRED", state: { val: { displayName: "Karanvir" } } },
+    { toolkit: { slug: "github" }, status: "ACTIVE", state: { val: { displayName: "karanvir" } } },
+    { toolkit: { slug: "github" }, status: "ACTIVE", state: { val: { displayName: "karanvir" } } },
   ];
   const apps = new ComposioApps("key", "owner", { get: async () => "saved", put: async () => {} }, async (input) => {
     const url = String(input);
-    const body = url.includes("/connected_accounts") ? { items: accounts } : { items: [{ slug: "notion", name: "Notion" }, { slug: "slack", name: "Slack" }, { slug: "gmail", name: "Gmail" }, { slug: "linear", name: "Linear" }] };
+    const body = url.includes("/connected_accounts") ? { items: accounts } : { items: [{ slug: "notion", name: "Notion" }, { slug: "slack", name: "Slack" }, { slug: "gmail", name: "Gmail" }, { slug: "linear", name: "Linear" }, { slug: "github", name: "GitHub" }] };
     return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
   });
   const listed = Object.fromEntries((await apps.list()).map((app) => [app.slug, app.account]));
-  assert.deepEqual(listed, { notion: "Karanvir Kang", slack: undefined, gmail: undefined, linear: undefined });
+  assert.deepEqual(listed, { notion: "Karanvir Kang", slack: undefined, gmail: undefined, linear: undefined, github: undefined }, "two accounts, even under one name, name neither");
   assert.equal(JSON.stringify(await apps.list()).includes("secret"), false);
   assert.deepEqual(["  karan@x.com ", "https://evil", "a".repeat(65), "a\u202eb", 7].map(accountLabel), ["karan@x.com", undefined, undefined, undefined, undefined]);
 });

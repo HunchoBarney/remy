@@ -34,7 +34,8 @@ enum OnboardingHarness {
                 saveShots([("remote-approval", AnyView(RemoteConfirmPrompt(confirmations: confirmations)), false)], to: out)
             } else if arguments.contains("--resume-only") {
                 try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
-                saveShots([("resume-prompt", resumePrompt(account: "Karanvir Kang"), false), ("resume-prompt-no-account", resumePrompt(account: nil), false)], to: out)
+                saveShots([("resume-prompt", resumePrompt(account: "Karanvir Kang"), false), ("resume-prompt-no-account", resumePrompt(account: nil), false),
+                           ("resume-prompt-long-account", resumePrompt(account: "karanvir.kang.longest.possible.address@a-very-long-company-domain.io"), false)], to: out)
             } else {
                 shots(to: out, recoveryOnly: arguments.contains("--recovery-only"))
             }

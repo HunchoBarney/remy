@@ -433,14 +433,14 @@ export class ComposioApps implements Apps {
     const { items = [] } = (await listed.json()) as { items?: { toolkit?: { slug?: string }; status?: string; status_reason?: string | null; is_disabled?: boolean; state?: { val?: { displayName?: unknown } } }[] };
     const rank = { connected: 2, needs_auth: 1, error: 0 } as const;
     const best = new Map<string, { status: AppStatus["status"]; error?: string }>();
-    const names = new Map<string, Set<string | undefined>>();
+    const names = new Map<string, (string | undefined)[]>();
     for (const item of items) {
       const slug = item.toolkit?.slug;
       if (!slug) continue;
       const status: AppStatus["status"] = item.status === "ACTIVE" && !item.is_disabled ? "connected" : item.status === "FAILED" ? "error" : "needs_auth";
       const seen = best.get(slug);
       if (!seen || rank[status] > rank[seen.status]) best.set(slug, { status, ...(status === "error" && item.status_reason ? { error: item.status_reason } : {}) });
-      if (status === "connected") (names.get(slug) ?? names.set(slug, new Set()).get(slug)!).add(accountLabel(item.state?.val?.displayName));
+      if (status === "connected") (names.get(slug) ?? names.set(slug, []).get(slug)!).push(accountLabel(item.state?.val?.displayName));
     }
     if (!best.size) return [];
     const { items: kits = [] } = await this.call<{ items?: { slug: string; name: string; logo?: string; meta?: { logo?: string } }[] }>(

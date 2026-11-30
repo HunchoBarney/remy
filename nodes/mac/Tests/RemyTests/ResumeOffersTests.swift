@@ -57,6 +57,10 @@ final class ResumeOffersTests: XCTestCase {
         long["request"] = String(repeating: "x", count: ResumeOffers.maxRequest + 1)
         offers.fromBrain(long)
         XCTAssertNil(offers.current, "the prompt only offers what it can show in full")
+        var lines = offer
+        lines["request"] = "a\nb\nc\nd\ne\nf\ng"
+        offers.fromBrain(lines)
+        XCTAssertNil(offers.current, "nor a request of more lines than it shows")
         var named = offer
         named["account"] = "Karanvir Kang"
         offers.fromBrain(named)

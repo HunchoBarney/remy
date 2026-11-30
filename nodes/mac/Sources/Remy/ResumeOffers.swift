@@ -20,6 +20,7 @@ final class ResumeOffers {
     static let prefix = "resume"
     /** The brain keeps no longer request, and the prompt always shows the whole of what Finish it runs. */
     static let maxRequest = 280
+    static let maxLines = 6
 
     private(set) var offers: [Offer] = []
     var current: Offer? { offers.first }
@@ -69,6 +70,7 @@ final class ResumeOffers {
         case "resume":
             guard let id = message["offer"] as? String, !id.isEmpty,
                   let request = message["request"] as? String, !request.isEmpty, request.count <= Self.maxRequest,
+                  request.split(separator: "\n", omittingEmptySubsequences: false).count <= Self.maxLines,
                   let millis = message["expires_at"] as? Double, millis.isFinite else { return true }
             let expires = Date(timeIntervalSince1970: millis / 1000)
             guard expires > now() else { return true }
@@ -157,13 +159,13 @@ struct ResumePrompt: View {
             if let offer = offers.current {
                 Text("You're signed in to \(offer.name)")
                     .font(.system(size: 15, weight: .semibold))
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let account = offer.account {
                     Text("as \(account)")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                 }
                 Text("Finish this request?")
                     .font(.system(size: 12))

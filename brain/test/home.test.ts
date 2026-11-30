@@ -270,7 +270,8 @@ test("KAR-381: a sign-in Remy opened mid-request offers that request back on the
   await home.armResume({ slug: "notion", request: "summarise my Notion pages", conn: "c2", turn: "t0", at }, "owner");
   await home.armResume({ slug: "notion", request: "yes", conn: "c1", turn: "t-yes", at }, "owner");
   await home.armResume({ slug: "slack", request: "x".repeat(281), conn: "c1", turn: "t-long", at }, "owner");
-  assert.equal(home.resumes.size, 1, "a yes or an overlong request is never kept");
+  await home.armResume({ slug: "linear", request: "a\nb\nc\nd\ne\nf\ng", conn: "c1", turn: "t-lines", at }, "owner");
+  assert.equal(home.resumes.size, 1, "a yes, an overlong or a many-line request is never kept");
   assert.equal(alarms.at(-1), at + 15 * 60 * 1000, "the alarm is set for its deadline");
   await home.appsConnected("wrong");
   await home.appsConnected("k");
@@ -343,7 +344,7 @@ test("KAR-381: a sign-in Remy opened mid-request offers that request back on the
   assert.deepEqual([home.resumes.size, sent.c2.at(-1)], [0, { type: "resume.cleared", offer: shown }], "deleting an offered request takes the Mac's prompt down too");
 });
 
-test("KAR-381: Finish it runs as a fresh request that never takes a question which arrives while it starts", async () => {
+test("KAR-381: Finish it runs as a fresh request that never takes a question, a deleted turn or a closed socket that changes while it starts", async () => {
   const sent: unknown[] = [];
   const ws = { readyState: 1, deserializeAttachment: () => ({ conn: "c1", home: "owner", node: "n1", kind: "mac" }), send: (message: string) => sent.push(JSON.parse(message)) };
   const ctx = { storage: { sql: memorySql(), get: async () => undefined, put: async () => {}, delete: async () => {}, setAlarm: async () => {} }, getWebSockets: () => [ws], waitUntil() {} };
@@ -353,18 +354,33 @@ test("KAR-381: Finish it runs as a fresh request that never takes a question whi
   home.admitted = async () => true;
   const said: string[] = [];
   home.say = async (_ws: unknown, _id: string, _text: string, _via: unknown, reply: string) => { said.push(reply); };
-  let closed = false;
-  home.link = async () => {
+  let closed = 0;
+  const attempt = async (during: (turn: string) => void) => {
+    const source = home.transcript.add({ who: "you", via: "typed", text: "summarise my Notion pages" });
+    home.link = async () => { during(source.id); return { close: () => { closed++; } }; };
+    home.resumes.set("c1:notion", { slug: "notion", request: "summarise my Notion pages", conn: "c1", turn: source.id, at: Date.now(), offer: "o1", name: "Notion" });
+    const count = () => home.transcript.page({ limit: 1000 }).turns.length;
+    const before = count();
+    await home.finishResume(ws, "ui-1", "o1", "tap");
+    return count() - before + (home.transcript.get(source.id) ? 0 : 1);
+  };
+
+  assert.equal(await attempt(() => {
     home.pendingNode = "n1";
     home.pending = "Send the email to Priya?";
     home.pendingAction = { tool: "GMAIL_SEND_EMAIL", arguments: {} };
     home.pendingConfirm = { id: "q2", at: Date.now() };
-    return { close: () => { closed = true; } };
-  };
-  home.resumes.set("c1:notion", { slug: "notion", request: "summarise my Notion pages", conn: "c1", turn: "t1", at: Date.now(), offer: "o1", name: "Notion" });
-  await home.finishResume(ws, "ui-1", "o1", "tap");
-  assert.equal(closed, true);
+  }), 0);
   assert.deepEqual(said, ["Something else is waiting on you now, so I didn't start that. Ask me again when you're ready."]);
   assert.deepEqual([home.pendingConfirm?.id, home.pending, home.pendingAction?.tool], ["q2", "Send the email to Priya?", "GMAIL_SEND_EMAIL"], "the question that arrived stays exactly as it was");
   assert.equal(sent.some((message: any) => message.type === "confirm.cleared"), false);
+  home.pendingNode = home.pending = home.pendingAction = home.pendingConfirm = undefined;
+
+  assert.equal(await attempt((turn) => home.transcript.remove({ turns: [turn] })), 0, "deleting the request while it starts stops it");
+  const realNow = Date.now;
+  assert.equal(await attempt(() => { Date.now = () => realNow() + 16 * 60 * 1000; }), 0, "so does its deadline passing");
+  Date.now = realNow;
+  assert.equal(await attempt(() => { ws.readyState = 3; }), 0, "and its socket closing");
+  ws.readyState = 1;
+  assert.deepEqual([closed, said.length], [4, 1], "each one ends quietly, before the run is claimed or the transcript written");
 });
