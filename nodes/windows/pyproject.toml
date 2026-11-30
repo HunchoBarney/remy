@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest==8.4.1"]
+dev = ["pytest==9.0.3"]
 
 [tool.uv]
 # Never built or installed, so no build backend is fetched: everything uv installs is in uv.lock with
