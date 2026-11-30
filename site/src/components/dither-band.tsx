@@ -38,6 +38,13 @@ export function DitherBand({ live = false }: { live?: boolean }) {
   const [shown, setShown] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    if (!/(\.workers\.dev|localhost|127\.0\.0\.1)$/.test(location.hostname))
+      return;
+    const pick = new URLSearchParams(location.search).get("dither");
+    if (pick === "a" || pick === "b")
+      document.documentElement.dataset.dither = pick;
+  }, []);
+  useEffect(() => {
     setShown(false);
     const root = ref.current;
     if (!on || !root) return;
