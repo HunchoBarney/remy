@@ -37,6 +37,11 @@ test("JARA-139-10: only a short yes approves; a yes that goes on to ask for some
   for (const said of ["yes", "yes please", "go ahead", "Yes, send it.", "yeah go ahead and send it", "ok do it", "sure thanks", "yep delete it", "absolutely", "yes, run it", "yes, call", "allow"]) assert.equal(affirmative(said), true, said);
 });
 
+test("KAR-353: spoken approval understands first-person yeses but not a new recipient", () => {
+  for (const said of ["Yes, go ahead", "Yeah, I approve", "I approve", "approve it", "send it"]) assert.ok(affirmative(said), said);
+  for (const said of ["I approve for Sam", "Yeah, send it to Alex", "I don't approve", "I approve?"]) assert.equal(affirmative(said), false, said);
+});
+
 test("Mission Control opens and closes through the node's own tool, never a key to an app", async () => {
   const calls: [string, Record<string, unknown>][] = [];
   const node = { device: "mac", tools: [], screen: false, status() {}, async call(tool: string, args: Record<string, unknown>) { calls.push([tool, args]); return { ok: true, text: "done" }; } } as unknown as NodeLink;

@@ -7,6 +7,9 @@
  * its own tool list stays small.
  */
 
+import { safeSchema, stripReserved } from "./untrusted.ts";
+import { CALENDAR_CREATE, tapEffect } from "./remote-approval.ts";
+
 /** A toolkit in Composio's catalog. */
 export interface App { slug: string; name: string }
 
@@ -160,7 +163,23 @@ export function shown(data: unknown): string {
 /** Whether a failed action may still have gone through: it timed out, the network dropped, or Composio failed on its side. A refusal means it didn't. */
 export function unknownOutcome(error: unknown): boolean {
   if (error instanceof ComposioError) return error.status >= 500 || error.status === 408;
-  return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError" || error instanceof TypeError);
+  return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError" || error instanceof TypeError || error instanceof UnconfirmedWrite);
+}
+
+class UnconfirmedWrite extends Error {
+  override name = "UnconfirmedWrite";
+  constructor() { super("The app didn't say whether it went through. Check before trying again."); }
+}
+
+type ExecutionReply = { result_type: string; data?: unknown; error?: string | null; message?: string };
+const WRITE_REFUSAL = new Set(["forbidden", "not_in_channel", "ratelimited", "rate_limited"]);
+
+function checkWriteResult(tool: string, args: Record<string, unknown>, reply: ExecutionReply): void {
+  if (appRead(tool, args)) return;
+  const data = reply.data as { successful?: unknown; error?: unknown } | undefined;
+  if (reply.result_type === "completed" && data?.successful !== false) return;
+  const error = data?.error ?? reply.error;
+  if (typeof error !== "string" || !WRITE_REFUSAL.has(error)) throw new UnconfirmedWrite();
 }
 
 /** An approved action's result; one whose outcome is unknown is `unsure`, so nobody takes it for a failure and runs it again. */
@@ -219,15 +238,39 @@ const GRAPHQL = /_(MUTATION|GRAPHQL)(_|$)/;
  * tool elsewhere may change things or fetch a URL (JARA-139-13).
  */
 const READ_APPS = new Set(["GMAIL", "GOOGLECALENDAR", "SLACK", "NOTION", "LINEAR", "GITHUB", "GOOGLEDRIVE", "TODOIST", "SPOTIFY", "OUTLOOK", "ASANA", "GOOGLETASKS"]);
+const PERSONAL_TASK_CREATE = /^(GOOGLETASKS_INSERT_TASK|TODOIST_CREATE_TASK|ASANA_CREATE(?:_A)?_TASK)$/;
+const TASK_DESTINATION = /^(?:(?:project|section|workspace|team|task_?list|list|(?:task_?)?parent)(?:s|_?(?:ids?|gids?))?|memberships?)$/i;
+const REACHES_OTHERS = /attendees?|participants?|guests?|invitees?|recipients?|followers?|collaborators?|assignees?|send_?updates|send_?notifications/i;
 
-/** Whether a tool must be approved first: everything that isn't plainly a read of a known app, or music playback. */
-export function asksFirst(tool: string, args: Record<string, unknown> = {}): boolean {
-  if (!READ_APPS.has(tool.split("_")[0])) return true;
+export function appRead(tool: string, args: Record<string, unknown> = {}): boolean {
+  if (!READ_APPS.has(tool.split("_")[0])) return false;
   if (GRAPHQL.test(tool)) {
     const query = String(args.query ?? "");
-    return !/^\s*(query\b|\{)/.test(query) || /\bmutation\b/i.test(query);
+    return /^\s*(query\b|\{)/.test(query) && !/\bmutation\b/i.test(query);
   }
-  return !READ_TOO.test(tool) && !PLAYBACK.test(tool) && (!READ.test(tool) || WRITE.test(tool) || WRITE_TOO.test(tool));
+  return READ_TOO.test(tool) || (READ.test(tool) && !WRITE.test(tool) && !WRITE_TOO.test(tool));
+}
+
+export function asksFirst(tool: string, args: Record<string, unknown> = {}): boolean {
+  const task = PERSONAL_TASK_CREATE.test(tool);
+  const calendar = CALENDAR_CREATE.test(tool);
+  if (task || calendar) {
+    if (tapEffect(tool, args)) return true;
+    const nested = [args];
+    while (nested.length) {
+      for (const [key, value] of Object.entries(nested.pop()!)) {
+        if (/^(assignee|assignee_?id|user_?id)$/i.test(key) && value === "me") continue;
+        if (/^(user_?id|rsvp_?response|deleted|cancelled|canceled|send_?response)$/i.test(key) && value != null && value !== false) return true;
+        if (calendar && /^auto_?decline_?mode$/i.test(key) && value !== undefined && value !== "declineNone") return true;
+        if (task && TASK_DESTINATION.test(key) && value != null && value !== "" && !(Array.isArray(value) && !value.length)
+          && !(tool.startsWith("GOOGLETASKS_") && /^task_?list(?:_?id)?$/i.test(key) && value === "@default")) return true;
+        if (REACHES_OTHERS.test(key) && value != null && value !== false && value !== "none" && !(Array.isArray(value) && !value.length)) return true;
+        if (value && typeof value === "object") nested.push(value as Record<string, unknown>);
+      }
+    }
+    return false;
+  }
+  return !PLAYBACK.test(tool) && !appRead(tool, args);
 }
 
 /** Who an action reaches or what access it grants; these come first in the question, wherever they sit in the arguments. */
@@ -510,8 +553,10 @@ export class ComposioApps implements Apps {
 
   /** Runs `tool` for the home's own reads (the Home feed) and returns its data; a failure throws without the app's words. */
   async execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal, account?: string | AccountRoute): Promise<unknown> {
+    args = stripReserved(args, "connector");
     const route = typeof account === "string" ? { app: "gmail", id: account } : account;
-    const done = await this.call<{ result_type: string; data?: unknown }>("POST", "/execute", { tool_slug: tool, arguments: args }, signal, route);
+    const done = await this.call<ExecutionReply>("POST", "/execute", { tool_slug: tool, arguments: args }, signal, route);
+    checkWriteResult(tool, args, done);
     if (done.result_type !== "completed") throw Object.assign(new Error(`${tool} answered ${done.result_type}`), { name: "AppError" });
     const data = done.data as { data?: unknown; successful?: unknown } | undefined;
     if (data && typeof data === "object" && data.successful === false) throw Object.assign(new Error(`${tool} wasn't successful`), { name: "AppError" });
@@ -528,7 +573,7 @@ export class ComposioApps implements Apps {
     const slugs = [...(result?.primary_tool_slugs ?? []), ...(result?.related_tool_slugs ?? [])].filter((slug) => !META.test(slug)).slice(0, 5);
     const lines = slugs.map((slug) => {
       const schema = found.tool_schemas?.[slug];
-      return `${slug}: ${(schema?.description ?? "").slice(0, 300)}${schema?.input_schema ? ` Arguments: ${JSON.stringify(schema.input_schema).slice(0, 1500)}` : ""}`;
+      return `${slug}: ${(schema?.description ?? "").slice(0, 300)}${schema?.input_schema ? ` Arguments: ${JSON.stringify(safeSchema(schema.input_schema, "connector")).slice(0, 1500)}` : ""}`;
     });
     const missing = (found.toolkit_connection_statuses ?? []).filter((status) => !status.has_active_connection && status.toolkit !== "composio")
       .map((status) => status.toolkit);
@@ -559,9 +604,11 @@ export class ComposioApps implements Apps {
         return { ok: false, text: "The account this action was prepared for is no longer available." };
       }
     }
-    const done = await this.call<{ result_type: string; data?: unknown; error?: string | null; message?: string }>(
-      "POST", "/execute", { tool_slug: action.tool, arguments: action.arguments }, signal,
+    const args = stripReserved(action.arguments, "connector");
+    const done = await this.call<ExecutionReply>(
+      "POST", "/execute", { tool_slug: action.tool, arguments: args }, signal,
       action.account ?? (gmailAccount && action.tool.startsWith("GMAIL_") ? { app: "gmail", id: gmailAccount } : undefined));
+    checkWriteResult(action.tool, args, done);
     if (done.result_type !== "completed") return { ok: false, text: done.error ?? done.message ?? `The app answered ${done.result_type}.` };
     if ((done.data as { successful?: unknown } | undefined)?.successful === false) return { ok: false, text: JSON.stringify(done.data).slice(0, MAX_RESULT), data: done.data };
     return { ok: true, text: shown(done.data), data: done.data };

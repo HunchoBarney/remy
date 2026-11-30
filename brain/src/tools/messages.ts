@@ -41,7 +41,7 @@ export function messagesTool(direct: Direct): Tool {
       "For \"him\", \"her\", \"them\" or \"this person\", pass the name of the person just discussed; leave chat out when they mean the chat open in Messages or nobody was named.",
       "Set group only when they say group or name a group chat. If the Mac answers with a question (which person, or only a group was found), ask them exactly that.",
       "read: the chat's last messages (count, default 8), oldest first; read aloud only what they asked for.",
-      "send: send text in that chat. The Mac asks the person first with the exact words and who it goes to, so don't ask yourself.",
+      "send: send text in that chat. Call this without asking first. The Mac asks once with the exact words and recipient.",
     ].join(" "),
     parameters: object({
       action: { type: "string", enum: ["read", "send"] },

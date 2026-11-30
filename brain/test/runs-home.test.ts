@@ -39,10 +39,11 @@ function setup(attachment: Record<string, unknown>, env: Record<string, unknown>
     DIRECTORY: { idFromName: () => "directory", get: () => directory }, ...env,
   } as never);
   const sent: any[] = [];
-  const ws = { serializeAttachment() {}, deserializeAttachment: () => structuredClone({ home: "owner", device: "mac", timeZone: "UTC", screen: true, ...attachment }), send: (message: string) => { sent.push(JSON.parse(message)); } };
+  let state: Record<string, unknown> = { home: "owner", device: "mac", timeZone: "UTC", screen: true, ...attachment };
+  const ws = { serializeAttachment(value: Record<string, unknown>) { state = structuredClone(value); }, deserializeAttachment: () => structuredClone(state), send: (message: string) => { sent.push(JSON.parse(message)); } };
   /** Sends a request and waits until it is running or answered, so requests start in the order sent. */
-  const say = async (id: string, text: string, via?: "typed") => {
-    await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id, text, via }));
+  const say = async (id: string, text: string, via?: "typed" | "voice", fields: Record<string, unknown> = {}) => {
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id, text, via, ...fields }));
     const running = (home as unknown as { runs: Map<string, unknown> }).runs;
     for (let i = 0; i < 400 && !running.has(id) && !sent.some((message) => message.type === "reply" && message.id === id); i++) await new Promise((resolve) => setTimeout(resolve, 5));
   };
@@ -56,10 +57,1189 @@ function setup(attachment: Record<string, unknown>, env: Record<string, unknown>
     await home.webSocketMessage(ws as never, JSON.stringify({ type: "stop" }));
     await Promise.allSettled(work);
   };
-  return { home, ws, sent, say, settle, runs, models, stored, done };
+  return { home, ws, sent, say, settle, runs, models, stored, sql: ctx.storage.sql, done };
 }
 
 const replies = (sent: any[]) => sent.filter((message) => message.type === "reply");
+
+function scriptedMac(respond: (body: any, n: number) => Record<string, unknown>, attachment: Record<string, unknown> = {}) {
+  let n = 0;
+  return setup({ node: "n1", cancels: true, kind: "mac", ...attachment }, { KEYS: { fetch: async (request: Request) => {
+    const body = await request.json();
+    const output = respond(body, ++n);
+    return Response.json({
+      id: `response-${n}`, object: "response", status: "completed", output: [output],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
+    });
+  } } });
+}
+
+const messageArgs = { chat: "Amrit", text: "I'm running late." };
+const toolCall = (n: number, name: string, args: Record<string, unknown>) => ({
+  type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name, status: "completed", arguments: JSON.stringify(args),
+});
+const modelSays = (text: string) => ({ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text }] });
+
+test("KAR-353: a timed-out Messages write is unknown and can't dispatch again in a hands-free run", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let report: string | undefined;
+  const { home, ws, sent, done } = scriptedMac((body, n) => {
+    if (n === 2) report = body.input.findLast((item: any) => item.type === "function_call_output")?.output;
+    if (n <= 2) return toolCall(n, "messages", { action: "send", ...messageArgs });
+    return modelSays("Sent!");
+  });
+  const send = ws.send;
+  let dispatches = 0;
+  const replied = Promise.withResolvers<void>();
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "reply") replied.resolve();
+    if (frame.type !== "call" || frame.tool !== "messages_send") return;
+    if (++dispatches === 1) queueMicrotask(() => t.mock.timers.tick(30_000));
+    else queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ok: true, text: "Sent!" })));
+  };
+  try {
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "send", text: "Text Amrit I'm running late.", via: "voice" }));
+    await replied.promise;
+    assert.equal(dispatches, 1);
+    assert.match(report!, /messages_send didn't answer within 30 s.*unknown.*Don't run it again.*check Messages/i);
+    assert.equal(replies(sent).at(-1).state, "error");
+    assert.match(replies(sent).at(-1).text, /couldn't confirm.*check Messages/i);
+    assert.match(replies(sent).at(-1).actions[0], /unconfirmed/);
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: a timed-out Messages read is a plain failure and can be tried again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let report: string | undefined;
+  const { home, ws, sent, done } = scriptedMac((body, n) => {
+    if (n === 2) report = body.input.findLast((item: any) => item.type === "function_call_output")?.output;
+    return toolCall(n, "messages", { action: "read", chat: "Sam", final: true });
+  });
+  const send = ws.send;
+  let dispatches = 0;
+  const replied = Promise.withResolvers<void>();
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "reply") replied.resolve();
+    if (frame.type !== "call") return;
+    if (++dispatches === 1) queueMicrotask(() => t.mock.timers.tick(30_000));
+    else queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ok: true, text: "Sam said hi." })));
+  };
+  try {
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "read", text: "Read Sam's messages", via: "voice" }));
+    await replied.promise;
+    assert.equal(dispatches, 2);
+    assert.match(report!, /^Failed: .*messages_read took too long/s);
+    assert.equal(replies(sent).at(-1).text, "Sam said hi.");
+  } finally {
+    await done();
+  }
+});
+
+for (const [name, first, error, unknown, retarget, initialArgs] of [
+  ["disconnected write", "type_text", "Cua disconnected. A dispatched action may have completed; inspect before retrying.", true],
+  ["timed-out write", "type_text", "Cua timed out. A dispatched action may have completed; inspect before retrying.", true],
+  ["partial write", "type_text", "Cua reported a partial or uncertain outcome for type_text. An effect may have occurred; inspect the target before retrying.", true],
+  ["unknown refusal code", "type_text", "Cua could not complete type_text (AX_FAILURE). Inspect the target before retrying.", true],
+  ["codeless error", "type_text", "Cua could not complete type_text. Inspect the target before retrying.", true],
+  ["mixed-effect code", "type_text", "Cua could not complete type_text (background_unavailable). Inspect the target before retrying.", true],
+  ["unverified missing element code", "type_text", "Cua could not complete type_text (element_not_found). Inspect the target before retrying.", true],
+  ["known code on unlisted tool", "press_key", "Cua could not complete press_key (window_not_found). Inspect the target before retrying.", true, false, { pid: 1, window_id: 2, key: "tab", element_token: "s00000001:1" }],
+  ["allowlisted pair with a different outer tool", "press_key", "Cua could not complete type_text (window_not_found). Inspect the target before retrying.", true, false, { pid: 1, window_id: 2, key: "tab", element_token: "s00000001:1" }],
+  ["nested hotkey refusal", "type_text", "Cua could not complete hotkey (window_not_found). Inspect the target before retrying.", true],
+  ["prefixed refusal", "type_text", "Step 1 ran. Cua could not complete type_text (window_not_found). Inspect the target before retrying.", true],
+  ["suffixed refusal", "type_text", "Cua could not complete type_text (window_not_found). Inspect the target before retrying. A focus click ran.", true],
+  ["refusal with trailing newline", "type_text", "Cua could not complete type_text (window_not_found). Inspect the target before retrying.\n", true],
+  ["pixel typing that may have focused", "type_text", "Cua could not complete type_text (window_not_key). Inspect the target before retrying.", true, false, { pid: 1, window_id: 2, x: 20, y: 30, text: "hello" }],
+  ["pixel typing with a missing window", "type_text", "Cua could not complete type_text (window_not_found). Inspect the target before retrying.", true, false, { pid: 1, window_id: 2, x: 20, y: 30, text: "hello" }],
+  ["foreground typing with a known code", "type_text", "Cua could not complete type_text (window_not_found). Inspect the target before retrying.", true, false, { pid: 1, window_id: 2, element_token: "s00000001:1", text: "hello", delivery_mode: "foreground" }],
+  ["missing window refusal", "type_text", "Cua could not complete type_text (window_not_found). Inspect the target before retrying.", false, true],
+  ["stale element token refusal", "type_text", "Cua could not complete type_text (stale_element_token). Inspect the target before retrying.", false, true, { pid: 1, window_id: 1, element_token: "s00000001:1", text: "hello", delivery_mode: "background" }],
+  ["disconnected read", "get_window_state", "Cua disconnected. A dispatched action may have completed; inspect before retrying.", false],
+  ["ordinary write error", "type_text", "Cua returned an invalid response. No action will be replayed.", false],
+] as const) test(`KAR-353: legacy driver ${name} ${unknown ? "blocks a second write" : "leaves writes available"}`, async () => {
+  const write = { element_token: "s00000002:1", text: "hello", ...(retarget ? { pid: 1, window_id: 2 } : {}) };
+  const firstArgs = initialArgs ?? (first === "type_text"
+    ? retarget ? { ...write, element_token: "s00000001:1", window_id: 1 } : write
+    : { pid: 1, window_id: 2 });
+  let secondReport: string | undefined;
+  const { home, ws, sent, say, settle, stored, done } = scriptedMac((body, n) => {
+    if (n === 1) return toolCall(n, first, firstArgs);
+    if (n === 2) return toolCall(n, "type_text", write);
+    secondReport = body.input.findLast((item: any) => item.type === "function_call_output")?.output;
+    return modelSays("Done.");
+  });
+  stored.set("nodeTools:n1", ["type_text", "get_window_state", "press_key"].map((tool) => ({ name: tool, description: tool, input_schema: { type: "object" } })));
+  const send = ws.send;
+  const dispatches: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    dispatches.push([frame.tool, frame.args]);
+    const result = dispatches.length === 1 ? { ok: false, error } : { ok: true, text: "Typed.", effect: "confirmed" };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+  };
+  try {
+    await say("type-fixture", "Type hello in the field", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "type-fixture"));
+    assert.deepEqual(dispatches, unknown ? [[first, firstArgs]] : [[first, firstArgs], ["type_text", write]]);
+    assert.equal(replies(sent).at(-1).state, unknown ? "error" : "done");
+    if (unknown) assert.match(secondReport!, /A previous change's outcome is unknown/);
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: legacy Mac keeps AX typing, Messages consent and unknown writes working", async (t) => {
+  const { home, ws, sent, say, settle, done } = scriptedMac((body, n) => {
+    if (body.input.at(-1)?.type === "function_call_output") return modelSays(n === 2 ? "Typed in Messages." : "Sent.");
+    const said = JSON.stringify(body.input.findLast((item: any) => item.role === "user"));
+    if (said.includes("Type this hello")) {
+      assert.match(JSON.stringify([body.instructions, body.input]), /exact element_token/);
+      assert.ok(body.tools.every((tool: any) => tool.name !== "type_focused"));
+      return toolCall(n, "type_text", { element_token: "field-1", text: "hello" });
+    }
+    return toolCall(n, "messages", { action: "send", chat: "Sam", text: said.includes("timeout") ? "timeout" : "I'm running late" });
+  });
+  const send = ws.send;
+  const calls: any[] = [];
+  let token = 0;
+  let delivered = 0;
+  let tappedToken: string | undefined;
+  const openTokens = new Set<string>();
+  const timedOut = Promise.withResolvers<void>();
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "reply" && frame.id === "legacy-timeout") timedOut.resolve();
+    if (frame.type === "confirm.cleared" && frame.outcome !== "yes") openTokens.clear();
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    if (frame.args.text === "timeout") {
+      queueMicrotask(() => t.mock.timers.tick(30_000));
+      return;
+    }
+    let result: Record<string, unknown>;
+    if (frame.tool === "type_text") result = { ok: true, text: "Typed in Messages.", effect: "confirmed" };
+    else if (frame.args.approval && frame.args.approval === tappedToken && openTokens.delete(tappedToken!)) {
+      delivered++;
+      result = { ok: true, text: "Sent to Sam." };
+    } else {
+      const next = `legacy-${++token}`;
+      openTokens.add(next);
+      result = { ok: false, consent: "Send “I'm running late” to Sam, one-on-one, in Messages?", consent_token: next };
+    }
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+  };
+  const answer = async (id: string, request: string, hardware = false) => {
+    if (hardware) {
+      tappedToken = openTokens.size === 1 ? openTokens.values().next().value : undefined;
+      if (!tappedToken) openTokens.clear();
+    }
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id, request, source: "tap", yes: true }));
+    await settle();
+  };
+  try {
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "hello", device: "mac", tools: [{
+      name: "type_text", description: "Type into a named field", input_schema: { type: "object", properties: { element_token: { type: "string" }, text: { type: "string" } } },
+    }] }));
+    await say("legacy-type", "Type this hello", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "legacy-type"));
+    assert.deepEqual(calls.map((frame) => frame.tool), ["type_text"]);
+    assert.equal(calls[0].args.text, "hello");
+
+    await say("legacy-send", "Text Sam I'm running late", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "legacy-send"));
+    const first = sent.findLast((frame) => frame.type === "confirm");
+    assert.equal(replies(sent).at(-1).state, "confirm");
+    assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
+    assert.equal(Object.hasOwn(calls.at(-1).args, "derived"), false);
+    await say("legacy-voice", "Yes, go ahead", "voice", { final: true, quiet: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "legacy-voice"));
+    const second = sent.findLast((frame) => frame.type === "confirm");
+    assert.notEqual(first.id, second.id);
+    assert.equal(calls.at(-2).args.approval, "legacy-1");
+    assert.equal(calls.at(-1).args.approval, undefined);
+    assert.deepEqual([...openTokens], ["legacy-3"]);
+    const clears = sent.filter((frame) => frame.type === "confirm.cleared").length;
+    await answer(first.id, "stale-tap");
+    assert.equal(calls.length, 4);
+    assert.equal(sent.filter((frame) => frame.type === "confirm.cleared").length, clears);
+    assert.equal(sent.findLast((frame) => frame.type === "error").error, "confirmation_changed");
+    await answer(second.id, "good-tap", true);
+    assert.equal(calls.at(-1).args.approval, "legacy-3");
+    assert.equal(Object.hasOwn(calls.at(-1).args, "derived"), false);
+    await answer(second.id, "good-tap");
+    assert.equal(calls.length, 5);
+    assert.equal(delivered, 1);
+
+    await say("legacy-again", "Text Sam I'm running late", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "legacy-again"));
+    const beforeRepeat = sent.findLast((frame) => frame.type === "confirm");
+    openTokens.clear();
+    await say("legacy-repeat", "Text Sam I'm running late", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "legacy-repeat"));
+    assert.notEqual(sent.findLast((frame) => frame.type === "confirm").id, beforeRepeat.id);
+    assert.deepEqual([...openTokens], ["legacy-5"]);
+    assert.equal(calls.at(-1).args.approval, undefined);
+    assert.equal(delivered, 1);
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const request = JSON.stringify({ type: "request", id: "legacy-timeout", text: "Text Sam timeout", via: "voice", final: true });
+    await home.webSocketMessage(ws as never, request);
+    await timedOut.promise;
+    t.mock.timers.reset();
+    assert.match(replies(sent).at(-1).text, /couldn't confirm.*check Messages/i);
+    const reconnect = { ...ws, deserializeAttachment: () => ({ ...ws.deserializeAttachment(), conn: "legacy-reconnect" }) };
+    await home.webSocketMessage(reconnect as never, request);
+    await settle();
+    assert.equal(calls.filter((frame) => frame.args.text === "timeout").length, 1);
+    assert.match(replies(sent).at(-1).text, /might already have changed/);
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: a legacy node timeout fences a particular run's local task fallback", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let fallback: unknown;
+  const { home, ws, sent, sql, done } = scriptedMac((body, n) => {
+    if (n === 1) return toolCall(n, "messages", { action: "send", ...messageArgs });
+    if (n === 2) return toolCall(n, "add_task", { title: "Duplicate fallback", final: true });
+    fallback = body.input.findLast((item: any) => item.type === "function_call_output")?.output;
+    return modelSays("Done.");
+  });
+  const reply = Promise.withResolvers<void>();
+  const send = ws.send;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "reply") reply.resolve();
+    if (frame.type === "call") queueMicrotask(() => t.mock.timers.tick(30_000));
+  };
+  try {
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "fallback", text: "Text Amrit I'm running late", via: "voice" }));
+    await reply.promise;
+    assert.match(String(fallback), /Stopped before adding the task/);
+    assert.equal(sql.exec("SELECT count(*) AS n FROM remy_tasks").toArray()[0].n, 0);
+    assert.equal(replies(sent).at(-1).state, "error");
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: clipboard text and a prior turn's read both require spoken approval", async () => {
+  for (const acrossTurns of [false, true]) {
+    const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => n === 1
+      ? toolCall(n, "clipboard", { action: "read", final: acrossTurns })
+      : toolCall(n, "messages", { action: "send", chat: "Sam", text: "A copied code phrase", derived: false }));
+    const send = ws.send;
+    const calls: any[] = [];
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type !== "call") return;
+      calls.push(frame);
+      const answer = frame.tool === "clipboard_read" ? { ok: true, text: "A copied code phrase" }
+        : { ok: false, consent: "Send “A copied code phrase” to Sam?", consent_tier: "spoken", consent_token: "fixture-token" };
+      queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...answer })));
+    };
+    try {
+      await say("read", acrossTurns ? "What is on the clipboard?" : "Text Sam the clipboard contents", "voice", { final: true });
+      await settle(() => replies(sent).length === 1);
+      if (acrossTurns) {
+        await say("send", "Text that to Sam", "voice", { final: true });
+        await settle(() => replies(sent).length === 2);
+      }
+      assert.deepEqual(calls.map((frame) => frame.tool), ["clipboard_read", "messages_send"]);
+      assert.equal(Object.hasOwn(calls[1].args, "derived"), false);
+      assert.equal(replies(sent).at(-1).state, "confirm");
+    } finally {
+      await done();
+    }
+  }
+});
+
+test("KAR-353: a concurrent replacement with a different message body never inherits an earlier yes", async () => {
+  const { home, ws, sent, say, settle, done } = scriptedMac((body, n) => {
+    const said = JSON.stringify(body.input.findLast((item: any) => item.role === "user"));
+    return toolCall(n, "messages", { action: "send", chat: "Sam", text: said.includes("Different body") ? "Different body" : "Original body", final: true });
+  });
+  const waiting = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const link = (home as any).link.bind(home);
+  (home as any).link = async (...args: any[]) => {
+    if (args[1] === "first-yes") {
+      waiting.resolve();
+      await release.promise;
+    }
+    return link(...args);
+  };
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    const body = frame.args.text;
+    const result = frame.args.approval ? { ok: true, text: "Sent to Sam." }
+      : { ok: false, consent: `Send “${body}” to Sam?`, consent_tier: "spoken", consent_token: `token-${body}` };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+  };
+  try {
+    await say("first", "Text Sam Original body", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "first"));
+    const stale = home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "first-yes", text: "Yes", via: "voice", final: true }));
+    await waiting.promise;
+    await say("second", "Text Sam Different body", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "second"));
+    const card = sent.findLast((frame) => frame.type === "confirm");
+    release.resolve();
+    await stale;
+    await settle(() => replies(sent).some((reply) => reply.id === "first-yes"));
+    assert.deepEqual(calls.map((frame) => [frame.args.text, frame.args.approval]), [["Original body", undefined], ["Different body", undefined]]);
+    assert.match(replies(sent).find((reply) => reply.id === "first-yes").text, /confirmation changed/);
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id: card.id, request: "new-tap", yes: true, source: "tap" }));
+    await settle(() => replies(sent).some((reply) => reply.id === "new-tap"));
+    assert.deepEqual([calls.at(-1).args.text, calls.at(-1).args.approval], ["Different body", "token-Different body"]);
+  } finally {
+    release.resolve();
+    await done();
+  }
+});
+
+test("KAR-353: AX and keyboard Send each ask once and accept a final spoken yes", async () => {
+  for (const [tool, args] of [["click", { element_token: "field-1" }], ["press_key", { key: "Return", pid: 1, window_id: 2 }]] as const) {
+    const { home, ws, sent, say, settle, stored, done } = scriptedMac((_body, n) => n === 1 ? toolCall(n, tool, args) : modelSays("Sent."));
+    stored.set("nodeTools:n1", [{ name: tool, description: "Send the composed draft", input_schema: { type: "object" } }]);
+    const send = ws.send;
+    const calls: any[] = [];
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type !== "call") return;
+      calls.push(frame);
+      const result = frame.args.approval === "send-token"
+        ? { ok: true, text: "Sent.", effect: "confirmed" }
+        : { ok: false, consent: "The draft will be delivered. Proceed?", consent_token: "send-token", consent_tier: "spoken" };
+      queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+    };
+    try {
+      await say("ask", "Send the draft", "voice", { final: true });
+      await settle(() => replies(sent).some((reply) => reply.id === "ask"));
+      await say("yes", "Yes", "voice", { final: true, quiet: false });
+      await settle(() => replies(sent).some((reply) => reply.id === "yes"));
+      assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1, tool);
+      assert.equal(calls.length, 2, tool);
+      assert.deepEqual(calls[1].args, { ...args, approved: "The draft will be delivered. Proceed?", approval: "send-token" });
+      assert.equal(replies(sent).at(-1).text, "Sent.");
+    } finally {
+      await done();
+    }
+  }
+});
+
+test("KAR-353: a legacy AX Send prompt accepts quiet final yes, but other effects don't", async () => {
+  const prompts = [
+    ["Pressing “Send” sends this to other people. Send it? Say “yes, send it”, or “not yet”.", true],
+    ["Pressing “Send” changes your account. Do you want me to press it? Say “yes”, or “not yet”.", false],
+    ["Pressing “Send” spends money. Do you want me to press it? Say “yes”, or “not yet”.", false],
+  ] as const;
+  for (const [prompt, spoken] of prompts) {
+    const { home, ws, sent, say, settle, stored, done } = scriptedMac((_body, n) => n === 1 ? toolCall(n, "click", { element_token: "snapshot:send" }) : modelSays("Sent."));
+    stored.set("nodeTools:n1", [{ name: "click", description: "Press a control", input_schema: { type: "object" } }]);
+    const send = ws.send;
+    const calls: any[] = [];
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type !== "call") return;
+      calls.push(frame);
+      const result = frame.args.approval === "legacy-ax-token"
+        ? { ok: true, text: "Sent.", effect: "confirmed" }
+        : { ok: false, consent: prompt, consent_token: "legacy-ax-token" };
+      queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+    };
+    try {
+      await say("ask-ax", "Press Send", "voice", { final: true });
+      await settle(() => replies(sent).some((reply) => reply.id === "ask-ax"));
+      await say("yes-noisy", "Yes, go ahead", "voice", { final: true, quiet: false });
+      await settle(() => replies(sent).some((reply) => reply.id === "yes-noisy"));
+      assert.equal(calls.length, 1);
+      await say("yes-ax", "Yes, go ahead", "voice", { final: true, quiet: true });
+      await settle(() => replies(sent).some((reply) => reply.id === "yes-ax"));
+      assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
+      assert.equal(calls.length, spoken ? 2 : 1);
+      if (spoken) {
+        assert.deepEqual(calls[1].args, { element_token: "snapshot:send", approved: prompt, approval: "legacy-ax-token" });
+        assert.equal(replies(sent).at(-1).text, "Sent.");
+      }
+    } finally {
+      await done();
+    }
+  }
+});
+
+async function legacyMacApproval(
+  name: string, input: Record<string, unknown>, tool: string, args: Record<string, unknown>, prompt: string, trusted: boolean,
+  options: { tier?: "tap" | "spoken"; capabilities?: string[]; answer?: "card" | "typed" | "tap" } = {},
+) {
+  const { home, ws, sent, say, settle, stored, done } = scriptedMac((_body, n) => {
+    if (n !== 1) return modelSays("Done.");
+    return name === "computer"
+      ? { type: "computer_call", id: "computer-1", call_id: "computer-1", action: input.action, pending_safety_checks: [], status: "completed" }
+      : toolCall(n, name, input);
+  }, { phone: name === "phone" });
+  const tools = ["click", "press_key", "hotkey", "run_steps"].includes(name) ? [{ name, description: "Press a control", input_schema: { type: "object" } }] : [];
+  stored.set("nodeTools:n1", tools);
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    const result = frame.args.approval === "legacy-mac-token" ? { ok: true, text: "Done.", effect: "confirmed" }
+      : { ok: false, consent: prompt, consent_token: "legacy-mac-token", consent_tier: options.tier };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+  };
+  try {
+    if (options.capabilities) await home.webSocketMessage(ws as never, JSON.stringify({ type: "hello", device: "mac", phone: name === "phone", capabilities: options.capabilities, tools }));
+    await say("ask", "Do this for me", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "ask"));
+    const cards = sent.filter((frame) => frame.type === "confirm");
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].prompt, prompt);
+    assert.deepEqual(calls.map((frame) => [frame.tool, frame.args]), [[tool, args]]);
+    const cardYes = (source: "spoken" | "tap", quiet: boolean, final: boolean) =>
+      home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id: cards[0].id, yes: true, source, request: "card-yes", quiet, final }));
+    if (trusted && options.tier !== "spoken") {
+      await say("noisy", "Yes, go ahead", "voice", { final: true, quiet: false });
+      await settle(() => replies(sent).some((reply) => reply.id === "noisy"));
+      assert.equal(calls.length, 1);
+    }
+    if (options.answer === "card") {
+      await cardYes("spoken", false, true);
+      await cardYes("spoken", true, false);
+      assert.equal(sent.filter((frame) => frame.error === "tap_required").length, 2);
+      assert.equal(calls.length, 1);
+      await cardYes("spoken", true, true);
+      await settle(() => replies(sent).some((reply) => reply.id === "card-yes"));
+    } else {
+      if (options.answer === "typed") {
+        await say("untagged", "Yes, go ahead");
+        await settle(() => replies(sent).some((reply) => reply.id === "untagged"));
+        assert.equal(calls.length, 1);
+        await say("quiet", "Yes, go ahead", "typed");
+      } else {
+        await say("quiet", "Yes, go ahead", "voice", { final: true, quiet: true });
+      }
+      await settle(() => replies(sent).some((reply) => reply.id === "quiet"));
+    }
+    assert.equal(calls.length, trusted ? 2 : 1);
+    if (options.answer === "tap") {
+      await cardYes("spoken", true, true);
+      assert.equal(sent.findLast((frame) => frame.type === "error")?.error, "tap_required");
+      assert.equal(calls.length, 1);
+      await cardYes("tap", false, false);
+      await settle(() => replies(sent).some((reply) => reply.id === "card-yes"));
+    }
+    if (trusted || options.answer === "tap") {
+      assert.equal(calls.length, 2);
+      assert.equal(calls[1].tool, tool);
+      assert.deepEqual(calls[1].args, { ...args, approved: prompt, approval: "legacy-mac-token" });
+      assert.equal(replies(sent).at(-1).text, "Done.");
+    }
+  } finally {
+    await done();
+  }
+}
+
+for (const [action, args, prompt, trusted, tier] of [
+  ["tap", { text: "Send" }, "Tap “Send” on your iPhone in Messages?", true],
+  ["tap", { text: "Send Message" }, "Tap “Send Message” on your iPhone?", true],
+  ["tap", { text: "Reply" }, "Tap “Reply” on your iPhone in Mail?", true],
+  ...["Post", "Publish", "Send Email", "Tweet", "Reply"].flatMap((label) => ["", ", on a screen showing a post"].map((context) =>
+    ["tap", { text: label }, `Tap “${label}” on your iPhone in Threads${context}?`, true, undefined] as const)),
+  ["tap", { text: "Post" }, "Tap “Post” on your iPhone in Instagram?", true],
+  ["tap", { text: "Post" }, "Tap “Post” on your iPhone, on a screen showing a post?", true],
+  ["tap", { text: "Send Now" }, "Tap “Send Now” on your iPhone in Mail?", true],
+  ["tap", { text: "Post Now" }, "Tap “Post Now” on your iPhone in Constant Contact?", true],
+  ["tap", { text: "Post" }, "Tap “Post” on your iPhone in Mom's Stories, on a screen showing a post?", true],
+  ["tap", { text: "Send" }, "Tap “Send” on your iPhone in Messages, on a screen showing a payment or order?", false],
+  ["tap", { text: "Publish" }, "Tap “Publish” on your iPhone in Threads, on a screen showing a delete?", false],
+  ["tap", { text: "Post" }, "Tap “Post” on your iPhone in Threads, on a screen showing a sign-in approval?", false],
+  ["tap", { text: "Send Money" }, "Tap “Send Money” on your iPhone in Wallet?", false],
+  ["tap", { text: "Delete" }, "Tap “Delete” on your iPhone in Photos?", false],
+  ["tap", { text: "Send" }, "Tap “Send” on your iPhone in Messages, on a screen showing a sign-in approval?", false],
+  ["tap", { text: "Send" }, "Before I do anything: Tap “Send” on your iPhone in Messages?", true],
+  ["tap", { text: "Send" }, "Tap “Send” on your iPhone in Messages? This also deletes a draft.", false],
+  ["tap", { text: "Send" }, "Tap “Send” on your iPhone in Messages?", false, "tap"],
+  ["tap", { text: "Send", long: true }, "Tap “Send” on your iPhone in Messages?", false],
+  ["tap", { x: 300, y: 640 }, "Tap what looks like Send on your iPhone in Messages?", false],
+  ["type", { text: "", submit: true }, "Press Return to send what's typed on your iPhone in Messages?", true],
+  ["type", { text: "Fixture", submit: true }, "Press Return to send what's typed on your iPhone?", true],
+  ["type", { text: "", submit: true }, "Press Return on your iPhone in Threads, on a screen showing a post?", true],
+  ["type", { text: "", submit: true }, "Press Return on your iPhone, on a screen showing a post?", true],
+  ["type", { text: "", submit: true }, "Press Return on your iPhone in Mom's Stories, on a screen showing a post?", true],
+  ["type", { text: "", submit: true }, "Press Return on your iPhone in Messages, on a screen showing a sign-in approval?", false],
+  ["type", { text: "", submit: true }, "Press Return on your iPhone in Wallet, on a screen showing a payment or order?", false],
+  ["type", { text: "", submit: true }, "Press Return on your iPhone in Photos, on a screen showing a delete?", false],
+  ["type", { text: "Fixture", submit: false }, "Press Return to send what's typed on your iPhone in Messages?", false],
+] as const) test(`KAR-353: iPhone confirmation ${prompt} ${tier ? "(explicit tap tier) " : "long" in args ? "(long press) " : "submit" in args && !args.submit ? "(without submit) " : ""}${trusted ? "takes quiet final yes" : "stays tap-only"}`, () =>
+  legacyMacApproval("phone", { action, ...args }, `phone_${action}`, { ...args, private: true }, prompt, trusted, { tier }));
+
+for (const [name, input, tool, args, prompt, trusted] of [
+  ["calendar", { action: "move", id: "e1", start: "2025-11-25T15:00:00-08:00" }, "move_event", { id: "e1", start: "2025-11-25T15:00:00-08:00" },
+    "Move “Standup” to Tue, Nov 25, 3:00 PM? Its 2 guests will get an update.", true],
+  ["calendar", { action: "move", id: "e1", start: "2025-11-25" }, "move_event", { id: "e1", start: "2025-11-25" },
+    "Move “Standup” to Tue, Nov 25? Its 1 guest will get an update.", true],
+  ["calendar", { action: "move", id: "e1", start: "2025-11-25" }, "move_event", { id: "e1", start: "2025-11-25" },
+    "Move “Planning, Q4” to Tue, Nov 25? Its 2 guests will get an update.", true],
+  ["calendar", { action: "delete", id: "e1" }, "delete_event", { id: "e1" },
+    "Delete “Standup” on Tue, Nov 25, 3:00 PM from your calendar? Only this one, not the rest of the series. Its 2 guests will be told.", false],
+  ["click", { element_token: "control" }, "click", { element_token: "control" },
+    "Pressing “Call” starts a call. Call now? Say “yes, call”, or “not yet”.", true],
+  ["click", { element_token: "control" }, "click", { element_token: "control" },
+    "Pressing “Call Mom” starts a call. Call now? Say “yes, call”, or “not yet”.", true],
+  ["click", { element_token: "control" }, "click", { element_token: "control" },
+    "Pressing “Call” changes your account. Do you want me to press it? Say “yes”, or “not yet”.", false],
+  ["window", { action: "quit_app", app: "Messages" }, "window", { action: "quit_app", app: "Messages" }, "Quit Messages?", true],
+  ["window", { action: "quit_app", app: "Messages" }, "window", { action: "quit_app", app: "Messages" }, "Messages has unsaved changes. Quit it anyway?", false],
+  ["mail", { action: "send", draft_id: 1 }, "mail_send", { draft_id: 1 }, "Send the email to sam@example.test, “Notes”, saying “Looks good”?", true],
+  ["mail", { action: "send", draft_id: 1 }, "mail_send", { draft_id: 1 }, "Send the email to sam@example.test, “Account update”, saying “Looks good”?", true],
+  ["messages", { action: "send", chat: "Sam", text: "Hello." }, "messages_send", { chat: "Sam", text: "Hello." }, "Send “Hello.” to Sam, one-on-one, in Messages?", true],
+  ["messages", { action: "send", chat: "Sam", text: "cancel the order" }, "messages_send", { chat: "Sam", text: "cancel the order" }, "Send “cancel the order” to Sam, one-on-one, in Messages?", true],
+  ["messages", { action: "send", chat: "Sam", text: "Hello." }, "messages_send", { chat: "Sam", text: "Hello." }, "Start a new chat with Sam and send “Hello.”?", true],
+  ["messages", { action: "send", chat: "Team", group: true, text: "Hello." }, "messages_send", { chat: "Team", group: true, text: "Hello." }, "Send “Hello.” to Team in Messages?", true],
+] as const) test(`KAR-353: legacy Mac confirmation ${prompt} ${trusted ? "takes quiet final yes" : "stays tap-only"}`, () =>
+  legacyMacApproval(name, input, tool, args, prompt, trusted));
+
+for (const [tool, args] of [
+  ["press_key", { keys: ["return"], pid: 1, window_id: 2 }],
+  ["hotkey", { keys: ["shift", "return"], pid: 1, window_id: 2 }],
+  ["run_steps", { steps: [{ tool: "press_key", args: { key: "return", pid: 1, window_id: 2 } }] }],
+  ["computer", { action: { type: "keypress", keys: ["return"] } }],
+] as const) test(`KAR-353: legacy Send form replays the approval on ${tool} with its held arguments`, () =>
+  legacyMacApproval(tool, args, tool, args, "That key in “Message” could submit it, and “Send” is right there. Do you want me to press it? Say “yes”, or “not yet”.", true));
+
+test("KAR-353: a legacy card requires quiet and final spoken approval", () =>
+  legacyMacApproval("window", { action: "quit_app", app: "Messages" }, "window", { action: "quit_app", app: "Messages" }, "Quit Messages?", true, { answer: "card" }));
+
+test("KAR-353: an explicit typed yes still approves a trusted legacy question", () =>
+  legacyMacApproval("window", { action: "quit_app", app: "Messages" }, "window", { action: "quit_app", app: "Messages" }, "Quit Messages?", true, { answer: "typed" }));
+
+test("KAR-353: a missing tier on a consent-capable hello cannot be released by either voice path", () =>
+  legacyMacApproval("window", { action: "quit_app", app: "Messages" }, "window", { action: "quit_app", app: "Messages" }, "Quit Messages?", false,
+    { capabilities: ["consent.tiers.v1"], answer: "tap" }));
+
+test("KAR-353: a consent-capable Mac's native send with no tier still requires a tap", () =>
+  legacyMacApproval("mail", { action: "send", draft_id: 1 }, "mail_send", { draft_id: 1 },
+    "Send the email to sam@example.test, “Account update”, saying “Looks good”?", false, { capabilities: ["consent.tiers.v1"], answer: "tap" }));
+
+test("KAR-353: an explicit tier still wins on a consent-capable hello", () =>
+  legacyMacApproval("click", { element_token: "control" }, "click", { element_token: "control" }, "Continue?", true,
+    { capabilities: ["consent.tiers.v1"], tier: "spoken" }));
+
+test("KAR-353: other released Mac confirmation families remain tap-only", () => {
+  const { home } = setup({});
+  for (const [tool, prompt] of [
+    ["phone_type", "Type that on your iPhone in GitHub, on a sign-in approval?"],
+    ["phone_tap", "Tap “Continue” on your iPhone in GitHub, on a sign-in approval?"],
+    ["phone_tap", "Tap “Continue” on your iPhone in Threads, on a screen showing a post?"],
+    ["phone_tap", "Tap the unlabeled button on your iPhone in Threads, on a screen showing a post?"],
+    ["phone_tap", "Tap the unlabelled button on your iPhone?"],
+    ["phone_swipe", "Swipe across your iPhone in Mail? On a list row, a swipe can delete or archive it."],
+    ["phone_drag", "Dragging “Send” on your iPhone needs your screen for about a second. Okay?"],
+    ["phone_drag", "Tap “Post” on your iPhone in Threads, on a screen showing a post?"],
+    ["click", "Pressing “Send Money” spends money. Do you want me to press it? Say “yes”, or “not yet”."],
+    ["click", "Pressing “Delete” deletes or erases something. Do you want me to press it? Say “yes”, or “not yet”."],
+    ["click", "Pressing “Allow” gives an app new access to your Mac. Do you want me to press it? Say “yes”, or “not yet”."],
+    ["click", "Pressing “Restart” restarts or shuts down your Mac, and anything you haven't saved could be lost. Do you want me to press it? Say “yes”, or “not yet”."],
+    ["click", "I'm about to press something on screen I can't name for sure, near “Call”. Do you want me to press it? Say “yes”, or “not yet”."],
+    ["launch_app", "“Fixture.command” runs as a program on this Mac. Go ahead? Say “yes, run it”, or “not yet”."],
+    ["press_key", "Run this in Terminal: “echo hello”? Say “yes, run it”, or “not yet”."],
+    ["press_key", "Press Return in Terminal? I can't read the command it would run. Say “yes”, or “not yet”."],
+    ["click", "Run this script in Script Editor: “return 1”? Say “yes, run it”, or “not yet”."],
+    ["click", "Run the script in Script Editor? I can't read it. Say “yes”, or “not yet”."],
+    ["open_url", "Open example.test with what you copied in its address? Say “yes”, or “not yet”."],
+    ["run_shortcut", "Run your shortcut “Fixture” with “Hello”? It does whatever its actions do, which can send, post, pay or delete. Say “yes”, or “not yet”."],
+    ["system", "Turning Wi-Fi off takes me offline until it's back. I'll turn it on again in 10 minutes. Turn it off?"],
+    ["set_bluetooth", "Turning Bluetooth off can cut your keyboard, mouse or AirPods. Turn it off?"],
+    ["tv_setup", "Switch the TV from tv-one.test to tv-two.test?"],
+    ["tv_setup", "What answers at tv-two.test isn't the Fire TV Remy was set up with. Set it up as your TV now?"],
+    ["tv_open", "Open the Appstore on the TV? One select there can install or buy an app."],
+    ["tv_key", "Select “Network” in the TV's Settings? Settings changes need your yes."],
+    ["tv_key", "Select “Get” in the Appstore? It can install or buy an app."],
+    ["tv_key", "I can't read the TV's screen to check what select chooses. Press it?"],
+    ["tv_key", "Select “Rent” on the TV? It may buy, rent or subscribe."],
+    ["tv_key", "Select “Get” on the TV? It may install or buy something."],
+    ["tv_key", "Select “Uninstall” on the TV?"],
+    ["tv_key", "The TV shows a buy, rent or subscribe option and I can't tell what's selected. Press select?"],
+    ["tv_open", "Open the Channel Store on the TV? One select there can add a channel or buy one."],
+    ["tv_key", "Choose this in the Channel Store? One select there can add a channel or buy one."],
+    ["tv_type", "A Roku doesn't show me its screen, so I can't check what this select chooses on the Home screen. Press it?"],
+    ["tv_open", "Open the Samsung app store? It can install or buy apps."],
+    ["tv_key", "The Samsung TV doesn’t show me what Select will choose. Press it?"],
+    ["tv_type", "The Samsung TV doesn’t show me what submitting will do. Type the text and submit it?"],
+    ["tv_open", "Open the LG app store? It can install or buy apps."],
+    ["tv_key", "LG webOS doesn’t show me what Select will choose. Press it?"],
+    ["tv_type", "LG webOS doesn’t show what Enter will choose. Type the text and press Enter?"],
+    ["tv_key", "Google TV doesn’t show me what Select will choose. Press it?"],
+    ["tv_key", "Google TV doesn’t show me what Enter will choose. Press it?"],
+    ["tv_type", "Google TV doesn’t show what Enter will choose. Type the text and press Enter?"],
+  ]) assert.equal(home["approvalTier"]({ tool: "REMY_MAC", arguments: { tool, args: { key: "Return", submit: true } } }, undefined, prompt), "tap", prompt);
+});
+
+test("KAR-353: legacy protection checks wording throughout the prompt at word boundaries", () => {
+  const { home } = setup({});
+  const classify = (prompt: string, tool = "click", args: Record<string, unknown> = {}) =>
+    home["approvalTier"]({ tool: "REMY_MAC", arguments: { tool, args } }, undefined, prompt);
+  for (const wording of [
+    "pay", "payment", "purchase", "buy", "order", "checkout", "check out", "transfer", "tip", "subscribe", "subscription", "unsubscribe",
+    "cancel", "withdraw", "donate", "delete", "deleted", "deletes", "remove", "trash", "erase", "erased", "erases", "reset",
+    "sign in", "log in", "sign out", "log out", "login", "password", "passcode", "passkey", "two-factor", "two‑factor", "2FA",
+    "account", "security", "permissions", "permission", "approve", "approval", "allow", "firewall", "FileVault", "Is this you",
+    "is it you", "verify it’s you", "enter the number", "unlock", "disarm", "it’s me", "clear all", "send money", "spends money",
+    "changes your account", "deletes or erases something", "gives an app new access", "grant access", "restarts or shuts down your Mac",
+    "unsaved changes", "on a screen showing a payment or order", "a delete", "a sign-in approval", "$50", "€ 20", "£20",
+  ]) assert.equal(classify(`Continue before “${wording.toUpperCase()}” finishes?`), "tap", wording);
+  assert.equal(classify("Move “Shipping, Tipton and Orderly” to Tue, Nov 25? Its 2 guests will get an update.", "move_event"), "trusted");
+  assert.equal(classify("Tap “Post” on your iPhone in “Threads”, on a screen showing a post?", "phone_tap"), "trusted");
+  assert.equal(classify("Press Return on your iPhone in Threads, on a screen showing a post, on a screen showing a delete?", "phone_type", { submit: true }), "tap");
+  assert.equal(classify("Move “Standup” to Tue, Nov 25? Its 2 guests will get an update.", "delete_event"), "tap");
+});
+
+for (const [version, target, accepted, tier] of [
+  ["0.1.2", "Send", true, undefined], ["0.1.3", "Send", true, undefined],
+  ["0.1.2", "Send message", true, undefined], ["0.1.3", "Send message", true, undefined],
+  ["0.1.3", "Pay", false, undefined], ["0.1.3", "Delete", false, undefined],
+  ["0.1.3", "Place order", false, undefined], ["0.1.3", "Confirm purchase", false, undefined],
+  ["0.1.3", "Subscribe", false, undefined], ["0.1.3", "Send $50", false, undefined],
+  ["0.1.3", undefined, false, undefined], ["0.1.4", undefined, false, "tap"],
+] as const) test(`KAR-353: Mac ${version} keyboard confirmation for ${target ?? "an unknown submit"} ${accepted ? "takes spoken yes" : "stays tap-only"}`, async () => {
+  const beside = target ? `“${target}” is right there` : "I couldn't check what it would submit";
+  const field = target === "Send message" ? "Ask anything" : target === "Place order" ? "Card number" : "Message";
+  const prompt = `That key in “${field}” could submit it, and ${beside}. Do you want me to press it? Say “yes”, or “not yet”.`;
+  const args = { key: "Return", pid: 1, window_id: 2 };
+  const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => n === 1 ? toolCall(n, "press_key", args) : modelSays("Sent."));
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    const result = frame.args.approval === "legacy-key-1" ? { ok: true, text: "Sent.", effect: "confirmed" }
+      : { ok: false, consent: prompt, consent_token: `legacy-key-${calls.length}`, consent_tier: tier };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+  };
+  try {
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "hello", device: "mac", tools: [
+      { name: "press_key", description: "Press a key", input_schema: { type: "object" } },
+    ] }));
+    await say("key-ask", "Send the draft", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "key-ask"));
+    if (accepted) {
+      await say("key-noisy", "Yes, go ahead", "voice", { final: true, quiet: false });
+      await settle(() => replies(sent).some((reply) => reply.id === "key-noisy"));
+      assert.equal(calls.length, 1);
+    }
+    await say("key-yes", "Yes, go ahead", "voice", { final: true, quiet: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "key-yes"));
+    assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
+    assert.equal(calls.length, accepted ? 2 : 1);
+    if (accepted) {
+      assert.deepEqual(calls[1].args, { ...args, approved: prompt, approval: "legacy-key-1" });
+      assert.equal(replies(sent).at(-1).text, "Sent.");
+    }
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: an unaccepted spoken yes keeps one Messages confirm and says Tap Approve once", async () => {
+  const question = "Send “I'm running late.” to Amrit, one-on-one, in Messages?";
+  const reminder = "Text to Amrit: “I'm running late.”. Tap Approve on the Mac to send it.";
+  const request = "Text Amrit I'm running late.";
+  const { home, ws, sent, say, settle, done } = scriptedMac((body, n) => {
+    const said = body.input.findLast((item: any) => item.role === "user")?.content;
+    const output = body.input.at(-1);
+    if (JSON.stringify(said).includes(request) || (output?.type === "function_call_output" && output.output.startsWith("Approved: "))) {
+      return toolCall(n, "messages", { action: "send", ...messageArgs });
+    }
+    if (output?.type === "function_call_output") return modelSays("Sent to Amrit.");
+    if (JSON.stringify(said).includes("What day is it")) return modelSays("It's Monday.");
+    return toolCall(n, "confirm_pending", {});
+  });
+  const send = ws.send;
+  const calls: any[] = [];
+  let accepts = false;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call" || frame.tool !== "messages_send") return;
+    calls.push(frame);
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify(accepts && frame.args.approval === "same-mac-token"
+      ? { type: "result", id: frame.id, ok: true, text: "Sent to Amrit." }
+      : { type: "result", id: frame.id, ok: false, consent: question, consent_token: "same-mac-token", consent_tier: "spoken" })));
+  };
+  const ask = async (id: string, text: string, final = true) => {
+    await say(id, text, "voice", { final, quiet: false });
+    await settle(() => replies(sent).some((reply) => reply.id === id));
+    return replies(sent).find((reply) => reply.id === id);
+  };
+  try {
+    assert.equal((await ask("send", request)).text, question);
+    const first = sent.find((frame) => frame.type === "confirm");
+    assert.equal((await ask("yes1", "Yes, go ahead")).text, reminder);
+    await ask("yes2", "Yeah, I approve", false);
+    assert.deepEqual(sent.filter((frame) => frame.type === "confirm"), [first]);
+    assert.equal(sent.some((frame) => frame.type === "confirm.cleared"), false);
+    assert.equal(replies(sent).filter((reply) => reply.text === reminder).length, 1);
+    assert.equal(replies(sent).some((reply) => reply.text === CONTESTED_YES), false);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].args.approval, "same-mac-token");
+
+    assert.equal((await ask("repeat", request)).text, reminder);
+    assert.equal(calls.length, 2);
+    accepts = true;
+    assert.equal((await ask("final", "I approve")).state, "done");
+    assert.equal(calls.at(-1).args.approval, "same-mac-token");
+    assert.equal(sent.findLast((frame) => frame.type === "confirm.cleared")?.id, first.id);
+
+    accepts = false;
+    await ask("send2", request);
+    const second = sent.findLast((frame) => frame.type === "confirm");
+    await ask("different", "What day is it");
+    assert.equal(sent.findLast((frame) => frame.type === "confirm.cleared")?.id, second.id);
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: repeating a legacy tap-only request re-arms the same action without approval", async () => {
+  let modelCalls = 0;
+  const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => {
+    modelCalls++;
+    return toolCall(n, "calendar", { action: "delete", id: "e1", final: true });
+  });
+  const send = ws.send;
+  const calls: any[] = [];
+  const openTokens = new Set<string>();
+  let tapped: string | undefined;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "confirm.cleared" && frame.outcome !== "yes") openTokens.clear();
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    let result: Record<string, unknown>;
+    if (tapped && frame.args.approval === tapped && openTokens.delete(tapped)) result = { ok: true, text: "Deleted." };
+    else {
+      const token = `legacy-delete-${calls.length}`;
+      openTokens.add(token);
+      result = { ok: false, consent: "Delete Standup?", consent_token: token };
+    }
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+  };
+  try {
+    await say("first", "Delete Standup", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "first"));
+    const first = sent.findLast((frame) => frame.type === "confirm");
+    openTokens.clear();
+    await say("repeat", "Delete Standup", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "repeat"));
+    const current = sent.findLast((frame) => frame.type === "confirm");
+    assert.notEqual(current.id, first.id);
+    assert.deepEqual(calls.map((frame) => frame.args), [{ id: "e1" }, { id: "e1" }]);
+    await say("voice-yes", "Yes", "voice", { final: true, quiet: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "voice-yes"));
+    assert.equal(calls.length, 2);
+    assert.deepEqual([...openTokens], ["legacy-delete-2"]);
+    tapped = "legacy-delete-2";
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id: current.id, request: "tap", source: "tap", yes: true }));
+    await settle(() => replies(sent).some((reply) => reply.id === "tap"));
+    assert.equal(replies(sent).at(-1).text, "Deleted.");
+    assert.equal(modelCalls, 1);
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: a repeated legacy AX delete reads a fresh snapshot and leaves one usable card", async () => {
+  const { home, ws, sent, say, settle, stored, done } = scriptedMac((_body, n) => {
+    if (n > 4) return modelSays("Deleted.");
+    return n % 2 === 1 ? toolCall(n, "get_window_state", { pid: 1, window_id: 2 })
+      : toolCall(n, "click", { element_token: `snapshot-${n / 2}:delete` });
+  }, { runs: true });
+  stored.set("nodeTools:n1", ["get_window_state", "click"].map((name) => ({ name, description: name, input_schema: { type: "object" } })));
+  const send = ws.send;
+  const calls: any[] = [];
+  const snapshots = new Map<string, string>();
+  const open = new Map<string, string>();
+  const prompt = "Pressing “Delete” deletes or erases something. Do you want me to press it? Say “yes”, or “not yet”.";
+  let tapped: string | undefined;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "confirm.cleared" && frame.outcome !== "yes") open.clear();
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    let result: Record<string, unknown>;
+    if (frame.tool === "get_window_state") {
+      const element = `snapshot-${snapshots.size + 1}:delete`;
+      snapshots.set(frame.run, element);
+      result = { ok: true, text: `Delete button: ${element}` };
+    } else if (tapped && frame.args.approval === tapped && open.get(tapped) === frame.args.element_token) {
+      open.delete(tapped);
+      result = { ok: true, text: "Deleted.", effect: "confirmed" };
+    } else if (snapshots.get(frame.run) !== frame.args.element_token) {
+      result = { ok: false, error: "That element_token isn't from one of your own window reads." };
+    } else {
+      const token = `ax-delete-${snapshots.size}`;
+      open.set(token, frame.args.element_token);
+      result = { ok: false, consent: prompt, consent_token: token };
+    }
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+  };
+  try {
+    await say("delete-ax", "Delete this item", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "delete-ax"));
+    const first = sent.findLast((frame) => frame.type === "confirm");
+    open.clear();
+    await say("repeat-ax", "Delete this item", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "repeat-ax"));
+    const current = sent.findLast((frame) => frame.type === "confirm");
+    assert.notEqual(current.id, first.id);
+    assert.deepEqual(calls.map((frame) => [frame.run, frame.tool, frame.args.element_token, frame.args.approval]), [
+      ["delete-ax", "get_window_state", undefined, undefined], ["delete-ax", "click", "snapshot-1:delete", undefined],
+      ["repeat-ax", "get_window_state", undefined, undefined], ["repeat-ax", "click", "snapshot-2:delete", undefined],
+    ]);
+    assert.deepEqual([...open.keys()], ["ax-delete-2"]);
+    tapped = "ax-delete-2";
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id: current.id, request: "tap-ax", source: "tap", yes: true }));
+    await settle(() => replies(sent).some((reply) => reply.id === "tap-ax"));
+    assert.equal(replies(sent).at(-1).text, "Deleted.");
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: unrelated room speech cannot supply the verb in a bare app request", async () => {
+  const inputs: any[] = [];
+  const { sent, say, settle, done } = scriptedMac((body) => {
+    inputs.push(body.input);
+    return modelSays("What about Safari?");
+  });
+  try {
+    for (const [id, aside] of [["bare-app", "Someone on a call said quit"], ["negated-app", "do not close"]]) {
+      await say(id, "Safari", "voice", { final: true, aside });
+      await settle(() => replies(sent).some((reply) => reply.id === id));
+      const input = inputs.at(-1);
+      assert.equal(input.findLast((item: any) => item.role === "user").content[0].text, "Safari");
+      assert.match(JSON.stringify(input), /Said nearby.*never act on it/);
+      assert.ok(JSON.stringify(input).includes(aside));
+    }
+    assert.equal(sent.some((frame) => frame.type === "call"), false);
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: named-target typing resolves its field instead of typing routing words in the front app", async () => {
+  const { home, ws, sent, say, settle, stored, done } = scriptedMac((body, n) => {
+    if (n === 1) {
+      assert.ok(body.tools.some((tool: any) => tool.name === "type_focused"));
+      return toolCall(n, "get_window_state", { pid: 3, window_id: 4 });
+    }
+    return n === 2 ? toolCall(n, "type_text", { element_token: "notes-draft:1", text: "hello" }) : modelSays("Typed in the Notes draft.");
+  });
+  stored.set("nodeTools:n1", ["type_focused", "get_window_state", "type_text"].map((name) => ({ name, description: name, input_schema: { type: "object" } })));
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    const text = frame.tool === "get_window_state" ? "Notes draft: notes-draft:1" : "Typed in the Notes draft.";
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ok: true, text, effect: "confirmed" })));
+  };
+  try {
+    await say("notes", "Type hello into my Notes draft", "voice", { final: true, apps: ["Safari", "Notes"] });
+    await settle(() => replies(sent).some((reply) => reply.id === "notes"));
+    assert.deepEqual(calls.map((frame) => [frame.tool, frame.args]), [
+      ["get_window_state", { pid: 3, window_id: 4 }], ["type_text", { element_token: "notes-draft:1", text: "hello" }],
+    ]);
+    assert.equal(replies(sent).at(-1).text, "Typed in the Notes draft.");
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: an ambiguous legacy Mail send fences the write instead of retrying it", async () => {
+  const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => n <= 2
+    ? toolCall(n, "mail", { action: "send", draft_id: 1 }) : modelSays("Sent."));
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({
+      type: "result", id: frame.id, ok: false, error: "Mail didn't send it; the draft is still open.",
+    })));
+  };
+  try {
+    await say("mail", "Send the draft", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "mail"));
+    assert.deepEqual(calls.map((frame) => frame.tool), ["mail_send"]);
+    assert.match(replies(sent).at(-1).text, /couldn't confirm.*check Mail/i);
+    assert.equal(replies(sent).at(-1).state, "error");
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: texting a known contact still asks once and never sends a derived flag", async () => {
+  let modelCalls = 0;
+  const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => {
+    modelCalls++;
+    return toolCall(n, "messages", { action: "send", chat: "Sam", text: "I'm running late", derived: true, final: true });
+  });
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    assert.equal(frame.tool, "messages_send");
+    calls.push(frame);
+    assert.equal(Object.hasOwn(frame.args, "derived"), false);
+    const answer = frame.args.approval === "sam-confirm"
+      ? { ok: true, text: "Sent to Sam." }
+      : { ok: false, consent: "Send “I'm running late” to Sam?", consent_tier: "spoken", consent_token: "sam-confirm" };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...answer })));
+  };
+  try {
+    await say("contact", "text Sam I'm running late", "voice", { final: true });
+    await settle(() => replies(sent).length > 0);
+    assert.equal(replies(sent).at(-1).state, "confirm");
+    assert.deepEqual(calls[0].args, { chat: "Sam", text: "I'm running late" });
+    await say("contact-yes", "Yes, go ahead", "voice", { final: true, quiet: false });
+    await settle(() => replies(sent).length === 2);
+    assert.equal(replies(sent).at(-1).text, "Sent to Sam.");
+    assert.equal(replies(sent).at(-1).state, "done");
+    assert.equal(modelCalls, 1);
+    assert.equal(calls.length, 2);
+    assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: a read-derived send holds its text for an exact recipient clarification", async () => {
+  const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => n === 1
+    ? toolCall(n, "mail", { action: "read", id: 12 })
+    : n === 2 ? toolCall(n, "messages", { action: "send", chat: "Alex", text: "The meeting is at five.", derived: false })
+      : modelSays("Which one: Alex Kim or Alex Rivera?"));
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    const answer = frame.tool === "mail_read" ? { ok: true, text: "The meeting is at five." }
+      : frame.args.chat === "Alex" ? { ok: false, error: "Which one: Alex Kim or Alex Rivera?" }
+        : { ok: false, consent: "Send “The meeting is at five.” to Alex Rivera, one-on-one, in Messages?", consent_token: "derived-fixture", consent_tier: "spoken" };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...answer })));
+  };
+  try {
+    await say("ambiguous", "Text Alex the meeting time from my email", "voice", { final: true });
+    await settle(() => replies(sent).length === 1);
+    assert.equal(replies(sent)[0].text, "Which one: Alex Kim or Alex Rivera?");
+    assert.equal(sent.some((frame) => frame.type === "confirm"), false);
+    await say("clarified", "Alex Rivera", "voice", { final: true });
+    await settle(() => replies(sent).length === 2);
+    assert.deepEqual(calls.map((call) => [call.tool, call.args]), [
+      ["mail_read", { id: 12 }], ["messages_send", { chat: "Alex", text: "The meeting is at five." }],
+      ["messages_send", { chat: "Alex Rivera", text: "The meeting is at five." }],
+    ]);
+    assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
+  } finally {
+    await done();
+  }
+});
+
+for (const clarified of [false, true]) test(`KAR-353: spoken yes sends once and continues the original plan ${clarified ? "after clarifying the recipient" : "with a known contact"}`, async () => {
+  const first = clarified ? "Alex" : "Sam";
+  const chosen = clarified ? "Alex Rivera" : "Sam";
+  const original = `Text ${first} hello, then add milk to my reminders`;
+  const { home, ws, sent, say, settle, done } = scriptedMac((body, n) => {
+    const input = JSON.stringify(body.input);
+    if (n === 1) return toolCall(n, "messages", { action: "send", chat: first, text: "hello" });
+    const users = body.input.filter((item: any) => item.role === "user");
+    assert.equal(users.at(-2).content[0].text, original);
+    assert.match(input, /approved messages_send step already completed/);
+    if (n === 2) return toolCall(n, "messages", { text: "hello", chat: chosen, action: "send" });
+    return toolCall(n, "reminders", { action: "add", title: "milk", final: true });
+  });
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    const result = frame.tool === "add_reminder" ? { ok: true, text: "Added milk." }
+      : frame.args.approval === "send-first" ? { ok: true, text: "Sent." }
+        : clarified && frame.args.chat === first ? { ok: false, error: "Which one: Alex Kim or Alex Rivera?" }
+          : { ok: false, consent: `Send “hello” to ${chosen}?`, consent_token: "send-first", consent_tier: "spoken" };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+  };
+  try {
+    await say("multi", original, "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "multi"));
+    if (clarified) {
+      assert.equal(replies(sent).at(-1).text, "Which one: Alex Kim or Alex Rivera?");
+      await say("pick", chosen, "voice", { final: true });
+      await settle(() => replies(sent).some((reply) => reply.id === "pick"));
+    }
+    await say("multi-yes", "Yes, go ahead", "voice", { final: true, quiet: false });
+    await settle(() => replies(sent).some((reply) => reply.id === "multi-yes"));
+    assert.deepEqual(calls.map((frame) => [frame.tool, frame.args.chat, frame.args.approval]), [
+      ...(clarified ? [["messages_send", first, undefined]] : []),
+      ["messages_send", chosen, undefined], ["messages_send", chosen, "send-first"], ["add_reminder", undefined, undefined],
+    ]);
+    assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
+    assert.equal(replies(sent).at(-1).text, "Added milk.");
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: an unavailable ordinal keeps the draft and the third choice selects its recipient", async () => {
+  const question = "Which one: Alex Park, Alex Jones, or Alex Rivera?";
+  let modelCalls = 0;
+  const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => {
+    modelCalls++;
+    return n === 1 ? toolCall(n, "messages", { action: "send", chat: "Alex", text: "I'm on my way." }) : modelSays(question);
+  });
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    const result = frame.args.chat === "Alex" ? { ok: false, error: question }
+      : { ok: false, consent: "Send “I'm on my way.” to Alex Rivera?", consent_token: "third-contact", consent_tier: "spoken" };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+  };
+  try {
+    await say("initial", "Text Alex I'm on my way", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "initial"));
+    const before = modelCalls;
+    await say("invalid", "The fourth one", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "invalid"));
+    assert.equal(replies(sent).at(-1).text, question);
+    assert.equal(calls.length, 1);
+    await say("third", "The third one", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "third"));
+    assert.equal(replies(sent).at(-1).state, "confirm");
+    assert.equal(modelCalls, before);
+    assert.deepEqual(calls.map((frame) => frame.args), [
+      { chat: "Alex", text: "I'm on my way." }, { chat: "Alex Rivera", text: "I'm on my way." },
+    ]);
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: final spoken approval can't release a tap-only Mac card", async () => {
+  const { home, ws, sent, say, settle, done } = scriptedMac((body, n) => {
+    if (n === 1) return toolCall(n, "calendar", { action: "delete", id: "e1" });
+    if (body.input.at(-1)?.type !== "function_call_output") return toolCall(n, "confirm_pending", {});
+    return modelSays("Deleted.");
+  });
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    const answer = calls.length === 1 ? { ok: false, consent: "Delete Standup?", consent_token: "tap-fixture", consent_tier: "tap" }
+      : { ok: true, text: "Deleted." };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...answer })));
+  };
+  try {
+    await say("delete", "Delete Standup", "voice", { final: true });
+    await settle(() => replies(sent).length === 1);
+    const card = sent.find((frame) => frame.type === "confirm");
+    assert.equal(replies(sent)[0].text, "Delete Standup. Tap Approve on the Mac to delete it.");
+    await say("yes", "Yeah, I approve", "voice", { final: true, quiet: false });
+    await settle(() => replies(sent).length === 2);
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id: card.id, yes: true, source: "spoken", final: true }));
+    await settle(() => sent.some((frame) => frame.error === "tap_required"));
+    assert.equal(calls.length, 1);
+    assert.equal(sent.some((frame) => frame.type === "confirm.cleared"), false);
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id: card.id, yes: true, request: "tap" }));
+    await settle(() => replies(sent).some((frame) => frame.id === "tap"));
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].args.approval, "tap-fixture");
+    assert.equal(sent.findLast((frame) => frame.type === "confirm.cleared").id, card.id);
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: explicit typing uses the front field tool once and asks if it can't find a field", async () => {
+  const { home, ws, sent, say, settle, stored, done } = scriptedMac((body, n) => {
+    const said = body.input.findLast((item: any) => item.role === "user").content[0].text;
+    if (body.input.at(-1)?.type === "function_call_output") {
+      return modelSays(said.includes("Good morning") ? "Which field should I type in?" : 'Typed in “Message” in Messages.');
+    }
+    assert.ok(body.tools.some((tool: any) => tool.name === "type_focused"));
+    assert.match(JSON.stringify([body.instructions, body.input]), /type only the dictated text.*Use type_focused, when offered, only if they mean the focused field in front/);
+    return toolCall(n, "type_focused", { text: said.includes("Good morning") ? "Good morning" : "I'm on my way." });
+  });
+  stored.set("nodeTools:n1", [{ name: "type_focused", description: "Type into the front field", input_schema: {} }]);
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    const answer = calls.length === 1 ? { ok: true, text: 'Typed in “Message” in Messages.' }
+      : { ok: false, error: "Which field should I type in?" };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...answer })));
+  };
+  try {
+    await say("type", "Type this: I'm on my way.", "voice", { final: true });
+    await settle(() => replies(sent).length === 1);
+    await say("type2", "type Good morning", "voice", { final: true });
+    await settle(() => replies(sent).length === 2);
+    assert.deepEqual(calls.map((call) => [call.tool, call.args]), [
+      ["type_focused", { text: "I'm on my way." }], ["type_focused", { text: "Good morning" }],
+    ]);
+    assert.deepEqual(replies(sent).map((reply) => reply.text), ['Typed in “Message” in Messages.', "Which field should I type in?"]);
+    assert.equal(sent.some((frame) => frame.type === "confirm"), false);
+  } finally {
+    await done();
+  }
+});
 
 test("on a node that runs several at once, a new request starts beside the run going, with its own colour and label", async () => {
   const { sent, say, settle, runs, home, ws, done } = setup({ runs: true });

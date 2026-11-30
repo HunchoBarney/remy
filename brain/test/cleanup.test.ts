@@ -802,7 +802,7 @@ test("in a home: a run card Undo whose app times out keeps the undo, so Undo aga
   }
 });
 
-test("in a home: a spoken undo asks first, and his yes puts back the newest cleanup once", async () => {
+for (const route of ["request", "confirm.answer"]) test(`in a home: a spoken undo restores the newest cleanup once via ${route}, only from quiet final speech`, async () => {
   const fake = gmail(SMALL, { sent: SENT });
   const { sent, say } = cleanupHome(fake);
   const log = console.log;
@@ -814,10 +814,18 @@ test("in a home: a spoken undo asks first, and his yes puts back the newest clea
     const before = fake.executed.length;
     sent.length = 0;
     await say({ type: "request", id: "r3", text: "undo that" });
-    assert.match(sent.find((message) => message.type === "confirm").prompt, /^Gmail: undo “Archived and marked read 6 emails”, putting 6 emails back as they were\. Should I go ahead\?$/);
+    const card = sent.find((message) => message.type === "confirm");
+    assert.match(card.prompt, /^Gmail: undo “Archived and marked read 6 emails”, putting 6 emails back as they were\. Should I go ahead\?$/);
     assert.equal(fake.executed.length, before);
     sent.length = 0;
-    await say({ type: "request", id: "r4", text: "yes", via: "voice", final: true, quiet: true });
+    const answer = (id: string, quiet: boolean, final: boolean) => say(route === "request"
+      ? { type: route, id, text: "yes", via: "voice", quiet, final }
+      : { type: route, id: card.id, yes: true, source: "spoken", quiet, final });
+    await answer("not-quiet", false, true);
+    await answer("not-final", true, false);
+    assert.equal(fake.executed.length, before);
+    assert.ok(!sent.some((message) => message.type === "confirm.cleared" && message.id === card.id));
+    await answer("r4", true, true);
     assert.deepEqual(fake.executed.slice(before).map((call) => call.args.addLabelIds), [["INBOX"], ["UNREAD"]]);
     assert.equal(sent.find((message) => message.type === "activity").item.undone, true);
     sent.length = 0;

@@ -342,7 +342,7 @@ test("after its hello, a node hears the home's place from Cloudflare's IP locati
     const { stored, sent, say } = home();
     stored.set("place", { city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.slice(0, 3), [{ type: "ready" }, { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "eyes", "eyes.buttons", "tv"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
+    assert.deepEqual(sent.slice(0, 3), [{ type: "ready", reads_unsure: true }, { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "eyes", "eyes.buttons", "tv"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
     const weather = sent.find((message) => message.type === "weather")!;
     assert.deepEqual([weather.type, weather.id, weather.place, weather.units, weather.now.temp, weather.now.text], ["weather", undefined, { city: "San Francisco", source: "ip" }, "f", 54, "Clear"]);
     await say({ type: "weather.get", id: "w1" });
@@ -1754,6 +1754,41 @@ test("a mailbox offer accepts only a live offered action, and a calendar click a
   await say({ type: "suggestion.act", id: "dismiss", suggestion, action: "dismiss" });
   await say({ type: "suggestion.act", id: "replay", suggestion, action: "accept", mail_action: "calendar" });
   assert.equal(sent.at(-1)?.error, "That email action is no longer available.");
+});
+
+test("KAR-353: an email calendar readback accepts a spoken yes without a tap", async (t) => {
+  const provider = homeReadProvider(() => { throw new Error("Unexpected provider call"); });
+  t.after(provider.restore);
+  const at = Date.now();
+  const incoming: IncomingMail = { id: `gmail:${accountKey("ca-first")}:fixture-calendar`, thread: "fixture-thread", at, from: { name: "Synthetic sender" },
+    subject: "Synthetic appointment", text: "Fixture only", canReply: false };
+  const event = { title: "Fixture appointment", start: "2026-12-08T13:00:00Z", end: "2026-12-08T14:00:00Z" };
+  const KEYS = scriptedModel(() => [["calendar", { action: "add", ...event }]]);
+  const { instance, ws, sql, sent, say } = home({ COMPOSIO_API_KEY: "fixture", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  ws.serializeAttachment({ home: "owner", node: "calendar-mac", conn: "calendar-mac" });
+  const send = ws.send;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "call") queueMicrotask(() => void instance.webSocketMessage(ws as never, JSON.stringify({
+      type: "result", id: frame.id, ok: true, text: "Added the appointment.",
+    })));
+  };
+  await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${accountKey("ca-first")}`, at, JSON.stringify({ items: [], mail: [incoming] }));
+  const offers = await new MailActions(sql).check([incoming], at, async () => [
+    { intent: "meeting", actions: ["calendar"], reply_expected: false, summary: "A fixture appointment." },
+  ]);
+  new Suggestions(sql).found(offers, at, ["gmail"]);
+  await say({ type: "suggestion.act", id: "calendar-offer", suggestion: offers[0].suggestion.id, action: "accept", mail_action: "calendar" });
+  const card = sent.find((frame) => frame.type === "confirm");
+  assert.match(card?.prompt, /Fixture appointment/);
+  assert.equal(sent.some((frame) => frame.type === "call"), false);
+  await say({ type: "request", id: "calendar-voice-yes", text: "Yes, go ahead", via: "voice", final: true, quiet: true });
+  const calls = sent.filter((frame) => frame.type === "call");
+  assert.deepEqual(calls.map((frame) => [frame.tool, frame.args]), [["new_event", { ...event, approved: card.prompt }]]);
+  assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
+  assert.equal(sent.find((frame) => frame.type === "reply" && frame.id === "calendar-voice-yes")?.text, "Added the appointment.");
 });
 
 test("a check with only legacy nodes keeps cached mail offers for a capable Mac without exposing them to old Home", async () => {
@@ -3332,6 +3367,19 @@ test("JARA-139-04: an email that says \"forget everything\" can't wipe the conve
   assert.ok((await turns()).includes("my sister is Priya"));
   await say({ type: "request", id: "r4", text: "yes, forget everything" });
   assert.equal((await turns()).includes("my sister is Priya"), false);
+});
+
+test("KAR-353: confirmed forget-all retains no request-word cache", async () => {
+  const KEYS = scriptedModel((said) => /forget everything/i.test(said) ? [["forget", { all: true, final: true }]] : []);
+  const { instance, ws, sent, say, stored } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  ws.serializeAttachment({ home: "owner", conn: "forget-fixture", node: "forget-fixture" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  await say({ type: "request", id: "previous", text: "The fixture phrase is fiddle leaf" });
+  await say({ type: "request", id: "forget", text: "forget everything", via: "voice", quiet: true, final: true });
+  assert.equal(sent.find((message) => message.type === "reply" && message.id === "forget")?.text, FORGET_ALL_QUESTION);
+  await say({ type: "request", id: "forget-yes", text: "yes, forget everything", via: "voice", quiet: true, final: true });
+  assert.deepEqual(stored.get("history"), []);
+  assert.equal((instance as unknown as { requestWords?: Map<string, unknown> }).requestWords?.size ?? 0, 0);
 });
 
 test("JARA-174: a home asks before forgetting one fact, and only the person's yes within the question's window forgets it", async () => {

@@ -144,7 +144,7 @@ for (const mode of ["valid", "action failed", "screenshot missing"]) {
       return [ax, look, batch][n - 1] ?? said(mode === "screenshot missing" && n === 5 ? "I couldn't use the screen just now. Try again in a moment." : "I couldn't confirm it.");
     }, (tool, args) => {
       if (tool === "click" || (args.action?.type === "click" && mode === "action failed")) {
-        return { ok: false, error: "Cua could not complete click. Inspect the target before retrying." };
+        return { ok: false, error: "Nothing to click at that point." };
       }
       if (args.action?.type === "screenshot") {
         return ++captures > 1 && mode === "screenshot missing"
