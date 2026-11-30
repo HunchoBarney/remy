@@ -1534,7 +1534,6 @@ export class Home extends DurableObject<Env> {
     const items = this.feed.newMail();
     if (!items.length) return [];
     const link = this.ctx.getWebSockets().map(attached).find((node) => node.mailActions && node.install && node.home === home);
-    if (!link) return [];
     const passport = (await this.facts.recall("passport country for travel", 40)).map((fact) => passportFromFact(fact.text)).find(Boolean);
     const place = await this.ctx.storage.get<Place>("placeSet");
     const fromCity = place?.city;

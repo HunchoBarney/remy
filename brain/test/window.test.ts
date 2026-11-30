@@ -1734,6 +1734,27 @@ test("a mailbox offer accepts only a live offered action, and a calendar click a
   assert.equal(sent.at(-1)?.error, "That email action is no longer available.");
 });
 
+test("a check with only legacy nodes keeps cached mail offers for a capable Mac without exposing them to old Home", async () => {
+  const now = Date.now();
+  const known: IncomingMail = { id: "gmail:cached", thread: "cached", from: { name: "Synthetic sender" },
+    subject: "A cached update", text: "Synthetic fixture", at: now, canReply: false };
+  const unknown = { ...known, id: "gmail:pending", thread: "pending" };
+  const { instance, sql, sent, say } = home();
+  await say({ type: "hello", device: "mac", tools: [] });
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", "items:gmail:v3", now, JSON.stringify({ items: [], mail: [known, unknown] }));
+  const cached = await new MailActions(sql).check([known], now, async () => [
+    { intent: "informational", actions: [], reply_expected: false, summary: "Cached information." },
+  ]);
+  const suggestions = new Suggestions(sql);
+  suggestions.found(cached, now, ["gmail"]);
+  suggestions.found(await (instance as any).checkMail(undefined, now, "UTC"), now, ["gmail"]);
+  await say({ type: "suggestions.get", id: "legacy", shape: 2 });
+  assert.deepEqual(sent.at(-1)?.suggestions, []);
+  await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
+  await say({ type: "suggestions.get", id: "capable", shape: 2 });
+  assert.deepEqual(sent.at(-1)?.suggestions.map((row: { id: string }) => row.id), [cached[0].suggestion.id]);
+});
+
 test("a flight asks for passport country once and saves only an explicit country, not a number", async () => {
   const at = Date.now();
   const mail: IncomingMail = { id: "gmail:travel1", thread: "travel1", at, from: { name: "Sample Air" },
