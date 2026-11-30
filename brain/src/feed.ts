@@ -79,6 +79,11 @@ const GMAIL_UNREAD = "in:inbox is:unread newer_than:3d -from:me";
 const GMAIL_REPLY_MAX = 20;
 const GMAIL_HEADER_AGE = 3 * DAY;
 const feedKey = (app: string, key?: string) => app === "gmail" ? `items:gmail:v3${key ? ":" + key : ""}` : `items:${app}`;
+const legacyGmailId = (id: string) => {
+  const old = id.replace(/^gmail:[0-9a-f]{64}:/, "gmail:");
+  return old === id ? undefined : old;
+};
+const UNSURE_AGE = 7 * DAY;
 const WAITING_MAX = 10;
 const THREAD_MAX = 10;
 const FILES_MAX = 10;
@@ -558,13 +563,15 @@ export class Feed {
     const hidden = new Map(this.sql.exec("SELECT id, until FROM feed_hidden").toArray().map((row) => [String(row.id), Number(row.until)]));
     const muted = new Set(this.sql.exec("SELECT app, sender FROM feed_muted").toArray().map((row) => `${row.app}:${row.sender}`));
     const drafts = new Map(this.sql.exec("SELECT item, at, draft FROM feed_drafts").toArray().map((row) => [String(row.item), { at: Number(row.at), draft: String(row.draft) }]));
-    const unsure = new Set(this.sql.exec("SELECT item FROM feed_unsure").toArray().map((row) => String(row.item)));
+    const unsure = new Map(this.sql.exec("SELECT item, at FROM feed_unsure").toArray().map((row) => [String(row.item), Number(row.at)]));
     const items = results.flatMap((result) => result ? readItems(result) : [])
       .filter((item) => !((hidden.get(item.id) ?? 0) > now) && !(item.from?.id && muted.has(`${item.app}:${item.from.id}`)) && (!kinds?.length || kinds.includes(item.kind)))
       .sort((a, b) => b.at - a.at).map(({ ref, gmailAccount, gmailMulti, ...item }): FeedItem => {
         const reason = why(item, now, timeZone);
         const draft = drafts.get(item.id);
-        return { ...item, ...(reason ? { why: reason } : {}), ...(draft && draft.at === item.at ? { draft: draft.draft } : {}), ...(unsure.has(item.id) ? { maybe_sent: true } : {}) };
+        const old = legacyGmailId(item.id);
+        const maybeSent = unsure.has(item.id) || (old && (unsure.get(old) ?? -Infinity) > now - UNSURE_AGE);
+        return { ...item, ...(reason ? { why: reason } : {}), ...(draft && draft.at === item.at ? { draft: draft.draft } : {}), ...(maybeSent ? { maybe_sent: true } : {}) };
       });
     return { items: arrange(items, now, timeZone), partial: [...new Set(fed.filter((_, i) => !Array.isArray(results[i])).map(({ app }) => app))] };
   }
@@ -578,7 +585,7 @@ export class Feed {
     const { ref, gmailAccount, gmailMulti, ...shown } = item;
     const reason = why(item, now, timeZone);
     const draft = this.draft(item);
-    const base: FeedItem = { ...shown, ...(reason ? { why: reason } : {}), ...(draft ? { draft } : {}), ...(this.unsent(item.id) ? { maybe_sent: true } : {}) };
+    const base: FeedItem = { ...shown, ...(reason ? { why: reason } : {}), ...(draft ? { draft } : {}), ...(this.unsent(item.id) || this.legacyUnsent(item.id) ? { maybe_sent: true } : {}) };
     const read = SOURCES[item.app]?.detail;
     if (!read) return base;
     const key = `${item.id}:detail:${item.at}`;
@@ -675,7 +682,7 @@ export class Feed {
 
   /** A reply to `id` whose send timed out, so it may have posted: kept until the item is answered or hidden, at most 7 days. */
   unsure(id: string, text: string, at: number): void {
-    this.sql.exec("DELETE FROM feed_unsure WHERE at < ?", this.now() - 7 * DAY);
+    this.sql.exec("DELETE FROM feed_unsure WHERE at < ?", this.now() - UNSURE_AGE);
     this.sql.exec("INSERT OR REPLACE INTO feed_unsure (item, at, text) VALUES (?, ?, ?)", id, at, text);
   }
 
@@ -683,6 +690,11 @@ export class Feed {
   unsent(id: string): { at: number; text: string } | undefined {
     const row = this.sql.exec("SELECT at, text FROM feed_unsure WHERE item = ?", id).toArray()[0];
     return row ? { at: Number(row.at), text: String(row.text) } : undefined;
+  }
+
+  legacyUnsent(id: string): boolean {
+    const old = legacyGmailId(id);
+    return !!old && (this.unsent(old)?.at ?? -Infinity) > this.now() - UNSURE_AGE;
   }
 
   /** It's settled: the reply is known not to have posted. */

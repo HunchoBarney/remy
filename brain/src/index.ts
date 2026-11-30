@@ -1992,6 +1992,7 @@ export class Home extends DurableObject<Env> {
         if (message.action !== "reply" && message.action !== "rsvp") return send({ type: "error", id: message.id, error: "Unknown action." });
         if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
         if (message.action === "reply" && item.gmailAccount) {
+          if (this.feed.legacyUnsent(item.id)) throw new Refusal("It may already have sent. Check Gmail before sending again.");
           const gmail = (await apps?.activeAccounts())?.filter(({ app }) => app === "gmail");
           if (gmail?.length !== 1 || gmail[0].id !== item.gmailAccount || await apps?.connectedAccount("gmail") !== item.gmailAccount) {
             return send({ type: "error", id: message.id, error: "Use the reply box on this email so it comes from the right Gmail account." });
@@ -2035,6 +2036,10 @@ export class Home extends DurableObject<Env> {
             continue;
           }
           const name = APP_NAMES[item.app] ?? item.app;
+          if (this.feed.legacyUnsent(item.id)) {
+            failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
+            continue;
+          }
           const run: Execute = (tool, args) => apps.execute(tool, args, undefined, item.gmailAccount);
           const answered = (proof: Proof, text: string) => {
             this.feed.hide(item.id);

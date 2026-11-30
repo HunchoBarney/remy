@@ -3351,3 +3351,34 @@ test("an empty Home feed and calendar show read errors rather than claiming ther
     provider.restore();
   }
 });
+
+test("a Gmail reply with an uncertain pre-upgrade send isn't sent again under its new account-scoped id", async () => {
+  const now = Date.now();
+  const provider = homeReadProvider((tool, args) => {
+    if (tool === "GOOGLECALENDAR_EVENTS_LIST") return Response.json({ result_type: "completed", data: { items: [] } });
+    if (tool === "GMAIL_FETCH_EMAILS") return Response.json({ result_type: "completed", data: {
+      messages: String(args.query).includes("is:unread") ? [{
+        messageId: "m1", threadId: "t1", messageTimestamp: new Date(now).toISOString(),
+        sender: "Sender <sender@example.test>", subject: "Fixture email",
+        payload: { headers: [{ name: "From", value: "Sender <sender@example.test>" }] },
+      }] : [],
+    } });
+    if (tool === "GMAIL_REPLY_TO_THREAD") return Response.json({ result_type: "completed", data: { labelIds: ["SENT"] } });
+    throw new Error("Unexpected fixture tool: " + tool);
+  });
+  try {
+    const { say, sent, sql } = home({ COMPOSIO_API_KEY: "fixture" });
+    sql.exec("INSERT INTO feed_unsure (item, at, text) VALUES (?, ?, ?)", "gmail:m1", now, "Fixture reply.");
+    await say({ type: "feed.get", id: "feed" });
+    const items = sent.find((frame) => frame.id === "feed").items as FeedItem[];
+    assert.equal(items.length, 2);
+    await say({ type: "feed.send", id: "retry", replies: [{ item: items[0].id, text: "Fixture reply." }] });
+    assert.equal(provider.calls.some(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD"), false);
+    assert.equal(items[0].maybe_sent, true);
+    assert.deepEqual(sent.find((frame) => frame.id === "retry")?.failed, [{
+      item: items[0].id, error: "It may already have sent. Check Gmail before sending again.", maybe_sent: true,
+    }]);
+  } finally {
+    provider.restore();
+  }
+});
