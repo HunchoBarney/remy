@@ -240,6 +240,7 @@ jobs:
             $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path (Join-Path $sandbox.FullName 'local')).FullName
             $env:APPDATA = (New-Item -ItemType Directory -Path (Join-Path $sandbox.FullName 'roaming')).FullName
             $env:REMY_VOSK_MODEL = Join-Path $sandbox.FullName 'vosk'
+            $env:REMY_TEST_VOSK_MODEL = $env:REMY_VOSK_MODEL
             uv run --locked --offline python -m remy_windows voice-fetch
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             uv run --locked --offline pytest -q -rs
