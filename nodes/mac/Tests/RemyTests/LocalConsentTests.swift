@@ -268,6 +268,9 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertFalse(Consequence.all(control: beside ?? "").isDisjoint(with: NodeTools.tapConsequences))
         XCTAssertTrue(NodeTools.submits("Delete Firewall Rule"), "an account word can't hide the Delete beside it (#297 review)")
         XCTAssertFalse(NodeTools.submits("Share"))
+        XCTAssertTrue(NodeTools.submits("Change Passcode"), "a sole account change beside the field asks, at a tap")
+        XCTAssertEqual(NodeTools.tier(of: "Change Passcode"), .tap)
+        XCTAssertFalse(NodeTools.submits("Sign In"), "a plain sign-in form's Return doesn't add a question")
     }
 
     /// The question names the Send, Pay or Delete it saw, and the run that carries his yes must ask the same question to

@@ -47,9 +47,14 @@ enum Windows {
             }
             let focused = [kAXFocusedWindowAttribute, kAXMainWindowAttribute].lazy.compactMap { value(element, $0) }
                 .filter { CFGetTypeID($0) == AXUIElementGetTypeID() }.map { $0 as! AXUIElement }.first(where: eligible)
-            if let window = focused ?? (value(element, kAXWindowsAttribute) as? [AXUIElement] ?? []).first(where: eligible), await minimize(window, live: live) {
-                onMinimized?(MinimizedWindow(element: window, app: name))
-                return NodeResult(text: "Minimized \(name).")
+            if let window = focused ?? (value(element, kAXWindowsAttribute) as? [AXUIElement] ?? []).first(where: eligible) {
+                switch await minimize(window, live: live) {
+                case .done:
+                    onMinimized?(MinimizedWindow(element: window, app: name))
+                    return NodeResult(text: "Minimized \(name).")
+                case .unverified: return .failed("I asked \(name) to minimize, but couldn't confirm it did, so I didn't try again.")
+                case .refused: break
+                }
             }
             guard live(), !Task.isCancelled else { return .failed("This request was stopped.") }
             guard app.hide() else { return .failed("\(name) has no window I could minimize, and \(name) didn't hide.") }
@@ -236,26 +241,32 @@ enum Windows {
         return AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success ? value : nil
     }
 
-    /// Minimizes by AXMinimized, then by pressing the window's minimize button, reading AXMinimized back after
-    /// each for up to `settle`, since Electron apps take it a beat after they accept it.
-    private static func minimize(_ window: AXUIElement, live: () -> Bool) async -> Bool {
-        let tries: [() -> Void] = [
-            { _ = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue) },
-            { _ = value(window, kAXMinimizeButtonAttribute).map { AXUIElementPerformAction($0 as! AXUIElement, kAXPressAction as CFString) } },
-        ]
-        for attempt in tries {
-            guard live(), !Task.isCancelled else { return false }
-            attempt()
-            let deadline = ContinuousClock.now + settle
-            repeat {
-                if value(window, kAXMinimizedAttribute) as? Bool == true { return true }
-                try? await Task.sleep(for: .milliseconds(50))
-            } while ContinuousClock.now < deadline
-        }
+    enum Minimizing { case done, refused, unverified }
+
+    /// Minimizes by AXMinimized, reading it back for up to `settle`, since Electron apps take it a beat after they
+    /// accept it. Only a write the window refused outright moves on to its minimize button, and only a press it refused
+    /// moves on to hiding the app: a write it accepted but didn't show is never tried again (KAR-353).
+    private static func minimize(_ window: AXUIElement, live: () -> Bool) async -> Minimizing {
+        guard live(), !Task.isCancelled else { return .refused }
+        let set = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+        if await minimized(window) { return .done }
+        if set == .success { return .unverified }
+        guard live(), !Task.isCancelled, let button = value(window, kAXMinimizeButtonAttribute), CFGetTypeID(button) == AXUIElementGetTypeID() else { return .refused }
+        let pressed = AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
+        if await minimized(window) { return .done }
+        return pressed == .success ? .unverified : .refused
+    }
+
+    private static func minimized(_ window: AXUIElement) async -> Bool {
+        let deadline = ContinuousClock.now + settle
+        repeat {
+            if value(window, kAXMinimizedAttribute) as? Bool == true { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        } while ContinuousClock.now < deadline
         return false
     }
 
-    private static let settle: Duration = .milliseconds(600)
+    private static let settle: Duration = .milliseconds(1200)
 
     /// Each display's usable area (no menu bar or Dock) in accessibility
     /// coordinates, top-left origin: the main display first, then left to right.
