@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Callable
 from urllib.parse import urlsplit
 
@@ -31,15 +31,20 @@ class Allow:
 @dataclass(frozen=True)
 class Deny:
     reason: str
+    code: str = "policy_denied"
+
+
+def unresolved(reason: str) -> Deny:
+    return Deny(reason + " Inspect the screen and choose a specific named control or supported app action.",
+                "unresolved_action")
 
 
 @dataclass(frozen=True)
 class Ask:
     question: str
     # Why only a yes on this PC approves it (ONLY_HERE): "program" (opening or saving a file that may
-    # run, a menu's Open or Run, a menu accelerator, an IDE's run or debug, an address bar it can't
-    # read), "command" (Enter where a command line runs) or "unnamed" (a press on something it can't
-    # name). "" is any other consequential step, which another device's request asks on that device.
+    # run, a menu's Open or Run, an IDE's run or debug), or "command" (Enter where a command line runs).
+    # "" is any other consequential step, which another device's request asks on that device.
     runs: str = ""
     # What the brain is told the step is (asking.kind): "send", "delete", "other" or "pay". A question that
     # doesn't say counts as "pay", which the brain keeps refused.
@@ -52,7 +57,7 @@ class Ask:
 
 Decision = Allow | Deny | Ask
 ALLOW = Allow()
-ONLY_HERE = {"program", "command", "unnamed"}
+ONLY_HERE = {"program", "command"}
 
 
 def normalize(text: str) -> str:
@@ -324,7 +329,7 @@ def guarded_reason(window: WindowInfo | None, own_pid: int) -> str | None:
         what = "a credential prompt"
     if what is None and process in BROWSERS and any(word in title for word in PASSWORD_MANAGER_WORDS):
         what = "a password manager"
-    return f"Refused: Remy never acts on {what}. Please handle it yourself." if what else None
+    return f"Refused: Remy never acts on {what}. Only the person can respond on that protected surface." if what else None
 
 
 ASSISTIVE_APPS = ["on screen keyboard", "touch keyboard", "voice access", "narrator", "speech recognition",
@@ -417,8 +422,6 @@ PRESSABLE = {"Button", "Hyperlink", "MenuItem", "SplitButton", "ListItem", "TabI
 GENERIC_CONFIRM = {"yes", "ok", "okay", "continue", "confirm", "proceed", "accept", "i agree", "agree", "done",
                    "next", "apply", "save", "replace", "yes to all", "allow", "retry", "finish"}
 PASTE_QUESTION = "Pasting shares what's on your clipboard, and Remy may read it from the screen. Paste it?"
-MENU_KEY_QUESTION = ("A key pressed in an open menu (it's on \u201c{item}\u201d) runs whichever item it's the shortcut "
-                     "for, which could open or run a file. Do you want Remy to press it?")
 INPUT_TOOL_CHORDS = [({"win", "ctrl"}, "o"), ({"win", "ctrl"}, "s"), ({"win"}, "h"), ({"win", "ctrl"}, "enter"),
                      ({"win", "ctrl"}, "n"), ({"win"}, "u")]
 RUN_KEYS = {"f5", "f8", "f9", "f10"}  # run, debug and step in script hosts and IDEs, with any modifiers
@@ -510,20 +513,16 @@ def is_file_name_field(window: WindowInfo | None, focus: Focus) -> bool:
         return True
     return (window is not None and window.process.lower() == "explorer.exe" and focus.control_type == "Edit"
             and focus.automation_id not in ("SearchEditBox", "41477") and "address" not in focus.name.lower())
-TERMINAL_QUESTION = ("Press Enter in {app}? It runs a command or starts a program: whatever is on the command "
-                     "line there, which Remy can't read whole. Do you want Remy to press it?")
 RUN_CODE_QUESTION = "This runs or debugs code in {app}. Do you want Remy to do it?"
 RUN_BUTTONS = ("run", "debug", "start debugging", "start without debugging", "run python file", "run code",
                "execute", "run cell", "run all", "run selection")
 COMMAND_MAX = 200  # the Mac's K3b: a longer command is the person's to run
 
 
-def run_question(window: WindowInfo | None, typed: str | None) -> str:
+def run_question(window: WindowInfo | None, typed: str) -> str:
     """typed: what Remy typed into this window since its last Enter there, shown whole. A shell's input
     buffer can't be read (no API hands it out, and a prompt read off the screen can be faked), so the
     question says the rest of the line runs too."""
-    if not typed:
-        return TERMINAL_QUESTION.format(app=_app_name(window))
     shown = typed.replace("\r", "").rstrip("\n").replace("\n", " \u21b5 ")
     return (f"Press Enter in {_app_name(window)}? Remy typed \u201c{shown}\u201d there, and Enter runs whatever is "
             "on the command line. Do you want Remy to press it?")
@@ -533,10 +532,11 @@ def command_refusal(typed: str | None) -> Deny | None:
     if not typed:
         return None
     if hit := denied_in_typed_payload(typed, terminal=True):
-        return Deny(f"Refused: the command line runs {hit}. Shell-shaped input is yours to run, not Remy's.")
+        return Deny(f"Refused: the command line runs {hit}. Use a supported app action if one is available.",
+                    "shell_blocked")
     if len(typed) > COMMAND_MAX:
         return Deny(f"Refused: that command is longer than {COMMAND_MAX} characters, too long to show you whole. "
-                    "Run it yourself.")
+                    "Use a supported app action if one is available.", "shell_blocked")
     return None
 
 
@@ -551,7 +551,6 @@ REMOTE_SCREENS = {"mstsc.exe", "msrdc.exe", "msrdcw.exe", "vmconnect.exe", "vmwa
                   "virtualboxvm.exe", "parsecd.exe", "moonlight.exe", "vncviewer.exe", "tvnviewer.exe",
                   "remotedesktopmanager.exe", "windows365.exe"}
 CANVAS_CLASSES = {"TscShellContainerClass", "IHWindowClass", "UnityWndClass", "UnrealWindow", "SDL_app", "GLFW30"}
-UNNAMED_QUESTION = "Remy is about to press something on screen it can't name for sure{near}. Do you want Remy to press it?"
 
 
 def unnamed(name: str, control_type: str, window: WindowInfo | None) -> bool:
@@ -570,18 +569,11 @@ def unnamed(name: str, control_type: str, window: WindowInfo | None) -> bool:
     return control_type in CONTAINER_TYPES and window is not None and words == normalize(window.title)
 
 
-def unnamed_question(name: str) -> str:
-    near = f", called \u201c{name.strip()[:60]}\u201d" if normalize(name) else ""
-    return UNNAMED_QUESTION.format(near=near)
-
-
 def or_unnamed(decision: Decision, name: str, control_type: str, window: WindowInfo | None) -> Decision:
-    """A press that would go ahead, or ask, asks as "unnamed" (only this PC) when its target can't be named."""
+    """Never press or ask to press a control that can't be identified."""
     if isinstance(decision, Deny) or not unnamed(name, control_type, window):
         return decision
-    if isinstance(decision, Ask):
-        return replace(decision, runs="unnamed")
-    return Ask(unnamed_question(name), runs="unnamed", kind="pay")
+    return unresolved("Remy can't name the control or verify what it does.")
 
 
 # While a file may be what a menu or Explorer's command bar acts on, only these go ahead.
@@ -633,10 +625,6 @@ def menu_decision(label: str, control_type: str, container: str, container_name:
     return None
 
 
-DROP_QUESTION = ("Dropping {what} onto \u201c{target}\u201d can open, run, move or send it. Do you want Remy to "
-                 "drop it there?")
-
-
 def _system_roots() -> tuple[str, ...]:
     roots = [os.environ.get("SystemRoot") or "C:\\Windows", os.environ.get("ProgramFiles") or "C:\\Program Files",
              os.environ.get("ProgramFiles(x86)") or "C:\\Program Files (x86)", os.environ.get("ProgramW6432") or ""]
@@ -659,23 +647,14 @@ def runs_from_here(path: str) -> bool:
 
 def drop_decision(start_paths: str | None, end_paths: str | None, end_folder: str | None, end: Element,
                   window: WindowInfo | None) -> Decision:
-    """Where a drag ends. Dragging a file, a shortcut or a folder from Explorer, the desktop or a file dialog
-    always asks, naming where it lands: onto a program, a script or a shortcut it runs that with the file.
-    Any drag that ends on a file asks too, and so does a drop, from any app, onto or into a folder Windows
-    runs things from (runs_from_here) or a folder view whose folder can't be read. end_folder: the folder
-    shown where the drag ends, "" when that's a folder view it can't read, None when it isn't one.
-    Otherwise the drop point is judged like a press there."""
-    target = (end.name or "").strip()[:60] or "that spot"
-    if start_paths is not None:
-        return Ask(DROP_QUESTION.format(what="files", target=target), runs="program", kind="other")
-    if end_paths is not None and (not all_folders(end_paths) or any(
-            runs_from_here(path) for path in end_paths.split("|") if path.strip())):
-        return Ask(DROP_QUESTION.format(what="this", target=target), runs="program", kind="other")
-    if end_paths is None and end_folder is not None and (not end_folder.strip() or runs_from_here(end_folder)):
-        return Ask(DROP_QUESTION.format(what="this", target=target), runs="program", kind="other")
-    if end.control_type == "TreeItem" and window is not None and (
-            window.process.lower() == "explorer.exe" or window.class_name == "#32770"):
-        return Ask(DROP_QUESTION.format(what="this", target=target), runs="program", kind="other")
+    """Reject drops whose file action can't be verified. Otherwise judge the target like a press."""
+    if (start_paths is not None
+            or end_paths is not None and (not all_folders(end_paths) or any(
+                runs_from_here(path) for path in end_paths.split("|") if path.strip()))
+            or end_paths is None and end_folder is not None and (not end_folder.strip() or runs_from_here(end_folder))
+            or end.control_type == "TreeItem" and window is not None and (
+                window.process.lower() == "explorer.exe" or window.class_name == "#32770")):
+        return unresolved("Remy can't verify what the file drop would do.")
     return or_unnamed(press_decision(end.name), end.name, end.control_type, window)
 
 
@@ -714,7 +693,7 @@ def keypress_decision(keys: list[str], focus: Focus, window: WindowInfo | None, 
         return Ask(question("send", "Alt+S"), kind="send")
     if focus.control_type == "MenuItem" and len(plain) == 1 and len(plain[0]) == 1 and plain[0].isalnum() and (
             not mods or mods <= {"shift", "alt"}):
-        return Ask(MENU_KEY_QUESTION.format(item=focus.name.strip()[:60] or "an item"), runs="program", kind="other")
+        return unresolved("Remy can't resolve that menu shortcut to a specific item.")
     if enter_like and focus.shell_item and opens_a_program(focus.item_path, handler):
         return Ask(open_question(focus.name), runs="program", kind="other")
     if presses and focus.control_type in ("MenuItem", "Button", "SplitButton") and (menu := menu_decision(
@@ -724,12 +703,17 @@ def keypress_decision(keys: list[str], focus: Focus, window: WindowInfo | None, 
     if any(k in RUN_KEYS for k in plain) and runs_commands(window, focus):
         return Ask(RUN_CODE_QUESTION.format(app=_app_name(window)), runs="program", kind="other")
     if enter_like and runs_commands(window, focus):
-        return command_refusal(typed) or Ask(run_question(window, typed), runs="command", kind="other")
+        if refusal := command_refusal(typed):
+            return refusal
+        if not typed or not typed.strip():
+            return unresolved("Remy won't press Enter on a command line without an identified command.")
+        return Ask(run_question(window, typed), runs="command", kind="other")
     if "ctrl" in mods and "enter" in plain and "win" not in mods:
         return Ask(question("send", "Ctrl+Enter"), kind="send")
     if enter_like and is_address_bar(window, focus):
         if focus.value is None:
-            return Ask("Open what's typed in the browser's address bar?", runs="program", kind="other")
+            return unresolved("Remy can't verify the destination in the browser's address bar. "
+                              "Use open_url with an independently identified web destination.")
         if looks_like_url(focus.value):
             return address_decision(focus.value)
         return ALLOW
@@ -784,10 +768,12 @@ def type_decision(text: str, focus: Focus, window: WindowInfo | None, typed: str
                   handler: Handler | None = None) -> Decision:
     """typed: what Remy typed into this window since its last Enter there, for a terminal."""
     if focus.secure:
-        return Deny("Refused: Remy never types passwords. Type it yourself.")
+        return Deny("Refused: Remy never types or collects passwords. Enter it only in the protected field.",
+                    "secret_input_required")
     terminal = runs_commands(window, focus)
     if hit := denied_in_typed_payload(text, terminal=terminal):
-        return Deny(f"Refused: the text runs {hit}. Shell-shaped input is yours to type, not Remy's.")
+        return Deny(f"Refused: the text runs {hit}. Use a supported app action if one is available.",
+                    "shell_blocked")
     if reason := never_reason(text):
         return Deny(reason)
     if terminal and (refusal := command_refusal((typed or "") + text)):
@@ -835,18 +821,21 @@ def url_decision(url: str) -> Decision:
     naming the host in punycode; a link written to hide where it goes refuses."""
     raw = url.strip()
     if "\\" in raw or "@" in raw or any(ord(c) < 0x21 or ord(c) == 0x7F for c in raw):
-        return Deny("Refused: that link is written in a way that can hide where it really goes.")
+        return Deny("Refused: that link can hide its destination. Use only an independently verified canonical "
+                    "HTTPS source, if known.", "link_disallowed")
     try:
         parts = web_split(raw)
         host, port = parts.hostname, parts.port
     except ValueError:
-        return Deny("Refused: that isn't a link Remy can read.")
+        return Deny("Refused: that isn't a link Remy can read. Use an independently verified canonical HTTPS "
+                    "source, if known.", "link_disallowed")
     if parts.scheme.lower() not in ("http", "https") or not host:
-        return Deny("Refused: Remy opens only http and https links.")
+        return Deny("Refused: Remy opens only HTTP and HTTPS links. Use an independently verified canonical "
+                    "HTTPS source, if known.", "link_disallowed")
     if reason := never_reason(raw):
-        return Deny(reason)
+        return Deny(reason, "link_disallowed")
     if hit := denied_in_typed_payload(raw):
-        return Deny(f"Refused: that link carries {hit}.")
+        return Deny(f"Refused: that link carries {hit}.", "link_disallowed")
     host = host.lower().rstrip(".")
     allowed = _ALLOWED_PATHS.get(host)
     if allowed is not None and port is None and allowed.fullmatch(parts.path):

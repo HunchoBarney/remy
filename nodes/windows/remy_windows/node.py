@@ -548,8 +548,9 @@ class Node:
             self._settled(call)
             return
         except Exception as error:
-            log.exception("call %s failed", call.tool)
-            result = failed(f"The PC couldn't do that: {type(error).__name__}.")
+            log.warning("tool dispatcher failed (%s)", type(error).__name__)
+            result = failed("Windows couldn't verify the action. Inspect the target before trying again.",
+                            "desktop_action_failed", "unknown")
         if self.calls.pop(call.id, None) is None:
             self._settled(call)
             return
@@ -558,7 +559,7 @@ class Node:
         log.info("call %s %s in %d ms", call.tool, outcome, (time.monotonic() - started) * 1000)
         await self._send(result.message(call.id))
 
-    async def _ask(self, call: Call, question: str) -> bool:
+    async def _ask(self, call: Call, question: str) -> bool | None:
         loop = asyncio.get_running_loop()
         answered: asyncio.Future[bool] = loop.create_future()
         if call.origin:
@@ -568,7 +569,7 @@ class Node:
             try:
                 return await asyncio.wait_for(answered, PROMPT_TIMEOUT_S)
             except asyncio.TimeoutError:
-                return False
+                return None
             finally:
                 self.approvals.pop(call.id, None)
 
@@ -584,7 +585,7 @@ class Node:
         try:
             return await asyncio.wait_for(answered, PROMPT_TIMEOUT_S)
         except asyncio.TimeoutError:
-            return False
+            return None
         finally:
             self.asking_calls.discard(call.id)
             self.surface.close_prompt(call.id)

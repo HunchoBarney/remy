@@ -50,9 +50,9 @@ def click(element, window=NOTEPAD, **kw):
     (Element("Send", "Button"), WindowInfo(6, "vmconnect.exe", "", "VM on HOST")),
     (Element("Play", "Button"), WindowInfo(7, "game.exe", "UnityWndClass", "Game")),
 ])
-def test_unlabelled_a_press_on_something_remy_cant_name_asks_as_unnamed(element, window):
+def test_unlabelled_a_press_on_something_remy_cant_name_is_refused(element, window):
     decision = click(element, window)
-    assert isinstance(decision, Ask) and decision.runs == "unnamed"
+    assert isinstance(decision, Deny) and decision.code == "unresolved_action"
 
 
 @pytest.mark.parametrize("element,window", [
@@ -64,9 +64,9 @@ def test_unlabelled_a_named_control_still_goes_ahead(element, window):
     assert click(element, window) == Allow()
 
 
-def test_unlabelled_a_named_consequential_press_on_a_remote_screen_keeps_its_question_but_only_here():
+def test_unlabelled_a_named_consequential_press_on_an_opaque_remote_screen_is_refused():
     decision = click(Element("Send", "Button"), WindowInfo(6, "mstsc.exe", "TscShellContainerClass", "x"))
-    assert isinstance(decision, Ask) and decision.runs == "unnamed" and "sends this" in decision.question
+    assert isinstance(decision, Deny) and decision.code == "unresolved_action"
     assert isinstance(click(Element("Empty Recycle Bin", ""), NOTEPAD), Deny)
 
 
@@ -74,10 +74,10 @@ def test_unlabelled_a_named_consequential_press_on_a_remote_screen_keeps_its_que
     (["enter"], Focus()), (["enter"], Focus("", "Edit")), (["space"], Focus("", "Button")),
     (["enter"], Focus("", "Custom")), (["space"], Focus("Group", "Group")), (["enter"], Focus("Inbox", "Document")),
 ])
-def test_unlabelled_enter_or_space_on_an_unnamed_control_asks_as_unnamed(names, focus):
+def test_unlabelled_enter_or_space_on_an_unnamed_control_is_refused(names, focus):
     window = CHROME if focus.control_type == "Document" else NOTEPAD
     decision = keys(*names, window=window, focus=focus)
-    assert isinstance(decision, Ask) and decision.runs == "unnamed"
+    assert isinstance(decision, Deny) and decision.code == "unresolved_action"
 
 
 def test_unlabelled_space_in_a_text_box_types_and_a_named_field_takes_enter():
@@ -87,15 +87,14 @@ def test_unlabelled_space_in_a_text_box_types_and_a_named_field_takes_enter():
     assert keys("tab", focus=Focus()) == Allow()
 
 
-def test_unlabelled_a_remote_press_is_refused_and_a_local_one_asks():
+def test_unlabelled_neither_local_nor_remote_press_prompts_for_blind_consent():
     desktop = FakeDesktop()
     desktop.label, desktop.kind = "", "Button"
     asked = []
     result = call_on(make_toolbox(desktop=desktop), CLICK, origin="Mac", ask=asker(asked))
     assert not result.ok and "can't name" in result.error and asked == [] and desktop.actions == []
     result = call_on(make_toolbox(desktop=desktop), CLICK, ask=asker(asked))
-    assert result.ok and "can't name for sure" in asked[0] and desktop.actions == [("click", 5.0, 5.0, "left", 1)]
-    desktop.actions.clear()
+    assert result.code == "unresolved_action" and asked == [] and desktop.actions == []
     result = call_on(make_toolbox(desktop=desktop), {"type": "drag", "path": [[5, 5], [50, 50]]}, origin="Mac")
     assert not result.ok and desktop.actions == []
     desktop.focused = Focus()
@@ -111,6 +110,7 @@ def test_unlabelled_a_remote_press_on_a_named_control_goes_ahead():
 
 def test_unlabelled_the_yes_is_for_the_element_it_named():
     desktop = FakeDesktop()
+    desktop.label = "Send"
 
     async def yes_then_change(question):
         desktop.kind = "Pane"
@@ -209,13 +209,16 @@ def test_s02_a_remote_enter_or_click_on_open_is_refused():
     assert call_on(make_toolbox(desktop=desktop), CLICK, origin="Mac").ok
 
 
-def test_s03_a_menu_accelerator_is_only_this_pcs_to_approve_and_names_the_item():
+def test_s03_a_menu_accelerator_is_refused_until_the_item_can_be_targeted_directly():
     decision = keys("o", window=EXPLORER, focus=Focus("Open", "MenuItem"))
-    assert isinstance(decision, Ask) and decision.runs == "program" and "\u201cOpen\u201d" in decision.question
+    assert isinstance(decision, Deny) and decision.code == "unresolved_action"
     desktop = FakeDesktop()
     desktop.front, desktop.focused = EXPLORER, Focus("Open", "MenuItem")
-    result = call_on(make_toolbox(desktop=desktop), {"type": "keypress", "keys": ["o"]}, origin="Mac")
-    assert not result.ok and desktop.actions == []
+    asked = []
+    for origin in (None, "Mac"):
+        result = call_on(make_toolbox(desktop=desktop), {"type": "keypress", "keys": ["o"]}, origin=origin,
+                         ask=asker(asked))
+        assert result.code == "unresolved_action" and desktop.actions == [] and asked == []
 
 
 # ---- S-06: names Windows rewrites ----
@@ -294,10 +297,10 @@ def test_url_the_address_bar_applies_the_same_rule_typed_or_entered(text):
     assert isinstance(keys("enter", window=CHROME, focus=entered), Deny), text
 
 
-def test_url_an_address_bar_remy_cant_read_is_only_this_pcs_to_approve():
+def test_url_an_unreadable_address_bar_is_refused():
     unread = Focus(OMNIBOX.name, OMNIBOX.control_type, OMNIBOX.class_name, value=None)
     decision = keys("enter", window=CHROME, focus=unread)
-    assert isinstance(decision, Ask) and decision.runs == "program"
+    assert isinstance(decision, Deny) and decision.code == "unresolved_action"
     searched = Focus(OMNIBOX.name, OMNIBOX.control_type, OMNIBOX.class_name, value="weather in sf")
     assert keys("enter", window=CHROME, focus=searched) == Allow()
     assert policy.type_decision("https://www.google.com/search?q=x", OMNIBOX, CHROME) == Allow()
@@ -319,22 +322,23 @@ def two_points(desktop, start, end, start_item=None, end_item=None):
 @pytest.mark.parametrize("end_item,target", [("C:\\Windows\\py.exe", "py.exe"), ("C:\\x\\run.bat", "run.bat"),
                                              ("C:\\x\\notes.txt", "notes"), ("C:\\x\\sub\\", "sub"), (None, "Startup"),
                                              (None, "Inbox")])
-def test_x01_dragging_a_file_asks_names_the_target_and_is_refused_remotely(end_item, target):
+def test_x01_dragging_a_file_without_a_verified_effect_is_refused(end_item, target):
     desktop = FakeDesktop()
     desktop.at = EXPLORER
     two_points(desktop, Element("notes.txt", "ListItem"), Element(target, "ListItem"), "C:\\x\\notes.txt", end_item)
     asked = []
     result = drag_on(desktop, origin="Mac")
-    assert not result.ok and "program" in result.error and desktop.actions == []
-    assert drag_on(desktop, ask=asker(asked)).ok and f"\u201c{target}\u201d" in asked[0]
+    assert result.code == "unresolved_action" and desktop.actions == []
+    assert drag_on(desktop, ask=asker(asked)).code == "unresolved_action"
+    assert asked == [] and desktop.actions == []
 
 
-def test_x01_a_drag_that_ends_on_a_file_asks_and_one_between_named_controls_goes_ahead():
+def test_x01_a_drag_onto_a_file_is_refused_and_one_between_named_controls_goes_ahead():
     decision = policy.drop_decision(None, "C:\\Windows\\py.exe", None, Element("py.exe", "ListItem"), EXPLORER)
-    assert isinstance(decision, Ask) and decision.runs == "program"
+    assert isinstance(decision, Deny) and decision.code == "unresolved_action"
     assert policy.drop_decision(None, None, None, Element("Volume", "Slider"), NOTEPAD) == Allow()
     assert policy.drop_decision(None, "C:\\x\\sub\\", None, Element("sub", "ListItem"), EXPLORER) == Allow()
-    assert policy.drop_decision(None, None, None, Element("", "Pane"), NOTEPAD).runs == "unnamed"
+    assert policy.drop_decision(None, None, None, Element("", "Pane"), NOTEPAD).code == "unresolved_action"
     desktop = FakeDesktop()
     two_points(desktop, Element("Volume", "Thumb"), Element("Volume", "Slider"))
     assert drag_on(desktop, origin="Mac").ok and len(desktop.actions) == 1
@@ -416,6 +420,7 @@ TERMINAL_W = WindowInfo(10, "WindowsTerminal.exe", "CASCADIA_HOSTING_WINDOW_CLAS
 def terminal_desktop():
     desktop = FakeDesktop()
     desktop.front, desktop.focused = TERMINAL_W, Focus("PowerShell", "Text", "TermControl")
+    desktop.line = "PS> "
     desktop.windows.append((10, TERMINAL_W))
     return desktop
 
@@ -444,7 +449,7 @@ def test_y01_the_200_character_cap_and_the_deny_check_hold_across_calls_and_clic
         assert call_on(toolbox, {"type": "type", "text": "a" * 60}).ok
         assert call_on(toolbox, CLICK).ok
     result = call_on(toolbox, {"type": "type", "text": "b" * 30})
-    assert not result.ok and "Run it yourself" in result.error
+    assert not result.ok and result.code == "shell_blocked" and "Run it yourself" not in result.error
     result = call_on(toolbox, {"type": "keypress", "keys": ["enter"]})
     assert result.ok
     assert call_on(toolbox, {"type": "type", "text": "history "}).ok
@@ -473,13 +478,13 @@ def test_y01_a_closed_terminal_forgets_what_was_typed_there():
     "C:\\Users\\k\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu", "C:\\Windows\\System32\\Tasks",
     "C:\\Windows", "c:\\windows\\system32", "C:\\Program Files\\App", "C:\\Program Files (x86)", "",
 ])
-def test_y02_a_drop_from_any_app_into_a_folder_windows_runs_from_asks(folder):
+def test_y02_a_drop_from_any_app_into_a_folder_windows_runs_from_is_refused(folder):
     end = Element("Items View", "List")
     decision = policy.drop_decision(None, None, folder, end, EXPLORER)
-    assert isinstance(decision, Ask) and decision.runs == "program", folder
+    assert isinstance(decision, Deny) and decision.code == "unresolved_action", folder
     item = policy.drop_decision(None, folder.rstrip("\\") + "\\" if folder else "", None, Element("x", "ListItem"),
                                 EXPLORER)
-    assert isinstance(item, Ask), folder
+    assert isinstance(item, Deny) and item.code == "unresolved_action", folder
     desktop = FakeDesktop()
     two_points(desktop, Element("download.exe", "Button"), end)
     desktop.at, desktop.folder = EXPLORER, folder
@@ -505,14 +510,11 @@ def test_y02_a_drop_from_a_browser_into_an_ordinary_folder_stays_quiet():
     (policy.press_decision("Paste"), "other"), (policy.press_decision("OK", "Delete 3 items?"), "delete"),
     (keys("ctrl", "enter"), "send"), (keys("alt", "s"), "send"), (keys("shift", "delete"), "delete"),
     (keys("enter", focus=Focus("Message", "Edit")), "send"), (keys("ctrl", "v"), "other"),
-    (keys("enter", window=TERMINAL_W, focus=Focus("PowerShell", "Text")), "other"),
+    (keys("enter", window=TERMINAL_W, focus=Focus("PowerShell", "Text"), typed="git status"), "other"),
     (keys("f5", window=WindowInfo(1, "code.exe")), "other"),
-    (keys("o", focus=Focus("Open", "MenuItem")), "other"),
     (policy.mouse_decision("double_click", Element("run", "ListItem"), "", EXPLORER, "C:\\x\\run.bat"), "other"),
     (click(Element("Open", "MenuItem", container="Menu"), FILE_DIALOG_MENU), "other"),
-    (policy.drop_decision("C:\\x\\a.txt", None, None, Element("py.exe", "ListItem"), EXPLORER), "other"),
     (policy.type_decision("run.bat", FILE_NAME, SAVE_AS), "other"), (policy.url_decision("https://example.com"), "other"),
-    (click(Element("", "Button")), "pay"), (click(Element("Send", "Button"), WindowInfo(5, "mstsc.exe")), "send"),
 ])
 def test_every_question_carries_the_kind_the_brain_is_told(decision, kind):
     assert isinstance(decision, Ask) and decision.kind == kind
@@ -633,9 +635,9 @@ def test_aa02_an_asking_names_the_window_the_step_acts_on_not_the_foreground():
 # ---- Z-01, Z-04: drops onto the nav pane, more folders Windows runs things from ----
 
 @pytest.mark.parametrize("window", [EXPLORER, SAVE_AS])
-def test_z01_a_drop_onto_a_nav_pane_folder_asks(window):
+def test_z01_a_drop_onto_an_unverified_nav_pane_folder_is_refused(window):
     decision = policy.drop_decision(None, None, None, Element("Startup", "TreeItem"), window)
-    assert isinstance(decision, Ask) and decision.runs == "program" and "Startup" in decision.question
+    assert isinstance(decision, Deny) and decision.code == "unresolved_action"
 
 
 def test_z01_a_tree_item_outside_the_shell_is_judged_as_a_press():
@@ -648,7 +650,7 @@ def test_z01_a_tree_item_outside_the_shell_is_judged_as_a_press():
 ])
 def test_z04_powershell_profiles_and_windowsapps_run_things(folder):
     assert policy.runs_from_here(folder)
-    assert isinstance(policy.drop_decision(None, None, folder, Element("Items View", "List"), EXPLORER), Ask)
+    assert isinstance(policy.drop_decision(None, None, folder, Element("Items View", "List"), EXPLORER), Deny)
 
 
 def test_z04_an_ordinary_documents_folder_does_not():

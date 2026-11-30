@@ -25,7 +25,7 @@ class FakeDesktop:
         self.actions: list[tuple] = []
         self.at: WindowInfo | None = NOTEPAD
         self.front: WindowInfo | None = NOTEPAD
-        self.label = ""
+        self.label = "Test control"
         self.kind = "Button"  # element_at()'s control type
         self.handlers: dict[str, str] = {".txt": "notepad.exe", ".png": "photos.exe"}  # open_handler()
         self.selection = ""  # selected_paths()
@@ -155,6 +155,9 @@ class FakeDesktop:
     def launch(self, path):
         self.actions.append(("launch", path))
         self.windows.insert(0, (99, WindowInfo(pid=7, process="notepad.exe", title="Untitled - Notepad", hwnd=99)))
+
+    def app_window_matches(self, hwnd, path):
+        return self.window_info(hwnd).process.lower() == "notepad.exe" and path == "notepad-id"
 
     def open_url(self, url):
         self.actions.append(("open_url", url))

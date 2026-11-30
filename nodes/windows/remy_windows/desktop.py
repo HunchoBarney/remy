@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import io
+import ntpath
 import os
 import time
 from ctypes import wintypes
@@ -39,7 +40,6 @@ user32.IsWindow.argtypes = [wintypes.HWND]
 user32.IsIconic.argtypes = [wintypes.HWND]
 user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-user32.BringWindowToTop.argtypes = [wintypes.HWND]
 user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
 user32.MonitorFromPoint.restype = wintypes.HMONITOR
@@ -130,7 +130,7 @@ def _pid(hwnd: int) -> int:
     return pid.value
 
 
-def process_name(pid: int) -> str:
+def _process_image(pid: int) -> str:
     handle = kernel32.OpenProcess(0x1000, False, pid)
     if not handle:
         return ""
@@ -139,9 +139,13 @@ def process_name(pid: int) -> str:
         buffer = ctypes.create_unicode_buffer(size.value)
         if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
             return ""
-        return os.path.basename(buffer.value)
+        return buffer.value
     finally:
         kernel32.CloseHandle(handle)
+
+
+def process_name(pid: int) -> str:
+    return ntpath.basename(_process_image(pid))
 
 
 def _app_id(pid: int) -> str:
@@ -159,6 +163,36 @@ def _app_id(pid: int) -> str:
         kernel32.CloseHandle(handle)
 
 
+def _window_app_pid(hwnd: int) -> int:
+    pid = _pid(hwnd)
+    if process_name(pid).lower() == "applicationframehost.exe":
+        child = user32.FindWindowExW(hwnd, None, "Windows.UI.Core.CoreWindow", None)
+        if child:
+            return _pid(child) or pid
+    return pid
+
+
+def app_window_matches(hwnd: int, app_path: str) -> bool:
+    """Verify a Start entry by its AppUserModelID or full executable path, never by a window title."""
+    pid = _window_app_pid(hwnd)
+    if not pid:
+        return False
+    app_id = _app_id(pid)
+    if app_id and app_id.casefold() == app_path.casefold():
+        return True
+    if ntpath.isabs(app_path) and app_path.lower().endswith(".exe"):
+        return ntpath.normcase(_process_image(pid)) == ntpath.normcase(app_path)
+    import pywintypes
+    from win32com.propsys import propsys, pscon
+
+    try:
+        store = propsys.SHGetPropertyStoreForWindow(hwnd, propsys.IID_IPropertyStore)
+        window_id = store.GetValue(pscon.PKEY_AppUserModel_ID).GetValue()
+    except pywintypes.com_error:
+        return False
+    return isinstance(window_id, str) and window_id.casefold() == app_path.casefold()
+
+
 def front_app(hwnd: int | None = None) -> tuple[str, str | None]:
     """The app a step acts on, for an asking: hwnd's top-level window when the step's target is known,
     else the foreground window. A packaged app's AppUserModelID, else its program's file name (for a
@@ -167,12 +201,8 @@ def front_app(hwnd: int | None = None) -> tuple[str, str | None]:
     from .policy import BROWSERS, page_host
 
     hwnd = hwnd or foreground_hwnd()
-    pid = _pid(hwnd) if hwnd else 0
+    pid = _window_app_pid(hwnd) if hwnd else 0
     process = process_name(pid) if pid else ""
-    if process.lower() == "applicationframehost.exe":
-        child = user32.FindWindowExW(hwnd, None, "Windows.UI.Core.CoreWindow", None)
-        if child:
-            pid, process = _pid(child), process_name(_pid(child)) or process
     app = (_app_id(pid) if pid else "") or process
     if process.lower() not in BROWSERS:
         return app, None
@@ -281,10 +311,7 @@ def is_window(hwnd: int) -> bool:
 def focus(hwnd: int) -> bool:
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, 9)
-    # Windows lets a process take the foreground right after it sent input; an Alt tap is the usual way.
-    _send(_key(VK["alt"], up=False), _key(VK["alt"], up=True))
     user32.SetForegroundWindow(hwnd)
-    user32.BringWindowToTop(hwnd)
     for _ in range(10):
         if user32.GetForegroundWindow() == hwnd:
             return True
@@ -579,7 +606,7 @@ def _mouse(flags: int, data: int = 0) -> _Input:
 def _send(*events: _Input) -> None:
     array = (_Input * len(events))(*events)
     if user32.SendInput(len(events), array, ctypes.sizeof(_Input)) != len(events):
-        raise OSError(f"SendInput was blocked (error {ctypes.get_last_error()}).")
+        raise OSError("Windows did not accept all input events.")
 
 
 def vk_for(name: str) -> tuple[int, bool]:
@@ -595,7 +622,8 @@ def vk_for(name: str) -> tuple[int, bool]:
 
 def move(x: float, y: float) -> None:
     px, py = to_physical(x, y)
-    user32.SetCursorPos(px, py)
+    if not user32.SetCursorPos(px, py):
+        raise OSError("Windows did not move the pointer.")
 
 
 _BUTTONS = {"left": (0x2, 0x4), "right": (0x8, 0x10), "middle": (0x20, 0x40)}

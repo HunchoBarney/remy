@@ -14,7 +14,7 @@ from test_protocol import session
 
 from remy_windows import policy
 from remy_windows.policy import Allow, Ask, Deny, Element, Focus, WindowInfo
-from remy_windows.tools import CHANGED, HELD, Call, strip_reserved
+from remy_windows.tools import CHANGED, HELD, IN_PROGRESS, Call, strip_reserved
 
 TERMINAL = WindowInfo(pid=10, process="WindowsTerminal.exe", class_name="CASCADIA_HOSTING_WINDOW_CLASS",
                       title="Windows PowerShell", hwnd=10)
@@ -60,8 +60,9 @@ def call_on(toolbox, action, origin=None, ask=yes, call_id="c1"):
     WindowInfo(1, "python.exe", "ConsoleWindowClass", "Python 3.12"),
 ])
 @pytest.mark.parametrize("chord", [["enter"], ["shift", "enter"], ["ctrl", "m"], ["ctrl", "j"], ["kp_enter"]])
-def test_w01_enter_like_chords_ask_where_they_run_something(window, chord):
-    decision = keys(*chord, window=window)
+def test_w01_enter_like_chords_ask_where_they_run_staged_input(window, chord):
+    assert isinstance(keys(*chord, window=window), Deny)
+    decision = keys(*chord, window=window, typed="Get-Date")
     assert isinstance(decision, Ask) and decision.runs
 
 
@@ -70,8 +71,8 @@ def test_w01_ise_run_keys_ask(key):
     assert isinstance(keys(key, window=WindowInfo(1, "powershell_ise.exe")), Ask)
 
 
-def test_w01_a_focused_control_that_calls_itself_a_terminal_asks():
-    assert isinstance(keys("enter", window=WindowInfo(1, "someide.exe"), focus=Focus("Terminal 1", "Edit")), Ask)
+def test_w01_a_focused_control_that_calls_itself_a_terminal_doesnt_submit_unknown_input():
+    assert isinstance(keys("enter", window=WindowInfo(1, "someide.exe"), focus=Focus("Terminal 1", "Edit")), Deny)
 
 
 @pytest.mark.parametrize("text", ["powershell -c whoami", "cmd /c del x", "pwsh -NoProfile", "start-process calc"])
@@ -101,7 +102,8 @@ def test_s05_a_terminal_is_never_parsed_for_its_command():
         return True
 
     result = call_on(make_toolbox(desktop=desktop), {"type": "keypress", "keys": ["enter"]}, ask=record)
-    assert result.ok and "can't read whole" in asked[0] and "echo hello" not in asked[0]
+    assert result.code == "unresolved_action" and asked == [] and desktop.actions == []
+    assert "echo hello" not in result.error
 
 
 # ---- W-02: exact hosts and paths, nothing hidden ----
@@ -135,7 +137,7 @@ def test_w02_typing_a_link_into_the_address_bar_is_gated():
 def test_w02_enter_in_the_address_bar_checks_what_is_typed_there():
     bar = lambda value=None: Focus(OMNIBOX.name, "Edit", OMNIBOX.class_name, value=value)  # noqa: E731
     assert isinstance(keys("enter", window=CHROME, focus=bar("evil.example/x")), Ask)
-    assert isinstance(keys("enter", window=CHROME, focus=bar()), Ask)
+    assert isinstance(keys("enter", window=CHROME, focus=bar()), Deny)
     assert keys("enter", window=CHROME, focus=bar("lofi beats")) == Allow()
 
 
@@ -173,7 +175,10 @@ def test_w03_keys_land_only_on_the_focused_control_and_command_the_yes_was_for()
         desktop.line = "PS C:\\> git push --force"
         return True
 
-    result = call_on(make_toolbox(desktop=desktop), {"type": "keypress", "keys": ["enter"]}, ask=yes_then_retype)
+    toolbox = make_toolbox(desktop=desktop)
+    assert call_on(toolbox, {"type": "type", "text": "git status"}).ok
+    desktop.actions.clear()
+    result = call_on(toolbox, {"type": "keypress", "keys": ["enter"]}, ask=yes_then_retype)
     assert result.error == CHANGED and desktop.actions == []
     desktop.line = "PS C:\\> git status"
 
@@ -181,7 +186,7 @@ def test_w03_keys_land_only_on_the_focused_control_and_command_the_yes_was_for()
         desktop.focused = Focus("Other", "Edit")
         return True
 
-    result = call_on(make_toolbox(desktop=desktop), {"type": "keypress", "keys": ["enter"]}, ask=yes_then_refocus)
+    result = call_on(toolbox, {"type": "keypress", "keys": ["enter"]}, ask=yes_then_refocus)
     assert result.error == CHANGED and desktop.actions == []
 
 
@@ -390,7 +395,8 @@ def test_a_remote_step_is_declined_on_anything_but_yes_true(answer):
             await brain.asking(call_id)
             await brain.send({"type": "approval", "id": call_id, "yes": answer})
             result = await brain.result(call_id)
-            assert result == {"type": "result", "id": call_id, "ok": False, "error": "declined"}
+            assert result == {"type": "result", "id": call_id, "ok": False, "error": "declined",
+                              "code": "consent_declined", "completion": "not_applied"}
             return desktop
     assert run(body()).actions == []
 
@@ -403,7 +409,8 @@ def test_the_brains_fail_closed_approval_declines_and_does_nothing_else():
             call_id = await brain.call("computer", CLICK, run="r1", origin="Mac")
             await brain.asking(call_id)
             await brain.send({"type": "approval", "id": call_id, "yes": False})
-            assert await brain.result(call_id) == {"type": "result", "id": call_id, "ok": False, "error": "declined"}
+            assert await brain.result(call_id) == {"type": "result", "id": call_id, "ok": False, "error": "declined",
+                                                   "code": "consent_declined", "completion": "not_applied"}
             await asyncio.sleep(0.3)
             assert len(brain.received) == len([m for m in brain.received if m.get("id") == call_id]) == 2
             assert surface.asked == [] and node.approvals == {} and call_id not in node.calls
@@ -476,11 +483,11 @@ def test_s05_a_remote_terminal_return_is_refused_and_a_local_one_names_what_remy
     result = call_on(toolbox, {"type": "keypress", "keys": ["Return"]}, ask=record)
     assert result.ok and "\u201cgit status\u201d" in asked[0]
     asked.clear()
-    assert call_on(toolbox, {"type": "keypress", "keys": ["Return"]}, ask=record).ok
-    assert "can't read whole" in asked[0]
+    result = call_on(toolbox, {"type": "keypress", "keys": ["Return"]}, ask=record)
+    assert result.code == "unresolved_action" and asked == []
 
 
-def test_a_remote_terminal_return_is_refused_when_the_command_cant_be_read():
+def test_a_terminal_return_is_refused_when_the_command_cant_be_revalidated():
     desktop = FakeDesktop()
     desktop.front, desktop.line = TERMINAL, None
     asked = []
@@ -489,10 +496,12 @@ def test_a_remote_terminal_return_is_refused_when_the_command_cant_be_read():
         asked.append(question)
         return True
 
-    result = call_on(make_toolbox(desktop=desktop), {"type": "keypress", "keys": ["enter"]}, origin="Mac", ask=record)
-    assert not result.ok and "Enter on a command line" in result.error and asked == [] and desktop.actions == []
-    local = call_on(make_toolbox(desktop=desktop), {"type": "keypress", "keys": ["enter"]}, ask=record)
-    assert local.ok and "runs a command" in asked[0]
+    toolbox = make_toolbox(desktop=desktop)
+    assert call_on(toolbox, {"type": "type", "text": "git status"}).ok
+    desktop.actions.clear()
+    for origin in (None, "Mac"):
+        result = call_on(toolbox, {"type": "keypress", "keys": ["enter"]}, origin=origin, ask=record)
+        assert result.code == "unresolved_action" and asked == [] and desktop.actions == []
 
 
 def test_the_working_from_indicator_follows_the_run():
@@ -529,7 +538,8 @@ def test_a_stop_ends_typing_between_characters():
     call = Call(id="c1", tool="computer", args={"action": {"type": "type", "text": "abcdefgh"}}, origin="Mac")
     desktop.on_type = lambda typed: setattr(call, "stopped", call.stopped or len(typed) >= 3)
     result = run(toolbox.run(call, yes))
-    assert result.ok and desktop.actions == [("type", "abc")]
+    assert not result.ok and result.code == "stopped" and result.completion == "unknown"
+    assert desktop.actions == [("type", "abc")]
     stopped = Call(id="c2", tool="media", args={"key": "mute"}, stopped=True)
     assert not run(toolbox.run(stopped, yes)).ok and ("media", "mute") not in desktop.actions
 
@@ -725,7 +735,7 @@ def test_s04_the_question_shows_what_remy_typed_whole_and_a_longer_command_is_re
     assert isinstance(decision, Ask) and long in decision.question
     hidden = "Write-Output '" + "a" * 190 + "'; Set-ItemProperty HKCU:\\Software\\x -Name x -Value calc"
     decision = keys("enter", window=TERMINAL, typed=hidden)
-    assert isinstance(decision, Deny) and "Run it yourself" in decision.reason
+    assert isinstance(decision, Deny) and decision.code == "shell_blocked" and "Run it yourself" not in decision.reason
     assert isinstance(policy.type_decision(hidden[100:], Focus(), TERMINAL, typed=hidden[:100]), Deny)
     assert "\u2026" not in keys("enter", window=TERMINAL, typed="x" * 200).question
 
@@ -736,9 +746,9 @@ def test_s04_a_long_command_typed_in_pieces_is_refused_locally_and_remotely():
     toolbox = make_toolbox(desktop=desktop)
     assert call_on(toolbox, {"type": "type", "text": "echo " + "a" * 150}).ok
     result = call_on(toolbox, {"type": "type", "text": "b" * 60})
-    assert not result.ok and "Run it yourself" in result.error
+    assert not result.ok and result.code == "shell_blocked" and "Run it yourself" not in result.error
     result = call_on(toolbox, {"type": "type", "text": "b" * 60}, origin="Mac")
-    assert not result.ok and "Run it yourself" in result.error
+    assert not result.ok and result.code == "shell_blocked" and "Run it yourself" not in result.error
 
 
 def test_r02_the_yes_is_bound_to_the_whole_line():
@@ -749,7 +759,10 @@ def test_r02_the_yes_is_bound_to_the_whole_line():
         desktop.line = "PS C:\\> git status; rm x"
         return True
 
-    result = call_on(make_toolbox(desktop=desktop), {"type": "keypress", "keys": ["enter"]}, ask=yes_then_append)
+    toolbox = make_toolbox(desktop=desktop)
+    assert call_on(toolbox, {"type": "type", "text": "git status"}).ok
+    desktop.actions.clear()
+    result = call_on(toolbox, {"type": "keypress", "keys": ["enter"]}, ask=yes_then_append)
     assert result.error == CHANGED and desktop.actions == []
 
 
@@ -764,8 +777,8 @@ def test_r03_paste_from_a_menu_asks(label):
 
 
 @pytest.mark.parametrize("key", ["p", "v", "t", "3"])
-def test_r03_a_menu_accelerator_key_asks(key):
-    assert isinstance(keys(key, focus=Focus("Edit", "MenuItem")), Ask)
+def test_r03_an_unresolved_menu_accelerator_key_is_refused(key):
+    assert isinstance(keys(key, focus=Focus("Edit", "MenuItem")), Deny)
     assert keys(key, focus=Focus("Text editor", "Document")) == Allow()
 
 
@@ -824,4 +837,4 @@ def test_r06_the_hold_lasts_through_the_approved_glide_and_press():
         return done, second, after
 
     done, second, after = run(body())
-    assert done.ok and second.error == HELD and after.ok
+    assert done.ok and second.error == IN_PROGRESS and second.code == "approved_step_in_progress" and after.ok
