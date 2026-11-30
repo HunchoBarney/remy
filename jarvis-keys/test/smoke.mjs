@@ -1,7 +1,8 @@
 // Runs the real Worker and its Durable Object under `wrangler dev` against a
-// fake upstream on this machine. No request leaves the Mac and no key is real.
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+// fake upstream on this machine. No provider request leaves it and no key is real.
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,10 @@ const seen = [];
 const upstream = createServer((request, response) => {
   request.resume();
   request.on("end", () => {
+    if (request.url === "/v1/live/sessions/live_smoke/attach") {
+      response.writeHead(410).end();
+      return;
+    }
     seen.push({ url: request.url, authorization: request.headers.authorization });
     response.setHeader("content-type", "application/json");
     if (request.url === "/v1/live/sessions") {
@@ -26,14 +31,15 @@ const upstream = createServer((request, response) => {
 await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
 const upstreamURL = `http://127.0.0.1:${upstream.address().port}`;
 
-const state = mkdtempSync(join(tmpdir(), "jarvis-credentials-smoke-"));
+const state = await mkdtemp(join(tmpdir(), "jarvis-credentials-smoke-"));
 const servers = [];
 
 async function boot(vars) {
   const port = 18000 + Math.floor(Math.random() * 1000);
-  const wrangler = spawn("corepack", [
-    "pnpm", "dlx", "wrangler@4.165.0", "dev", "--port", String(port), "--ip", "127.0.0.1",
-    "--persist-to", state, ...Object.entries(vars).flatMap(([name, value]) => ["--var", `${name}:${value}`]),
+  const pnpm = process.env.npm_execpath;
+  const wrangler = spawn(pnpm ? process.execPath : "corepack", [
+    pnpm ?? "pnpm", "dlx", "wrangler@4.165.0", "dev", "--port", String(port), "--ip", "127.0.0.1",
+    "--persist-to", join(state, String(port)), ...Object.entries(vars).flatMap(([name, value]) => ["--var", `${name}:${value}`]),
   ], { stdio: ["ignore", "pipe", "pipe"], detached: true });
   servers.push(wrangler);
   let log = "";
@@ -42,13 +48,23 @@ async function boot(vars) {
   const base = `http://127.0.0.1:${port}`;
   const deadline = Date.now() + 120_000;
   for (;;) {
-    if (Date.now() > deadline) throw new Error("wrangler dev did not start:\n" + log);
+    if (Date.now() > deadline || wrangler.exitCode !== null) throw new Error("wrangler dev did not start:\n" + log);
     try {
       await fetch(base + "/health");
       return { base, wrangler };
     } catch {}
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
+}
+
+async function stop(wrangler) {
+  if (!wrangler.pid || wrangler.exitCode !== null || wrangler.signalCode !== null) return;
+  const exited = once(wrangler, "close");
+  if (process.platform === "win32") {
+    const killed = spawnSync("taskkill.exe", ["/pid", String(wrangler.pid), "/t", "/f"]);
+    assert.equal(killed.status, 0, killed.stderr?.toString() || "could not stop wrangler");
+  } else process.kill(-wrangler.pid, "SIGTERM");
+  await exited;
 }
 
 const client = (base) => async (path, { token, body, method = "POST" } = {}) => {
@@ -67,7 +83,7 @@ try {
     assert.equal(reply.status, 503);
     assert.equal(reply.json.error.code, "not_configured");
   }
-  process.kill(-unconfigured.wrangler.pid, "SIGTERM");
+  await stop(unconfigured.wrangler);
 
   const admin = "admin-smoke-fixture";
   const { base } = await boot({
@@ -85,6 +101,13 @@ try {
   const { token, installID } = install.json;
 
   const jev = { model: "jev-1.14.0", state: {}, questions: {} };
+  const anonymous = await request("/v1/jev", { token, body: jev });
+  assert.equal(anonymous.status, 401);
+  assert.equal(anonymous.json.error.code, "sign_in_required");
+  assert.equal(seen.length, 0);
+  assert.deepEqual(await request(`/admin/installs/${installID}/tier`, { token: admin, body: { tier: "member" } }), {
+    status: 200, json: { installID, tier: "member" },
+  });
   assert.deepEqual(await request("/v1/jev", { token, body: jev }), { status: 200, json: { answers: {} } });
   assert.equal((await request("/v1/jev", { token, body: jev })).status, 200);
   assert.equal((await request("/v1/jev", { token, body: jev })).json.error.code, "rate_limited");
@@ -97,7 +120,7 @@ try {
 
   const usage = await request("/admin/usage", { token: admin, method: "GET" });
   assert.equal(usage.json.installs, 1);
-  assert.equal(usage.json.top[0].installID, installID);
+  assert.ok(usage.json.top.some((entry) => entry.installID === installID && entry.cents > 0));
 
   assert.equal((await request(`/admin/installs/${installID}/revoke`, { token: admin })).status, 200);
   assert.equal((await request("/v1/jev", { token, body: { model: "jev-1.14.0" } })).json.error.code, "revoked");
@@ -112,9 +135,7 @@ try {
   assert.equal(seen[3].authorization, "Bearer sk-smoke-fixture");
   console.log("smoke passed: wrangler dev, Durable Object ledger, fake upstream, fails closed without secrets");
 } finally {
-  for (const server of servers) {
-    try { process.kill(-server.pid, "SIGTERM"); } catch {}
-  }
+  await Promise.all(servers.map(stop));
   upstream.close();
-  rmSync(state, { recursive: true, force: true });
+  await rm(state, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

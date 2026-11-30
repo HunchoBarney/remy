@@ -1,16 +1,25 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { CACHE_WRITE_MULTIPLIERS, RESPONSES_BOUNDS, SERVICE_TIER_MULTIPLIERS, serviceTierMultiplier, type Config } from "./config.ts";
 import { billingUnavailable } from "./billing.ts";
-import type { Denial, LedgerClient, Route } from "./ledger.ts";
+import type { BudgetScope, Denial, LedgerClient, Route } from "./ledger.ts";
 import { PAUSED } from "./ledger.ts";
+
+export interface MeteredSession {
+  sessionID: string;
+  installID: string;
+  maxSeconds?: number;
+  budget?: BudgetScope;
+}
 
 export interface Deps {
   config: Config;
   ledger: LedgerClient;
+  settle?: LedgerClient["settle"];
+  noteUnresolvedSettlement?: LedgerClient["noteUnresolvedSettlement"];
   upstream: (url: string, init: RequestInit) => Promise<Response>;
   clientIP: (c: Context) => string | undefined;
-  /** Starts metering a created Live session, without delaying the reply. */
-  startMeter: (session: { sessionID: string; installID: string; maxSeconds?: number }) => void;
+  /** Durably enrolls a created Live session without waiting for its sideband. */
+  startMeter: (session: MeteredSession) => Promise<void>;
   /** Where crash reports go: the R2 bucket, absent until it is bound. */
   crashReports?: CrashStore;
   /** Cloudflare's rate limiter, keyed by the caller's network; absent means no per-IP limit. */
@@ -41,7 +50,7 @@ const APP_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/;
 
 type Env = {
   Variables: {
-    installID: string; spentCents: number; liveSlot: string;
+    installID: string; spentCents: number; liveSlot: { id: string; budget: BudgetScope };
     responsesBody: Record<string, unknown> & { model: string };
     returnedResponse: { idHash: string; returnedAt: number };
   };
@@ -157,13 +166,51 @@ function newToken(): string {
   return "jv1_" + btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-async function readJSON(c: Context, maxBytes: number): Promise<{ denial: Denial } | { value: Record<string, unknown> }> {
+async function readJSON(c: Context, maxBytes: number, optional = false): Promise<{ denial: Denial } | { value: Record<string, unknown> }> {
   const tooLarge = { denial: { status: 413, code: "too_large", message: "The request is too large." } };
   if (Number(c.req.header("content-length") ?? 0) > maxBytes) return tooLarge;
-  const bytes = await c.req.arrayBuffer();
-  if (bytes.byteLength > maxBytes) return tooLarge;
+  if (!optional) {
+    const bytes = await c.req.arrayBuffer();
+    return bytes.byteLength > maxBytes ? tooLarge : parseJSONObject(new TextDecoder().decode(bytes));
+  }
+  const reader = c.req.raw.body?.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let size = 0;
+  if (reader) {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) {
+          void reader.cancel().catch(() => {});
+          return tooLarge;
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  return size === 0 ? { value: {} } : parseJSONObject(text);
+}
+
+async function retryBookkeeping(run: () => Promise<unknown>): Promise<boolean> {
+  for (const delay of [0, 25, 100]) {
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    try {
+      await run();
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
+function parseJSONObject(text: string): { denial: Denial } | { value: Record<string, unknown> } {
   try {
-    const value = JSON.parse(new TextDecoder().decode(bytes));
+    const value = JSON.parse(text);
     if (value && typeof value === "object" && !Array.isArray(value)) return { value };
   } catch {}
   return { denial: { status: 400, code: "bad_request", message: "The request body must be a JSON object." } };
@@ -360,14 +407,10 @@ export function createApp(deps: Deps) {
 
   /** `{ device? }` → `{ installID, token }`. Apps before the device id send no body. */
   app.post("/v1/installs", async (c) => {
-    let device: string | undefined;
-    if ((await c.req.raw.clone().arrayBuffer()).byteLength > 0) {
-      const parsed = await readJSON(c, 1024);
-      if ("denial" in parsed) return fail(c, parsed.denial);
-      const key = await deviceKey(parsed.value.device);
-      if (typeof key === "object") return fail(c, key);
-      device = key;
-    }
+    const parsed = await readJSON(c, 1024, true);
+    if ("denial" in parsed) return fail(c, parsed.denial);
+    const device = await deviceKey(parsed.value.device);
+    if (typeof device === "object") return fail(c, device);
     const token = newToken();
     const installID = crypto.randomUUID();
     const denial = await ledger.register({
@@ -624,27 +667,35 @@ export function createApp(deps: Deps) {
     const { reserveCents, comparisonHash } = prepared;
     const admittedAt = now();
     const live = route === "live" && config.metering.enabled;
-    const inFlight = route === "responses" ? crypto.randomUUID() : undefined;
+    const id = crypto.randomUUID();
+    const inFlight = route === "responses" ? id : undefined;
     const slot = live
-      ? { id: crypto.randomUUID(), perInstall: config.metering.sessionsPerInstall, global: config.metering.sessionsGlobal }
+      ? { id, perInstall: config.metering.sessionsPerInstall, global: config.metering.sessionsGlobal }
       : undefined;
     const result = await ledger.admit({
       tokenHash, route, reserveCents, limits: config.limits, now: admittedAt, live, inFlight, slot, comparisonHash,
+      reservationID: slot ? undefined : id,
     });
     if ("status" in result) return fail(c, result);
     c.set("installID", result.installID);
     c.set("spentCents", 0);
-    if (slot) c.set("liveSlot", slot.id);
+    if (slot) c.set("liveSlot", { id: slot.id, budget: result.budget });
     const settled = (async () => {
       try {
         await next();
       } finally {
-        const returnedResponse = c.get("returnedResponse");
-        await ledger.charge({
-          installID: result.installID, cents: c.get("spentCents") - reserveCents, now: admittedAt, live, inFlight, slot: slot?.id,
-          returnedResponse: returnedResponse && result.comparisonGeneration !== undefined
-            ? { ...returnedResponse, generation: result.comparisonGeneration } : undefined,
-        });
+        const spentCents = c.get("spentCents");
+        const settlement = slot ? { slot: slot.id } : { reservationID: id, spentCents, returnedResponse: c.get("returnedResponse") };
+        if (!(await retryBookkeeping(() => deps.settle ? deps.settle(settlement) : ledger.settle(settlement)))) {
+          console.warn(JSON.stringify({ event: "reservation_settlement_unresolved", route, reservationID: id, spentCents }));
+          if (!slot) {
+            const record = { reservationID: id, spentCents, now: now() };
+            try {
+              if (deps.noteUnresolvedSettlement) await deps.noteUnresolvedSettlement(record);
+              else await ledger.noteUnresolvedSettlement(record);
+            } catch {}
+          }
+        }
       }
     })();
     deps.waitUntil?.(settled.catch(() => {}));
@@ -747,10 +798,15 @@ export function createApp(deps: Deps) {
       return fail(c, { status: 502, code: "upstream_error", message: "The model provider returned no SDP answer." });
     }
     if (config.metering.enabled) {
-      await ledger.openLiveSession({ slot: c.get("liveSlot"), sessionID });
-      deps.startMeter({
-        sessionID, installID: c.get("installID"), ...(speaksFirst ? { maxSeconds: config.metering.speaksFirstMaxSeconds } : {}),
-      });
+      const { id, budget } = c.get("liveSlot");
+      await ledger.openLiveSession({ slot: id, sessionID });
+      const meter = {
+        sessionID, installID: c.get("installID"), budget, ...(speaksFirst ? { maxSeconds: config.metering.speaksFirstMaxSeconds } : {}),
+      };
+      if (!(await retryBookkeeping(() => deps.startMeter(meter)))) {
+        console.warn(JSON.stringify({ event: "live_meter_enrollment_unresolved", slot: id }));
+        return fail(c, { status: 503, code: "service_busy", message: "Remy couldn't start metering the Live session. Try again shortly." });
+      }
     }
     c.set("spentCents", liveReserve);
     return c.body(text, 201, { "content-type": "application/json" });
