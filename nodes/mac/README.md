@@ -2,6 +2,9 @@
 
 A menu-bar app and Remy's Mac node. "Hey Remy" is heard on the Mac by Vosk; GPT-Live (minted by jarvis-keys) hears the rest and talks back; every request goes to Remy's brain over one outbound WebSocket (authenticated with the Mac's jarvis-keys install token, registered on first launch, so there's no pairing step), and the brain's tool calls run here through the embedded cua-driver, AppleScript and EventKit. The deny list and the consequential-press check (`CuaPolicy`, `Consequence`, `TypedPayloadDeny`) run on the Mac whatever the brain asks. Its bundle id is `com.karanvirkang.remy`, signed with the self-signed "Jev Voice Local Dev" identity until the Developer ID build; the first install on a Mac that ran the old `com.karanvirkang.jarvis` Remy asks for its permissions once more (RELEASE.md). cua-driver runs as its child, so its access is Remy's.
 
+For development use `make app`. Before `make install`, follow the version and
+changelog steps in [RELEASE.md](RELEASE.md); install refuses a released version.
+
 ```sh
 make install                                   # build, sign with the local identity, replace ~/remy-local/Remy.app
 open ~/remy-local/Remy.app

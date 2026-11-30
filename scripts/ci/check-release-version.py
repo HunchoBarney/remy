@@ -1,0 +1,109 @@
+import argparse
+from collections import Counter
+from pathlib import Path
+import plistlib
+import re
+import subprocess
+import sys
+
+
+ROOT = Path(__file__).resolve().parents[2]
+VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+HEADING = re.compile(rf"^## ({VERSION}) [-–—] [0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}[ \t]*$", re.M)
+PLATFORMS = {
+    "mac": ("nodes/mac/Info.plist", "nodes/mac/CHANGELOG.md"),
+    "win": ("nodes/windows/pyproject.toml", "nodes/windows/CHANGELOG.md"),
+}
+
+
+def git(*args):
+    result = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, encoding="utf-8")
+    if result.returncode:
+        raise ValueError(f"git {args[0]} failed: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def version(platform, data):
+    if platform == "mac":
+        value = plistlib.loads(data.encode("utf-8")).get("CFBundleShortVersionString")
+    else:
+        project = re.search(r"^[ \t]*\[project\][ \t]*(?:#.*)?$", data, re.M)
+        section = re.split(r"^[ \t]*\[", data[project.end():], maxsplit=1, flags=re.M)[0] if project else ""
+        match = re.search(rf"""^[ \t]*version[ \t]*=[ \t]*(["'])({VERSION})\1[ \t]*(?:\#.*)?$""", section, re.M)
+        value = match[2] if match else None
+    if not isinstance(value, str) or not re.fullmatch(VERSION, value):
+        raise ValueError(f"{PLATFORMS[platform][0]} needs a version in X.Y.Z format.")
+    return value
+
+
+def historical_entries(ref, path):
+    commits = git("log", "--full-history", "--format=%H", "--diff-filter=AMR", ref, "--", path)
+    return {
+        value
+        for commit in commits.splitlines()
+        for value in HEADING.findall(git("show", f"{commit}:{path}"))
+    }
+
+
+def check(platform, base):
+    manifest, changelog = PLATFORMS[platform]
+    current = version(platform, (ROOT / manifest).read_text(encoding="utf-8"))
+    if base:
+        previous = version(platform, git("show", f"{base}:{manifest}"))
+        if current == previous:
+            return
+
+    path = ROOT / changelog
+    entries = Counter(HEADING.findall(path.read_text(encoding="utf-8"))) if path.is_file() else Counter()
+    history = historical_entries(base or "HEAD", changelog)
+    tag_prefix = f"{platform}-v"
+    tags = set(git("tag", "--list", f"{tag_prefix}*").splitlines())
+    if not base:
+        remote_tags = git("ls-remote", "--tags", "--refs", "origin", f"refs/tags/{tag_prefix}*")
+        tags.update(line.split("\t")[1].removeprefix("refs/tags/") for line in remote_tags.splitlines())
+
+    tag = f"{tag_prefix}{current}"
+    if tag in tags:
+        raise ValueError(f"{tag} already exists. Use a new {platform} version.")
+    if entries[current] > 1 or (base and current in history):
+        raise ValueError(f"{changelog} already records {current} in an earlier entry. Use a new version.")
+    if entries[current] != 1:
+        raise ValueError(f"{changelog} needs a release entry for {current}: ## {current} - YYYY-MM-DD.")
+
+    prior_versions = (history | (set(entries) if not base else {previous})) - {current}
+    prior_versions.update(
+        tag.removeprefix(tag_prefix) for tag in tags
+        if re.fullmatch(VERSION, tag.removeprefix(tag_prefix))
+    )
+    newest = max((tuple(map(int, value.split("."))) for value in prior_versions), default=None)
+    if newest is not None and tuple(map(int, current.split("."))) <= newest:
+        raise ValueError(f"{platform} version {current} moves backwards from {'.'.join(map(str, newest))}.")
+    return current
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Check Remy's platform release versions.")
+    commands = parser.add_subparsers(dest="mode", required=True)
+    pr = commands.add_parser("pr", help="Compare this checkout with the PR base commit")
+    pr.add_argument("base")
+    release = commands.add_parser("release", help="Check a clean checkout before building for testers")
+    release.add_argument("platform", choices=PLATFORMS)
+    args = parser.parse_args()
+    try:
+        if args.mode == "pr":
+            base = git("rev-parse", "--verify", "--end-of-options", f"{args.base}^{{commit}}")
+            for platform in PLATFORMS:
+                if current := check(platform, base):
+                    print(f"{platform}: {current} has a matching changelog entry and is unused.")
+        else:
+            if git("status", "--porcelain", "--untracked-files=all"):
+                raise ValueError("A release build requires a clean Git worktree. Commit the release inputs first.")
+            print(check(args.platform, None))
+    except (ValueError, OSError, plistlib.InvalidFileException) as error:
+        print(f"Release version check: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

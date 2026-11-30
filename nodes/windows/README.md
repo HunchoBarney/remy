@@ -77,8 +77,8 @@ Use the next patch version for every Windows build that goes to testers. Set the
 version in `pyproject.toml` and `uv.lock`, then move the relevant notes from
 **Unreleased** in [CHANGELOG.md](CHANGELOG.md) to a dated heading such as
 `## 0.1.4 - YYYY-MM-DD`, with the planned tag `win-v0.1.4`. Commit those changes
-before running the default beta build. It requires a clean checkout and checks
-the version tag locally and on `origin`.
+before running the default beta build. It requires a clean checkout and refuses
+an existing version tag locally or on `origin`, even if it points at this commit.
 
 After a successful build, use the printed commands to create and push the annotated
 tag before sharing the installer. Never move a tag or replace a shared installer

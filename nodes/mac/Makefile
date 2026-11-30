@@ -14,7 +14,7 @@ INSTALL_APP = $(HOME)/remy-local/Remy.app
 HARDENED_RUNTIME ?= 0
 export HARDENED_RUNTIME
 
-.PHONY: vendor build home app dmg publish-update install run clean
+.PHONY: vendor build home app check-release-version dmg release publish-update install run clean
 
 vendor:
 	python3 -I ThirdParty/WebRTC/fetch.py "$(VENDOR)/WebRTC"
@@ -57,11 +57,16 @@ app: build home
 	rm -rf "$(DSYM)"
 	dsymutil .build/release/Remy -o "$(DSYM)"
 
+check-release-version:
+	python3 -I -B ../../scripts/ci/check-release-version.py release mac
+
+release: dmg
+
 # The drag-to-Applications DMG, hardened and signed like the app, then
 # notarized and stapled when REMY_TEAM_ID and REMY_NOTARY_PROFILE are set (a
 # no-op until Remy has a Developer ID). RELEASE.md has the whole release.
-dmg: HARDENED_RUNTIME = 1
-dmg: app
+dmg: check-release-version
+	$(MAKE) HARDENED_RUNTIME=1 app
 	scripts/release/make-dmg.sh "$(APP)" "$(DMG)"
 	scripts/release/notarize.sh "$(DMG)"
 
@@ -71,8 +76,9 @@ publish-update:
 	scripts/release/publish-update.sh "$(DMG)"
 
 # Replaces ~/remy-local/Remy.app. It doesn't launch it.
-install: app
+install: check-release-version
 	@! pgrep -f "$(INSTALL_APP)/Contents/MacOS/" >/dev/null || (echo "Quit Remy first" >&2; exit 1)
+	$(MAKE) app
 	mkdir -p "$(dir $(INSTALL_APP))"
 	rm -rf "$(INSTALL_APP)"
 	ditto "$(APP)" "$(INSTALL_APP)"
