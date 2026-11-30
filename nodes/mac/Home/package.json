@@ -27,7 +27,7 @@
     "react": "^19.3.1",
     "react-day-picker": "^10.0.2",
     "react-dom": "^19.3.1",
-    "shadcn": "^4.23.0",
+    "shadcn": "^4.23.1",
     "sonner": "^2.0.8",
     "temporal-polyfill": "^1.0.8",
     "tinykeys": "^3.1.0",
