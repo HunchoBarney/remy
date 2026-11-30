@@ -92,7 +92,7 @@ const WAITING_QUERY = "newer_than:14d (in:sent OR category:primary) -in:chats";
 const GMAIL_UNREAD = "in:inbox is:unread newer_than:3d -from:me";
 const GMAIL_REPLY_MAX = 20;
 const GMAIL_HEADER_AGE = 3 * DAY;
-const feedKey = (app: string, key?: string) => app === "gmail" ? `items:gmail:v3${key ? ":" + key : ""}` : `items:${app}`;
+const feedKey = (app: string, key?: string) => `items:${app}${app === "gmail" ? ":v3" : ""}${key ? ":" + key : ""}`;
 const legacyGmailId = (id: string) => {
   const old = id.replace(/^gmail:[0-9a-f]{64}:/, "gmail:");
   return old === id ? undefined : old;
@@ -594,11 +594,12 @@ export class Feed {
    * The feed across `apps` (the connected ones), newest first, within FEED_WAIT_MS unless `patient`; apps still reading or incomplete are in `partial`.
    * With `extract`, a fresh read also finds his promises in what he sent.
    */
-  async get(apps: string[], run: Execute, kinds?: string[], timeZone = "UTC", patient = false, extract?: Extract, gmail?: readonly GmailFeedAccount[]): Promise<{ items: FeedItem[]; partial: string[]; failed: string[] }> {
+  async get(apps: string[], run: Execute, kinds?: string[], timeZone = "UTC", patient = false, extract?: Extract, gmail?: readonly GmailFeedAccount[], google?: { key: string; run: Execute }): Promise<{ items: FeedItem[]; partial: string[]; failed: string[] }> {
     const now = this.now();
     const fed = apps.filter((app) => SOURCES[app]).flatMap<{ app: string; account?: GmailFeedAccount }>((app) =>
       app === "gmail" && gmail ? gmail.map((account) => ({ app, account })) : [{ app }]);
-    const results = await Promise.all(fed.map(({ app, account }) => this.read(app, account?.run ?? run, now, timeZone, patient, extract, account)));
+    const results = await Promise.all(fed.map(({ app, account }) => this.read(app, account?.run ?? (app === "googlecalendar" ? google?.run : undefined) ?? run,
+      now, timeZone, patient, extract, account, app === "googlecalendar" ? google?.key : undefined)));
     const hidden = new Map(this.sql.exec("SELECT id, until FROM feed_hidden").toArray().map((row) => [String(row.id), Number(row.until)]));
     const muted = new Set(this.sql.exec("SELECT app, sender FROM feed_muted").toArray().map((row) => `${row.app}:${row.sender}`));
     const drafts = new Map(this.sql.exec("SELECT item, at, draft FROM feed_drafts").toArray().map((row) => [String(row.item), { at: Number(row.at), draft: String(row.draft) }]));
@@ -645,8 +646,8 @@ export class Feed {
   }
 
   /** One app's items from the cache, or a fresh read; undefined if the read is still running at FEED_WAIT_MS. */
-  private async read(app: string, run: Execute, now: number, timeZone: string, patient = false, extract?: Extract, account?: GmailFeedAccount): Promise<AppRead | undefined> {
-    const key = feedKey(app, account?.key);
+  private async read(app: string, run: Execute, now: number, timeZone: string, patient = false, extract?: Extract, account?: GmailFeedAccount, googleKey?: string): Promise<AppRead | undefined> {
+    const key = feedKey(app, account?.key ?? googleKey);
     const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
     if (cached && now - Number(cached.at) < FEED_CACHE_MS) {
       const found = JSON.parse(String(cached.value)) as AppRead;
@@ -666,7 +667,8 @@ export class Feed {
       const read = [...readItems(found).filter((item) => !(item.kind === "waiting" && promises.some((one) => one.ref?.message === item.ref?.message))),
         ...promises.filter((item) => item.app !== "gmail" || !gmailMachine(item.from))];
       const items = account ? read.map((item) => ({ ...item, id: prefix + item.id.slice("gmail:".length), gmailAccount: account.account,
-        ...(account.multi ? { gmailMulti: true as const, url: undefined } : {}) })) : read;
+        ...(account.multi ? { gmailMulti: true as const, url: undefined } : {}) }))
+        : googleKey ? read.map((item) => ({ ...item, id: `googlecalendar:${googleKey}:${item.ref?.event}` })) : read;
       const complete = !incompleteRead(found);
       const mail = !Array.isArray(found) && found.mail && account ? found.mail.map((item) => ({
         ...item, id: prefix + item.id.slice("gmail:".length), ...(account.multi ? { multi: true as const } : {}),
@@ -708,11 +710,12 @@ export class Feed {
   }
 
   /** The kept item behind `id`, with its native ids, unless it's hidden. */
-  item(id: string, scopedGmail = false): Kept | undefined {
+  item(id: string, requireAccount = false): Kept | undefined {
     if (this.sql.exec("SELECT 1 FROM feed_hidden WHERE id = ? AND until > ?", id, this.now()).toArray().length) return undefined;
     const [app, account] = id.split(":");
-    const key = app === "gmail" && /^[0-9a-f]{64}$/.test(account ?? "") ? account : undefined;
-    if (scopedGmail && app === "gmail" && !key) return undefined;
+    const scoped = app === "gmail" || app === "googlecalendar";
+    const key = scoped && /^[0-9a-f]{64}$/.test(account ?? "") ? account : undefined;
+    if (requireAccount && scoped && !key) return undefined;
     const cached = this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", feedKey(app, key)).toArray()[0];
     return cached ? readItems(JSON.parse(String(cached.value)) as AppRead).find((item) => item.id === id) : undefined;
   }

@@ -17,7 +17,7 @@ export type Connection = { app: App; url: string } | { refused: string; reason: 
 export interface AppStatus extends App { logo?: string; status: "connected" | "needs_auth" | "error"; error?: string; account?: string }
 
 /** One app tool call, as the model asked for it. */
-export interface AppAction { tool: string; arguments: Record<string, unknown> }
+export interface AppAction { tool: string; arguments: Record<string, unknown>; account?: AccountRoute }
 
 /** One thing Remy did, as the Home window's Activity shows it; a later push with the same id updates it. */
 export interface ActivityItem {
@@ -70,7 +70,7 @@ export interface Apps {
   execute?(tool: string, args: Record<string, unknown>): Promise<unknown>;
 }
 
-type AccountRoute = { app: string; id: string };
+export type AccountRoute = { app: string; id: string };
 type ConnectedRow = { id?: string; user_id?: string; toolkit?: { slug?: string }; status?: string; status_reason?: string | null; is_disabled?: boolean; state?: { val?: { displayName?: unknown } } };
 
 const API = "https://backend.composio.dev/api/v3.1";
@@ -552,9 +552,16 @@ export class ComposioApps implements Apps {
   }
 
   async run(action: AppAction, signal?: AbortSignal, gmailAccount?: string): Promise<{ ok: boolean; text: string; data?: unknown }> {
+    if (action.account) {
+      const { app, id } = action.account;
+      if (!action.tool.startsWith(app.toUpperCase() + "_")
+          || !(await this.activeAccounts().catch(() => [])).some((active) => active.app === app && active.id === id)) {
+        return { ok: false, text: "The account this action was prepared for is no longer available." };
+      }
+    }
     const done = await this.call<{ result_type: string; data?: unknown; error?: string | null; message?: string }>(
       "POST", "/execute", { tool_slug: action.tool, arguments: action.arguments }, signal,
-      gmailAccount && action.tool.startsWith("GMAIL_") ? { app: "gmail", id: gmailAccount } : undefined);
+      action.account ?? (gmailAccount && action.tool.startsWith("GMAIL_") ? { app: "gmail", id: gmailAccount } : undefined));
     if (done.result_type !== "completed") return { ok: false, text: done.error ?? done.message ?? `The app answered ${done.result_type}.` };
     if ((done.data as { successful?: unknown } | undefined)?.successful === false) return { ok: false, text: JSON.stringify(done.data).slice(0, MAX_RESULT), data: done.data };
     return { ok: true, text: shown(done.data), data: done.data };

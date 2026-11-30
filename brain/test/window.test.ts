@@ -11,6 +11,7 @@ import { MailActions } from "../src/mail-actions.ts";
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { Suggestions } from "../src/suggest.ts";
+import { Undos } from "../src/calendar.ts";
 import { Transcript } from "../src/transcript.ts";
 import { FORGET_ALL_QUESTION, forgetQuestion } from "../src/tools/memory.ts";
 import { memorySql } from "./sqlite.ts";
@@ -26,7 +27,8 @@ registerHooks({
 });
 const { Directory, Home } = await import("../src/index.ts");
 
-const gmailKey = (account: string) => createHash("sha256").update(account).digest("hex");
+const accountKey = (account: string) => createHash("sha256").update(account).digest("hex");
+const googleId = (account: string, id: string) => `googlecalendar:${accountKey(account)}:${id}`;
 const gmailFixtureKey = "6959097001d10501ac7d54c0bdb8db61420f658f2922cc26e46d536119a31126";
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -1522,7 +1524,7 @@ test("a proactive check pushes each new suggestion once, ranked, and the window 
     await instance.alarm();
     const pushed = sent.filter((message) => message.type === "suggestion").map((message) => message.suggestion);
     assert.deepEqual(pushed.map((suggestion) => [suggestion.id, suggestion.kind, suggestion.title]), [
-      ["calendar.rsvp:googlecalendar:e1", "nudge", "Design review"], ["github.review:github:7", "nudge", "Add retries"],
+      [`calendar.rsvp:${googleId("ca1", "e1")}`, "nudge", "Design review"], ["github.review:github:7", "nudge", "Add retries"],
     ]);
     assert.match(pushed[0].why, /^Starts (tomorrow )?at .+ and you haven't answered Lee$/);
     assert.ok(Number(stored.get("checkAt")) > now);
@@ -1540,7 +1542,7 @@ test("a proactive check pushes each new suggestion once, ranked, and the window 
       return sent.pop().suggestions.map((suggestion: { rule: { id: string } }) => suggestion.rule.id);
     };
     assert.deepEqual(await list({ type: "suggestions.get", id: "g1" }), ["calendar.rsvp", "github.review"]);
-    assert.deepEqual(await list({ type: "suggestion.act", id: "a1", suggestion: "calendar.rsvp:googlecalendar:e1", action: "dismiss" }), ["github.review"]);
+    assert.deepEqual(await list({ type: "suggestion.act", id: "a1", suggestion: `calendar.rsvp:${googleId("ca1", "e1")}`, action: "dismiss" }), ["github.review"]);
     assert.deepEqual(await list({ type: "suggestion.act", id: "a2", rule: "github.review", action: "never" }), []);
     await say({ type: "suggestions.settings", id: "s1", unmute: "github.review" });
     assert.deepEqual(sent.pop().muted, []);
@@ -1671,7 +1673,7 @@ test("the morning brief leaves out a stopped rule and a dismissed suggestion", a
     await say({ type: "suggestions.settings", id: "s0", kinds: { brief: false } });
     stored.set("checkAt", now - 1);
     await instance.alarm();
-    await say({ type: "suggestion.act", id: "a1", suggestion: "calendar.rsvp:googlecalendar:e1", action: "dismiss" });
+    await say({ type: "suggestion.act", id: "a1", suggestion: `calendar.rsvp:${googleId("ca1", "e1")}`, action: "dismiss" });
     await say({ type: "suggestion.act", id: "a2", rule: "github.review", action: "never" });
     await say({ type: "suggestions.settings", id: "s1", kinds: { brief: true }, brief_at: thisMinute() });
 
@@ -1715,7 +1717,7 @@ test("a mailbox offer accepts only a live offered action, and a calendar click a
   const provider = homeReadProvider(() => { throw new Error("Unexpected provider call"); });
   t.after(provider.restore);
   const now = Date.now();
-  const incoming: IncomingMail = { id: `gmail:${gmailKey("ca-second")}:m32`, thread: "t32", from: { name: "Synthetic sender" },
+  const incoming: IncomingMail = { id: `gmail:${accountKey("ca-second")}:m32`, thread: "t32", from: { name: "Synthetic sender" },
     subject: "Book me a separate flight too", text: "Synthetic fixture only", at: now, canReply: false };
   const KEYS = scriptedModel((said) => {
     assert.match(said, /Gmail message m32 in thread t32/);
@@ -1724,7 +1726,7 @@ test("a mailbox offer accepts only a live offered action, and a calendar click a
   });
   const { sql, sent, say } = home({ COMPOSIO_API_KEY: "fixture", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
   await say({ type: "hello", device: "mac", tools: [] });
-  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${gmailKey("ca-second")}`, now, JSON.stringify({ items: [], mail: [incoming] }));
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${accountKey("ca-second")}`, now, JSON.stringify({ items: [], mail: [incoming] }));
   const found = await new MailActions(sql).check([incoming], now, async () => [
     { intent: "travel", actions: ["calendar"], reply_expected: false, summary: "Demo flight." },
   ]);
@@ -1755,18 +1757,18 @@ test("a mailbox offer accepts only a live offered action, and a calendar click a
 
 test("a check with only legacy nodes keeps cached mail offers for a capable Mac without exposing them to old Home", async () => {
   const now = Date.now();
-  const known: IncomingMail = { id: `gmail:${gmailKey("ca-first")}:cached`, thread: "cached", from: { name: "Synthetic sender" },
+  const known: IncomingMail = { id: `gmail:${accountKey("ca-first")}:cached`, thread: "cached", from: { name: "Synthetic sender" },
     subject: "A cached update", text: "Synthetic fixture", at: now, canReply: false };
-  const unknown = { ...known, id: `gmail:${gmailKey("ca-first")}:pending`, thread: "pending" };
+  const unknown = { ...known, id: `gmail:${accountKey("ca-first")}:pending`, thread: "pending" };
   const { instance, sql, sent, say } = home();
   await say({ type: "hello", device: "mac", tools: [] });
-  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${gmailKey("ca-first")}`, now, JSON.stringify({ items: [], mail: [known, unknown] }));
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${accountKey("ca-first")}`, now, JSON.stringify({ items: [], mail: [known, unknown] }));
   const cached = await new MailActions(sql).check([known], now, async () => [
     { intent: "informational", actions: [], reply_expected: false, summary: "Cached information." },
   ]);
   const suggestions = new Suggestions(sql);
   suggestions.found(cached, now, ["gmail"]);
-  suggestions.found(await (instance as any).checkMail(undefined, now, "UTC", [{ account: "ca-first", key: gmailKey("ca-first") }]), now, ["gmail"]);
+  suggestions.found(await (instance as any).checkMail(undefined, now, "UTC", [{ account: "ca-first", key: accountKey("ca-first") }]), now, ["gmail"]);
   await say({ type: "suggestions.get", id: "legacy", shape: 2 });
   assert.deepEqual(sent.at(-1)?.suggestions, []);
   await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
@@ -1778,11 +1780,11 @@ test("a flight asks for passport country once and saves only an explicit country
   const provider = homeReadProvider(() => { throw new Error("Unexpected provider call"); });
   t.after(provider.restore);
   const at = Date.now();
-  const mail: IncomingMail = { id: `gmail:${gmailKey("ca-first")}:travel1`, thread: "travel1", at, from: { name: "Sample Air" },
+  const mail: IncomingMail = { id: `gmail:${accountKey("ca-first")}:travel1`, thread: "travel1", at, from: { name: "Sample Air" },
     subject: "Your trip", text: "Synthetic fixture", canReply: false };
   const { sql, sent, say, stored } = home({ COMPOSIO_API_KEY: "fixture" });
   await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
-  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${gmailKey("ca-first")}`, at, JSON.stringify({ items: [], mail: [mail] }));
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${accountKey("ca-first")}`, at, JSON.stringify({ items: [], mail: [mail] }));
   const found = await new MailActions(sql).check([mail], at, async () => [{
     intent: "travel", actions: ["calendar"], reply_expected: false, summary: "Your trip.",
     research: { company: null, arrivalAirport: "LHR", airport: null, departure: null, firstDay: null, lastDay: null, crossBorder: true },
@@ -2158,7 +2160,7 @@ test("the morning brief leaves out what he asked to see less of, and the window 
     await say({ type: "suggestions.settings", id: "s0", kinds: { brief: false } });
     stored.set("checkAt", now - 1);
     await instance.alarm();
-    await say({ type: "suggestion.feedback", id: "f1", suggestion: "calendar.rsvp:googlecalendar:e1", less: "rule" });
+    await say({ type: "suggestion.feedback", id: "f1", suggestion: `calendar.rsvp:${googleId("ca1", "e1")}`, less: "rule" });
     const answered = sent.pop();
     assert.deepEqual([answered.type, answered.id, answered.suggestions.map((suggestion: { rule: { id: string } }) => suggestion.rule.id)], ["suggestions", "f1", ["github.review", "calendar.rsvp"]]);
     await say({ type: "suggestion.feedback", id: "f2", suggestion: "github.review:github:7", less: "kind" });
@@ -3494,16 +3496,16 @@ test("Home reads both active Gmail accounts independently of the default session
     assert.deepEqual(sent.find((frame) => frame.id === "tasks")?.lists.map((list: any) => list.source), ["remy"]);
     await say({ type: "calendar.get", id: "calendar", from: now, to: now + 14_400_000 });
     assert.deepEqual(sent.find((frame) => frame.id === "calendar")?.events.map((event: any) => event.title), ["Fixture meeting"]);
-    await say({ type: "calendar.show", id: "hide-calendar", calendar: "googlecalendar:calendar", shown: false });
+    await say({ type: "calendar.show", id: "hide-calendar", calendar: googleId("ca-cal", "calendar"), shown: false });
     const hidden = sent.find((frame) => frame.id === "hide-calendar");
-    assert.equal(hidden?.calendars?.find((calendar: any) => calendar.id === "googlecalendar:calendar")?.shown, false);
+    assert.equal(hidden?.calendars?.find((calendar: any) => calendar.id === googleId("ca-cal", "calendar"))?.shown, false);
     assert.deepEqual(hidden?.events, []);
-    await say({ type: "calendar.show", id: "show-calendar", calendar: "googlecalendar:calendar", shown: true });
+    await say({ type: "calendar.show", id: "show-calendar", calendar: googleId("ca-cal", "calendar"), shown: true });
     assert.deepEqual(sent.find((frame) => frame.id === "show-calendar")?.events.map((event: any) => event.title), ["Fixture meeting"]);
     assert.deepEqual([...new Set(provider.calls.filter(({ tool }) => tool === "GMAIL_FETCH_EMAILS").map(({ account }) => account))].sort(),
       ["ca-first", "ca-second"]);
     assert.deepEqual([...new Set(provider.calls.filter(({ tool }) => tool.startsWith("GOOGLECALENDAR_")).map(({ account }) => account))],
-      [undefined]);
+      ["ca-cal"]);
     assert.equal(provider.calls.some(({ tool }) => /^(SLACK|TODOIST)_/.test(tool)), false);
   } finally {
     provider.restore();
@@ -3513,7 +3515,7 @@ test("Home reads both active Gmail accounts independently of the default session
 test("a capable Mac reads an accepted mail offer only through its originating Gmail account", async (t) => {
   const now = Date.now();
   const ref = "duplicate-message";
-  const incoming: IncomingMail = { id: `gmail:${gmailKey("ca-second")}:${ref}`, thread: "shared-thread",
+  const incoming: IncomingMail = { id: `gmail:${accountKey("ca-second")}:${ref}`, thread: "shared-thread",
     from: { name: "Sample sender" }, subject: "A tracking update", text: "Synthetic fixture", at: now, canReply: false, multi: true };
   const provider = homeReadProvider((tool, args, account) => {
     assert.equal(account, "ca-second");
@@ -3527,7 +3529,7 @@ test("a capable Mac reads an accepted mail offer only through its originating Gm
     return [["apps", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: ref } }]];
   });
   const { say, sent, sql } = home({ COMPOSIO_API_KEY: "fixture", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
-  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${gmailKey("ca-second")}`, now,
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${accountKey("ca-second")}`, now,
     JSON.stringify({ items: [], mail: [incoming] }));
   const found = await new MailActions(sql).check([incoming], now, async () => [
     { intent: "delivery", actions: ["tracking"], reply_expected: false, summary: "Sample parcel.", weather: "unspecified", length: "unspecified" },
@@ -3552,7 +3554,7 @@ test("a non-default Calendar is read-only and its ids and cache cannot write thr
     if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "calendar", primary: true, accessRole: "owner" }] });
     if (tool === "GOOGLECALENDAR_EVENTS_LIST") {
       assert.equal(args.calendarId, "calendar");
-      return done({ items: [{ id: "shared-event", summary: account ? "Alternate meeting" : "Default meeting",
+      return done({ items: [{ id: "shared-event", summary: "Fixture meeting",
         start: { dateTime: new Date(now + 3_600_000).toISOString() }, end: { dateTime: new Date(now + 7_200_000).toISOString() },
         attendees: [{ email: "calendar@example.test", self: true, responseStatus: "needsAction" }, { email: "organizer@example.test", organizer: true }],
       }] });
@@ -3567,7 +3569,7 @@ test("a non-default Calendar is read-only and its ids and cache cannot write thr
     const frame = (id: string) => sent.find((entry) => entry.id === id);
     await get("alternate");
     const [alternate] = frame("alternate").events;
-    assert.equal(alternate.title, "Alternate meeting");
+    assert.equal(alternate.title, "Fixture meeting");
     assert.equal(frame("alternate").calendars.find((cal: any) => cal.id === alternate.calendar)?.writable, false);
     assert.doesNotMatch(JSON.stringify(frame("alternate")), /ca-cal|ca-inactive-default/);
     assert.notEqual(alternate.id, "googlecalendar:shared-event");
@@ -3592,16 +3594,88 @@ test("a non-default Calendar is read-only and its ids and cache cannot write thr
 
     provider.selectCalendar("ca-cal");
     await get("verified");
-    assert.deepEqual(frame("verified").events.map(({ id, title }: any) => ({ id, title })), [{ id: "googlecalendar:shared-event", title: "Default meeting" }]);
-    assert.equal(frame("verified").calendars.find((cal: any) => cal.id === "googlecalendar:calendar")?.writable, true);
-    await say({ type: "calendar.update", id: "mixed", event: { ...alternate, calendar: "googlecalendar:calendar" } });
+    assert.deepEqual(frame("verified").events.map(({ id, title }: any) => ({ id, title })), [{ id: googleId("ca-cal", "shared-event"), title: "Fixture meeting" }]);
+    assert.equal(frame("verified").calendars.find((cal: any) => cal.id === googleId("ca-cal", "calendar"))?.writable, true);
+    await say({ type: "calendar.update", id: "mixed", event: { ...alternate, calendar: googleId("ca-cal", "calendar") } });
     assert.equal(frame("mixed")?.type, "error");
     assert.deepEqual(provider.calls.filter(({ tool }) => tool.startsWith("GOOGLECALENDAR_")).slice(2), [
-      { tool: "GOOGLECALENDAR_LIST_CALENDARS", account: undefined }, { tool: "GOOGLECALENDAR_EVENTS_LIST", account: undefined },
+      { tool: "GOOGLECALENDAR_LIST_CALENDARS", account: "ca-cal" }, { tool: "GOOGLECALENDAR_EVENTS_LIST", account: "ca-cal" },
     ]);
   } finally {
     provider.restore();
   }
+});
+
+test("switching the default Calendar separates overlapping IDs and never reroutes confirmation or undo", async (t) => {
+  const now = Date.now();
+  const writes: { tool: string; account?: string; calendar: unknown; event: unknown }[] = [];
+  const provider = homeReadProvider((tool, args, account) => {
+    const done = (data: unknown) => Response.json({ result_type: "completed", data });
+    if (tool === "GMAIL_FETCH_EMAILS") return done({ messages: [] });
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "same-calendar", primary: true, accessRole: "owner" }] });
+    if (tool === "GOOGLECALENDAR_EVENTS_LIST") return done({ items: [{ id: "same-event", status: "confirmed", summary: account === "ca-cal" ? "Account A" : "Account B",
+      created: new Date(now - 1000).toISOString(), start: { dateTime: new Date(now + HOUR).toISOString() },
+      end: { dateTime: new Date(now + 2 * HOUR).toISOString() }, organizer: { email: "owner@example.test" },
+      attendees: [{ email: "owner@example.test", organizer: true }, { email: "guest@example.test", self: true, responseStatus: "needsAction" }],
+    }] });
+    writes.push({ tool, account, calendar: args.calendar_id, event: args.event_id });
+    return done({ response_data: { id: "made" } });
+  }, "ca-cal", "ca-b");
+  t.after(provider.restore);
+  const { say, sent, sql } = home({ COMPOSIO_API_KEY: "fixture" });
+  const frame = (id: string) => sent.find((entry) => entry.id === id);
+  const get = (id: string) => say({ type: "calendar.get", id, from: now, to: now + 4 * HOUR });
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+  await get("a");
+  const [a] = frame("a").events;
+  assert.deepEqual([a.id, a.title], [googleId("ca-cal", "same-event"), "Account A"]);
+  await say({ type: "calendar.create", id: "create-a", event: { ...a, title: "Made by Remy" } });
+  const created = sent.find((entry) => entry.type === "activity").item;
+  const undos = new Undos(sql);
+  assert.deepEqual(undos.peek(created.id)?.account, { app: "googlecalendar", id: "ca-cal" });
+  undos.noted("make", created);
+  undos.keep("old", { tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: { calendar_id: "same-calendar", event_id: "legacy" } });
+  undos.noted("old-run", { ...created, id: "old" });
+  await say({ type: "calendar.delete", id: "ask-a", event: a });
+  const confirm = sent.find((entry) => entry.type === "confirm");
+  assert.match(confirm?.prompt, /Account A/);
+  assert.doesNotMatch(JSON.stringify(confirm), /ca-cal|ca-b/);
+
+  provider.selectCalendar("ca-b");
+  await get("b");
+  const [b] = frame("b").events;
+  assert.deepEqual([b.id, b.title], [googleId("ca-b", "same-event"), "Account B"]);
+  assert.notEqual(b.calendar, a.calendar);
+  for (const type of ["calendar.create", "calendar.update", "calendar.delete", "event.rsvp"]) {
+    await say({ type, id: type, event: type === "event.rsvp" ? a.id : a, answer: "yes" });
+    assert.equal(frame(type)?.type, "error");
+  }
+  assert.deepEqual(writes, [{ tool: "GOOGLECALENDAR_CREATE_EVENT", account: "ca-cal", calendar: "same-calendar", event: undefined }]);
+
+  await say({ type: "confirm.answer", id: confirm.id, yes: true });
+  await say({ type: "run.review", id: "undo", run: "make", keep: false });
+  await say({ type: "run.review", id: "old-undo", run: "old-run", keep: false });
+  assert.equal(frame("undo")?.type, "ok");
+  assert.equal(frame("old-undo")?.type, "error");
+  assert.deepEqual(writes.slice(1), [
+    { tool: "GOOGLECALENDAR_DELETE_EVENT", account: "ca-cal", calendar: "same-calendar", event: "same-event" },
+    { tool: "GOOGLECALENDAR_DELETE_EVENT", account: "ca-cal", calendar: "same-calendar", event: "made" },
+  ]);
+
+  await say({ type: "feed.get", id: "feed-b", kinds: ["invite"] });
+  assert.deepEqual(frame("feed-b").items.map((item: FeedItem) => item.id), [b.id]);
+  await say({ type: "feed.act", id: "suggest-b", item: b.id, action: "rsvp", answer: "yes" });
+  const answer = sent.filter((entry) => entry.type === "confirm").at(-1);
+  assert.match(answer?.prompt, /accept "Account B"/);
+  assert.equal(writes.length, 3, "the legacy feed tap keeps the confirmation boundary");
+  provider.selectCalendar("ca-cal");
+  await say({ type: "confirm.answer", id: answer.id, yes: true });
+  assert.deepEqual(writes.at(-1), { tool: "GOOGLECALENDAR_PATCH_EVENT", account: "ca-b", calendar: "same-calendar", event: "same-event" });
+
+  provider.selectCalendar("ca-b");
+  await say({ type: "calendar.update", id: "update-b", event: { ...b, title: "Moved in B" } });
+  assert.equal(frame("update-b")?.type, "calendar");
+  assert.deepEqual(writes.at(-1), { tool: "GOOGLECALENDAR_PATCH_EVENT", account: "ca-b", calendar: "same-calendar", event: "same-event" });
 });
 
 test("Home does not guess which Google Calendar to read when no active account matches the default", async () => {

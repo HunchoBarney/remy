@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { type NodeLink, Turn } from "../src/agent.ts";
@@ -15,6 +16,8 @@ registerHooks({
 });
 const { Home } = await import("../src/index.ts");
 
+const googleAccount = { app: "googlecalendar", id: "ca" };
+const googleId = (id: string) => `googlecalendar:${createHash("sha256").update(googleAccount.id).digest("hex")}:${id}`;
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 const NOW = Date.UTC(2026, 10, 25, 18);
@@ -140,18 +143,18 @@ test("a Google calendar is listed and cached, an event is added with its link as
     const first = sent.pop();
     assert.deepEqual(first.calendars, [
       { id: "remy", name: "Remy", source: "remy", color: "#8E6CEF", writable: true, shown: true },
-      { id: "googlecalendar:me@example.com", name: "Personal", source: "googlecalendar", account: "me@example.com", color: "#16a765", writable: true, shown: true },
-      { id: "googlecalendar:holidays", name: "Holidays", source: "googlecalendar", account: "me@example.com", color: "#4285F4", writable: false, shown: true },
+      { id: googleId("me@example.com"), name: "Personal", source: "googlecalendar", account: "me@example.com", color: "#16a765", writable: true, shown: true },
+      { id: googleId("holidays"), name: "Holidays", source: "googlecalendar", account: "me@example.com", color: "#4285F4", writable: false, shown: true },
     ]);
     assert.deepEqual(first.events, [
-      { id: "googlecalendar:h1", calendar: "googlecalendar:holidays", title: "Thanksgiving", start: Date.UTC(2026, 10, 26, 8), end: Date.UTC(2026, 10, 27, 8), all_day: true },
-      { id: "googlecalendar:g1", calendar: "googlecalendar:me@example.com", title: "Standup", start: Date.UTC(2026, 10, 26, 17), end: Date.UTC(2026, 10, 26, 17, 15), place: "Office", link: "https://meet.google.com/abc" },
+      { id: googleId("h1"), calendar: googleId("holidays"), title: "Thanksgiving", start: Date.UTC(2026, 10, 26, 8), end: Date.UTC(2026, 10, 27, 8), all_day: true },
+      { id: googleId("g1"), calendar: googleId("me@example.com"), title: "Standup", start: Date.UTC(2026, 10, 26, 17), end: Date.UTC(2026, 10, 26, 17, 15), place: "Office", link: "https://meet.google.com/abc" },
     ]);
     assert.deepEqual([first.type, first.id, first.from, first.to], ["calendar", "c1", NOW, NOW + 7 * DAY]);
     await say({ type: "calendar.get", id: "c2", from: NOW, to: NOW + 7 * DAY });
     assert.equal(fake.executed.length, 3);
 
-    await say({ type: "calendar.create", id: "c3", event: { calendar: "googlecalendar:me@example.com", title: "Dentist", start: FRIDAY, end: FRIDAY + HOUR } });
+    await say({ type: "calendar.create", id: "c3", event: { calendar: googleId("me@example.com"), title: "Dentist", start: FRIDAY, end: FRIDAY + HOUR } });
     const created = fake.executed.find((call) => call.tool_slug === "GOOGLECALENDAR_CREATE_EVENT");
     assert.deepEqual(created?.arguments, {
       calendar_id: "me@example.com", summary: "Dentist", start_datetime: "2026-11-27T23:00:00.000Z", end_datetime: "2026-11-28T00:00:00.000Z",
@@ -165,7 +168,7 @@ test("a Google calendar is listed and cached, an event is added with its link as
       id: 0, at: 0, text: "", app: "googlecalendar", undoable: false, verified: true, proof: { label: "Open event", url: "https://calendar.google.com/event?eid=new1" },
     });
 
-    await say({ type: "calendar.create", id: "c4", event: { calendar: "googlecalendar:holidays", title: "Party", start: FRIDAY } });
+    await say({ type: "calendar.create", id: "c4", event: { calendar: googleId("holidays"), title: "Party", start: FRIDAY } });
     assert.deepEqual(sent.pop(), { type: "error", id: "c4", error: 'You can\'t change the "Holidays" calendar.' });
 
     const standup = first.events[1];
@@ -512,10 +515,10 @@ test("an RSVP tap answers the invite in Google Calendar or Outlook as the person
     const { sent, say, sql } = home({ COMPOSIO_API_KEY: "key" });
     await say({ type: "hello", device: "mac", tools: [] });
     assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "eyes", "eyes.buttons", "tv"] });
-    await say({ type: "event.rsvp", id: "v0", event: "googlecalendar:e1", answer: "yes" });
+    await say({ type: "event.rsvp", id: "v0", event: googleId("e1"), answer: "yes" });
     assert.deepEqual(sent.pop(), { type: "error", id: "v0", error: "Refresh the calendar first." });
     await say({ type: "calendar.get", id: "c1", from: NOW, to: NOW + DAY });
-    await say({ type: "event.rsvp", id: "v1", event: "googlecalendar:e1", answer: "yes" });
+    await say({ type: "event.rsvp", id: "v1", event: googleId("e1"), answer: "yes" });
     assert.deepEqual(fake.executed.filter((call) => call.tool_slug === "GOOGLECALENDAR_PATCH_EVENT").map((call) => call.arguments),
       [{ calendar_id: "me@example.com", event_id: "e1", rsvp_response: "accepted" }]);
     const [answer, receipt] = sent.splice(-2);
@@ -523,15 +526,15 @@ test("an RSVP tap answers the invite in Google Calendar or Outlook as the person
     assert.equal(fake.executed.filter((call) => call.tool_slug === "GOOGLECALENDAR_EVENTS_LIST").length, 2);
     assert.deepEqual({ ...receipt.item, id: 0, at: 0 }, { id: 0, at: 0, app: "googlecalendar", text: 'Accepted "Planning" on Wed 2 pm', undoable: false,
       verified: true, proof: { label: "Open event", url: "https://calendar.google.com/event?eid=e1" } });
-    assert.deepEqual(sql.exec("SELECT id FROM feed_hidden").toArray().map((row) => row.id), ["googlecalendar:e1"]);
-    await say({ type: "event.rsvp", id: "v2", event: "googlecalendar:e2", answer: "no" });
+    assert.deepEqual(sql.exec("SELECT id FROM feed_hidden").toArray().map((row) => row.id), [googleId("e1")]);
+    await say({ type: "event.rsvp", id: "v2", event: googleId("e2"), answer: "no" });
     assert.deepEqual(sent.pop(), { type: "error", id: "v2", error: "That's your own event." });
-    await say({ type: "event.rsvp", id: "v3", event: "googlecalendar:e1", answer: "sure" });
+    await say({ type: "event.rsvp", id: "v3", event: googleId("e1"), answer: "sure" });
     assert.deepEqual(sent.pop(), { type: "error", id: "v3", error: "Answer yes, no or maybe." });
-    await say({ type: "event.rsvp", id: "v5", event: "googlecalendar:e3", answer: "yes" });
+    await say({ type: "event.rsvp", id: "v5", event: googleId("e3"), answer: "yes" });
     assert.deepEqual(sent.pop(), { type: "error", id: "v5", error: "That event isn't an invite." });
     assert.equal(fake.executed.filter((call) => call.tool_slug === "GOOGLECALENDAR_PATCH_EVENT").length, 1);
-    await say({ type: "event.rsvp", id: "v4", event: "googlecalendar:e1", answer: "no" });
+    await say({ type: "event.rsvp", id: "v4", event: googleId("e1"), answer: "no" });
     const unconfirmed = sent.pop().item;
     assert.deepEqual([unconfirmed.text, unconfirmed.verified, unconfirmed.proof], ['Declined "Planning" on Wed 2 pm', false, undefined]);
   });
@@ -593,8 +596,8 @@ test("an RSVP from a feed invite or a suggestion reads that day's calendar first
   await withFetch(fake.send, async () => {
     const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
     await say({ type: "feed.get", id: "f1" });
-    assert.deepEqual(sent.pop().items.map((item: { id: string }) => item.id), ["googlecalendar:e1"]);
-    await say({ type: "event.rsvp", id: "v1", event: "googlecalendar:e1", answer: "maybe" });
+    assert.deepEqual(sent.pop().items.map((item: { id: string }) => item.id), [googleId("e1")]);
+    await say({ type: "event.rsvp", id: "v1", event: googleId("e1"), answer: "maybe" });
     assert.deepEqual(fake.executed.filter((call) => call.tool_slug === "GOOGLECALENDAR_PATCH_EVENT").map((call) => call.arguments),
       [{ calendar_id: "me@example.com", event_id: "e1", rsvp_response: "tentative" }]);
     assert.equal(sent.pop().item.text.startsWith('Said maybe to "Offsite"'), true);
@@ -614,7 +617,7 @@ test("an RSVP from a feed invite skips that read when the calendar Remy holds al
     await say({ type: "feed.get", id: "f1" });
     await say({ type: "calendar.get", id: "c1", from: NOW, to: NOW + 7 * DAY });
     const before = fake.executed.length;
-    await say({ type: "event.rsvp", id: "v1", event: "googlecalendar:e1", answer: "yes" });
+    await say({ type: "event.rsvp", id: "v1", event: googleId("e1"), answer: "yes" });
     const patch = fake.executed.findIndex((call) => call.tool_slug === "GOOGLECALENDAR_PATCH_EVENT");
     assert.ok(patch >= before);
     assert.deepEqual(fake.executed.slice(before, patch).map((call) => call.tool_slug), []);
@@ -635,7 +638,7 @@ test("an RSVP from an all-day feed invite reads the day the invite is on, though
   await withFetch(fake.send, async () => {
     const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
     await say({ type: "feed.get", id: "f1" });
-    await say({ type: "event.rsvp", id: "v1", event: "googlecalendar:e1", answer: "no" });
+    await say({ type: "event.rsvp", id: "v1", event: googleId("e1"), answer: "no" });
     assert.deepEqual(fake.executed.filter((call) => call.tool_slug === "GOOGLECALENDAR_PATCH_EVENT").map((call) => call.arguments),
       [{ calendar_id: "me@example.com", event_id: "e1", rsvp_response: "declined" }]);
     assert.equal(sent.pop().item.text.startsWith('Declined "Offsite"'), true);
@@ -659,7 +662,7 @@ test("an event Remy adds to Google Calendar keeps the delete that takes it back,
   await withFetch(failing.send, async () => {
     const { sent, say, sql: homeSql } = home({ COMPOSIO_API_KEY: "key" });
     const kept = new Undos(homeSql);
-    kept.keep("a1", { tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: { calendar_id: "me@example.com", event_id: "new1", send_updates: "none" } });
+    kept.keep("a1", { tool: "GOOGLECALENDAR_DELETE_EVENT", account: googleAccount, arguments: { calendar_id: "me@example.com", event_id: "new1", send_updates: "none" } });
     kept.noted("run9", { id: "a1", at: NOW, app: "googlecalendar", text: 'Added "Dentist" to your calendar', undoable: false });
     await say({ type: "run.review", id: "u1", run: "run9", keep: false });
     assert.equal(sent.pop().type, "error");
@@ -668,7 +671,7 @@ test("an event Remy adds to Google Calendar keeps the delete that takes it back,
 });
 
 test("a run's undo deletes only the Google event that run made, never one older than a week, and never puts back a delete whose outcome is unknown", async () => {
-  const remove = { tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: { calendar_id: "me@example.com", event_id: "new1", send_updates: "none" } };
+  const remove = { tool: "GOOGLECALENDAR_DELETE_EVENT", account: googleAccount, arguments: { calendar_id: "me@example.com", event_id: "new1", send_updates: "none" } };
   const fake = composio({ GOOGLECALENDAR_LIST_CALENDARS: CALENDARS, GOOGLECALENDAR_EVENTS_LIST: EVENTS, GOOGLECALENDAR_DELETE_EVENT: {} }, ["googlecalendar"]);
   await withFetch(fake.send, async () => {
     const { sent, say, sql } = home({ COMPOSIO_API_KEY: "key" });
@@ -704,7 +707,7 @@ test("a run's undo deletes only the Google event that run made, never one older 
 
 
 for (const receipt of [undefined, true] as const) test(`a partial undo is retryable with ${receipt ? "per-item receipts" : "the legacy response"}`, async () => {
-  const remove = (id: string) => ({ tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: { calendar_id: "me@example.com", event_id: id, send_updates: "none" } });
+  const remove = (id: string) => ({ tool: "GOOGLECALENDAR_DELETE_EVENT", account: googleAccount, arguments: { calendar_id: "me@example.com", event_id: id, send_updates: "none" } });
   const added = (id: string) => ({ id, at: NOW, app: "googlecalendar", text: 'Added "Dentist" to your calendar', undoable: false });
   let refused = true;
   const fake = composio({
