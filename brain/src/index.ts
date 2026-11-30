@@ -2629,7 +2629,7 @@ export class Home extends DurableObject<Env> {
   private async calendarNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>> {
     const today = startOfDay(localDay(Date.now(), timeZone), timeZone);
     const { from, to } = (await this.ctx.storage.get<{ from: number; to: number }>("calendarRange")) ?? { from: today, to: today + CALENDAR_DAYS * 24 * 60 * 60 * 1000 };
-    const { apps, run } = await this.cloud(home);
+    const { apps, run } = await this.cloudReads(home);
     return { from, to, ...(await this.calendar.get(apps, run, from, to, timeZone)) };
   }
 

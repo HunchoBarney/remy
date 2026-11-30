@@ -3318,6 +3318,12 @@ test("Home reads both active Gmail accounts and the active Calendar without rely
     assert.deepEqual(sent.find((frame) => frame.id === "tasks")?.lists.map((list: any) => list.source), ["remy"]);
     await say({ type: "calendar.get", id: "calendar", from: now, to: now + 14_400_000 });
     assert.deepEqual(sent.find((frame) => frame.id === "calendar")?.events.map((event: any) => event.title), ["Fixture meeting"]);
+    await say({ type: "calendar.show", id: "hide-calendar", calendar: "googlecalendar:calendar", shown: false });
+    const hidden = sent.find((frame) => frame.id === "hide-calendar");
+    assert.equal(hidden?.calendars?.find((calendar: any) => calendar.id === "googlecalendar:calendar")?.shown, false);
+    assert.deepEqual(hidden?.events, []);
+    await say({ type: "calendar.show", id: "show-calendar", calendar: "googlecalendar:calendar", shown: true });
+    assert.deepEqual(sent.find((frame) => frame.id === "show-calendar")?.events.map((event: any) => event.title), ["Fixture meeting"]);
     assert.deepEqual([...new Set(provider.calls.filter(({ tool }) => tool === "GMAIL_FETCH_EMAILS").map(({ account }) => account))].sort(),
       ["ca-first", "ca-second"]);
     assert.deepEqual([...new Set(provider.calls.filter(({ tool }) => tool.startsWith("GOOGLECALENDAR_")).map(({ account }) => account))],
