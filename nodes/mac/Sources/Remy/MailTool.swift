@@ -264,7 +264,7 @@ enum MailTool {
                     set fromText to (sender of o) as text
                 end try
                 set AppleScript's text item delimiters to ", "
-                set whole to (people as text) & (character id 31) & (subject of o) & (character id 31) & (content of o) & (character id 31) & (copied as text) & (character id 31) & (hidden as text) & (character id 31) & fromText & (character id 31) & attached
+                set whole to (people as text) & (character id 31) & (subject of o) & (character id 31) & (content of o) & (character id 31) & (copied as text) & (character id 31) & (hidden as text) & (character id 31) & fromText & (character id 31) & attached & (character id 31)
             end tell
             set AppleScript's text item delimiters to return
             set parts to text items of whole

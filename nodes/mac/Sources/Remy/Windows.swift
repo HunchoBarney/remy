@@ -42,13 +42,14 @@ enum Windows {
         }
         if action == "minimize" {
             let element = AXUIElementCreateApplication(app.processIdentifier)
-            let eligible = { (window: AXUIElement) in
-                (value(window, kAXSubroleAttribute) as? String) == kAXStandardWindowSubrole && (value(window, kAXMinimizedAttribute) as? Bool) != true
-                    && frame(of: window).map { $0.width > 1 && $0.height > 1 } != false
+            let usable = { (window: AXUIElement) in
+                (value(window, kAXMinimizedAttribute) as? Bool) != true && frame(of: window).map { $0.width > 1 && $0.height > 1 } != false
             }
             let focused = [kAXFocusedWindowAttribute, kAXMainWindowAttribute].lazy.compactMap { value(element, $0) }
-                .filter { CFGetTypeID($0) == AXUIElementGetTypeID() }.map { $0 as! AXUIElement }.first(where: eligible)
-            if let window = focused ?? (value(element, kAXWindowsAttribute) as? [AXUIElement] ?? []).first(where: eligible) {
+                .filter { CFGetTypeID($0) == AXUIElementGetTypeID() }.map { $0 as! AXUIElement }.first(where: usable)
+            let standard = (value(element, kAXWindowsAttribute) as? [AXUIElement] ?? [])
+                .first { (value($0, kAXSubroleAttribute) as? String) == kAXStandardWindowSubrole && usable($0) }
+            if let window = focused ?? standard {
                 switch await minimize(window, live: live) {
                 case .done:
                     onMinimized?(MinimizedWindow(element: window, app: name))

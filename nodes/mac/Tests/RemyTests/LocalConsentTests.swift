@@ -449,6 +449,19 @@ final class LocalConsentTests: XCTestCase {
         for label in ["Submit", "Share", "Send Tip", "Send and Pay", "Submit order", "Call", "FaceTime"] { XCTAssertFalse(label.contains(NodeTools.plainSend), label) }
     }
 
+    /// #297 review: a yes whose words began before the send card opened answers nothing, though Live delegated it after.
+    func testAYesThatBeganBeforeTheCardAnswersNothing() {
+        let consent = LocalConsent()
+        let before = consent.openTokens
+        let key = consent.ask(send, step: step)
+        consent.speechBegan(run: "early-run", openAtStart: before)
+        consent.heard("yes", run: "early-run", spoken: true, quiet: false)
+        XCTAssertFalse(consent.approves(key, question: send, step: step, run: "early-run"))
+        consent.speechBegan(run: "late-run", openAtStart: consent.openTokens)
+        consent.heard("yes", run: "late-run", spoken: true, quiet: false)
+        XCTAssertTrue(consent.approves(key, question: send, step: step, run: "late-run"))
+    }
+
     /// Owner, KAR-353: a fuller transcript of the same yes keeps it, quiet room or not, and "Yeah, I approve" is a yes.
     func testAFullerOrNoisyYesKeepsItsApproval() {
         let consent = LocalConsent()

@@ -25,14 +25,8 @@ enum Addressed {
     /// Speech that starts `settleMs` or more after `offsetMs` belongs to the next request.
     static func split(_ fragments: [LiveTranscriptDelta], offsetMs: Int, liveSpoke: [Int]) -> (request: String, aside: String) {
         let before = fragments.filter { belongs($0, to: offsetMs) }
-        guard let last = before.last else { return ("", "") }
-        var cut = Int.min
-        if let spoke = liveSpoke.filter({ $0 <= last.startMs }).max(), let first = before.first(where: { $0.endMs > spoke }) {
-            cut = first.startMs
-        }
-        for (earlier, later) in zip(before, before.dropFirst()) where later.startMs - earlier.endMs >= pauseMs {
-            cut = max(cut, later.startMs)
-        }
+        guard !before.isEmpty else { return ("", "") }
+        let cut = cut(before, liveSpoke: liveSpoke)
         var aside = before.filter { $0.startMs < cut }.map(\.text).joined()
         var request = before.filter { $0.startMs >= cut }.map(\.text).joined()
         if (1...2).contains(request.split(whereSeparator: \.isWhitespace).count), let lead = before.last(where: { $0.startMs < cut }),
@@ -43,8 +37,8 @@ enum Addressed {
             let said = earlier.trimmingCharacters(in: trim).lowercased()
             let refused: Set<String> = ["dont", "not", "never", "no", "stop", "avoid", "without", "cant", "cannot", "wont", "shouldnt", "wouldnt",
                                         "couldnt", "mustnt", "didnt", "doesnt", "isnt", "arent", "neednt"]
-            let words = said.replacingOccurrences(of: "\u{2019}", with: "'").split(whereSeparator: \.isWhitespace).suffix(3)
-                .map { $0.trimmingCharacters(in: trim) }
+            let clause = said.replacingOccurrences(of: "\u{2019}", with: "'").split(whereSeparator: { ".!?;".contains($0) }).last ?? ""
+            let words = clause.split(whereSeparator: \.isWhitespace).map { $0.trimmingCharacters(in: trim) }
             if Self.joinableVerbs.contains(verb), !words.contains(where: { $0.hasSuffix("n't") || refused.contains($0.replacingOccurrences(of: "'", with: "")) }) {
                 log.notice("addressed_joined_verb \(verb, privacy: .public)")
                 aside = earlier
@@ -61,6 +55,25 @@ enum Addressed {
     }
 
     static func belongs(_ fragment: LiveTranscriptDelta, to offsetMs: Int) -> Bool { fragment.startMs < offsetMs + settleMs }
+
+    /// Where the request starts among `before`: after the last pause, or after Live last spoke.
+    private static func cut(_ before: [LiveTranscriptDelta], liveSpoke: [Int]) -> Int {
+        guard let last = before.last else { return Int.min }
+        var cut = Int.min
+        if let spoke = liveSpoke.filter({ $0 <= last.startMs }).max(), let first = before.first(where: { $0.endMs > spoke }) {
+            cut = first.startMs
+        }
+        for (earlier, later) in zip(before, before.dropFirst()) where later.startMs - earlier.endMs >= pauseMs {
+            cut = max(cut, later.startMs)
+        }
+        return cut
+    }
+
+    /// When the request's first fragment started: a yes in it was said no earlier than this.
+    static func requestStart(_ before: [LiveTranscriptDelta], liveSpoke: [Int]) -> Int? {
+        let cut = cut(before, liveSpoke: liveSpoke)
+        return before.first { $0.startMs >= cut }?.startMs
+    }
 }
 
 struct VoiceRequest {

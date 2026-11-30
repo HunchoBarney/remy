@@ -82,6 +82,8 @@ final class Voice {
     private var wakeRevision = 0
     /// What Live heard since the last delegation, and where each of Live's own words ended.
     private var heard: [LiveTranscriptDelta] = []
+    /// The consent questions open when each fragment in `heard` arrived, by its start.
+    private var openWhenHeard: [Int: Set<String>] = [:]
     private var spoke: [Int] = []
     private var speech: [Range<Int>] = []
     private var captureStart: TimeInterval?
@@ -365,6 +367,7 @@ final class Voice {
         wokeAt = moment
         retriedStart = false
         heard = []
+        openWhenHeard = [:]
         spoke = []
         speech = []
         resetRequests()
@@ -517,6 +520,7 @@ final class Voice {
             }
             if !consumed {
                 heard.append(delta)
+                openWhenHeard[delta.startMs] = LocalConsent.shared.openTokens
                 ambient = true
                 if let session, Self.dismisses(heard.map(\.text).joined()) {
                     Self.log.notice("live_dismissed")
@@ -537,15 +541,17 @@ final class Voice {
         case .delegation(let delegation):
             lastActivity = now
             working.insert(delegation.id)
-            LocalConsent.shared.speechBegan(run: delegation.id)
+            let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
+            let start = Addressed.requestStart(mine, liveSpoke: spoke)
+            LocalConsent.shared.speechBegan(run: delegation.id, openAtStart: start.map { openWhenHeard[$0] ?? [] })
             let relayed = microphone.relay.stats
             record(turns.delegated(delegation, at: now, speechEnded: relayed.spoken > 0 ? now - relayed.quiet : nil))
             onState?(.thinking)
             if let wokeAt { Self.log.notice("live_delegated after=\(self.since(wokeAt), privacy: .public)s") }
-            let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
             let readyAt = ContinuousClock.now + .milliseconds(Int(Self.trailing * 1000))
             requests.append(VoiceRequest(id: delegation.id, offsetMs: delegation.offsetMs, fragments: mine, spokenThrough: spoke, readyAt: readyAt))
             heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
+            openWhenHeard = openWhenHeard.filter { start, _ in heard.contains { $0.startMs == start } }
             spoke.removeAll { $0 <= delegation.offsetMs }
             dispatchEarly(delegation.id)
             Task { [weak self] in
@@ -634,6 +640,7 @@ final class Voice {
         gated = false
         resetRequests()
         heard = []
+        openWhenHeard = [:]
         spoke = []
         speech = []
         captureStart = nil

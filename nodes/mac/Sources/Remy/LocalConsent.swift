@@ -97,8 +97,14 @@ final class LocalConsent {
 
     /// Live handed over spoken request `run`: the questions open now are the only ones its words can answer, whenever
     /// they are dispatched (a yes waits for its final transcript).
-    func speechBegan(run: String) {
-        if !openWhenSpoken.contains(where: { $0.run == run }) { openWhenSpoken = (openWhenSpoken + [(run, Set(open.keys))]).suffix(16) }
+    /// The questions open right now, for a request whose speech is starting.
+    var openTokens: Set<String> { Set(open.keys) }
+
+    /// `openAtStart`: the questions open when the request's first words were heard, which a delegation arrives after;
+    /// a question asked in between can't be answered by those words.
+    func speechBegan(run: String, openAtStart: Set<String>? = nil) {
+        let tokens = openAtStart.map { $0.intersection(open.keys) } ?? Set(open.keys)
+        if !openWhenSpoken.contains(where: { $0.run == run }) { openWhenSpoken = (openWhenSpoken + [(run, tokens)]).suffix(16) }
     }
 
     func stageSpeech(_ text: String, run: String) {

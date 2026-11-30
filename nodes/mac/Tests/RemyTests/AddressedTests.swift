@@ -54,6 +54,10 @@ struct AddressedTests {
             let contraction = heard([(refusal, 0, 400), (" minimize", 500, 900), (" Safari", 1200, 1600)])
             #expect(Addressed.split(contraction, offsetMs: 2000, liveSpoke: [1000]).request == "Safari", "any n't refusal: \(refusal)")
         }
+        let far = heard([("don't for any reason", 0, 600), (" minimize", 700, 1000), (" Safari", 1200, 1600)])
+        #expect(Addressed.split(far, offsetMs: 2000, liveSpoke: [1000]).request == "Safari", "a refusal anywhere in the clause")
+        let earlier = heard([("No. Okay", 0, 600), (" minimize", 700, 1000), (" Safari", 1200, 1600)])
+        #expect(Addressed.split(earlier, offsetMs: 2000, liveSpoke: [1000]).request == "minimize Safari", "a refusal in an earlier sentence doesn't count")
         let quit = heard([("I said", 0, 500), (" quit", 600, 900), (" Safari", 1200, 1600)])
         #expect(Addressed.split(quit, offsetMs: 2000, liveSpoke: [1000]).request == "Safari", "room speech never supplies a quit")
     }
@@ -61,6 +65,15 @@ struct AddressedTests {
     @Test func aRequestAcrossAShortPauseStaysWholeAndLaterSpeechWaits() {
         let request = heard([("Open Safari", 0, 900), (" and search for flights to Denver", 2600, 4800), (" mom, one sec", 5600, 6400)])
         #expect(Addressed.split(request, offsetMs: 5200, liveSpoke: [9000]) == ("Open Safari and search for flights to Denver", ""))
+    }
+
+    @Test func theRequestStartsAtItsFirstFragmentAfterTheCut() {
+        let room = heard([("we should get going", 0, 900), (" yes", 6000, 6300)])
+        #expect(Addressed.requestStart(room, liveSpoke: []) == 6000, "after a pause")
+        let spoken = heard([("uh huh", 0, 300), (" yes", 1500, 1800)])
+        #expect(Addressed.requestStart(spoken, liveSpoke: [1000]) == 1500, "after Live spoke")
+        #expect(Addressed.requestStart(heard([("yes", 200, 400)]), liveSpoke: []) == 200)
+        #expect(Addressed.requestStart([], liveSpoke: []) == nil)
     }
 
     @Test func nothingLeftAfterTheCutKeepsEverything() {
