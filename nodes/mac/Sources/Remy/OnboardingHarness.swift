@@ -35,7 +35,7 @@ enum OnboardingHarness {
             } else if arguments.contains("--resume-only") {
                 try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
                 saveShots([("resume-prompt", resumePrompt(account: "Karanvir Kang"), false), ("resume-prompt-no-account", resumePrompt(account: nil), false),
-                           ("resume-prompt-long-account", resumePrompt(account: "karanvir.kang.longest.possible.address@a-very-long-company-domain.io"), false)], to: out)
+                           ("resume-prompt-long-account", resumePrompt(account: "karanvir.kang.longest.address@a-very-long-company-domain.io"), false)], to: out)
             } else {
                 shots(to: out, recoveryOnly: arguments.contains("--recovery-only"))
             }
