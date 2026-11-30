@@ -148,7 +148,7 @@ final class ResumeOffers {
     }
 }
 
-/// The offer: which app he's signed in to, his own words, and two buttons.
+/// The offer: Remy's mark, which app he's signed in to, his own words, and two buttons in Home's style.
 struct ResumePrompt: View {
     static let width: CGFloat = 360
 
@@ -156,6 +156,8 @@ struct ResumePrompt: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            RemyBrand()
+                .padding(.bottom, 4)
             if let offer = offers.current {
                 Text("You're signed in to \(offer.name)")
                     .font(.system(size: 15, weight: .semibold))
@@ -174,9 +176,10 @@ struct ResumePrompt: View {
                     .font(.system(size: 13))
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
-                    .padding(8)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .accessibilityLabel("The request: \(offer.request)")
             }
             if let note = offers.note {
@@ -186,22 +189,62 @@ struct ResumePrompt: View {
                 Spacer()
                 if let offer = offers.current {
                     Button("Not now") { offers.answer(offer: offer.id, finish: false) }
+                        .buttonStyle(RemyButtonStyle(primary: false))
                         .keyboardShortcut(.cancelAction)
                     Button("Finish it") {}
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(RemyButtonStyle(primary: true))
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                         .overlay(PhysicalConsentButton(title: "Finish it") { offers.answer(offer: offer.id, finish: true, event: $0) }.id(offer.id))
                 } else {
-                    Button("OK") { offers.dismissNote() }.keyboardShortcut(.defaultAction)
+                    Button("OK") { offers.dismissNote() }
+                        .buttonStyle(RemyButtonStyle(primary: true))
+                        .keyboardShortcut(.defaultAction)
                 }
             }
-            .controlSize(.large)
             .padding(.top, 4)
         }
         .padding(.horizontal, 22)
         .padding(.top, 30)
         .padding(.bottom, 20)
         .frame(width: Self.width, alignment: .leading)
+    }
+}
+
+/// Home's two buttons in SwiftUI: the raised ink pill for the main action (.btn-raised) and the quiet white pill
+/// beside it (.btn-pill), each turned round in dark mode as Home does.
+struct RemyButtonStyle: ButtonStyle {
+    let primary: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        let dark = scheme == .dark
+        configuration.label
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(primary ? (dark ? Color(white: 0.08) : .white) : Color.primary)
+            .padding(.horizontal, 14)
+            .frame(height: 30)
+            .background(fill(dark: dark), in: Capsule())
+            .overlay(Capsule().strokeBorder(edge(dark: dark), lineWidth: 1))
+            .overlay(alignment: .top) {
+                if primary { Capsule().stroke(Color.white.opacity(dark ? 0.9 : 0.22), lineWidth: 1).mask(alignment: .top) { Rectangle().frame(height: 1.5) } }
+            }
+            .shadow(color: primary ? .black.opacity(dark ? 0.5 : 0.25) : Color(red: 30 / 255, green: 50 / 255, blue: 80 / 255).opacity(dark ? 0 : 0.15), radius: 5, y: 3)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+    }
+
+    private func fill(dark: Bool) -> AnyShapeStyle {
+        if primary {
+            return dark
+                ? AnyShapeStyle(LinearGradient(colors: [.white, Color(red: 0xDC / 255, green: 0xDC / 255, blue: 0xE2 / 255)], startPoint: .top, endPoint: .bottom))
+                : AnyShapeStyle(LinearGradient(stops: [.init(color: Color(red: 0x3A / 255, green: 0x3A / 255, blue: 0x40 / 255), location: 0),
+                                                       .init(color: Color(red: 0x14 / 255, green: 0x14 / 255, blue: 0x16 / 255), location: 0.6)], startPoint: .top, endPoint: .bottom))
+        }
+        return AnyShapeStyle(dark ? Color.white.opacity(0.08) : .white)
+    }
+
+    private func edge(dark: Bool) -> Color {
+        if primary { return dark ? .black.opacity(0.6) : Color(red: 0x0B / 255, green: 0x0B / 255, blue: 0x0C / 255) }
+        return dark ? .white.opacity(0.1) : Color(red: 0xEC / 255, green: 0xEE / 255, blue: 0xF2 / 255)
     }
 }
