@@ -260,6 +260,10 @@ test("KAR-381: a run that looks stuck is told once to change route, and again on
   call();
   stuck = "Repeating typing without getting anywhere, trying another way";
   assert.match(call().at(-1)!, /Repeating typing/);
+  stuck = undefined;
+  call();
+  stuck = "Repeating typing without getting anywhere, trying another way";
+  assert.match(call().at(-1)!, /Repeating typing/, "the same stuck reason again is a new spell");
   assert.match(stuckNote("x"), /the one step that's his/);
 });
 

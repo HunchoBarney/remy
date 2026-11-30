@@ -91,8 +91,9 @@ export function steering(stuck: () => string | undefined) {
   return (args: Parameters<typeof cacheable>[0]) => {
     const data = cacheable(args);
     const now = stuck();
-    if (!now || now === steered) return data;
+    if (now === steered) return data;
     steered = now;
+    if (!now) return data;
     return { ...data, input: [...data.input, system(stuckNote(now))] };
   };
 }
