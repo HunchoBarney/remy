@@ -47,6 +47,22 @@ final class ResumeOffersTests: XCTestCase {
         XCTAssertNil(offers.current)
     }
 
+    func testAClearedOrOverlongOfferIsNeverShown() {
+        let offers = ResumeOffers(isHardwareTap: { _ in true })
+        offers.presents = false
+        offers.fromBrain(offer)
+        XCTAssertTrue(offers.fromBrain(["type": "resume.cleared", "offer": "o1"]))
+        XCTAssertNil(offers.current, "a deleted request takes its prompt down")
+        var long = offer
+        long["request"] = String(repeating: "x", count: ResumeOffers.maxRequest + 1)
+        offers.fromBrain(long)
+        XCTAssertNil(offers.current, "the prompt only offers what it can show in full")
+        var named = offer
+        named["account"] = "Karanvir Kang"
+        offers.fromBrain(named)
+        XCTAssertEqual(offers.current?.account, "Karanvir Kang")
+    }
+
     func testProgrammaticButtonActivationCannotFinish() {
         _ = NSApplication.shared
         let button = DeviceJoinAllowButton(frame: .zero)

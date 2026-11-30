@@ -32,11 +32,25 @@ enum OnboardingHarness {
                     "expires_at": Date().addingTimeInterval(60).timeIntervalSince1970 * 1000])
                 try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
                 saveShots([("remote-approval", AnyView(RemoteConfirmPrompt(confirmations: confirmations)), false)], to: out)
+            } else if arguments.contains("--resume-only") {
+                try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+                saveShots([("resume-prompt", resumePrompt(account: "Karanvir Kang"), false), ("resume-prompt-no-account", resumePrompt(account: nil), false)], to: out)
             } else {
                 shots(to: out, recoveryOnly: arguments.contains("--recovery-only"))
             }
         }
         exit(0)
+    }
+
+    /// A finished sign-in's Finish it prompt, with a long two-line request so the whole of it shows.
+    private static func resumePrompt(account: String?) -> AnyView {
+        let offers = ResumeOffers()
+        offers.presents = false
+        var offer: [String: Any] = ["type": "resume", "offer": "o1", "app": "notion", "name": "Notion",
+            "request": "Read my Notion pages from this week, pull out every decision we made about the Remy launch,\nthen put them in one list with who owns each and the date it's due", "expires_at": Date.distantFuture.timeIntervalSince1970 * 1000]
+        if let account { offer["account"] = account }
+        offers.fromBrain(offer)
+        return AnyView(ResumePrompt(offers: offers))
     }
 
     private static let defaults = UserDefaults(suiteName: "remy.onboarding.harness.\(UUID().uuidString)")!
@@ -161,6 +175,7 @@ enum OnboardingHarness {
             ("12d-devices-iphone", first(onboarding(7) { devices($0) }), true),
             ("12e-devices-computer", first(onboarding(7) { devices($0, select: .computer) }), true),
             ("12f0-join-prompt", { let joins = DeviceJoins(); joins.presents = false; joins.fromBrain(["type": "devices.join", "join": "j1", "device": ["id": "pc", "kind": "windows", "name": "Karanvir's PC", "fingerprint": "EDRC-YZAU-6KT4-OQPD"], "expires_at": Date.distantFuture.timeIntervalSince1970 * 1000]); return AnyView(JoinPrompt(joins: joins)) }(), false),
+            ("12f1-resume-prompt", resumePrompt(account: "Karanvir Kang"), false),
             ("12f-devices-joined", first(onboarding(7) { devices($0, joined: [("ios", "Karanvir's iPhone"), ("windows", "Karanvir's PC")]) }), true),
             ("12g-devices-no-tv", first(onboarding(7) { devices($0, tv: false, select: .computer) }), true),
             ("12h-devices-unavailable", first(onboarding(7) { devices($0, error: "unavailable") }), true),

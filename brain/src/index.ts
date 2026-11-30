@@ -297,11 +297,11 @@ const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
 const DRAFTS_AT_ONCE = 10;
 /** A request waiting on an app's sign-in, and the connection it came from. */
-interface Resume { slug: string; request: string; conn: string; at: number; offer?: string; name?: string }
+interface Resume { slug: string; request: string; conn: string; turn: string; at: number; offer?: string; name?: string; account?: string }
 /** A sign-in that lands later than this offers nothing: he has likely moved on. */
 const RESUME_MS = 15 * 60 * 1000;
 /** Requests longer than this aren't kept to finish, and a home keeps at most this many at once. */
-const RESUME_CHARS = 1000;
+const RESUME_CHARS = 280;
 const RESUMES = 10;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
 const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get"];
@@ -925,8 +925,9 @@ export class Home extends DurableObject<Env> {
       if (!ws || ws.readyState !== WebSocket.OPEN) { this.resumes.delete(key); continue; }
       resume.offer = crypto.randomUUID();
       resume.name = app.name;
+      resume.account = app.account;
       console.log(JSON.stringify({ event: "apps_resume_offered", app: resume.slug }));
-      ws.send(JSON.stringify({ type: "resume", offer: resume.offer, app: app.slug, name: app.name, request: resume.request, expires_at: resume.at + RESUME_MS }));
+      ws.send(JSON.stringify({ type: "resume", offer: resume.offer, app: app.slug, name: app.name, ...(app.account ? { account: app.account } : {}), request: resume.request, expires_at: resume.at + RESUME_MS }));
     }
   }
 
@@ -958,12 +959,12 @@ export class Home extends DurableObject<Env> {
       || (this.pendingNode === node && (this.pending !== undefined || this.pendingAction !== undefined || this.pendingConfirm !== undefined));
     if (busy) {
       fail("Answer what Remy's waiting on first, then tap Finish it.");
-      return void ws.send(JSON.stringify({ type: "resume", offer, app: resume.slug, name: resume.name, request: resume.request, expires_at: resume.at + RESUME_MS }));
+      return void ws.send(JSON.stringify({ type: "resume", offer, app: resume.slug, name: resume.name, ...(resume.account ? { account: resume.account } : {}), request: resume.request, expires_at: resume.at + RESUME_MS }));
     }
     this.resumes.delete(key);
     ws.send(JSON.stringify({ type: "ok", id }));
     console.log(JSON.stringify({ event: "apps_resumed", app: resume.slug }));
-    await this.answer(ws, id, resume.request, [], "typed");
+    await this.answer(ws, id, resume.request, [], "typed", undefined, "", false, undefined, undefined, true);
   }
 
   /** Only the Worker reaches a home, after it has checked the connection. */
@@ -2469,8 +2470,12 @@ export class Home extends DurableObject<Env> {
   private async forgetTurns(removed: { turns: { id: string; at: number; who: string; text: string }[]; exchanges: string[] }, home: string | undefined, ws?: WebSocket): Promise<void> {
     if (!removed.turns.length) return;
     this.deletions++;
-    const gone = new Set(removed.turns.filter((turn) => turn.who === "you").map((turn) => turn.text));
-    for (const [key, resume] of this.resumes) if (gone.has(resume.request)) this.resumes.delete(key);
+    const gone = new Set(removed.turns.map((turn) => turn.id));
+    for (const [key, resume] of this.resumes) {
+      if (!gone.has(resume.turn)) continue;
+      this.resumes.delete(key);
+      if (resume.offer) this.socketOf(resume.conn)?.send(JSON.stringify({ type: "resume.cleared", offer: resume.offer }));
+    }
     this.quick.drop(removed.turns.filter((turn) => turn.who === "you").map((turn) => turn.text));
     if (removed.exchanges.length) this.memoryFor(home).unlearn(removed.exchanges);
     await this.ctx.storage.delete(["history", "historyAt"]);
@@ -3356,7 +3361,7 @@ export class Home extends DurableObject<Env> {
 
   /** Answers one request; says how it ended, or nothing when a newer request replaced it or it steered the runs going. */
   private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed", lookingAt?: unknown, aside = "", speechTrusted = false,
-    devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
+    devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, fresh = false): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
     const started = Date.now();
     const requester = ws;
     if (attached(ws).registered === "ios") ws = this.outliving(ws);
@@ -3364,7 +3369,8 @@ export class Home extends DurableObject<Env> {
     const from = attached(ws).conn;
     /** Whether the question waiting for a yes was asked of this install; another device's yes or no never touches it. */
     const { node: install, registered } = attached(ws);
-    let mine = this.pendingNode === install;
+    /** A fresh request (a finished sign-in's Finish it) never reads, answers or clears a question waiting on this install. */
+    let mine = !fresh && this.pendingNode === install;
     const owned = [...this.runs.values()].filter((run) => run.from === from || (registered === "ios" && install !== undefined && run.node === install));
     const archive = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
     const archiveAnswer = archive || owned.some((run) => run.archive) ? archiveReply(text) ?? (archive && affirmative(text) ? "clarify" : undefined) : undefined;
@@ -3413,7 +3419,7 @@ export class Home extends DurableObject<Env> {
       return void await this.say(ws, id, text, undefined, CONTESTED_YES);
     }
     let carried: { label: string; slot: number } | undefined;
-    if (concurrent) {
+    if (concurrent && !fresh) {
       const answering = mine && this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
       const steer = approveArchive ? undefined : control(text, [...this.runs.values()], answering);
       if (steer?.kind === "redirect") carried = this.replace(this.runs.get(steer.run)!, ws);
@@ -3431,7 +3437,12 @@ export class Home extends DurableObject<Env> {
       link.close();
       return void await this.say(ws, id, text, via, "Use the confirmation card to approve that action.");
     }
-    mine = this.pendingNode === attached(ws).node;
+    if (fresh && ([...this.runs.values()].some((run) => run.from === from)
+      || (this.pendingNode === attached(ws).node && (this.pending !== undefined || this.pendingAction !== undefined || this.pendingConfirm !== undefined)))) {
+      link.close();
+      return void await this.say(ws, id, text, via, "Something else is waiting on you now, so I didn't start that. Ask me again when you're ready.");
+    }
+    mine = !fresh && this.pendingNode === attached(ws).node;
     const cleanupPending = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
     if (cleanupPending && cleanupPending !== archive && archiveReply(text) === "yes") {
       link.close();
@@ -3726,7 +3737,9 @@ export class Home extends DurableObject<Env> {
       reply = "Okay, I stopped.";
     }
     if (this.runs.get(id) === run) this.runs.delete(id);
-    if (turn.resume && state === "done" && !stopped && !turn.private && from && attachment.kind === "mac") await this.armResume({ slug: turn.resume, request: text, conn: from, at: Date.now() }, attachment.home);
+    if (turn.resume && state === "done" && !stopped && !turn.private && from && attachment.kind === "mac" && this.transcript.get(said.id)) {
+      await this.armResume({ slug: turn.resume, request: text, conn: from, turn: said.id, at: Date.now() }, attachment.home);
+    }
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}, with what its tools reported: ${untrusted(link.device, turn.actions.join("; "))}`));
     const kept = turn.private ? masked(reply) : reply;

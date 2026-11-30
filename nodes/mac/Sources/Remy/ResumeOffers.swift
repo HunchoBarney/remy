@@ -11,11 +11,15 @@ final class ResumeOffers {
     struct Offer: Equatable, Identifiable {
         let id: String
         let name: String
+        /** The signed-in account's name or email, when Composio gave exactly one safe one. */
+        let account: String?
         let request: String
         let expires: Date
     }
 
     static let prefix = "resume"
+    /** The brain keeps no longer request, and the prompt always shows the whole of what Finish it runs. */
+    static let maxRequest = 280
 
     private(set) var offers: [Offer] = []
     var current: Offer? { offers.first }
@@ -64,13 +68,19 @@ final class ResumeOffers {
         switch message["type"] as? String {
         case "resume":
             guard let id = message["offer"] as? String, !id.isEmpty,
-                  let request = message["request"] as? String, !request.isEmpty,
+                  let request = message["request"] as? String, !request.isEmpty, request.count <= Self.maxRequest,
                   let millis = message["expires_at"] as? Double, millis.isFinite else { return true }
             let expires = Date(timeIntervalSince1970: millis / 1000)
             guard expires > now() else { return true }
             let name = message["name"] as? String ?? message["app"] as? String ?? "the app"
             offers.removeAll { $0.id == id }
-            offers.append(Offer(id: id, name: name, request: String(request.prefix(1000)), expires: expires))
+            let account = (message["account"] as? String).flatMap { $0.isEmpty || $0.count > 64 ? nil : $0 }
+            offers.append(Offer(id: id, name: name, account: account, request: request, expires: expires))
+            update()
+            return true
+        case "resume.cleared":
+            guard let id = message["offer"] as? String else { return true }
+            offers.removeAll { $0.id == id }
             update()
             return true
         case "error":
@@ -113,6 +123,7 @@ final class ResumeOffers {
             panel.level = .floating
             panel.isReleasedWhenClosed = false
             panel.contentView = NSHostingView(rootView: ResumePrompt(offers: self))
+            if let size = panel.contentView?.fittingSize { panel.setContentSize(size) }
             panel.center()
             closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: panel, queue: .main) { [weak self, weak panel] _ in
                 MainActor.assumeIsolated {
@@ -122,6 +133,7 @@ final class ResumeOffers {
             }
             window = panel
         }
+        if let window, let size = window.contentView?.fittingSize, size != window.contentLayoutRect.size { window.setContentSize(size) }
         window?.orderFront(nil)
     }
 
@@ -145,12 +157,25 @@ struct ResumePrompt: View {
             if let offer = offers.current {
                 Text("You're signed in to \(offer.name)")
                     .font(.system(size: 15, weight: .semibold))
-                    .lineLimit(1)
-                Text("Finish \u{201C}\(offer.request)\u{201D}?")
+                    .lineLimit(2)
+                if let account = offer.account {
+                    Text("as \(account)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Text("Finish this request?")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                    .lineLimit(4)
+                Text(offer.request)
+                    .font(.system(size: 13))
                     .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                    .accessibilityLabel("The request: \(offer.request)")
             }
             if let note = offers.note {
                 Text(note).font(.system(size: 11)).foregroundStyle(.secondary)
