@@ -116,6 +116,7 @@ final class Voice {
     private static let wakeCheckAfter: TimeInterval = 10
     /// This clock hour's wake-word hits and confirmed wakes.
     private var wakeHour: (start: Date, hits: Int, confirms: Int) = (Date.distantPast, 0, 0)
+    private var earlyLive = EarlyLive()
     /// Wake checks in a row that heard no words at all.
     private var deafChecks = 0
     private var recoveredAt: TimeInterval = 0
@@ -315,9 +316,20 @@ final class Voice {
         guard armed, session == nil else { return }
         Self.log.notice("wake_hit")
         awaitingConfirm = true
-        makeSession().prepare()
+        let session = makeSession()
+        session.prepare()
         let broker = broker
         Task { await broker.warm() }
+        guard !hearsOnMac, earlyLive.allow(at: ProcessInfo.processInfo.systemUptime) else { return }
+        Self.log.notice("live_early_start")
+        start(session)
+        let generation = armLifetime.generation
+        Task { [weak self, weak session] in
+            do { try await Task.sleep(for: .seconds(EarlyLive.unconfirmedFor)) } catch { return }
+            guard let self, let session, self.session === session, self.awaitingConfirm, self.armLifetime.accepts(generation) else { return }
+            Self.log.notice("live_early_unconfirmed")
+            self.dropPrewarm()
+        }
     }
 
     private func dropPrewarm() {
@@ -469,6 +481,7 @@ final class Voice {
             } catch {
                 Self.log.error("live_start_failed \(error.localizedDescription, privacy: .public)")
                 guard let self, self.session === session else { return }
+                if self.awaitingConfirm { return self.dropPrewarm() }
                 guard !self.retriedStart, self.armed, let woke = self.wokeAt else {
                     return self.ended(closing: session, state: .error("Remy's voice couldn't connect. Say “Hey Remy” to try again."))
                 }
@@ -657,6 +670,27 @@ final class Voice {
     private func record(_ turn: [String: Any]?) {
         guard let turn else { return }
         RequestLog.shared.write("turn", turn)
+    }
+
+    /// Starting the billed session at the checker's early hit instead of its
+    /// confirm, about 0.7 s sooner (KAR-396). Off unless `voice.earlyLive` is
+    /// set on this Mac; an unconfirmed early session closes within 2 s, and
+    /// at most 20 start early in an hour. A Mac set to hear exact commands
+    /// itself (voice.onMac) never starts early, even before its speech model
+    /// is ready: its wake waits to see whether the request needs Live at all.
+    struct EarlyLive {
+        static let key = "voice.earlyLive"
+        static let perHour = 20
+        static let unconfirmedFor: TimeInterval = 2
+        private(set) var starts: [TimeInterval] = []
+
+        mutating func allow(at now: TimeInterval, _ defaults: UserDefaults = .standard) -> Bool {
+            guard defaults.bool(forKey: Self.key), !defaults.bool(forKey: StreamingMacTranscript.flag) else { return false }
+            starts.removeAll { now - $0 >= 3600 }
+            guard starts.count < Self.perHour else { return false }
+            starts.append(now)
+            return true
+        }
     }
 
     /// The microphone stopped delivering audio, delivers only exact zeros,

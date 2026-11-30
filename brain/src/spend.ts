@@ -90,6 +90,8 @@ export function caps(env: { BETA_HOME_DAILY_CENTS?: string; BETA_DAILY_CENTS?: s
 export class Spend {
   constructor(private readonly sql: Sql, private readonly billingAccounts: readonly string[] | null = null) {
     sql.exec("CREATE TABLE IF NOT EXISTS spend (home TEXT NOT NULL, day TEXT NOT NULL, cents REAL NOT NULL, PRIMARY KEY (home, day))");
+    sql.exec("CREATE TABLE IF NOT EXISTS spend_events (home TEXT NOT NULL, at INTEGER NOT NULL, cents REAL NOT NULL, PRIMARY KEY (home, at))");
+    sql.exec("CREATE INDEX IF NOT EXISTS spend_events_at ON spend_events (at)");
     sql.exec("CREATE TABLE IF NOT EXISTS calls (home TEXT NOT NULL, day TEXT NOT NULL, service TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (home, day, service))");
     sql.exec("CREATE TABLE IF NOT EXISTS plans (account TEXT PRIMARY KEY, plan TEXT NOT NULL, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS tasks (home TEXT NOT NULL, month TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (home, month))");
@@ -292,9 +294,8 @@ export class Spend {
     const day = utcDay(now);
     const ends = limits.days ? row.ends ?? at + limits.days * DAY : undefined;
     const tasks = Number(this.sql.exec("SELECT count FROM tasks WHERE home = ? AND month = ?", home, month).toArray()[0]?.count ?? 0);
-    const cents = Number((ends
-      ? this.sql.exec("SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE home = ? AND day >= ?", home, utcDay(at))
-      : this.sql.exec("SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE home = ? AND day LIKE ?", home, `${month}-%`)).toArray()[0]?.cents ?? 0);
+    const cents = ends !== undefined ? this.trialSpend(home, at)
+      : Number(this.sql.exec("SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE home = ? AND day LIKE ?", home, `${month}-%`).toArray()[0]?.cents ?? 0);
     const topups = Number((ends
       ? this.sql.exec("SELECT COUNT(*) AS n FROM topups WHERE account = ? AND trial = 1 AND at >= ? AND at < ?", home, at, ends)
       : this.sql.exec("SELECT COUNT(*) AS n FROM topups WHERE account = ? AND trial = 0 AND month = ?", home, month)).toArray()[0]?.n ?? 0);
@@ -309,6 +310,13 @@ export class Spend {
     };
   }
 
+  private trialSpend(home: string, start: number): number {
+    const firstDay = Math.ceil(start / DAY) * DAY;
+    const full = this.sql.exec("SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE home = ? AND day >= ?", home, utcDay(firstDay)).toArray()[0];
+    const partial = this.sql.exec("SELECT COALESCE(SUM(cents), 0) AS cents FROM spend_events WHERE home = ? AND at >= ? AND at < ?", home, start, firstDay).toArray()[0];
+    return Math.max(0, Number(full?.cents ?? 0) + Number(partial?.cents ?? 0));
+  }
+
   /**
    * Charges a model call's cost to today and gives its hold back to the day it was taken, so a call over midnight UTC
    * leaves neither day wrong. `premium`, what its faster tier added over Standard, is spent from today's speed allowance.
@@ -318,13 +326,31 @@ export class Spend {
       this.sql.exec("DELETE FROM speed WHERE day < ?", utcDay(now - KEEP_DAYS * DAY));
       this.sql.exec("INSERT INTO speed (home, day, cents) VALUES (?, ?, ?) ON CONFLICT (home, day) DO UPDATE SET cents = cents + excluded.cents", home, utcDay(now), premium);
     }
-    if (utcDay(heldAt) === utcDay(now)) return this.charge(home, cents - hold, now);
-    this.charge(home, cents, now);
-    this.charge(home, -hold, heldAt);
+    if (utcDay(heldAt) === utcDay(now)) {
+      this.chargeDay(home, cents - hold, now);
+    } else {
+      this.chargeDay(home, cents, now);
+      this.chargeDay(home, -hold, heldAt);
+    }
+    if (home !== OWNER && Number.isFinite(hold) && hold > 0) {
+      this.sql.exec("UPDATE spend_events SET cents = cents - ? WHERE home = ? AND at = ?", hold, home, heldAt);
+    }
+    this.chargeEvent(home, cents, now);
   }
 
   /** Adds what one call cost to the home's day; a negative amount gives back what a hold took beyond it. */
   charge(home: string, cents: number, now = Date.now()): void {
+    this.chargeDay(home, cents, now);
+    this.chargeEvent(home, cents, now);
+  }
+
+  private chargeEvent(home: string, cents: number, at: number): void {
+    if (home === OWNER || !Number.isFinite(cents) || cents === 0) return;
+    this.sql.exec("DELETE FROM spend_events WHERE at < ?", at - KEEP_DAYS * DAY);
+    this.sql.exec("INSERT INTO spend_events (home, at, cents) VALUES (?, ?, ?) ON CONFLICT (home, at) DO UPDATE SET cents = cents + excluded.cents", home, at, cents);
+  }
+
+  private chargeDay(home: string, cents: number, now: number): void {
     if (!Number.isFinite(cents) || cents === 0) return;
     this.sql.exec("DELETE FROM spend WHERE day < ?", utcDay(now - KEEP_DAYS * DAY));
     this.sql.exec("INSERT INTO spend (home, day, cents) VALUES (?, ?, ?) ON CONFLICT (home, day) DO UPDATE SET cents = cents + excluded.cents", home, utcDay(now), cents);

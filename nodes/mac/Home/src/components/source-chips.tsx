@@ -18,7 +18,7 @@ export function sourceLinks(sources: Source[] | undefined): { href: string; site
 }
 
 /** Where an answer's web facts came from: one chip per page, and when Remy read them. */
-export function SourceChips({ sources, className }: { sources: Source[] | undefined; className?: string }) {
+export function SourceChips({ sources, className, checked: showChecked = true }: { sources: Source[] | undefined; className?: string; checked?: boolean }) {
   const links = sourceLinks(sources)
   if (!links.length) return null
   const checked = links.map((link) => link.checked_at).filter((at): at is number => typeof at === "number")
@@ -31,7 +31,7 @@ export function SourceChips({ sources, className }: { sources: Source[] | undefi
           <span className="truncate">{site}</span><ArrowUpRight className="size-3 shrink-0 text-muted-foreground" aria-hidden />
         </a>
       ))}
-      {at !== undefined && <span className="text-meta text-faint tabular">Checked {day === "Today" ? clock(at) : day}</span>}
+      {showChecked && at !== undefined && <span className="text-meta text-faint tabular">Checked {day === "Today" ? clock(at) : day}</span>}
     </div>
   )
 }

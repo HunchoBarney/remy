@@ -8,7 +8,7 @@ import { untrusted, UNTRUSTED_GUIDE } from "./untrusted.ts";
 import type { Memory } from "./memory.ts";
 import { confirmedPlayback, findTrack, trackURI, type SpotifyEnv } from "./spotify.ts";
 import { MEMORY_GUIDE, memoryTools } from "./tools/memory.ts";
-import { WEB_SEARCH_GUIDE, webSearch } from "./tools/web-search.ts";
+import { ERRAND_GUIDE, WEB_SEARCH_GUIDE, webSearch } from "./tools/web-search.ts";
 import { calendarTool } from "./tools/calendar.ts";
 import { mailTool } from "./tools/mail.ts";
 import { messagesTool } from "./tools/messages.ts";
@@ -68,6 +68,7 @@ export interface NodeLink {
   tools: NodeTool[];
   /** Whether the node can take screenshots (Screen Recording is allowed). */
   screen: boolean;
+  windowLayout?: boolean;
   /** Whether the node drives the owner's iPhone through iPhone Mirroring (his flag on, and his home only). */
   phone?: boolean;
   /** Whether the node drives the owner's Fire TV over adb (his flag on, and his home only). */
@@ -404,12 +405,12 @@ export function clock(now: Date, timeZone: string): string {
   return `It is ${now.toLocaleString("en-US", { timeZone, dateStyle: "full", timeStyle: "short" })} (${timeZone}).`;
 }
 
-export function instructions(screen: boolean): string {
+export function instructions(screen: boolean, windowLayout = false): string {
   return `You are Remy, a hands-free personal agent. Reply aloud in one short, natural sentence (two for a plan), without markdown, lists or URLs.
 
 Direct tools first. When a direct action completes the request, use final: true, including on the last action of a sequence. Its successful report is the reply; don't look again or add another reply. Leave final off on earlier steps. If a direct action fails or is unconfirmed, use its report to recover.
 - Use open for an app or URL. For a browser search, use the named site's search URL (or https://www.google.com/search?q=...). Open in front when showing it to him; use background: true when it's only a means to the task. Pass the app's exact name from the open-app list ("Cappie" can mean Capy); ask once if there are multiple plausible names.
-- Use window for supported layout actions, not list_windows, get_window_state, run_steps or the green button. "Open Safari and put it on the left half" is one window call: app: Safari, action: left, open_first: true, final: true. Tile and fill a window, go full screen, move to display 2 (second monitor), show_app (bring to front), or place two named apps side by side. Omit app for the front window. For quit use the exact app name; ask if the tool gives alternatives. Use desktop to switch Spaces, not to move windows between them.
+- Use window for supported layout actions, not list_windows, get_window_state, run_steps or the green button. "Open Safari and put it on the left half" is one window call: app: Safari, action: left, open_first: true, final: true. Tile and fill a window, go full screen, move to display 2 (second monitor), or show_app (bring to front).${windowLayout ? " Use side_by_side to place two named apps together." : ""} Omit app for the front window. For quit use the exact app name; ask if the tool gives alternatives. Use desktop to switch Spaces, not to move windows between them.
 - "Show my desktops/all windows" is window's mission_control; use close_mission_control, never Escape or an app click, to leave it. App screenshots don't show Mission Control, and an app isn't visible while it covers the screen.
 - Use spotify_play directly for an exact song; it starts Spotify if needed. For "open Spotify and play X" explicitly in front, open first without final, then spotify_play with final. Use web_search for an exact Spotify track URL only for a specific version or if direct playback fails to confirm. media controls Spotify or Music, not browser videos.
 - Use the direct tools for scrolling (scroll_page with until to find text), settings, notes, clipboard (read only when asked), calendar, reminders, mail, messages and named shortcuts. Don't use the screen for what they cover.
@@ -485,15 +486,18 @@ function stableSchema(schema: unknown): unknown {
 const compareToolNames = (a: Tool, b: Tool) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 
 export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string, memory: Memory, apps?: Apps, plans?: Plans, cleanup?: Cleanup): Agent {
+  const windowLayout = turn.node.windowLayout === true;
   const report = (result: NodeResult) => result.ok
     ? untrusted(turn.node.device, turn.text(result))
     : `Failed: ${untrusted(turn.node.device, result.error ?? "unknown error")}`;
+  const directReport = (result: NodeResult, final: unknown) => {
+    if (final === true && result.ok) turn.finalText = spoken(turn.text(result));
+    return report(result);
+  };
   const call = (name: string, args: Record<string, unknown>, step: string) => turn.call(name, args, step).then(report);
   const direct: Direct = async (name, args, step) => {
     const { final, ...rest } = args;
-    const result = await turn.call(name, rest, step);
-    if (final === true && result.ok) turn.finalText = spoken(turn.text(result));
-    return report(result);
+    return directReport(await turn.call(name, rest, step), final);
   };
 
   let answered: string | undefined;
@@ -561,11 +565,11 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     }),
     tool({
       name: "window",
-      description: "Direct Mac window control; no screen reads or clicks for these actions. Tile left/right/top/bottom, fill, center, move/resize (points from display top-left), display (another monitor), full_screen/exit_full_screen, side_by_side (two apps), minimize/restore, close, hide/quit/show app, switch desktop (Space), or open/close Mission Control. The report says what happened and if Mission Control covers it.",
+      description: `Direct Mac window control; no screen reads or clicks for these actions. Tile left/right/top/bottom, fill, center, move/resize (points from display top-left), display (another monitor), full_screen/exit_full_screen, ${windowLayout ? "side_by_side (two apps), " : ""}minimize/restore, close, hide/quit/show app, switch desktop (Space), or open/close Mission Control. The report says what happened and if Mission Control covers it.`,
       parameters: object({
-        action: { type: "string", enum: ["left", "right", "top", "bottom", "fill", "center", "move", "resize", "display", "full_screen", "exit_full_screen", "side_by_side", "minimize", "restore", "close", "hide_app", "quit_app", "show_app", "desktop", "mission_control", "close_mission_control"] },
-        app: { type: "string", description: "Named app, or omit for the front window. For side_by_side, the app on the left." },
-        other_app: { type: "string", description: "For side_by_side: the app on the right, on the left app's display." },
+        action: { type: "string", enum: ["left", "right", "top", "bottom", "fill", "center", "move", "resize", "display", "full_screen", "exit_full_screen", ...(windowLayout ? ["side_by_side"] : []), "minimize", "restore", "close", "hide_app", "quit_app", "show_app", "desktop", "mission_control", "close_mission_control"] },
+        app: { type: "string", description: "Named app, or omit for the front window." + (windowLayout ? " For side_by_side, the app on the left." : "") },
+        ...(windowLayout ? { other_app: { type: "string", description: "For side_by_side: the app on the right, on the left app's display." } } : {}),
         open_first: { type: "boolean", description: "Open the named app before tiling, filling, centering, moving, resizing, changing display, or going full screen." },
         display: { type: "string", description: "For display: \"next\" or a number; 2 is the second monitor." },
         to: { type: "string", description: "For desktop: \"next\", \"previous\", or a desktop number such as \"3\"." },
@@ -573,18 +577,28 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
         final: FINAL,
       }, ["action"]),
       strict: false,
-      execute: async ({ open_first, wait_for_window: _wait, ...args }: any) => {
+      execute: async ({ open_first, wait_for_window: _wait, other_app, ...args }: any) => {
         if (open_first === true && !OPEN_AND_ARRANGE.has(args.action)) return "open_first is for single-window layout actions only.";
         if (args.action === "desktop") return direct("switch_desktop", { to: args.to ?? "next", final: args.final }, `Switching to desktop ${args.to ?? "next"}`);
         if (args.action === "mission_control") return direct("mission_control", { open: true, final: args.final }, "Opening Mission Control");
         if (args.action === "close_mission_control") return direct("mission_control", { open: false, final: args.final }, "Closing Mission Control");
-        if (open_first === true) {
-          if (typeof args.app !== "string" || !args.app.trim()) return "Name the app to open and arrange.";
-          const opened = await turn.call("open_app", { name: args.app }, `Opening ${args.app}`);
-          if (!opened.ok) return report(opened);
-          args.wait_for_window = true;
+        if (typeof args.action === "string" && args.action.toLowerCase() === "side_by_side") {
+          if (!windowLayout) return "This Mac doesn't support that window action. Place the apps left and right separately.";
+          args.action = "side_by_side";
+          args.other_app = other_app;
         }
-        return direct("window", args, `Window: ${args.action}`);
+        const step = `Window: ${args.action}`;
+        if (open_first !== true) return direct("window", args, step);
+        if (typeof args.app !== "string" || !args.app.trim()) return "Name the app to open and arrange.";
+        const opened = await turn.call("open_app", { name: args.app }, `Opening ${args.app}`);
+        if (!opened.ok) return report(opened);
+        if (windowLayout) return direct("window", { ...args, wait_for_window: true }, step);
+        const { final, ...nodeArgs } = args;
+        for (let retry = 0; ; retry++) {
+          const result = await turn.call("window", nodeArgs, step);
+          if (result.ok || retry === 2 || !result.error?.endsWith(" has no window to move.")) return directReport(result, final);
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
       },
     }),
     tool({
@@ -715,7 +729,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
 
   return new Agent({
     name: "Remy",
-    instructions: [instructions(turn.node.screen && !turn.screenless), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
+    instructions: [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },

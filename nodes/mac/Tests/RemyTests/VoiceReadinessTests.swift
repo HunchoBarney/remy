@@ -18,6 +18,30 @@ struct VoiceReadinessTests {
         #expect(!voice.listenNow())
     }
 
+    @Test func earlyLiveStaysOffUnlessSetAndStartsAtMostTwentyAnHour() {
+        let defaults = UserDefaults(suiteName: "remy.earlyLive.\(UUID().uuidString)")!
+        var early = Voice.EarlyLive()
+        let off = early.allow(at: 0, defaults)
+        #expect(!off)
+        defaults.set(true, forKey: Voice.EarlyLive.key)
+        let hour = (0..<Voice.EarlyLive.perHour).map { early.allow(at: Double($0) * 60, defaults) }
+        #expect(hour.allSatisfy { $0 })
+        let capped = early.allow(at: 1_200, defaults)
+        #expect(!capped)
+        let nextHour = early.allow(at: 3_600, defaults)
+        #expect(nextHour)
+    }
+
+    @Test func earlyLiveNeverStartsOnAMacSetToHearCommandsItself() {
+        let defaults = UserDefaults(suiteName: "remy.earlyLive.onMac.\(UUID().uuidString)")!
+        defaults.set(true, forKey: Voice.EarlyLive.key)
+        defaults.set(true, forKey: StreamingMacTranscript.flag)
+        var early = Voice.EarlyLive()
+        let started = early.allow(at: 0, defaults)
+        #expect(!started)
+        #expect(early.starts.isEmpty)
+    }
+
     @Test func priorSessionCannotRestartTheMicAfterDisarmAndRearm() {
         var lifetime = Voice.ArmLifetime()
         lifetime.start()

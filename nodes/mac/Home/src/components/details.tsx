@@ -4,8 +4,8 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import type { CalEvent, FeedItem, Suggestion, Task } from "@/bridge/types"
-import { clock as timeOf, dayLabel, until } from "@/lib/format"
+import type { CalEvent, Errand, FeedItem, Suggestion, Task, TaskRef } from "@/bridge/types"
+import { clock as timeOf, dayLabel, taskDeadline, until } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { href } from "@/lib/calendar-adapt"
 import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
@@ -243,14 +243,31 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
   )
 }
 
-function TaskDetail({ task, container, open }: { task: Task } & CardProps) {
+function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View) => void } & CardProps) {
   const client = useClient()
-  const { tasks } = useRemyState()
+  const { tasks, features, errands, errors } = useRemyState()
   const list = tasks?.lists.find((l) => l.id === task.list)
   const app = taskApps[list?.source ?? "remy"] ?? list?.source ?? "Tasks"
   const now = clock()
-  const due = task.due === undefined ? undefined : `${dayLabel(task.due, now)}${task.due_all_day ? "" : `, ${timeOf(task.due)}`}`
+  const due = taskDeadline(task.due, task.due_all_day, now)
   const subtasks = task.subtasks ?? []
+  const ref: TaskRef = { id: task.id, title: task.title, notes: task.notes, due: task.due, due_all_day: task.due_all_day }
+  const target = `errand-${task.id}`
+  const helping = `task-help-${task.id}`
+  const looks = !task.done && features.includes("task.errand")
+  const kept = looks ? errands[task.id] : undefined
+  const found = kept && now - kept.checked_at < ERRAND_KEEP ? kept : undefined
+  const answered = Boolean(found && (found.facts.length || found.options.length))
+  const lookUp = () => client.send({ type: "task.errand", task: ref }, target)
+  const [started, setStarted] = useState(false)
+  useEffect(() => {
+    if (looks && !found) lookUp()
+  }, [task.id, looks, Boolean(found)])
+  useEffect(() => {
+    if (errors[helping]) setStarted(false)
+  }, [errors[helping]])
+  const next = answered ? found?.next?.label : undefined
+  const more = Boolean(task.notes || subtasks.length || task.source)
   return (
     <DetailCard
       open={open}
@@ -261,7 +278,9 @@ function TaskDetail({ task, container, open }: { task: Task } & CardProps) {
       title={<span className={cn(task.done && "text-muted-foreground line-through decoration-faint")}>{task.title}</span>}
       footer={
         <>
-          <Button size="sm" className="rounded-full px-3.5" onClick={() => { client.completeTask(task.id, !task.done); if (!task.done) close() }}><Check /> {task.done ? "Mark not done" : "Complete"}</Button>
+          {next && <Button size="sm" className="rounded-full px-3.5" disabled={started} onClick={() => { client.send({ type: "task.help", task: ref, step: true }, helping); setStarted(true) }}>{started ? "On it" : next}</Button>}
+          <Button size="sm" variant={next ? "outline" : "default"} className="rounded-full px-3.5" onClick={() => { client.completeTask(task.id, !task.done); if (!task.done) close() }}><Check /> {task.done ? "Mark not done" : "Complete"}</Button>
+          {!task.done && features.includes("task.help") && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => { client.send({ type: "task.help", task: ref }); close(); go("chat") }}>Ask Remy about this</Button>}
           {task.url && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => client.send({ type: "open", target: task.url! })}>Open in {app} <ArrowUpRight /></Button>}
         </>
       }
@@ -270,7 +289,7 @@ function TaskDetail({ task, container, open }: { task: Task } & CardProps) {
           <>
             {(due || task.priority) && (
               <div className="divide-y">
-                {due && <Fact label="Due"><span className={cn("tabular", !task.done && task.due! < now && "text-coral")}>{due}</span></Fact>}
+                {due && <Fact label="Due"><span className={cn("tabular", !task.done && due.overdue && "text-coral")}>{due.label}</span></Fact>}
                 {task.priority && <Fact label="Priority"><span className="capitalize">{task.priority}</span></Fact>}
               </div>
             )}
@@ -279,6 +298,13 @@ function TaskDetail({ task, container, open }: { task: Task } & CardProps) {
         )
       }
     >
+      {errors[helping] && <div className="mb-4"><InlineError message={errors[helping]} onDismiss={() => client.clearError(helping)} /></div>}
+      {looks && !found && (
+        <div className={cn(more && "mb-5")}>
+          {errors[target] ? <InlineError message={errors[target]} onRetry={lookUp} /> : <TextShimmer as="p" duration={1.6} className="text-body">Looking this up…</TextShimmer>}
+        </div>
+      )}
+      {found && answered && <ErrandAnswer found={found} started={started} className={cn(more && "mb-5")} />}
       {task.notes && <p className="text-body whitespace-pre-wrap text-pretty">{task.notes}</p>}
       {subtasks.length > 0 && (
         <div className={cn(task.notes && "mt-4")}>
@@ -294,8 +320,50 @@ function TaskDetail({ task, container, open }: { task: Task } & CardProps) {
         </div>
       )}
       {task.source && <div className={cn((task.notes || subtasks.length > 0) && "mt-5")}><Conversation messages={[task.source]} /></div>}
-      {!task.notes && !subtasks.length && !task.source && !due && <p className="text-small text-muted-foreground">No details</p>}
+      {!more && !due && !(looks && !found) && !answered && <p className="text-small text-muted-foreground">No details</p>}
     </DetailCard>
+  )
+}
+
+/** The brain keeps a lookup this long; after it, opening the task looks again. */
+const ERRAND_KEEP = 12 * 60 * 60 * 1000
+
+/** What one lookup found for an errand, in place: each fact beside the page that states it, or at most three options to open. */
+function ErrandAnswer({ found, started, className }: { found: Errand; started: boolean; className?: string }) {
+  const client = useClient()
+  const day = dayLabel(found.checked_at)
+  return (
+    <div className={className}>
+      {found.facts.length > 0 && (
+        <dl className="divide-y">
+          {found.facts.map((fact) => (
+            <div key={fact.label} className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-3 py-2.5 first:pt-0">
+              <dt className="pt-px text-small text-muted-foreground">{fact.label}</dt>
+              <dd className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+                <p className="text-body text-pretty">{fact.text}</p>
+                <SourceChips sources={[fact.source]} checked={false} />
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {found.options.length > 0 && (
+        <ol className="divide-y">
+          {found.options.map((option) => (
+            <li key={option.source.url + option.name} className="flex items-center gap-3 py-2.5 first:pt-0">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-body font-medium" title={option.name}>{option.name}</p>
+                <p className="text-small text-muted-foreground text-pretty">{option.why}</p>
+                <SourceChips sources={[option.source]} checked={false} className="mt-1.5" />
+              </div>
+              <span className="shrink-0 text-body tabular">{option.price}</span>
+              <Button size="sm" variant="outline" className="shrink-0 rounded-full px-3" onClick={() => client.send({ type: "open", target: option.source.url })}>Open <ArrowUpRight /></Button>
+            </li>
+          ))}
+        </ol>
+      )}
+      <p className="mt-2 text-meta text-faint tabular">{started ? "Remy is on it, and stops before anything you pay for or submit." : `Checked ${day === "Today" ? timeOf(found.checked_at) : day}`}</p>
+    </div>
   )
 }
 
@@ -385,7 +453,7 @@ export function DetailHost({ container, go }: { container: HTMLElement | null; g
   if (detail.kind === "plan") return <PlanSheet key="plan" paused={detail.id === "paused"} container={container} open={open} />
   if (detail.kind === "task") {
     const t = tasks?.tasks.find((x) => x.id === detail.id)
-    return t ? <TaskDetail key={t.id} task={t} container={container} open={open} /> : null
+    return t ? <TaskDetail key={t.id} task={t} container={container} open={open} go={go} /> : null
   }
   return <EventDetail key={detail.id} id={detail.id} container={container} go={go} open={open} />
 }

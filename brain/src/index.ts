@@ -10,6 +10,7 @@ import { Quick } from "./quick.ts";
 import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { type Catchup, catchup } from "./catchup.ts";
+import { type Errand, type ErrandTask, errand, taskNote, taskRequest } from "./errand.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
 import { cloudLabel, pays, remoteConfirm, remoteYes, remoteYesHome, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
@@ -45,7 +46,7 @@ import { errorClass, isRequestId, type Milestone, recording, RequestStats, type 
 import { REQUEST_RECEIPTS_CAPABILITY, RequestReceipts, isReceiptRun, validReceiptID, type ReceiptOutcome } from "./request-receipts.ts";
 import { checkedRun, goal, windowCheck } from "./done.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
-import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
+import { type Control, control, freeSlot, isHandoff, listed, runLabel, runLimit, type Tier } from "./runs.ts";
 import { builtUndo, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -186,6 +187,8 @@ type Inbound =
   | { type: "suggestion.act"; id: string; suggestion?: string; rule?: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number }
   | { type: "suggestion.feedback"; id: string; suggestion: string; less: "rule" | "kind" | null }
   | { type: "catchup.get"; id: string; suggestion: string }
+  | { type: "task.errand"; id: string; task: WindowTask }
+  | { type: "task.help"; id: string; task: WindowTask; step?: boolean }
   | { type: "suggestions.settings"; id: string; on?: boolean; brief_at?: string; kinds?: Record<string, boolean>; unmute?: string | string[] }
   | { type: "devices.link"; id: string; pc_sign_in?: boolean }
   | { type: "devices.list"; id: string }
@@ -212,12 +215,14 @@ type ScreenMessage =
 /** `node`: the SHA-256 of its install token, which keys its socket (one per install); `conn`: this connection's own id, which a call's result must come back on. */
 /** `kind` and `name`: what its hello said it is (src/devices.ts); `at`: when it connected; `cancels`: it speaks the device protocol (docs/node-protocol.md) and hears `cancel`. */
 /** `registered`: the kind the Directory registered its install as, checked at hello; iPhone-only behaviour (push, a run that outlives its socket) keys on it, never on the hello alone. */
-interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+const WINDOW_LAYOUT_CAPABILITY = "window.layout.v1";
+interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
 /** `from`: the connection that asked; `on`: the other devices' connections it has called; `asking`: one of them holds a call while it asks the person for a yes. */
 interface ReceiptWork { abort: AbortController; conn?: string; node?: string; close?: () => void }
+interface RunBudget { handoff: boolean; steps: number }
 interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
@@ -268,11 +273,12 @@ const OPEN_WINDOW = new Set<string>([
   "history.get", "apps.list", "apps.catalog", "weather.get", "feed.get", "feed.draft", "feed.detail", "feed.mutes", "feed.unmute",
   "quick.pin", "quick.remove", "place.set", "confirm.answer", "memory.list", "memory.learning", "calendar.get", "calendar.show", "tasks.get",
   "suggestions.get", "suggestion.act", "suggestion.feedback", "suggestions.settings", "catchup.get", "devices.list",
+  "task.errand", "task.help",
 ]);
 /** Window messages that add or take away a home's devices: only a socket that proved its device key, whatever DEVICE_KEYS says (L-1). */
 const KEYED_ALWAYS = new Set<string>(["devices.link", "devices.join.answer", "device.remove", "billing.open"]);
 const attached = (ws: WebSocket) => (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
-/** He hands the request to an agent: the Mac then shows the agent cursor while it works. */
+const BACKGROUND_TIER = /\bagents?\b|\bin the background\b/i;
 const HANDOFF = /\bagents?\b|\bin the background\b/i;
 /** Set only by the Worker on a connection it routed: the install token to bill, and the home's name. */
 const BILLING = "x-remy-billing";
@@ -292,7 +298,7 @@ type SavedCleanup = {
   node: string;
   prompt: string;
   action: AppAction;
-  run: { id: string; label: string; slot: number };
+  run: { id: string; label: string; slot: number; budget?: RunBudget };
   confirm: { id: string; at: number; sent: Record<string, unknown> };
   contested: boolean;
 };
@@ -312,8 +318,20 @@ const DRAFTS_AT_ONCE = 10;
 const CATCHUP_KEEP_MS = 30 * 60 * 1000;
 /** At most this many Slack messages go into one catch-up. */
 const CATCHUP_ITEMS = 12;
+/** An errand lookup is reused for this long when he opens the task again, so each task costs one lookup. */
+const ERRAND_KEEP_MS = 12 * 60 * 60 * 1000;
+/** A task as the window sends it: its id, and its words, which are data from his task list and never his request. */
+type WindowTask = { id?: unknown; title?: unknown; notes?: unknown; due?: unknown; due_all_day?: unknown };
+const windowTask = (task: WindowTask | undefined): (ErrandTask & { key: string; id: string }) | undefined => {
+  const id = typeof task?.id === "string" ? task.id.slice(0, 200) : "";
+  const title = typeof task?.title === "string" ? task.title.trim() : "";
+  if (!id || !title) return undefined;
+  const due = typeof task?.due === "number" && Number.isFinite(task.due) ? task.due : undefined;
+  return { id, key: id + "\n" + title, title, ...(typeof task?.notes === "string" && task.notes.trim() ? { notes: task.notes } : {}),
+    ...(due !== undefined ? { due, ...(task?.due_all_day === true ? { due_all_day: true } : {}) } : {}) };
+};
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
-const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get"];
+const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long one proactive check may take before the alarm gives up on it and schedules the next. */
@@ -682,9 +700,11 @@ export class Directory extends DurableObject<Env> {
    * Whether and how a home may make another model call (src/spend.ts admit), holding `hold` cents of its day when it
    * may: `fast` when the person is waiting on it, `handoff` when it's an agent's.
    */
-  async spendCheck(home: string, hold = 0, fast = false, handoff = false): Promise<Admit> {
+  async spendCheck(home: string, hold = 0, fast = false, handoff = false): Promise<Admit & { heldAt?: number }> {
     await this.syncBilling(home);
-    return this.spend.admit(home, caps(this.env), hold, { fast, handoff });
+    const heldAt = Date.now();
+    const admit = this.spend.admit(home, caps(this.env), hold, { fast, handoff }, heldAt);
+    return "refused" in admit ? admit : { ...admit, heldAt };
   }
 
   /** The plan an account's home is on (src/plans.ts); null on the beta's caps. */
@@ -928,6 +948,8 @@ export class Home extends DurableObject<Env> {
   private deletions = 0;
   /** Opened catch-ups by suggestion id, kept in memory only: they quote Slack messages, which never go to storage. */
   private catchups = new Map<string, { at: number; value: Catchup }>();
+  /** Errand lookups still running, by task, so opening a task twice at once costs one lookup. */
+  private errandsLooking = new Map<string, Promise<Errand>>();
   /** The last read of the Gmail inbox, until a bulk change or an undo makes it stale. */
   private inboxScan?: { at: number; scope: InboxScope; scan: Scan };
   /** The paid-service calls this home holds from the Directory for today (`metered`). */
@@ -1031,26 +1053,25 @@ export class Home extends DurableObject<Env> {
    * runs at Standard. Once a paid home's budget is used, its calls run on the light model (LIGHT_MODEL) and big jobs
    * pause: a handoff's first call is refused, and so is the reply whose steps take the request to TASK_STEPS.
    */
-  private budget(home: string | undefined, run?: { waited: () => boolean; handoff: boolean }): Budget | undefined {
+  private budget(home: string | undefined, run?: { waited: () => boolean; progress: RunBudget }): Budget | undefined {
     if (!home) return undefined;
     const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
-    let steps = 0;
     return {
       check: async (hold) => {
         const fast = Boolean(this.env.SERVICE_TIER) && (run?.waited() ?? false);
         if (home === OWNER) return { held: 0, ...(fast ? { tier: this.env.SERVICE_TIER } : {}) };
-        const admitted = (await directory.spendCheck(home, hold, fast && ACCOUNT.test(home), run?.handoff ?? false)) as Admit;
+        const admitted = (await directory.spendCheck(home, hold, fast && ACCOUNT.test(home), run?.progress.handoff ?? false));
         if ("refused" in admitted) return admitted;
-        return { held: admitted.held, ...(admitted.light ? { model: this.env.LIGHT_MODEL || LIGHT_MODEL } : {}), ...(admitted.tier ? { tier: admitted.tier } : {}) };
+        return { held: admitted.held, heldAt: admitted.heldAt, ...(admitted.light ? { model: this.env.LIGHT_MODEL || LIGHT_MODEL } : {}), ...(admitted.tier ? { tier: admitted.tier } : {}) };
       },
       charge: (cents, hold, checkedAt, premium) => {
         const held = home === OWNER ? 0 : hold;
         if (cents || held) this.ctx.waitUntil(directory.spendCharge(home, cents, held, checkedAt, premium));
       },
-      steps: (asked, light) => {
-        steps += asked;
-        return light && steps >= TASK_STEPS ? "plan_big_job" : undefined;
-      },
+      ...(run ? { steps: (asked: number, light: boolean) => {
+        run.progress.steps += asked;
+        return light && run.progress.steps >= TASK_STEPS ? "plan_big_job" : undefined;
+      } } : {}),
     };
   }
 
@@ -1274,6 +1295,7 @@ export class Home extends DurableObject<Env> {
     await (await this.apps(home, false))?.disconnectAll();
     this.memory = undefined;
     this.catchups.clear();
+    this.errandsLooking.clear();
     while (this.memoryWrites.size) await Promise.allSettled([...this.memoryWrites]);
     if (this.env.SUPERMEMORY_API_KEY) await new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.deferMemory(work)).erase();
     await this.ctx.storage.deleteAlarm();
@@ -1503,6 +1525,7 @@ export class Home extends DurableObject<Env> {
         }
         const locationTimeZone = timeZoneOf(message.time_zone);
         const timeZone = message.time_zone ?? "America/Los_Angeles";
+        const capabilities = Array.isArray(message.capabilities) ? message.capabilities : [];
         await this.ctx.storage.put(toolsKey(before.node), message.tools ?? []);
         ws.serializeAttachment({
           ...before,
@@ -1511,7 +1534,8 @@ export class Home extends DurableObject<Env> {
           remoteRequester: message.remote_requester === true,
           pcJoinIssuer: message.pc_join_issuer === true,
           requestReceipts: attached(ws).requestReceipts === true || (this.env.REQUEST_RECEIPTS === "on" && before.keyed === true && Boolean(before.registeredKey)
-            && before.receiptGeneration !== undefined && Array.isArray(message.capabilities) && message.capabilities.includes(REQUEST_RECEIPTS_CAPABILITY)),
+            && before.receiptGeneration !== undefined && capabilities.includes(REQUEST_RECEIPTS_CAPABILITY)),
+          windowLayout: device.kind === "mac" && capabilities.includes(WINDOW_LAYOUT_CAPABILITY),
           timeZone, ...(locationTimeZone ? { locationTimeZone } : {}),
           screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true, tv: message.tv === true, tvPaired: typeof message.tv_paired === "boolean" ? message.tv_paired : undefined,
           ...(typeof message.screens === "object" && message.screens !== null
@@ -1533,7 +1557,7 @@ export class Home extends DurableObject<Env> {
         ws.send(JSON.stringify({ type: "ready" }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         const billing = this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && billingAccounts(this.env).includes(before.home ?? "");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
@@ -1760,6 +1784,8 @@ export class Home extends DurableObject<Env> {
       case "suggestion.feedback":
       case "suggestions.settings":
       case "catchup.get":
+      case "task.errand":
+      case "task.help":
       case "devices.link":
       case "devices.list":
       case "device.remove":
@@ -1775,6 +1801,12 @@ export class Home extends DurableObject<Env> {
         }));
         break;
     }
+  }
+
+  /** A task's lookup while it's fresh: kept in storage for ERRAND_KEEP_MS, so a restart doesn't pay for it again. */
+  private async errandFor(key: string): Promise<Errand | undefined> {
+    const found = (await this.ctx.storage.get<Record<string, Errand>>("errands"))?.[key];
+    return found && Date.now() - found.checked_at < ERRAND_KEEP_MS ? found : undefined;
   }
 
   /** The Home window's requests: the chat transcript, connected apps, the feed, confirms, the Memory page, the calendar and tasks. */
@@ -2301,6 +2333,37 @@ export class Home extends DurableObject<Env> {
           new Set(calendars.filter((calendar) => calendar.writable).map((calendar) => calendar.id)));
         this.catchups.set(suggestion.id, { at: now, value });
         return send({ type: "catchup", id: message.id, suggestion: suggestion.id, ...value });
+      }
+      case "task.errand": {
+        const task = windowTask(message.task);
+        if (!task) return send({ type: "error", id: message.id, error: "That task has gone." });
+        if (this.env.WEB_SEARCH_SOURCES !== "on") return send({ type: "error", id: message.id, error: "Remy can't look this up yet." });
+        const kept = await this.errandFor(task.key);
+        if (kept) return send({ type: "errand", id: message.id, task: task.id, ...kept });
+        let looking = this.errandsLooking.get(task.key);
+        if (!looking) {
+          const { install, macPlace, ipPlace, locationTimeZone } = attached(ws);
+          looking = (async () => {
+            const place = requestLocation(macPlace, ipPlace, macPlace || ipPlace ? undefined : await this.ctx.storage.get<Place>("placeSet"), locationTimeZone);
+            const value = await errand(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, task, Date.now(), timeZone, place);
+            const kept = await this.ctx.storage.get<Record<string, Errand>>("errands") ?? {};
+            if (this.wiped) return value;
+            for (const [key, one] of Object.entries(kept)) if (Date.now() - one.checked_at >= ERRAND_KEEP_MS) delete kept[key];
+            await this.ctx.storage.put("errands", { ...kept, [task.key]: value });
+            return value;
+          })().finally(() => this.errandsLooking.delete(task.key));
+          this.errandsLooking.set(task.key, looking);
+        }
+        return send({ type: "errand", id: message.id, task: task.id, ...(await looking) });
+      }
+      case "task.help": {
+        const task = windowTask(message.task);
+        if (!task) return send({ type: "error", id: message.id, error: "That task has gone." });
+        const found = await this.errandFor(task.key);
+        const request = taskRequest(message.step === true, found);
+        if (!request) return send({ type: "error", id: message.id, error: "That lookup has expired. Open the task again." });
+        send({ type: "ok", id: message.id });
+        return void await this.answer(ws, message.id, request, [], "typed", undefined, "", false, undefined, undefined, undefined, taskNote(task, timeZone, found));
       }
       case "suggestion.feedback":
         this.suggestions.feedback(String(message.suggestion ?? ""), message.less ?? null);
@@ -3504,6 +3567,7 @@ export class Home extends DurableObject<Env> {
       stuck: () => stuck,
       tools: (await this.ctx.storage.get<NodeTool[]>(toolsKey(attachment.node))) ?? [],
       screen: attachment.screen ?? true,
+      windowLayout: attachment.windowLayout === true,
       phone: attachment.phone === true && attachment.home === OWNER,
       tv: attachment.tv === true && tvAllowed(attachment.home === OWNER, this.env.TV),
       tvPaired: attachment.tvPaired,
@@ -3642,7 +3706,7 @@ export class Home extends DurableObject<Env> {
 
   /** Answers one request; says how it ended, or nothing when a newer request replaced it or it steered the runs going. */
   private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed", lookingAt?: unknown, aside = "", speechTrusted = false,
-    devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, work?: ReceiptWork): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
+    devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, work?: ReceiptWork, task?: string): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
     const started = Date.now();
     if (isReceiptRun(id) && (!work || this.receiptWork.get(id) !== work || attached(ws).node !== work.node
       || !this.receiptOpen(id) || work.abort.signal.aborted)) return;
@@ -3751,10 +3815,12 @@ export class Home extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "confirm.cleared", id: archive.id, outcome: "refused" }));
       return void await this.say(ws, id, text, via, "Approve that action on a verified device.");
     }
+    let approvedBudget: RunBudget | undefined;
     if (mine && this.pendingConfirm) {
       const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS;
       const outcome = expired ? "expired" : cleanupPending ? approvedCleanup ? "yes" : "no" : !affirmative(text) ? "no" : unkeyed ? "refused" : "yes";
       const answered = this.pendingConfirm.id;
+      if (outcome === "yes") approvedBudget = this.pendingRun?.budget;
       if (this.pendingRun && isReceiptRun(this.pendingRun.id) && !(resuming && outcome === "yes")) this.clearConfirm();
       else if (cleanupPending) this.clearConfirm(resuming);
       else if (expired || this.pendingConfirm.cloud) this.pending = this.pendingToken = this.pendingAction = undefined;
@@ -3779,8 +3845,9 @@ export class Home extends DurableObject<Env> {
     turn.canDispatch = canDispatch;
     if (work) work.close = link.close;
     turn.openApps = apps;
-    const handoff = HANDOFF.test(text);
-    turn.agent = handoff || others.length > 0;
+    const progress: RunBudget = { handoff: isHandoff(text), steps: 0, ...approvedBudget };
+    const background = BACKGROUND_TIER.test(text);
+    turn.agent = background || others.length > 0;
     for (const other of others) other.turn.agent = true;
     if (unkeyed && affirmative(text)) console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", kind: attached(ws).kind ?? "mac" }));
     turn.pending = mine && !unkeyed ? this.pending : undefined;
@@ -3878,9 +3945,9 @@ export class Home extends DurableObject<Env> {
       },
     };
     const plan = await this.plan(attachment.home);
-    const waited = () => !handoff && [...this.runs.values()].filter((other) => !HANDOFF.test(other.request)).at(-1) === run;
+    const waited = () => !background && [...this.runs.values()].filter((other) => !BACKGROUND_TIER.test(other.request)).at(-1) === run;
     let cents = 0;
-    const budget = this.budget(attachment.home, { waited, handoff });
+    const budget = this.budget(attachment.home, { waited, progress });
     const callBudget: Budget | undefined = budget && {
       ...budget,
       charge: (spent, hold, checkedAt, premium) => {
@@ -3893,7 +3960,7 @@ export class Home extends DurableObject<Env> {
     const weatherPlace = turn.location && "lat" in turn.location ? turn.location : undefined;
     const weatherZone = weatherPlace?.tz ?? timeZone;
     const forecast = weatherPlace && WEATHER.test(text) ? this.weather.get(weatherPlace, weatherZone).then(({ forecast }) => forecast) : undefined;
-    const lane = !approvedCleanup && !turn.pending && !handoff && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
+    const lane = !approvedCleanup && !turn.pending && !background && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
     let simple: string | undefined;
     if (lane === "weather") {
       const weather = await forecast;
@@ -3925,7 +3992,7 @@ export class Home extends DurableObject<Env> {
     let unsure = false;
     try {
       const notes = [
-        facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : "",
+        facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : "", task ?? "",
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
         clock(new Date(), timeZone),
       ].filter(Boolean).join("\n\n");
@@ -4072,7 +4139,7 @@ export class Home extends DurableObject<Env> {
       this.pendingNode = attached(ws).node;
       this.pendingToken = turn.consentToken;
       this.pendingAction = turn.consentAction;
-      const runTag = this.pendingRun = { ...tag, id };
+      const runTag = this.pendingRun = { ...tag, id, budget: progress };
       this.pendingConfirm = confirm;
       const tool = this.pendingAction?.tool ?? "";
       if (!confirm.cloud && attachment.registered === "ios") this.ctx.waitUntil(this.notify({ ...attachment, node: this.pendingNode }, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
@@ -4113,7 +4180,7 @@ export class Home extends DurableObject<Env> {
     if (changes.length) link.finish(changes);
     if (isReceiptRun(id) && state === "confirm" && this.pendingConfirm !== confirm) return;
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}), ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}), ...(turn.location ? { location_context: true } : {}) }));
-    if (plan) await this.planned(attachment.home!, state !== "error" && !turn.abort.signal.aborted && (handoff || turn.actions.length >= TASK_STEPS), attachment.install);
+    if (plan) await this.planned(attachment.home!, state !== "error" && !turn.abort.signal.aborted && (background || turn.actions.length >= TASK_STEPS), attachment.install);
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
     return { state, deleted };

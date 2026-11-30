@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, DEFAULT_LIMITS, freeSlot, runLabel, runLimit, SLOTS } from "../src/runs.ts";
+import { control, DEFAULT_LIMITS, freeSlot, isHandoff, runLabel, runLimit, SLOTS } from "../src/runs.ts";
 
 const runs = [
   { id: "desk", request: "look for a standing desk on Amazon", label: "Standing desk", started: 1 },
@@ -24,6 +24,12 @@ test("a new run takes the lowest colour slot nobody holds, and none past the lim
   assert.equal(freeSlot([1, 0, 2], 4), 3);
   assert.equal(freeSlot([0, 1, 2, 3], 4), undefined);
   assert.equal(freeSlot([0, 1, 2, 3], 6), 4);
+});
+
+test("explicit agent work is a handoff; an inquiry about background activity is not", () => {
+  assert.equal(isHandoff("Run an agent to research hotels."), true);
+  assert.equal(isHandoff("Could you check whether agents run in the background?"), false);
+  assert.equal(isHandoff("Check whether the store is open in the background."), true);
 });
 
 test("a run is labelled by what it's about", () => {
