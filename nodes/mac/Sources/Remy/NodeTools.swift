@@ -22,6 +22,8 @@ struct NodeResult: Sendable {
     var effect: String?
     /// The write may have happened but couldn't be confirmed, so neither Live nor the brain runs it again.
     var unsure = false
+    /// For a brain without `reads_unsure`: main's done text when main reported this write done, else main's failure.
+    var legacyDone: String?
 
     static func failed(_ error: String) -> NodeResult { NodeResult(ok: false, error: error) }
     static func unsure(_ error: String) -> NodeResult { NodeResult(ok: false, error: error, unsure: true) }
@@ -1158,7 +1160,7 @@ final class NodeTools {
             _ = try await cuaCall("type_text", ["pid": .number(Double(pid)), "window_id": .number(Double(windowID)), "text": .string(text), "session": .string(session)])
         } catch let error as DriverConnectionError {
             switch error {
-            case .toolRefused, .refused, .unavailable: throw error
+            case .refused, .unavailable: throw error
             default: return .unsure("I may have typed into \(place); check it before I try again.")
             }
         } catch {

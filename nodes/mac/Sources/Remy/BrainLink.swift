@@ -12,11 +12,11 @@ final class BrainLink {
     static let receiptsCapability = "request.receipts.v1"
     static let windowLayoutCapability = "window.layout.v1"
 
-    /// A result as the brain reads it. A brain that doesn't hold unsure results would take one for a failure and try
-    /// again, so it gets main's shape: done, with words saying it couldn't be confirmed.
+    /// A result as the brain reads it. A brain that doesn't hold unsure results gets exactly what main's Mac sent for that
+    /// write: done for a minimize the window accepted, else a failure, so its own checks behave as they do today.
     static func wire(_ result: NodeResult, readsUnsure: Bool) -> [String: Any] {
         guard result.unsure, !readsUnsure else { return result.json }
-        return NodeResult(text: result.error).json
+        return (result.legacyDone.map { NodeResult(text: $0) } ?? .failed(result.error ?? "")).json
     }
 
     /// Whether a tool call stays out of the request log and the live

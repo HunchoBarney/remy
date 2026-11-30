@@ -19,15 +19,15 @@ struct WindowsMinimizeTests {
         #expect(NodeResult.failed("No window.").json["unsure"] == nil)
     }
 
-    @MainActor @Test func anOlderBrainGetsMainsShapeSoItNeverRetries() {
-        let unsure = NodeResult.unsure("I asked Capy to minimize, but couldn't confirm it did, so I didn't try again.")
-        let current = BrainLink.wire(unsure, readsUnsure: true)
+    @MainActor @Test func anOlderBrainGetsExactlyWhatMainsMacSent() {
+        let minimize = NodeResult(ok: false, error: "I asked Capy to minimize, but couldn't confirm it did, so I left it at that.", unsure: true, legacyDone: "Minimized Capy.")
+        let current = BrainLink.wire(minimize, readsUnsure: true)
         #expect(current["ok"] as? Bool == false && current["unsure"] as? Bool == true)
-        let older = BrainLink.wire(unsure, readsUnsure: false)
-        #expect(older["ok"] as? Bool == true && older["unsure"] == nil)
-        #expect(older["text"] as? String == unsure.error)
-        let failed = BrainLink.wire(.failed("No window."), readsUnsure: false)
-        #expect(failed["ok"] as? Bool == false)
+        let older = BrainLink.wire(minimize, readsUnsure: false)
+        #expect(older["ok"] as? Bool == true && older["unsure"] == nil && older["text"] as? String == "Minimized Capy.")
+        let driver = BrainLink.wire(.unsure(CuaUncertainOutcome(tool: "run_steps", result: .null).localizedDescription), readsUnsure: false)
+        #expect(driver["ok"] as? Bool == false && driver["unsure"] == nil && driver["error"] as? String != nil)
+        #expect(BrainLink.wire(.failed("No window."), readsUnsure: false)["ok"] as? Bool == false)
     }
 
     @MainActor @Test func onlyAPlainSendInAMessagingAppTakesAYesFromAnywhere() {

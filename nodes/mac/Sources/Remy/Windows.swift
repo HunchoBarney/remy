@@ -52,7 +52,8 @@ enum Windows {
                 case .done:
                     onMinimized?(MinimizedWindow(element: window, app: name))
                     return NodeResult(text: "Minimized \(name).")
-                case .unverified: return .unsure("I asked \(name) to minimize, but couldn't confirm it did, so I didn't try again.")
+                case .unverified:
+                    return NodeResult(ok: false, error: "I asked \(name) to minimize, but couldn't confirm it did, so I left it at that.", unsure: true, legacyDone: "Minimized \(name).")
                 case .refused: break
                 }
             }
