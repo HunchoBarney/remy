@@ -116,6 +116,8 @@ jobs:
     if: needs.changes.outputs.jarvis-keys == 'true'
     runs-on: [self-hosted, remy-pc]
     timeout-minutes: 20
+    permissions:
+      contents: read
     defaults:
       run:
         shell: powershell
