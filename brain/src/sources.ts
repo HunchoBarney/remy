@@ -8,7 +8,15 @@ import type { AgentInputItem } from "@openai/agents";
  */
 export interface Source { url: string; site: string; checked_at: number }
 
+/** Asks hosted web search for every page it read; jarvis-keys refuses it until remy#262 is deployed, so it's sent only with WEB_SEARCH_SOURCES=on. */
+export const SEARCH_SOURCES_INCLUDE = "web_search_call.action.sources";
+/** With the include, at most this many searches in one model response (remy#262 allows 1 to 3). */
+export const MAX_SEARCHES = 3;
 const MAX_SOURCES = 5;
+
+/** The forecast's provider as a source, named as its credit names it. */
+export const forecastSource = (forecast: { at: number; credit: { name: string; url: string } }): Source =>
+  ({ url: forecast.credit.url, site: forecast.credit.name, checked_at: forecast.at });
 
 /** The site as people say it: the page's host without www. */
 export function site(url: string): string {
@@ -45,6 +53,8 @@ export function sourcesOf(items: AgentInputItem[], checkedAt: number): Source[] 
     const call = item?.type === "hosted_tool_call" ? item.providerData : item;
     if (call?.type === "web_search_call" && Array.isArray(call.action?.sources)) for (const found of call.action.sources) searched.push(found?.url);
   }
-  const urls = [...new Set((cited.length ? cited : searched).map(page).filter((url): url is string => Boolean(url)))];
+  const pages = (urls: unknown[]) => [...new Set(urls.map(page).filter((url): url is string => Boolean(url)))];
+  const citedPages = pages(cited);
+  const urls = citedPages.length ? citedPages : pages(searched);
   return urls.slice(0, MAX_SOURCES).map((url) => ({ url, site: site(url), checked_at: checkedAt }));
 }

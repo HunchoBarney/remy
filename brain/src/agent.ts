@@ -23,6 +23,7 @@ import { TV_GUIDE, tvTool } from "./tools/tv.ts";
 import { batchObservation, consequentialPress, screenWrite, type Write } from "./done.ts";
 import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
 import type { Location } from "./location.ts";
+import { MAX_SEARCHES, SEARCH_SOURCES_INCLUDE, type Source } from "./sources.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step, and `consent_token` the
  * node's one-time key for that step, which the brain sends back as `approval` only after the person's yes; `busy` names the app
@@ -158,6 +159,8 @@ export class Turn {
   consequential = false;
   /** The window the run last read, where a write by element_token alone went (its tokens come from the run's own reads). */
   private read?: { pid?: unknown; window_id?: unknown };
+  /** The web pages this turn's answer took its facts from. */
+  sources: Source[] = [];
   /** Time spent waiting on the Mac's tools this turn. */
   toolMs = 0;
   /** Each tool call this turn, for the request log: tool, app, time and error class, never arguments or words. */
@@ -421,7 +424,8 @@ export const DATA_GUIDE = `Working with his data, in any app:
 - Replies: "reply to <someone>" answers their latest message to him, in the channel it came in. Find it first (his email and his texts); an email gets an email reply in its thread (GMAIL_REPLY_TO_THREAD, or the mail tool's reply), a text gets a text, and his one yes sends it. An email already in the conversation means an email reply. Only "text" or "message" someone means Messages.
 - Names and times: when a name matches several things, take the exact match ("design" over "design-crit", "Gym" over "Gym 2023") or the one the conversation points to, and ask only when nothing decides it. Apps give times in their own zones (18:00-05:00 is 3 PM Pacific): convert to his time zone before you match "my 3pm" or say a time.`;
 
-export type BrainEnv = SpotifyEnv & { RESPONSES_MAX_TOOLS?: string };
+/** WEB_SEARCH_SOURCES "on" asks hosted search for its page list; it stays unset in production until jarvis-keys allows it (remy#262). */
+export type BrainEnv = SpotifyEnv & { RESPONSES_MAX_TOOLS?: string; WEB_SEARCH_SOURCES?: string };
 
 const DEFAULT_RESPONSES_MAX_TOOLS = 32;
 
@@ -677,7 +681,9 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       maxTokens: MAX_OUTPUT_TOKENS,
       store: false,
       parallelToolCalls: false,
-      providerData: { include: ["reasoning.encrypted_content"] },
+      providerData: env.WEB_SEARCH_SOURCES === "on"
+        ? { include: ["reasoning.encrypted_content", SEARCH_SOURCES_INCLUDE], max_tool_calls: MAX_SEARCHES }
+        : { include: ["reasoning.encrypted_content"] },
     },
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }

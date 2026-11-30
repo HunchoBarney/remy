@@ -1,6 +1,7 @@
 import { type CalEvent, instant, localDay, nextDay, Refusal, startOfDay } from "./calendar.ts";
 import type { FeedItem, Message, Related } from "./feed.ts";
 import type { Sql } from "./memory.ts";
+import { forecastSource, type Source } from "./sources.ts";
 import type { Forecast } from "./weather.ts";
 
 /**
@@ -18,6 +19,8 @@ export interface Suggestion {
   title: string;
   /** The one line of context under the title. */
   detail?: string;
+  /** Where the detail's facts came from on the web (the brief's weather). */
+  detail_sources?: Source[];
   /** Why the rule fired, behind the window's info button. */
   why?: string;
   at: number;
@@ -128,7 +131,7 @@ export function brief(found: Candidate[], events: (CalEvent & { app: string })[]
   const today = forecast?.days.find((entry) => entry.date === day);
   const weather = today ? `${today.text[0].toUpperCase()}${today.text.slice(1)}, high ${Math.round(today.high)}${unit}, low ${Math.round(today.low)}${unit}` : undefined;
   return {
-    suggestion: { id: `${BRIEF}:${day}`, kind: "brief", rule: rule(BRIEF), title: "Your morning", ...(weather ? { detail: weather } : {}), at: now, expires_at: midnight(now, timeZone), items },
+    suggestion: { id: `${BRIEF}:${day}`, kind: "brief", rule: rule(BRIEF), title: "Your morning", ...(weather ? { detail: weather, detail_sources: [forecastSource(forecast!)] } : {}), at: now, expires_at: midnight(now, timeZone), items },
     app: "remy",
   };
 }

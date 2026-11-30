@@ -18,6 +18,7 @@ import { appName, Attendees, Conversation, DraftBox, FileTile, MapTile, RelatedL
 import { InlineError } from "./inline-error"
 import { PlanSheet } from "./plan-sheet"
 import { logoOf, PersonAvatar } from "./person"
+import { SourceChips } from "./source-chips"
 import { SourceIcon } from "./source-icon"
 import { TVSetup } from "./tv-setup"
 
@@ -217,6 +218,7 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
       }
     >
       {!evidence && s.detail && <p className="text-body text-muted-foreground">{s.detail}</p>}
+      {!evidence && s.detail && <SourceChips sources={s.detail_sources} className="mt-2" />}
       {event && <EventFacts e={event} />}
       {s.source?.length ? <div className={cn(event && "mt-5")}><Conversation messages={s.source} /></div> : null}
       {s.draft && <div className="mt-5"><DraftBox draft={s.draft} text={text} onText={setText} /></div>}
