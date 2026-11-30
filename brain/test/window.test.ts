@@ -3219,5 +3219,41 @@ test("KAR-381: a task's buttons send a reference, so its synced title reaches th
   release();
   await looking;
   assert.equal(held.stored.get("errands"), undefined, "a lookup that lands after his account is deleted keeps nothing");
+
+  const unsourced = home({ KEYS: { fetch: async () => Response.json({ id: "e2", object: "response", status: "completed", usage, output: [
+    { type: "message", id: "m2", role: "assistant", status: "completed", content: [{ type: "output_text", annotations: [],
+      text: JSON.stringify({ facts: [{ label: "Fee", text: "Made up", url: FEES }], options: [], next: { kind: "none", form: "", url: "" } }) }] },
+  ] }) }, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
+  await unsourced.say({ type: "hello", device: "mac", tools: [] });
+  await unsourced.say({ type: "task.errand", id: "e10", task });
+  assert.deepEqual(unsourced.sent.filter((message) => message.type === "errand").map((message) => message.facts), [[]]);
+  assert.equal(unsourced.stored.get("errands"), undefined, "a lookup that found nothing sourced isn't kept, so opening the task again looks again");
 });
 
+test("KAR-381: an incomplete lookup sends a retryable window error and does not block a fresh lookup", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const task = { id: "retry", title: "Renew passport" };
+  const url = "https://agency.example/renewal";
+  let calls = 0;
+  const { sent, say, stored } = home({ KEYS: { fetch: async () => {
+    calls++;
+    if (calls === 1) return Response.json({ id: "short", object: "response", status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output: [] });
+    return Response.json({ id: "complete", object: "response", status: "completed", output: [
+      { type: "web_search_call", id: "w1", status: "completed", action: { type: "open_page", url } },
+      { type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", annotations: [],
+        text: JSON.stringify({ facts: [{ label: "Fee", text: "$130", url }], options: [], next: { kind: "none", form: "", url: "" } }) }] },
+    ] });
+  } }, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  await say({ type: "task.errand", id: "first", task });
+  assert.deepEqual(sent.filter((message) => message.id === "first"), [{ type: "error", id: "first", error: "That didn't work. Try again in a moment." }]);
+  assert.ok(logged.mock.calls.some((call) => String(call.arguments[0]).includes('"event":"window_failed","type":"task.errand"')));
+  assert.equal(stored.has("errands"), false);
+
+  const key = task.id + "\n" + task.title;
+  stored.set("errands", { [key]: { facts: [], options: [], checked_at: Date.now() } });
+  await say({ type: "task.errand", id: "again", task });
+  await say({ type: "task.errand", id: "cached", task });
+  assert.equal(calls, 2, "retry ignores legacy empty cache entries and the successful result is kept");
+  assert.deepEqual(sent.filter((message) => message.type === "errand").map((message) => [message.id, message.facts[0]?.source.url]), [["again", url], ["cached", url]]);
+});
