@@ -80,6 +80,197 @@ const toolCall = (n: number, name: string, args: Record<string, unknown>) => ({
 });
 const modelSays = (text: string) => ({ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text }] });
 
+for (const outcome of ["initially visible", "opened", "still in sidebar", "unreadable", "only focused"] as const) {
+  test(`KAR-430: opening the exact Mac sidebar item (${outcome})`, async () => {
+    const visible = outcome === "initially visible";
+    const window = { pid: 5, window_id: 7 };
+    const picked = { ...window, element_token: "s00000002:4" };
+    const initial = "Open Remy Branding";
+    const correction = outcome === "still in sidebar" ? "No, it's Cappie." : outcome === "unreadable" ? "Capy" : "Cappy, as you can see on the screen?";
+    const attempts = new Map<string, number>();
+    const calls: string[] = [];
+    let selected = false;
+    let inspected = 0;
+    let checks = 0;
+    const { home, ws, sent, say, settle, stored, done } = scriptedMac((body, n) => {
+      if (body.text?.format?.name === "remy_check") {
+        checks++;
+        const input = JSON.stringify(body.input);
+        assert.match(input, visible ? /exact item.*Remy Branding/i : /exact item.*Remy Branding.*Capy/i);
+        assert.match(input, visible || outcome === "opened" ? /AXHeading/ : /AXLink/);
+        return modelSays(JSON.stringify({ achieved: visible || outcome === "opened", evidence: "The window shows the requested state." }));
+      }
+      const request = body.input.findLast((item: any) => item.role === "user")?.content[0].text;
+      const attempt = (attempts.get(request) ?? 0) + 1;
+      attempts.set(request, attempt);
+      if (request === initial) {
+        if (attempt === 1) return toolCall(n, "open", { app: "Remy Branding", final: true });
+        if (attempt === 2) return toolCall(n, "get_window_state", { ...(visible ? window : { pid: 1, window_id: 2 }), include_screenshot: false });
+        if (visible) return attempt === 3 ? toolCall(n, "click", picked) : modelSays("Opened Remy Branding.");
+        return modelSays("I couldn't find Remy Branding. Which app is it in?");
+      }
+      assert.equal(request, correction);
+      if (outcome === "opened" && attempt > 6) {
+        assert.doesNotMatch(JSON.stringify(body.input), /Remy Branding/);
+        return modelSays("What should I do in Capy?");
+      }
+      assert.match(JSON.stringify(body.input), /outstanding.*Remy Branding.*Capy/i);
+      if (attempt === 1) return toolCall(n, "window", { action: "show_app", app: "Capy", final: true });
+      if (attempt === 2 || outcome === "only focused") return modelSays("Capy is in front.");
+      if (attempt === 3) return toolCall(n, "list_windows", { app: "Capy" });
+      if (attempt === 4) return toolCall(n, "get_window_state", { ...window, include_screenshot: false });
+      if (attempt === 5) return toolCall(n, "click", picked);
+      return modelSays("Opened Remy Branding.");
+    }, { screen: false, conn: "local-mac" });
+    stored.set("nodeTools:n1", ["list_windows", "get_window_state", "click"].map((name) => ({ name, description: name, input_schema: { type: "object" } })));
+    const send = ws.send;
+    ws.send = (raw) => {
+      send(raw);
+      const { type, id, tool, args } = JSON.parse(raw);
+      if (type !== "call") return;
+      calls.push(tool);
+      let result: Record<string, unknown>;
+      if (tool === "list_windows") result = { ok: true, text: visible || inspected ? 'Capy: pid=5 window_id=7' : 'Finder: pid=1 window_id=2' };
+      else if (tool === "window") result = { ok: true, text: "Capy is in front." };
+      else if (tool === "get_window_state" && args.pid === 1) {
+        inspected++;
+        result = { ok: true, text: 'window_id=2 pid=1 elements=1\n[1] AXHeading "Finder"' };
+      } else if (tool === "get_window_state") {
+        result = selected && outcome === "unreadable" ? { ok: false, error: "No fresh window state." }
+          : { ok: true, text: selected && (visible || outcome === "opened")
+            ? 'window_id=7 pid=5 elements=1\n[1] AXHeading "Remy Branding"'
+            : 'window_id=7 pid=5 elements=1 snapshot_id=s00000002\n[4] AXLink "Remy Branding"' };
+      } else if (tool === "click") {
+        assert.equal(args.element_token, picked.element_token);
+        selected = true;
+        result = { ok: true, effect: "confirmed", text: 'Pressed AXLink "Remy Branding".' };
+      } else result = { ok: false, error: "There's no app called Remy Branding." };
+      queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id, ...result })));
+    };
+    try {
+      await say("item-open", initial, "voice", { apps: ["Finder", "Capy"] });
+      await settle(() => replies(sent).some((reply) => reply.id === "item-open"));
+      if (visible) {
+        assert.deepEqual(calls, ["list_windows", "get_window_state", "click", "get_window_state"]);
+        assert.equal(checks, 1);
+        assert.equal(replies(sent).at(-1).text, "Opened Remy Branding.");
+        return;
+      }
+      assert.deepEqual(calls, ["list_windows", "get_window_state"]);
+      assert.match(replies(sent).at(-1).text, /Which app is it in\?/);
+      await say("item-correction", correction, "voice", { apps: ["Finder", "Capy"] });
+      await settle(() => replies(sent).some((reply) => reply.id === "item-correction"));
+      assert.deepEqual(calls.slice(2), outcome === "only focused" ? ["window"] : ["window", "list_windows", "get_window_state", "click", "get_window_state"]);
+      assert.equal(checks, outcome === "unreadable" || outcome === "only focused" ? 0 : 1);
+      assert.equal(replies(sent).at(-1).text, outcome === "opened" ? "Opened Remy Branding." : "I couldn't confirm that Remy Branding opened.");
+      assert.equal(replies(sent).at(-1).state, outcome === "opened" ? "done" : "error");
+      if (outcome === "opened") {
+        const before = replies(sent).length;
+        await say("item-correction", correction, "voice", { apps: ["Finder", "Capy"] });
+        await settle(() => replies(sent).length > before);
+        assert.equal(replies(sent).at(-1).text, "What should I do in Capy?");
+        assert.equal(calls.filter((tool) => tool === "click").length, 1);
+      }
+    } finally {
+      await done();
+    }
+  });
+}
+
+test("KAR-430: known, reported and explicitly named apps and URLs stay direct; a failed launch looks before asking", async () => {
+  const calls: string[] = [];
+  const attempts = new Map<string, number>();
+  const { home, ws, sent, say, settle, stored, done } = scriptedMac((body, n) => {
+    const text = body.input.findLast((item: any) => item.role === "user")?.content[0].text;
+    const attempt = (attempts.get(text) ?? 0) + 1;
+    attempts.set(text, attempt);
+    if (attempt === 1) {
+      const app = ({ "Open Safari": "Safari", "Open Capy": "Capy", "Open the Figaro app": "Figaro", "Open Notes": "Notes" } as Record<string, string>)[text];
+      return toolCall(n, "open", app ? { app, final: true } : { url: "https://example.app", final: true });
+    }
+    assert.equal(text, "Open Notes");
+    if (attempt === 2) return modelSays("Is that a file or a page?");
+    if (attempt === 3) return toolCall(n, "get_window_state", { pid: 1, window_id: 2 });
+    return modelSays("I couldn't find Notes. Which app is it in?");
+  }, { screen: false, conn: "local-mac" });
+  stored.set("nodeTools:n1", ["list_windows", "get_window_state"].map((name) => ({ name, description: name, input_schema: { type: "object" } })));
+  const send = ws.send;
+  ws.send = (raw) => {
+    send(raw);
+    const { type, id, tool, args } = JSON.parse(raw);
+    if (type !== "call") return;
+    calls.push(tool);
+    const result = tool === "open_app" && args.name === "Notes" ? { ok: false, error: "There's no app called Notes." }
+      : { ok: true, text: tool === "list_windows" ? "Finder: pid=1 window_id=2"
+        : tool === "get_window_state" ? '[1] AXHeading "Finder"' : `Opened ${args.name ?? "the page"}.` };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id, ...result })));
+  };
+  try {
+    for (const [request, tool] of [["Open Safari", "open_app"], ["Open Capy", "open_app"], ["Open the Figaro app", "open_app"], ["Open https://example.app", "open_url"], ["Open Notes", "open_app"]]) {
+      const id = "launch-" + request;
+      const before = calls.length;
+      await say(id, request, "typed", { apps: ["Capy"] });
+      await settle(() => replies(sent).some((reply) => reply.id === id));
+      if (request === "Open Notes") {
+        assert.deepEqual(calls.slice(before), ["open_app", "list_windows", "get_window_state"]);
+        assert.match(replies(sent).at(-1).text, /Which app is it in\?/);
+      } else {
+        assert.deepEqual(calls.slice(before), [tool]);
+        assert.equal(attempts.get(request), 1);
+      }
+    }
+  } finally {
+    await done();
+  }
+});
+
+for (const separation of ["different install", "intervening request", "expired", "not reported", "replay", "stopped"] as const) {
+  test(`KAR-430: an open correction doesn't inherit a prior goal when ${separation}`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"] });
+    const { home, ws, sent, say, settle, stored, done } = scriptedMac((body, n) => {
+      const text = body.input.findLast((item: any) => item.role === "user")?.content[0].text;
+      if (text === "Open Remy Branding") {
+        if (body.input.at(-1)?.type !== "function_call_output") return toolCall(n, "get_window_state", { pid: 1, window_id: 2 });
+        return modelSays("I couldn't find it. Which app is it in?");
+      }
+      if (text === "Capy") {
+        assert.doesNotMatch(JSON.stringify(body.input), /Open Remy Branding/);
+        assert.match(JSON.stringify(body.input), /Don't resume any earlier task/);
+      }
+      return modelSays("What should I do?");
+    }, { screen: false, conn: "local-mac" });
+    stored.set("nodeTools:n1", ["list_windows", "get_window_state"].map((name) => ({ name, description: name, input_schema: { type: "object" } })));
+    const send = ws.send;
+    ws.send = (raw) => {
+      send(raw);
+      const { type, id } = JSON.parse(raw);
+      if (type === "call") queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id, ok: true, text: "Finder: pid=1 window_id=2" })));
+    };
+    const ask = async (id: string, text: string, apps = ["Finder", "Capy"]) => {
+      const before = replies(sent).length;
+      await say(id, text, "voice", { apps });
+      await settle(() => replies(sent).length > before);
+      return replies(sent).at(-1).text;
+    };
+    try {
+      await ask("request-open", "Open Remy Branding");
+      if (separation === "different install") ws.serializeAttachment({ ...ws.deserializeAttachment(), node: "n2", conn: "other-mac" });
+      if (separation === "intervening request") await ask("request-unrelated", "What's the date?");
+      if (separation === "expired") t.mock.timers.tick(61_000);
+      if (separation === "stopped") await home.webSocketMessage(ws as never, JSON.stringify({ type: "stop" }));
+      if (separation === "replay") {
+        await ask("request-rejected", "Capy", ["Finder"]);
+        assert.equal(await ask("request-rejected", "Capy"), "What should I do?");
+      } else {
+        assert.equal(await ask("request-correction", "Capy", separation === "not reported" ? ["Finder"] : undefined), "What should I do?");
+      }
+      assert.deepEqual(sent.filter((frame) => frame.type === "call").map((frame) => frame.tool), ["list_windows", "get_window_state"]);
+    } finally {
+      await done();
+    }
+  });
+}
+
 test("KAR-353: a timed-out Messages write is unknown and can't dispatch again in a hands-free run", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let report: string | undefined;

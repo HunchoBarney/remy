@@ -27,6 +27,7 @@ import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain,
 import type { Location } from "./location.ts";
 import { MAX_SEARCHES, SEARCH_SOURCES_INCLUDE, type Source } from "./sources.ts";
 import { isRemyViewAlias, REMY_SHOW_VIEW, REMY_VIEW_FALLBACK } from "./remy-views.ts";
+import { type OpenItem, openItemNote, type OpenRequest } from "./open-item.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step, and `consent_token` the
  * node's one-time key for that step, which the brain sends back as `approval` only after the person's yes; `busy` names the app
@@ -203,6 +204,8 @@ export class Turn {
   steps: Step[] = [];
   /** The apps the Mac reported open for this request, the only free-form app names a step may be stored with. */
   openApps: string[] = [];
+  opening?: OpenRequest;
+  openItem?: OpenItem;
   /** Told the app of each step that names one, for the dashboard's runs going now. */
   working?: (app: string) => void;
   /** Whether the home learns from conversations; while it doesn't, remember saves only what the person asked to keep. */
@@ -258,12 +261,30 @@ export class Turn {
     const started = Date.now();
     const phone = tool.startsWith("phone_");
     if (phone) this.private = true;
+    const item = this.openItem;
+    const writesScreen = screenWrite(tool, args);
+    if (item && (writesScreen || tool === "open_app" || tool === "open_url" || tool === "window")) {
+      item.read = undefined;
+      if (writesScreen) item.write = { tool, args: tool !== "computer" && args.pid === undefined ? { ...this.read, ...args } : args };
+      else {
+        this.read = undefined;
+        item.windows = undefined;
+        item.inspected = false;
+      }
+    }
     if (this.unverified?.observed && tool !== "list_windows") this.unverified.observed = undefined;
     const result = await this.node.call(tool, {
       ...args,
       ...(this.approved ? { approved: this.approved, ...(this.approval ? { approval: this.approval } : {}) } : {}),
       ...(this.agent && tool !== REMY_SHOW_VIEW ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
     });
+    if (item && result.ok && (result.text || result.image)) {
+      if (tool === "list_windows") item.windows = result.text;
+      if (tool === "get_window_state" || (tool === "computer" && (args.action as { type?: string } | undefined)?.type === "screenshot")) {
+        item.inspected = true;
+        item.read = { tool, args, looked: { text: result.text, image: result.image } };
+      }
+    }
     this.toolMs += Date.now() - started;
     const app = appOf(tool, args, this.openApps);
     this.steps.push({ tool, ...(app ? { app } : {}), ms: Date.now() - started, ok: result.ok, ...(result.ok ? {} : { error: result.unsure ? "unconfirmed" : result.busy ? "app_busy" : errorClass(result.error, "tool_failed") }) });
@@ -282,10 +303,10 @@ export class Turn {
       this.finalText = result.error;
     }
     const consented = this.approved !== undefined && gated(tool, args);
-    if (consented || (result.ok && screenWrite(tool, args) && consequentialPress(tool, args, result.text ?? ""))) this.consequential = true;
+    if (consented || (result.ok && writesScreen && consequentialPress(tool, args, result.text ?? ""))) this.consequential = true;
     if (result.ok && this.approved && gated(tool, args)) this.approved = this.approval = undefined;
     if (result.ok && tool === "get_window_state") this.read = { pid: args.pid, window_id: args.window_id };
-    if (result.ok && screenWrite(tool, args)) {
+    if (result.ok && writesScreen) {
       this.unverified = result.effect === "confirmed" ? undefined : {
         tool, args: tool !== "computer" && args.pid === undefined ? { ...this.read, ...args } : args,
         ...(tool === "run_steps" ? { observed: batchObservation(args, result.text) } : {}),
@@ -447,7 +468,7 @@ export function instructions(screen: boolean, windowLayout = false): string {
   return `You are Remy, a hands-free personal agent. Reply aloud in one short, natural sentence (two for a plan), without markdown, lists or URLs.
 
 Direct tools first. When a direct action completes the request, use final: true, including on the last action of a sequence. Its successful report is the reply; don't look again or add another reply. Leave final off on earlier steps. If a direct action fails, use its report to recover. Never retry a write whose outcome is unknown.
-- Use open for an app or URL. For a browser search, use the named site's search URL (or https://www.google.com/search?q=...). Open in front when showing it to him; use background: true when it's only a means to the task. Pass the app's exact name from the open-app list ("Cappie" can mean Capy); ask once if there are multiple plausible names.
+- Use open for an app or URL. Look at the screen for an item that might be inside an app, or when a launch doesn't find the requested item; look before asking where it is. For a browser search, use the named site's search URL (or https://www.google.com/search?q=...). Open in front when showing it to him; use background: true when it's only a means to the task. Pass the app's exact name from the open-app list ("Cappie" can mean Capy); ask once if there are multiple plausible names.
 - Remy's own Home, Settings, Chat, and Activity are not separate apps. For a request explicitly about opening a Remy view that reaches you, don't use app/window or screen tools to open it, and don't say it opened. Tell him to use ⌃⌥Space on his Mac and choose the view. Apple Home, System Settings, and other apps are separate and use the normal tools.
 - Use window for supported layout actions, not list_windows, get_window_state, run_steps or the green button. "Open Safari and put it on the left half" is one window call: app: Safari, action: left, open_first: true, final: true. Tile and fill a window, go full screen, move to display 2 (second monitor), or show_app (bring to front).${windowLayout ? " Use side_by_side to place two named apps together." : ""} Omit app for the front window. For quit use the exact app name; ask if the tool gives alternatives. Use desktop to switch Spaces, not to move windows between them.
 - "Show my desktops/all windows" is window's mission_control; use close_mission_control, never Escape or an app click, to leave it. App screenshots don't show Mission Control, and an app isn't visible while it covers the screen.
@@ -526,6 +547,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     ? untrusted(device, turn.text(result))
     : `Failed: ${untrusted(device, result.error ?? "unknown error")}`;
   const directReport = (result: NodeResult, final: unknown) => {
+    if (turn.openItem) return `${report(result)}\n${openItemNote(turn.openItem)}`;
     if (final === true && result.ok) turn.finalText = spoken(turn.text(result));
     return report(result);
   };
@@ -535,7 +557,17 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   const direct: Direct = async (name, args, step) => {
     const { final, ...rest } = args;
     if (remyAlias(turn.node, name, rest)) return REMY_VIEW_FALLBACK;
-    return directReport(await turn.call(name, rest, step, turn.node, final === true), final);
+    if (turn.openItem && name === "open_app" && rest.name !== turn.openItem.app) return openItemNote(turn.openItem);
+    const result = await turn.call(name, rest, step, turn.node, final === true && !turn.openItem);
+    if (name === "open_app" && turn.opening?.launch && !turn.openItem && !result.ok && !result.unsure && !result.busy
+      && /\bno app (?:is )?called\b/i.test(result.error ?? "")) {
+      turn.openItem = { label: turn.opening.label };
+      if (turn.node.tools.some((tool) => tool.name === "list_windows")) {
+        await turn.call("list_windows", {}, "Looking for the requested item");
+      }
+      return `${directReport(result, false)}${turn.openItem.windows ? "\n" + untrusted(turn.node.device, turn.openItem.windows) : ""}`;
+    }
+    return directReport(result, final);
   };
 
   let answered: string | undefined;
@@ -627,6 +659,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
         }
         const step = `Window: ${args.action}`;
         if (open_first !== true) return direct("window", args, step);
+        if (turn.openItem) return openItemNote(turn.openItem);
         if (typeof args.app !== "string" || !args.app.trim()) return "Name the app to open and arrange.";
         if (remyAlias(turn.node, "open_app", { name: args.app })) return REMY_VIEW_FALLBACK;
         const opened = await turn.call("open_app", { name: args.app }, `Opening ${args.app}`);
