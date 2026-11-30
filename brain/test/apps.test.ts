@@ -141,6 +141,88 @@ test("KAR-353: each explicit Notion trash flag requires a tap only when true", (
   assert.equal(tapEffect("NOTION_UPDATE_PAGE", { properties: { archived: true } }), false);
 });
 
+test("KAR-353: GitHub repository access and security settings tap, but ordinary metadata stays trusted", () => {
+  const repo = "GITHUB_UPDATE_A_REPOSITORY";
+  for (const args of [
+    { archived: true }, { archived: false }, { secretScanning: { status: "disabled" } },
+    { security_and_analysis_secret_scanning_status: "disabled" }, { pushProtection: false },
+    { security__and__analysis__advanced__security__status: "disabled" },
+    { advanced_security: { status: "disabled" } }, { dependabotSecurityUpdates: false },
+    { vulnerability_alerts: false }, { securityAndAnalysis: { secretScanningPushProtection: { status: "disabled" } } },
+  ]) assert.equal(tapEffect(repo, args), true, JSON.stringify(args));
+  assert.equal(asksFirst(repo, { description: "Fixture", homepage: "https://example.test", topics: ["demo"] }), true);
+  assert.equal(tapEffect(repo, { description: "Fixture", homepage: "https://example.test", topics: ["demo"] }), false);
+  assert.equal(tapEffect("GITHUB_COMMIT_MULTIPLE_FILES", { deletes: ["fixture.txt"] }), true);
+  assert.equal(tapEffect("GITHUB_COMMIT_MULTIPLE_FILES", { deletes: [] }), false);
+  assert.equal(tapEffect("ASANA_APPROVE_ACCESS_REQUEST", {}), true);
+});
+
+test("KAR-353: published access, protection, and deletion operations require a tap", () => {
+  for (const tool of [
+    "ASANA_ADD_USER_TO_WORKSPACE", "ASANA_CREATE_MEMBERSHIP", "ASANA_UPDATE_MEMBERSHIP",
+    "GMAIL_UPDATE_IMAP_SETTINGS", "GMAIL_UPDATE_POP_SETTINGS",
+    "GOOGLECALENDAR_ACL_INSERT", "GOOGLECALENDAR_ACL_PATCH", "GOOGLECALENDAR_ACL_UPDATE", "GOOGLECALENDAR_CLEAR_CALENDAR",
+    "GOOGLEDRIVE_ADD_PARENT", "GOOGLEDRIVE_INSERT_CHILD", "GOOGLEDRIVE_MOVE_FILE", "GOOGLEDRIVE_CLEAR_SPREADSHEET_VALUES",
+    "GOOGLETASKS_CLEAR_TASKS",
+    "OUTLOOK_CREATE_EMAIL_RULE", "OUTLOOK_UPDATE_EMAIL_RULE", "OUTLOOK_CREATE_MAIL_FOLDER_MESSAGE_RULE", "OUTLOOK_UPDATE_USER_MAIL_FOLDER_MESSAGE_RULE",
+    "SLACK_ADD_ENTERPRISE_USER_TO_WORKSPACE", "SLACK_SET_WORKSPACES_FOR_CHANNEL", "SLACK_DELETES_A_MESSAGE_FROM_A_CHAT",
+    "GITHUB_ADD_APP_ACCESS_RESTRICTIONS", "GITHUB_SET_APP_ACCESS_RESTRICTIONS", "GITHUB_ADD_TEAM_ACCESS_RESTRICTIONS",
+    "GITHUB_SET_TEAM_ACCESS_RESTRICTIONS", "GITHUB_ADD_USER_ACCESS_RESTRICTIONS", "GITHUB_SET_USER_ACCESS_RESTRICTIONS",
+    "GITHUB_ADD_OR_UPDATE_TEAM_MEMBERSHIP_FOR_USER", "GITHUB_ADD_SELECTED_REPOSITORY_TO_ORGANIZATION_VARIABLE",
+    "GITHUB_ADD_USERS_TO_CODESPACES_ACCESS_FOR_ORGANIZATION", "GITHUB_MANAGE_ACCESS_CONTROL_FOR_ORGANIZATION_CODESPACES",
+    "GITHUB_BLOCK_USER", "GITHUB_BLOCK_USER_FROM_ORGANIZATION", "GITHUB_UNBLOCK_A_USER", "GITHUB_UNBLOCK_USER_FROM_ORGANIZATION",
+    "GITHUB_LOCK_AN_ISSUE", "GITHUB_UNLOCK_AN_ISSUE", "GITHUB_CLEAR_REPOSITORY_CACHE_BY_KEY",
+    "GITHUB_ADD_STATUS_CHECK_CONTEXTS", "GITHUB_SET_STATUS_CHECK_CONTEXTS", "GITHUB_CREATE_COMMIT_SIGNATURE_PROTECTION",
+    "GITHUB_SET_ADMIN_BRANCH_PROTECTION", "GITHUB_UPDATE_BRANCH_PROTECTION", "GITHUB_UPDATE_PULL_REQUEST_REVIEW_PROTECTION",
+    "GITHUB_CREATE_A_REPOSITORY_RULESET", "GITHUB_UPDATE_A_REPOSITORY_RULESET", "GITHUB_ENABLE_PRIVATE_VULN_REPORTING_FOR_REPO",
+    "GITHUB_SET_INTERACTION_RESTRICTIONS_FOR_AN_ORGANIZATION", "GITHUB_SET_INTERACTION_RESTRICTIONS_FOR_A_REPOSITORY",
+    "GITHUB_SET_INTERACTION_RESTRICTIONS_FOR_YOUR_PUBLIC_REPOS", "GITHUB_CREATE_OR_UPDATE_AN_ENVIRONMENT",
+    "GITHUB_CREATE_DEPLOYMENT_PROTECTION_RULE", "GITHUB_CREATE_A_DEPLOYMENT_BRANCH_POLICY", "GITHUB_UPDATE_A_DEPLOYMENT_BRANCH_POLICY",
+    "GITHUB_CREATE_A_GITHUB_PAGES_SITE", "GITHUB_CREATE_OR_UPDATE_GITHUB_PAGES_SITE", "GITHUB_UPDATE_RESOURCE_ACCESS_WITH_TOKENS",
+  ]) assert.equal(tapEffect(tool, {}), true, tool);
+});
+
+test("KAR-353: structured access and deletion effects tap without sweeping in routine edits and archives", () => {
+  for (const [tool, args] of [
+    ["GITHUB_UPDATE_AN_ORGANIZATION", { defaultRepositoryPermission: "write" }],
+    ["GITHUB_UPDATE_AN_ORGANIZATION", { members_can_create_public_repositories: false }],
+    ["GITHUB_UPDATE_A_REPOSITORY", { deleteBranchOnMerge: true }],
+    ["GITHUB_CREATE_AN_ORGANIZATION_REPOSITORY", { team_id: 123 }],
+    ["GITHUB_CREATE_A_DISCUSSION", { private: false }],
+    ["GITHUB_CREATE_A_CODESPACE_FROM_A_PULL_REQUEST", { multi_repo_permissions_opt_out: false }],
+    ["GITHUB_CREATE_A_CODESPACE_IN_A_REPOSITORY", { multiRepoPermissionsOptOut: false }],
+    ["GITHUB_UPDATE_A_REFERENCE", { force: true }],
+    ["GITHUB_COMMIT_MULTIPLE_FILES", { force: true }],
+    ["GOOGLEDRIVE_UPDATE_FILE_METADATA_PATCH", { body: { trashed: true } }],
+    ["GOOGLEDRIVE_UPDATE_FILE_PUT", { remove_parents: "fixture-folder" }],
+    ["GOOGLEDRIVE_UPLOAD_UPDATE_FILE", { addParents: "fixture-folder" }],
+    ["GOOGLEDRIVE_COPY_FILE_ADVANCED", { copyRequiresWriterPermission: false }],
+    ["GOOGLEDRIVE_CREATE_SHORTCUT_TO_FILE", { ignoreDefaultVisibility: false }],
+    ["GOOGLEDRIVE_UPDATE_DRIVE", { restrictions: { domainUsersOnly: false } }],
+    ["GOOGLEDRIVE_UPDATE_TEAM_DRIVE", { restrictions: { driveMembersOnly: false } }],
+    ["GOOGLEDRIVE_UPDATE_FILE_PROPERTY", { property_visibility: "PUBLIC" }],
+    ["GOOGLECALENDAR_BATCH_EVENTS", { operations: [{ method: "DELETE", event_id: "fixture" }] }],
+    ["GOOGLECALENDAR_EVENTS_IMPORT", { guestsCanModify: false }],
+    ["GMAIL_ADD_LABEL_TO_EMAIL", { add_label_ids: ["TRASH"] }],
+    ["GMAIL_BATCH_MODIFY_MESSAGES", { addLabelIds: ["TRASH"] }],
+    ["GMAIL_MODIFY_THREAD_LABELS", { add_label_ids: ["TRASH"] }],
+    ["ASANA_UPDATE_PROJECT", { owner: null }],
+    ["LINEAR_CREATE_TEAM", { private: false }],
+    ["LINEAR_UPDATE_TEAM", { private: true }],
+    ["SPOTIFY_CREATE_PLAYLIST", { collaborative: false }],
+    ["SPOTIFY_CHANGE_PLAYLIST_DETAILS", { collaborative: true }],
+  ] as const) assert.equal(tapEffect(tool, args), true, tool);
+  for (const [tool, args] of [
+    ["GITHUB_UPDATE_AN_ORGANIZATION", { description: "Fixture" }],
+    ["GITHUB_UPDATE_A_REFERENCE", { force: false }],
+    ["GOOGLEDRIVE_UPDATE_FILE_METADATA_PATCH", { body: { trashed: false, description: "Fixture" } }],
+    ["GOOGLECALENDAR_BATCH_EVENTS", { operations: [{ method: "POST", summary: "Fixture" }] }],
+    ["GMAIL_BATCH_MODIFY_MESSAGES", { removeLabelIds: ["INBOX"] }],
+    ["LINEAR_ARCHIVE_ISSUE", {}], ["TODOIST_ARCHIVE_PROJECT2", {}],
+    ["SPOTIFY_CHANGE_PLAYLIST_DETAILS", { description: "Fixture" }],
+  ] as const) assert.equal(tapEffect(tool, args), false, tool);
+});
+
 test("KAR-353: existing task writes ask even without a project in the arguments", () => {
   for (const tool of ["TODOIST_UPDATE_TASK", "TODOIST_CLOSE_TASK_V1", "TODOIST_REOPEN_TASK2", "ASANA_UPDATE_A_TASK", "GOOGLETASKS_PATCH_TASK"]) {
     assert.equal(asksFirst(tool, { task_id: "task" }), true, tool);

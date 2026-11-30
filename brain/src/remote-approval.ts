@@ -123,6 +123,11 @@ export const CALENDAR_CREATE = /^(GOOGLECALENDAR_CREATE_EVENT|OUTLOOK_CALENDAR_C
 const CALENDAR_ACCESS_FIELD = /^guests?_can(?:_|$)|(?:^|_)(?:acls?|access_control|permissions?|visibility|sensitivity|hide_attendees|anyone_can_add_self)(?:_|$)/i;
 const OUTLOOK_EVENT_EDIT = /^OUTLOOK(?=.*_(?:PATCH|UPDATE)(?:_|$))(?=.*_EVENT(?:_|$))_/i;
 const GITHUB_REPO_WRITE = /^GITHUB(?=.*_(?:CREATE|UPDATE|PATCH|EDIT)(?:_|$))(?=.*_REPO(?:SITORY)?(?:_|$))_/i;
+const GITHUB_REPO_ACCESS_FIELD = /(^|_)(private|archived|secret_scanning|push_protection|advanced_security|dependabot|vulnerability_alerts|security_and_analysis)(_|$)/i;
+const GITHUB_ORG_ACCESS_FIELD = /^(?:members_(?:can|allowed)_|default_repository_permission$|two_factor_|dependency_graph_)/i;
+const DRIVE_FILE_WRITE = /^GOOGLEDRIVE_(?:COPY_FILE_ADVANCED|CREATE_SHORTCUT_TO_FILE|UPDATE_FILE_METADATA_PATCH|UPDATE_FILE_PUT|UPLOAD_UPDATE_FILE)$/;
+const DRIVE_ACCESS_FIELD = /^(?:add_parents|remove_parents|ignore_default_visibility|copy_requires_writer_permission|viewers_can_copy_content|content_restrictions|download_restrictions)$/i;
+const GMAIL_LABEL_WRITE = /^GMAIL_(?:ADD_LABEL_TO_EMAIL|BATCH_MODIFY_MESSAGES|MODIFY_THREAD_LABELS)$/;
 const CREATE_SHARING_LINK = /^(?:ONE_DRIVE|EGNYTE)_CREATE_LINK$/i;
 const EFFECT_FIELD = /^(action|effect|operation|state|state_id|status|status_id|intent)$/i;
 const SLACK_ARCHIVE = /^SLACK_(?!.*UNARCHIVE)(?:[A-Z0-9]+_)*ARCHIVE(?:_|$)/i;
@@ -130,6 +135,28 @@ const NOTION_TRASH_FIELDS = new Map([
   ["NOTION_UPDATE_PAGE", /^(archived|in_trash)$/i],
   ["NOTION_UPDATE_ROW_DATABASE", /^delete_row$/i],
   ["NOTION_REPLACE_PAGE_CONTENT", /^archive_existing_children$/i],
+]);
+const TAP_TOOLS = new Set([
+  "ASANA_APPROVE_ACCESS_REQUEST", "ASANA_ADD_USER_TO_WORKSPACE", "ASANA_CREATE_MEMBERSHIP", "ASANA_UPDATE_MEMBERSHIP",
+  "GMAIL_UPDATE_IMAP_SETTINGS", "GMAIL_UPDATE_POP_SETTINGS",
+  "GOOGLECALENDAR_ACL_INSERT", "GOOGLECALENDAR_ACL_PATCH", "GOOGLECALENDAR_ACL_UPDATE", "GOOGLECALENDAR_CLEAR_CALENDAR",
+  "GOOGLEDRIVE_ADD_PARENT", "GOOGLEDRIVE_INSERT_CHILD", "GOOGLEDRIVE_MOVE_FILE", "GOOGLEDRIVE_CLEAR_SPREADSHEET_VALUES",
+  "GOOGLETASKS_CLEAR_TASKS",
+  "OUTLOOK_CREATE_EMAIL_RULE", "OUTLOOK_UPDATE_EMAIL_RULE", "OUTLOOK_CREATE_MAIL_FOLDER_MESSAGE_RULE", "OUTLOOK_UPDATE_USER_MAIL_FOLDER_MESSAGE_RULE",
+  "SLACK_ADD_ENTERPRISE_USER_TO_WORKSPACE", "SLACK_SET_WORKSPACES_FOR_CHANNEL", "SLACK_DELETES_A_MESSAGE_FROM_A_CHAT",
+  "GITHUB_ADD_APP_ACCESS_RESTRICTIONS", "GITHUB_SET_APP_ACCESS_RESTRICTIONS", "GITHUB_ADD_TEAM_ACCESS_RESTRICTIONS",
+  "GITHUB_SET_TEAM_ACCESS_RESTRICTIONS", "GITHUB_ADD_USER_ACCESS_RESTRICTIONS", "GITHUB_SET_USER_ACCESS_RESTRICTIONS",
+  "GITHUB_ADD_OR_UPDATE_TEAM_MEMBERSHIP_FOR_USER", "GITHUB_ADD_SELECTED_REPOSITORY_TO_ORGANIZATION_VARIABLE",
+  "GITHUB_ADD_USERS_TO_CODESPACES_ACCESS_FOR_ORGANIZATION", "GITHUB_MANAGE_ACCESS_CONTROL_FOR_ORGANIZATION_CODESPACES",
+  "GITHUB_BLOCK_USER", "GITHUB_BLOCK_USER_FROM_ORGANIZATION", "GITHUB_UNBLOCK_A_USER", "GITHUB_UNBLOCK_USER_FROM_ORGANIZATION",
+  "GITHUB_LOCK_AN_ISSUE", "GITHUB_UNLOCK_AN_ISSUE", "GITHUB_CLEAR_REPOSITORY_CACHE_BY_KEY",
+  "GITHUB_ADD_STATUS_CHECK_CONTEXTS", "GITHUB_SET_STATUS_CHECK_CONTEXTS", "GITHUB_CREATE_COMMIT_SIGNATURE_PROTECTION",
+  "GITHUB_SET_ADMIN_BRANCH_PROTECTION", "GITHUB_UPDATE_BRANCH_PROTECTION", "GITHUB_UPDATE_PULL_REQUEST_REVIEW_PROTECTION",
+  "GITHUB_CREATE_A_REPOSITORY_RULESET", "GITHUB_UPDATE_A_REPOSITORY_RULESET", "GITHUB_ENABLE_PRIVATE_VULN_REPORTING_FOR_REPO",
+  "GITHUB_SET_INTERACTION_RESTRICTIONS_FOR_AN_ORGANIZATION", "GITHUB_SET_INTERACTION_RESTRICTIONS_FOR_A_REPOSITORY",
+  "GITHUB_SET_INTERACTION_RESTRICTIONS_FOR_YOUR_PUBLIC_REPOS", "GITHUB_CREATE_OR_UPDATE_AN_ENVIRONMENT",
+  "GITHUB_CREATE_DEPLOYMENT_PROTECTION_RULE", "GITHUB_CREATE_A_DEPLOYMENT_BRANCH_POLICY", "GITHUB_UPDATE_A_DEPLOYMENT_BRANCH_POLICY",
+  "GITHUB_CREATE_A_GITHUB_PAGES_SITE", "GITHUB_CREATE_OR_UPDATE_GITHUB_PAGES_SITE", "GITHUB_UPDATE_RESOURCE_ACCESS_WITH_TOKENS",
 ]);
 const NAMED_SENDS = new Set([
   "GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD", "GMAIL_FORWARD_MESSAGE", "GMAIL_SEND_DRAFT",
@@ -142,11 +169,17 @@ const protectedEffect = (name: string) => TAP_EFFECT.test(name) || PAY_TOOL.test
 
 export function tapEffect(tool: string, args: Record<string, unknown>): boolean {
   const name = slug(tool);
-  if (protectedEffect(name) || MONEY_TOOLKIT.test(name) || CLOUD_TOOLKIT.test(name) || CREATE_SHARING_LINK.test(name)) return true;
+  if (TAP_TOOLS.has(name) || protectedEffect(name) || MONEY_TOOLKIT.test(name) || CLOUD_TOOLKIT.test(name) || CREATE_SHARING_LINK.test(name)) return true;
   if (SLACK_ARCHIVE.test(name) || (name === "NOTION_ARCHIVE_NOTION_PAGE" && args.archive !== false)) return true;
+  if ((name === "GITHUB_COMMIT_MULTIPLE_FILES" && (args.force === true || (Array.isArray(args.deletes) && args.deletes.length > 0)))
+    || (name === "GITHUB_UPDATE_A_REFERENCE" && args.force === true)) return true;
   const replacesGuests = /^GOOGLECALENDAR_(PATCH|UPDATE)_EVENT$/i.test(name) || OUTLOOK_EVENT_EDIT.test(name);
-  const calendarWrite = replacesGuests || CALENDAR_CREATE.test(name);
+  const calendarBatch = name === "GOOGLECALENDAR_BATCH_EVENTS";
+  const calendarWrite = replacesGuests || calendarBatch || name === "GOOGLECALENDAR_EVENTS_IMPORT" || CALENDAR_CREATE.test(name);
   const repoWrite = GITHUB_REPO_WRITE.test(name);
+  const orgWrite = name === "GITHUB_UPDATE_AN_ORGANIZATION";
+  const driveFileWrite = DRIVE_FILE_WRITE.test(name);
+  const gmailLabelWrite = GMAIL_LABEL_WRITE.test(name);
   const notionTrash = NOTION_TRASH_FIELDS.get(name);
   const nested = [args];
   while (nested.length) {
@@ -156,7 +189,22 @@ export function tapEffect(tool: string, args: Record<string, unknown>): boolean 
       if (fields === args && name === "DISCORDBOT_CREATE_MESSAGE" && field.toLowerCase() === "allowed_mentions") continue;
       if (fields === args && value === true && notionTrash?.test(field)) return true;
       if (calendarWrite && value !== undefined && CALENDAR_ACCESS_FIELD.test(field)) return true;
-      if ((repoWrite && /^private$/i.test(field)) || (value === null && /^shared_link$/i.test(field))) return true;
+      if (repoWrite && (GITHUB_REPO_ACCESS_FIELD.test(field) || (/^delete_branch_on_merge$/i.test(field) && value === true)
+        || (/^team_id$/i.test(field) && value != null))) return true;
+      if (orgWrite && (GITHUB_REPO_ACCESS_FIELD.test(field) || GITHUB_ORG_ACCESS_FIELD.test(field))) return true;
+      if ((driveFileWrite && value !== undefined && (DRIVE_ACCESS_FIELD.test(field) || (value === true && /^trashed$/i.test(field))))
+        || (calendarBatch && /^method$/i.test(field) && typeof value === "string" && protectedEffect(slug(value)))
+        || (value === null && /^shared_link$/i.test(field))) return true;
+      if (gmailLabelWrite && /^add_label_ids$/i.test(field) && Array.isArray(value) && value.includes("TRASH")) return true;
+      if (fields === args && value !== undefined && (
+        (/^LINEAR_(?:CREATE|UPDATE)_TEAM$/.test(name) && /^private$/i.test(field))
+        || (/^SPOTIFY_(?:CREATE_PLAYLIST|CHANGE_PLAYLIST_DETAILS)$/.test(name) && /^collaborative$/i.test(field))
+        || (/^GOOGLEDRIVE_UPDATE_(?:TEAM_)?DRIVE$/.test(name) && /^restrictions$/i.test(field))
+        || (name === "GOOGLEDRIVE_UPDATE_FILE_PROPERTY" && /^property_visibility$/i.test(field))
+        || (name === "ASANA_UPDATE_PROJECT" && /^owner$/i.test(field))
+        || (value === false && /^GITHUB_CREATE_A_CODESPACE_(?:FROM_A_PULL_REQUEST|IN_A_REPOSITORY)$/.test(name)
+          && /^multi_repo_permissions_opt_out$/i.test(field))
+        || (name === "GITHUB_CREATE_A_DISCUSSION" && /^private$/i.test(field)))) return true;
       if (value == null) continue;
       if (ACCESS_TOGGLE.test(field)) return true;
       if (value === false) continue;
