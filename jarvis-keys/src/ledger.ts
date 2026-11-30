@@ -245,7 +245,7 @@ export const SCHEMA = [
     install_id TEXT PRIMARY KEY,
     join_id TEXT NOT NULL UNIQUE,
     kind TEXT NOT NULL CHECK (kind IN ('owner', 'member', 'billing')),
-    confirmed INTEGER NOT NULL DEFAULT 0
+    state TEXT NOT NULL DEFAULT 'unconfirmed' CHECK (state IN ('unconfirmed', 'confirmed', 'revoked'))
   )`,
   `CREATE TABLE IF NOT EXISTS billing_customers (
     account_id TEXT PRIMARY KEY,
@@ -733,13 +733,18 @@ export class Ledger {
       if (receipt.outcome === "revoked") return "revoked";
       if (command !== "withdraw") {
         const current = this.installState({ tokenHash: applicant, now });
-        if (current?.revoked && command !== "confirm") return "revoked";
-        if (!current || !this.sql.all("SELECT 1 FROM pc_join_grants WHERE install_id = ? AND join_id = ? AND kind = ?",
-          current.installID, join, kind).length) return "superseded";
+        if (current?.revoked) return "revoked";
+        if (!current) return "superseded";
+        const grant = this.sql.all<{ state: "unconfirmed" | "confirmed" | "revoked" }>(
+          "SELECT state FROM pc_join_grants WHERE install_id = ? AND join_id = ? AND kind = ?", current.installID, join, kind)[0];
+        if (!grant) return "superseded";
+        if (grant.state === "revoked") return "revoked";
         const matches = kind === "owner" ? current.tier === "developer" && current.account === undefined
           : current.account === home && (kind === "billing" || current.tier === "member");
         if (!matches) return "superseded";
-        if (command === "confirm") this.sql.all("UPDATE pc_join_grants SET confirmed = 1 WHERE install_id = ? AND join_id = ?", current.installID, join);
+        if (command === "confirm" && grant.state === "unconfirmed") {
+          this.sql.all("UPDATE pc_join_grants SET state = 'confirmed' WHERE install_id = ? AND join_id = ?", current.installID, join);
+        }
         return "applied";
       }
       this.withdrawPcJoin(join, applicant, home, kind);
@@ -1434,9 +1439,12 @@ export class Ledger {
     const install = this.sql.all<{ revoked_at: number | null }>("SELECT revoked_at FROM installs WHERE id = ?", input.installID)[0];
     if (!install) return false;
     if ((install.revoked_at !== null) !== input.revoked) {
-      if (!input.revoked && this.sql.all("SELECT 1 FROM pc_join_grants WHERE install_id = ? AND confirmed = 0", input.installID).length) return "join_pending";
+      if (!input.revoked && this.sql.all("SELECT 1 FROM pc_join_grants WHERE install_id = ? AND state <> 'confirmed'", input.installID).length) return "join_pending";
       this.sql.all("UPDATE installs SET revoked_at = ? WHERE id = ?", input.revoked ? input.now : null, input.installID);
-      if (input.revoked) this.resetResponseComparisons(input.installID);
+      if (input.revoked) {
+        this.sql.all("UPDATE pc_join_grants SET state = 'revoked' WHERE install_id = ? AND state = 'unconfirmed'", input.installID);
+        this.resetResponseComparisons(input.installID);
+      }
     }
     return true;
   }

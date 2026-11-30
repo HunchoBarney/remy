@@ -76,13 +76,14 @@ async function fixture(enabled = true) {
           receipts.set(input.join, "revoked");
           return "revoked";
         }
+        if (prior === "applied" && records.get(input.applicant)?.revoked) return "revoked";
         if (prior === "applied" && superseded.has(input.join)) return "superseded";
-        if (command === "confirm" && prior === "applied") {
-          if (control.confirmFails) throw new Error("confirmation reply lost");
+        if (command === "confirm") {
+          if (prior !== "applied") return "refused";
           confirmed.add(input.join);
+          if (control.confirmFails) throw new Error("confirmation reply lost");
           return "applied";
         }
-        if (prior === "applied" && records.get(input.applicant)?.revoked) return "revoked";
         if (prior) return prior;
         if (command === "cancel") {
           receipts.set(input.join, "revoked");
@@ -866,7 +867,7 @@ test("an unbound revoked grant remains in the cleanup journal until exact withdr
   assert.equal(restarted.home(pc.hash), null);
 });
 
-test("the alarm acknowledges a durably bound join after the gateway confirmation is lost", async () => {
+test("the alarm materializes membership after a gateway confirmation reply is lost", async () => {
   const b = await fixture();
   const mac = await b.node("a", "owner");
   const pc = await b.node("b");
@@ -874,18 +875,47 @@ test("the alarm acknowledges a durably bound join after the gateway confirmation
   const { join, fingerprint } = await pending(b, issuer, pc);
   await b.tell(issuer, answer(join, fingerprint, "tap"));
   b.control.confirmFails = true;
-  assert.equal((await http(b, pc, "complete", { join })).body.state, "bound");
-  assert.equal(b.directory.home(pc.hash), "owner");
-  assert.equal(b.confirmed.has(join), false);
-  assert.equal(b.sql.exec("SELECT confirmed FROM pc_join_tickets WHERE id = ?", join).toArray()[0].confirmed, 0);
+  assert.equal((await http(b, pc, "complete", { join })).status, 503);
+  assert.equal(b.directory.home(pc.hash), null);
+  assert.equal(b.confirmed.has(join), true);
+  assert.equal(b.sql.exec("SELECT finalizing FROM pc_join_tickets WHERE id = ?", join).toArray()[0].finalizing, 1);
 
-  pc.record.revoked = true;
   b.control.confirmFails = false;
   b.resetAlarm();
-  await b.restartDirectory().alarm();
-  assert.equal(b.confirmed.has(join), true, "a known prior binding can be acknowledged without restoring its credential");
-  assert.equal(b.sql.exec("SELECT confirmed FROM pc_join_tickets WHERE id = ?", join).toArray()[0].confirmed, 1);
+  const restarted = b.restartDirectory();
+  await restarted.alarm();
+  assert.equal(restarted.home(pc.hash), "owner");
+  assert.equal((await http(b, pc, "complete", { join })).body.state, "bound");
   assert.equal(b.grants(), 1);
-  assert.equal(pc.record.revoked, true);
   assert.equal(b.alarm(), null);
+});
+
+test("gateway revocation wins while the final status reply is held before confirmation", async () => {
+  const b = await fixture();
+  const mac = await b.node("a", "owner");
+  const pc = await b.node("b");
+  const issuer = await connect(b, mac, true);
+  const { join, fingerprint } = await pending(b, issuer, pc);
+  await b.tell(issuer, answer(join, fingerprint, "tap"));
+  const seen = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const original = b.env.KEYS_ADMIN.pcJoin;
+  b.env.KEYS_ADMIN.pcJoin = async (command, input) => {
+    const snapshot = await original(command, input);
+    if (command === "status" && snapshot === "applied") { seen.resolve(); await release.promise; }
+    return snapshot;
+  };
+  const completion = http(b, pc, "complete", { join });
+  try {
+    await seen.promise;
+    assert.equal(b.accounts.home(pc.hash), null);
+    pc.record.revoked = true;
+  } finally {
+    release.resolve();
+  }
+  assert.equal((await completion).body.state, "revoked");
+  assert.equal(b.confirmed.has(join), false);
+  assert.equal(b.accounts.home(pc.hash), null);
+  assert.equal(b.devices.key(pc.hash), null);
+  assert.equal(pc.record.tier, "none");
 });

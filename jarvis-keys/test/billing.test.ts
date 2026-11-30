@@ -567,6 +567,8 @@ describe("PC join activation", () => {
     const blocked = await restore();
     expect(blocked.status).toBe(409);
     expect((await payload(blocked)).error.code).toBe("join_pending");
+    expect(await h.admin.pcJoin("confirm", input)).toBe("revoked");
+    expect((await restore()).status).toBe(409);
     expect((await payload(await h.responses(applicant))).error.code).toBe("revoked");
     sql.exec("DROP TRIGGER failed_withdraw").toArray();
     expect(await h.admin.pcJoin("withdraw", input)).toBe("revoked");
@@ -575,7 +577,7 @@ describe("PC join activation", () => {
     expect((await payload(await h.responses(applicant))).error.code).toBe("sign_in_required");
   });
 
-  it("permits restore after an exact acknowledgement of an already bound join", async () => {
+  it("permits restore when exact confirmation won before credential revocation", async () => {
     const h = harness();
     const issuer = await h.register();
     const applicant = await h.register();
@@ -583,10 +585,10 @@ describe("PC join activation", () => {
     const input = envelope(issuer, applicant);
     expect(await h.admin.pcJoin("confirm", input)).toBe("refused");
     expect(await h.admin.pcJoin("activate", input)).toBe("applied");
-    await h.admin.revoke(applicant);
     expect(await h.admin.pcJoin("confirm", { ...input, expires: input.expires + 1 })).toBe("refused");
-    expect(await h.ledger.setRevoked({ installID: applicant.installID, revoked: false, now: time })).toBe("join_pending");
     expect(await h.admin.pcJoin("confirm", input)).toBe("applied");
+    await h.admin.revoke(applicant);
+    expect(await h.admin.pcJoin("confirm", input)).toBe("revoked");
     expect((await payload(await h.responses(applicant))).error.code).toBe("revoked");
     expect(await h.ledger.setRevoked({ installID: applicant.installID, revoked: false, now: time })).toBe(true);
     expect((await h.responses(applicant)).status).toBe(200);

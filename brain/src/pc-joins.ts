@@ -18,7 +18,7 @@ export type JoinState = "pending" | "approved" | "committing" | "bound" | "denie
 export type PCJoinTicket = {
   id: string; code_hash: string; prefix: string; home: string; issuer: string; issuer_key: string;
   expires: number; state: "open" | JoinState; applicant: string | null; applicant_key: string | null;
-  key_hash: string | null; op: string | null; misses: number; authorization: string | null; closing: "expired" | "revoked" | null; confirmed: number;
+  key_hash: string | null; op: string | null; misses: number; authorization: string | null; closing: "expired" | "revoked" | null; finalizing: number;
 };
 
 export class PCJoins {
@@ -26,7 +26,7 @@ export class PCJoins {
     sql.exec(`CREATE TABLE IF NOT EXISTS pc_join_tickets (
       id TEXT PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, home TEXT NOT NULL, issuer TEXT NOT NULL,
       issuer_key TEXT NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL, applicant TEXT, applicant_key TEXT,
-      key_hash TEXT, op TEXT, misses INTEGER NOT NULL DEFAULT 0, authorization TEXT, closing TEXT, confirmed INTEGER NOT NULL DEFAULT 0, UNIQUE (applicant, op)
+      key_hash TEXT, op TEXT, misses INTEGER NOT NULL DEFAULT 0, authorization TEXT, closing TEXT, finalizing INTEGER NOT NULL DEFAULT 0, UNIQUE (applicant, op)
     )`);
     sql.exec("CREATE TABLE IF NOT EXISTS pc_join_ip_misses (ip TEXT PRIMARY KEY, until_at INTEGER NOT NULL, count INTEGER NOT NULL)");
   }
@@ -85,8 +85,7 @@ export class PCJoins {
     const [digest, prefix] = await Promise.all([sha256(code), sha256(plain.slice(0, 3))]);
     const now = Date.now();
     if (this.issuerChanging(issuer, home) || !this.issuerLive({ issuer, issuer_key: key, home: account.id })) return { error: "not_allowed" };
-    this.sql.exec(`DELETE FROM pc_join_tickets WHERE expires < ?
-      AND (state <> 'committing' OR authorization IS NULL) AND (state <> 'bound' OR confirmed = 1)`, now - RETAIN);
+    this.sql.exec("DELETE FROM pc_join_tickets WHERE expires < ? AND (state <> 'committing' OR authorization IS NULL)", now - RETAIN);
     const busy = this.rows("SELECT * FROM pc_join_tickets WHERE issuer = ? AND ((state = 'committing' AND authorization IS NOT NULL) OR (expires > ? AND state IN ('open', 'pending', 'approved', 'committing')))", issuer, now);
     if (busy.length) return { error: "join_pending" };
     if (this.rows("SELECT * FROM pc_join_tickets WHERE prefix = ? AND expires > ?", prefix, now).length) return { error: "unavailable" };
@@ -197,12 +196,22 @@ export class PCJoins {
     return reason;
   }
 
+  private canBind(ticket: PCJoinTicket): boolean {
+    return ticket.state === "committing" && !!ticket.authorization && !ticket.closing && !!ticket.applicant && !!ticket.applicant_key
+      && !this.revokingHomes.has(ticket.home) && !this.accounts.revoked(ticket.home) && this.eligible(ticket.applicant);
+  }
+
+  prepareBinding(ticket: PCJoinTicket): boolean {
+    if (!this.canBind(ticket)) return false;
+    if (!ticket.finalizing) this.sql.exec("UPDATE pc_join_tickets SET finalizing = 1 WHERE id = ?", ticket.id);
+    return true;
+  }
+
   finish(ticket: PCJoinTicket): boolean {
+    if (!ticket.finalizing || !this.canBind(ticket)) return false;
     const { applicant, applicant_key } = ticket;
-    if (ticket.state !== "committing" || !ticket.authorization || ticket.closing || !applicant || !applicant_key
-        || this.revokingHomes.has(ticket.home) || this.accounts.revoked(ticket.home) || !this.eligible(applicant)) return false;
-    if (!this.devices.register(applicant, applicant_key)) return false;
-    this.accounts.join(applicant, ticket.home, "windows");
+    if (!this.devices.register(applicant!, applicant_key!)) return false;
+    this.accounts.join(applicant!, ticket.home, "windows");
     return this.change(ticket.id, "committing", "bound");
   }
 
@@ -217,14 +226,6 @@ export class PCJoins {
     this.active.add(id);
     try { return await operation(); }
     finally { this.active.delete(id); }
-  }
-
-  unconfirmed(): PCJoinTicket[] {
-    return this.rows("SELECT * FROM pc_join_tickets WHERE state = 'bound' AND confirmed = 0");
-  }
-
-  confirmBinding(id: string): void {
-    this.sql.exec("UPDATE pc_join_tickets SET confirmed = 1 WHERE id = ? AND state = 'bound'", id);
   }
 
   pending(): PCJoinTicket[] {
