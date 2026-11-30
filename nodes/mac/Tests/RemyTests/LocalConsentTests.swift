@@ -256,6 +256,16 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertEqual(tools.formSubmit("hotkey", ["keys": .array([.string("ctrl"), .string("return")]), "element_token": .string("k1:1"), "window_id": .number(31)], pid: 999_992), "Place order")
         XCTAssertEqual(tools.formSubmit("press_key", ["key": .string("return")], pid: 999_992), NodeTools.unchecked, "focus nobody can read asks")
         XCTAssertNil(tools.formSubmit("press_key", ["key": .string("space")], pid: 999_992))
+        tools.remember(.object(["snapshot_id": .string("k2"), "elements": .array([
+            .object(["element_token": .string("k2:1"), "title": .string("Message to seller"), "frame": at(100, 300)]),
+            .object(["element_token": .string("k2:2"), "title": .string("Pay Now"), "frame": at(100, 380)]),
+        ])]), pid: 999_992, window: 32)
+        let note: [String: JSONValue] = ["key": .string("return"), "element_token": .string("k2:1"), "window_id": .number(32)]
+        XCTAssertEqual(CuaPolicy.decide(tool: "press_key", args: note, elementText: "Message to seller", standingGrant: true), .askFirst(.send),
+                       "a checkout note reads as a compose field")
+        let beside = tools.formSubmit("press_key", note, pid: 999_992)
+        XCTAssertEqual(beside, "Pay Now", "so the Pay beside it sets the tier (#297 review)")
+        XCTAssertFalse(Consequence.all(control: beside ?? "").isDisjoint(with: NodeTools.tapConsequences))
     }
 
     /// The question names the Send, Pay or Delete it saw, and the run that carries his yes must ask the same question to

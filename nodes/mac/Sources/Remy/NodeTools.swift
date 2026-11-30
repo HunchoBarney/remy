@@ -349,8 +349,11 @@ final class NodeTools {
             return confirm(Consequence.unnamed.question(target: shown, dropping: tool == "drag"), step: Self.pressStep(tool, args, pid: pid, label: "unnamed"), approval: approval,
                            tier: Self.tier(of: shown))
         case .askFirst(let consequence) where consequence != .unnamed:
+            let named = Self.tapConsequences.contains(consequence) || !Consequence.all(control: label ?? "").isDisjoint(with: Self.tapConsequences)
+            let beside = named || !["press_key", "hotkey"].contains(tool) ? nil : formSubmit(tool, args, pid: pid)
+            let guarded = named || beside.map { !Consequence.all(control: $0).isDisjoint(with: Self.tapConsequences) } == true
             return confirm(consequence.question(target: label ?? "", dropping: tool == "drag"), step: Self.pressStep(tool, args, pid: pid, label: label ?? ""), approval: approval,
-                           tier: Self.tapConsequences.contains(consequence) || !Consequence.all(control: label ?? "").isDisjoint(with: Self.tapConsequences) ? .tap : .spoken)
+                           tier: guarded ? .tap : .spoken)
         case .allow, .needsConfirm, .askFirst: break
         }
         if let shown = formSubmit(tool, args, pid: pid) {

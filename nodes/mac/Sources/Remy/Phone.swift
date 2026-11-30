@@ -197,10 +197,8 @@ enum PhoneSafety {
         (#/(?i)\b(?:delete|erase|are you sure)\b/#, "a delete"),
         (#/(?i)\b(?:new post|share to|caption|publish)\b/#, "a post"),
     ]
-    /// The buttons of a real sign-in approval, which chat text that reads like one doesn't have.
-    static let approvalControl = #/(?i)^(allow|don['’]?t allow|deny|approve|verify|it['’]?s me|not me|this wasn['’]?t me|yes,? it['’]?s me|no,? it['’]?s not me)$/#
-    /// Sign-in wording a chat doesn't use in passing, so it counts even over a compose box.
-    static let signInPrompt = #/(?i)\b(?:are you trying to sign in|approve sign[- ]in|sign[- ]in request|login request|verify it'?s you|enter the number)/#
+    /// A control that is plainly a message's Send, the only label a chat's own words are left out for.
+    static let sendLabel = #/(?i)^send( message)?$/#
     /// A compose box's placeholder ("iMessage", Slack's "Message #general",
     /// "Signal message"), where an unlabeled button near the bottom right is Send.
     static let compose = #/(?i)^(imessage|text message|rcs message|signal message|message|message( .+|…|\.\.\.)|type a message|(add a comment|write a (message|reply|comment)|send a message|reply)( .+|…|\.\.\.)?)$/#
@@ -256,33 +254,34 @@ enum PhoneSafety {
     /// are typing and pressing Return. drafted means text was typed into a
     /// message and not sent yet, so Return or a tap in the Send corner asks
     /// whatever the screen shows; draftedElsewhere means that draft was typed
-    /// in another app, so this screen isn't its composer. In a composer, a
-    /// Send-only control or Return ignores what the chat says, and sign-in
-    /// text counts only beside an approval button. The status bar (the top
-    /// 7%) never counts, so the question stays the same from one look to the next.
+    /// in another app, or something was tapped since, so this screen may not be
+    /// its composer. In a composer, Send, Return or the unlabeled Send corner
+    /// leave out a delete or post the chat mentions; payment and sign-in
+    /// wording always counts, since OCR can't tell a chat from a checkout or
+    /// an approval behind it. The status bar (the top 7%) never counts, so
+    /// the question stays the same from one look to the next.
     static func question(action: String, label: String?, point: CGPoint?, size: CGSize, screen: [PhoneText], app: String?, drafted: Bool = false, draftedElsewhere: Bool = false) -> String? {
         let place = app.map { " in \($0)" } ?? ""
         let body = screen.filter { $0.box.minY > size.height * 0.07 }
         let context = contexts.first { context in body.contains { $0.text.contains(context.pattern) } }?.about
         let composing = composing(body)
-        let composer = composing || (drafted && !draftedElsewhere)
-        let approval = context == "a sign-in approval" && (!composer || body.contains { $0.text.contains(approvalControl) || $0.text.contains(signInPrompt) })
+        let chat = (composing || (drafted && !draftedElsewhere)) && (context == "a delete" || context == "a post")
+        let approval = context == "a sign-in approval"
         let target = label.map { "“" + $0 + "”" } ?? "the unlabeled button"
         switch action {
         case "type":
             return approval ? "Type that on your iPhone\(place), on a sign-in approval?" : nil
         case "submit":
-            if let context, !composer || approval { return "Press Return on your iPhone\(place), on a screen showing \(context)?" }
+            if let context, !chat { return "Press Return on your iPhone\(place), on a screen showing \(context)?" }
             return composing || drafted ? "Press Return to send what's typed on your iPhone\(place)?" : nil
         default:
             if let label, label.contains(consequential) {
-                let named = Consequence.all(control: label)
-                let shown = composer && !approval && !named.isEmpty && named.isSubset(of: [.send, .call]) ? nil : context
+                let shown = chat && label.contains(sendLabel) ? nil : context
                 return "Tap \(target) on your iPhone\(place)" + (shown.map { ", on a screen showing \($0)" } ?? "") + "?"
             }
             if approval { return "Tap \(target) on your iPhone\(place), on a sign-in approval?" }
             let corner = point.map { drafted ? sendCorner($0, size: size) : label == nil && composing && $0.y > size.height * 0.75 && $0.x > size.width * 0.6 } ?? false
-            if let context, !(corner && label == nil && composer), label.map({ $0.contains(proceed) }) ?? true {
+            if let context, !(corner && label == nil && chat), label.map({ $0.contains(proceed) }) ?? true {
                 return "Tap \(target) on your iPhone\(place), on a screen showing \(context)?"
             }
             return corner ? "Tap what looks like Send on your iPhone\(place)?" : nil
@@ -485,7 +484,7 @@ private struct Step {
             return .failed("Tap needs the text to tap, or x and y from the last read.")
         }
         if let stop = guarded(action: long ? "long_press" : "tap", label: label, point: point) { return stop }
-        if phone.draft, PhoneSafety.sendCorner(point, size: shot.size) { phone.draft = false }
+        if phone.draft { PhoneSafety.sendCorner(point, size: shot.size) ? (phone.draft = false) : (phone.draftApp = nil) }
         phone.place = nil
         let name = label.map { "“" + $0 + "”" } ?? "(\(Int(point.x)), \(Int(point.y)))"
         if long { return try await gesture(done: "Long-pressed \(name)", doing: "Long-pressing \(name)", from: point, to: point, ms: 900) }
