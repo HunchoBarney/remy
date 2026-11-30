@@ -224,9 +224,10 @@ export class Turn {
   constructor(readonly node: NodeLink, readonly request: string, readonly abort = new AbortController(), readonly mailScope?: MailScope) {}
 
   /** Stops the run on `question`, his one yes for `action`. */
-  ask(question: string, action: AppAction, app?: string): never {
+  ask(question: string, action: AppAction, app?: string, tier?: NodeResult["consent_tier"]): never {
     this.consent = question;
     this.consentToken = undefined;
+    this.consentTier = tier;
     this.consentAction = action;
     if (app) this.consentApp = app;
     this.abort.abort();

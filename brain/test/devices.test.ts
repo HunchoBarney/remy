@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
 import { ApprovalKeys, actionHash } from "../src/approval-keys.ts";
 import { DeviceKeys } from "../src/device-keys.ts";
-import { pays, remoteConfirm, remoteYes, type RemoteFields, type RemoteStep } from "../src/remote-approval.ts";
+import { pays, remoteConfirm, remoteYes, tapEffect, type RemoteFields, type RemoteStep } from "../src/remote-approval.ts";
 import { RemoteUsage } from "../src/remote-usage.ts";
 import { bare, deviceNote, deviceOf, named, prefixed } from "../src/devices.ts";
 import { sha256 } from "../src/homes.ts";
@@ -720,12 +720,16 @@ test("KAR-353: a final Mac-local voice yes can approve a cloud send without quie
 });
 
 for (const [tool, roleMention] of [
-  ["DISCORDBOT_CREATE_MESSAGE", false], ["DISCORDBOT_CREATE_MESSAGE", true], ["SLACK_UPDATES_A_SLACK_MESSAGE", false],
+  ["GMAIL_SEND_EMAIL", false], ["SLACK_SEND_MESSAGE", false], ["DISCORDBOT_CREATE_MESSAGE", false],
+  ["DISCORDBOT_CREATE_MESSAGE", true], ["SLACK_UPDATES_A_SLACK_MESSAGE", false],
 ] as const) test(`KAR-353: a local spoken yes runs ${tool}${roleMention ? " with allowed role mentions" : ""} once`, async () => {
   const discord = tool.startsWith("DISCORDBOT_");
-  const toolkit = discord ? { slug: "discordbot", name: "Discord" } : { slug: "slack", name: "Slack" };
+  const gmail = tool === "GMAIL_SEND_EMAIL";
+  const toolkit = discord ? { slug: "discordbot", name: "Discord" } : gmail ? { slug: "gmail", name: "Gmail" } : { slug: "slack", name: "Slack" };
   const args = discord ? { channel_id: "fixture-channel", content: "hello", ...(roleMention ? { allowed_mentions: { roles: ["fixture-role"] } } : {}) }
-    : { channel: "fixture-channel", ts: "1.0", text: "edited" };
+    : gmail ? { recipient_email: "fixture@example.com", subject: "Fixture", body: "Hello" }
+      : tool === "SLACK_SEND_MESSAGE" ? { channel: "fixture-channel", markdown_text: "Hello" }
+        : { channel: "fixture-channel", ts: "1.0", text: "edited" };
   const original = globalThis.fetch;
   const executed: unknown[] = [];
   globalThis.fetch = (async (input, init) => {
@@ -748,7 +752,7 @@ for (const [tool, roleMention] of [
     directory.callsTake = async () => ({ granted: 30 });
     const mac = await connect("discord-mac", { device: MAC }, 1);
     mac.serializeAttachment({ ...mac.deserializeAttachment(), keyed: true });
-    await tell(mac, { type: "request", id: "discord-post", text: discord ? "Post hello in my Discord channel" : "Edit the Slack message", via: "voice", quiet: true, final: true });
+    await tell(mac, { type: "request", id: "discord-post", text: `Run the fixture action in ${toolkit.name}`, via: "voice", quiet: true, final: true });
     await settled();
     assert.equal(mac.sent.filter((message) => message.type === "confirm").length, 1);
     assert.deepEqual(executed, []);
@@ -758,6 +762,21 @@ for (const [tool, roleMention] of [
     assert.equal(replies(mac).at(-1).text, "Posted.");
   } finally {
     globalThis.fetch = original;
+  }
+});
+
+test("KAR-353: protected effect names require a tap at whole underscore boundaries", () => {
+  const protectedEffects = [
+    "REVOKE", "GRANT", "ERASE", "DESTROY", "PURGE", "WIPE", "EMPTY", "UNINSTALL", "DEACTIVATE", "DISABLE", "TERMINATE",
+    "BAN", "KICK", "TOKEN", "OAUTH", "SECRET", "COLLABORATOR", "COLLABORATORS", "OWNER", "ADMIN", "VISIBILITY", "WEBHOOK",
+    "DEPLOY_KEY", "SSH_KEY", "GPG_KEY", "DELEGATE", "DELEGATES", "FORWARDING", "FILTER", "FILTERS",
+  ];
+  for (const effect of protectedEffects) {
+    assert.equal(tapEffect(`FIXTURE_${effect}_ITEM`, {}), true, effect);
+    assert.equal(tapEffect("FIXTURE_UPDATE_ITEM", { effect: effect.toLowerCase() }), true, `structured ${effect}`);
+  }
+  for (const ordinary of ["BANANA", "REGRANT", "DEPLOY", "KEY", "SSH_HOST_KEY", "FILTERING", "DELEGATED"]) {
+    assert.equal(tapEffect(`FIXTURE_${ordinary}_ITEM`, {}), false, ordinary);
   }
 });
 

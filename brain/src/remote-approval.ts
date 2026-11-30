@@ -116,7 +116,7 @@ export function cloudLabel(name: string): "pay" | "send" | "delete" | "other" {
   return OTHER_TOOL.test(tool) ? "other" : "pay";
 }
 
-const TAP_EFFECT = /(^|_)(PAY|BUY|PURCHASE|ACCOUNT|SECURITY|AUTH|PASSWORD|PASSKEY|PERMISSIONS?|ACCESS_TOKEN|API_KEY|MEMBERS?|ROLES?|INVITE|SHARE|TRANSFER|DELETE|CANCEL|CANCELLED|CANCELED|TRASH|REMOVE)(_|$)/i;
+const TAP_EFFECT = /(^|_)(PAY|BUY|PURCHASE|ACCOUNT|SECURITY|AUTH|PASSWORD|PASSKEY|PERMISSIONS?|ACCESS_TOKEN|API_KEY|MEMBERS?|ROLES?|INVITE|SHARE|TRANSFER|DELETE|CANCEL|CANCELLED|CANCELED|TRASH|REMOVE|REVOKE|GRANT|ERASE|DESTROY|PURGE|WIPE|EMPTY|UNINSTALL|DEACTIVATE|DISABLE|TERMINATE|BAN|KICK|TOKEN|OAUTH|SECRET|COLLABORATORS?|OWNER|ADMIN|VISIBILITY|WEBHOOK|DEPLOY_KEY|SSH_KEY|GPG_KEY|DELEGATES?|FORWARDING|FILTERS?)(_|$)/i;
 const TAP_FIELD = /^(account_status|security|password|passkey|api_key|access_token|permissions?|permission_overwrites|roles?|role_ids?|assigned_roles|members?|share|shared_with|cancel|canceled|cancelled|delete|deleted)$/i;
 const EFFECT_FIELD = /^(action|effect|operation|state|state_id|status|status_id|intent)$/i;
 const SPOKEN_EFFECT = /(^|_)(SEND|REPLY|POST|FORWARD|PUBLISH|TWEET|RETWEET|COMMENT)(_|$)/i;

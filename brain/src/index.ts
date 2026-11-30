@@ -138,18 +138,16 @@ type RemoteHold = {
 type CloudHold = { step: RemoteStep & RemoteFields; requester: WebSocket; run: string };
 
 const trustedSpeech = (message: { quiet?: unknown; final?: unknown }) => message.quiet === true && message.final === true;
-const PROTECTED_PROMPT = /^(?:(?:do you want me to|should i|are you sure you want to|press) )?(?:pay|buy|purchase|checkout|check out|charge|delete|erase|remove|trash|cancel|(?:change|update|reset|grant|revoke|allow|enable|disable)(?: (?:an?|your|the))? (?:account|security|password|passkey|access|permissions?|roles?))\b/i;
-const PROTECTED_PRESS = /^(?:Pressing|Dropping that on) “[^”\r\n]*” (?:spends money|changes your account|deletes or erases something|gives an app new access)\b/u;
-const LEGACY_CONTROL = /^(?:(?:Pressing|Dropping that on) “([^”\r\n]+)”|That key in (?:“[^”\r\n]+”|this field) could submit it, and “([^”\r\n]+)” is right there)/u;
+const LEGACY_SCREEN_SEND = /^(?:Pressing|Dropping that on) “[^”\r\n]+” sends this to other people\. Send it\? Say “yes, send it”, or “not yet”\.$/u;
+const LEGACY_KEY_SEND = /^That key in (?:“[^”\r\n]+”|this field) could submit it, and “(?:Send|Send message)” is right there\. Do you want me to press it\? Say “yes”, or “not yet”\.$/u;
 const isUndo = (action: AppAction | undefined) => action?.tool === REMY_UNDO || action?.tool === REMY_BULK_UNDO;
 const tapOnly = (action: AppAction | undefined, tier?: NodeResult["consent_tier"], question = ""): boolean => {
   if (!action) return false;
   if (action.tool === REMY_MAC) {
     if (tier !== undefined) return tier === "tap";
     const { tool, args } = action.arguments as { tool: string; args: Record<string, unknown> };
-    const control = LEGACY_CONTROL.exec(question);
-    return tapEffect(tool, args) || PROTECTED_PROMPT.test(question.trimStart()) || PROTECTED_PRESS.test(question)
-      || PROTECTED_PROMPT.test(control?.[1] ?? control?.[2] ?? "");
+    return !(tool === "messages_send" || tool === "mail_send" || (screenWrite(tool, args)
+      && (LEGACY_SCREEN_SEND.test(question) || (tool === "press_key" && /^(?:return|enter)$/i.test(String(args.key ?? "")) && LEGACY_KEY_SEND.test(question)))));
   }
   if (isUndo(action) || isCleanup(action)) return false;
   if (action.tool !== REMY_BULK) return tapEffect(action.tool, action.arguments);

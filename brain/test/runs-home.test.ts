@@ -435,10 +435,13 @@ for (const [version, target, accepted, tier] of [
   ["0.1.2", "Send", true, undefined], ["0.1.3", "Send", true, undefined],
   ["0.1.2", "Send message", true, undefined], ["0.1.3", "Send message", true, undefined],
   ["0.1.3", "Pay", false, undefined], ["0.1.3", "Delete", false, undefined],
-  ["0.1.3", undefined, true, undefined], ["0.1.4", undefined, false, "tap"],
+  ["0.1.3", "Place order", false, undefined], ["0.1.3", "Confirm purchase", false, undefined],
+  ["0.1.3", "Subscribe", false, undefined], ["0.1.3", "Send $50", false, undefined],
+  ["0.1.3", undefined, false, undefined], ["0.1.4", undefined, false, "tap"],
 ] as const) test(`KAR-353: Mac ${version} keyboard confirmation for ${target ?? "an unknown submit"} ${accepted ? "takes spoken yes" : "stays tap-only"}`, async () => {
   const beside = target ? `“${target}” is right there` : "I couldn't check what it would submit";
-  const prompt = `That key in “Message” could submit it, and ${beside}. Do you want me to press it? Say “yes”, or “not yet”.`;
+  const field = target === "Send message" ? "Ask anything" : target === "Place order" ? "Card number" : "Message";
+  const prompt = `That key in “${field}” could submit it, and ${beside}. Do you want me to press it? Say “yes”, or “not yet”.`;
   const args = { key: "Return", pid: 1, window_id: 2 };
   const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => n === 1 ? toolCall(n, "press_key", args) : modelSays("Sent."));
   const send = ws.send;
