@@ -739,8 +739,7 @@ describe("Responses proxy", () => {
       { ...sol, tool_choice: "any" },
       { ...sol, parallel_tool_calls: "yes" },
       { ...sol, include: "reasoning.encrypted_content" },
-      { ...sol, include: ["reasoning.encrypted_content", "message.output_text.logprobs"] },
-      { ...sol, include: ["web_search_call.action.sources"] },
+      { ...sol, include: ["reasoning.encrypted_content", "web_search_call.action.sources", "message.output_text.logprobs"] },
       { ...sol, stream: true },
     ]) {
       const response = await h.request("/v1/responses", { token, body: request });
@@ -750,18 +749,57 @@ describe("Responses proxy", () => {
     expect(h.calls).toHaveLength(0);
   });
 
-  it("forwards web search and charges each search it ran on top of the tokens", async () => {
-    const h = harness();
-    const { installID, token } = await h.signedIn();
+  it("forwards both includes, returns web search sources, and books each search and its tokens against all caps", async () => {
+    const h = harness({ WEB_SEARCH_CALL_CENTS: "2" });
+    const { installID, token } = await h.register();
+    expect(h.local.setTier({ installID, tier: "member", account: "acct_search" })).toBe(true);
     const search = { type: "web_search", search_context_size: "low", user_location: { type: "approximate", timezone: "America/Los_Angeles" } };
-    h.setReply(() => Response.json({
-      output: [{ type: "web_search_call", id: "ws_1" }, { type: "web_search_call", id: "ws_2" }, { type: "message", content: [] }],
+    const reply = {
+      output: [
+        { type: "web_search_call", id: "ws_1", action: { type: "search", sources: [
+          { type: "url", url: "https://example.com/first" }, { type: "url", url: "https://example.com/second" },
+        ] } },
+        { type: "web_search_call", id: "ws_2", action: { type: "search", sources: [{ type: "url", url: "https://example.org/" }] } },
+        { type: "message", content: [] },
+      ],
       usage: { input_tokens: 10_000, output_tokens: 100 },
-    }));
-    const request = { ...sol, tools: [{ type: "function", name: "open_app", parameters: {} }, search], tool_choice: "auto" };
-    expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
+    };
+    h.setReply(() => Response.json(reply));
+    const request = {
+      ...sol, tools: [{ type: "function", name: "open_app", parameters: {} }, search], tool_choice: "auto",
+      include: ["reasoning.encrypted_content", "web_search_call.action.sources"],
+    };
+    const response = await h.request("/v1/responses", { token, body: request });
+    expect(response.status).toBe(200);
     expect(h.calls[0].body).toEqual({ ...request, store: false, max_tool_calls: 3, safety_identifier: hashed(installID) });
-    expect((await body(await h.admin("/admin/usage", "GET"))).globalCents).toBeCloseTo((10_000 * 200 + 100 * 1000) / 1e6 + 2, 6);
+    expect(await body(response)).toEqual(reply);
+    const cents = (10_000 * 200 + 100 * 1000) / 1e6 + 2 * 2;
+    const spend = h.db.prepare("SELECT cents FROM spend WHERE scope = ? AND day = '2026-11-20'");
+    for (const scope of [installID, "brain:acct_search", "global"]) {
+      expect(spend.get(scope)?.cents).toBeCloseTo(cents, 6);
+    }
+  });
+
+  it.each([1, 3])("forwards max_tool_calls of %i with and without web search", async (max_tool_calls) => {
+    const h = harness();
+    const { token } = await h.signedIn();
+    h.setReply(() => Response.json({ output: [], usage: { input_tokens: 1_000, output_tokens: 100 } }));
+    for (const tools of [[], [{ type: "web_search" }]]) {
+      const response = await h.request("/v1/responses", { token, body: { ...terra, tools, max_tool_calls } });
+      expect(response.status).toBe(200);
+      expect(h.calls.at(-1)!.body.max_tool_calls).toBe(max_tool_calls);
+    }
+  });
+
+  it("refuses invalid max_tool_calls before calling upstream", async () => {
+    const h = harness();
+    const { token } = await h.signedIn();
+    for (const max_tool_calls of [0, 4, 1.5, "1"]) {
+      const response = await h.request("/v1/responses", { token, body: { ...terra, max_tool_calls } });
+      expect(response.status).toBe(400);
+      expect((await body(response)).error.code).toBe("field_not_allowed");
+    }
+    expect(h.calls).toHaveLength(0);
   });
 
   it("forwards each allowed service tier and refuses any other", async () => {
