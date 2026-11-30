@@ -285,7 +285,7 @@ const deadline: Scene = {
               {n === 12 && fx.has("added") && (
                 <span
                   className={on(fx, "open", "sc-ev sc-ev-new sc-new")}
-                  style={{ top: "62%", height: "16%" }}
+                  style={{ top: "62%" }}
                   data-hit="event"
                 >
                   Aid form due

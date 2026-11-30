@@ -1065,6 +1065,7 @@
   text-overflow: ellipsis;
 }
 .sc-ev-new {
+  height: 16%;
   background: #c0406c;
   color: #fff;
   font-weight: 600;
@@ -1343,7 +1344,10 @@
    reflows instead of shrinking: side panes stack and the mail sidebar goes. */
 @media (max-width: 760px) {
   .sd-screen {
+    width: 100%;
     aspect-ratio: 4 / 5;
+    min-height: 23rem;
+    max-height: 30rem;
   }
   .sc {
     font-size: 13px;
@@ -1374,12 +1378,19 @@
     border-top: 1px solid rgba(20, 20, 20, 0.07);
     border-left: 0;
   }
+  .sc-split .sc-pane {
+    padding: 0.8em 1em;
+  }
   .sc-list {
     border-right: 0;
     border-bottom: 1px solid rgba(20, 20, 20, 0.06);
   }
   .sc-week {
-    height: 11em;
+    height: 10em;
+  }
+  .sc-ev-new {
+    height: auto;
+    white-space: normal;
   }
   .sc-docapp .sc-doc {
     inset: 1em 1em auto;
