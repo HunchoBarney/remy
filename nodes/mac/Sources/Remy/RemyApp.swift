@@ -41,6 +41,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private let tools = NodeTools()
+    private let handsFreeTouches = HandsFreeTouchMonitor()
     private let tvPairing = TVPairing()
     private lazy var onboarding = Onboarding(tv: tvPairing, fresh: { _ in await ScreenRecordingGrant.fresh() })
     /// Other devices asking to join with this Mac's code.
@@ -101,6 +102,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Self.log.notice("launch mic=\(Permission.microphone.granted, privacy: .public) ax=\(Permission.accessibility.granted, privacy: .public) screen=\(Permission.screenRecording.granted, privacy: .public)")
         LegacyDefaults.migrateOnce()
         diagnostics.start()
+        handsFreeTouches.pruneOldFiles()
         OpenAtLogin.turnOnOnce()
         home.paused(paused)
         tools.showRemyView = { [weak self] view, live in
@@ -113,6 +115,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         nextEvent.start()
         SystemControls.resumeWifiRestore()
         brain.onStatus = { [weak self] state in self?.show(state) }
+        brain.onActionCompleted = { [weak self] request, action in self?.handsFreeTouches.action(action, for: request) }
         place.onChange = { [weak self] place in self?.reportPlace(place) }
         brain.onConnected = { [weak self] up in
             if up {
@@ -181,7 +184,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             self.show(state)
         }
-        voice.onConfirmedWake = { [weak self] in self?.onboarding.confirmedWake() }
+        voice.onConfirmedWake = { [weak self] in
+            self?.onboarding.confirmedWake()
+            self?.handsFreeTouches.confirmedWake()
+        }
+        voice.onLiveListening = { [weak self] live in self?.handsFreeTouches.live(live) }
+        voice.onDisarmed = { [weak self] in self?.handsFreeTouches.stop() }
         voice.onLevel = { [weak self] level in
             guard let self else { return }
             self.buddy.level = self.buddy.state == .listening ? level : 0
@@ -611,6 +619,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         if let settingsKeyMonitor { NSEvent.removeMonitor(settingsKeyMonitor) }
+        handsFreeTouches.terminate()
     }
 
     @objc private func openRemy() { home.window.show() }
@@ -781,6 +790,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// otherwise the request carries where he was looking.
     private func request(id: String, text: String, aside: String, trust: SpeechTrust) {
         guard !paused else { return }
+        handsFreeTouches.request(id)
         switch eyes.reply(id: id, text: text) {
         case .next(let said)?:
             home.requested(id: id, text: text)
@@ -804,6 +814,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             home.replied(id: id, text: signOutIntent.pending ? Self.signingOutMessage : "Sign in to Remy to ask.", state: "error", onMac: true)
             return
         }
+        handsFreeTouches.request(id)
         guard let command = LaneCommand.match(text, scrolling: tools.scrolling, canRestoreMinimized: restorableWindow != nil, app: appNamed) else {
             windowLaneGeneration &+= 1
             minimizedWindow = nil
@@ -870,6 +881,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// `shown`: Home gets its reply here.
     private func runLane(_ command: LaneCommand, id: String, text: String, window: (target: Windows.MinimizedWindow?, generation: Int), shown: Bool = true) async -> (result: NodeResult, said: String) {
         let started = ContinuousClock.now
+        if !shown { handsFreeTouches.request(id) }
         var result: NodeResult
         do {
             switch command {
@@ -899,6 +911,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         } catch {
             result = .failed(error.localizedDescription)
+        }
+        if !Task.isCancelled, result.ok, !result.unsure, result.consent == nil {
+            handsFreeTouches.action(command.touchAction, for: id)
         }
         let ms = (ContinuousClock.now - started).milliseconds
         Self.log.notice("lane \(String(describing: command), privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
