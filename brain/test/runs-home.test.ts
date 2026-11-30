@@ -141,22 +141,32 @@ test("KAR-353: a timed-out Messages read is a plain failure and can be tried aga
   }
 });
 
-for (const [name, first, error, unknown, retarget] of [
+for (const [name, first, error, unknown, retarget, initialArgs] of [
   ["disconnected write", "type_text", "Cua disconnected. A dispatched action may have completed; inspect before retrying.", true],
   ["timed-out write", "type_text", "Cua timed out. A dispatched action may have completed; inspect before retrying.", true],
   ["partial write", "type_text", "Cua reported a partial or uncertain outcome for type_text. An effect may have occurred; inspect the target before retrying.", true],
   ["unknown refusal code", "type_text", "Cua could not complete type_text (AX_FAILURE). Inspect the target before retrying.", true],
   ["codeless error", "type_text", "Cua could not complete type_text. Inspect the target before retrying.", true],
   ["mixed-effect code", "type_text", "Cua could not complete type_text (background_unavailable). Inspect the target before retrying.", true],
+  ["unverified missing element code", "type_text", "Cua could not complete type_text (element_not_found). Inspect the target before retrying.", true],
+  ["known code on unlisted tool", "press_key", "Cua could not complete press_key (window_not_found). Inspect the target before retrying.", true, false, { pid: 1, window_id: 2, key: "tab", element_token: "s00000001:1" }],
+  ["allowlisted pair with a different outer tool", "press_key", "Cua could not complete type_text (window_not_found). Inspect the target before retrying.", true, false, { pid: 1, window_id: 2, key: "tab", element_token: "s00000001:1" }],
+  ["nested hotkey refusal", "type_text", "Cua could not complete hotkey (window_not_found). Inspect the target before retrying.", true],
+  ["prefixed refusal", "type_text", "Step 1 ran. Cua could not complete type_text (window_not_found). Inspect the target before retrying.", true],
+  ["suffixed refusal", "type_text", "Cua could not complete type_text (window_not_found). Inspect the target before retrying. A focus click ran.", true],
+  ["refusal with trailing newline", "type_text", "Cua could not complete type_text (window_not_found). Inspect the target before retrying.\n", true],
+  ["pixel typing that may have focused", "type_text", "Cua could not complete type_text (window_not_key). Inspect the target before retrying.", true, false, { pid: 1, window_id: 2, x: 20, y: 30, text: "hello" }],
+  ["pixel typing with a missing window", "type_text", "Cua could not complete type_text (window_not_found). Inspect the target before retrying.", true, false, { pid: 1, window_id: 2, x: 20, y: 30, text: "hello" }],
+  ["foreground typing with a known code", "type_text", "Cua could not complete type_text (window_not_found). Inspect the target before retrying.", true, false, { pid: 1, window_id: 2, element_token: "s00000001:1", text: "hello", delivery_mode: "foreground" }],
   ["missing window refusal", "type_text", "Cua could not complete type_text (window_not_found). Inspect the target before retrying.", false, true],
-  ["missing element refusal", "type_text", "Cua could not complete type_text (element_not_found). Inspect the target before retrying.", false, true],
+  ["stale element token refusal", "type_text", "Cua could not complete type_text (stale_element_token). Inspect the target before retrying.", false, true, { pid: 1, window_id: 1, element_token: "s00000001:1", text: "hello", delivery_mode: "background" }],
   ["disconnected read", "get_window_state", "Cua disconnected. A dispatched action may have completed; inspect before retrying.", false],
   ["ordinary write error", "type_text", "Cua returned an invalid response. No action will be replayed.", false],
 ] as const) test(`KAR-353: legacy driver ${name} ${unknown ? "blocks a second write" : "leaves writes available"}`, async () => {
-  const write = { element_token: "field-1", text: "hello", ...(retarget ? { pid: 1, window_id: 2 } : {}) };
-  const firstArgs = first === "type_text"
-    ? retarget ? { ...write, element_token: "stale-field", window_id: 1 } : write
-    : { pid: 1, window_id: 2 };
+  const write = { element_token: "s00000002:1", text: "hello", ...(retarget ? { pid: 1, window_id: 2 } : {}) };
+  const firstArgs = initialArgs ?? (first === "type_text"
+    ? retarget ? { ...write, element_token: "s00000001:1", window_id: 1 } : write
+    : { pid: 1, window_id: 2 });
   let secondReport: string | undefined;
   const { home, ws, sent, say, settle, stored, done } = scriptedMac((body, n) => {
     if (n === 1) return toolCall(n, first, firstArgs);
@@ -164,7 +174,7 @@ for (const [name, first, error, unknown, retarget] of [
     secondReport = body.input.findLast((item: any) => item.type === "function_call_output")?.output;
     return modelSays("Done.");
   });
-  stored.set("nodeTools:n1", ["type_text", "get_window_state"].map((tool) => ({ name: tool, description: tool, input_schema: { type: "object" } })));
+  stored.set("nodeTools:n1", ["type_text", "get_window_state", "press_key"].map((tool) => ({ name: tool, description: tool, input_schema: { type: "object" } })));
   const send = ws.send;
   const dispatches: any[] = [];
   ws.send = (raw) => {
