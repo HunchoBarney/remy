@@ -1311,7 +1311,7 @@ final class NodeTools {
             guard unchanged(), current.map({ CFEqual($0, field) }) == true, front.bundleIdentifier != "com.apple.ScreenSharing" else { return .unavailable }
             let deadline = ContinuousClock.now + .seconds(15)
             let blockedModifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
-            func eligible(_ requireUnchanged: Bool = false) -> Bool {
+            @MainActor func eligible(_ requireUnchanged: Bool = false) -> Bool {
                 (requireUnchanged ? unchanged() : sameTarget())
                     && ContinuousClock.now < deadline && CGEventSource.flagsState(.hidSystemState).intersection(blockedModifiers).isEmpty
                     && inputUnchanged()
@@ -1325,7 +1325,7 @@ final class NodeTools {
                     return .unavailable
                 }
             }
-            func keys() async -> FocusedTyping.Attempt {
+            @MainActor func keys() async -> FocusedTyping.Attempt {
                 guard !terminal, keysEnabled, let source else { return .unavailable }
                 method = "keys"
                 return await FocusedTyping.sendKeys(text, canSend: { eligible() }, post: { key in
