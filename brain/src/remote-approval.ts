@@ -116,8 +116,11 @@ export function cloudLabel(name: string): "pay" | "send" | "delete" | "other" {
   return OTHER_TOOL.test(tool) ? "other" : "pay";
 }
 
-const TAP_EFFECT = /(^|_)(PAY|BUY|PURCHASE|ACCOUNT|SECURITY|AUTH|PASSWORD|PASSKEY|PERMISSIONS?|TOKEN|KEY|MEMBERS?|ROLES?|INVITE|SHARE|TRANSFER|DELETE|CANCEL|CANCELLED|CANCELED|TRASH|REMOVE)(_|$)/i;
-const SPOKEN_EFFECT = /(^|_)(SEND|REPLY|POST|FORWARD|PUBLISH|TWEET|RETWEET|COMMENT|MESSAGE)(_|$)/i;
+const TAP_EFFECT = /(^|_)(PAY|BUY|PURCHASE|ACCOUNT|SECURITY|AUTH|PASSWORD|PASSKEY|PERMISSIONS?|ACCESS_TOKEN|API_KEY|MEMBERS?|ROLES?|INVITE|SHARE|TRANSFER|DELETE|CANCEL|CANCELLED|CANCELED|TRASH|REMOVE)(_|$)/i;
+const TAP_FIELD = /^(account|security|password|passkey|api_key|access_token|permissions?|roles?|members?|share|shared_with|cancel|canceled|cancelled|delete|deleted)$/i;
+const EFFECT_FIELD = /^(action|operation|state|state_id|status|status_id|intent)$/i;
+const SPOKEN_EFFECT = /(^|_)(SEND|REPLY|POST|FORWARD|PUBLISH|TWEET|RETWEET|COMMENT)(_|$)/i;
+const EDIT_EFFECT = /(^|_)(EDIT|EDITS|UPDATE|UPDATES|PATCH|MODIFY|CHANGE|REPLACE|RENAME|RESCHEDULE)(_|$)/i;
 
 export function tapEffect(tool: string, args: Record<string, unknown>): boolean {
   if (TAP_EFFECT.test(slug(tool))) return true;
@@ -125,7 +128,7 @@ export function tapEffect(tool: string, args: Record<string, unknown>): boolean 
   while (nested.length) {
     for (const [key, value] of Object.entries(nested.pop()!)) {
       if (value == null || value === false) continue;
-      if (TAP_EFFECT.test(slug(key)) || (/(^|_)(action|operation|state|status|intent)(_|$)/i.test(slug(key))
+      if (TAP_FIELD.test(slug(key)) || (EFFECT_FIELD.test(slug(key))
         && typeof value === "string" && TAP_EFFECT.test(slug(value)))) return true;
       if (typeof value === "object") nested.push(value as Record<string, unknown>);
     }
@@ -134,7 +137,8 @@ export function tapEffect(tool: string, args: Record<string, unknown>): boolean 
 }
 
 export function spokenEffect(tool: string, args: Record<string, unknown>): boolean {
-  return cloudLabel(tool) === "send" && SPOKEN_EFFECT.test(slug(tool)) && !tapEffect(tool, args);
+  const name = slug(tool);
+  return cloudLabel(tool) === "send" && SPOKEN_EFFECT.test(name) && !EDIT_EFFECT.test(name) && !tapEffect(tool, args);
 }
 
 export function remoteSpoken(step: RemoteStep): boolean {

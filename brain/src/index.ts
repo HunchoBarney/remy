@@ -134,12 +134,11 @@ type RemoteHold = {
 type CloudHold = { step: RemoteStep & RemoteFields; requester: WebSocket; run: string };
 
 const trustedSpeech = (message: { quiet?: unknown; final?: unknown }) => message.quiet === true && message.final === true;
-const spokenApproval = (action: AppAction | undefined, tier?: NodeResult["consent_tier"], prompt = ""): boolean => {
+const spokenApproval = (action: AppAction | undefined, tier?: NodeResult["consent_tier"]): boolean => {
   if (!action) return false;
   if (action.tool === REMY_MAC) {
-    const { tool, args } = action.arguments as { tool: string; args: Record<string, unknown> };
-    return tier !== "tap" && !tapEffect(tool, args) && (tool === "messages_send" || tool === "mail_send"
-      || (tier === "spoken" && gated(tool, args) && /^(?:Pressing [“"])?(?:send|reply|post|forward|publish)\b/i.test(prompt)));
+    if (tier !== undefined) return tier === "spoken";
+    return action.arguments.tool === "messages_send" || action.arguments.tool === "mail_send";
   }
   if (action.tool !== REMY_BULK) return spokenEffect(action.tool, action.arguments);
   const { tool, args, groups, ids } = action.arguments as unknown as Bulk;
@@ -2091,7 +2090,7 @@ export class Home extends DurableObject<Env> {
             return send({ type: "confirm.cleared", id: message.id, outcome });
           }
         }
-        if (!cloud && message.source === "spoken" && (!spokenApproval(action, pending.mac?.tier, this.pending)
+        if (!cloud && message.source === "spoken" && (!spokenApproval(action, pending.mac?.tier)
           || message.final !== true || (action?.tool === REMY_MAC && pending.mac?.tier === undefined && !trustedSpeech(message)))) {
           return send({ type: "error", id: message.id, error: "tap_required" });
         }
@@ -3716,22 +3715,25 @@ export class Home extends DurableObject<Env> {
     const resuming = offered?.id === confirmId && offered !== undefined && this.pendingRun?.id === id;
     if (isReceiptRun(id) && confirmId && !resuming) return;
     const tappedMac = confirmId && mine && this.pendingConfirm?.mac && this.pendingConfirm.id === confirmId ? this.pendingConfirm : undefined;
+    const legacyMac = this.waiting(ws) && this.pendingConfirm?.mac?.tier === undefined && this.pendingToken !== undefined
+      && this.pendingAction?.tool === REMY_MAC && spokenApproval(this.pendingAction);
+    const legacyRepeat = !confirmId && legacyMac && this.pendingConfirm?.mac?.request.trim() === text.trim();
     const macReply = () => {
       const pending = this.waiting(ws) ? this.pendingConfirm : undefined;
       const mac = pending?.mac;
       if (!mac || confirmId) return;
-      if (mac.request.trim() === text.trim()) return mac.reminder;
+      if (mac.request.trim() === text.trim()) return !legacyRepeat || pending.busy ? mac.reminder : undefined;
       if (this.pendingContested || !affirmative(text)) return;
       if (pending.busy || (mac.reminded && !speechFinal)) {
         return "It's still waiting for your approval.";
       }
-      if (!spokenApproval(this.pendingAction, mac.tier, this.pending)) return mac.reminded ? "It's still waiting for your approval." : mac.reminder;
+      if (!spokenApproval(this.pendingAction, mac.tier)) return mac.reminded ? "It's still waiting for your approval." : mac.reminder;
       if (via === "voice" && (!speechFinal || (mac.tier === undefined && !speechTrusted))) return mac.reminder;
     };
     const archive = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
     const archiveAnswer = archive || owned.some((run) => run.archive) ? archiveReply(text) ?? (archive && affirmative(text) ? "clarify" : undefined) : undefined;
     const approveArchive = archive && !archive.cloud && archiveAnswer === "yes";
-    const approving = confirmId !== undefined || affirmative(text) || archiveAnswer === "yes";
+    const approving = confirmId !== undefined || affirmative(text) || archiveAnswer === "yes" || legacyRepeat;
     const admittedCard = approving && this.waiting(ws) ? this.pendingConfirm : undefined;
     const admittedAction = this.pendingAction;
     const admittedToken = this.pendingToken;
@@ -3866,7 +3868,7 @@ export class Home extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "confirm.cleared", id: archive.id, outcome: "refused" }));
       return void await this.say(ws, id, text, via, "Approve that action on a verified device.");
     }
-    const replay = liveApproval() && admittedCard?.mac && affirmative(text) ? admittedCard : undefined;
+    const replay = liveApproval() && admittedCard?.mac && (affirmative(text) || legacyRepeat) ? admittedCard : undefined;
     if (replay) replay.busy = true;
     if (mine && this.pendingConfirm && !replay) {
       const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS;
@@ -4043,6 +4045,7 @@ export class Home extends DurableObject<Env> {
     let failure: string | undefined;
     let stopped = false;
     let unsure = false;
+    let legacyRearmed = false;
     try {
       const notes = [
         facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text), windowNote(text), typingNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : "",
@@ -4067,7 +4070,30 @@ export class Home extends DurableObject<Env> {
           reply = "That confirmation is no longer current. Nothing was sent.";
         } else {
           (replay.answers ??= new Set()).add(id);
-          const result = await turn.replayMac(asked, turn.pending, turn.pendingToken);
+          const nodeCall = link.call;
+          const rearm = (tool: string, args: Record<string, unknown>) => {
+            legacyRearmed = true;
+            ws.send(JSON.stringify({ type: "confirm.cleared", id: replay.id, outcome: "expired" }));
+            return nodeCall(tool, args);
+          };
+          if (legacyMac && !legacyRepeat) link.call = async (tool, args) => {
+            const first = await nodeCall(tool, args);
+            if (!first.consent || first.consent_tier !== undefined || first.consent_token === admittedToken || !liveApproval()) return first;
+            const { approved: _approved, approval: _approval, ...unapproved } = args;
+            return rearm(tool, unapproved);
+          };
+          let result: NodeResult;
+          try {
+            if (legacyRepeat) {
+              link.call = rearm;
+              const { tool, args, step } = asked.arguments as { tool: string; args: Record<string, unknown>; step: string };
+              result = await turn.call(tool, args, step);
+            } else {
+              result = await turn.replayMac(asked, turn.pending, turn.pendingToken);
+            }
+          } finally {
+            link.call = nodeCall;
+          }
           reply = result.ok ? spoken(result.text ?? "Done.") : result.error ?? "That action didn't go through.";
           if (!result.ok) state = "error";
         }
@@ -4193,7 +4219,7 @@ export class Home extends DurableObject<Env> {
         keepConfirm.mac.reminded = true;
       } else {
         this.clearConfirm(true);
-        ws.send(JSON.stringify({ type: "confirm.cleared", id: replay.id, outcome: "yes" }));
+        if (!legacyRearmed) ws.send(JSON.stringify({ type: "confirm.cleared", id: replay.id, outcome: "yes" }));
       }
     } else if (replay && state === "confirm") {
       state = "done";

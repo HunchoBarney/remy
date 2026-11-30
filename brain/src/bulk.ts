@@ -198,7 +198,9 @@ async function batches(run: Execute, step: BulkStep, ids: Id[], options: { signa
         if (unknownOutcome(error)) {
           unsure += batch.length;
           sent.push(...batch);
-        } else refused += batch.length;
+          return { done, sent, refused, unsure, failure: error, stopped: true };
+        }
+        refused += batch.length;
         if (size > 1 || ++streak >= STREAK) return { done, sent, refused, unsure, failure, stopped: true };
         break;
       }
@@ -248,7 +250,7 @@ export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: Abor
     const missed = [
       refused ? `the app refused ${fmt(refused)}` : "",
       unsure ? `${fmt(unsure)} didn't confirm, so ${unsure === 1 ? "it" : "they"} may have gone through` : "",
-      untried ? `${stopped && bulk.batch === 1 ? `I stopped after ${STREAK} failures in a row, so ` : ""}${fmt(untried)} weren't tried` : "",
+      untried ? `${stopped && !unsure && bulk.batch === 1 ? `I stopped after ${STREAK} failures in a row, so ` : ""}${fmt(untried)} weren't tried` : "",
     ].filter(Boolean);
     return { ok: done > 0, ...flag, done, text: `I ${bulk.verb} ${fmt(done)} of ${fmt(ids.length)} ${bulk.noun}: ${missed.join("; ")}.${back}`, receipt, restore };
   }

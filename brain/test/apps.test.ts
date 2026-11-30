@@ -445,6 +445,18 @@ test("KAR-353: an ordinary cloud task create with an unknown outcome can't dispa
   assert.equal(sent, 1);
 });
 
+test("KAR-353: a bulk write stops before the next member when the first outcome is unknown", async () => {
+  const sent: unknown[] = [];
+  const result = await runBulk(async (_tool, args) => {
+    sent.push(args.task_id);
+    throw Object.assign(new Error("didn't answer"), { name: "TimeoutError" });
+  }, { app: "todoist", tool: "TODOIST_CLOSE_TASK_V1", idsArg: "task_id", batch: 1,
+    ids: ["first", "second"], noun: "tasks", verb: "closed" });
+  assert.deepEqual(sent, ["first"]);
+  assert.equal(result.unsure, true);
+  assert.equal(result.done, 0);
+});
+
 test("scan reads every page and filters it; bulk asks once with the count, and nothing changes before the yes", async () => {
   const { apps, calls } = todoist();
   const turn = new Turn(node([]), "mark all my overdue todoist tasks done");
@@ -496,16 +508,16 @@ test("scan reads every page and filters it; bulk asks once with the count, and n
   assert.match(await (appsTool(apps, reading, async () => "") as any).invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_GET_ALL_TASKS", id_arg: "id", ids: ["t1"] })), /only reads/);
 });
 
-test("one yes runs every item; one failing alone doesn't stop the rest, and the report gives the exact counts", async () => {
+test("one yes continues after a definitive refusal, stops on an unknown write, and reports exact counts", async () => {
   const { execute, calls } = todoist();
   const ids = Array.from({ length: 41 }, (_, n) => `t${n}`);
   const original = console.error;
   console.error = () => {};
   try {
     const done = await runBulk(execute, { app: "todoist", tool: "TODOIST_CLOSE_TASK_V1", idsArg: "task_id", batch: 1, ids, noun: "overdue tasks", verb: "closed" });
-    assert.equal(calls.length, 41);
-    assert.deepEqual([done.ok, done.unsure, done.done], [true, true, 39]);
-    assert.equal(done.text, "I closed 39 of 41 overdue tasks: the app refused 1; 1 didn't confirm, so it may have gone through.");
+    assert.deepEqual(calls.map((call) => call.args.task_id), ids.slice(0, 8));
+    assert.deepEqual([done.ok, done.unsure, done.done], [true, true, 6]);
+    assert.equal(done.text, "I closed 6 of 41 overdue tasks: the app refused 1; 1 didn't confirm, so it may have gone through; 33 weren't tried.");
   } finally {
     console.error = original;
   }

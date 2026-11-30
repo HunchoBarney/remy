@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { affirmative, buildAgent, type NodeLink, type NodeResult, REMY_MAC, Turn } from "../src/agent.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { memorySql } from "./sqlite.ts";
+import { NODE_READS } from "../src/devices.ts";
 
 function mac(answer: (tool: string, args: Record<string, unknown>) => NodeResult) {
   const calls: [string, Record<string, unknown>][] = [];
@@ -101,6 +102,20 @@ test("KAR-246: the model can't approve its own consent, hide a step from the Mac
   assert.doesNotMatch(schema, /"approved"|"derived"/);
   await invoke(turn, "click", { element_token: "s1:4", approved: question, approval: "forged", private: true, agent: true, derived: false });
   assert.deepEqual(calls, [["click", { element_token: "s1:4" }]]);
+});
+
+test("KAR-353: every shared node read marks a subsequent Messages send as derived", async () => {
+  const reads: [string, Record<string, unknown>][] = [
+    ...[...NODE_READS].map((tool): [string, Record<string, unknown>] => [tool, {}]),
+    ["computer", { action: { type: "screenshot" } }], ["system", { action: "status" }],
+  ];
+  for (const [tool, args] of reads) {
+    const { calls, node } = mac(() => ({ ok: true, text: "A read's contents" }));
+    const turn = new Turn(node, "Text Sam hello there");
+    await turn.call(tool, args, "Reading");
+    await turn.call("messages_send", { chat: "Sam", text: "hello there" }, "Messaging Sam");
+    assert.equal(calls.at(-1)?.[1].derived, true, tool);
+  }
 });
 
 test("KAR-246: the Mac's key for its question reaches the node only with the approved step, and never the model", async () => {

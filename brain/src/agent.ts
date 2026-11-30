@@ -21,7 +21,7 @@ import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { appOf, errorClass, type Step } from "./requests.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
 import { batchObservation, consequentialPress, screenWrite, type Write } from "./done.ts";
-import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
+import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, nodeRead, offered, plain, TOOL_NAME } from "./devices.ts";
 import type { Location } from "./location.ts";
 import { MAX_SEARCHES, SEARCH_SOURCES_INCLUDE, type Source } from "./sources.ts";
 
@@ -266,8 +266,7 @@ export class Turn {
     const app = appOf(tool, args, this.openApps);
     this.steps.push({ tool, ...(app ? { app } : {}), ms: Date.now() - started, ok: result.ok, ...(result.ok ? {} : { error: result.unsure ? "unconfirmed" : result.busy ? "app_busy" : errorClass(result.error, "tool_failed") }) });
     if (app) this.working?.(app);
-    if (result.ok && (["mail_inbox", "mail_read", "mail_search", "messages_read", "get_window_state", "clipboard_read", "calendar_events", "phone_read", "run_steps"].includes(tool)
-      || (tool === "computer" && (args.action as { type?: string } | undefined)?.type === "screenshot"))) this.derived = true;
+    if (nodeRead(tool, args) || (tool === "run_steps" && result.ok)) this.derived = true;
     if (result.consent) {
       this.consent = result.consent;
       this.consentToken = result.consent_token;

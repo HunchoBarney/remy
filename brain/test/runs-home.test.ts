@@ -155,23 +155,37 @@ test("KAR-353: installed build 6 keeps AX typing, Messages consent and unknown w
   const calls: any[] = [];
   let token = 0;
   let delivered = 0;
+  let tappedToken: string | undefined;
+  const openTokens = new Set<string>();
   const timedOut = Promise.withResolvers<void>();
   ws.send = (raw) => {
     send(raw);
     const frame = JSON.parse(raw);
     if (frame.type === "reply" && frame.id === "legacy-timeout") timedOut.resolve();
+    if (frame.type === "confirm.cleared" && frame.outcome !== "yes") openTokens.clear();
     if (frame.type !== "call") return;
     calls.push(frame);
     if (frame.args.text === "timeout") {
       queueMicrotask(() => t.mock.timers.tick(30_000));
       return;
     }
-    const result = frame.tool === "type_text" ? { ok: true, text: "Typed in Messages.", effect: "confirmed" }
-      : frame.args.approval === "legacy-2" ? { ok: true, text: (++delivered, "Sent to Sam.") }
-        : { ok: false, consent: "Send “I'm running late” to Sam, one-on-one, in Messages?", consent_token: `legacy-${++token}` };
+    let result: Record<string, unknown>;
+    if (frame.tool === "type_text") result = { ok: true, text: "Typed in Messages.", effect: "confirmed" };
+    else if (frame.args.approval && frame.args.approval === tappedToken && openTokens.delete(tappedToken!)) {
+      delivered++;
+      result = { ok: true, text: "Sent to Sam." };
+    } else {
+      const next = `legacy-${++token}`;
+      openTokens.add(next);
+      result = { ok: false, consent: "Send “I'm running late” to Sam, one-on-one, in Messages?", consent_token: next };
+    }
     queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
   };
-  const answer = async (id: string, request: string) => {
+  const answer = async (id: string, request: string, hardware = false) => {
+    if (hardware) {
+      tappedToken = openTokens.size === 1 ? openTokens.values().next().value : undefined;
+      if (!tappedToken) openTokens.clear();
+    }
     await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id, request, source: "tap", yes: true }));
     await settle();
   };
@@ -194,17 +208,30 @@ test("KAR-353: installed build 6 keeps AX typing, Messages consent and unknown w
     await settle(() => replies(sent).some((reply) => reply.id === "legacy-voice"));
     const second = sent.findLast((frame) => frame.type === "confirm");
     assert.notEqual(first.id, second.id);
-    assert.equal(calls.at(-1).args.approval, "legacy-1");
+    assert.equal(calls.at(-2).args.approval, "legacy-1");
+    assert.equal(calls.at(-1).args.approval, undefined);
+    assert.deepEqual([...openTokens], ["legacy-3"]);
     const clears = sent.filter((frame) => frame.type === "confirm.cleared").length;
     await answer(first.id, "stale-tap");
-    assert.equal(calls.length, 3);
+    assert.equal(calls.length, 4);
     assert.equal(sent.filter((frame) => frame.type === "confirm.cleared").length, clears);
     assert.equal(sent.findLast((frame) => frame.type === "error").error, "confirmation_changed");
-    await answer(second.id, "good-tap");
-    assert.equal(calls.at(-1).args.approval, "legacy-2");
+    await answer(second.id, "good-tap", true);
+    assert.equal(calls.at(-1).args.approval, "legacy-3");
     assert.equal(calls.at(-1).args.derived, false);
     await answer(second.id, "good-tap");
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, 5);
+    assert.equal(delivered, 1);
+
+    await say("legacy-again", "Text Sam I'm running late", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "legacy-again"));
+    const beforeRepeat = sent.findLast((frame) => frame.type === "confirm");
+    openTokens.clear();
+    await say("legacy-repeat", "Text Sam I'm running late", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "legacy-repeat"));
+    assert.notEqual(sent.findLast((frame) => frame.type === "confirm").id, beforeRepeat.id);
+    assert.deepEqual([...openTokens], ["legacy-5"]);
+    assert.equal(calls.at(-1).args.approval, undefined);
     assert.equal(delivered, 1);
 
     t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -330,6 +357,37 @@ test("KAR-353: a concurrent replacement with a different message body never inhe
   } finally {
     release.resolve();
     await done();
+  }
+});
+
+test("KAR-353: AX and keyboard Send each ask once and accept a final spoken yes", async () => {
+  for (const [tool, args] of [["click", { element_token: "field-1" }], ["press_key", { key: "Return", pid: 1, window_id: 2 }]] as const) {
+    const { home, ws, sent, say, settle, stored, done } = scriptedMac((_body, n) => toolCall(n, tool, args));
+    stored.set("nodeTools:n1", [{ name: tool, description: "Send the composed draft", input_schema: { type: "object" } }]);
+    const send = ws.send;
+    const calls: any[] = [];
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type !== "call") return;
+      calls.push(frame);
+      const result = frame.args.approval === "send-token"
+        ? { ok: true, text: "Sent.", effect: "confirmed" }
+        : { ok: false, consent: "The draft will be delivered. Proceed?", consent_token: "send-token", consent_tier: "spoken" };
+      queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+    };
+    try {
+      await say("ask", "Send the draft", "voice", { final: true });
+      await settle(() => replies(sent).some((reply) => reply.id === "ask"));
+      await say("yes", "Yes", "voice", { final: true, quiet: false });
+      await settle(() => replies(sent).some((reply) => reply.id === "yes"));
+      assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1, tool);
+      assert.equal(calls.length, 2, tool);
+      assert.deepEqual(calls[1].args, { ...args, approved: "The draft will be delivered. Proceed?", approval: "send-token" });
+      assert.equal(replies(sent).at(-1).text, "Sent.");
+    } finally {
+      await done();
+    }
   }
 });
 

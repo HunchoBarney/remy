@@ -719,12 +719,13 @@ test("KAR-353: a final Mac-local voice yes can approve a cloud send without quie
   assert.match(outputs(bodies.at(-1)).get("y1")!, /Cloud apps aren't available/);
 });
 
-test("KAR-353: cloud deletion, account changes and grouped cancellation never release on a spoken yes", async () => {
+test("KAR-353: Slack edits, cloud deletion, account changes and grouped cancellation don't take a spoken yes", async () => {
   const { instance, tell, settled, connect, bodies } = home(() => [say("No action.")]);
   const mac = await connect("mac-1", { device: MAC }, 1);
   for (const action of [
     { tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: {} },
     { tool: "SLACK_UPDATE_ACCOUNT", arguments: {} },
+    { tool: "SLACK_UPDATES_A_SLACK_MESSAGE", arguments: { channel: "fixture", text: "Edited" } },
     { tool: "REMY_BULK", arguments: { tool: "LINEAR_UPDATE_ISSUE", ids: ["one", "two"], groups: [
       { ids: ["one"], args: { state_id: "active" } }, { ids: ["two"], args: { state_id: "team_canceled" } },
     ] } },
@@ -764,7 +765,7 @@ test("KAR-353: remote final speech releases an ordinary post but not delete, acc
       ["send", "Post the message", "click", true],
     ] as const) {
       const count = mac.sent.filter((message) => message.type === "confirm").length;
-      const result = link.call("computer", { action: { type: "click", x: 1, y: 2, operation } });
+      const result = link.call("computer", { action: { type: "click", x: 1, y: 2, operation, element_token: "fixture-element", key: "Return" } });
       const call = calls(pc).at(-1);
       await tell(pc, { type: "asking", id: call.id, kind, prompt, app: "mail.exe" });
       for (let i = 0; i < 100 && mac.sent.filter((message) => message.type === "confirm").length === count; i++) {
