@@ -604,7 +604,6 @@ describe("limits", () => {
     const usage = { input_tokens: 1_000_000, input_tokens_details: { cached_tokens: 200_000 }, output_tokens: 100_000 };
     const cases = [
       { asked: "fast", served: "default", cents: 262 },
-      { asked: undefined, served: "fast", cents: 524 },
       { asked: "auto", served: "priority", cents: 524 },
       { asked: "ultrafast", served: "ultrafast", cents: 786 },
       { asked: "fast", served: "scale", cents: 524 },
@@ -700,7 +699,7 @@ describe("Responses proxy", () => {
     expect(response.status).toBe(200);
     expect(h.calls[0].url).toBe("https://api.openai.com/v1/responses");
     expect(h.calls[0].headers.authorization).toBe(`Bearer ${OPENAI_KEY}`);
-    expect(h.calls[0].body).toEqual({ ...terra, store: false, max_output_tokens: 500, safety_identifier: hashed(installID) });
+    expect(h.calls[0].body).toEqual({ ...terra, service_tier: "default", store: false, max_output_tokens: 500, safety_identifier: hashed(installID) });
   });
 
   it("refuses other models, tools, streaming and stored state", async () => {
@@ -730,7 +729,7 @@ describe("Responses proxy", () => {
       text: { format: { type: "json_schema", name: "answer", schema: {}, strict: true } },
     };
     expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
-    expect(h.calls[0].body).toEqual({ ...request, safety_identifier: hashed(installID) });
+    expect(h.calls[0].body).toEqual({ ...request, service_tier: "default", safety_identifier: hashed(installID) });
   });
 
   it("forwards Sol with function and computer tools and encrypted reasoning", async () => {
@@ -748,7 +747,7 @@ describe("Responses proxy", () => {
       include: ["reasoning.encrypted_content"],
     };
     expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
-    expect(h.calls[0].body).toEqual({ ...request, store: false, safety_identifier: hashed(installID) });
+    expect(h.calls[0].body).toEqual({ ...request, service_tier: "default", store: false, safety_identifier: hashed(installID) });
     for (const tool_choice of ["required", { type: "function", name: "tool_0" }, { type: "computer" }]) {
       expect((await h.request("/v1/responses", { token, body: { ...terra, tools: [{ type: "function", name: "tool_0" }], tool_choice } })).status)
         .toBe(200);
@@ -811,7 +810,7 @@ describe("Responses proxy", () => {
     };
     const response = await h.request("/v1/responses", { token, body: request });
     expect(response.status).toBe(200);
-    expect(h.calls[0].body).toEqual({ ...request, store: false, max_tool_calls: 3, safety_identifier: hashed(installID) });
+    expect(h.calls[0].body).toEqual({ ...request, service_tier: "default", store: false, max_tool_calls: 3, safety_identifier: hashed(installID) });
     expect(await body(response)).toEqual(reply);
     const cents = (10_000 * 200 + 100 * 1000) / 1e6 + 2 * 2;
     const spend = h.db.prepare("SELECT cents FROM spend WHERE scope = ? AND day = '2026-11-20'");
@@ -856,6 +855,66 @@ describe("Responses proxy", () => {
       expect((await body(response)).error).toMatchObject({ code: "field_not_allowed", message: expect.stringContaining("service_tier") });
     }
     expect(h.calls).toHaveLength(5);
+  });
+
+  it.each([
+    { scenario: "a Fast project default", forceFast: false, spent: 285.5, nextStatus: 200 },
+    { scenario: "an unexpected Fast reply", forceFast: true, spent: 416, nextStatus: 429 },
+  ])("reserves Standard for an omitted service tier with $scenario", async ({ forceFast, spent, nextStatus }) => {
+    const h = harness({ INSTALL_DAILY_CENTS: "300", RESPONSES_RESERVE_CENTS: "141", JEV_CALL_CENTS: "5" });
+    const { token } = await h.signedIn();
+    const globalCents = () => h.local.usage(h.now()).globalCents;
+    h.local.admit({ tokenHash: hashed(token), route: "jev", reserveCents: 155, limits: h.config.limits, now: h.now() });
+    expect(globalCents()).toBe(155);
+    let held = 0;
+    h.setReply((call) => {
+      if (call.body.model !== sol.model) return Response.json({ answers: {} });
+      held = globalCents() - 155;
+      return Response.json({
+        service_tier: forceFast ? "fast" : call.body.service_tier ?? "fast",
+        usage: { input_tokens: 650_000, output_tokens: 500 },
+      });
+    });
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect((await h.request("/v1/responses", { token, body: sol })).status).toBe(200);
+      expect(held).toBe(141);
+      expect(globalCents()).toBe(spent);
+      expect(h.calls[0].body.service_tier).toBe("default");
+      expect(warning.mock.calls).toEqual(forceFast ? [[JSON.stringify({
+        event: "tier_mismatch", requested_tier: "default", served_tier: "fast", reserved_multiplier: 1, served_multiplier: 2,
+      })]] : []);
+      const next = await h.request("/v1/jev", { token, body: jev });
+      expect(next.status).toBe(nextStatus);
+      if (forceFast) {
+        expect((await body(next)).error.code).toBe("daily_limit");
+        expect(h.calls).toHaveLength(1);
+      }
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it.each([
+    ["default", false, 1], ["fast", false, 2], ["priority", false, 2],
+    ["ultrafast", false, 3], ["auto", false, 3],
+    ["ultrafast", true, 6], ["auto", true, 6],
+  ] as const)("holds the %s rate (after price rise: %s)", async (service_tier, afterPriceRise, multiplier) => {
+    const h = harness({ RESPONSES_RESERVE_CENTS: "10" });
+    if (afterPriceRise) h.setClock(Date.UTC(2027, 2, 1, 8));
+    const { token } = await h.signedIn();
+    let held = 0;
+    h.setReply(() => {
+      held = h.local.usage(h.now()).globalCents;
+      return Response.json({
+        service_tier: service_tier === "auto" ? "fast" : service_tier,
+        usage: { input_tokens: 0, output_tokens: 1000 },
+      });
+    });
+    expect((await h.request("/v1/responses", { token, body: { ...sol, service_tier } })).status).toBe(200);
+    expect(h.calls[0].body.service_tier).toBe(service_tier);
+    expect(held).toBe(10 * multiplier);
+    expect(h.local.usage(h.now()).globalCents).toBe(service_tier === "auto" ? 2 : multiplier);
   });
 
   it("refuses an oversized body before calling upstream", async () => {
