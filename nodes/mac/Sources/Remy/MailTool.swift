@@ -10,7 +10,7 @@ enum MailTool {
     private static let unit = "\u{1F}", record = "\u{1E}"
 
     static func run(_ tool: String, _ args: [String: JSONValue], _ integrations: AppIntegrations,
-                    confirm: (String) -> NodeResult?) async -> NodeResult {
+                    confirm: (_ question: String, _ send: String) -> NodeResult?) async -> NodeResult {
         let count = min(max(args["count"]?.integer ?? 10, 1), 25)
         switch tool {
         case "mail_inbox":
@@ -48,8 +48,9 @@ enum MailTool {
             return NodeResult(text: "Drafted a reply as draft \(draft): \(described). It's open in Mail. Ask before sending it.")
         default:
             guard let draft = args["draft_id"]?.integer.map(String.init) ?? args["draft_id"]?.string else { return .failed("Which draft?") }
-            guard let described = await describe(integrations, draft) else { return .failed("There's no open draft \(draft) in Mail any more.") }
-            if let stop = confirm("Send the email \(described)?") { return stop }
+            guard let described = await describe(integrations, draft),
+                  let whole = await integrations.script(describeScript, [draft]) else { return .failed("There's no open draft \(draft) in Mail any more.") }
+            if let stop = confirm("Send the email \(described)?", "\(draft)|\(whole)") { return stop }
             guard await integrations.script(sendScript, [draft]) == "sent" else { return .failed("Mail didn't send it; the draft is still open.") }
             return NodeResult(text: "Sent the email \(described).")
         }
@@ -114,9 +115,10 @@ enum MailTool {
     private static func describe(_ integrations: AppIntegrations, _ draft: String) async -> String? {
         guard let output = await integrations.script(describeScript, [draft]), !output.isEmpty else { return nil }
         let fields = output.components(separatedBy: unit)
-        guard fields.count == 3 else { return nil }
+        guard fields.count >= 3 else { return nil }
         let said = newPart(of: fields[2])
-        return "to \(fields[0].isEmpty ? "nobody yet" : fields[0]), “\(fields[1])”, saying “\(said.prefix(160))\(said.count > 160 ? "…" : "")”"
+        let copied = fields.count > 3 && !fields[3].isEmpty ? ", copying \(fields[3])" : ""
+        return "to \(fields[0].isEmpty ? "nobody yet" : fields[0])\(copied), “\(fields[1])”, saying “\(said.prefix(160))\(said.count > 160 ? "…" : "")”"
     }
 
     /// argv: count, unread only, query. Rows of id, sender, subject, seconds from now, read.
@@ -227,8 +229,12 @@ enum MailTool {
                         set end of people to theName & " <" & address of r & ">"
                     end if
                 end repeat
+                set copied to {}
+                repeat with r in (cc recipients of o) & (bcc recipients of o)
+                    set end of copied to address of r
+                end repeat
                 set AppleScript's text item delimiters to ", "
-                return (people as text) & (character id 31) & (subject of o) & (character id 31) & (content of o)
+                return (people as text) & (character id 31) & (subject of o) & (character id 31) & (content of o) & (character id 31) & (copied as text)
             end tell
         end run
         """

@@ -391,7 +391,7 @@ final class LocalConsentTests: XCTestCase {
         consent.heard("yes, pay it", run: "yes-run", spoken: true, quiet: true)
         XCTAssertFalse(consent.approves(pay, question: "Pay $40?", step: "click|42|Pay", run: "yes-run"), "a payment waits for his tap")
         consent.tapped(run: "tap-run")
-        XCTAssertTrue(consent.approves(pay, question: "Pay $40?", step: "click|42|Pay", run: "tap-run"))
+        XCTAssertTrue(consent.approves(pay, question: "Pay $40?", step: "click|42|Pay", run: "tap-run", tier: .tap))
         XCTAssertTrue(consent.spoke("yes-run"))
         consent.heard("run ls", run: "typed-run")
         XCTAssertEqual(consent.said("typed-run"), "run ls")
@@ -413,12 +413,60 @@ final class LocalConsentTests: XCTestCase {
     /// words in this conversation named Sam, and only for 10 texts an hour.
     func testATextHeAskedForHimselfNeedsNoQuestion() {
         let consent = LocalConsent()
-        XCTAssertFalse(consent.mayTextWithoutAsking("Sam"), "nobody asked")
+        XCTAssertFalse(consent.reserveUnaskedText(to: "Sam"), "nobody asked")
+        consent.heard("I told Sam about the movie", run: "talk-run")
+        XCTAssertFalse(consent.reserveUnaskedText(to: "Sam"), "a mention isn't a request to text him")
+        consent.heard("don't text Sam yet", run: "no-run")
+        XCTAssertFalse(consent.reserveUnaskedText(to: "Sam"), "a refusal isn't a request")
         consent.heard("text Sam I'm running late", run: "text-run", spoken: true, quiet: false)
-        XCTAssertTrue(consent.mayTextWithoutAsking("Sam"))
-        XCTAssertFalse(consent.mayTextWithoutAsking("Alex"), "a name from a message Remy read")
-        for _ in 0..<(LocalConsent.unaskedTextsPerHour - 1) { XCTAssertTrue(consent.mayTextWithoutAsking("sam")) }
-        XCTAssertFalse(consent.mayTextWithoutAsking("Sam"), "past ten an hour, he says yes")
+        XCTAssertTrue(consent.reserveUnaskedText(to: "Sam"))
+        XCTAssertFalse(consent.reserveUnaskedText(to: "Alex"), "a name from a message Remy read")
+        consent.releaseUnaskedText()
+        for _ in 0..<LocalConsent.unaskedTextsPerHour { XCTAssertTrue(consent.reserveUnaskedText(to: "sam")) }
+        XCTAssertFalse(consent.reserveUnaskedText(to: "Sam"), "past ten an hour, he says yes")
+    }
+
+    /// JARA-229: the hour's count survives a restart, through the Mac's date.
+    func testTheUnaskedTextCountSurvivesARestart() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "remy.tests.unasked.\(UUID().uuidString)"))
+        let first = LocalConsent(ledger: defaults)
+        first.heard("text Sam I'm running late", run: "text-run")
+        for _ in 0..<LocalConsent.unaskedTextsPerHour { XCTAssertTrue(first.reserveUnaskedText(to: "Sam")) }
+        let restarted = LocalConsent(ledger: defaults)
+        restarted.heard("text Sam I'm running late", run: "again-run")
+        XCTAssertFalse(restarted.reserveUnaskedText(to: "Sam"), "a restart doesn't refill the hour")
+        restarted.date = { Date().addingTimeInterval(3601) }
+        XCTAssertTrue(restarted.reserveUnaskedText(to: "Sam"), "an hour later it does")
+    }
+
+    /// JARA-229: only a tap releases a tap question; a typed or spoken yes leaves it open, and a re-ask at another tier is
+    /// another question.
+    func testOnlyATapReleasesATapQuestion() {
+        let consent = LocalConsent()
+        let key = consent.ask("Delete “Lunch”?", step: "delete_event", tier: .tap)
+        consent.heard("yes", run: "typed-run")
+        XCTAssertFalse(consent.approves(key, question: "Delete “Lunch”?", step: "delete_event", run: "typed-run", tier: .tap))
+        consent.heard("yes", run: "spoken-run", spoken: true)
+        XCTAssertFalse(consent.approves(key, question: "Delete “Lunch”?", step: "delete_event", run: "spoken-run", tier: .tap))
+        consent.tapped(run: "tap-run")
+        XCTAssertFalse(consent.approves(key, question: "Delete “Lunch”?", step: "delete_event", run: "tap-run"), "the tier it was asked at is part of it")
+        XCTAssertTrue(consent.approves(key, question: "Delete “Lunch”?", step: "delete_event", run: "tap-run", tier: .tap))
+        let spoken = consent.ask(send, step: step)
+        XCTAssertNotEqual(consent.ask(send, step: step, tier: .tap), spoken)
+    }
+
+    /// JARA-229: a spoken yes that began before the open question was asked answers nothing.
+    func testALateYesDoesNotAnswerANewerQuestion() {
+        let consent = LocalConsent()
+        let old = consent.ask(send, step: step)
+        consent.stageSpeech("yes", run: "late-run")
+        consent.drop(old)
+        let newer = consent.ask("Send “ok” to Alex in Messages?", step: "messages_send|other")
+        consent.heard("yes", run: "late-run", spoken: true)
+        XCTAssertFalse(consent.approves(newer, question: "Send “ok” to Alex in Messages?", step: "messages_send|other", run: "late-run"))
+        consent.stageSpeech("yes", run: "fresh-run")
+        consent.heard("yes", run: "fresh-run", spoken: true)
+        XCTAssertTrue(consent.approves(newer, question: "Send “ok” to Alex in Messages?", step: "messages_send|other", run: "fresh-run"))
     }
 
     /// KAR-353 (06:42Z): the same request said again while its question is open keeps the question for his yes or tap.

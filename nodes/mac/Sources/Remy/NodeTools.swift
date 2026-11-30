@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CryptoKit
 import Foundation
 import os
 
@@ -155,7 +156,7 @@ final class NodeTools {
         args.removeValue(forKey: "private")
         args.removeValue(forKey: "approved")
         let approval = args.removeValue(forKey: "approval")?.string
-        let derived = args.removeValue(forKey: "derived")?.bool == true
+        let ownWords = args.removeValue(forKey: "derived")?.bool == false
         let tier: LocalConsent.Tier = Self.tapSteps.contains(tool) ? .tap : .spoken
         let confirm = { [unowned self] (question: String) in self.confirm(question, step: tool, approval: approval, tier: tier) }
         if Self.passthrough.contains(tool) || ["computer", "scroll_page", "scroll_until"].contains(tool) { await showAgentCursor(agent) }
@@ -178,7 +179,7 @@ final class NodeTools {
                 return try await scrollPage(args["direction"]?.string ?? "down", amount: args["amount"]?.string ?? "screen", pane: args["pane"]?.string)
             case "scroll_until":
                 return try await scrollUntil(args["text"]?.string ?? "", direction: args["direction"]?.string ?? "down", pane: args["pane"]?.string)
-            case "type_focused": return try await typeFocused(args["text"]?.string ?? "")
+            case "type_focused": return try await typeFocused(args["text"]?.string ?? "", approval: approval)
             case "switch_desktop": return await Desktops.go(to: args["to"]?.string ?? "next")
             case "mission_control": return args["open"]?.bool == false ? await MissionControl.closeReport() : await MissionControl.open()
             case "window":
@@ -203,18 +204,27 @@ final class NodeTools {
             case _ where RemindersTool.names.contains(tool): return await RemindersTool.run(tool, args, integrations)
             case _ where TimersTool.names.contains(tool): return await TimersTool.run(tool, args)
             case _ where SystemToggles.names.contains(tool): return await SystemToggles.run(tool, args, confirm: confirm)
-            case _ where MailTool.names.contains(tool): return await MailTool.run(tool, args, integrations, confirm: confirm)
+            case _ where MailTool.names.contains(tool):
+                return await MailTool.run(tool, args, integrations) { [unowned self] question, send in
+                    self.confirm(question, step: "\(tool)|\(Self.digest(send))", approval: approval, tier: tier)
+                }
             case _ where MessagesTool.names.contains(tool):
-                return await MessagesTool.run(tool, args, confirm: confirm,
-                                              mayTextWithoutAsking: { [unowned self] chat in !derived && self.consent.mayTextWithoutAsking(chat) },
+                return await MessagesTool.run(tool, args, confirm: { [unowned self] question, send in
+                                                  self.confirm(question, step: "\(tool)|\(Self.digest(send))", approval: approval, tier: tier)
+                                              },
+                                              reserveUnasked: { [unowned self] chat in ownWords && self.consent.reserveUnaskedText(to: chat) },
+                                              releaseUnasked: { [unowned self] in self.consent.releaseUnaskedText() },
+                                              live: { [unowned self] in !self.finished && !Task.isCancelled },
                                               script: { await AppIntegrations.runAppleScriptOutcome($0, arguments: $1) }) { pid, window in
+                    guard !finished, !Task.isCancelled else { throw RunEnded() }
                     try claim(pid)
                     _ = try await cuaCall("press_key", ["pid": .number(Double(pid)), "window_id": .number(Double(window)), "key": .string("return"), "session": .string(session)])
                 }
             case _ where Phone.names.contains(tool):
                 let hands = LivePhoneHands(session: session) { [unowned self] in try await self.cua().callResult($0, arguments: $1) }
                 return await Phone.shared.run(tool, args, hands: hands, settings: PhoneSettings(.standard),
-                                              confirm: confirm, claim: { [unowned self] in try self.claim($0) })
+                                              confirm: { [unowned self] question in self.confirm(question, step: tool, approval: approval, tier: Self.tier(of: question)) },
+                                              claim: { [unowned self] in try self.claim($0) })
             case "tv_screen":
                 try claimTV()
                 return await TVScreens.run(args, settings: { TVSettings(.standard) }, active: { !self.finished },
@@ -314,8 +324,12 @@ final class NodeTools {
     /// presses Return, so it's checked as Return too.
     private func check(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?, near: (() -> String?)? = nil) async -> NodeResult? {
         guard !finished else { return .failed("This request was stopped or ended.") }
-        let decision = CuaPolicy.decide(tool: tool, args: args, elementText: label, standingGrant: true)
+        var decision = CuaPolicy.decide(tool: tool, args: args, elementText: label, standingGrant: true)
         if case .deny(let why) = decision { return .failed(why) }
+        if case .askFirst(.send) = decision, tool == "press_key" || tool == "hotkey", CuaPolicy.keyNames(args).isSuperset(of: ["cmd", "shift", "d"]),
+           pid.flatMap({ NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }) != "com.apple.mail" {
+            decision = .allow
+        }
         if let file = CodeSurfaces.runnable(tool, args, app: pid.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }, label: label),
            let stop = confirm(CodeSurfaces.openQuestion(file), step: "\(tool)|\(pid.map(String.init) ?? "")|runs|\(file)", approval: approval, tier: .tap) { return stop }
         if let pid, let app = NSRunningApplication(processIdentifier: pid), let kind = CodeSurfaces.kind(of: app.bundleIdentifier, label: label) {
@@ -339,7 +353,8 @@ final class NodeTools {
         case .deny(let why): return .failed(why)
         case .askFirst(.unnamed):
             guard let shown = near?() ?? readConsequence(pid: pid, window: args["window_id"]?.integer, around: tool == "drag" ? nil : args["element_token"]?.string) else { break }
-            return confirm(Consequence.unnamed.question(target: shown, dropping: tool == "drag"), step: Self.pressStep(tool, args, pid: pid, label: "unnamed"), approval: approval)
+            return confirm(Consequence.unnamed.question(target: shown, dropping: tool == "drag"), step: Self.pressStep(tool, args, pid: pid, label: "unnamed"), approval: approval,
+                           tier: Self.tier(of: shown))
         case .askFirst(let consequence) where consequence != .unnamed:
             return confirm(consequence.question(target: label ?? "", dropping: tool == "drag"), step: Self.pressStep(tool, args, pid: pid, label: label ?? ""), approval: approval,
                            tier: Self.tapConsequences.contains(consequence) ? .tap : .spoken)
@@ -352,7 +367,8 @@ final class NodeTools {
             let app = pid.map(String.init) ?? ""
             let window = args["window_id"]?.integer.map(String.init) ?? ""
             let typed: String = (args["text"] ?? args["value"])?.string ?? ""
-            return confirm(question, step: [tool, app, window, "submit", label ?? "", typed].joined(separator: "|"), approval: approval)
+            return confirm(question, step: [tool, app, window, "submit", label ?? "", typed].joined(separator: "|"), approval: approval,
+                           tier: shown == Self.unchecked ? .tap : Self.tier(of: shown))
         }
         let typed = CuaPolicy.typingTools.contains(tool) ? (args["text"] ?? args["value"])?.string ?? "" : ""
         guard typed.contains(where: \.isNewline) else { return nil }
@@ -379,7 +395,7 @@ final class NodeTools {
     /// same step with that token as `approval` goes ahead once, after the
     /// person's own yes on this Mac for this run.
     func confirm(_ question: String, step: String, approval: String?, tier: LocalConsent.Tier = .spoken) -> NodeResult? {
-        if consent.approves(approval, question: question, step: step, run: run?.id) { return nil }
+        if consent.approves(approval, question: question, step: step, run: run?.id, tier: tier) { return nil }
         asked = true
         return NodeResult(ok: false, consent: question, consentToken: consent.ask(question, step: step, by: run?.id, tier: tier), consentTier: tier.rawValue)
     }
@@ -387,7 +403,21 @@ final class NodeTools {
     /// The owner's line (KAR-353, 11-30): a tap only for paying, deleting, and account or security changes. A press
     /// takes the tier of what it does, so window control is never a way round it (JARA-116).
     static let tapConsequences: Set<Consequence> = [.pay, .account, .delete, .permission, .restart]
-    static let tapSteps: Set<String> = ["delete_event"]
+    /// A shortcut can do anything, so his yes to one takes a tap (JARA-229).
+    static let tapSteps: Set<String> = ["delete_event", "run_shortcut"]
+
+    /// The tier for a control Remy found but couldn't name a consequence for: a tap, unless it's plainly a send.
+    static func tier(of shown: String) -> LocalConsent.Tier {
+        let found = Consequence.of(control: shown)
+        return found == .send || found == .call ? .spoken : .tap
+    }
+
+    /// A short, stable fingerprint of what a step sends, so his yes covers exactly that send.
+    static func digest(_ value: Any) -> String {
+        let data = (value as? [String: JSONValue]).flatMap { try? JSONSerialization.data(withJSONObject: JSONValue.object($0).foundation ?? [:], options: .sortedKeys) }
+            ?? Data(String(describing: value).utf8)
+        return SHA256.hash(data: data).prefix(12).map { String(format: "%02x", $0) }.joined()
+    }
 
     /// The person's yes to this run's question starts a new run, which replays the step it asked about. It can press
     /// that step's element token and see the same label and app only with this run's window reads, so it takes them.
@@ -1014,13 +1044,18 @@ final class NodeTools {
     /// "Type this …" (Karanvir, KAR-353): the words go into the field he's working in, never a new window or another
     /// app: the front app's focused text field, else the one editable text field or area in its front window. Nothing
     /// presses Return (a line break types as a space), a password field is refused, and the field is read back.
-    private func typeFocused(_ text: String) async throws -> NodeResult {
-        let text = text.replacingOccurrences(of: "\r\n", with: " ").replacingOccurrences(of: "\n", with: " ")
+    /// His words, typed literally on one line into the field he's in, or the only text field in the front window: no
+    /// key presses, so nothing is submitted. The typing guards still apply (password managers, secure fields, the payload
+    /// deny list, code surfaces), and a write that may have landed is never typed again.
+    private func typeFocused(_ text: String, approval: String?) async throws -> NodeResult {
+        let text = String(String.UnicodeScalarView(text.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : $0 }))
         guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return .failed("What should I type?") }
         guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
             return .failed("Which field should I type in?")
         }
         let pid = front.processIdentifier
+        if Self.isPasswordManager([pid]) { return .failed(Self.passwordManagerRefusal) }
+        try claim(pid)
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         let editable = { (element: AXUIElement) -> Bool in
@@ -1039,18 +1074,23 @@ final class NodeTools {
             let found = Self.descendants(of: window as! AXUIElement, depth: 14).filter(editable)
             guard found.count == 1 else { return .failed("Which field should I type in?") }
             field = found[0]
-            AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         }
         let appName = front.localizedName ?? "the app"
-        let place = Self.label(of: field).map { "“\($0)” in \(appName)" } ?? appName
+        let label = Self.label(of: field)
+        let place = label.map { "“\($0)” in \(appName)" } ?? appName
         let role = Self.attribute(field, kAXRoleAttribute) ?? "", subrole = Self.attribute(field, kAXSubroleAttribute) ?? ""
-        if DriveCandidates.isSecure(role: role + " " + subrole, label: Self.label(of: field) ?? "") { return .failed("Refused: I never type passwords.") }
-        try claim(pid)
+        if DriveCandidates.isSecure(role: role + " " + subrole, label: label ?? "") { return .failed("Refused: I never type passwords.") }
+        if let stop = await check("type_text", ["text": .string(text)], label: label, pid: pid, approval: approval) { return stop }
+        guard !finished, !Task.isCancelled else { return .failed("This request was stopped, so nothing was typed.") }
+        if focused(in: pid).map({ !CFEqual($0, field) }) ?? true {
+            AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        }
         let before = Self.attribute(field, kAXValueAttribute) ?? ""
         let landed = { let now = Self.attribute(field, kAXValueAttribute) ?? ""; return now != before && now.contains(text) }
-        if AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFTypeRef) == .success, landed() {
-            return NodeResult(text: "Typed in \(place).")
+        if AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFTypeRef) == .success {
+            return landed() ? NodeResult(text: "Typed in \(place).") : .failed("I typed into \(place), but I can't see the words there; check it.")
         }
+        guard let now = focused(in: pid), CFEqual(now, field) else { return .failed("Which field should I type in?") }
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? []
         guard let windowID = windows.first(where: { ($0[kCGWindowOwnerPID] as? Int32) == pid && ($0[kCGWindowLayer] as? Int) == 0 })?[kCGWindowNumber] as? Int else {
             return .failed("Which field should I type in?")

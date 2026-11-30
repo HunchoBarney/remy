@@ -38,6 +38,8 @@ struct AddressedTests {
         #expect(Addressed.split(apart, offsetMs: 5800, liveSpoke: []) == ("Cappy", "Minimize"))
         let longer = heard([("Minimize", 0, 500), (" the game is on tonight", 1800, 3000)])
         #expect(Addressed.split(longer, offsetMs: 3400, liveSpoke: [1000]) == ("the game is on tonight", "Minimize"))
+        let refused = heard([("don't close", 0, 800), (" Safari", 2200, 2600)])
+        #expect(Addressed.split(refused, offsetMs: 3000, liveSpoke: [2000]).request == "Safari", "a refusal is never turned into the command")
     }
 
     @Test func aRequestAcrossAShortPauseStaysWholeAndLaterSpeechWaits() {

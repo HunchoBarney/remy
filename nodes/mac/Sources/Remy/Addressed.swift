@@ -35,7 +35,9 @@ enum Addressed {
         if (1...2).contains(request.split(whereSeparator: \.isWhitespace).count), let lead = before.last(where: { $0.startMs < cut }),
            let next = before.first(where: { $0.startMs >= cut }), next.startMs - lead.endMs <= verbGapMs {
             let tail = aside.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-            if let verb = LaneCommand.appVerbs.first(where: { tail.lowercased() == $0 || tail.lowercased().hasSuffix(" " + $0) }) {
+            let refused = ["don't", "don\u{2019}t", "dont", "do not", "not", "never", "no"]
+            if let verb = LaneCommand.appVerbs.first(where: { tail.lowercased() == $0 || tail.lowercased().hasSuffix(" " + $0) }),
+               !refused.contains(where: { tail.lowercased().dropLast(verb.count).trimmingCharacters(in: .whitespaces).hasSuffix($0) }) {
                 log.notice("addressed_joined_verb \(verb, privacy: .public)")
                 aside = String(tail.dropLast(verb.count))
                 request = String(tail.suffix(verb.count)) + " " + request.trimmingCharacters(in: .whitespacesAndNewlines)

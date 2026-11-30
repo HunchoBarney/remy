@@ -19,7 +19,7 @@ enum SpeechTrust {
 /// (so it can't be told which one he answered) drops every open question.
 @MainActor
 final class LocalConsent {
-    static let shared = LocalConsent()
+    static let shared = LocalConsent(ledger: .standard)
     /// How long a question stays open: the brain's own confirm lifetime (CONFIRM_TTL_MS).
     static let questionLifetime: Duration = .seconds(5 * 60)
     /// How long the person's yes stays good for its one step.
@@ -29,8 +29,8 @@ final class LocalConsent {
     /// Texts to his contacts that go without a question each hour; past this, a text asks (JARA-116).
     static let unaskedTextsPerHour = 10
 
-    /// What a question needs (owner, KAR-353, 11-30): his spoken yes is enough for sending email, messaging someone
-    /// new or posting; paying, deleting and account or security changes take a tap on Approve or a typed yes.
+    /// What a question needs (owner, KAR-353, 11-30): his yes, spoken or typed, is enough for sending email, messaging
+    /// someone new or posting; paying, deleting and account or security changes take a tap on Approve (JARA-229).
     enum Tier: String, Sendable { case spoken, tap }
 
     private struct Ask {
@@ -42,10 +42,22 @@ final class LocalConsent {
         var yes: (run: String, at: ContinuousClock.Instant)?
     }
     private var open: [String: Ask] = [:]
+    /// The questions open when each spoken request began, so a yes that ends after its question was replaced answers nothing.
+    private var openWhenSpoken: [(run: String, tokens: Set<String>)] = []
+    /// Where the texts that went without a question are kept, so a restart doesn't refill the hour; nil keeps them in memory.
+    private let ledger: UserDefaults?
+    private static let ledgerKey = "remy.unaskedTexts"
+    /// The Mac's date, for the kept texts: a monotonic clock doesn't survive a restart.
+    var date: () -> Date = Date.init
+
+    init(ledger: UserDefaults? = nil) {
+        self.ledger = ledger
+        unaskedTexts = (ledger?.array(forKey: Self.ledgerKey) as? [Double] ?? []).map(Date.init(timeIntervalSince1970:))
+    }
     /// What the person said or typed for each recent request, by its id. Only `trusted` words (typed, or spoken in a
     /// quiet room) can name a command (CodeSurfaces); any of them can ask for a text.
     private var words: [(run: String, text: String, spoken: Bool, trusted: Bool, at: ContinuousClock.Instant)] = []
-    private var unaskedTexts: [ContinuousClock.Instant] = []
+    private var unaskedTexts: [Date] = []
     private struct StagedSpeech {
         let text: String
         var waiters: [CheckedContinuation<Bool, Never>] = []
@@ -59,7 +71,7 @@ final class LocalConsent {
     func ask(_ question: String, step: String, by run: String? = nil, tier: Tier = .spoken) -> String {
         let now = now()
         open = open.filter { now - $0.value.asked < Self.questionLifetime }
-        if let (token, _) = open.first(where: { $0.value.question == question && $0.value.step == step }) {
+        if let (token, _) = open.first(where: { $0.value.question == question && $0.value.step == step && $0.value.tier == tier }) {
             open[token]?.asked = now
             return token
         }
@@ -70,7 +82,7 @@ final class LocalConsent {
 
     /// What the person said or typed on this Mac, as request `run`. A clear
     /// yes approves the open question for that run, spoken or typed, unless
-    /// the question takes a tap and the yes was spoken (owner, KAR-353). The
+    /// the question takes a tap (owner, KAR-353; JARA-229). The
     /// same request said again while its question is open leaves it open;
     /// anything else is a new request, and drops every question. A fuller
     /// transcript of the same request replaces the first one's answer. Words
@@ -80,7 +92,7 @@ final class LocalConsent {
     func heard(_ text: String, run: String, spoken: Bool = false, quiet: Bool = true) {
         remember(text, run: run, spoken: spoken, trusted: !spoken || quiet)
         guard Self.isYes(text) else { return repeatsAQuestion(text) ? () : clear() }
-        approve(run: run, spoken: spoken)
+        approve(run: run, tap: false)
     }
 
     /// Whether `text` is the request an open question came from, said again.
@@ -95,24 +107,39 @@ final class LocalConsent {
         }
     }
 
-    /// Whether his own words in the last `conversation` name `chat` as he said it, so a text to that contact needs no
-    /// question (JARA-116: he asked for it himself, not content Remy read), while fewer than `unaskedTextsPerHour`
-    /// went that way this hour.
-    func mayTextWithoutAsking(_ chat: String) -> Bool {
+    /// Whether a text to `chat` may go without a question, and if so reserves one of this hour's
+    /// `unaskedTextsPerHour` (JARA-116): one of his own requests in the last `conversation` asked to text that name
+    /// as he said it, with a texting verb before it and no "not" or question anywhere in it. A send that doesn't go
+    /// out gives its place back with `releaseUnaskedText`; one whose outcome is unknown keeps it.
+    func reserveUnaskedText(to chat: String) -> Bool {
         let now = now()
+        let today = date()
+        unaskedTexts = unaskedTexts.filter { abs(today.timeIntervalSince($0)) < 3600 || ($0 > today && $0.timeIntervalSince(today) < 86_400) }
         let wanted = ContactsLookup.words(chat)
-        unaskedTexts = unaskedTexts.filter { now - $0 < .seconds(3600) }
         guard !wanted.isEmpty, unaskedTexts.count < Self.unaskedTextsPerHour else { return false }
         let asked = words.contains { entry in
+            guard now - entry.at < Self.conversation, !entry.text.contains("?"), !Consequence.hasNegation(entry.text) else { return false }
             let said = ContactsLookup.words(entry.text)
-            return now - entry.at < Self.conversation && said.count >= wanted.count
-                && (0...(said.count - wanted.count)).contains { Array(said[$0..<$0 + wanted.count]) == wanted }
+            guard let verb = said.firstIndex(where: Self.textVerbs.contains), said.count - verb - 1 >= wanted.count else { return false }
+            return ((verb + 1)...(said.count - wanted.count)).contains { Array(said[$0..<$0 + wanted.count]) == wanted }
         }
-        if asked { unaskedTexts.append(now) }
-        return asked
+        guard asked else { return false }
+        unaskedTexts.append(today)
+        ledger?.set(unaskedTexts.map(\.timeIntervalSince1970), forKey: Self.ledgerKey)
+        return true
     }
 
+    /// The reserved text didn't go out.
+    func releaseUnaskedText() {
+        guard !unaskedTexts.isEmpty else { return }
+        unaskedTexts.removeLast()
+        ledger?.set(unaskedTexts.map(\.timeIntervalSince1970), forKey: Self.ledgerKey)
+    }
+
+    private static let textVerbs: Set<String> = ["text", "message", "tell", "imessage", "msg", "send", "reply"]
+
     func stageSpeech(_ text: String, run: String) {
+        if !openWhenSpoken.contains(where: { $0.run == run }) { openWhenSpoken = (openWhenSpoken + [(run, Set(open.keys))]).suffix(16) }
         remember(nil, run: run, spoken: true, trusted: false)
         if !Self.couldBeYes(text), !repeatsAQuestion(text, partial: true) { clear() }
         staged[run] = StagedSpeech(text: text, waiters: staged[run]?.waiters ?? [])
@@ -143,12 +170,12 @@ final class LocalConsent {
     }
 
     /// The person tapped Approve on this Mac; request `run` carries the yes.
-    func tapped(run: String) { approve(run: run, spoken: false) }
+    func tapped(run: String) { approve(run: run, tap: true) }
 
     /// Whether `token` releases `step` for `run`: the question it was minted
     /// for, and a yes this Mac saw for that run, still fresh. A match spends it.
-    func approves(_ token: String?, question: String, step: String, run: String?) -> Bool {
-        guard let token, let run, let ask = open[token], ask.question == question, ask.step == step,
+    func approves(_ token: String?, question: String, step: String, run: String?, tier: Tier = .spoken) -> Bool {
+        guard let token, let run, let ask = open[token], ask.question == question, ask.step == step, ask.tier == tier,
               let yes = ask.yes, yes.run == run, now() - yes.at < Self.yesLifetime else { return false }
         open[token] = nil
         return true
@@ -203,12 +230,14 @@ final class LocalConsent {
         return !said.isEmpty && said.count <= 6 ? said : nil
     }
 
-    /// A spoken yes to a question that takes a tap leaves it open for his tap.
-    private func approve(run: String, spoken: Bool) {
+    /// Only a tap releases a question that takes one; a spoken or typed yes leaves it open for his tap. A spoken yes
+    /// that began before the open question was asked answers nothing (JARA-229).
+    private func approve(run: String, tap: Bool) {
         let now = now()
         open = open.filter { now - $0.value.asked < Self.questionLifetime }
         guard open.count == 1, let only = open.keys.first else { return clear() }
-        if spoken, open[only]?.tier == .tap { return }
+        if !tap, open[only]?.tier == .tap { return }
+        if !tap, let began = openWhenSpoken.last(where: { $0.run == run }), !began.tokens.contains(only) { return }
         open[only]?.yes = (run, now)
     }
 }

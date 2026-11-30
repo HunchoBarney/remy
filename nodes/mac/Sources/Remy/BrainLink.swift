@@ -546,13 +546,14 @@ final class BrainLink {
                 let result = await dispatchCall(tool, args, run: run, slot: message["slot"]?.integer ?? 0, label: message["label"]?.string ?? "Agent")
                 guard self.socket === callSocket, !Task.isCancelled else { return }
                 let quiet = Self.isPrivate(tool, args)
+                let personal = MessagesTool.names.contains(tool) || MailTool.names.contains(tool)
                 if let image = result.image, !quiet { self.onFrame?(image, run) }
                 let ms = (ContinuousClock.now - started).milliseconds
                 Self.log.notice("tool \(tool, privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
                 let argsText = (try? JSONSerialization.data(withJSONObject: JSONValue.object(args).foundation ?? [:]))
                     .flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                RequestLog.shared.write("tool", ["tool": tool, "args": quiet ? "private" : String(argsText.prefix(400)), "ok": result.ok, "ms": ms,
-                                                 "result": quiet ? "private" : String((result.text ?? result.error ?? result.consent ?? (result.image == nil ? "" : "screenshot")).prefix(300))])
+                RequestLog.shared.write("tool", ["tool": tool, "args": quiet || personal ? "private" : String(argsText.prefix(400)), "ok": result.ok, "ms": ms,
+                                                 "result": quiet || personal ? "private" : String((result.text ?? result.error ?? result.consent ?? (result.image == nil ? "" : "screenshot")).prefix(300))])
                 send(["type": "result", "id": id].merging(result.json) { $1 })
             }
         case "status":

@@ -17,12 +17,18 @@ enum ContactsLookup {
     /// Reading every contact takes about 1.5 s on his Mac (224 contacts, KAR-353), so a request
     /// reuses the last read for `fresh`, and reads again only when that read finds nobody.
     static func people(named name: String, recent: [String] = [], reachable: @escaping @Sendable (Person) -> Bool = { _ in true }) async -> [Person]? {
-        if let kept = everyone.withLock({ $0 }), ContinuousClock.now - kept.at < fresh {
+        _ = watchForChanges
+        if CNContactStore.authorizationStatus(for: .contacts) == .authorized,
+           let kept = everyone.withLock({ $0 }), ContinuousClock.now - kept.at < fresh {
             let found = match(name, among: kept.people, recent: recent, reachable: reachable)
             if !found.isEmpty { return found }
         }
         return await Task.detached { () -> [Person]? in
-            guard let store = await Self.store() else { return nil }
+            let started = generation.withLock { $0 }
+            guard let store = await Self.store() else {
+                everyone.withLock { $0 = nil }
+                return nil
+            }
             let keys: [CNKeyDescriptor] = nameKeys + [CNContactPhoneNumbersKey as CNKeyDescriptor, CNContactEmailAddressesKey as CNKeyDescriptor]
             var all: [Person] = []
             try? store.enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { contact, _ in
@@ -31,13 +37,22 @@ enum ContactsLookup {
                 all.append(Person(display: display, names: names, phones: contact.phoneNumbers.map { $0.value.stringValue },
                                   emails: contact.emailAddresses.map { String($0.value) }))
             }
-            everyone.withLock { $0 = (.now, all) }
+            generation.withLock { if $0 == started { everyone.withLock { $0 = (.now, all) } } }
             return match(name, among: all, recent: recent, reachable: reachable)
         }.value
     }
 
     private static let fresh: Duration = .seconds(120)
     private static let everyone = Mutex<(at: ContinuousClock.Instant, people: [Person])?>(nil)
+    /// Bumped whenever Contacts changes, so a read that began before the change never replaces the newer state.
+    private static let generation = Mutex(0)
+    /// Drops the kept read when Contacts changes, set up on first use.
+    private static let watchForChanges: Void = {
+        NotificationCenter.default.addObserver(forName: .CNContactStoreDidChange, object: nil, queue: nil) { _ in
+            generation.withLock { $0 += 1 }
+            everyone.withLock { $0 = nil }
+        }
+    }()
 
     /// Of the contacts `reachable` keeps, the ones with exactly that name or
     /// nickname; failing that, the close ones; failing that, the likely ones

@@ -38,6 +38,10 @@ enum Windows {
         case "show_app": return app.activate() ? NodeResult(text: "\(name) is in front.") : .failed("\(name) didn't come forward.")
         default: break
         }
+        if action == "minimize", window(of: app) == nil {
+            return app.hide() ? NodeResult(text: "\(name) has no window open to minimize, so I hid it. Say “show \(name)” to bring it back.")
+                : .failed("\(name) has no window open to minimize.")
+        }
         guard let window = window(of: app, minimized: action == "restore"), let frame = frame(of: window) else { return .failed("\(name) has no window to move.") }
         let screens = displays()
         guard let here = display(containing: frame, in: screens) else {
@@ -153,12 +157,9 @@ enum Windows {
         screens.first { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) } ?? screens.first
     }
 
-    /// Apps he keeps open all day: quitting one asks first.
-    private static let alwaysOpen: Set<String> = ["messages", "mail", "aside"]
-
     /// Quits only the app with exactly that name, else the front app. A near
     /// name is answered with the candidates so the brain asks which one.
-    /// Asks first when the app has unsaved changes or is one he keeps open.
+    /// Asks first, for a tap, only when quitting would throw away unsaved changes (owner, KAR-353: app control needs no approval).
     private static func quit(_ name: String?, confirm: (String, LocalConsent.Tier) -> NodeResult?) -> NodeResult {
         let me = ProcessInfo.processInfo.processIdentifier
         let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != me }
@@ -176,11 +177,7 @@ enum Windows {
             app = front
         }
         let label = app.localizedName ?? "The app"
-        if hasUnsavedChanges(app) {
-            if let stop = confirm("\(label) has unsaved changes. Quit it anyway?", .tap) { return stop }
-        } else if alwaysOpen.contains(label.lowercased()), let stop = confirm("Quit \(label)?", .spoken) {
-            return stop
-        }
+        if hasUnsavedChanges(app), let stop = confirm("\(label) has unsaved changes. Quit it anyway?", .tap) { return stop }
         return app.terminate() ? NodeResult(text: "Asked \(label) to quit.") : .failed("\(label) didn't quit.")
     }
 
@@ -225,7 +222,7 @@ enum Windows {
             if let found = value(element, attribute), CFGetTypeID(found) == AXUIElementGetTypeID(), fits(found as! AXUIElement) { return (found as! AXUIElement) }
         }
         let windows = value(element, kAXWindowsAttribute) as? [AXUIElement] ?? []
-        return windows.first(where: fits) ?? windows.first
+        return windows.first(where: fits) ?? (minimized ? nil : windows.first { (value($0, kAXMinimizedAttribute) as? Bool) != true })
     }
 
     private static func value(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {

@@ -29,8 +29,9 @@ enum Consequence: String, CaseIterable, Sendable {
 
     private static let phrases: [(Consequence, [String])] = [
         (.pay, ["send payment", "send money", "transfer", "pay now", "buy now", "purchase now", "place order", "place your order",
-                "confirm purchase", "checkout", "check out", "purchase", "subscribe", "donate", "pay"]),
-        (.account, ["sign out", "log out", "sign in", "log in", "change password", "remove device"]),
+                "confirm purchase", "checkout", "check out", "purchase", "subscribe", "donate", "pay", "buy"]),
+        (.account, ["sign out", "log out", "sign in", "log in", "change password", "remove device", "firewall", "filevault", "two-factor",
+                    "two factor", "lockdown mode", "turn off passcode", "change passcode"]),
         (.restart, ["update now", "upgrade now", "restart now", "install and restart", "restart", "shut down"]),
         (.send, ["reply all", "send", "reply", "post", "share", "forward", "submit"]),
         (.delete, ["move to trash", "delete", "remove", "erase", "reset"]),
