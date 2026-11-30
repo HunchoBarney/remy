@@ -169,6 +169,9 @@
   outline-offset: 3px;
 }
 
+html {
+  overscroll-behavior-y: none;
+}
 html,
 body {
   background: var(--color-bg);
@@ -425,4 +428,72 @@ label {
   .wl-more {
     transition: opacity 200ms ease-out;
   }
+}
+
+/* The Dither band at the top of every page (KAR-438): a still of the Dither,
+   solid at the top and gone 40% of the way down the first screen. */
+:root {
+  --dither-opacity: 0.7;
+  --dither-filter: saturate(1.25);
+  --dither-scrim: rgb(255 255 255 / 0.7);
+}
+:root[data-dither="b"] {
+  --dither-opacity: 1;
+  --dither-filter: none;
+  --dither-scrim: rgb(255 255 255 / 0.8);
+}
+.dither-band {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 100svh;
+  pointer-events: none;
+  background: #fff;
+  -webkit-mask-image: linear-gradient(#000 12%, transparent 40%);
+  mask-image: linear-gradient(#000 12%, transparent 40%);
+}
+.dither-band > * {
+  width: 100%;
+  height: 100%;
+  opacity: var(--dither-opacity);
+  filter: var(--dither-filter);
+}
+.dither-band > .dither-band-still {
+  position: absolute;
+  inset: 0;
+  opacity: 1;
+  background: url(/media/dither-still.webp) center top / cover no-repeat;
+  image-rendering: pixelated;
+}
+.dither-band[data-live] > .dither-band-still {
+  opacity: 0;
+  transition: opacity 300ms var(--ease-out-quint);
+}
+@media (max-width: 760px) {
+  .dither-band > .dither-band-still {
+    background-image: url(/media/dither-still.mobile.webp);
+  }
+}
+
+/* A soft scrim behind each page's opening copy keeps it readable on the band. */
+.h-hero-copy,
+#main > * > header:first-child > *,
+#main > * > h1:first-child,
+.op-pricing__heading {
+  position: relative;
+  isolation: isolate;
+}
+.h-hero-copy::before,
+#main > * > header:first-child > *::before,
+#main > * > h1:first-child::before,
+.op-pricing__heading::before {
+  content: "";
+  position: absolute;
+  inset: -20px -48px;
+  z-index: -1;
+  background: var(--dither-scrim);
+  -webkit-mask-image: radial-gradient(farthest-side, #000 45%, transparent);
+  mask-image: radial-gradient(farthest-side, #000 45%, transparent);
+  pointer-events: none;
 }
