@@ -403,9 +403,9 @@ final class NodeTools {
         return NodeResult(ok: false, consent: question, consentToken: token, consentTier: tier.rawValue)
     }
 
-    /// A control label that plainly sends a message, post or call, so his yes to it counts from anywhere. Submit, Share and
-    /// the like say what the control is, not what it sends, so they keep the quiet-room rule.
-    static let plainSend = #/(?i)^\s*(send|send message|send email|send now|reply|reply all|post|forward|tweet|publish|call|facetime)\s*$/#
+    /// A control label that plainly sends a message or post, so his yes to it counts from anywhere (owner: email, texts and
+    /// posts). Submit, Share, Call and the like keep the quiet-room rule.
+    static let plainSend = #/(?i)^\s*(send|send message|send email|send now|reply|reply all|post|forward|tweet|publish)\s*$/#
 
     /// The owner's line (KAR-353, 11-30): a tap only for paying, deleting, and account or security changes. A press
     /// takes the tier of what it does, so window control is never a way round it (JARA-116).

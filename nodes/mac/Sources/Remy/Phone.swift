@@ -279,7 +279,7 @@ enum PhoneSafety {
             }
             if approval { return "Tap \(target) on your iPhone\(place), on a sign-in approval?" }
             let corner = point.map { drafted ? sendCorner($0, size: size) : label == nil && composing && $0.y > size.height * 0.75 && $0.x > size.width * 0.6 } ?? false
-            if let context, label.map({ $0.contains(proceed) }) ?? true {
+            if let context, corner || (label.map({ $0.contains(proceed) }) ?? true) {
                 return "Tap \(target) on your iPhone\(place), on a screen showing \(context)?"
             }
             return corner ? "Tap what looks like Send on your iPhone\(place)?" : nil
@@ -482,7 +482,7 @@ private struct Step {
         if let stop = guarded(action: long ? "long_press" : "tap", label: label, point: point) { return stop }
         if phone.draft, PhoneSafety.sendCorner(point, size: shot.size) { phone.draft = false }
         phone.place = nil
-        let name = label.map { "“" + $0 + "”" } ?? "(\(Int(point.x)), \(Int(point.y)))"
+        let name = label.map { "“" + PhoneSafety.quoted($0) + "”" } ?? "(\(Int(point.x)), \(Int(point.y)))"
         if long { return try await gesture(done: "Long-pressed \(name)", doing: "Long-pressing \(name)", from: point, to: point, ms: 900) }
         try await hands.tap(pid: pid, window: window, at: point)
         return try await settled("Tapped \(name)")
@@ -556,7 +556,7 @@ private struct Step {
         if let stop = guarded(action: "drag", label: label, point: from) { return stop }
         if let question = PhoneSafety.sideways(from: from, to: to, size: shot.size, app: phone.app), let stop = confirm(question) { return stop }
         phone.place = nil
-        let name = label.map { "“" + $0 + "”" } ?? "from (\(Int(from.x)), \(Int(from.y)))"
+        let name = label.map { "“" + PhoneSafety.quoted($0) + "”" } ?? "from (\(Int(from.x)), \(Int(from.y)))"
         return try await gesture(done: "Dragged \(name)", doing: "Dragging \(name)", from: from, to: to, ms: 600)
     }
 

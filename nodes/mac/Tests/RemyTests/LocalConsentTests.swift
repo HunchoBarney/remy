@@ -441,7 +441,7 @@ final class LocalConsentTests: XCTestCase {
     /// #297 review: only a label that plainly sends takes his yes from anywhere; Submit says what the control is, not what it sends.
     func testOnlyAPlainSendLabelSkipsTheQuietRule() {
         for label in ["Send", "Reply all", "Post", " Send message "] { XCTAssertTrue(label.contains(NodeTools.plainSend), label) }
-        for label in ["Submit", "Share", "Send Tip", "Send and Pay", "Submit order"] { XCTAssertFalse(label.contains(NodeTools.plainSend), label) }
+        for label in ["Submit", "Share", "Send Tip", "Send and Pay", "Submit order", "Call", "FaceTime"] { XCTAssertFalse(label.contains(NodeTools.plainSend), label) }
     }
 
     /// Owner, KAR-353: a fuller transcript of the same yes keeps it, quiet room or not, and "Yeah, I approve" is a yes.

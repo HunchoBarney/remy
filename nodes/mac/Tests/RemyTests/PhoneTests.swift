@@ -368,6 +368,10 @@ struct PhoneTests {
         #expect(draftSend.map(NodeTools.phoneTier) == .tap, "a delete dialog's wording over a draft")
         let arrow = PhoneSafety.question(action: "tap", label: nil, point: corner, size: FakePhone.size, screen: filled, app: "Messages", drafted: true)
         #expect(arrow.map(NodeTools.phoneTier) == .tap, "an unlabeled press could be the dialog's Delete")
+        let record = [PhoneText(text: "Delete this record?", box: CGRect(x: 20, y: 300, width: 300, height: 20))]
+        let labeled = PhoneSafety.question(action: "tap", label: "Continue…", point: corner, size: FakePhone.size, screen: record, app: "Admin", drafted: true)
+        #expect(labeled == "Tap “Continue…” on your iPhone in Admin, on a screen showing a delete?", "a labeled control in the Send corner")
+        #expect(labeled.map(NodeTools.phoneTier) == .tap)
 
         let paying = [PhoneText(text: "Did the payment go through?", box: CGRect(x: 20, y: 300, width: 300, height: 20)),
                       PhoneText(text: "iMessage", box: CGRect(x: 20, y: 760, width: 200, height: 20))]
