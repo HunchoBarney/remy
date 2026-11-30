@@ -47,6 +47,7 @@ SIGNED_OUT = "This PC was signed out of Remy. Sign in again with a new code."
 LOST = ("This PC's Remy security key is gone (the TPM was cleared, or this is a new PC or Windows user). "
         "Sign in to Remy again with a new code.")
 RELINK = "relink_required"
+REDEEM_UNSUPPORTED = "This brain doesn't accept device keys yet."
 
 
 class DeviceKeyError(Exception):
@@ -54,6 +55,10 @@ class DeviceKeyError(Exception):
 
 
 class Retryable(DeviceKeyError):
+    pass
+
+
+class RetryableBeforeRedeem(Retryable):
     pass
 
 
@@ -247,11 +252,14 @@ def redeem(base: str, token: str, code: str, key: DeviceKey, http: Http = brain_
     for attempt in range(2):
         if stopped():
             raise RedeemCancelled
-        nonce = challenge(base, token, http)
+        try:
+            nonce = challenge(base, token, http)
+        except Retryable as error:
+            raise RetryableBeforeRedeem from error
         if stopped():
             raise RedeemCancelled
         if nonce is None:
-            raise DeviceKeyError("This brain doesn't accept device keys yet.")
+            raise DeviceKeyError(REDEEM_UNSUPPORTED)
         payload: dict[str, Any] = {"code": code, **({"device": device} if device else {})}
         headers = key.headers("redeem", nonce, install)
         if stopped():

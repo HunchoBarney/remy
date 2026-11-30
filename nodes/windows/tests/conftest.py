@@ -174,12 +174,15 @@ class ScriptedSurface(Surface):
         self.hidden: list[str] = []
         self.rects: list = []
         self.states: list[str] = []
+        self.state_details: list[tuple[str, str]] = []
         self.remote: list[tuple] = []
+        self.remote_details: list[tuple[str, str]] = []
         self.notices: list[str] = []
         self.joins: list[tuple] = []
         self.can_link: list[bool] = []
         self.link_codes: list[tuple] = []
         self.link_errors: list[str] = []
+        self.link_recoveries: list[tuple[str, float | None]] = []
 
     def show_cursor(self, run, slot, label, x, y, action):
         self.cursors.append((run, slot, label, x, y, action))
@@ -203,8 +206,9 @@ class ScriptedSurface(Surface):
     def show_link_code(self, code, seconds):
         self.link_codes.append((code, seconds))
 
-    def link_failed(self, text):
+    def link_failed(self, text, *, action="", retry_after=None):
         self.link_errors.append(text)
+        self.link_recoveries.append((action, retry_after))
 
     def close_prompt(self, call_id):
         self.closed.append(call_id)
@@ -214,9 +218,13 @@ class ScriptedSurface(Surface):
 
     def set_state(self, state, detail=""):
         self.states.append(state)
+        self.state_details.append((state, detail))
 
     def show_remote(self, run, device):
         self.remote.append(("show", run, device))
+
+    def update_remote(self, run, detail):
+        self.remote_details.append((run, detail))
 
     def notice(self, text):
         self.notices.append(text)

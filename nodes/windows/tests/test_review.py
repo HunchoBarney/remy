@@ -520,7 +520,7 @@ def test_the_working_from_indicator_follows_the_run():
     run(body())
 
 
-def test_the_indicator_goes_when_a_remote_run_stops_calling(monkeypatch):
+def test_an_idle_remote_run_stays_stoppable_until_it_has_ended(monkeypatch):
     from remy_windows import node as node_module
 
     monkeypatch.setattr(node_module, "REMOTE_IDLE_S", 0.2)
@@ -528,7 +528,10 @@ def test_the_indicator_goes_when_a_remote_run_stops_calling(monkeypatch):
     async def body():
         async with session("yes") as (brain, _, surface, _):
             await brain.run_call("list_windows", {}, run="r1", origin="Mac")
-            await brain.until(lambda: ("hide", "r1") in surface.remote, timeout=3)
+            await brain.until(lambda: ("r1", node_module.REMOTE_IDLE) in surface.remote_details)
+            assert ("hide", "r1") not in surface.remote
+            await brain.send({"type": "ended", "id": "r1"})
+            await brain.until(lambda: ("hide", "r1") in surface.remote)
     run(body())
 
 

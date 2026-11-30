@@ -12,6 +12,7 @@ must be the one this PC computes from its own key, or the sign-in stops."""
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Callable
@@ -22,35 +23,42 @@ from .node import confirm_seconds_left
 log = logging.getLogger("remy.account")
 
 MESSAGES = {
-    "invalid": "That code didn't work. Check it and try again.",
-    "invalid_code": "That code didn't work. Check it and try again.",
-    "used_up": "That code has expired or was already used. Ask for a new one: a link code from Remy on your "
-               "other device (Link another device), or a new invite.",
-    "already_bound": "This PC is already signed in to another Remy home. Use Sign out first.",
-    "rate_limited": "Too many tries. Wait an hour, then try again.",
-    "unavailable": "Remy can't sign you in right now. Try again in a few minutes.",
-    "unknown_install": "Remy doesn't know this PC yet. Quit Remy and open it again.",
+    "invalid": "Remy didn't recognize this code. Paste a corrected code if you have one.",
+    "invalid_code": "Remy didn't recognize this code. Paste a corrected code if you have one.",
+    "used_up": "This code is expired or already used. Remy can't request a replacement from this PC yet.",
+    "already_bound": "This PC is still signed in to a different Remy home. Switching signs it out of that home.",
+    "rate_limited": "Remy temporarily paused sign-in after too many attempts. It didn't send a retry time.",
+    "unknown_install": "Remy no longer recognizes this install. Repair makes a new PC identity for sign-in.",
 }
-EMPTY = "Type the code from your invite, or a link code from Remy on your other device."
+EMPTY = "Paste an invite code or a six-character link code to let Remy start sign-in."
 WAITING = "Approve on your other device"
-NOT_ALLOWED = "Your other device didn't allow this PC, or the code ran out. Ask for a new link code and try again."
-MISMATCH = ("The security code Remy got back isn't this PC's, so Remy stopped signing in. Ask for a new link code "
-            "and try again.")
+NOT_ALLOWED = "This link expired or wasn't approved. Remy stopped this attempt."
+EXPIRED = "The link timed out. Remy stopped this attempt."
+MISMATCH = "The security code didn't match this PC, so Remy stopped. Don't approve that request."
 STOPPED = "Signing in stopped."
 RELINK = ("Signed in, but this PC's security key couldn't be registered, because this install signed in before. "
-          "Click Start over, then sign in with a new code.")
+          "Repair sign-in makes a fresh PC identity. The old code may already be used.")
 POLL_S = 3.0
+
+
+def valid_code_format(code: str) -> bool:
+    typed = re.sub(r"[^0-9A-Z]", "", code.upper())
+    if devicelink.LINK_CODE.fullmatch(typed):
+        return True
+    if len(typed) == 12 and typed.startswith("REMY"):
+        typed = typed[4:]
+    return bool(re.fullmatch(r"[0-9A-HJ-KM-NP-TV-Z]{8}", typed.translate(str.maketrans("OIL", "011"))))
 
 
 def sign_out(store, targets: tuple[str, str], key: devicekey.DeviceKey) -> None:
     """Sign out / start over: forget this brain's install token and its TPM key, and nothing else (the other
     brain's token and key, and the device id, stay). The next connect registers a new token, which signs in
     with a new code."""
-    store.delete(targets[0])
     try:
         key.forget()
     except devicekey.NoTpm:
         pass
+    store.delete(targets[0])
     log.info("signed out of this brain")
 
 
@@ -59,13 +67,15 @@ class SignIn:
     ok: bool
     message: str
     relink: bool = False
+    action: str = ""
 
 
 def sign_in(base: str, token: str, code: str, key: devicekey.DeviceKey, name: str,
             http: devicekey.Http = devicekey.brain_request,
             on_waiting: Callable[[str, float], None] = lambda fingerprint, seconds: None,
             sleep: Callable[[float], None] = time.sleep, now: Callable[[], float] = time.time,
-            stopped: Callable[[], bool] = lambda: False, renew: bool = True) -> SignIn:
+            stopped: Callable[[], bool] = lambda: False, renew: bool = True,
+            on_retry: Callable[[], None] = lambda: None) -> SignIn:
     """Redeem code (blocking; run it off the UI thread). on_waiting(fingerprint, seconds left) is called on
     each 202 while a join waits for the other device."""
     code = code.strip()
@@ -75,47 +85,66 @@ def sign_in(base: str, token: str, code: str, key: devicekey.DeviceKey, name: st
     deadline = None
     mine = ""
     try:
+        if stopped():
+            return SignIn(False, STOPPED)
+        if renew:
+            key.renew()
+        retries = 0
         while True:
             try:
                 answer = devicekey.redeem(base, token, code, key, http, device=device,
-                                          renew=renew and deadline is None, stopped=stopped)
+                                          renew=False, stopped=stopped)
+            except devicekey.RetryableBeforeRedeem:
+                if deadline is None:
+                    if retries >= 2:
+                        return SignIn(False, "Remy couldn't reach sign-in. No code was submitted.", action="retry")
+                    retries += 1
+                    on_retry()
+                    sleep(retries)
+                    continue
             except devicekey.Retryable:
                 if deadline is None:
-                    raise
+                    return SignIn(False, "Remy couldn't verify whether sign-in finished. It's checking this PC's "
+                                  "connection instead of submitting the code again.", action="recheck")
             else:
                 if answer.get("waiting") is not True:
                     break
                 mine = mine or key.fingerprint()
                 if answer.get("fingerprint") != mine:
                     log.warning("the join's fingerprint isn't this PC's key; stopped")
-                    return SignIn(False, MISMATCH)
+                    return SignIn(False, MISMATCH, action="fresh")
                 current = now()
                 left = confirm_seconds_left(answer.get("expires_at"), current, devicelink.LINK_MAX_S)
                 if left is None:
-                    return SignIn(False, NOT_ALLOWED)
+                    return SignIn(False, NOT_ALLOWED, action="fresh")
                 deadline = current + left if deadline is None else min(deadline, current + left)
             if stopped():
                 return SignIn(False, STOPPED)
             left = deadline - now()
             if left <= 0:
-                return SignIn(False, NOT_ALLOWED)
+                return SignIn(False, EXPIRED, action="fresh")
             on_waiting(mine, left)
             sleep(min(POLL_S, left))
             if stopped():
                 return SignIn(False, STOPPED)
             if now() >= deadline:
-                return SignIn(False, NOT_ALLOWED)
+                return SignIn(False, EXPIRED, action="fresh")
     except devicekey.RedeemCancelled:
         return SignIn(False, STOPPED)
-    except (devicekey.NoTpm, devicekey.KeyLost, devicekey.SignedOut) as error:
-        return SignIn(False, str(error))
+    except devicekey.NoTpm as error:
+        return SignIn(False, str(error), action="tpm")
+    except (devicekey.KeyLost, devicekey.SignedOut) as error:
+        return SignIn(False, str(error), action="repair")
     except devicekey.DeviceKeyError as error:
         reason = str(error)
         if deadline is not None and reason == "used_up":
-            return SignIn(False, NOT_ALLOWED)
-        return SignIn(False, MESSAGES.get(reason, f"Remy couldn't sign you in ({reason}). Try again in a minute."))
+            return SignIn(False, NOT_ALLOWED, action="fresh")
+        actions = {"invalid": "correct", "invalid_code": "correct", "used_up": "fresh",
+                   "already_bound": "switch", "unknown_install": "repair"}
+        return SignIn(False, MESSAGES.get(reason, "Remy couldn't complete this PC's security check."),
+                      action=actions.get(reason, "update" if reason == devicekey.REDEEM_UNSUPPORTED else ""))
     if answer.get("device_key") == devicekey.RELINK:
-        return SignIn(False, RELINK, relink=True)
+        return SignIn(False, RELINK, relink=True, action="repair")
     account = answer.get("account")
     shown = account.get("name") if isinstance(account, dict) else None
     return SignIn(True, f"Signed in{f' as {shown}' if isinstance(shown, str) and shown else ''}. Connecting…")
