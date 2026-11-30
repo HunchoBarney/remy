@@ -47,6 +47,26 @@ A device that is signed in to a home adds another device to it. The device being
 - **A result counts only from the socket the call went to.** A `result` or `asking` for a call id that went to another socket is dropped and logged as `result_refused`.
 - A call times out after 30 s, or 5 minutes after its first `asking`. Later `asking` messages for the same call don't extend it again.
 
+## Reconnecting a request without replaying it
+
+Off by default (`REQUEST_RECEIPTS=on`). A node that proved its registered install key can add `capabilities: ["request.receipts.v1"]` to `hello`. Use this protocol only when that connection's `features.types` echoes the capability. Without the echo, the old request and typed `receipt: true` / `ok` frames are unchanged; don't retry a receipt-managed request through that old path.
+
+1. Generate a fresh client UUID and keep it with the pending request on the device. Send `request.reserve {id?, request:<UUID>}`. After `request.receipt {id?, request, state:"reserved"}`, send the usual `request {id:<UUID>, text, ...}` once on that connection. Don't send the text before reservation.
+2. When the brain durably accepts it, `request.receipt {request, state:"accepted", run}` gives a server-generated run ID. Existing `status`, `reply` and `ended` use that ID (and calls use it as `run` where supported). Another submission of that UUID can't start a second run during retention. A held approval carries the same `run` on its `confirm` frame: use its explicit card, not a new text request saying yes. All existing approval restrictions still apply.
+3. After reconnect, send `request.status {id?, request:<UUID>}` before deciding what to do. Reserve again with the same UUID and send the original request only if status is `unsent`. For any other state, don't automatically resend the text. A missing response (including when fresh admission cannot be checked) isn't evidence that the request was unsent.
+4. Send `request.stop {id?, request:<UUID>}` to stop an owned request, including from a newly admitted connection. It returns its updated receipt. Stop prevents further dispatch and clears held approvals; it can't take back a step already sent. The existing same-home `stop {run}` still works as the emergency stop for a known run ID.
+5. Once the client has handled a completed result, send `request.result_ack {id?, request:<UUID>, run}` with its exact server run ID, if it has one. The receipt then reports `result_acknowledged:true`. ACK does not delete the receipt or allow reuse.
+
+| Receipt state | What the brain knows |
+|---|---|
+| `reserved` | The current connection holds a reservation but hasn't submitted it. |
+| `unsent` | A server-closed older connection reserved this exact UUID and never submitted it. |
+| `accepted` | Submission is durable and the request or its confirmation is still live. |
+| `completed` | The terminal outcome is `done`, `error` or `stopped`. If the client doesn't have the reply, show “Completed, reply unavailable.” |
+| `unknown` | No retained evidence, or acceptance without a verifiable terminal outcome. This includes an accepted run no longer live after a restart and a stopped run whose steps may already have gone out. Don't automatically retry. |
+
+`request.receipt` can include `run`, `outcome`, `result_acknowledged` and `stop_requested:true` when known. The brain keeps only metadata for 24 hours and at most 500 receipts per install in that home. Unknown includes an expired or missing reservation and a new reservation rejected at the cap. A reservation or receipt from a different install or home does not count.
+
 ## Tools and routing
 
 - **One device online, or none named:** nothing changes. The requester gets today's tools and instructions, and the prompt carries no device note.

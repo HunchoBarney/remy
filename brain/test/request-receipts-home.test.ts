@@ -1,0 +1,335 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test, type TestContext } from "node:test";
+import { sha256 } from "../src/homes.ts";
+import { REQUEST_RECEIPTS_CAPABILITY } from "../src/request-receipts.ts";
+import { memorySql } from "./sqlite.ts";
+
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+registerHooks({
+  resolve: (specifier, context, next) => specifier === "cloudflare:workers"
+    ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
+    : next(specifier, context),
+});
+const { Home } = await import("../src/index.ts");
+const CAP = REQUEST_RECEIPTS_CAPABILITY;
+const KEY = "fake-registered-key";
+
+class Socket {
+  attachment: Record<string, unknown> = {};
+  sent: Record<string, any>[] = [];
+  readyState = 1;
+  closeCode?: number;
+  serializeAttachment(value: Record<string, unknown>) { this.attachment = structuredClone(value); }
+  deserializeAttachment() { return structuredClone(this.attachment); }
+  send(value: string) {
+    assert.equal(this.readyState, 1);
+    this.sent.push(JSON.parse(value));
+  }
+  close(code: number) { this.closeCode = code; this.readyState = 3; }
+  last(type: string) { return this.sent.findLast((frame) => frame.type === type); }
+}
+
+function fixture(t: TestContext, enabled = true) {
+  const responses = globalThis.Response;
+  t.mock.method(globalThis, "Response", class extends responses {
+    constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: Socket }) {
+      super(body, init?.status === 101 ? { status: 200 } : init);
+      if (init?.status === 101) Object.defineProperties(this, { status: { value: 101 }, webSocket: { value: init.webSocket } });
+    }
+  });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "WebSocketPair");
+  Object.defineProperty(globalThis, "WebSocketPair", { configurable: true, value: class { 0 = new Socket(); 1 = new Socket(); } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "WebSocketPair", previous);
+    else Reflect.deleteProperty(globalThis, "WebSocketPair");
+  });
+  const stored = new Map<string, unknown>();
+  const sockets: Socket[] = [];
+  const work: Promise<unknown>[] = [];
+  const sql = memorySql();
+  const alarms: number[] = [];
+  const hooks = {
+    get: async (_key: string) => {},
+    key: async (_hash: string) => KEY as string | null,
+    status: 200,
+    bound: "owner",
+  };
+  const ctx = {
+    storage: {
+      sql,
+      get: async (key: string) => { await hooks.get(key); return structuredClone(stored.get(key)); },
+      put: async (key: string | Record<string, unknown>, value?: unknown) => {
+        for (const [k, v] of typeof key === "string" ? [[key, value]] : Object.entries(key)) stored.set(k as string, structuredClone(v));
+      },
+      delete: async (keys: string | string[]) => { for (const key of [keys].flat()) stored.delete(key); },
+      setAlarm: async (at: number) => { alarms.push(at); },
+    },
+    acceptWebSocket: (socket: Socket) => { sockets.push(socket); },
+    getWebSockets: () => sockets.filter((socket) => socket.readyState === 1),
+    waitUntil: (promise: Promise<unknown>) => { work.push(promise); void promise.catch(() => {}); },
+  };
+  const directory = {
+    kindOf: async (_hash: string, kind: string) => kind,
+    home: async () => hooks.bound,
+    deviceKey: (hash: string) => hooks.key(hash),
+    devices: async () => [],
+    milestone: async () => {},
+    runStarted: async () => {},
+  };
+  let models = 0;
+  const env = {
+    REQUEST_RECEIPTS: enabled ? "on" : undefined,
+    KEYS_URL: "https://keys.test",
+    KEYS: { fetch: async (request: Request) => {
+      if (new URL(request.url).pathname === "/v1/usage") return new responses("{}", { status: hooks.status });
+      models++;
+      throw new Error("Unexpected model call");
+    } },
+    DIRECTORY: { idFromName: () => "directory", get: () => directory },
+  };
+  let home = new Home(ctx as never, env as never);
+  const frame = (ws: Socket, type: string, fields: Record<string, unknown> = {}) => home.webSocketMessage(ws as never, JSON.stringify({ type, ...fields }));
+  const drain = async () => {
+    while (work.length) await Promise.all(work.splice(0));
+  };
+  const access = () => home as any;
+  const connect = async (token: string, { offered = true, keyed = true, kind = "windows" } = {}) => {
+    const response = await home.fetch(new Request("https://home.test", { headers: {
+      Upgrade: "websocket", "x-remy-billing": token, "x-remy-home": hooks.bound,
+      ...(keyed ? { "x-remy-device-keyed": "1", "x-remy-device-registered-key": KEY } : {}),
+    } }));
+    assert.equal(response.status, 101);
+    const socket = sockets.at(-1)!;
+    await frame(socket, "hello", { device: { kind, name: kind }, ...(offered ? { capabilities: [CAP] } : {}) });
+    return socket;
+  };
+  const restart = () => { home = new Home(ctx as never, env as never); };
+  return { frame, connect, restart, drain, sql, alarms, hooks, stored, access, models: () => models };
+}
+
+const receipt = (ws: Socket) => ws.last("request.receipt")!;
+
+test("feature negotiation preserves the old typed ack and requires a proved, opted-in socket", async (t) => {
+  const { connect, frame, drain, access } = fixture(t, false);
+  const ws = await connect("device-1");
+  assert.ok(!ws.last("features")!.types.includes(CAP));
+  access().answer = async () => {};
+  const id = crypto.randomUUID();
+  await frame(ws, "request.reserve", { request: id });
+  await frame(ws, "request", { id, text: "a request", via: "typed", receipt: true });
+  assert.deepEqual(ws.last("ok"), { type: "ok", id });
+  assert.equal(ws.last("request.receipt"), undefined);
+  await drain();
+});
+
+test("closed old socket cannot submit after replacement; only an older unsubmitted reservation is unsent", async (t) => {
+  const { connect, frame, drain, access } = fixture(t);
+  const request = crypto.randomUUID();
+  const old = await connect("device-1");
+  assert.ok(old.last("features")!.types.includes(CAP));
+  await frame(old, "request.reserve", { request, id: "reserve" });
+  assert.deepEqual(receipt(old), { type: "request.receipt", id: "reserve", request, state: "reserved" });
+  const hold = Promise.withResolvers<void>();
+  let answers = 0;
+  access().answer = async () => { answers++; await hold.promise; };
+  const replacement = await connect("device-1");
+  assert.equal(old.closeCode, 4000);
+  await frame(old, "request", { id: request, text: "private request" });
+  await frame(replacement, "request.status", { request });
+  assert.equal(receipt(replacement).state, "unsent");
+  assert.equal(answers, 0);
+  await frame(replacement, "request.reserve", { request });
+  await frame(replacement, "request", { id: request, text: "private request" });
+  const run = receipt(replacement).run;
+  assert.match(run, /^rr_/);
+  await frame(replacement, "request", { id: request, text: "private request" });
+  assert.deepEqual(receipt(replacement), { type: "request.receipt", request, run, state: "accepted" });
+  await frame(replacement, "request.result_ack", { request, run });
+  assert.equal(receipt(replacement).result_acknowledged, undefined);
+  assert.equal(answers, 1);
+  hold.resolve();
+  await drain();
+});
+
+test("acceptance is private to the install and survives reconnect, restart and legacy fallback", async (t) => {
+  const { connect, frame, restart, drain, access, hooks } = fixture(t);
+  const request = crypto.randomUUID();
+  const first = await connect("device-1");
+  const other = await connect("device-2");
+  const keyless = await connect("device-3", { keyed: false });
+  assert.ok(!keyless.last("features")!.types.includes(CAP));
+  await frame(keyless, "request.reserve", { request });
+  assert.equal(keyless.last("request.receipt"), undefined);
+  hooks.key = async () => "rotated";
+  await frame(first, "request.reserve", { request });
+  assert.equal(first.last("request.receipt"), undefined);
+  hooks.key = async () => KEY;
+  const lost = Promise.withResolvers<void>();
+  access().answer = async () => lost.promise;
+  await frame(first, "request.reserve", { request });
+  await frame(first, "request", { id: request, text: "accepted" });
+  const run = receipt(first).run;
+  await frame(other, "request.status", { request });
+  assert.deepEqual(receipt(other), { type: "request.receipt", request, state: "unknown" });
+  await frame(other, "request.stop", { request });
+  assert.equal(receipt(other).run, undefined);
+  restart();
+  const legacy = await connect("device-1", { offered: false });
+  assert.ok(!legacy.last("features")!.types.includes(CAP));
+  await frame(legacy, "request", { id: request, text: "accepted", via: "typed", receipt: true });
+  assert.equal(legacy.last("ok"), undefined);
+  assert.equal(legacy.last("reply")!.state, "error");
+  const resumed = await connect("device-1");
+  await frame(resumed, "request.status", { request });
+  assert.deepEqual(receipt(resumed), { type: "request.receipt", request, run, state: "unknown" });
+  await frame(resumed, "request.stop", { request });
+  assert.deepEqual(receipt(resumed), { type: "request.receipt", request, run, state: "completed", outcome: "stopped", result_acknowledged: false, stop_requested: true });
+  await frame(resumed, "request.result_ack", { request, run: "rr_" + crypto.randomUUID() });
+  assert.equal(receipt(resumed).result_acknowledged, false);
+  await frame(resumed, "request.result_ack", { request, run });
+  assert.equal(receipt(resumed).result_acknowledged, true);
+  lost.resolve();
+  await drain();
+});
+
+test("Stop during planning prevents the first model or node action", async (t) => {
+  const { connect, frame, hooks, drain, models } = fixture(t);
+  const ws = await connect("device-1");
+  const request = crypto.randomUUID();
+  const readingTools = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  hooks.get = async (key) => {
+    if (!key.startsWith("nodeTools:")) return;
+    readingTools.resolve();
+    await ready.promise;
+  };
+  await frame(ws, "request.reserve", { request });
+  await frame(ws, "request", { id: request, text: "open a window" });
+  await readingTools.promise;
+  const run = receipt(ws).run;
+  await frame(ws, "request.stop", { request });
+  assert.deepEqual(receipt(ws), { type: "request.receipt", request, run, state: "completed", outcome: "stopped", result_acknowledged: false, stop_requested: true });
+  ready.resolve();
+  await drain();
+  assert.equal(models(), 0);
+  assert.equal(ws.last("call"), undefined);
+});
+
+test("replacement while a submit is awaiting fresh key validation fences the old generation", async (t) => {
+  const { connect, frame, hooks, drain, models } = fixture(t);
+  const ws = await connect("device-1");
+  const request = crypto.randomUUID();
+  await frame(ws, "request.reserve", { request });
+  const validating = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  hooks.key = async () => { validating.resolve(); await ready.promise; return KEY; };
+  const submit = frame(ws, "request", { id: request, text: "old generation" });
+  await validating.promise;
+  const reconnected = await connect("device-1");
+  ready.resolve();
+  await submit;
+  await frame(reconnected, "request.status", { request });
+  assert.equal(receipt(reconnected).state, "unsent");
+  assert.equal(models(), 0);
+  await drain();
+});
+
+test("Stop prevents consent resumed on the new socket from reaching its held action", async (t) => {
+  const { connect, frame, hooks, drain, access, models } = fixture(t);
+  const old = await connect("device-1");
+  const request = crypto.randomUUID();
+  await frame(old, "request.reserve", { request });
+  const node = await sha256("device-1");
+  const run = access().requestReceipts.submit(node, old.attachment.receiptGeneration, request);
+  const confirm = crypto.randomUUID();
+  access().pending = "Send the message?";
+  access().pendingNode = node;
+  access().pendingRun = { id: run, label: "Compose", slot: 0 };
+  access().pendingAction = { tool: "REMY_MAC", arguments: { tool: "click", args: { x: 10, y: 20 }, step: "Send the message" } };
+  access().pendingConfirm = { id: confirm, at: Date.now(), sent: { type: "confirm", id: confirm, prompt: access().pending } };
+  const ws = await connect("device-1");
+  assert.equal(ws.last("confirm")!.id, confirm);
+  const readingTools = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  hooks.get = async (key) => {
+    if (!key.startsWith("nodeTools:")) return;
+    readingTools.resolve();
+    await ready.promise;
+  };
+  const answer = frame(ws, "confirm.answer", { id: confirm, yes: true, source: "tap", request: crypto.randomUUID() });
+  await readingTools.promise;
+  await frame(ws, "request.stop", { request });
+  assert.equal(receipt(ws).outcome, "stopped");
+  assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: confirm, outcome: "no" });
+  ready.resolve();
+  await answer;
+  assert.equal(ws.last("call"), undefined);
+  assert.equal(models(), 0);
+  await drain();
+});
+
+test("a terminal receipt survives a lost reply and retains no request or answer text", async (t) => {
+  const { connect, frame, drain, access, sql } = fixture(t);
+  const ws = await connect("device-1");
+  const request = crypto.randomUUID();
+  t.mock.method(ws, "send", (value: string) => {
+    const message = JSON.parse(value);
+    if (message.type === "reply") {
+      const state = sql.exec("SELECT outcome FROM request_receipts WHERE id = ?", request).toArray()[0]?.outcome;
+      assert.equal(state, "done", "completion is durable before the reply goes out");
+      throw new Error("simulated reply loss");
+    }
+    ws.sent.push(message);
+  });
+  access().answer = (socket: Socket, id: string, text: string) => access().say(socket, id, text, "typed", "Private answer");
+  await frame(ws, "request.reserve", { request });
+  await frame(ws, "request", { id: request, text: "Private question" });
+  await assert.rejects(drain(), /simulated reply loss/);
+  const newSocket = await connect("device-1");
+  await frame(newSocket, "request.status", { request });
+  assert.equal(receipt(newSocket).state, "completed");
+  assert.equal(receipt(newSocket).outcome, "done");
+  const persisted = JSON.stringify(sql.exec("SELECT * FROM request_receipts WHERE id = ?", request).toArray());
+  assert.doesNotMatch(persisted, /Private question|Private answer/);
+  await drain();
+});
+
+test("Stop fences a verified remote yes that is still waiting to return", async (t) => {
+  const { connect, frame, drain, access } = fixture(t);
+  const home = access();
+  home.env.REMOTE_YES_HOMES = "owner@2099-01-01";
+  const directory = home.directory();
+  directory.prepareRemote = async () => ({ action: "fixture-action" });
+  const checking = Promise.withResolvers<void>();
+  const verified = Promise.withResolvers<"ok">();
+  directory.verifyRemote = () => { checking.resolve(); return verified.promise; };
+  const ws = await connect("device-1");
+  const target = await connect("device-2", { offered: false, kind: "mac" });
+  ws.attachment.remote = target.attachment.remote = true;
+  const request = crypto.randomUUID();
+  await frame(ws, "request.reserve", { request });
+  const run = home.requestReceipts.submit(ws.attachment.node, ws.attachment.receiptGeneration, request);
+  const abort = new AbortController();
+  home.runs.set(run, { id: run, from: ws.attachment.conn, node: ws.attachment.node, turn: { abort }, on: new Set() });
+  const link = await home.link(target, run, Date.now(), { label: "Mail", slot: 0 }, ws);
+  const result = link.call("click", { x: 20, y: 30 });
+  const call = target.last("call")!;
+  await frame(target, "asking", { id: call.id, prompt: "Send the message?", kind: "send", app: "mail.exe" });
+  await drain();
+  const confirm = ws.last("confirm")!;
+  assert.equal(confirm.remote, true);
+  await frame(ws, "confirm.answer", { id: confirm.id, action: confirm.action, yes: true, source: "tap" });
+  await checking.promise;
+  await frame(ws, "request.stop", { request });
+  assert.equal(receipt(ws).state, "unknown");
+  assert.equal(receipt(ws).stop_requested, true);
+  assert.equal(target.last("cancel")?.id, call.id);
+  verified.resolve("ok");
+  await drain();
+  assert.equal((await result).ok, false);
+  assert.ok(!target.sent.some((message) => message.type === "approval" && message.yes === true));
+  assert.equal((await link.call("click", { x: 20, y: 30 })).ok, false);
+  assert.equal(target.sent.filter((message) => message.type === "call").length, 1);
+  link.close();
+});

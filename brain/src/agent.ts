@@ -129,7 +129,6 @@ export interface ForgetTarget { ids: number[]; about?: string }
 
 /** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
 export class Turn {
-  readonly abort = new AbortController();
   location?: Location;
   consent?: string;
   /** The node's key for the step `consent` asks about. It never reaches the model. */
@@ -157,6 +156,8 @@ export class Turn {
   forgotten: string[] = [];
   /** The person asked to forget everything, so the conversation history goes too. */
   forgotAll = false;
+  uncertain = false;
+  canDispatch?: () => boolean;
   /** Remy asked the person, in the last few minutes, to confirm forgetting everything. */
   forgetAllAsked = false;
   /** This turn asked the person to confirm forgetting everything. */
@@ -205,7 +206,7 @@ export class Turn {
   screenless = false;
 
   /** @param request what the person said this turn. */
-  constructor(readonly node: NodeLink, readonly request: string) {}
+  constructor(readonly node: NodeLink, readonly request: string, readonly abort = new AbortController()) {}
 
   /** Stops the run on `question`, his one yes for `action`. */
   ask(question: string, action: AppAction, app?: string): never {
@@ -630,6 +631,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
           if (!ran) return "Cloud apps aren't available, so nothing was done.";
           const result = await settle(ran);
           turn.consequential = true;
+          turn.uncertain ||= result.unsure === true;
           turn.actions.push(`${action.tool}: ${result.ok ? "done" : result.unsure ? "unconfirmed, it may have gone through" : `failed (${result.text.slice(0, 160)})`}`);
           const app = apps && !turn.receipted?.(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
           if (app) turn.node.activity?.({ id: crypto.randomUUID(), at: Date.now(), ...receipt(action, app, result) });
