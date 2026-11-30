@@ -3,6 +3,7 @@ import { system } from "@openai/agents";
 import type OpenAI from "openai";
 import type { Turn } from "./agent.ts";
 import { untrusted } from "./untrusted.ts";
+import { openItemNote } from "./open-item.ts";
 
 /**
  * "Done" is a checked state, not a prompt line (KAR-261, the old app's must_match check from #770). A press, key or typing on
@@ -35,6 +36,7 @@ export interface Write {
   tool: string;
   args: Record<string, unknown>;
   observed?: string;
+  looked?: { text?: string; image?: string };
 }
 
 export function batchObservation(args: Record<string, unknown>, text: string | undefined): string | undefined {
@@ -92,6 +94,22 @@ export function claimsDone(reply: string): boolean {
 export async function checkedRun(turn: Turn, run: (input: AgentInputItem[]) => Promise<Ran>, input: AgentInputItem[], check: Check): Promise<string> {
   let result = await run(input);
   if (turn.uncertain) return String(result.finalOutput ?? "");
+  if (turn.openItem) {
+    const item = turn.openItem;
+    for (let retried = false; ; retried = true) {
+      const reply = String(result.finalOutput ?? "");
+      if (item.verified || turn.uncertain) return reply;
+      const claims = claimsDone(reply);
+      const evidence = item.read ?? item.write;
+      if (evidence && (claims || item.write) && (await check(evidence))?.achieved) {
+        item.verified = true;
+        return `Opened ${item.label}.`;
+      }
+      if (!claims && item.inspected && !item.app && !item.write && !item.triedLaunch) return "Which app is it in?";
+      if (retried || item.write || turn.consequential || turn.screenless || turn.screenFailed) return `I couldn't confirm that ${item.label} opened.`;
+      result = await run([...result.history, system(openItemNote(item))]);
+    }
+  }
   if (turn.finalText === undefined && !turn.consequential && !turn.screenless && handsBack(String(result.finalOutput ?? ""))) {
     const acted = turn.actions.length;
     try {
@@ -140,6 +158,7 @@ const CHECK = "You check whether a task on a Mac is finished. achieved is true o
 export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: string): Check {
   return async (write) => {
     try {
+      if (write.looked) return await judge(write.looked);
       if (write.observed && !turn.consequential) {
         const verdict = await judge({ text: write.observed });
         if (verdict?.achieved) return verdict;
@@ -162,11 +181,14 @@ export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: str
   }
 
   async function judge(looked: { text?: string; image?: string }): Promise<Verdict | undefined> {
-    const content: any[] = [{ type: "input_text", text: `The person asked: ${goal}\n\nThe window now:\n${untrusted(turn.node.device, (looked.text ?? "(a screenshot)").slice(0, 12_000))}` }];
+    const item = turn.openItem;
+    const requested = item ? `Open the exact item ${untrusted("item name", item.label)}${item.app ? ` in ${untrusted("reported open app", item.app)}` : ""}.` : goal;
+    const windows = item?.windows ? `\n\nWindow list for identifying the app:\n${untrusted(turn.node.device, item.windows.slice(0, 4000))}` : "";
+    const content: any[] = [{ type: "input_text", text: `The person asked: ${requested}${windows}\n\nThe window now:\n${untrusted(turn.node.device, (looked.text ?? "(a screenshot)").slice(0, 12_000))}` }];
     if (looked.image) content.push({ type: "input_image", image_url: `data:image/png;base64,${looked.image}`, detail: "low" });
     const response = await client.responses.create({
       model, reasoning: { effort: "low" }, max_output_tokens: 800, store: false,
-      instructions: CHECK, input: [{ role: "user", content }],
+      instructions: item ? CHECK + " For an item to count as open, the active content or selection must show that exact item in the requested app, if specified. App focus, an unselected sidebar entry, or a click report alone never counts." : CHECK, input: [{ role: "user", content }],
       text: { format: { type: "json_schema", name: "remy_check", strict: true, schema: {
         type: "object", additionalProperties: false, required: ["achieved", "evidence"],
         properties: { achieved: { type: "boolean" }, evidence: { type: "string" } },

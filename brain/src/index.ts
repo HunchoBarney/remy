@@ -48,6 +48,7 @@ import { appOf, errorClass, isRequestId, type Milestone, recording, RequestStats
 import { REQUEST_RECEIPTS_CAPABILITY, RequestReceipts, isReceiptRun, validReceiptID, type ReceiptOutcome } from "./request-receipts.ts";
 import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequest, remyViewTitle } from "./remy-views.ts";
 import { checkedRun, goal, screenWrite, windowCheck } from "./done.ts";
+import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, isHandoff, listed, runLabel, runLimit, type Tier } from "./runs.ts";
@@ -955,6 +956,7 @@ export class Home extends DurableObject<Env> {
   /** The confirm the Home window shows for `pending`, when it was asked, and the message it went out as, sent again to the install's next socket. */
   private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean; answers?: Set<string>; mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; consentTiers?: boolean; mailScope?: MailScope } };
   private pendingRecipient?: NonNullable<Turn["recipient"]> & { node?: string; at: number; request: string };
+  private readonly openExchanges = new OpenExchanges(this.ctx.storage.sql);
   /** Another question was still waiting on the same install when `pending` was asked, so a bare yes can't tell which it answers. */
   private pendingContested = false;
   private readonly requestReceipts = new RequestReceipts(this.ctx.storage.sql);
@@ -1807,6 +1809,7 @@ export class Home extends DurableObject<Env> {
         if (message.run === undefined && (receiptGeneration !== undefined || this.env.REQUEST_RECEIPTS === "on")
             && (this.wiped || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws)
               || (receiptGeneration !== undefined && (!node || !this.requestReceipts.current(node, receiptGeneration))))) break;
+        if (node && !this.wiped) this.openExchanges.stop(node, message.run);
         const pending = this.pendingConfirm;
         const cloud = pending?.cloud;
         if (cloud && (message.run === cloud.run || (message.run === undefined && cloud.requester === ws))) this.cancelCloudConfirm();
@@ -1934,7 +1937,10 @@ export class Home extends DurableObject<Env> {
         const answering = !this.pending || this.pendingNode !== attachment.node;
         const devicePlace = attachment.kind === "mac" && Object.hasOwn(message, "place") ? { place: message.place, timeZone: message.time_zone } : undefined;
         const aside = typeof message.aside === "string" ? message.aside : "";
-        this.ctx.waitUntil(this.answer(ws, id, message.text, message.apps ?? [], message.via, message.looking_at, aside, trustedSpeech(message), devicePlace, undefined, work, message.final === true).then((outcome) => {
+        const apps = Array.isArray(message.apps) ? message.apps.filter((app): app is string => typeof app === "string") : [];
+        const desktopOpen = !this.wiped && attachment.kind === "mac" && attachment.node && typeof message.text === "string"
+          ? this.admitOpen(attachment.node, id, message.text, apps) : undefined;
+        this.ctx.waitUntil(this.answer(ws, id, message.text, apps, message.via, message.looking_at, aside, trustedSpeech(message), devicePlace, undefined, work, message.final === true, undefined, undefined, undefined, desktopOpen).then((outcome) => {
           if (!answering || !outcome || outcome.state === "error" || outcome.deleted) return;
           const before = JSON.stringify(this.quick.items());
           this.quick.record(message.text, outcome.state === "confirm");
@@ -4188,10 +4194,25 @@ export class Home extends DurableObject<Env> {
     }).join(" "));
   }
 
+  private admitOpen(install: string, id: string, text: string, apps: string[]) {
+    const now = Date.now();
+    const previous = this.openExchanges.take(install, now);
+    if (previous?.id === id) return;
+    const correction = appCorrection(text, apps);
+    if (correction) {
+      const original = correction.app && previous?.turn && this.transcript.get(previous.turn);
+      const unresolved = original && openRequest(original.text, []);
+      return { appOnly: true, item: correction.app && unresolved ? { label: unresolved.label, app: correction.app } : undefined };
+    }
+    const request = openRequest(text, apps);
+    if (request) return { request, keep: this.openExchanges.begin(install, id, now) };
+  }
+
   /** Answers one request; says how it ended, or nothing when a newer request replaced it or it steered the runs going. */
   private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed", lookingAt?: unknown, aside = "", speechTrusted = false,
     devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, work?: ReceiptWork, speechFinal = false,
-    task?: string, fresh?: { turn: string; until: number }, mailScope?: MailScope): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
+    task?: string, fresh?: { turn: string; until: number }, mailScope?: MailScope,
+    desktopOpen?: { request?: OpenRequest; appOnly?: boolean; item?: { label: string; app: string }; keep?: (turn: string) => void }): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
     const started = Date.now();
     if (isReceiptRun(id) && (!work || this.receiptWork.get(id) !== work || attached(ws).node !== work.node
       || !this.receiptOpen(id) || work.abort.signal.aborted)) return;
@@ -4474,6 +4495,12 @@ export class Home extends DurableObject<Env> {
     const remyView = !confirmId && !replay && !approvedCleanup && !chosenRecipient && !mailScope && !passportPrivate
       && task === undefined && fresh === undefined ? remyViewRequest(text) : undefined;
     const view = remyView && (!remoteCloud || remyView.explicitRemy) ? remyView.view : undefined;
+    if (desktopOpen && !view && !remoteCloud && !picked && !replay && !approvedCleanup && !chosenRecipient && !turn.pending && !passportPrivate
+      && (link.screen || link.tools.some((tool) => tool.name === "get_window_state"))) {
+      turn.opening = desktopOpen.request;
+      turn.openItem = desktopOpen.item ?? (turn.opening && !turn.opening.launch
+        ? { label: turn.opening.label, appFallback: turn.opening.appFallback } : undefined);
+    }
     const away = await Promise.all((picked && !view ? [picked] : []).map(async (device) => {
       const socket = this.ctx.getWebSockets().find((other) => attached(other).conn === device.conn)!;
       const other = await this.link(socket, id, started, attached(socket).runs ? tag : undefined, ws);
@@ -4504,7 +4531,7 @@ export class Home extends DurableObject<Env> {
     if (this.screensMode() !== "off" && attached(ws).share && (asksScreen(text) || (adjustsScreen(text) && this.screenSessions.size > 0))) {
       turn.screens = screensTool(this.screenOps(ws, me, text, turn, isReceiptRun(id)));
     }
-    const history = view ? [] : await this.history();
+    const history = view || turn.openItem?.app ? [] : await this.history();
     const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     if (attachment.home && isRequestId(id)) this.tell((directory) => directory.runStarted(attachment.home!, id));
     let workingIn: string | undefined;
@@ -4573,7 +4600,7 @@ export class Home extends DurableObject<Env> {
         });
     }
     const recalled = Date.now();
-    const facts = view || mailScope || passportPrivate || approvedCleanup || replay || chosenRecipient || simple || turn.abort.signal.aborted ? "" : await memory.context(text);
+    const facts = view || turn.openItem?.app || mailScope || passportPrivate || approvedCleanup || replay || chosenRecipient || simple || turn.abort.signal.aborted ? "" : await memory.context(text);
     const memoryMs = Date.now() - recalled;
     const weather = simple ? undefined : await forecast;
     let learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
@@ -4710,7 +4737,25 @@ export class Home extends DurableObject<Env> {
         turn.sources = [forecastSource((await forecast)!)];
       }
       else {
-        reply = await runAgent([...context, system(notes), user(text)], text);
+        const input = [...context, system(notes)];
+        if (turn.openItem) {
+          input.push(system(openItemNote(turn.openItem)));
+          if (!turn.openItem.app) {
+            if (link.tools.some((tool) => tool.name === "list_windows")) await turn.call("list_windows", {}, "Looking for the requested item");
+            if (turn.openItem.windows) input.push(system(untrusted(link.device, turn.openItem.windows)));
+            else if (link.screen) {
+              const looked = await turn.call("computer", { action: { type: "screenshot" } }, "Looking for the requested item");
+              if (looked.ok && looked.image) input.push(user([{ type: "input_image", image: "data:image/png;base64," + looked.image }]));
+            }
+          }
+        } else if (desktopOpen?.appOnly) {
+          input.push(system("Don't resume any earlier task to open an on-screen item unless given as the outstanding goal. For other requests, use the conversation as usual."));
+        }
+        reply = await runAgent([...input, user(text)], text);
+        if (turn.openItem && !turn.openItem.verified && !reply.endsWith("?")) {
+          state = "error";
+          failure = "open_item_unconfirmed";
+        }
         if (!turn.sources.length && weather && /MET Norway/.test(reply)) turn.sources = [forecastSource(weather)];
       }
     } catch (error) {
@@ -4833,6 +4878,7 @@ export class Home extends DurableObject<Env> {
     const kept = turn.private ? masked(reply) : reply;
     const told = state === "done" && turn.finalText !== undefined ? `I read out what the ${link.device}'s tool reported: ${untrusted(link.device, kept)}` : kept;
     const passportExchange = passportPrivate || passportInput(told);
+    const isolatedOpen = turn.openItem && (turn.openItem.app || !turn.openItem.verified);
     items.push(assistant(told));
     const deleted = this.deletions !== deletions;
     if (this.transcript.get(said.id)) {
@@ -4840,7 +4886,7 @@ export class Home extends DurableObject<Env> {
         ? { who: "remy", text: "Local answer not saved." }
         : { who: "remy", text: kept, actions: turn.actions, ranOn: turn.ranOn, ...(state === "done" && !turn.private ? { sources: turn.sources } : {}) });
       ws.send(JSON.stringify({ type: "turn", turn: turn.location ? { ...answered, text: kept, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}) } : answered }));
-      if (state === "done" && !turn.abort.signal.aborted && learning && !view && !chosenRecipient && !turn.recipient && !mailScope && !passportExchange
+      if (state === "done" && !turn.abort.signal.aborted && learning && !view && !chosenRecipient && !turn.recipient && !mailScope && !passportExchange && !isolatedOpen
         && !turn.location && !turn.private && !deleted && !turn.forgotAll && !turn.forgotten.length) {
         const exchange = memory.learn(`user: ${text}\nassistant: ${told}`, timeZone, turn.remembered);
         if (exchange) this.transcript.learned([said.id, answered.id], exchange);
@@ -4889,8 +4935,8 @@ export class Home extends DurableObject<Env> {
     if (turn.asksForget) await this.ctx.storage.put("forgetAsked", { ...turn.asksForget, at: Date.now() });
     else if (turn.forgetAsked) await this.ctx.storage.delete("forgetAsked");
     if (turn.forgotAll || deleted) await this.ctx.storage.put({ history: [], historyAt: Date.now() });
-    else if ((!turn.location && !passportExchange) || turn.forgotten.length) {
-      await this.appendHistory(turn.location || passportExchange ? [] : items, (item) => !mentionsForgotten(itemText(item), turn.forgotten));
+    else if ((!turn.location && !passportExchange && !isolatedOpen) || turn.forgotten.length) {
+      await this.appendHistory(turn.location || passportExchange || isolatedOpen ? [] : items, (item) => !mentionsForgotten(itemText(item), turn.forgotten));
     }
     await this.schedule();
     const ms = Date.now() - started;
@@ -4903,6 +4949,8 @@ export class Home extends DurableObject<Env> {
     if (attachment.registered === "ios" && state !== "confirm" && !run.quiet && !turn.private && !turn.abort.signal.aborted) this.ctx.waitUntil(this.notify(attachment, replyPush(id, reply)));
     if (changes.length) link.finish(changes);
     if (isReceiptRun(id) && state === "confirm" && this.pendingConfirm !== confirm) return;
+    if (!this.wiped && !deleted && !stopped && !unconfirmed && !turn.consent && turn.openItem?.inspected && !turn.openItem.verified && !turn.openItem.write
+      && (state === "done" || failure === "open_item_unconfirmed")) desktopOpen?.keep?.(said.id);
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}), ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}), ...(turn.location ? { location_context: true } : {}) }));
     if (plan) await this.planned(attachment.home!, state !== "error" && !turn.abort.signal.aborted && (background || turn.actions.length >= TASK_STEPS), attachment.install);
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
