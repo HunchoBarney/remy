@@ -18,6 +18,57 @@ struct HomeLinkTests {
         #expect(home.features == nil)
     }
 
+    @Test func mailOfferAcceptIsTypedBeforeForwarding() {
+        weak var home: HomeLink?
+        var typedAtForward: [String: Bool] = [:]
+        var forwardedMailAction: String?
+        let link = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent()))) { message, _ in
+            guard let id = message["id"] as? String else { return }
+            typedAtForward[id] = home?.isTyped(id)
+            if id == "mail-click" { forwardedMailAction = message["mail_action"] as? String }
+        }
+        home = link
+
+        link.window.onMessage?(["type": "suggestion.act", "id": "mail-click", "suggestion": "mail-offer",
+                                "action": "accept", "mail_action": "tracking"])
+        link.window.onMessage?(["type": "suggestion.act", "id": "ordinary-click", "suggestion": "ordinary-offer", "action": "accept"])
+        link.window.onMessage?(["type": "suggestion.act", "id": "mail-dismiss", "suggestion": "mail-offer",
+                                "action": "dismiss", "mail_action": "tracking"])
+        link.window.onMessage?(["type": "suggestions.get", "id": "read"])
+        link.window.onMessage?(["type": "feed.act", "id": "feed-click", "action": "reply"])
+
+        #expect(typedAtForward == ["mail-click": true, "ordinary-click": false, "mail-dismiss": false, "read": false, "feed-click": true])
+        #expect(forwardedMailAction == "tracking")
+        #expect(!link.isTyped("mail-offer"))
+        #expect(link.isTyped("mail-click"))
+        link.replied(id: "mail-click", text: "Tracking found.", state: "done")
+        #expect(!link.isTyped("mail-click"))
+    }
+
+    @Test func clearsTheMailOfferMarkerWhenItCannotComplete() throws {
+        var failed: (() -> Void)?
+        let home = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent()))) { _, onFailure in failed = onFailure }
+        func accept(_ id: String) {
+            home.window.onMessage?(["type": "suggestion.act", "id": id, "action": "accept", "mail_action": "tracking"])
+            #expect(home.isTyped(id))
+        }
+
+        accept("send-failed")
+        let fail = try #require(failed)
+        fail()
+        #expect(!home.isTyped("send-failed"))
+
+        accept("refused")
+        home.fromBrain(.object(["type": .string("error"), "id": .string("refused")]))
+        #expect(!home.isTyped("refused"))
+
+        accept("socket-closed")
+        home.window.onMessage?(["type": "feed.act", "id": "feed-click", "action": "reply"])
+        home.connected(false)
+        #expect(!home.isTyped("socket-closed"))
+        #expect(home.isTyped("feed-click"))
+    }
+
     @Test func keepsRecentReceiptsWhileHomeIsClosedAndForgetsThemOnAccountChange() {
         let home = home()
         home.held = { true }

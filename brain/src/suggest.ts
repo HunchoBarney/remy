@@ -3,6 +3,8 @@ import type { FeedItem, Message, Related } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 import { forecastSource, type Source } from "./sources.ts";
 import type { Forecast } from "./weather.ts";
+import { MAIL_RULE, type MailOffer } from "./mail-actions.ts";
+import type { MailFact } from "./mail-research.ts";
 
 /**
  * Proactive suggestions: rules over data the home already has (the feed's cache, the calendar, the forecast),
@@ -27,6 +29,8 @@ export interface Suggestion {
   expires_at?: number;
   /** Accepting runs `request` as a typed turn, so a send still asks first. */
   offer?: { label: string; request: string };
+  mail_actions?: MailOffer[];
+  mail_facts?: MailFact[];
   /** Only a brief has items. */
   items?: { app: string; title: string; why?: string; url?: string; due_at?: number }[];
   /** The messages behind it, oldest first. */
@@ -73,6 +77,7 @@ export const RULES: Record<string, { label: string; kind: Kind }> = {
   "github.review": { label: "Reviews waiting on you", kind: "nudge" },
   "gmail.reply": { label: "People waiting on a reply", kind: "offer" },
   "slack.catchup": { label: "Slack catch-ups", kind: "offer" },
+  [MAIL_RULE.id]: { label: MAIL_RULE.label, kind: "offer" },
   [BRIEF]: { label: "Morning brief", kind: "brief" },
 };
 
@@ -272,7 +277,15 @@ export class Suggestions {
     if (!settings.on) return fresh;
     for (const { suggestion, app, item, deadline } of [...(briefed ? [briefed] : []), ...ranked(found)]) {
       if (!allowed(settings, suggestion)) continue;
-      if (this.sql.exec("SELECT 1 FROM suggestions WHERE id = ?", suggestion.id).toArray().length) continue;
+      const held = this.sql.exec("SELECT state, value FROM suggestions WHERE id = ?", suggestion.id).toArray()[0];
+      if (held) {
+        const value = JSON.stringify(suggestion);
+        if (suggestion.mail_actions && (held.state === "open" || held.state === "snoozed") && held.value !== value) {
+          this.sql.exec("UPDATE suggestions SET value = ? WHERE id = ?", value, suggestion.id);
+          if (held.state === "open") fresh.push(suggestion);
+        }
+        continue;
+      }
       this.sql.exec("INSERT INTO suggestions (id, app, item, rule, state, deadline, at, expires, value) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?)",
         suggestion.id, app, item ?? null, suggestion.rule.id, deadline ?? null, now, suggestion.expires_at ?? Number.MAX_SAFE_INTEGER, JSON.stringify(suggestion));
       fresh.push(suggestion);

@@ -46,10 +46,14 @@ export function calendarTool(direct: Direct, turn: Turn, timeZone: string): Tool
     }, ["action"]),
     strict: false,
     execute: ({ action, ...args }: any) => {
+      const mail = turn.mailScope;
+      if (mail && action !== "events" && !(action === "add" && mail.kind === "calendar")) return "That calendar change isn't available from an email offer.";
       switch (action) {
         case "add": {
           const event = { title: args.title, start: args.start, end: args.end ?? hourAfter(args.start) };
           const step = `Adding ${args.title} to Calendar`;
+          if (mail && [event.start, event.end].some((time) => !Number.isFinite(Date.parse(String(time))))) return "Ask for the missing date or time before setting up the event.";
+          if (mail) return turn.ask(readBack(event, timeZone), macAction("new_event", event, step), "Calendar");
           if ((!args.source && dictated(turn.request)) || Number.isNaN(Date.parse(String(event.end)))) return direct("new_event", { ...event, final: args.final }, step);
           return turn.ask(readBack(event, timeZone), macAction("new_event", event, step), "Calendar");
         }

@@ -1,8 +1,8 @@
 import { tool, type Tool } from "@openai/agents";
-import { type Direct, FINAL, object } from "../agent.ts";
+import { type Direct, FINAL, macAction, object, type Turn } from "../agent.ts";
 
 /** The person's Reminders, and timers on the Mac. */
-export function remindersTool(direct: Direct): Tool {
+export function remindersTool(direct: Direct, turn?: Turn): Tool {
   return tool({
     name: "reminders",
     description: [
@@ -21,6 +21,15 @@ export function remindersTool(direct: Direct): Tool {
     }, ["action"]),
     strict: false,
     execute: async ({ action, ...args }: any) => {
+      if (turn?.mailScope && action !== "list") {
+        if (action !== "add" || (turn.mailScope.kind !== "reminder" && turn.mailScope.kind !== "check_in_reminder")) return "That change isn't available from an email offer.";
+        const { title, list } = args;
+        const due = turn.mailScope.kind === "check_in_reminder" ? turn.mailScope.due : args.due;
+        const at = Date.parse(String(due));
+        if (!title || !Number.isFinite(at)) return "Ask about the missing title or due date first.";
+        if (turn.mailScope.kind === "check_in_reminder" && at <= Date.now()) return "The check-in opening has already passed.";
+        return turn.ask(`Add “${title}” to ${list || "Reminders"}, due ${due}?`, macAction("add_reminder", { title, due, list }, "Adding the reminder"), "Reminders");
+      }
       switch (action) {
         case "add": return direct("add_reminder", args, `Adding ${args.title} to Reminders`);
         case "complete": {

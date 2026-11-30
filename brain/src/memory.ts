@@ -1,3 +1,5 @@
+import { passportFromFact } from "./mail-research.ts";
+
 /**
  * What Remy remembers about the person: preferences, people, places,
  * routines and anything they asked it to remember. The agent sees it only
@@ -152,7 +154,8 @@ export function itemText(item: unknown): string {
 
 /** The facts a request carries, one per line with its id so the agent can forget or replace it. */
 export function factsNote(facts: Fact[]): string {
-  return facts.length
-    ? `What you remember about the person (id, kind, fact):\n${facts.map((f) => `#${f.id} ${f.kind}: ${f.text}`).join("\n")}`
+  const shared = facts.filter((fact) => !passportFromFact(fact.text));
+  return shared.length
+    ? `What you remember about the person (id, kind, fact):\n${shared.map((f) => `#${f.id} ${f.kind}: ${f.text}`).join("\n")}`
     : "";
 }

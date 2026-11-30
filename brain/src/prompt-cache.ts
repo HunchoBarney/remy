@@ -4,7 +4,7 @@ export interface PromptCacheEnv {
   PROMPT_CACHE_GUIDE_EVAL_INSTALL?: string;
 }
 
-export type CacheFamily = "agent" | "judge" | "simple";
+export type CacheFamily = "agent" | "judge" | "simple" | "mail" | "mail-research";
 type Arm = "control" | "guide_30m";
 interface Baseline { id: string; at: number }
 

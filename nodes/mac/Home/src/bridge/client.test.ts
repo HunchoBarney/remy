@@ -18,6 +18,24 @@ beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
 describe("RemyClient", () => {
+  it("sends only the chosen mail action and blocks a second choice until the matching response", async () => {
+    const { client, push, outbound } = harness()
+    const suggestion = { id: "invite", kind: "offer", title: "Open house", at: 1, mail_actions: [{ kind: "rsvp", label: "RSVP" }, { kind: "calendar", label: "Add to Calendar" }] }
+    push({ type: "suggestions", suggestions: [suggestion] })
+    const accepted = client.acceptMailAction("invite", "rsvp")
+    expect(outbound.at(-1)).toEqual({ type: "suggestion.act", id: expect.any(String), suggestion: "invite", action: "accept", mail_action: "rsvp" })
+    const id = outbound.at(-1)!.id
+    expect(await client.acceptMailAction("invite", "calendar")).toBeUndefined()
+    expect(outbound.at(-1)!.id).toBe(id)
+    push({ type: "suggestions", id: "unrelated", suggestions: [suggestion] })
+    vi.advanceTimersByTime(16_000)
+    expect(client.state.writing["suggestion-invite"]).toBe(true)
+    push({ type: "suggestions", id, suggestions: [suggestion] })
+    expect(await accepted).toMatchObject({ suggestions: [suggestion] })
+    expect(client.state.suggestions).toEqual([suggestion])
+    expect(client.state.writing["suggestion-invite"]).toBe(false)
+  })
+
   it("clears a composer draft only after a matching acceptance, never on a rejected local turn", async () => {
     const { client, push, outbound } = harness()
     client.setComposerDraft("Saved draft")
