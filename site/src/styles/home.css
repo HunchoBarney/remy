@@ -1260,7 +1260,7 @@
   color: #fff;
 }
 .sc-out small {
-  color: rgba(255, 255, 255, 0.8);
+  color: inherit;
 }
 .sc-thread .sc-ask {
   align-self: flex-end;
