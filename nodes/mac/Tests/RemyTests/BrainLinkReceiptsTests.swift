@@ -29,7 +29,15 @@ struct BrainLinkReceiptsTests {
     }
 
     func link(receipts: Bool, connect: Bool = true, timer: Timer? = nil) -> (BrainLink, Wire) {
-        let link = BrainLink(tools: NodeTools(), scheduleReceiptTimer: timer?.schedule)
+        let scheduler: BrainLink.ReceiptTimer?
+        if let timer {
+            scheduler = { @MainActor (delay: Duration, fire: @escaping @MainActor () -> Void) in
+                timer.schedule(delay, fire)
+            }
+        } else {
+            scheduler = nil
+        }
+        let link = BrainLink(tools: NodeTools(), scheduleReceiptTimer: scheduler)
         let wire = Wire()
         link.frames = { wire.frames.append($0) }
         link.onReply = { id, text, state, _, _, _ in wire.replies.append((id, text, state)) }
