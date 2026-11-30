@@ -38,7 +38,7 @@ node --test evals/metrics.test.ts           # the unit tests
   raw and the brain's per-home counter is the record: `node scripts/admin.mjs usage` lists the eval account's cents for
   the UTC day. The eval account's home is a tester home, which the brain refuses past BETA_HOME_DAILY_CENTS (200) a day;
   the run stops when Remy says the limit was reached and scores nothing after it.
-
+
 ## Coverage: typing in every app, and everything a trackpad does
 
 coverage.ts adds the hands-free coverage tasks: typing into every app with a text field (KAR-423) and one case per
