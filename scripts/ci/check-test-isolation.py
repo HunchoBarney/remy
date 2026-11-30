@@ -201,6 +201,10 @@ def call_arguments(code, start):
     return start, ""
 
 
+def explicit_path(value):
+    return value is not None and (not isinstance(value, ast.Constant) or bool(value.value))
+
+
 def python_stores(source, lines, starts):
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Call):
@@ -209,23 +213,20 @@ def python_stores(source, lines, starts):
         name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
         base = func.value if isinstance(func, ast.Attribute) else None
         module = base.id if isinstance(base, ast.Name) else base.attr if isinstance(base, ast.Attribute) else ""
+        keywords = {arg.arg: arg.value for arg in node.keywords}
         if module == "logs" and name in {"setup", "log_dir"}:
-            unsafe = name == "log_dir" or not any(
-                arg.arg == "to_file" and isinstance(arg.value, ast.Constant) and arg.value.value is False
-                for arg in node.keywords
-            )
+            to_file = keywords.get("to_file")
+            stream_only = isinstance(to_file, ast.Constant) and to_file.value is False
+            unsafe = name == "log_dir" or not (stream_only or explicit_path(keywords.get("directory")))
         elif name == "run_node":
-            unsafe = any(
-                arg.arg == "voice" and isinstance(arg.value, ast.Constant) and arg.value.value is True
-                for arg in node.keywords
-            )
+            voice = keywords.get("voice")
+            unsafe = (isinstance(voice, ast.Constant) and voice.value is True
+                      and not explicit_path(keywords.get("model_directory")))
         elif (module == "model" and name in {"verify", "fetch", "model_dir"}) or name == "load_model":
-            directory = next((arg.value for arg in node.keywords if arg.arg == "directory"), None)
+            directory = keywords.get("directory")
             if directory is None and node.args and not isinstance(node.args[0], ast.Starred):
                 directory = node.args[0]
-            unsafe = name == "model_dir" or directory is None or (
-                isinstance(directory, ast.Constant) and not directory.value
-            )
+            unsafe = name == "model_dir" or not explicit_path(directory)
         else:
             continue
         if unsafe:

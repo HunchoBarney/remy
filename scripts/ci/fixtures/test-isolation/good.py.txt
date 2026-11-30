@@ -3,6 +3,8 @@ with tempfile.TemporaryDirectory() as directory:
     load_model(directory)
     model.fetch(directory=directory)
 logs.setup(to_file=False)
+logs.setup(directory=directory)
+run_node("fixture", "fixture", voice=True, model_directory=directory)
 example = "Path.home() is not evaluated here"
 model.fetch(download=lambda url, headers=None: b"fixture", directory=directory)
 model.fetch(directory=directory, download=lambda url, headers=None: b"fixture")

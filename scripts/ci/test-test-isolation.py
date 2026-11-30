@@ -67,14 +67,14 @@ class IsolationGuardTests(unittest.TestCase):
             python: {
                 "user-home": (1, 2, 3, 13, 14, 15),
                 "literal-user-path": (4, 16),
-                "production-store": (5, 6, 7, 8, 9, 10, 11, 12),
+                "production-store": (5, 6, 7, 8, 9, 10, 11, 12, 17, 18),
             },
         }
         for name, findings in expected.items():
             for rule, lines in findings.items():
                 for line in lines:
                     self.assertRegex(output, rf"{name}:{line}:\d+: \[{rule}\]")
-        self.assertIn("3 files, 0 allowed, 43 new, 0 stale.", output)
+        self.assertIn("3 files, 0 allowed, 45 new, 0 stale.", output)
 
     def test_scans_tracked_tests_and_allows_injected_state(self):
         self.fixture("nodes/mac/Tests/RemyTests/FixtureHelpers.swift", "good.swift.txt")

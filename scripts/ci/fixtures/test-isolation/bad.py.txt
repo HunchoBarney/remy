@@ -14,3 +14,5 @@ interpolation = f"{Path.home()}"
 quoted_key = f"{os.environ["HOME"]}"
 nested_format = f"{price:{Path.home()}}"
 with_path_literal = f"{render('/Users/example/Library')}"
+logs.setup(directory=None)
+run_node("fixture", "fixture", voice=True, model_directory=None)
