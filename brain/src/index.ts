@@ -2,7 +2,7 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
-import { type ActivityItem, type AppAction, type AppStatus, appRead, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
+import { type ActivityItem, type AppAction, type AppStatus, appRead, connectorRemoval, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type GmailFeedAccount, type FeedItem, googleEventId, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES } from "./feed.ts";
@@ -1416,11 +1416,12 @@ export class Home extends DurableObject<Env> {
    * storage kept, when Composio or Supermemory refuses, so the admin's revoke can be run again.
    */
   async wipe(home: string): Promise<void> {
+    const audit = connectorRemoval("admin.account.revoke");
     this.wiped = true;
     this.resumes.clear();
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
     for (const run of this.runs.values()) run.turn.abort.abort();
-    await (await this.apps(home, false))?.disconnectAll();
+    await (await this.apps(home, false))?.disconnectAll(audit);
     this.memory = undefined;
     this.catchups.clear();
     this.errandsLooking.clear();
@@ -2009,7 +2010,9 @@ export class Home extends DurableObject<Env> {
         }
         this.ctx.waitUntil(this.window(ws, message).catch((error) => {
           const status = (error as { status?: unknown } | null | undefined)?.status;
-          console.error(JSON.stringify({ event: "window_failed", type: message.type, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error", ...(typeof status === "number" ? { status } : {}) }));
+          const detail = error instanceof ComposioError ? (message.type === "apps.disconnect" ? error.summary : error.logged)
+            : error instanceof Error ? error.name : "error";
+          console.error(JSON.stringify({ event: "window_failed", type: message.type, error: detail, ...(typeof status === "number" ? { status } : {}) }));
           ws.send(JSON.stringify({ type: "error", id: message.id, error: error instanceof Refusal ? error.message : "That didn't work. Try again in a moment." }));
         }));
         break;
@@ -2027,6 +2030,7 @@ export class Home extends DurableObject<Env> {
     const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
     const { home, install, node, timeZone = "America/Los_Angeles" } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     const mailActions = attached(ws).mailActions === true;
+    const disconnectAudit = message.type === "apps.disconnect" ? connectorRemoval(`home.${attached(ws).kind ?? "unknown"}.apps.disconnect`) : undefined;
     const feedForWindow = (kinds?: string[], reportFailure = false) => this.feedNow(home, timeZone, kinds, reportFailure, mailActions);
     const open = OPEN_WINDOW.has(message.type)
       || (message.type === "feed.act" && message.action !== "done")
@@ -2078,7 +2082,7 @@ export class Home extends DurableObject<Env> {
           this.inboxScan = undefined;
           if (isCleanup(this.pendingAction)) this.clearConfirm();
         }
-        if (apps) await apps.disconnect(String(message.slug ?? ""));
+        if (apps && disconnectAudit) await apps.disconnect(String(message.slug ?? ""), disconnectAudit);
         this.feed.invalidate(String(message.slug ?? ""));
         this.calendar.invalidate(String(message.slug ?? ""));
         this.tasks.invalidate(String(message.slug ?? ""), true);

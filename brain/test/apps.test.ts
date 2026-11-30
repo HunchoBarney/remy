@@ -875,6 +875,50 @@ function composioAccounts(ids: string[], options: { sticky?: boolean; userId?: s
   return { accounts, asked, apps: new ComposioApps("key", "acct_1", { get: async () => undefined, put: async () => {} }, send) };
 }
 
+
+test("connector delete audit correlates each outcome without provider ids or reasons", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const log = t.mock.method(console, "log", () => {});
+  const rows = [
+    { id: "ca_private_a", toolkit: { slug: "gmail" } },
+    { id: "ca_private_b", toolkit: { slug: "googlecalendar" } },
+  ];
+  let mode = "partial";
+  const send = (async (_url: string, init?: RequestInit) => {
+    if (init?.method === "GET") return Response.json({ items: mode === "partial" ? rows : rows.slice(0, 1) });
+    const last = _url.endsWith("ca_private_b");
+    if (mode === "offline") throw new Error("provider error for sam@example.test");
+    if (mode === "absent") return new Response(null, { status: 404 });
+    return last ? Response.json({ error: { message: "contact sam@example.test about ca_private_b" } }, { status: 502 }) : new Response(null, { status: 204 });
+  }) as unknown as typeof fetch;
+  const apps = new ComposioApps("key", "acct_1", { get: async () => undefined, put: async () => {} }, send);
+  function events(mock = log) { return mock.mock.calls.map((call) => JSON.parse(String(call.arguments[0]))); }
+  await assert.rejects(apps.disconnectAll(), (err: ComposioError) => err.logged === "Composio answered 502 to /connected_accounts");
+  const initial = events();
+  const request = initial[0].request;
+  assert.match(request, /^[0-9a-f-]{36}$/);
+  assert.ok(initial.every((event) => event.request === request && event.source === "admin.account.revoke"));
+  assert.deepEqual(initial.map(({ event, slug, outcome, status }) => [event, slug, outcome, status]), [
+    ["connector_disconnect_requested", null, undefined, undefined],
+    ["connected_account_delete", "gmail", "attempt", undefined],
+    ["connected_account_delete", "gmail", "deleted", 204],
+    ["connected_account_delete", "googlecalendar", "attempt", undefined],
+    ["connected_account_delete", "googlecalendar", "failed", 502],
+  ]);
+
+  mode = "absent";
+  await apps.disconnect("gmail");
+  const absent = events().slice(5);
+  assert.deepEqual(absent.map(({ outcome }) => outcome), [undefined, "attempt", "not_found"]);
+  assert.ok(absent.every((event) => event.request === absent[0].request && event.source === "home.apps.disconnect"));
+  assert.notEqual(absent[0].request, request);
+
+  mode = "offline";
+  await assert.rejects(apps.disconnect("gmail"), /Could not verify whether the app connection was removed/);
+  assert.deepEqual(events(warn), [{ ...events().at(-1), outcome: "unknown" }]);
+  assert.doesNotMatch(JSON.stringify([...events(), ...events(warn)]), /ca_private|acct_1|sam@example|provider error/);
+});
+
 test("removing a home deletes its Composio accounts when the list leaves user_id out, past one page", async () => {
   const { accounts, apps } = composioAccounts(Array.from({ length: 150 }, (_, i) => `ca_${i}`));
   await apps.disconnectAll();

@@ -74,6 +74,17 @@ export interface Apps {
 }
 
 export type AccountRoute = { app: string; id: string };
+type ConnectorRemovalAudit = { source: string; request: string };
+export function connectorRemoval(source: string): ConnectorRemovalAudit {
+  const audit = { source, request: crypto.randomUUID() };
+  console.log(JSON.stringify({ event: "connector_disconnect_requested", ...audit, slug: null }));
+  return audit;
+}
+
+function connectorSlug(value: unknown): string | null {
+  return typeof value === "string" && /^(?!(?:acct|ca|ac|lk|trs)_)[a-z][a-z0-9_-]{0,63}$/.test(value) ? value : null;
+}
+
 type ConnectedRow = { id?: string; user_id?: string; toolkit?: { slug?: string }; status?: string; status_reason?: string | null; is_disabled?: boolean; state?: { val?: { displayName?: unknown } } };
 
 const API = "https://backend.composio.dev/api/v3.1";
@@ -99,8 +110,12 @@ export class ComposioError extends Error {
     super(`Composio answered ${status} to ${path}: ${detail}`);
   }
 
+  get summary(): string {
+    return `Composio answered ${this.status} to ${this.path}`;
+  }
+
   get logged(): string {
-    return ["/execute", "/search", "/toolkits"].includes(this.path) ? `Composio answered ${this.status} to ${this.path}` : this.message;
+    return ["/execute", "/search", "/toolkits", "/connected_accounts"].includes(this.path) ? this.summary : this.message;
   }
 }
 const MAX_RESULT = 8000;
@@ -519,13 +534,12 @@ export class ComposioApps implements Apps {
   }
 
   /** Deletes every Composio account this home has for `slug`. */
-  async disconnect(slug: string): Promise<void> {
+  async disconnect(slug: string, audit = connectorRemoval("home.apps.disconnect")): Promise<void> {
     const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&toolkit_slugs=${encodeURIComponent(slug)}&limit=100`);
-    if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", await failure(listed));
+    if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", "Could not read app connections for removal.");
     const { items = [] } = (await listed.json()) as { items?: { id: string; toolkit?: { slug?: string } }[] };
     for (const item of items.filter((account) => account.toolkit?.slug === slug)) {
-      const gone = await this.request("DELETE", `/connected_accounts/${encodeURIComponent(item.id)}`);
-      if (!gone.ok && gone.status !== 404) throw new ComposioError(gone.status, "/connected_accounts", await failure(gone));
+      await this.deleteConnection(item, audit);
     }
   }
 
@@ -534,21 +548,32 @@ export class ComposioApps implements Apps {
    * until the list comes back empty. Throws when the list names another user's account (the filter was ignored) or
    * still holds one it already deleted, so the removal fails and can be run again.
    */
-  async disconnectAll(): Promise<void> {
+  async disconnectAll(audit = connectorRemoval("admin.account.revoke")): Promise<void> {
     const deleted = new Set<string>();
     for (;;) {
       const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&limit=100`);
-      if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", await failure(listed));
-      const items = ((await listed.json()) as { items?: { id: string; user_id?: string }[] }).items ?? [];
+      if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", "Could not read app connections for removal.");
+      const items = ((await listed.json()) as { items?: { id: string; user_id?: string; toolkit?: { slug?: string } }[] }).items ?? [];
       if (!items.length) return;
       for (const item of items) {
         if (item.user_id !== undefined && item.user_id !== this.user) throw new ComposioError(502, "/connected_accounts", "listed another user's account");
         if (deleted.has(item.id)) throw new ComposioError(502, "/connected_accounts", "an account is still listed after its delete");
-        const gone = await this.request("DELETE", `/connected_accounts/${encodeURIComponent(item.id)}`);
-        if (!gone.ok && gone.status !== 404) throw new ComposioError(gone.status, "/connected_accounts", await failure(gone));
+        await this.deleteConnection(item, audit);
         deleted.add(item.id);
       }
     }
+  }
+
+  private async deleteConnection(row: { id: string; toolkit?: { slug?: string } }, audit: ConnectorRemovalAudit): Promise<void> {
+    const entry = { event: "connected_account_delete", ...audit, slug: connectorSlug(row.toolkit?.slug) };
+    console.log(JSON.stringify({ ...entry, outcome: "attempt" }));
+    const reply = await this.request("DELETE", `/connected_accounts/${encodeURIComponent(row.id)}`).catch(() => {
+      console.warn(JSON.stringify({ ...entry, outcome: "unknown" }));
+      throw new ComposioError(502, "/connected_accounts", "Could not verify whether the app connection was removed.");
+    });
+    const outcome = reply.ok ? "deleted" : reply.status === 404 ? "not_found" : "failed";
+    console.log(JSON.stringify({ ...entry, outcome, status: reply.status }));
+    if (outcome === "failed") throw new ComposioError(reply.status, "/connected_accounts", "Could not remove the app connection.");
   }
 
   /** Runs `tool` for the home's own reads (the Home feed) and returns its data; a failure throws without the app's words. */

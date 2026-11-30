@@ -3126,8 +3126,9 @@ test("JARA-139-12: model calls checked at once can't all pass under the cap: eac
   assert.equal(shared.spend.usage(DEFAULT_CAPS).homes[0].cents, 201);
 });
 
-test("JARA-139-07: a home over its day can still disconnect an app and forget its memory, since deletes aren't refused", async () => {
+test("JARA-139-07: a home over its day can still disconnect an app and forget its memory, since deletes aren't refused", async (t) => {
   const original = globalThis.fetch;
+  const audit = t.mock.method(console, "log", () => {});
   const calls: string[] = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
@@ -3150,6 +3151,15 @@ test("JARA-139-07: a home over its day can still disconnect an app and forget it
     await say({ type: "apps.disconnect", id: "d1", slug: "gmail" });
     assert.ok(calls.includes("DELETE https://backend.composio.dev/api/v3.1/connected_accounts/ca1"), calls.join("\n"));
     assert.equal(sent.find((message) => message.id === "d1")?.type, "apps");
+    const events = audit.mock.calls.map((call) => JSON.parse(String(call.arguments[0]))).filter((event) =>
+      event.event === "connector_disconnect_requested" || event.event === "connected_account_delete");
+    assert.deepEqual(events.map(({ source, slug, outcome }) => [source, slug, outcome]), [
+      ["home.mac.apps.disconnect", null, undefined],
+      ["home.mac.apps.disconnect", "gmail", "attempt"],
+      ["home.mac.apps.disconnect", "gmail", "deleted"],
+    ]);
+    assert.ok(events.every(({ request }) => request === events[0].request));
+    assert.doesNotMatch(JSON.stringify(events), /ca1|"d1"/);
     await say({ type: "memory.forget", id: "m1", ids: "all" });
     assert.ok(calls.some((call) => call.startsWith("DELETE https://api.supermemory.ai/")), calls.join("\n"));
   } finally {
@@ -3157,8 +3167,35 @@ test("JARA-139-07: a home over its day can still disconnect an app and forget it
   }
 });
 
-test("KAR-243: a home that spent its day is still deleted on revoke: its apps are disconnected and its memory erased without the meter", async () => {
+test("Home disconnect logs neither client text nor provider errors while reloading apps", async (t) => {
+  const logged = t.mock.method(console, "log", () => {});
+  const errors = t.mock.method(console, "error", () => {});
+  const fetch = t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    const path = new URL(url).pathname;
+    if (init?.method === "DELETE") return new Response(null, { status: 204 });
+    if (path.endsWith("/connected_accounts")) return Response.json({
+      items: [{ id: "ca_gmail", toolkit: { slug: "gmail" } }],
+    });
+    assert.equal(path, "/api/v3.1/tool_router/session");
+    return Response.json({ error: { message: "sam@example.test has account ca_private" } }, { status: 502 });
+  });
+  const { say, sent } = home({ COMPOSIO_API_KEY: "key" });
+  await say({ type: "apps.disconnect", id: "d1", slug: "private-username" });
+  assert.ok(fetch.mock.calls.every(({ arguments: [, init] }) => init?.method !== "DELETE"));
+  await say({ type: "apps.disconnect", id: "d2", slug: "gmail" });
+  assert.ok(fetch.mock.calls.some(({ arguments: [, init] }) => init?.method === "DELETE"));
+  assert.deepEqual(sent.filter(({ type }) => type === "error").map(({ id }) => id), ["d1", "d2"]);
+  const events = logged.mock.calls.map(({ arguments: [event] }) => JSON.parse(String(event)));
+  assert.deepEqual(events.filter(({ event }) => event === "connector_disconnect_requested").map(({ slug }) => slug), [null, null]);
+  assert.deepEqual(errors.mock.calls.map(({ arguments: [event] }) => JSON.parse(String(event))), [
+    { event: "window_failed", type: "apps.disconnect", error: "Composio answered 502 to /tool_router/session", status: 502 },
+    { event: "window_failed", type: "apps.disconnect", error: "Composio answered 502 to /tool_router/session", status: 502 },
+  ]);
+});
+
+test("KAR-243: a home that spent its day is still deleted on revoke: its apps are disconnected and its memory erased without the meter", async (t) => {
   const original = globalThis.fetch;
+  const logged = t.mock.method(console, "log", () => {});
   const calls: string[] = [];
   let listed = 0;
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
@@ -3180,9 +3217,31 @@ test("KAR-243: a home that spent its day is still deleted on revoke: its apps ar
     await (instance as any).wipe(spent);
     assert.ok(calls.includes("DELETE https://backend.composio.dev/api/v3.1/connected_accounts/ca1"), calls.join("\n"));
     assert.ok(calls.some((call) => call.startsWith("DELETE https://api.supermemory.ai/")), calls.join("\n"));
+    const audit = logged.mock.calls.map(({ arguments: [event] }) => JSON.parse(String(event)))
+      .filter(({ event }) => event === "connector_disconnect_requested" || event === "connected_account_delete");
+    assert.deepEqual(audit.map(({ source, slug, outcome }) => [source, slug, outcome]), [
+      ["admin.account.revoke", null, undefined],
+      ["admin.account.revoke", "gmail", "attempt"],
+      ["admin.account.revoke", "gmail", "deleted"],
+    ]);
+    assert.ok(audit.every(({ request }) => request === audit[0].request));
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test("an admin wipe logs a connector removal request even without a connector client", async (t) => {
+  const logged = t.mock.method(console, "log", () => {});
+  const { instance, ws } = home();
+  Object.assign(ws, { close: () => {} });
+  Object.assign((instance as any).ctx.storage, { deleteAlarm: async () => {}, deleteAll: async () => {} });
+  await instance.wipe("acct_fixture");
+  const audit = logged.mock.calls.map(({ arguments: [event] }) => JSON.parse(String(event)));
+  assert.deepEqual(audit.map(({ event, source }) => [event, source]), [
+    ["connector_disconnect_requested", "admin.account.revoke"],
+    ["home_wiped", undefined],
+  ]);
+  assert.match(audit[0].request, /^[0-9a-f-]{36}$/);
 });
 
 test("JARA-139-12: a model call let through settles its hold exactly once: its cost when it answered, 0 when it failed, nothing when refused", async () => {
