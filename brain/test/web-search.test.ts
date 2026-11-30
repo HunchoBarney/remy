@@ -43,6 +43,9 @@ test("Remy is told to do the work, ask only what he alone knows, and name where 
   assert.match(MEMORY_GUIDE, /ask once, and remember his answer/);
   assert.match(ERRAND_GUIDE, /official page/);
   assert.match(ERRAND_GUIDE, /at most three options/);
-  assert.match(ERRAND_GUIDE, /still waits for his yes/);
+  assert.match(ERRAND_GUIDE, /one or two short sentences, no lists/);
+  assert.match(ERRAND_GUIDE, /keep private details out of web searches/);
+  assert.match(ERRAND_GUIDE, /Before submitting, paying, buying, booking, signing or cancelling, get his explicit yes for that step through the confirmation flow/);
+  assert.match(ERRAND_GUIDE, /if there's no confirmation flow for it, stop at preparation/);
   assert.equal(spoken("Renewal is $84 according to dmv.ca.gov ([dmv.ca.gov](https://www.dmv.ca.gov/x?utm_source=openai))."), "Renewal is $84 according to dmv.ca.gov.");
 });
