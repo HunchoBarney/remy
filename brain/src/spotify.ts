@@ -39,6 +39,19 @@ export const trackURI = (url: string | undefined) => {
   return id ? `spotify:track:${id}` : undefined;
 };
 
+export function confirmedPlayback(report: string | undefined, track: string, artist?: string): string | undefined {
+  if (typeof track !== "string" || !track.trim() || !report || (artist !== undefined && typeof artist !== "string")) return;
+  const verdict = `, which matches “${track}”.`;
+  const end = report.lastIndexOf(verdict);
+  if (end === -1 || report.includes(`, which does NOT match “${track}”.`)) return;
+  const rest = report.slice(end + verdict.length);
+  if (rest && !rest.startsWith(" Other results: ")) return;
+  const playing = report.slice(0, end);
+  const match = /^Spotify is playing “(.+)”(?: by (.+))?$/.exec(playing);
+  const words = (text: string) => text.normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  if (match && words(match[1]) === words(track) && (!artist || (match[2] && words(match[2]) === words(artist)))) return playing + ".";
+}
+
 /** The best Web API match for the track (and artist), skipping `skip` matches; undefined without keys or a match. */
 export async function findTrack(env: SpotifyEnv, track: string, artist: string | undefined, skip: number) {
   const bearer = await token(env);
