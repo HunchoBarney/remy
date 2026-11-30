@@ -24,7 +24,10 @@ export const siteConfig = {
   url: servedAt,
   domain: DOMAIN,
   company: COMPANY,
-  supportEmail: `support@${DOMAIN}`,
+  /** The public support inbox (Cloudflare Email Routing forwards it), shown
+   * and linked on every page that offers email help. Set it to null and those
+   * pages show "Pending: public support inbox" instead. */
+  supportEmail: `support@${DOMAIN}` as string | null,
   privacyEmail: `privacy@${DOMAIN}`,
   /** Public Turnstile site key for the waitlist (the secret is a Worker
    * secret). VITE_TURNSTILE_SITE_KEY overrides it. */
