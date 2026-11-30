@@ -84,6 +84,7 @@ final class Voice {
     private var heard: [LiveTranscriptDelta] = []
     /// The consent questions open when each fragment in `heard` arrived, by its start.
     private var openWhenHeard: [Int: Set<String>] = [:]
+    private var openAtDelegation: [String: Set<String>] = [:]
     private var spoke: [Int] = []
     private var speech: [Range<Int>] = []
     private var captureStart: TimeInterval?
@@ -368,6 +369,7 @@ final class Voice {
         retriedStart = false
         heard = []
         openWhenHeard = [:]
+        openAtDelegation = [:]
         spoke = []
         speech = []
         resetRequests()
@@ -542,8 +544,9 @@ final class Voice {
             lastActivity = now
             working.insert(delegation.id)
             let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
-            let start = Addressed.requestStart(mine, liveSpoke: spoke)
+            let start = Addressed.request(mine, offsetMs: delegation.offsetMs, liveSpoke: spoke).startMs
             LocalConsent.shared.speechBegan(run: delegation.id, openAtStart: start.flatMap { openWhenHeard[$0] } ?? [])
+            openAtDelegation[delegation.id] = LocalConsent.shared.openTokens
             let relayed = microphone.relay.stats
             record(turns.delegated(delegation, at: now, speechEnded: relayed.spoken > 0 ? now - relayed.quiet : nil))
             onState?(.thinking)
@@ -581,7 +584,7 @@ final class Voice {
 
     private func finishRequest(_ id: String) {
         requests.dispatch(id, at: .now) { request, text, aside, alreadySent in
-            LocalConsent.shared.speechBegan(run: id, openAtStart: request.openAtStart(openWhenHeard))
+            LocalConsent.shared.speechBegan(run: id, openAtStart: request.openAtStart(openWhenHeard, delegated: openAtDelegation.removeValue(forKey: id) ?? []))
             openWhenHeard = openWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
             let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.fragments, speech)
             if alreadySent {
@@ -642,6 +645,7 @@ final class Voice {
         resetRequests()
         heard = []
         openWhenHeard = [:]
+        openAtDelegation = [:]
         spoke = []
         speech = []
         captureStart = nil

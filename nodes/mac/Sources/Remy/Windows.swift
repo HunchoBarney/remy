@@ -48,9 +48,9 @@ enum Windows {
             let front = [kAXFocusedWindowAttribute, kAXMainWindowAttribute].compactMap { value(element, $0) }
                 .filter { CFGetTypeID($0) == AXUIElementGetTypeID() }.map { $0 as! AXUIElement }
             let standard = (value(element, kAXWindowsAttribute) as? [AXUIElement] ?? [])
-                .first { (value($0, kAXSubroleAttribute) as? String) == kAXStandardWindowSubrole && usable($0) }
+                .filter { (value($0, kAXSubroleAttribute) as? String) == kAXStandardWindowSubrole }
             var tried: [AXUIElement] = []
-            for window in front + (standard.map { [$0] } ?? []) where usable(window) && !tried.contains(where: { CFEqual($0, window) }) {
+            for window in front + standard where usable(window) && !tried.contains(where: { CFEqual($0, window) }) {
                 tried.append(window)
                 switch await minimize(window, live: live) {
                 case .done:

@@ -24,11 +24,18 @@ enum Addressed {
     /// `liveSpoke`: the end of each of Live's output fragments, on the same clock.
     /// Speech that starts `settleMs` or more after `offsetMs` belongs to the next request.
     static func split(_ fragments: [LiveTranscriptDelta], offsetMs: Int, liveSpoke: [Int]) -> (request: String, aside: String) {
+        let said = request(fragments, offsetMs: offsetMs, liveSpoke: liveSpoke)
+        return (said.request, said.aside)
+    }
+
+    /// `split`, with when the fragment holding the request's first word started: a yes in it was said no earlier than this.
+    static func request(_ fragments: [LiveTranscriptDelta], offsetMs: Int, liveSpoke: [Int]) -> (request: String, aside: String, startMs: Int?) {
         let before = fragments.filter { belongs($0, to: offsetMs) }
-        guard !before.isEmpty else { return ("", "") }
+        guard !before.isEmpty else { return ("", "", nil) }
         let cut = cut(before, liveSpoke: liveSpoke)
         var aside = before.filter { $0.startMs < cut }.map(\.text).joined()
-        var request = before.filter { $0.startMs >= cut }.map(\.text).joined()
+        var spoken = before.filter { $0.startMs >= cut }
+        var request = spoken.map(\.text).joined()
         if (1...2).contains(request.split(whereSeparator: \.isWhitespace).count), let lead = before.last(where: { $0.startMs < cut }),
            let next = before.first(where: { $0.startMs >= cut }), next.startMs - lead.endMs <= verbGapMs {
             let trim = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
@@ -37,11 +44,13 @@ enum Addressed {
             let said = earlier.trimmingCharacters(in: trim).lowercased()
             let refused: Set<String> = ["dont", "not", "never", "no", "stop", "avoid", "without", "cant", "cannot", "wont", "shouldnt", "wouldnt",
                                         "couldnt", "mustnt", "didnt", "doesnt", "isnt", "arent", "neednt"]
-            let words = lastClause(said.replacingOccurrences(of: "\u{2019}", with: "'")).split(whereSeparator: \.isWhitespace).map { $0.trimmingCharacters(in: trim) }
+            let clause = said.replacingOccurrences(of: "\u{2019}", with: "'").split(whereSeparator: { "!?;".contains($0) }).last ?? ""
+            let words = clause.split(whereSeparator: \.isWhitespace).map { $0.trimmingCharacters(in: trim) }
             if Self.joinableVerbs.contains(verb), !words.contains(where: { $0.hasSuffix("n't") || refused.contains($0.replacingOccurrences(of: "'", with: "")) }) {
                 log.notice("addressed_joined_verb \(verb, privacy: .public)")
                 aside = earlier
                 request = lead.text.trimmingCharacters(in: .whitespacesAndNewlines) + " " + request.trimmingCharacters(in: .whitespacesAndNewlines)
+                spoken.insert(lead, at: 0)
             }
         }
         if let name = request.ranges(of: #/(?i)\b(?:hey|hi|ok|okay)[,\s]+remy\b[,.!?]*/#).last {
@@ -49,30 +58,12 @@ enum Addressed {
             request = String(request[name.upperBound...])
         }
         let said = request.trimmingCharacters(in: .whitespacesAndNewlines)
-        if said.isEmpty { return (before.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines), "") }
-        return (said, String(aside.trimmingCharacters(in: .whitespacesAndNewlines).suffix(asideLimit)))
+        if said.isEmpty { return (before.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines), "", before[0].startMs) }
+        let first = spoken.indices.last { spoken[$0...].map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines).count >= said.count }
+        return (said, String(aside.trimmingCharacters(in: .whitespacesAndNewlines).suffix(asideLimit)), spoken[first ?? 0].startMs)
     }
 
     static func belongs(_ fragment: LiveTranscriptDelta, to offsetMs: Int) -> Bool { fragment.startMs < offsetMs + settleMs }
-
-    /// Words whose period sits inside a name or a phrase ("Dr. Lee", "St. Louis"), so it doesn't end a clause.
-    static let abbreviations: Set<String> = ["dr", "mr", "mrs", "ms", "mx", "st", "jr", "sr", "prof", "rev", "fr", "gen", "col", "lt", "sgt",
-                                             "capt", "gov", "sen", "rep", "hon", "mt", "ft", "ave", "vs", "etc", "inc", "ltd", "co", "corp",
-                                             "dept", "approx", "est"]
-
-    /// The last clause of `text`: after its last `!`, `?` or `;`, or a period that plainly ends a sentence. A period
-    /// after an abbreviation, an initial or a dotted word ("e.g.") may sit inside a name, so a refusal before it stays in the clause.
-    private static func lastClause(_ text: String) -> Substring {
-        var start = text.startIndex
-        for index in text.indices where "!?;.".contains(text[index]) {
-            if text[index] == "." {
-                let word = (text[..<index].split(whereSeparator: \.isWhitespace).last ?? "").trimmingCharacters(in: .punctuationCharacters).lowercased()
-                if word.count < 2 || word.contains(".") || abbreviations.contains(word) { continue }
-            }
-            start = text.index(after: index)
-        }
-        return text[start...]
-    }
 
     /// Where the request starts among `before`: after the last pause, or after Live last spoke.
     private static func cut(_ before: [LiveTranscriptDelta], liveSpoke: [Int]) -> Int {
@@ -87,11 +78,6 @@ enum Addressed {
         return cut
     }
 
-    /// When the request's first fragment started: a yes in it was said no earlier than this.
-    static func requestStart(_ before: [LiveTranscriptDelta], liveSpoke: [Int]) -> Int? {
-        let cut = cut(before, liveSpoke: liveSpoke)
-        return before.first { $0.startMs >= cut }?.startMs
-    }
 }
 
 struct VoiceRequest {
@@ -104,10 +90,12 @@ struct VoiceRequest {
 
     var split: (request: String, aside: String) { Addressed.split(fragments, offsetMs: offsetMs, liveSpoke: spokenThrough) }
 
-    /// The questions open when the settled request's first words were heard, from `openWhenHeard` (keyed by each
-    /// fragment's start); none when that wasn't seen.
-    func openAtStart(_ openWhenHeard: [Int: Set<String>]) -> Set<String> {
-        Addressed.requestStart(fragments.filter { Addressed.belongs($0, to: offsetMs) }, liveSpoke: spokenThrough).flatMap { openWhenHeard[$0] } ?? []
+    /// The questions open both when the fragment holding the settled request's first word arrived (`openWhenHeard`, keyed
+    /// by each fragment's start) and when Live delegated it (`delegated`); none when that fragment's arrival wasn't seen.
+    /// Arrival trails speech, so a card opened between the two is the one case left open, as on main, which bound a yes to
+    /// whatever was open when it was heard.
+    func openAtStart(_ openWhenHeard: [Int: Set<String>], delegated: Set<String>) -> Set<String> {
+        Addressed.request(fragments, offsetMs: offsetMs, liveSpoke: spokenThrough).startMs.flatMap { openWhenHeard[$0] }?.intersection(delegated) ?? []
     }
 
     func finalized(at now: ContinuousClock.Instant) -> (request: String, aside: String)? {
