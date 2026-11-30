@@ -38,9 +38,19 @@ enum Windows {
         case "show_app": return app.activate() ? NodeResult(text: "\(name) is in front.") : .failed("\(name) didn't come forward.")
         default: break
         }
-        if action == "minimize", window(of: app) == nil {
-            return app.hide() ? NodeResult(text: "\(name) has no window open to minimize, so I hid it. Say “show \(name)” to bring it back.")
-                : .failed("\(name) has no window open to minimize.")
+        if action == "minimize" {
+            let element = AXUIElementCreateApplication(app.processIdentifier)
+            let eligible = { (window: AXUIElement) in
+                (value(window, kAXSubroleAttribute) as? String) == kAXStandardWindowSubrole && (value(window, kAXMinimizedAttribute) as? Bool) == false
+            }
+            let focused = [kAXFocusedWindowAttribute, kAXMainWindowAttribute].lazy.compactMap { value(element, $0) }
+                .filter { CFGetTypeID($0) == AXUIElementGetTypeID() }.map { $0 as! AXUIElement }.first(where: eligible)
+            if let window = focused ?? (value(element, kAXWindowsAttribute) as? [AXUIElement] ?? []).first(where: eligible), await minimize(window) {
+                onMinimized?(MinimizedWindow(element: window, app: name))
+                return NodeResult(text: "Minimized \(name).")
+            }
+            guard app.hide() else { return .failed("\(name) has no window I could minimize, and \(name) didn't hide.") }
+            return NodeResult(text: "\(name)'s window wouldn't minimize, so I hid \(name). Say “show \(name)” to bring it back.")
         }
         guard let window = window(of: app, minimized: action == "restore"), let frame = frame(of: window) else { return .failed("\(name) has no window to move.") }
         let screens = displays()
@@ -84,13 +94,6 @@ enum Windows {
                 return .failed("\(name) can't go \(on ? "full screen" : "out of full screen").")
             }
             return NodeResult(text: on ? "\(name) is full screen." : "\(name) left full screen.")
-        case "minimize":
-            if await minimize(window) {
-                onMinimized?(MinimizedWindow(element: window, app: name))
-                return NodeResult(text: "Minimized \(name).")
-            }
-            guard app.hide() else { return .failed("\(name)'s window didn't minimize, and \(name) didn't hide.") }
-            return NodeResult(text: "\(name)'s window wouldn't minimize, so I hid \(name). Say “show \(name)” to bring it back.")
         case "restore":
             guard AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, false as CFBoolean) == .success else {
                 return .failed("\(name)'s window didn't restore.")

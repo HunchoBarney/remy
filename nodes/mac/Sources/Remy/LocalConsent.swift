@@ -52,12 +52,14 @@ final class LocalConsent {
 
     init(ledger: UserDefaults? = nil) {
         self.ledger = ledger
-        unaskedTexts = (ledger?.array(forKey: Self.ledgerKey) as? [Double] ?? []).map(Date.init(timeIntervalSince1970:))
+        unaskedTexts = (ledger?.array(forKey: Self.ledgerKey) as? [Double] ?? []).map { (UUID().uuidString, Date(timeIntervalSince1970: $0), nil) }
     }
     /// What the person said or typed for each recent request, by its id. Only `trusted` words (typed, or spoken in a
     /// quiet room) can name a command (CodeSurfaces); any of them can ask for a text.
     private var words: [(run: String, text: String, spoken: Bool, trusted: Bool, at: ContinuousClock.Instant)] = []
-    private var unaskedTexts: [Date] = []
+    /// The texts that went without a question: the Mac's date (kept across restarts) and, in this process, the
+    /// monotonic clock, so a date change alone never frees a place.
+    private var unaskedTexts: [(id: String, at: Date, since: ContinuousClock.Instant?)] = []
     private struct StagedSpeech {
         let text: String
         var waiters: [CheckedContinuation<Bool, Never>] = []
@@ -111,35 +113,53 @@ final class LocalConsent {
     /// `unaskedTextsPerHour` (JARA-116): one of his own requests in the last `conversation` asked to text that name
     /// as he said it, with a texting verb before it and no "not" or question anywhere in it. A send that doesn't go
     /// out gives its place back with `releaseUnaskedText`; one whose outcome is unknown keeps it.
-    func reserveUnaskedText(to chat: String) -> Bool {
+    /// The request must open with the texting verb (after only filler like "can you" or "please") and name `chat` right
+    /// after it, or after "to": "text Sam I'm late", "can you message Sam Lee", "send Sam a text". Returns the
+    /// reservation, or nil when the text must ask.
+    func reserveUnaskedText(to chat: String) -> String? {
         let now = now()
         let today = date()
-        unaskedTexts = unaskedTexts.filter { abs(today.timeIntervalSince($0)) < 3600 || ($0 > today && $0.timeIntervalSince(today) < 86_400) }
+        unaskedTexts = unaskedTexts.filter { entry in
+            let byDate = abs(today.timeIntervalSince(entry.at)) < 3600 || (entry.at > today && entry.at.timeIntervalSince(today) < 86_400)
+            return byDate || entry.since.map { now - $0 < .seconds(3600) } == true
+        }
         let wanted = ContactsLookup.words(chat)
-        guard !wanted.isEmpty, unaskedTexts.count < Self.unaskedTextsPerHour else { return false }
+        guard !wanted.isEmpty, unaskedTexts.count < Self.unaskedTextsPerHour else { return nil }
         let asked = words.contains { entry in
             guard now - entry.at < Self.conversation, !entry.text.contains("?"), !Consequence.hasNegation(entry.text) else { return false }
             let said = ContactsLookup.words(entry.text)
-            guard let verb = said.firstIndex(where: Self.textVerbs.contains), said.count - verb - 1 >= wanted.count else { return false }
-            return ((verb + 1)...(said.count - wanted.count)).contains { Array(said[$0..<$0 + wanted.count]) == wanted }
+            guard let verb = said.firstIndex(where: { !Self.filler.contains($0) }), Self.textVerbs.contains(said[verb]) else { return false }
+            let name = said.count > verb + 1 && said[verb + 1] == "to" ? verb + 2 : verb + 1
+            return said.count >= name + wanted.count && Array(said[name..<name + wanted.count]) == wanted
         }
-        guard asked else { return false }
-        unaskedTexts.append(today)
-        ledger?.set(unaskedTexts.map(\.timeIntervalSince1970), forKey: Self.ledgerKey)
-        return true
+        guard asked else { return nil }
+        let id = UUID().uuidString
+        unaskedTexts.append((id, today, now))
+        saveLedger()
+        return id
     }
 
-    /// The reserved text didn't go out.
-    func releaseUnaskedText() {
-        guard !unaskedTexts.isEmpty else { return }
-        unaskedTexts.removeLast()
-        ledger?.set(unaskedTexts.map(\.timeIntervalSince1970), forKey: Self.ledgerKey)
+    /// The text reserved as `id` didn't go out.
+    func releaseUnaskedText(_ id: String) {
+        unaskedTexts.removeAll { $0.id == id }
+        saveLedger()
     }
+
+    private func saveLedger() { ledger?.set(unaskedTexts.map(\.at.timeIntervalSince1970), forKey: Self.ledgerKey) }
+
+    private static let filler: Set<String> = ["please", "can", "could", "would", "will", "you", "hey", "hi", "remy", "ok", "okay", "just", "now", "and",
+                                              "also", "quickly", "go", "ahead"]
 
     private static let textVerbs: Set<String> = ["text", "message", "tell", "imessage", "msg", "send", "reply"]
 
-    func stageSpeech(_ text: String, run: String) {
+    /// Live handed over spoken request `run`: the questions open now are the only ones its words can answer, whenever
+    /// they are dispatched (a yes waits for its final transcript).
+    func speechBegan(run: String) {
         if !openWhenSpoken.contains(where: { $0.run == run }) { openWhenSpoken = (openWhenSpoken + [(run, Set(open.keys))]).suffix(16) }
+    }
+
+    func stageSpeech(_ text: String, run: String) {
+        speechBegan(run: run)
         remember(nil, run: run, spoken: true, trusted: false)
         if !Self.couldBeYes(text), !repeatsAQuestion(text, partial: true) { clear() }
         staged[run] = StagedSpeech(text: text, waiters: staged[run]?.waiters ?? [])

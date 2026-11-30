@@ -28,9 +28,10 @@ enum MessagesTool {
 
     private struct Row { let element: AXUIElement; let title: String; let group: Bool }
     private enum Found { case chat(title: String, group: Bool, new: Bool), ask(String) }
-    /// `known`: someone in his contacts, not a number or email new to him.
-    private enum Recipient { case person(name: String, names: [String], handles: [String], known: Bool), ask(String) }
-    private enum Scripted { case sent, refused, unknown }
+    /// `exact`: the one contact whose name or nickname is exactly what he said (or who has that number or email), not a
+    /// near or likely match and not a number or email new to him. Only an exact recipient can go without a question.
+    private enum Recipient { case person(name: String, names: [String], handles: [String], exact: Bool), ask(String) }
+    private enum Scripted { case sent, refused, unknown, stopped }
 
     /// A send to a named person asks first without waiting on Messages' window: Contacts names the person,
     /// and Messages only has to be running to say whether Remy may script it. Each phase's time goes to the
@@ -40,7 +41,7 @@ enum MessagesTool {
     /// question, on the scripting route only (JARA-116); `releaseUnasked` gives the place back when nothing went out.
     /// `live` is false once the request was stopped or ended: nothing is sent or typed after that.
     static func run(_ tool: String, _ args: [String: JSONValue], confirm: (_ question: String, _ send: String) -> NodeResult?,
-                    reserveUnasked: (String) -> Bool = { _ in false }, releaseUnasked: () -> Void = {}, live: () -> Bool = { true },
+                    reserveUnasked: (String) -> String? = { _ in nil }, releaseUnasked: (String) -> Void = { _ in }, live: () -> Bool = { true },
                     script: (String, [String]) async -> AppIntegrations.ScriptOutcome,
                     pressReturn: (Int32, Int) async throws -> Void) async -> NodeResult {
         let started = ContinuousClock.now
@@ -54,7 +55,6 @@ enum MessagesTool {
         let asked = args["chat"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let text = args["text"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if tool == "messages_send", text.isEmpty { return .failed("What should the message say?") }
-        var confirmed: [String] = []
         if tool == "messages_send", !asked.isEmpty, args["group"]?.bool != true {
             let shown = runningWindow()
             let onScreen = shown.flatMap(openChat)
@@ -65,7 +65,7 @@ enum MessagesTool {
             mark("contacts")
             if case .person = found {} else { scriptable.cancel() }
             let done = await scripted(text, to: found, scriptable: { await scriptable.value }, unasked: { reserveUnasked(asked) }, release: releaseUnasked,
-                                      live: live, confirmed: &confirmed, confirm: confirm, script: script)
+                                      live: live, confirm: confirm, script: script)
             mark("automation")
             if let done { return done }
         }
@@ -79,7 +79,7 @@ enum MessagesTool {
         if tool == "messages_send", !wantsGroup, asked.isEmpty {
             let found = await recipient(chat, onScreen: onScreen, recent: rows(in: window).filter { !$0.group }.map(\.title))
             mark("contacts")
-            if let done = await scripted(text, to: found, scriptable: mayScript, unasked: { false }, release: {}, live: live, confirmed: &confirmed,
+            if let done = await scripted(text, to: found, scriptable: mayScript, unasked: { nil }, release: { _ in }, live: live,
                                          confirm: confirm, script: script) { return done }
         }
         let title: String, group: Bool, new: Bool
@@ -103,7 +103,7 @@ enum MessagesTool {
         guard draft.isEmpty else { return .failed("There's already unsent text in the chat with \(who), so I left it alone.") }
         let question = new ? "Start a new chat with \(title) and send “\(text)”?"
             : person ? "Send “\(text)” to \(title), one-on-one, in Messages?" : "Send “\(text)” to \(who) in Messages?"
-        if !confirmed.contains(where: { same(title, $0) }), let stop = confirm(question, "window|\(title)|\(group)|\(new)|\(text)") { return stop }
+        if let stop = confirm(question, "window|\(title)|\(group)|\(new)|\(text)") { return stop }
         guard live() else { return .failed("This request was stopped, so nothing was sent.") }
         AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, text as CFTypeRef)
         guard string(field, kAXValueAttribute) == text else {
@@ -130,25 +130,24 @@ enum MessagesTool {
     /// A text to the person Contacts found, through Messages' AppleScript: nil leaves it to the window (no person, or
     /// Messages can't be scripted), and `confirmed` names who it may go to. A contact he asked to text himself goes
     /// without a question (`unasked`, owner and JARA-116, KAR-353); anyone else waits for his yes.
-    private static func scripted(_ text: String, to found: Recipient?, scriptable: () async -> Bool, unasked: () -> Bool, release: () -> Void,
-                                 live: () -> Bool, confirmed: inout [String], confirm: (String, String) -> NodeResult?,
+    /// Approval never carries from this route to the window: if the script can't send, the window asks again for the chat it finds.
+    private static func scripted(_ text: String, to found: Recipient?, scriptable: () async -> Bool, unasked: () -> String?, release: (String) -> Void,
+                                 live: () -> Bool, confirm: (String, String) -> NodeResult?,
                                  script: (String, [String]) async -> AppIntegrations.ScriptOutcome) async -> NodeResult? {
         switch found {
         case .ask(let question)?: return .failed(question)
-        case .person(let name, let names, let handles, let known)?:
+        case .person(let name, _, let handles, let exact)?:
             guard await scriptable() else { return nil }
-            let reserved = known && unasked()
-            if !reserved, let stop = confirm("Send “\(text)” to \(name), one-on-one, in Messages?", "script|\(handles.joined(separator: ","))|\(text)") { return stop }
-            guard live() else {
-                if reserved { release() }
-                return .failed("This request was stopped, so nothing was sent.")
-            }
-            if !reserved { confirmed = names }
-            switch await send(text, to: handles, script) {
+            let reserved = exact ? unasked() : nil
+            if reserved == nil, let stop = confirm("Send “\(text)” to \(name), one-on-one, in Messages?", "script|\(handles.joined(separator: ","))|\(text)") { return stop }
+            switch await send(text, to: handles, live: live, script) {
             case .sent: return NodeResult(text: "Sent “\(text)” to \(name).")
             case .unknown: return .failed("Messages didn't say whether “\(text)” went to \(name), so check Messages before sending it again.")
+            case .stopped:
+                reserved.map(release)
+                return .failed("This request was stopped, so nothing was sent.")
             case .refused:
-                if reserved { release() }
+                reserved.map(release)
                 return nil
             }
         case nil: return nil
@@ -166,13 +165,14 @@ enum MessagesTool {
         let name = shown ?? chat
         if isHandle(name) {
             let names = await ContactsLookup.names(reaching: name)
-            return .person(name: names.first ?? name, names: names + [name], handles: [name], known: !names.isEmpty)
+            return .person(name: names.first ?? name, names: names + [name], handles: [name], exact: !names.isEmpty)
         }
         if isGroup(name) { return nil }
         let people = await ContactsLookup.people(named: name, recent: recent, reachable: textable) ?? []
         if people.count > 1 { return .ask("Which one: \(ContactsLookup.choices(people.map(\.display)))?") }
         guard let person = people.first else { return nil }
-        return .person(name: shown ?? person.display, names: person.names + (shown.map { [$0] } ?? []), handles: person.phones + person.emails, known: true)
+        return .person(name: shown ?? person.display, names: person.names + (shown.map { [$0] } ?? []), handles: person.phones + person.emails,
+                       exact: person.names.contains { ContactsLookup.sameName($0, chat) })
     }
 
     /// Whether Remy may send Apple Events to Messages. macOS answers only
@@ -227,12 +227,14 @@ enum MessagesTool {
     /// The person's existing one-on-one chat, else a new iMessage to their
     /// first handle. A script that errors never sent, so the window can try;
     /// one that ran out of time may have, so it isn't tried again.
-    private static func send(_ text: String, to handles: [String], _ script: (String, [String]) async -> AppIntegrations.ScriptOutcome) async -> Scripted {
+    private static func send(_ text: String, to handles: [String], live: () -> Bool, _ script: (String, [String]) async -> AppIntegrations.ScriptOutcome) async -> Scripted {
+        guard live() else { return .stopped }
         guard case .done(let list) = await script(chatIDsScript, []), let first = handles.first else { return .refused }
         var tries: [[String]] = []
         if let id = directChat(for: handles, among: list.components(separatedBy: ", ")) { tries.append([text, "chat", id]) }
         tries.append([text, "participant", participantHandle(first)])
         for arguments in tries {
+            guard live() else { return .stopped }
             switch await script(sendScript, arguments) {
             case .done: return .sent
             case .timedOut: return .unknown

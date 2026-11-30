@@ -48,9 +48,13 @@ enum MailTool {
             return NodeResult(text: "Drafted a reply as draft \(draft): \(described). It's open in Mail. Ask before sending it.")
         default:
             guard let draft = args["draft_id"]?.integer.map(String.init) ?? args["draft_id"]?.string else { return .failed("Which draft?") }
-            guard let described = await describe(integrations, draft),
-                  let whole = await integrations.script(describeScript, [draft]) else { return .failed("There's no open draft \(draft) in Mail any more.") }
+            guard let whole = await integrations.script(describeScript, [draft]), let described = described(whole) else {
+                return .failed("There's no open draft \(draft) in Mail any more.")
+            }
             if let stop = confirm("Send the email \(described)?", "\(draft)|\(whole)") { return stop }
+            guard await integrations.script(describeScript, [draft]) == whole else {
+                return .failed("The draft changed after you approved it, so I didn't send it. Ask me again to send what's there now.")
+            }
             guard await integrations.script(sendScript, [draft]) == "sent" else { return .failed("Mail didn't send it; the draft is still open.") }
             return NodeResult(text: "Sent the email \(described).")
         }
@@ -113,11 +117,17 @@ enum MailTool {
 
     /// "to Alex <alex@x.com>, “Re: Dinner”, saying “I'll be there at 7”".
     private static func describe(_ integrations: AppIntegrations, _ draft: String) async -> String? {
-        guard let output = await integrations.script(describeScript, [draft]), !output.isEmpty else { return nil }
+        await integrations.script(describeScript, [draft]).flatMap(described)
+    }
+
+    /// The draft as he hears it, from one read of describeScript: To, Cc and Bcc, subject and the start of its words.
+    private static func described(_ output: String) -> String? {
         let fields = output.components(separatedBy: unit)
-        guard fields.count >= 3 else { return nil }
+        guard !output.isEmpty, fields.count >= 3 else { return nil }
         let said = newPart(of: fields[2])
-        let copied = fields.count > 3 && !fields[3].isEmpty ? ", copying \(fields[3])" : ""
+        let copied = [(3, "copying"), (4, "blind-copying")].compactMap { index, how in
+            fields.count > index && !fields[index].isEmpty ? ", \(how) \(fields[index])" : nil
+        }.joined()
         return "to \(fields[0].isEmpty ? "nobody yet" : fields[0])\(copied), “\(fields[1])”, saying “\(said.prefix(160))\(said.count > 160 ? "…" : "")”"
     }
 
@@ -230,11 +240,15 @@ enum MailTool {
                     end if
                 end repeat
                 set copied to {}
-                repeat with r in (cc recipients of o) & (bcc recipients of o)
+                repeat with r in cc recipients of o
                     set end of copied to address of r
                 end repeat
+                set hidden to {}
+                repeat with r in bcc recipients of o
+                    set end of hidden to address of r
+                end repeat
                 set AppleScript's text item delimiters to ", "
-                return (people as text) & (character id 31) & (subject of o) & (character id 31) & (content of o) & (character id 31) & (copied as text)
+                return (people as text) & (character id 31) & (subject of o) & (character id 31) & (content of o) & (character id 31) & (copied as text) & (character id 31) & (hidden as text)
             end tell
         end run
         """

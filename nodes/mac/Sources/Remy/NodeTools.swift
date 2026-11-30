@@ -212,8 +212,8 @@ final class NodeTools {
                 return await MessagesTool.run(tool, args, confirm: { [unowned self] question, send in
                                                   self.confirm(question, step: "\(tool)|\(Self.digest(send))", approval: approval, tier: tier)
                                               },
-                                              reserveUnasked: { [unowned self] chat in ownWords && self.consent.reserveUnaskedText(to: chat) },
-                                              releaseUnasked: { [unowned self] in self.consent.releaseUnaskedText() },
+                                              reserveUnasked: { [unowned self] chat in ownWords ? self.consent.reserveUnaskedText(to: chat) : nil },
+                                              releaseUnasked: { [unowned self] in self.consent.releaseUnaskedText($0) },
                                               live: { [unowned self] in !self.finished && !Task.isCancelled },
                                               script: { await AppIntegrations.runAppleScriptOutcome($0, arguments: $1) }) { pid, window in
                     guard !finished, !Task.isCancelled else { throw RunEnded() }
@@ -223,7 +223,7 @@ final class NodeTools {
             case _ where Phone.names.contains(tool):
                 let hands = LivePhoneHands(session: session) { [unowned self] in try await self.cua().callResult($0, arguments: $1) }
                 return await Phone.shared.run(tool, args, hands: hands, settings: PhoneSettings(.standard),
-                                              confirm: { [unowned self] question in self.confirm(question, step: tool, approval: approval, tier: Self.tier(of: question)) },
+                                              confirm: { [unowned self] question in self.confirm(question, step: tool, approval: approval, tier: Self.phoneTier(question)) },
                                               claim: { [unowned self] in try self.claim($0) })
             case "tv_screen":
                 try claimTV()
@@ -410,6 +410,14 @@ final class NodeTools {
     static func tier(of shown: String) -> LocalConsent.Tier {
         let found = Consequence.of(control: shown)
         return found == .send || found == .call ? .spoken : .tap
+    }
+
+    /// A phone question's tier from what PhoneSafety found on the screen: a payment, delete or sign-in approval takes a
+    /// tap whatever the button says; otherwise only a plain send or post can take a spoken yes.
+    static func phoneTier(_ question: String) -> LocalConsent.Tier {
+        if ["a payment or order", "a delete", "a sign-in approval"].contains(where: question.contains) { return .tap }
+        if question.hasPrefix("Press Return to send") || question.hasPrefix("Tap what looks like Send") || question.hasSuffix("showing a post?") { return .spoken }
+        return tier(of: question)
     }
 
     /// A short, stable fingerprint of what a step sends, so his yes covers exactly that send.
@@ -1090,10 +1098,11 @@ final class NodeTools {
         if AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFTypeRef) == .success {
             return landed() ? NodeResult(text: "Typed in \(place).") : .failed("I typed into \(place), but I can't see the words there; check it.")
         }
-        guard let now = focused(in: pid), CFEqual(now, field) else { return .failed("Which field should I type in?") }
-        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? []
-        guard let windowID = windows.first(where: { ($0[kCGWindowOwnerPID] as? Int32) == pid && ($0[kCGWindowLayer] as? Int) == 0 })?[kCGWindowNumber] as? Int else {
-            return .failed("Which field should I type in?")
+        let windows = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? [])
+            .filter { ($0[kCGWindowOwnerPID] as? Int32) == pid && ($0[kCGWindowLayer] as? Int) == 0 }
+        guard windows.count == 1, let windowID = windows[0][kCGWindowNumber] as? Int,
+              let now = focused(in: pid), CFEqual(now, field), !finished, !Task.isCancelled else {
+            return .failed("I couldn't type into \(place) directly. Which field should I type in?")
         }
         _ = try await cuaCall("type_text", ["pid": .number(Double(pid)), "window_id": .number(Double(windowID)), "text": .string(text), "session": .string(session)])
         return landed() ? NodeResult(text: "Typed in \(place).") : .failed("I typed into \(place), but I can't see the words there; check it.")

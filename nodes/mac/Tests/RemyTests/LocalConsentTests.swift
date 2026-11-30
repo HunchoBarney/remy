@@ -413,17 +413,27 @@ final class LocalConsentTests: XCTestCase {
     /// words in this conversation named Sam, and only for 10 texts an hour.
     func testATextHeAskedForHimselfNeedsNoQuestion() {
         let consent = LocalConsent()
-        XCTAssertFalse(consent.reserveUnaskedText(to: "Sam"), "nobody asked")
+        XCTAssertNil(consent.reserveUnaskedText(to: "Sam"), "nobody asked")
         consent.heard("I told Sam about the movie", run: "talk-run")
-        XCTAssertFalse(consent.reserveUnaskedText(to: "Sam"), "a mention isn't a request to text him")
+        XCTAssertNil(consent.reserveUnaskedText(to: "Sam"), "a mention isn't a request to text him")
         consent.heard("don't text Sam yet", run: "no-run")
-        XCTAssertFalse(consent.reserveUnaskedText(to: "Sam"), "a refusal isn't a request")
+        XCTAssertNil(consent.reserveUnaskedText(to: "Sam"), "a refusal isn't a request")
+        consent.heard("show me how to text Alex", run: "how-run")
+        XCTAssertNil(consent.reserveUnaskedText(to: "Alex"), "a question about texting isn't a request")
         consent.heard("text Sam I'm running late", run: "text-run", spoken: true, quiet: false)
-        XCTAssertTrue(consent.reserveUnaskedText(to: "Sam"))
-        XCTAssertFalse(consent.reserveUnaskedText(to: "Alex"), "a name from a message Remy read")
-        consent.releaseUnaskedText()
-        for _ in 0..<LocalConsent.unaskedTextsPerHour { XCTAssertTrue(consent.reserveUnaskedText(to: "sam")) }
-        XCTAssertFalse(consent.reserveUnaskedText(to: "Sam"), "past ten an hour, he says yes")
+        let first = consent.reserveUnaskedText(to: "Sam")
+        XCTAssertNotNil(first)
+        XCTAssertNil(consent.reserveUnaskedText(to: "Alex"), "a name from a message Remy read")
+        consent.heard("Text Sam that Alex is running late", run: "about-run")
+        XCTAssertNil(consent.reserveUnaskedText(to: "Alex"), "only the name right after the verb is the recipient")
+        consent.heard("can you message Sam Lee", run: "full-run")
+        XCTAssertNotNil(consent.reserveUnaskedText(to: "Sam Lee"))
+        let later = consent.reserveUnaskedText(to: "sam")
+        first.map(consent.releaseUnaskedText)
+        for _ in 0..<(LocalConsent.unaskedTextsPerHour - 2) { XCTAssertNotNil(consent.reserveUnaskedText(to: "sam")) }
+        XCTAssertNil(consent.reserveUnaskedText(to: "Sam"), "past ten an hour, he says yes")
+        later.map(consent.releaseUnaskedText)
+        XCTAssertNotNil(consent.reserveUnaskedText(to: "Sam"), "a refused send gives back only its own place")
     }
 
     /// JARA-229: the hour's count survives a restart, through the Mac's date.
@@ -431,12 +441,14 @@ final class LocalConsentTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "remy.tests.unasked.\(UUID().uuidString)"))
         let first = LocalConsent(ledger: defaults)
         first.heard("text Sam I'm running late", run: "text-run")
-        for _ in 0..<LocalConsent.unaskedTextsPerHour { XCTAssertTrue(first.reserveUnaskedText(to: "Sam")) }
+        for _ in 0..<LocalConsent.unaskedTextsPerHour { XCTAssertNotNil(first.reserveUnaskedText(to: "Sam")) }
+        first.date = { Date().addingTimeInterval(3601) }
+        XCTAssertNil(first.reserveUnaskedText(to: "Sam"), "moving the date alone doesn't refill the hour")
         let restarted = LocalConsent(ledger: defaults)
         restarted.heard("text Sam I'm running late", run: "again-run")
-        XCTAssertFalse(restarted.reserveUnaskedText(to: "Sam"), "a restart doesn't refill the hour")
+        XCTAssertNil(restarted.reserveUnaskedText(to: "Sam"), "a restart doesn't refill the hour")
         restarted.date = { Date().addingTimeInterval(3601) }
-        XCTAssertTrue(restarted.reserveUnaskedText(to: "Sam"), "an hour later it does")
+        XCTAssertNotNil(restarted.reserveUnaskedText(to: "Sam"), "an hour later it does")
     }
 
     /// JARA-229: only a tap releases a tap question; a typed or spoken yes leaves it open, and a re-ask at another tier is
@@ -464,9 +476,15 @@ final class LocalConsentTests: XCTestCase {
         let newer = consent.ask("Send “ok” to Alex in Messages?", step: "messages_send|other")
         consent.heard("yes", run: "late-run", spoken: true)
         XCTAssertFalse(consent.approves(newer, question: "Send “ok” to Alex in Messages?", step: "messages_send|other", run: "late-run"))
-        consent.stageSpeech("yes", run: "fresh-run")
+        consent.speechBegan(run: "live-run")
+        consent.drop(newer)
+        let third = consent.ask("Send “sure” to Alex in Messages?", step: "messages_send|third")
+        consent.heard("yes", run: "live-run", spoken: true, quiet: true)
+        XCTAssertFalse(consent.approves(third, question: "Send “sure” to Alex in Messages?", step: "messages_send|third", run: "live-run"),
+                       "Live's final-only yes is bound to the question open when it was handed over")
+        consent.speechBegan(run: "fresh-run")
         consent.heard("yes", run: "fresh-run", spoken: true)
-        XCTAssertTrue(consent.approves(newer, question: "Send “ok” to Alex in Messages?", step: "messages_send|other", run: "fresh-run"))
+        XCTAssertTrue(consent.approves(third, question: "Send “sure” to Alex in Messages?", step: "messages_send|third", run: "fresh-run"))
     }
 
     /// KAR-353 (06:42Z): the same request said again while its question is open keeps the question for his yes or tap.

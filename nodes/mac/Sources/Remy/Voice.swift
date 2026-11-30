@@ -524,6 +524,7 @@ final class Voice {
         case .delegation(let delegation):
             lastActivity = now
             working.insert(delegation.id)
+            LocalConsent.shared.speechBegan(run: delegation.id)
             let relayed = microphone.relay.stats
             record(turns.delegated(delegation, at: now, speechEnded: relayed.spoken > 0 ? now - relayed.quiet : nil))
             onState?(.thinking)

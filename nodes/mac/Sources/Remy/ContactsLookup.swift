@@ -31,14 +31,20 @@ enum ContactsLookup {
             }
             let keys: [CNKeyDescriptor] = nameKeys + [CNContactPhoneNumbersKey as CNKeyDescriptor, CNContactEmailAddressesKey as CNKeyDescriptor]
             var all: [Person] = []
-            try? store.enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { contact, _ in
-                let names = Self.names(of: contact)
-                guard let display = names.first else { return }
-                all.append(Person(display: display, names: names, phones: contact.phoneNumbers.map { $0.value.stringValue },
-                                  emails: contact.emailAddresses.map { String($0.value) }))
+            do {
+                try store.enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { contact, _ in
+                    let names = Self.names(of: contact)
+                    guard let display = names.first else { return }
+                    all.append(Person(display: display, names: names, phones: contact.phoneNumbers.map { $0.value.stringValue },
+                                      emails: contact.emailAddresses.map { String($0.value) }))
+                }
+            } catch { return nil }
+            let current = generation.withLock { generation in
+                guard generation == started else { return false }
+                everyone.withLock { $0 = (.now, all) }
+                return true
             }
-            generation.withLock { if $0 == started { everyone.withLock { $0 = (.now, all) } } }
-            return match(name, among: all, recent: recent, reachable: reachable)
+            return current ? match(name, among: all, recent: recent, reachable: reachable) : nil
         }.value
     }
 
