@@ -70,7 +70,7 @@ final class Diagnostics: NSObject, MXMetricManagerSubscriber {
                 try await Task.detached {
                     try Self.writeArchive(to: destination, includeContents: includeContents,
                                           diagnostics: Self.directory,
-                                          requests: FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Remy"))
+                                          requests: RequestLog.folder)
                 }.value
                 NSWorkspace.shared.activateFileViewerSelecting([destination])
             } catch {
