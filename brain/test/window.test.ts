@@ -1764,6 +1764,7 @@ test("passport conversation cannot be learned, paraphrased into saved memory, or
   assert.deepEqual(sql.exec("SELECT text FROM facts").toArray(), []);
   assert.deepEqual(learns, []);
   assert.deepEqual(contexts, []);
+  assert.deepEqual(sql.exec("SELECT text FROM quick_asks").toArray(), []);
   assert.doesNotMatch(JSON.stringify(stored.get("history") ?? []), /citizenship/i);
   const fact = await memory.remember("I like hiking.", "preference");
   await say({ type: "memory.update", id: "unsafe-edit", fact: `fact-${fact.id}`, text: "Passport country for travel: CA" });
@@ -1772,6 +1773,7 @@ test("passport conversation cannot be learned, paraphrased into saved memory, or
   await say({ type: "request", id: "ordinary", via: "typed", text: "I often go hiking." });
   assert.match(learns[0], /I often go hiking/);
   assert.deepEqual(contexts, ["I often go hiking."]);
+  assert.deepEqual(sql.exec("SELECT text FROM quick_asks").toArray().map(({ text }) => text), ["I often go hiking."]);
 });
 
 test("Home reconnect removes a cached mail offer even when the inbox has no replacement", async (t) => {

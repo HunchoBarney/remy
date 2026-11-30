@@ -4359,6 +4359,7 @@ export class Home extends DurableObject<Env> {
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}, with what its tools reported: ${untrusted(link.device, turn.actions.join("; "))}`));
     const kept = turn.private ? masked(reply) : reply;
     const told = state === "done" && turn.finalText !== undefined ? `I read out what the ${link.device}'s tool reported: ${untrusted(link.device, kept)}` : kept;
+    const passportExchange = passportPrivate || passportInput(told);
     items.push(assistant(told));
     const deleted = this.deletions !== deletions;
     if (this.transcript.get(said.id)) {
@@ -4366,7 +4367,7 @@ export class Home extends DurableObject<Env> {
         ? { who: "remy", text: "Local answer not saved." }
         : { who: "remy", text: kept, actions: turn.actions, ranOn: turn.ranOn, ...(state === "done" && !turn.private ? { sources: turn.sources } : {}) });
       ws.send(JSON.stringify({ type: "turn", turn: turn.location ? { ...answered, text: kept, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}) } : answered }));
-      if (state === "done" && !turn.abort.signal.aborted && learning && !mailScope && !passportPrivate && !passportInput(told)
+      if (state === "done" && !turn.abort.signal.aborted && learning && !mailScope && !passportExchange
         && !turn.location && !turn.private && !deleted && !turn.forgotAll && !turn.forgotten.length) {
         const exchange = memory.learn(`user: ${text}\nassistant: ${told}`, timeZone, turn.remembered);
         if (exchange) this.transcript.learned([said.id, answered.id], exchange);
@@ -4413,8 +4414,8 @@ export class Home extends DurableObject<Env> {
     if (turn.asksForget) await this.ctx.storage.put("forgetAsked", { ...turn.asksForget, at: Date.now() });
     else if (turn.forgetAsked) await this.ctx.storage.delete("forgetAsked");
     if (turn.forgotAll || deleted) await this.ctx.storage.put({ history: [], historyAt: Date.now() });
-    else if ((!turn.location && !passportPrivate && !passportInput(told)) || turn.forgotten.length) {
-      await this.appendHistory(turn.location || passportPrivate || passportInput(told) ? [] : items, (item) => !mentionsForgotten(itemText(item), turn.forgotten));
+    else if ((!turn.location && !passportExchange) || turn.forgotten.length) {
+      await this.appendHistory(turn.location || passportExchange ? [] : items, (item) => !mentionsForgotten(itemText(item), turn.forgotten));
     }
     await this.schedule();
     const ms = Date.now() - started;
@@ -4431,7 +4432,7 @@ export class Home extends DurableObject<Env> {
     if (plan) await this.planned(attachment.home!, state !== "error" && !turn.abort.signal.aborted && (background || turn.actions.length >= TASK_STEPS), attachment.install);
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
-    return { state, deleted };
+    return passportExchange ? undefined : { state, deleted };
   }
 }
 
