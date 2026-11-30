@@ -94,6 +94,49 @@ export interface LiveStatus {
   capped: boolean;
 }
 
+interface BudgetSubject {
+  key: string;
+  holder: string;
+  account?: string;
+  tier?: string;
+  plan?: string;
+  trialEnded?: boolean;
+  billingManaged?: boolean;
+  trial?: { startedAt: number; endsAt: number; baseSeconds: number; baseCents: number };
+}
+
+export interface BudgetScope extends BudgetSubject {
+  own: string;
+  anonymous: boolean;
+}
+
+interface LiveHold {
+  slot: string;
+  install_id: string;
+  cents: number;
+  opened_at: number;
+  budget: string | null;
+}
+
+interface UnresolvedLive {
+  installID: string;
+  budget?: BudgetScope;
+  observedAt: number;
+  recordedAt: number;
+  seconds?: number;
+  cents?: number;
+}
+
+interface Reservation {
+  install_id: string;
+  admitted_at: number;
+  cents: number;
+  budget: string;
+  generation: number | null;
+}
+
+type ReturnedResponse = { idHash: string; returnedAt: number };
+
 /** A person, signed in with Google; installs on any of their Macs link to it. */
 export interface Account {
   id: string;
@@ -143,6 +186,20 @@ export const SCHEMA = [
     started_at INTEGER NOT NULL
   )`,
   "CREATE INDEX IF NOT EXISTS in_flight_install ON in_flight (install_id)",
+  `CREATE TABLE IF NOT EXISTS reservations (
+    id TEXT PRIMARY KEY,
+    install_id TEXT NOT NULL,
+    admitted_at INTEGER NOT NULL,
+    cents REAL NOT NULL,
+    budget TEXT NOT NULL,
+    generation INTEGER
+  )`,
+  "CREATE INDEX IF NOT EXISTS reservations_age ON reservations (admitted_at)",
+  `CREATE TABLE IF NOT EXISTS reservation_reconciliation (
+    id TEXT PRIMARY KEY,
+    spent_cents REAL NOT NULL,
+    recorded_at INTEGER NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -241,9 +298,19 @@ export const SCHEMA = [
     install_id TEXT NOT NULL,
     session_id TEXT,
     cents REAL NOT NULL,
-    opened_at INTEGER NOT NULL
+    opened_at INTEGER NOT NULL,
+    budget TEXT
   )`,
   "CREATE INDEX IF NOT EXISTS live_open_session ON live_open (session_id)",
+  `CREATE TABLE IF NOT EXISTS unresolved_live (
+    session_id TEXT PRIMARY KEY,
+    install_id TEXT NOT NULL,
+    budget TEXT,
+    observed_at INTEGER NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    seconds REAL NOT NULL,
+    cents REAL NOT NULL
+  )`,
 ];
 
 const DAY = 86_400_000;
@@ -252,6 +319,7 @@ const COMPARISON_EXPIRY = 60 * MINUTE;
 const COMPARISON_LIMIT = 64;
 /** How long a call holds its in-flight slot when its settlement never arrives; its reserve stays charged. */
 const IN_FLIGHT_EXPIRY = 10 * MINUTE;
+const RESERVATION_EXPIRY = 7 * DAY;
 
 export const PAUSED: Denial = {
   status: 503,
@@ -309,6 +377,9 @@ export class Ledger {
     private readonly betaFallbackUntil: number | null = null,
   ) {
     for (const statement of SCHEMA) sql.all(statement);
+    if (!sql.all<{ name: string }>("PRAGMA table_info(live_open)").some((column) => column.name === "budget")) {
+      sql.all("ALTER TABLE live_open ADD COLUMN budget TEXT");
+    }
   }
 
   /**
@@ -413,8 +484,8 @@ export class Ledger {
    * the spend since the trial started instead; a `developer`
    * install has no per-install cap, only the global one.
    * A call admitted with an `inFlight` id also takes one of the install's
-   * and the service's in-flight slots until `charge` settles it with that
-   * id, or until it expires.
+   * and the service's in-flight slots until it settles or the slot
+   * expires; the reservation remains independent of the slot.
    * A metered Live session also takes `slot`: it's refused while the
    * install has `perInstall` sessions open or the service `global`, and
    * otherwise the reserve stays held on the slot until the session's first
@@ -423,17 +494,33 @@ export class Ledger {
   admit(input: {
     tokenHash: string; route: Route; reserveCents: number; limits: Limits; now: number; live?: boolean; inFlight?: string;
     slot?: { id: string; perInstall: number; global: number };
-    comparisonHash?: string;
-  }): { installID: string; comparisonGeneration?: number } | Denial {
+    comparisonHash?: string; reservationID?: string;
+  }): { installID: string; budget: BudgetScope; comparisonGeneration?: number } | Denial {
     const { route, reserveCents, limits, now, live = false, inFlight, slot } = input;
     const access = this.hostedSubject(input);
     if ("status" in access) return access;
-    const { installID, googleAccount, pool, subject: { tier, plan, trial, holder, account: accountScope } } = access;
+    const { installID, googleAccount, subject } = access;
+    const { tier, plan, trial, holder, account: accountScope } = subject;
     if (input.comparisonHash !== undefined && !this.sql.all(
       "SELECT 1 FROM response_comparisons WHERE install_id = ? AND id_hash = ? AND returned_at > ?",
       installID, input.comparisonHash, now - COMPARISON_EXPIRY,
     ).length) {
       return { status: 400, code: "comparison_not_owned", message: "This install doesn't own a recent response with that ID." };
+    }
+    if (slot) {
+      for (const hold of this.sql.all<LiveHold & { session_id: string | null }>(
+        "SELECT slot, install_id, session_id, cents, opened_at, budget FROM live_open WHERE opened_at <= ?", now - DAY)) {
+        if (hold.session_id !== null) {
+          const last = this.sql.all<{ updated_at: number; seconds: number; cents: number }>(
+            "SELECT updated_at, seconds, cents FROM live_sessions WHERE session_id = ?", hold.session_id)[0];
+          this.recordUnresolvedLive(hold.session_id, {
+            installID: hold.install_id, budget: hold.budget ? JSON.parse(hold.budget) as BudgetScope : undefined,
+            observedAt: last?.updated_at ?? hold.opened_at, recordedAt: now, seconds: last?.seconds, cents: last?.cents,
+          });
+        }
+        if (hold.cents !== 0) this.refundLiveHold(hold);
+      }
+      this.sql.all("DELETE FROM live_open WHERE opened_at <= ?", now - DAY);
     }
     const day = utcDay(now);
     const overCap = (scope: string, cap: number) => {
@@ -450,8 +537,9 @@ export class Ledger {
       this.hit("global_refusals", Math.floor(now / DAY), Number.MAX_SAFE_INTEGER);
       return serviceLimit;
     }
-    if (pool === "anonymous" && overCap(ANONYMOUS_POOL, limits.anonymousDailyCents)) return serviceLimit;
-    const own = this.spendScope(installID);
+    const budget = this.budgetScope(installID, subject);
+    if (budget.anonymous && overCap(ANONYMOUS_POOL, limits.anonymousDailyCents)) return serviceLimit;
+    const { own } = budget;
     const caps = tier === "member" ? limits.memberCaps[plan ?? "none"] ?? limits.memberCaps.none : undefined;
     const scopes = caps && accountScope !== undefined ? [own, accountScope] : [own];
     if (!live && tier !== "developer" && scopes.some((scope) => overCap(scope, caps?.dailyCents ?? limits.installDailyCents))) {
@@ -491,7 +579,6 @@ export class Ledger {
       }
     }
     if (slot) {
-      this.sql.all("DELETE FROM live_open WHERE opened_at <= ?", now - DAY);
       const open = this.sql.all<{ total: number; mine: number }>(
         "SELECT COUNT(*) AS total, COALESCE(SUM(install_id = ?), 0) AS mine FROM live_open", installID)[0];
       if (open.mine >= slot.perInstall) {
@@ -525,22 +612,37 @@ export class Ledger {
       this.sql.all("INSERT INTO in_flight (id, install_id, started_at) VALUES (?, ?, ?)", inFlight, installID, now);
     }
     if (slot) {
-      this.sql.all("INSERT INTO live_open (slot, install_id, cents, opened_at) VALUES (?, ?, ?, ?)",
-        slot.id, installID, reserveCents, now);
+      this.sql.all("INSERT INTO live_open (slot, install_id, cents, opened_at, budget) VALUES (?, ?, ?, ?, ?)",
+        slot.id, installID, reserveCents, now, JSON.stringify(budget));
     }
-    this.charge({ installID, cents: reserveCents, now, live });
-    return route === "responses" ? { installID, comparisonGeneration: this.comparisonGeneration(installID) } : { installID };
+    const comparisonGeneration = route === "responses" ? this.comparisonGeneration(installID) : undefined;
+    if (input.reservationID !== undefined) {
+      this.sql.all("INSERT INTO reservations (id, install_id, admitted_at, cents, budget, generation) VALUES (?, ?, ?, ?, ?, ?)",
+        input.reservationID, installID, now, reserveCents, JSON.stringify(budget), comparisonGeneration ?? null);
+    }
+    this.addSpend(budget, reserveCents, now, live);
+    return comparisonGeneration === undefined ? { installID, budget } : { installID, budget, comparisonGeneration };
   }
 
   /** Records the Live session a slot admitted, so its usage reports and its end find the slot. */
   openLiveSession(input: { slot: string; sessionID: string }): void {
-    this.sql.all("UPDATE live_open SET session_id = ? WHERE slot = ?", input.sessionID, input.slot);
+    this.sql.all("UPDATE live_open SET session_id = ? WHERE slot = ? AND session_id IS NULL", input.sessionID, input.slot);
   }
 
   /** Frees an ended Live session's slot, refunding any reserve it still holds. */
-  endLiveSession(input: { sessionID: string }): void {
+  endLiveSession(input: { sessionID: string; unresolved?: UnresolvedLive }): void {
+    if (input.unresolved) this.recordUnresolvedLive(input.sessionID, input.unresolved);
+    else this.sql.all("DELETE FROM unresolved_live WHERE session_id = ?", input.sessionID);
     this.releaseHold(input.sessionID);
     this.sql.all("DELETE FROM live_open WHERE session_id = ?", input.sessionID);
+  }
+
+  private recordUnresolvedLive(sessionID: string, record: UnresolvedLive): void {
+    this.sql.all(`INSERT INTO unresolved_live (session_id, install_id, budget, observed_at, recorded_at, seconds, cents)
+      VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (session_id) DO UPDATE SET
+      observed_at = MAX(observed_at, excluded.observed_at), seconds = MAX(seconds, excluded.seconds), cents = MAX(cents, excluded.cents)`,
+      sessionID, record.installID, record.budget ? JSON.stringify(record.budget) : null,
+      record.observedAt, record.recordedAt, record.seconds ?? 0, record.cents ?? 0);
   }
 
   /**
@@ -549,11 +651,16 @@ export class Ledger {
    * day's spend. The slot stays open with nothing held.
    */
   private releaseHold(sessionID: string): void {
-    for (const held of this.sql.all<{ slot: string; install_id: string; cents: number; opened_at: number }>(
-      "SELECT slot, install_id, cents, opened_at FROM live_open WHERE session_id = ? AND cents != 0", sessionID)) {
-      this.sql.all("UPDATE live_open SET cents = 0 WHERE slot = ?", held.slot);
-      this.charge({ installID: held.install_id, cents: -held.cents, now: held.opened_at, live: true });
+    for (const hold of this.sql.all<LiveHold>(
+      "SELECT slot, install_id, cents, opened_at, budget FROM live_open WHERE session_id = ? AND cents != 0", sessionID)) {
+      this.sql.all("UPDATE live_open SET cents = 0 WHERE slot = ?", hold.slot);
+      this.refundLiveHold(hold);
     }
+  }
+
+  private refundLiveHold(hold: LiveHold): void {
+    if (hold.budget) this.adjustReservation(JSON.parse(hold.budget) as BudgetScope, -hold.cents, hold.opened_at, true);
+    else this.addSpend({ own: this.spendScope(hold.install_id), anonymous: false }, -hold.cents, hold.opened_at, true);
   }
 
   /** Finds a registered, unrevoked install by its token's hash, without charging or counting. */
@@ -587,7 +694,7 @@ export class Ledger {
     if (!signedIn && subject.tier !== "member" && subject.tier !== "developer") return SIGN_IN_REQUIRED;
     const pool = this.pool(subject.tier);
     if (signedIn && pool === "anonymous") return NOT_ADMITTED;
-    return { installID, googleAccount, pool, subject };
+    return { installID, googleAccount, subject };
   }
 
   /**
@@ -926,16 +1033,17 @@ export class Ledger {
    * own tier, or with its Google account's tier and usage when it's signed
    * in. A `trial` that has ended reads as tier `none`, with `trialEnded`.
    */
-  private subject(installID: string, now: number): {
-    key: string; holder: string; account?: string; tier?: string; plan?: string; trialEnded?: boolean; billingManaged?: boolean;
-    trial?: { startedAt: number; endsAt: number; baseSeconds: number; baseCents: number };
-  } {
-    const brain = this.sql.all<{ account_id: string; tier?: string; plan: string | null; billing_managed: number | null }>(
-      `SELECT l.account_id, a.tier, a.plan, c.managed AS billing_managed
-       FROM install_brain_accounts l LEFT JOIN brain_accounts a ON a.account_id = l.account_id
-       LEFT JOIN billing_customers c ON c.account_id = l.account_id
-       WHERE l.install_id = ?`,
-      installID)[0];
+  private subject(installID: string, now: number, originalAccount?: string): BudgetSubject {
+    const brain = this.sql.all<{ account_id: string; tier: string | null; plan: string | null; billing_managed: number | null }>(
+      originalAccount !== undefined
+        ? `SELECT l.account_id, a.tier, a.plan, c.managed AS billing_managed
+           FROM (SELECT ? AS account_id) l LEFT JOIN brain_accounts a ON a.account_id = l.account_id
+           LEFT JOIN billing_customers c ON c.account_id = l.account_id`
+        : `SELECT l.account_id, a.tier, a.plan, c.managed AS billing_managed
+           FROM install_brain_accounts l LEFT JOIN brain_accounts a ON a.account_id = l.account_id
+           LEFT JOIN billing_customers c ON c.account_id = l.account_id
+           WHERE l.install_id = ?`,
+      originalAccount ?? installID)[0];
     const linked = brain ? undefined : this.sql.all<{ id: string; tier: string | null }>(
       "SELECT a.id, a.tier FROM install_accounts l JOIN accounts a ON a.id = l.account_id WHERE l.install_id = ?",
       installID)[0];
@@ -956,7 +1064,17 @@ export class Ledger {
         trial: { startedAt: row.started_at, endsAt: row.ends_at, baseSeconds: row.base_seconds, baseCents: row.base_cents },
       };
     }
-    return { ...base, tier: own?.tier, plan: own?.plan ?? undefined };
+    return { ...base, tier: own?.tier ?? undefined, plan: own?.plan ?? undefined };
+  }
+
+  private liveEntitlement(installID: string, budget: BudgetScope, now: number): BudgetSubject {
+    if (budget.account?.startsWith("brain:")) return this.subject(installID, now, budget.account.slice(6));
+    if (budget.key.startsWith("account:")) {
+      const grant = this.sql.all<{ tier: string | null }>("SELECT tier FROM accounts WHERE id = ?", budget.key.slice(8))[0];
+      return { key: budget.key, holder: budget.holder, tier: grant?.tier ?? "none" };
+    }
+    const current = this.subject(installID, now);
+    return current.key === budget.key ? current : { key: budget.key, holder: budget.holder, tier: "none" };
   }
 
   /**
@@ -967,6 +1085,10 @@ export class Ledger {
    */
   private pool(tier: string | undefined): "member" | "anonymous" {
     return tier !== undefined && tier !== "none" && Object.hasOwn(this.plans.tiers, tier) ? "member" : "anonymous";
+  }
+
+  private budgetScope(installID: string, subject: BudgetSubject): BudgetScope {
+    return { ...subject, own: this.spendScope(installID), anonymous: this.pool(subject.tier) === "anonymous" };
   }
 
   /**
@@ -987,28 +1109,39 @@ export class Ledger {
    */
   addLiveUsage(input: {
     installID: string; sessionID: string; weightedSeconds: number; cents: number; now: number;
+    budget?: BudgetScope; legacy?: boolean;
     startedAt?: number; globalDailyCents?: number; anonymousDailyCents?: number; memberCaps?: Limits["memberCaps"];
   }): {
     used: number; limit: number | null; capped: boolean;
   } {
     const { installID, sessionID, now } = input;
+    const stored = input.budget === undefined ? this.sql.all<{ budget: string }>(
+      "SELECT budget FROM live_open WHERE session_id = ? AND install_id = ? AND budget IS NOT NULL LIMIT 1", sessionID, installID)[0] : undefined;
+    const captured = input.budget ?? (stored ? JSON.parse(stored.budget) as BudgetScope : undefined);
+    const unknownLegacy = captured === undefined && input.legacy === true;
+    const own = unknownLegacy ? this.spendScope(installID) : undefined;
+    const budget = captured ?? (own !== undefined ? { key: own, holder: own, own, anonymous: false }
+      : this.budgetScope(installID, this.subject(installID, now)));
     const prior = this.sql.all<{ seconds: number; cents: number; updated_at: number }>(
       "SELECT seconds, cents, updated_at FROM live_sessions WHERE session_id = ?", sessionID)[0]
       ?? { seconds: 0, cents: 0, updated_at: input.startedAt ?? now };
     const total = (value: number, before: number) => (Number.isFinite(value) ? Math.max(value, before) : before);
     const seconds = total(input.weightedSeconds, prior.seconds);
     const cents = total(input.cents, prior.cents);
-    this.sql.all("DELETE FROM live_sessions WHERE updated_at < ?", now - 7 * DAY);
-    this.sql.all(
-      "INSERT INTO live_sessions (session_id, seconds, cents, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (session_id) DO UPDATE SET seconds = excluded.seconds, cents = excluded.cents, updated_at = excluded.updated_at",
-      sessionID, seconds, cents, now);
-    if (seconds > prior.seconds) {
-      const key = this.subject(installID, now).key;
+    if (seconds > prior.seconds || cents > prior.cents) {
+      this.sql.all(`DELETE FROM live_sessions WHERE updated_at < ?
+        AND NOT EXISTS (SELECT 1 FROM live_open WHERE session_id = live_sessions.session_id)
+        AND NOT EXISTS (SELECT 1 FROM unresolved_live WHERE session_id = live_sessions.session_id)`, now - 7 * DAY);
+      this.sql.all(
+        "INSERT INTO live_sessions (session_id, seconds, cents, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (session_id) DO UPDATE SET seconds = excluded.seconds, cents = excluded.cents, updated_at = MAX(updated_at, excluded.updated_at)",
+        sessionID, seconds, cents, now);
+    }
+    if (!unknownLegacy && seconds > prior.seconds) {
       const add = (period: string, amount: number) => {
         if (amount <= 0) return;
         this.sql.all(
           "INSERT INTO live_usage (install_id, period, seconds) VALUES (?, ?, ?) ON CONFLICT (install_id, period) DO UPDATE SET seconds = seconds + excluded.seconds",
-          key, period, amount);
+          budget.key, period, amount);
       };
       const since = Math.min(prior.updated_at, now);
       const boundary = Date.parse(`${utcPeriod(now)}-01T00:00:00Z`);
@@ -1017,21 +1150,29 @@ export class Ledger {
       add(utcPeriod(now), (seconds - prior.seconds) * (1 - before));
     }
     this.releaseHold(sessionID);
-    this.charge({ installID, cents: cents - prior.cents, now, live: true });
-    const status = this.liveStatus(installID, now);
+    this.addSpend(budget, cents - prior.cents, now, true);
+    const subject = captured === undefined ? budget : this.liveEntitlement(installID, budget, now);
+    const status = this.budgetLiveStatus(subject, now);
     const day = utcDay(now);
     const overGlobal = input.globalDailyCents !== undefined && this.spent("global", day) >= input.globalDailyCents;
-    const { tier, plan, trial, holder, account } = this.subject(installID, now);
-    const overPool = input.anonymousDailyCents !== undefined && this.pool(tier) === "anonymous"
+    const { tier, plan, trial } = subject;
+    const overPool = input.anonymousDailyCents !== undefined && budget.anonymous
       && this.spent(ANONYMOUS_POOL, day) >= input.anonymousDailyCents;
     const caps = tier === "member" && input.memberCaps ? input.memberCaps[plan ?? "none"] ?? input.memberCaps.none : undefined;
     const overMember = caps !== undefined
-      && this.periodSpend(account ?? this.spendScope(installID), now, trial) >= this.periodCap(holder, caps, now);
-    return { used: status.liveSeconds, limit: status.liveSecondsLimit, capped: status.capped || overGlobal || overPool || overMember };
+      && this.periodSpend(budget.account ?? budget.own, now, trial) >= this.periodCap(budget.holder, caps, now);
+    const revoked = this.sql.all("SELECT 1 FROM installs WHERE id = ? AND revoked_at IS NOT NULL", installID).length > 0;
+    return { used: status.liveSeconds, limit: status.liveSecondsLimit,
+      capped: unknownLegacy || revoked || (captured !== undefined && subject.tier === "none")
+        || status.capped || overGlobal || overPool || overMember || subject.trialEnded === true
+        || (trial !== undefined && trial.endsAt <= now) };
   }
 
   liveStatus(installID: string, now: number): LiveStatus {
-    const subject = this.subject(installID, now);
+    return this.budgetLiveStatus(this.subject(installID, now), now);
+  }
+
+  private budgetLiveStatus(subject: BudgetSubject, now: number): LiveStatus {
     const stored = subject.tier;
     const name = stored !== undefined && Object.hasOwn(this.plans.tiers, stored) ? stored : this.plans.defaultTier;
     const tier = this.plans.tiers[name];
@@ -1058,42 +1199,89 @@ export class Ledger {
     };
   }
 
-  /**
-   * Adds `cents` to the install's (its Mac's, see `spendScope`) and the
-   * global spend for the day, and to the anonymous pool's for an install in
-   * it; negative refunds. `live` spend is booked as `live:<scope>`, outside
-   * the daily cap. `inFlight` frees the slot the call was admitted with, and
-   * `slot` frees a Live admission whose session never opened.
-   */
-  charge(input: {
+  settle(input: { reservationID: string; spentCents: number; returnedResponse?: ReturnedResponse } | { slot: string }): void {
+    if ("slot" in input) {
+      const hold = this.sql.all<LiveHold>(`DELETE FROM live_open WHERE slot = ? AND session_id IS NULL
+        RETURNING slot, install_id, cents, opened_at, budget`, input.slot)[0];
+      if (hold) this.refundLiveHold(hold);
+      return;
+    }
+    if (!Number.isFinite(input.spentCents) || input.spentCents < 0) return;
+    const reservation = this.sql.all<Reservation>(`DELETE FROM reservations WHERE id = ?
+      RETURNING install_id, admitted_at, cents, budget, generation`, input.reservationID)[0];
+    if (!reservation) return;
+    this.sql.all("DELETE FROM reservation_reconciliation WHERE id = ?", input.reservationID);
+    if (reservation.generation !== null) {
+      this.sql.all("DELETE FROM in_flight WHERE id = ?", input.reservationID);
+      this.recordReturnedResponse(reservation.install_id, input.returnedResponse, reservation.generation);
+    }
+    this.adjustReservation(JSON.parse(reservation.budget) as BudgetScope,
+      input.spentCents - reservation.cents, reservation.admitted_at, false);
+  }
+
+  noteUnresolvedSettlement(input: { reservationID: string; spentCents: number; now: number }): void {
+    if (!Number.isFinite(input.spentCents) || input.spentCents < 0) return;
+    this.sql.all(`INSERT OR IGNORE INTO reservation_reconciliation (id, spent_cents, recorded_at)
+      SELECT id, ?, ? FROM reservations WHERE id = ?`, input.spentCents, input.now, input.reservationID);
+  }
+
+  /** Settles the provable part of a request from before reservations had their own identity. */
+  settleLegacy(input: {
     installID: string; cents: number; now: number; live?: boolean; inFlight?: string; slot?: string;
-    returnedResponse?: { idHash: string; returnedAt: number; generation: number };
+    returnedResponse?: ReturnedResponse & { generation: number };
   }): void {
-    if (input.inFlight !== undefined) this.sql.all("DELETE FROM in_flight WHERE id = ?", input.inFlight);
-    if (input.slot !== undefined) this.sql.all("DELETE FROM live_open WHERE slot = ? AND session_id IS NULL", input.slot);
+    if (input.slot !== undefined) return this.settle({ slot: input.slot });
+    if (input.inFlight === undefined) return;
+    const old = this.sql.all<{ started_at: number }>(
+      "DELETE FROM in_flight WHERE id = ? AND install_id = ? RETURNING started_at", input.inFlight, input.installID)[0];
+    if (!old) return;
     const response = input.returnedResponse;
-    if (response && response.generation === this.comparisonGeneration(input.installID)) {
+    if (response) this.recordReturnedResponse(input.installID, response, response.generation);
+    this.addSpend({ own: this.spendScope(input.installID), anonymous: false }, input.cents, old.started_at, input.live ?? false);
+  }
+
+  charge(input: { installID: string; cents: number; now: number }): void {
+    this.addSpend(this.budgetScope(input.installID, this.subject(input.installID, input.now)), input.cents, input.now, false);
+  }
+
+  private recordReturnedResponse(installID: string, response: ReturnedResponse | undefined, generation: number): void {
+    if (response && generation === this.comparisonGeneration(installID)) {
       this.pruneResponseComparisons(response.returnedAt);
       this.sql.all("INSERT OR REPLACE INTO response_comparisons (install_id, id_hash, returned_at) VALUES (?, ?, ?)",
-        input.installID, response.idHash, response.returnedAt);
+        installID, response.idHash, response.returnedAt);
       this.sql.all(`DELETE FROM response_comparisons WHERE rowid IN (
         SELECT rowid FROM response_comparisons WHERE install_id = ? ORDER BY returned_at DESC, rowid DESC LIMIT -1 OFFSET ?
-      )`, input.installID, COMPARISON_LIMIT);
+      )`, installID, COMPARISON_LIMIT);
     }
-    if (!Number.isFinite(input.cents) || input.cents === 0) return;
-    const day = utcDay(input.now);
-    const { account, tier } = this.subject(input.installID, input.now);
-    const mine = [this.spendScope(input.installID), ...(account === undefined ? [] : [account])];
-    const pooled = this.pool(tier) === "anonymous" ? [ANONYMOUS_POOL] : [];
-    for (const scope of [...mine.map((scope) => (input.live ? `live:${scope}` : scope)), "global", ...pooled]) {
+  }
+
+  private adjustReservation(budget: BudgetScope, cents: number, admittedAt: number, live: boolean): void {
+    if (!Number.isFinite(cents) || cents === 0) return;
+    this.addSpend(budget, cents, admittedAt, live);
+    const scope = budget.account ?? budget.own;
+    this.sql.all(`UPDATE install_trials SET base_cents = base_cents + ?
+      WHERE install_id = ? AND started_at >= ? AND started_at < ? AND started_at IS NOT ?`,
+      cents, scope, admittedAt, (Math.floor(admittedAt / DAY) + 1) * DAY, budget.trial?.startedAt ?? null);
+  }
+
+  private addSpend(budget: Pick<BudgetScope, "own" | "account" | "anonymous">, cents: number, now: number, live: boolean): void {
+    if (!Number.isFinite(cents) || cents === 0) return;
+    const day = utcDay(now);
+    const mine = [budget.own, ...(budget.account === undefined ? [] : [budget.account])];
+    for (const scope of [...mine.map((scope) => (live ? `live:${scope}` : scope)), "global", ...(budget.anonymous ? [ANONYMOUS_POOL] : [])]) {
       this.sql.all(
         "INSERT INTO spend (scope, day, cents) VALUES (?, ?, ?) ON CONFLICT (scope, day) DO UPDATE SET cents = cents + excluded.cents",
-        scope, day, input.cents);
+        scope, day, cents);
     }
   }
 
   pruneResponseComparisons(now: number): void {
     this.sql.all("DELETE FROM response_comparisons WHERE returned_at <= ?", now - COMPARISON_EXPIRY);
+  }
+
+  pruneReservations(now: number): void {
+    this.sql.all(`DELETE FROM reservations WHERE admitted_at <= ? AND NOT EXISTS
+      (SELECT 1 FROM reservation_reconciliation WHERE id = reservations.id)`, now - RESERVATION_EXPIRY);
   }
 
   private comparisonGeneration(installID: string): number {
@@ -1199,9 +1387,9 @@ export class Ledger {
 
 /** How the app reaches a Ledger: a Durable Object stub in production, a local one in tests. */
 export type LedgerClient = {
-  [K in "register" | "registerSignedIn" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "checkHostedAccess" | "setTier" | "installState" | "addTopup" | "addLiveUsage" | "liveStatus"
+  [K in "register" | "registerSignedIn" | "admit" | "settle" | "noteUnresolvedSettlement" | "setPaused" | "setRevoked" | "usage" | "lookup" | "checkHostedAccess" | "setTier" | "installState" | "addTopup" | "addLiveUsage" | "liveStatus"
     | "linkAccount" | "unlinkAccount" | "account" | "setAccountTier"
-    | "countCrashReport" | "countSpeaksFirst" | "noteWebhookFailure" | "dueAlerts" | "pruneResponseComparisons"
+    | "countCrashReport" | "countSpeaksFirst" | "noteWebhookFailure" | "dueAlerts" | "pruneResponseComparisons" | "pruneReservations"
     | "openLiveSession" | "endLiveSession" | "linkBillingInstall" | "billingCustomer" | "bindBillingCustomer"
     | "seenBillingEvent" | "billingState" | "billingManaged" | "billingSnapshot" | "recordBillingEvent"]:
     (...args: Parameters<Ledger[K]>) => Promise<ReturnType<Ledger[K]>>;

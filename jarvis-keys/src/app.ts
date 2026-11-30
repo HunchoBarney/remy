@@ -1,16 +1,25 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
-import { CACHE_WRITE_MULTIPLIERS, RESPONSES_BOUNDS, SERVICE_TIER_MULTIPLIERS, serviceTierMultiplier, type Config } from "./config.ts";
+import { CACHE_WRITE_MULTIPLIERS, RESPONSES_BOUNDS, SERVICE_TIER_MULTIPLIERS, responsesContextPrice, serviceTierMultiplier, type Config } from "./config.ts";
 import { billingUnavailable } from "./billing.ts";
-import type { Denial, LedgerClient, Route } from "./ledger.ts";
+import type { BudgetScope, Denial, LedgerClient, Route } from "./ledger.ts";
 import { PAUSED } from "./ledger.ts";
+
+export interface MeteredSession {
+  sessionID: string;
+  installID: string;
+  maxSeconds?: number;
+  budget?: BudgetScope;
+}
 
 export interface Deps {
   config: Config;
   ledger: LedgerClient;
+  settle?: LedgerClient["settle"];
+  noteUnresolvedSettlement?: LedgerClient["noteUnresolvedSettlement"];
   upstream: (url: string, init: RequestInit) => Promise<Response>;
   clientIP: (c: Context) => string | undefined;
-  /** Starts metering a created Live session, without delaying the reply. */
-  startMeter: (session: { sessionID: string; installID: string; maxSeconds?: number }) => void;
+  /** Durably enrolls a created Live session without waiting for its sideband. */
+  startMeter: (session: MeteredSession) => Promise<void>;
   /** Where crash reports go: the R2 bucket, absent until it is bound. */
   crashReports?: CrashStore;
   /** Cloudflare's rate limiter, keyed by the caller's network; absent means no per-IP limit. */
@@ -41,8 +50,8 @@ const APP_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/;
 
 type Env = {
   Variables: {
-    installID: string; spentCents: number; liveSlot: string;
-    responsesBody: Record<string, unknown> & { model: string };
+    installID: string; spentCents: number; liveSlot: { id: string; budget: BudgetScope };
+    responses: { request: Record<string, unknown> & { model: string }; reservedMultiplier: number };
     returnedResponse: { idHash: string; returnedAt: number };
   };
 };
@@ -157,13 +166,51 @@ function newToken(): string {
   return "jv1_" + btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-async function readJSON(c: Context, maxBytes: number): Promise<{ denial: Denial } | { value: Record<string, unknown> }> {
+async function readJSON(c: Context, maxBytes: number, optional = false): Promise<{ denial: Denial } | { value: Record<string, unknown> }> {
   const tooLarge = { denial: { status: 413, code: "too_large", message: "The request is too large." } };
   if (Number(c.req.header("content-length") ?? 0) > maxBytes) return tooLarge;
-  const bytes = await c.req.arrayBuffer();
-  if (bytes.byteLength > maxBytes) return tooLarge;
+  if (!optional) {
+    const bytes = await c.req.arrayBuffer();
+    return bytes.byteLength > maxBytes ? tooLarge : parseJSONObject(new TextDecoder().decode(bytes));
+  }
+  const reader = c.req.raw.body?.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let size = 0;
+  if (reader) {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) {
+          void reader.cancel().catch(() => {});
+          return tooLarge;
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  return size === 0 ? { value: {} } : parseJSONObject(text);
+}
+
+async function retryBookkeeping(run: () => Promise<unknown>): Promise<boolean> {
+  for (const delay of [0, 25, 100]) {
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    try {
+      await run();
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
+function parseJSONObject(text: string): { denial: Denial } | { value: Record<string, unknown> } {
   try {
-    const value = JSON.parse(new TextDecoder().decode(bytes));
+    const value = JSON.parse(text);
     if (value && typeof value === "object" && !Array.isArray(value)) return { value };
   } catch {}
   return { denial: { status: 400, code: "bad_request", message: "The request body must be a JSON object." } };
@@ -360,14 +407,10 @@ export function createApp(deps: Deps) {
 
   /** `{ device? }` → `{ installID, token }`. Apps before the device id send no body. */
   app.post("/v1/installs", async (c) => {
-    let device: string | undefined;
-    if ((await c.req.raw.clone().arrayBuffer()).byteLength > 0) {
-      const parsed = await readJSON(c, 1024);
-      if ("denial" in parsed) return fail(c, parsed.denial);
-      const key = await deviceKey(parsed.value.device);
-      if (typeof key === "object") return fail(c, key);
-      device = key;
-    }
+    const parsed = await readJSON(c, 1024, true);
+    if ("denial" in parsed) return fail(c, parsed.denial);
+    const device = await deviceKey(parsed.value.device);
+    if (typeof device === "object") return fail(c, device);
     const token = newToken();
     const installID = crypto.randomUUID();
     const denial = await ledger.register({
@@ -624,27 +667,35 @@ export function createApp(deps: Deps) {
     const { reserveCents, comparisonHash } = prepared;
     const admittedAt = now();
     const live = route === "live" && config.metering.enabled;
-    const inFlight = route === "responses" ? crypto.randomUUID() : undefined;
+    const id = crypto.randomUUID();
+    const inFlight = route === "responses" ? id : undefined;
     const slot = live
-      ? { id: crypto.randomUUID(), perInstall: config.metering.sessionsPerInstall, global: config.metering.sessionsGlobal }
+      ? { id, perInstall: config.metering.sessionsPerInstall, global: config.metering.sessionsGlobal }
       : undefined;
     const result = await ledger.admit({
       tokenHash, route, reserveCents, limits: config.limits, now: admittedAt, live, inFlight, slot, comparisonHash,
+      reservationID: slot ? undefined : id,
     });
     if ("status" in result) return fail(c, result);
     c.set("installID", result.installID);
     c.set("spentCents", 0);
-    if (slot) c.set("liveSlot", slot.id);
+    if (slot) c.set("liveSlot", { id: slot.id, budget: result.budget });
     const settled = (async () => {
       try {
         await next();
       } finally {
-        const returnedResponse = c.get("returnedResponse");
-        await ledger.charge({
-          installID: result.installID, cents: c.get("spentCents") - reserveCents, now: admittedAt, live, inFlight, slot: slot?.id,
-          returnedResponse: returnedResponse && result.comparisonGeneration !== undefined
-            ? { ...returnedResponse, generation: result.comparisonGeneration } : undefined,
-        });
+        const spentCents = c.get("spentCents");
+        const settlement = slot ? { slot: slot.id } : { reservationID: id, spentCents, returnedResponse: c.get("returnedResponse") };
+        if (!(await retryBookkeeping(() => deps.settle ? deps.settle(settlement) : ledger.settle(settlement)))) {
+          console.warn(JSON.stringify({ event: "reservation_settlement_unresolved", route, reservationID: id, spentCents }));
+          if (!slot) {
+            const record = { reservationID: id, spentCents, now: now() };
+            try {
+              if (deps.noteUnresolvedSettlement) await deps.noteUnresolvedSettlement(record);
+              else await ledger.noteUnresolvedSettlement(record);
+            } catch {}
+          }
+        }
       }
     })();
     deps.waitUntil?.(settled.catch(() => {}));
@@ -747,10 +798,15 @@ export function createApp(deps: Deps) {
       return fail(c, { status: 502, code: "upstream_error", message: "The model provider returned no SDP answer." });
     }
     if (config.metering.enabled) {
-      await ledger.openLiveSession({ slot: c.get("liveSlot"), sessionID });
-      deps.startMeter({
-        sessionID, installID: c.get("installID"), ...(speaksFirst ? { maxSeconds: config.metering.speaksFirstMaxSeconds } : {}),
-      });
+      const { id, budget } = c.get("liveSlot");
+      await ledger.openLiveSession({ slot: id, sessionID });
+      const meter = {
+        sessionID, installID: c.get("installID"), budget, ...(speaksFirst ? { maxSeconds: config.metering.speaksFirstMaxSeconds } : {}),
+      };
+      if (!(await retryBookkeeping(() => deps.startMeter(meter)))) {
+        console.warn(JSON.stringify({ event: "live_meter_enrollment_unresolved", slot: id }));
+        return fail(c, { status: 503, code: "service_busy", message: "Remy couldn't start metering the Live session. Try again shortly." });
+      }
     }
     c.set("spentCents", liveReserve);
     return c.body(text, 201, { "content-type": "application/json" });
@@ -761,15 +817,16 @@ export function createApp(deps: Deps) {
 
   /**
    * Responses calls reserve their worst case at their requested
-   * `service_tier`'s multiple of the model's Standard price: every input
+   * `service_tier`'s multiple of the model's Standard price (the highest
+   * known tier for auto, explicit Standard when omitted): every input
    * token the body can be billed for (see `inputTokens`) as a cache write,
    * at the 12-hour rate when the request can write one and the 30-minute
    * rate otherwise (both above the plain input price), the capped
    * `max_output_tokens`, and with web search, each search's fee, its content
-   * and another pass over the input. Never less than RESPONSES_RESERVE_CENTS
-   * at that multiple. They pay the multiple of the tier OpenAI reports
-   * serving, which a project default or a downgrade can change. The body is
-   * read once, here, and kept for the route.
+   * and another pass over the input. The total possible input determines the
+   * context price, then settlement uses OpenAI's reported input and tier.
+   * The hold is never less than RESPONSES_RESERVE_CENTS at its tier multiple.
+   * The body and reserve multiplier are kept for the route.
    */
   const prepareResponses = async (c: Context<Env>) => {
     const parsed = await readJSON(c, config.maxResponsesBytes);
@@ -782,22 +839,27 @@ export function createApp(deps: Deps) {
     const refused = refusedResponsesField(request);
     if (refused) return { status: 400, code: "field_not_allowed", message: refused };
     const comparisonID = (request.prompt_cache_options as { comparison_response_id?: string } | undefined)?.comparison_response_id;
-    const multiplier = serviceTierMultiplier(request.service_tier, now()) ?? 1;
-    const floor = config.prices.responsesReserveCents * multiplier;
-    const price = config.prices.responses[model];
+    const serviceTier = request.service_tier ?? "default";
+    const reservedAt = now();
+    const reservedMultiplier = serviceTier === "auto"
+      ? Math.max(...Object.keys(SERVICE_TIER_MULTIPLIERS).map((tier) => serviceTierMultiplier(tier, reservedAt) ?? 1))
+      : serviceTierMultiplier(serviceTier, reservedAt) ?? 1;
+    const floor = config.prices.responsesReserveCents * reservedMultiplier;
     const searches = searchesWeb(request) ? RESPONSES_BOUNDS.webSearchCalls : 0;
     const bytes = (await c.req.arrayBuffer()).byteLength;
     const pass = Math.min(inputTokens(request.input, bytes) + searches * RESPONSES_BOUNDS.webSearchContentTokens,
       RESPONSES_BOUNDS.maxInputTokens);
+    const billableInput = (searches + 1) * pass;
+    const price = responsesContextPrice(model, config.prices.responses[model], billableInput);
     const write = CACHE_WRITE_MULTIPLIERS[writesLongCache(request) ? "12h" : "30m"];
-    const worst = multiplier * ((searches + 1) * pass * price.input * write + outputTokens(request) * price.output) / 1e6
+    const worst = reservedMultiplier * (billableInput * price.input * write + outputTokens(request) * price.output) / 1e6
       + searches * config.prices.webSearchCallCents;
-    c.set("responsesBody", { ...request, model });
+    c.set("responses", { request: { ...request, model, service_tier: serviceTier }, reservedMultiplier });
     return { reserveCents: Math.max(floor, worst), comparisonHash: comparisonID === undefined ? undefined : await sha256Hex(comparisonID) };
   };
 
   app.post("/v1/responses", admitted("responses", prepareResponses), async (c) => {
-    const request = c.get("responsesBody");
+    const { request, reservedMultiplier } = c.get("responses");
     request.store = false;
     delete request.user;
     request.safety_identifier = await sha256Hex(c.get("installID"));
@@ -840,9 +902,15 @@ export function createApp(deps: Deps) {
     const unsplitRate = CACHE_WRITE_MULTIPLIERS[writesLongCache(request) ? "12h" : "30m"];
     const writes = long * CACHE_WRITE_MULTIPLIERS["12h"] + short * CACHE_WRITE_MULTIPLIERS["30m"] + unsplit * unsplitRate;
     const output = usage ? tokens(usage.output_tokens) : (request.max_output_tokens as number);
-    const price = config.prices.responses[request.model];
-    const tier = typeof served === "string" && Object.hasOwn(SERVICE_TIER_MULTIPLIERS, served) ? served : request.service_tier;
-    const multiplier = serviceTierMultiplier(tier, now()) ?? 1;
+    const price = responsesContextPrice(request.model, config.prices.responses[request.model], input);
+    const servedTier = typeof served === "string" && Object.hasOwn(SERVICE_TIER_MULTIPLIERS, served) ? served : undefined;
+    const multiplier = serviceTierMultiplier(servedTier ?? request.service_tier, now()) ?? 1;
+    if (servedTier !== undefined && multiplier > reservedMultiplier) {
+      console.warn(JSON.stringify({
+        event: "tier_mismatch", requested_tier: request.service_tier, served_tier: servedTier,
+        reserved_multiplier: reservedMultiplier, served_multiplier: multiplier,
+      }));
+    }
     c.set("spentCents", multiplier * ((left + writes) * price.input + cached * price.cachedInput + output * price.output) / 1e6
       + searches * config.prices.webSearchCallCents);
     if (typeof id === "string" && RESPONSE_ID.test(id)) {

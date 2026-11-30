@@ -44,6 +44,7 @@ def test_a_spoken_command_never_skips_the_tap():
             await brain.until(lambda: node.state == "connected")
             assert node.request("req1", "run git status in the terminal")
             assert (await brain.until(lambda: brain.messages("request")))[0]["via"] == "voice"
+            node.toolbox._typed[TERMINAL.hwnd] = "git status"
             pressed = await brain.run_call("computer", {"action": {"type": "keypress", "keys": ["enter"]}}, run="req1")
             typed = await brain.run_call("computer", {"action": {"type": "type", "text": "git status\n"}}, run="req1")
             assert not pressed["ok"] and not typed["ok"] and len(surface.asked) == 2

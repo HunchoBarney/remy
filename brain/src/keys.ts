@@ -233,8 +233,10 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
     if (parsed) {
       if (light) model = String(parsed.model = light);
       const chosen = light ? undefined : admitted ? admitted.tier : tier;
-      if (chosen && (asked === undefined || asked === chosen)) parsed.service_tier = chosen;
-      if (stats && parsed.service_tier) stats.tiered++;
+      if (chosen && (asked === undefined || asked === chosen)) {
+        parsed.service_tier = chosen;
+        if (stats) stats.tiered++;
+      } else parsed.service_tier = "default";
       if (cache?.arm && cache.family === "agent" && model === GUIDE_AB_MODEL && markGuide(parsed, cache.arm)) trial = cache.arm;
     }
     const observed = cache && parsed && cacheModel.test(model) ? cache : undefined;

@@ -126,10 +126,11 @@ class WebRTCTransport:
             self._closed = True
             self._messages.put_nowait(None)
 
-    def close(self) -> None:
+    def close(self) -> asyncio.Task | None:
         pc, self._pc, self._channel = self._pc, None, None
         for task in self._tasks:
             task.cancel()
         self._finish()
         if pc is not None:
-            asyncio.ensure_future(pc.close())
+            return asyncio.ensure_future(pc.close())
+        return None

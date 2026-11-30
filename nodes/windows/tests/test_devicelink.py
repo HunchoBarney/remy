@@ -13,7 +13,7 @@ from test_protocol import session
 
 from remy_windows import account, devicekey, devicelink
 from remy_windows.devicekey import DeviceKey
-from remy_windows.node import JOIN_UNCHECKABLE, LINK_ERRORS, LINK_FAILED
+from remy_windows.node import LINK_ERRORS, LINK_FAILED
 from remy_windows.token import sha256_hex
 
 TOKEN = "jv1_" + "B" * 43
@@ -263,10 +263,9 @@ def test_a_join_without_a_fingerprint_to_compare_is_ignored_without_a_prompt(sho
     async def body():
         async with session("yes") as (brain, _, surface, _):
             await brain.send(join_message(fingerprint=shown))
-            await brain.until(lambda: surface.notices)
             await brain.run_call("list_windows")
             assert not brain.messages("devices.join.answer")
-            assert surface.joins == [] and JOIN_UNCHECKABLE in surface.notices
+            assert surface.joins == [] and surface.notices == [] and surface.link_recoveries == []
     run(body())
 
 

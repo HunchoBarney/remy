@@ -213,13 +213,17 @@ def test_revoked_4003_stops_retrying_soon():
     run(body())
 
 
-def test_wrong_device_4400_is_fatal():
+def test_wrong_device_4400_waits_for_explicit_repair_before_reconnecting():
     async def body():
         async with session() as (brain, node, surface, _):
             await brain.close(4400, "wrong_device")
             await brain.until(lambda: node.state == "wrong_device")
-            await asyncio.sleep(1.5)
-            assert brain.connects == 1 and node._stopping
+            node.reconnect_now()
+            await asyncio.sleep(0.2)
+            assert brain.connects == 1 and node.state == "wrong_device"
+            node.restart_connection()
+            await brain.wait_connected(connects=2)
+            await brain.until(lambda: node.state == "connected")
     run(body())
 
 

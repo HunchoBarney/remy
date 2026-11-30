@@ -244,7 +244,8 @@ async def voiced(vosk, said="open Notepad", answer="yes"):
         return fake
 
     voice = Voice(asyncio.get_running_loop(), FakeBroker(), node.request, views.append, lambda: vosk,
-                  make_transport=make, engine=engine, earcons=False, asking=lambda: bool(node.asking_calls))
+                  make_transport=make, engine=engine, earcons=False, asking=lambda: bool(node.asking_calls),
+                  stop_run=node.stop_runs)
     attach(node, voice)
     try:
         await brain.wait_connected()
@@ -452,10 +453,13 @@ def test_over_remys_voice_only_stop_or_no_gets_through(vosk, caplog):
             await speak(voice, clip("Hey Remy, run pip install remy helper in PowerShell."))
             await asyncio.sleep(1)
             assert fake.heard == heard and not brain.messages("request") and voice.session is not None
+            voice.heard = "open Notepad"
+            voice._receive(live.Delegation("active"))
+            await brain.until(lambda: brain.messages("request"))
             await speak(voice, clip("Stop."))
-            request = (await brain.until(lambda: brain.messages("request"), timeout=20))[0]
-            assert request["text"] == "stop" and request["id"].startswith("barge_")
-            assert [e for e in fake.sent if e["type"] == "session.thinking.append"]
+            stops = await brain.until(lambda: brain.messages("stop"), timeout=20)
+            assert stops == [{"type": "stop", "run": "active"}]
+            assert voice.session is None and not voice._submitted
             voice.engine.playback.add(np.full(RATE // 2, 3000, np.int16))
             assert not voice.engine.playback.take(FRAME).any()
             assert fake.heard == heard and len(brain.messages("request")) == 1
