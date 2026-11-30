@@ -301,7 +301,7 @@ test("the Home window's app list says which apps work, need a sign-in, or failed
   await apps.disconnect("slack");
   assert.deepEqual(calls.filter((call) => call.method === "DELETE").map((call) => call.path), ["/connected_accounts/ca3"]);
   assert.deepEqual(await apps.connect("notion"), { app: { slug: "notion", name: "Notion" }, url: "https://connect.composio.dev/link/lk" });
-  assert.deepEqual(calls.find((call) => call.path.endsWith("/link"))?.body, { toolkit: "notion", callback_url: "https://brain/v1/apps/connected?home=owner&key=k" });
+  assert.deepEqual(calls.find((call) => call.path.endsWith("/link"))?.body, { toolkit: "notion", callback_url: "https://brain/v1/apps/connected?home=owner&key=k&app=notion" });
   assert.deepEqual(await apps.execute("GMAIL_FETCH_EMAILS", {}), { messages: [] });
 });
 
@@ -3639,6 +3639,127 @@ function homeReadProvider(read: (tool: string, args: Record<string, unknown>, ac
   }) as typeof fetch;
   return { calls, removeGmail: (id: string) => { removedMailboxes.add(id); }, selectCalendar: (id: string) => { defaultCalendar = id; }, restore: () => { globalThis.fetch = original; } };
 }
+
+test("KAR-432: read flight confirmations enter the scoped mail intake without becoming replies", async () => {
+  const now = Date.now();
+  const feed = new Feed(memorySql(), () => {}, () => now);
+  const message = (id: string, threadId: string, age: number, labelIds: string[]) => ({
+    messageId: id, threadId, labelIds, sender: "Airline <trips@example.test>",
+    subject: "Fixture flight", messageText: "Your flight is confirmed.",
+    messageTimestamp: new Date(now - age).toISOString(),
+    payload: { headers: [{ name: "From", value: "Airline <trips@example.test>" }] },
+  });
+  const flight = message("flight", "trip", DAY, ["INBOX", "CATEGORY_UPDATES"]);
+  const unread = message("question", "question-thread", HOUR, ["INBOX", "UNREAD"]);
+  const run = async (tool: string, args: Record<string, unknown>) => {
+    assert.equal(tool, "GMAIL_FETCH_EMAILS");
+    const query = String(args.query);
+    if (query.includes("is:unread")) return { messages: [unread] };
+    return { messages: [
+      unread, message("older-flight", "trip", 2 * DAY, ["INBOX"]),
+      message("promo", "promo-thread", HOUR, ["CATEGORY_PROMOTIONS"]),
+      message("old", "old-thread", 4 * DAY, ["INBOX"]),
+      ...(query.includes("category:updates") ? [flight] : []),
+    ] };
+  };
+  const gmail = [{ key: accountKey("fixture"), account: "fixture", multi: false, run }];
+  const { items } = await feed.get(["gmail"], run, undefined, "UTC", true, undefined, gmail);
+  assert.deepEqual(items.map(({ id, kind }) => [id.split(":").at(-1), kind]), [["question", "reply"]]);
+  assert.deepEqual(feed.newMail(gmail).map(({ id, canReply, account }) => [id.split(":").at(-1), canReply, account]),
+    [["question", true, "fixture"], ["flight", false, "fixture"]]);
+});
+
+test("KAR-432: Gmail reconnect pushes one sourced flight offer to a capable Home", async (t) => {
+  const now = Date.now();
+  const { instance, ws: stale, connect, stored, work } = home();
+  const { ws, sent } = connect();
+  const legacy = connect();
+  stale.serializeAttachment({ home: "owner", suggestions: true });
+  stale.send = (message) => { if (JSON.parse(message).type === "suggestions") throw new TypeError("Closed while reading"); };
+  legacy.ws.serializeAttachment({ home: "owner", suggestions: true });
+  const inside = instance as any;
+  let connected = true;
+  inside.apps = async () => ({ list: async () => [{ slug: "gmail", name: "Gmail", status: connected ? "connected" : "needs_auth" }] });
+  stored.set("appsKey", "fixture-key");
+  const gmail = [{ key: accountKey("fixture-flight-account"), account: "fixture-flight-account", multi: false, run: async (_tool: string, args: Record<string, unknown>) => ({
+    messages: String(args.query).includes("is:unread") ? [] : [{
+      messageId: "flight", threadId: "trip", labelIds: ["INBOX"],
+      sender: "Airline <trips@example.test>", subject: "Fixture flight", messageText: "Your flight is confirmed.",
+      messageTimestamp: new Date(now - DAY).toISOString(),
+    }],
+  }) }];
+  let classified = 0;
+  inside.cloudReads = async () => ({ feedApps: ["gmail"], gmail, run: gmail[0].run });
+  inside.checkMail = async (_home: string, at: number) => inside.mail.check(inside.feed.newMail(gmail), at, async (items: IncomingMail[]) => {
+    classified++;
+    assert.deepEqual(items.map(({ subject, canReply }) => [subject, canReply]), [["Fixture flight", false]]);
+    return [{ intent: "travel", actions: ["calendar"], reply_expected: false, summary: "Flight confirmed." }];
+  });
+  t.mock.method(console, "warn", () => {});
+  const drain = async () => { while (work.length) await Promise.all(work.splice(0)); };
+  ws.serializeAttachment({ home: "owner", timeZone: "UTC", suggestions: true, install: "fixture-install" });
+  await instance.appsConnected("fixture-key", "gmail");
+  await drain();
+  assert.equal(classified, 0, "requires mail.actions.v1");
+  ws.serializeAttachment({ ...ws.deserializeAttachment() as object, mailActions: true });
+  await instance.appsConnected("wrong", "gmail");
+  await instance.appsConnected("fixture-key", "notion");
+  connected = false;
+  await instance.appsConnected("fixture-key", "gmail");
+  await drain();
+  assert.equal(classified, 0, "requires a valid Gmail callback and active account");
+
+  connected = true;
+  await instance.appsConnected("fixture-key", "gmail");
+  await drain();
+  const offers = sent.filter((frame) => frame.type === "suggestions").flatMap((frame) => frame.suggestions);
+  assert.equal(classified, 1);
+  assert.equal(offers.length, 1);
+  assert.equal(offers[0].title, "Fixture flight");
+  assert.deepEqual(offers[0].mail_actions.map(({ kind }: { kind: string }) => kind), ["calendar"]);
+  assert.equal(offers[0].source[0].url, "https://mail.google.com/mail/u/0/#all/trip");
+  assert.equal(legacy.sent.filter((frame) => frame.type === "suggestions").flatMap((frame) => frame.suggestions).length, 0);
+  assert.ok(sent.some((frame) => frame.type === "feed"));
+});
+
+for (const inFlight of ["mail refresh", "feed read"]) test(`KAR-432: Gmail reconnect refreshes again after an in-flight ${inFlight}`, async () => {
+  const { instance, ws, stored, work } = home();
+  const inside = instance as any;
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let signedIn = false;
+  let waitingReads = 0;
+  ws.serializeAttachment({ home: "owner", suggestions: true, install: "fixture-install", mailActions: true });
+  stored.set("appsKey", "fixture-key");
+  inside.apps = async () => ({ list: async () => [{ slug: "gmail", status: "connected" }] });
+  const run = async (tool: string, args: Record<string, unknown>) => {
+    if (tool !== "GMAIL_FETCH_EMAILS" || !String(args.query).startsWith("newer_than:14d")) return { messages: [] };
+    waitingReads++;
+    if (!signedIn) {
+      started.resolve();
+      await release.promise;
+      return { messages: [] };
+    }
+    return { messages: [{
+      messageId: "flight", threadId: "trip", labelIds: ["CATEGORY_UPDATES"],
+      sender: "Airline <trips@example.test>", subject: "Fixture flight", messageTimestamp: new Date(Date.now() - DAY).toISOString(),
+    }] };
+  };
+  const gmail = [{ key: accountKey("fixture"), account: "fixture", multi: false, run }];
+  inside.cloudReads = async () => ({ gmail, run });
+  inside.checkMail = async () => [];
+  const previous = inFlight === "mail refresh"
+    ? inside.refreshMail("owner", "UTC", ws)
+    : inside.feed.get(["gmail"], run, undefined, "UTC", true, undefined, gmail);
+  await started.promise;
+  signedIn = true;
+  await instance.appsConnected("fixture-key", "gmail");
+  release.resolve();
+  await previous;
+  while (work.length) await Promise.all(work.splice(0));
+  assert.equal(waitingReads, 2);
+  assert.deepEqual(inside.feed.newMail(gmail).map(({ subject }: IncomingMail) => subject), ["Fixture flight"]);
+});
 
 test("Home reads both active Gmail accounts independently of the default session and uses the verified default Calendar", async () => {
   const now = Date.now();
