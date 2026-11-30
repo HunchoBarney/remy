@@ -796,19 +796,30 @@ describe("Responses proxy", () => {
     expect(held).toBeCloseTo(expected, 6);
   });
 
-  it("logs and settles search overshoot in full and refuses the next call if the cap is crossed", async () => {
+  it.each([
+    { scenario: "aggregate input crossing 272k", prior: 175, input: 300_000, output: 4_000, searches: 3, charge: 129 },
+    { scenario: "a large usage report", prior: 0, input: 750_000, output: 1_000, searches: 1, charge: 302.5 },
+  ])("logs and settles search overshoot in full for $scenario, then refuses new calls", async ({ prior, input, output, searches, charge }) => {
     const h = harness({ INSTALL_DAILY_CENTS: "300" });
     const { token } = await h.signedIn();
+    if (prior) {
+      expect(h.local.admit({ tokenHash: hashed(token), route: "jev", reserveCents: prior, limits: h.config.limits, now: h.now() }))
+        .not.toHaveProperty("status");
+    }
     const request = { ...sol, instructions: "", max_output_tokens: 4_000, tools: [{ type: "web_search" }] };
     request.instructions = "x".repeat(40_000 - Buffer.byteLength(JSON.stringify(request)));
-    h.setReply(() => Response.json({
-      output: [{ type: "web_search_call" }], usage: { input_tokens: 750_000, output_tokens: 1_000 },
-    }));
+    h.setReply(() => {
+      expect(h.local.usage(h.now()).globalCents).toBe(prior + 99);
+      return Response.json({
+        output: Array.from({ length: searches }, () => ({ type: "web_search_call" })),
+        usage: { input_tokens: input, output_tokens: output },
+      });
+    });
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
-      expect(h.local.usage(h.now()).globalCents).toBe(302.5);
-      expect(warning).toHaveBeenCalledWith(JSON.stringify({ event: "responses_reserve_overshoot", reserveCents: 99, spentCents: 302.5 }));
+      expect(h.local.usage(h.now()).globalCents).toBe(prior + charge);
+      expect(warning).toHaveBeenCalledWith(JSON.stringify({ event: "responses_reserve_overshoot", reserveCents: 99, spentCents: charge }));
       const next = await h.request("/v1/responses", { token, body: sol });
       expect(next.status).toBe(429);
       expect((await body(next)).error.code).toBe("daily_limit");
@@ -1467,7 +1478,7 @@ describe("reservations", () => {
   };
   const screenshots = (urls: string[]) => [{ role: "user", content: urls.map((image_url) => ({ type: "input_image", image_url, detail: "original" })) }];
 
-  it("reserves each Responses call's worst case, so 8 installs x 7 concurrent Ultrafast calls can't pass the global cap (C-01)", async () => {
+  it("uses estimated holds to admit only two of 56 concurrent Ultrafast calls under the global cap (C-01)", async () => {
     const h = harness({ INSTALL_DAILY_CENTS: "100000" });
     const release = gate(h, { input_tokens: 240_000, output_tokens: 4_000 }, "ultrafast");
     const installs = [];
@@ -1484,7 +1495,7 @@ describe("reservations", () => {
     expect(globalCents).toBeLessThanOrEqual(500);
   });
 
-  it("refuses a call whose worst case alone passes the install's cap, before calling upstream", async () => {
+  it("refuses a call whose estimated hold alone passes the install's cap, before calling upstream", async () => {
     const h = harness({ INSTALL_DAILY_CENTS: "200" });
     const { token } = await h.signedIn();
     h.setReply(() => Response.json({ output: [], usage: { input_tokens: 1_000, output_tokens: 100 } }));

@@ -89,7 +89,7 @@ export const ULTRAFAST_RISE = { at: Date.parse("2027-03-01T08:00:00Z"), multipli
 export const CACHE_WRITE_MULTIPLIERS = { "30m": 1.25, "12h": 2.5 };
 
 /**
- * What bounds a Responses call's cost before OpenAI answers, from OpenAI's
+ * Inputs to the Responses reserve estimate, from OpenAI's
  * model and vision docs (read 2026-11-27). The default models take at most
  * 922,000 input tokens. An image is billed by 32-pixel patches, at most
  * 30,000 an image, at 1.2 tokens a patch from GPT-5.2 on. Web search runs at

@@ -260,11 +260,10 @@ function tokens(value: unknown): number {
 }
 
 /**
- * The most input tokens a Responses request can be billed for in one pass.
- * A token is at least a byte of text, so the body's size bounds all but
- * images and files. An image counts by its PNG size in patches instead of
- * its base64, or as the patch limit when that size can't be read; a file can
- * expand past its bytes, so it counts as the whole context.
+ * Estimates the initial pass from the body's byte size and framing. An
+ * image counts by its PNG size in patches instead of its base64, or as the
+ * patch limit when that size can't be read. A file counts as the whole
+ * input window. This does not count provider-rendered input directly.
  */
 function inputTokens(input: unknown, bytes: number): number {
   const { maxInputTokens, overheadTokens } = RESPONSES_BOUNDS;
@@ -830,7 +829,7 @@ export function createApp(deps: Deps) {
     Math.min(tokens(request.max_output_tokens) || config.maxOutputTokens, config.maxOutputTokens);
 
   /**
-   * Responses calls reserve their worst case at their requested
+   * Responses calls reserve estimated costs at their requested
    * `service_tier`'s multiple of the model's Standard price (the highest
    * known tier for auto, explicit Standard when omitted): every input
    * token the body can be billed for (see `inputTokens`) as a cache write,
@@ -839,7 +838,9 @@ export function createApp(deps: Deps) {
    * `max_output_tokens`, and with web search, each allowed search's fee and
    * a follow-up pass carrying earlier results and up to the output budget.
    * Each pass selects its own context rate; the shared output budget uses the
-   * highest of those rates. Settlement uses OpenAI's reported input and tier.
+   * highest of those rates. Settlement uses OpenAI's reported total input
+   * and tier, so it can reach the long rate even if every estimated pass
+   * stayed below the cutoff.
    * The hold is never less than RESPONSES_RESERVE_CENTS at its tier multiple.
    * The body and reserve multiplier are kept for the route.
    */
@@ -876,11 +877,11 @@ export function createApp(deps: Deps) {
       outputRate = price.output;
     }
     const write = CACHE_WRITE_MULTIPLIERS[writesLongCache(request) ? "12h" : "30m"];
-    const worst = reservedMultiplier * (inputCost * write + output * outputRate) / 1e6
+    const estimatedCents = reservedMultiplier * (inputCost * write + output * outputRate) / 1e6
       + searches * config.prices.webSearchCallCents;
     if (searches) request.max_tool_calls = searches;
     c.set("responses", { request: { ...request, model, service_tier: serviceTier }, reservedMultiplier });
-    return { reserveCents: Math.max(floor, worst), comparisonHash: comparisonID === undefined ? undefined : await sha256Hex(comparisonID) };
+    return { reserveCents: Math.max(floor, estimatedCents), comparisonHash: comparisonID === undefined ? undefined : await sha256Hex(comparisonID) };
   };
 
   app.post("/v1/responses", admitted("responses", prepareResponses), async (c) => {

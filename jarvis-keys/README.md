@@ -370,14 +370,14 @@ output budget for earlier generated tokens. Each pass is capped at the
 Input is reserved at the applicable cache-write rate (1.25× or 2.5×), with
 one shared output budget and the flat fee per allowed search.
 
-The ordinary allowance remains 30,000 tokens per search. It covers a
-[published GPT-5 low-context sample](https://community.openai.com/t/chatgpt-5-api-with-all-options-set-to-low-very-high-token-count/1347529/3)
-that reported about 25,000 total input tokens after limiting the call to one
-search. That sample used an older model and is sizing evidence, not a limit
-on Sol. [OpenAI's web search guide](https://developers.openai.com/api/docs/guides/tools-web-search)
-doesn't publish a numeric default return budget. For `search_context_size:
-"high"` or `return_token_budget: "unlimited"`, reserve the documented
-128,000-token search window per search instead.
+Ordinary search keeps the existing 30,000-token allowance per search. A
+[single published GPT-5 low-context example](https://community.openai.com/t/chatgpt-5-api-with-all-options-set-to-low-very-high-token-count/1347529/3)
+reported about 25,000 total input tokens with the call limited to one
+search. That's a sizing reference from an older model, not a measurement of
+Sol's search content or a limit. For `search_context_size: "high"` or
+`return_token_budget: "unlimited"`, the estimate instead uses 128,000
+tokens per search, based on [OpenAI's documented search context window](https://developers.openai.com/api/docs/guides/tools-web-search#limitations).
+That window is not a documented cap on returned tokens per call.
 
 For `gpt-6.1-terra`, `gpt-6.2-sol`, and `gpt-6-luna`,
 `RESPONSES_CENTS_PER_MTOK` gives the short-context Standard rates.
@@ -387,11 +387,17 @@ doubles input and cache rates and multiplies output by 1.5 for the entire
 request. The hold uses the long-context input rate only for estimated passes
 above 272,000 and reserves output at the highest estimated pass rate.
 Settlement continues to price the full reported input and output at the
-rate determined by OpenAI's reported total input and served tier. Even if
-no estimated pass crosses 272,000, the reported total can. If the charge
-exceeds the hold, the gateway logs `responses_reserve_overshoot` and books
-the full amount. The next request is refused if its hold no longer fits the
-remaining budget.
+rate determined by OpenAI's reported total input and served tier. The hold
+is not an upper bound even if each search stays within its allowance: the
+reported total can cross 272,000 even when every individual pass is below
+it. If the charge exceeds the hold, the gateway logs
+`responses_reserve_overshoot` and books the full amount. After settlement,
+new calls are refused if their holds no longer fit the remaining budget.
+Calls already admitted can still settle above their holds, so excess can
+accumulate across them. Available hold budget and the in-flight limits
+(default four per install and 64 globally) constrain how many can be open
+at once. KAR-393 tracks a proven reserve bound; KAR-392 tracks concurrent
+overshoot exposure.
 
 ## Launch switches
 
