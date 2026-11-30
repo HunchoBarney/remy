@@ -22,15 +22,21 @@ test("local date offers require an unambiguous future date in the source", () =>
     "Payment is due Dec 20.", "Payment is due Nov 25, 2026.", "Payment is due Feb 31, 2027.",
     "Payment is due 2026-12-200.",
     "Payment is due Dec 20, 2026. Pay by Dec 22, 2026.", "Payment is due Dec 20, 2026. Already paid.",
+    "Payment is due Friday, Dec 20, 2026.", "Payment is due Dec 20, 2026 (Friday).", "Payment is due Dec 20, 2026 or Dec 22, 2026.",
+    "Payment is due Dec 20, 2026 through 22.",
   ]) assert.equal(localMailEvidence({ ...item, text }, NOW, "UTC"), undefined, text);
   assert.equal(localMailEvidence({ ...item, subject: "Hotel booking Dec 20, 2026", text: "Your booking is not confirmed." }, NOW, "UTC"), undefined);
   const invite = { ...item, subject: "Studio invitation" };
   assert.equal(localMailEvidence({ ...invite, text: "Please RSVP by Dec 20, 2026. The date is to be announced." }, NOW, "UTC"), undefined);
   assert.equal(localMailEvidence({ ...invite, text: "You’re invited Friday, Dec 11, 2026. Please RSVP by Dec 8, 2026." }, NOW, "UTC")?.due_at,
     "2026-12-11T00:00:00.000Z");
+  assert.equal(localMailEvidence({ ...invite, text: "You’re invited Thursday, Dec 11, 2026." }, NOW, "UTC"), undefined);
   const flight = { ...item, subject: "Flight confirmation", text: "Airline confirmed your outbound flight on Dec 20, 2026: 6:30 pm UTC." };
   assert.ok(localMailEvidence(flight, NOW, "UTC"));
   assert.equal(localMailEvidence({ ...flight, text: flight.text + " Outbound: Feb 31, 2027: 9:00 am UTC." }, NOW, "UTC"), undefined);
+  assert.equal(localMailEvidence({ ...flight, text: "Your hotel is confirmed. Outbound: Dec 20, 2026: 6:30 pm UTC." }, NOW, "UTC"), undefined);
+  assert.equal(localMailEvidence({ ...flight, text: "Airline confirmed your outbound flight on Friday, Dec 20, 2026: 6:30 pm UTC." }, NOW, "UTC"), undefined);
+  assert.equal(localMailEvidence({ ...flight, text: flight.text.replace("UTC.", "UTC or Dec 21, 2026.") }, NOW, "UTC"), undefined);
 });
 
 test("the 14-day mail read follows cursors after empty pages and reports a repeated cursor as partial", async () => {

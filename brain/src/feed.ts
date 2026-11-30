@@ -2,7 +2,7 @@ import { ComposioError } from "./apps.ts";
 import type { Sql } from "./memory.ts";
 import { type Extract, Promises, SAID } from "./promises.ts";
 import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailHomeNoise, gmailLabels, marketingAddress } from "./gmail-metadata.ts";
-import { scanHomeMail } from "./mail-scan.ts";
+import { MAIL_HISTORY_DAYS, scanHomeMail } from "./mail-scan.ts";
 import type { ScanRead } from "./bulk.ts";
 
 export function feedFailure(error: unknown): { error_class: string; status?: number } {
@@ -76,7 +76,7 @@ export interface IncomingMail {
   account?: string;
 }
 
-type AppRead = Kept[] | { items: Kept[]; incomplete?: true; mail?: IncomingMail[]; mailSent?: Record<string, number>; mailAnswered?: string[] };
+type AppRead = Kept[] | { items: Kept[]; incomplete?: true; mail?: IncomingMail[]; mailSent?: Record<string, number>; mailAnswered?: Record<string, number> };
 const readItems = (read: AppRead) => Array.isArray(read) ? read : read.items;
 const incompleteRead = (read: AppRead | undefined) => !read || (!Array.isArray(read) && read.incomplete === true);
 
@@ -780,7 +780,7 @@ export class Feed {
 
   gmailAnswered(id: string): boolean {
     const key = /^gmail:([a-f0-9]{64}):/.exec(id)?.[1];
-    return !!key && this.cachedMailScan(key)?.value.mailAnswered?.includes(id) === true;
+    return !!key && !!this.cachedMailScan(key)?.value.mailAnswered?.[id];
   }
 
   mailScanState(gmail: readonly GmailFeedAccount[]): { complete: boolean; incomplete: boolean; answered: Set<string> } {
@@ -789,7 +789,7 @@ export class Feed {
     return {
       complete: scans.length > 0 && scans.every((scan) => scan && fresh(scan) && !scan.value.incomplete),
       incomplete: scans.some((scan) => scan && (!fresh(scan) || scan.value.incomplete)),
-      answered: new Set(scans.flatMap((scan) => scan?.value.mailAnswered ?? [])),
+      answered: new Set(scans.flatMap((scan) => Object.keys(scan?.value.mailAnswered ?? {}))),
     };
   }
 
@@ -806,16 +806,23 @@ export class Feed {
       const reading = scanHomeMail(account.run, now).then((scan) => {
         const { messages, pages, requests, read, partial, ms } = scan;
         const sent = gmailSentTimes(messages);
+        const older = partial ? this.cachedMailScan(account.key)?.value : undefined;
+        const cutoff = now - MAIL_HISTORY_DAYS * DAY;
+        for (const [thread, at] of Object.entries(older?.mailSent ?? {})) {
+          if (at >= cutoff && at > (sent.get(thread) ?? 0)) sent.set(thread, at);
+        }
         const prefix = `gmail:${account.key}:`;
         const mail = incomingMail([], messages, [], now, scan, sent).map((item) => ({
           ...item, id: prefix + item.id.slice("gmail:".length), ...(account.multi ? { multi: true as const } : {}),
         }));
-        const answered = messages.flatMap((message) => {
-          if (!gmailId(message.messageId) || !gmailId(message.threadId) || labelled(message, "SENT")) return [];
+        const answered = new Map(Object.entries(older?.mailAnswered ?? {}).filter(([, at]) => at >= cutoff));
+        for (const message of messages) {
+          if (!gmailId(message.messageId) || !gmailId(message.threadId) || labelled(message, "SENT")) continue;
           const at = time(message.messageTimestamp, 0);
-          return at && at <= (sent.get(message.threadId) ?? 0) ? [prefix + message.messageId] : [];
-        });
-        this.keepCache("gmail", key, this.now(), { items: [], mail, mailSent: Object.fromEntries(sent), mailAnswered: answered,
+          const sentAt = sent.get(message.threadId);
+          if (at && sentAt && at <= sentAt) answered.set(prefix + message.messageId, sentAt);
+        }
+        this.keepCache("gmail", key, this.now(), { items: [], mail, mailSent: Object.fromEntries(sent), mailAnswered: Object.fromEntries(answered),
           ...(partial ? { incomplete: true as const } : {}) });
         console.log(JSON.stringify({ event: "home_mail_scan", days: 14, pages, requests, read, candidates: mail.length, partial, ms }));
         return partial;

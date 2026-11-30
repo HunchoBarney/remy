@@ -6,8 +6,14 @@ const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "
 const WRITTEN = "(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)";
 const DATE = `(?:\\d{4}-\\d{2}-\\d{2}|${WRITTEN}\\s+\\d{1,2},?\\s+\\d{4})(?![a-z0-9]|[-/.]\\d)`;
 const WEEKDAY = "(?:(?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)\\s*,?\\s+)?";
+const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+const PRINTED_DAY = "(sun(?:day)?|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?)";
+const DAY_BEFORE = new RegExp(`\\b${PRINTED_DAY}\\s*,?\\s*$`, "i");
+const DAY_AFTER = new RegExp(`^\\s*(?:[(,]\\s*)?${PRINTED_DAY}\\b`, "i");
+const ALTERNATIVE = new RegExp(`(?:\\b(?:or|and|to|through|until)\\b|[-–—/,])\\s*(?:${WEEKDAY}(?:${WRITTEN}\\s+\\d{1,2}|\\d{4}-\\d{2}-\\d{2}))`, "i");
+const SHORT_RANGE = /^\s*(?:[-–—/]|or\b|to\b|through\b|until\b)\s*\d{1,2}(?![\d:]|\s*(?:am|pm)\b)/i;
 const OUTBOUND_LABEL = /\boutbound(?:\s+flight)?(?:\s+(?:on|departs|departing|departure)\s+|\s*[:–—-]\s*)/gi;
-const ZONED_DATE = new RegExp(`^(${DATE}:?\\s+\\d{1,2}:[0-5]\\d(?:\\s+(?:am|pm))?\\s+(?:UTC|GMT|[ECMP][SD]T|(?:UTC|GMT)?[+-]\\d{2}:?\\d{2}))(?![a-z0-9]|[+-]\\d)`, "i");
+const ZONED_DATE = new RegExp(`^${WEEKDAY}((${DATE}):?\\s+\\d{1,2}:[0-5]\\d(?:\\s+(?:am|pm))?\\s+(?:UTC|GMT|[ECMP][SD]T|(?:UTC|GMT)?[+-]\\d{2}:?\\d{2}))(?![a-z0-9]|[+-]\\d)`, "i");
 const CANCELLED = /\b(?:cancel(?:led|ed)|refunded|void(?:ed)?|unconfirmed|not (?:yet )?confirmed|pending confirmation|no (?:action|payment) (?:is )?(?:required|due))\b/i;
 
 export interface LocalMailEvidence {
@@ -31,8 +37,20 @@ function exactDay(value: string): string | undefined {
   return Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === iso ? iso : undefined;
 }
 
+function checkedDay(text: string, date: string, from: number, to: number): string | undefined {
+  const day = exactDay(date);
+  if (!day) return;
+  const suffix = text.slice(to, to + 140).split(/[.!?;\n]/, 1)[0];
+  const weekday = DAYS[new Date(day + "T00:00:00Z").getUTCDay()];
+  const printed = [DAY_BEFORE.exec(text.slice(Math.max(0, from - 18), from))?.[1], DAY_AFTER.exec(suffix)?.[1]];
+  if (printed.some((value) => value && value.slice(0, 3).toLowerCase() !== weekday)) return;
+  if (ALTERNATIVE.test(suffix) || SHORT_RANGE.test(suffix)) return;
+  return day;
+}
+
 function explicitFutureDate(text: string, label: RegExp, now: number, timeZone: string) {
-  const dates = [...text.matchAll(label)].map((match) => exactDay(match[1]));
+  const dates = [...text.matchAll(label)].map((match) =>
+    checkedDay(text, match[1], match.index + match[0].lastIndexOf(match[1]), match.index + match[0].length));
   if (!dates.length || dates.some((date) => !date) || new Set(dates).size !== 1) return;
   const day = dates[0]!;
   if (day <= localDay(now, timeZone)) return;
@@ -44,12 +62,16 @@ function explicitFutureDate(text: string, label: RegExp, now: number, timeZone: 
 export function localMailEvidence(item: IncomingMail, now: number, timeZone: string): LocalMailEvidence | undefined {
   const text = `${item.subject}\n${item.text}`;
   if (CANCELLED.test(text)) return;
-  if (/\b(?:flight|itinerary|boarding pass)\b/i.test(text) && /\b(?:confirmed|confirmation|boarding pass)\b/i.test(text)) {
+  if (/\b(?:confirmed (?:your |the )?(?:outbound )?(?:flight|itinerary)|(?:outbound )?flight (?:is |has been )?confirmed)\b/i.test(text)) {
     const airport = /\bfrom\s+[^.!?\n]{1,100}?\(([A-Z]{3})\)/i.exec(text)?.[1].toUpperCase() ?? null;
     const labeled = [...text.matchAll(OUTBOUND_LABEL)];
     const departures = labeled.map((match) => {
-      const quote = ZONED_DATE.exec(text.slice(match.index + match[0].length))?.[1];
-      return quote ? departureFromQuote(quote, text, airport) : undefined;
+      const start = match.index + match[0].length;
+      const zoned = ZONED_DATE.exec(text.slice(start));
+      if (!zoned) return;
+      const from = start + zoned[0].indexOf(zoned[1]);
+      if (!checkedDay(text, zoned[2], from, start + zoned[0].length)) return;
+      return departureFromQuote(zoned[1], text.slice(0, start) + text.slice(from), airport);
     });
     const due_at = departures[0];
     if (due_at && departures.every((date) => date === due_at) && Date.parse(due_at) > now) {
@@ -58,8 +80,8 @@ export function localMailEvidence(item: IncomingMail, now: number, timeZone: str
     }
   }
   if (/\b(?:hotel|stay|reservation|booking)\b/i.test(item.subject)
-    && /\b(?:(?:booking|reservation|stay) (?:is |has been )?confirmed|(?:confirmed|confirmation for (?:your|the)) (?:hotel |your )?(?:booking|reservation|stay))\b/i.test(text)) {
-    const date = explicitFutureDate(text, new RegExp(`\\b(?:check[- ]in(?: date)?|arrival date)\\s*(?::|on)?\\s*(${DATE})`, "gi"), now, timeZone);
+    && /\b(?:(?:hotel (?:booking|reservation)|your stay) (?:is |has been )?confirmed|confirmed (?:your |the )?(?:hotel (?:booking|reservation)|stay))\b/i.test(text)) {
+    const date = explicitFutureDate(text, new RegExp(`\\b(?:check[- ]in(?: date)?|arrival date)\\s*(?::|on)?\\s*${WEEKDAY}(${DATE})`, "gi"), now, timeZone);
     if (date) return { intent: "travel", actions: ["calendar"], reply_expected: false, summary: `Confirmed booking for ${date.label}.`, due_at: date.iso };
   }
   if (/\b(?:you(?:’|')re invited|you are invited|invitation|please rsvp)\b/i.test(text)) {
@@ -68,7 +90,7 @@ export function localMailEvidence(item: IncomingMail, now: number, timeZone: str
       reply_expected: false, summary: `Invitation for ${date.label}.`, due_at: date.iso };
   }
   if (/\b(?:bill|invoice|statement|payment)\b/i.test(text) && !/\b(?:already paid|paid in full|auto[- ]?pay (?:is )?scheduled)\b/i.test(text)) {
-    const date = explicitFutureDate(text, new RegExp(`\\b(?:payment (?:is )?due|due date|pay by)\\s*(?::|on)?\\s*(${DATE})`, "gi"), now, timeZone);
+    const date = explicitFutureDate(text, new RegExp(`\\b(?:payment (?:is )?due|due date|pay by)\\s*(?::|on)?\\s*${WEEKDAY}(${DATE})`, "gi"), now, timeZone);
     if (date) return { intent: "bill", actions: ["reminder"], reply_expected: false, summary: `Payment due ${date.label}.`, due_at: date.iso };
   }
   if (/\b(?:in transit|is on its way|out for delivery|order shipped)\b/i.test(text) && /\btracking (?:number|code)\s*:\s*[a-z0-9-]{5,}\b/i.test(text)) {

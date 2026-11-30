@@ -3777,15 +3777,19 @@ test("KAR-432 sends only the legacy cohort to the model; a periodic refresh reco
   const legacy = { ...fields, messageId: "legacyOnly", threadId: "legacyThread", subject: "A question", messageText: "Private fixture body",
     messageTimestamp: new Date(now - HOUR).toISOString(), labelIds: ["INBOX", "UNREAD"] };
   const widened = { ...fields, messageId: "localBooking", threadId: "bookingThread", subject: "Hotel booking Dec 20, 2026",
-    messageText: "Your reservation is confirmed. Check-in: Dec 20, 2026. A private fixture itinerary.", messageTimestamp: new Date(now - 8 * DAY).toISOString(), labelIds: ["CATEGORY_UPDATES"] };
+    messageText: "Your hotel reservation is confirmed. Check-in: Dec 20, 2026. A private fixture itinerary.", messageTimestamp: new Date(now - 8 * DAY).toISOString(), labelIds: ["CATEGORY_UPDATES"] };
   const pending = { ...legacy, messageId: "localReply", threadId: "pendingThread", subject: "Local pending question", messageText: "Please reply." };
   const answered = { ...pending, messageId: "localSent", labelIds: ["SENT"], messageTimestamp: new Date(now).toISOString() };
   let replied = false;
+  let partialWide = false;
   let partial = false;
   const run = async (_tool: string, args: Record<string, unknown>) => {
     const query = String(args.query);
-    return { messages: query.includes("is:unread") ? [legacy, pending] : query.startsWith("after:") && !query.includes("subject:invitation")
-      ? [legacy, widened, pending, ...(replied ? [answered] : [])] : [] };
+    if (query.startsWith("after:") && !query.includes("subject:invitation")) {
+      return { messages: [legacy, widened, pending, ...(replied && !partialWide ? [answered] : [])],
+        ...(partialWide ? { nextPageToken: "repeated" } : {}) };
+    }
+    return { messages: query.includes("is:unread") ? [legacy, pending] : [] };
   };
   const inside = instance as any;
   const gmail = [{ key: accountKey("fixture"), account: "fixture", multi: true, run },
@@ -3810,6 +3814,13 @@ test("KAR-432 sends only the legacy cohort to the model; a periodic refresh reco
   await instance.alarm();
   assert.equal(calls.length, 0);
   assert.ok(!titles()?.includes(pending.subject));
+
+  partialWide = true;
+  t.mock.timers.setTime(now + 2 * HOME_MAIL_REFRESH_MS + 2);
+  await instance.alarm();
+  assert.equal(calls.length, 0);
+  assert.ok(!titles()?.includes(pending.subject), "a partial wider scan cannot undo confirmed sent evidence");
+  partialWide = false;
 
   partial = true;
   await inside.refreshMail("owner", "UTC", ws);
