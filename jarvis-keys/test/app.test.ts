@@ -564,20 +564,20 @@ describe("limits", () => {
     expect((await h.request("/v1/responses", { token: terraInstall.token, body: terra })).status).toBe(200);
     expect((await h.request("/v1/responses", { token: solInstall.token, body: sol })).status).toBe(200);
     const usage = await body(await h.admin("/admin/usage", "GET"));
-    expect(usage.top).toEqual([{ installID: solInstall.installID, cents: 474 }, { installID: terraInstall.installID, cents: 131 }]);
-    expect(usage.globalCents).toBe(605);
+    expect(usage.top).toEqual([{ installID: solInstall.installID, cents: 474 }, { installID: terraInstall.installID, cents: 237 }]);
+    expect(usage.globalCents).toBe(711);
   });
 
   it("allows gpt-6-luna by default, for the soft landing at 100% (KAR-296), at 10, 1 and 50 cents per million tokens", async () => {
     const h = harness();
     expect(h.config.responsesModels).toContain("gpt-6-luna");
     h.setReply(() => Response.json({
-      output: [], usage: { input_tokens: 10_000_000, input_tokens_details: { cached_tokens: 2_000_000 }, output_tokens: 1_000_000 },
+      output: [], usage: { input_tokens: 200_000, input_tokens_details: { cached_tokens: 50_000 }, output_tokens: 1_000 },
     }));
     const { installID, token } = await h.signedIn();
     expect((await h.request("/v1/responses", { token, body: { ...terra, model: "gpt-6-luna" } })).status).toBe(200);
     expect(h.calls.at(-1)?.body).toMatchObject({ model: "gpt-6-luna" });
-    expect((await body(await h.admin("/admin/usage", "GET"))).top).toEqual([{ installID, cents: 132 }]);
+    expect((await body(await h.admin("/admin/usage", "GET"))).top).toEqual([{ installID, cents: expect.closeTo(1.6, 6) }]);
   });
 
   it("charges a service tier's multiple of the Standard price, Ultrafast rising on March 1, 2027", async () => {
@@ -629,7 +629,7 @@ describe("limits", () => {
     expect((await h.request("/v1/responses", { token: terraInstall.token, body: terra })).status).toBe(200);
     expect((await h.request("/v1/responses", { token: solInstall.token, body: sol })).status).toBe(200);
     const usage = await body(await h.admin("/admin/usage", "GET"));
-    expect(usage.top).toEqual([{ installID: solInstall.installID, cents: 780 }, { installID: terraInstall.installID, cents: 150 }]);
+    expect(usage.top).toEqual([{ installID: solInstall.installID, cents: 780 }, { installID: terraInstall.installID, cents: 275 }]);
   });
 });
 
@@ -694,21 +694,29 @@ describe("kill switch", () => {
 });
 
 describe("Responses proxy", () => {
-  it.each([
+  const contextPrices = [
+    { model: sol.model, inputRate: 200, cachedRate: 10, outputRate: 1_000, tier: "fast", multiplier: 2 },
+    { model: terra.model, inputRate: 100, cachedRate: 5, outputRate: 500, tier: "default", multiplier: 1 },
+    { model: "gpt-6-luna", inputRate: 10, cachedRate: 1, outputRate: 50, tier: "default", multiplier: 1 },
+  ].flatMap((rates) => [
     { estimated: 271_999, input: 271_999, longHold: false, longCharge: false },
     { estimated: 272_000, input: 272_000, longHold: false, longCharge: false },
     { estimated: 272_001, input: 272_001, longHold: true, longCharge: true },
     { estimated: 272_001, input: 271_999, longHold: true, longCharge: false },
-  ])("prices Sol with $estimated estimated and $input reported input tokens", async ({ estimated, input, longHold, longCharge }) => {
+  ].map((boundary) => ({ ...rates, ...boundary })));
+
+  it.each(contextPrices)("prices $model with $estimated estimated and $input reported input tokens", async ({
+    model, inputRate, cachedRate, outputRate, tier, multiplier, estimated, input, longHold, longCharge,
+  }) => {
     const h = harness({ INSTALL_DAILY_CENTS: "1000", GLOBAL_DAILY_CENTS: "1000" });
     const { token } = await h.signedIn();
-    const request = { ...sol, instructions: "", service_tier: "fast", prompt_cache_options: { ttl: "12h" } };
+    const request = { ...sol, model, instructions: "", service_tier: tier, prompt_cache_options: { ttl: "12h" } };
     const framing = Buffer.byteLength(JSON.stringify(request)) + RESPONSES_BOUNDS.overheadTokens;
     request.instructions = "x".repeat(estimated - framing);
     let held = 0;
     h.setReply(() => {
       held = h.local.usage(h.now()).globalCents;
-      return Response.json({ service_tier: "fast", usage: {
+      return Response.json({ service_tier: tier, usage: {
         input_tokens: input, output_tokens: 1_000,
         input_tokens_details: {
           cached_tokens: 50_000, cache_write_tokens: 50_000,
@@ -717,11 +725,13 @@ describe("Responses proxy", () => {
       } });
     });
     expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
-    const hold = longHold ? (estimated * 1_000 + 1_000 * 1_500) : (estimated * 500 + 1_000 * 1_000);
-    const inputCharge = (input - 100_000) * 200 + 50_000 * 10 + 30_000 * 250 + 20_000 * 500;
-    const charge = longCharge ? inputCharge * 2 + 1_000 * 1_500 : inputCharge + 1_000 * 1_000;
-    expect.soft(held).toBeCloseTo(2 * hold / 1e6, 6);
-    expect(h.local.usage(h.now()).globalCents).toBeCloseTo(2 * charge / 1e6, 6);
+    const inputHold = estimated * inputRate * 2.5;
+    const inputCharge = (input - 100_000) * inputRate + 50_000 * cachedRate + (30_000 * 1.25 + 20_000 * 2.5) * inputRate;
+    const outputCost = 1_000 * outputRate;
+    const hold = longHold ? inputHold * 2 + outputCost * 1.5 : inputHold + outputCost;
+    const charge = longCharge ? inputCharge * 2 + outputCost * 1.5 : inputCharge + outputCost;
+    expect.soft(held).toBeCloseTo(multiplier * hold / 1e6, 6);
+    expect(h.local.usage(h.now()).globalCents).toBeCloseTo(multiplier * charge / 1e6, 6);
   });
 
   it("includes all possible search input in the Sol reservation band without multiplying the search fee", async () => {

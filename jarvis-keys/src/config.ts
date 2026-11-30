@@ -59,8 +59,10 @@ export const DEFAULT_RESPONSES_PRICES: Record<string, ResponsesPrice> = {
   "gpt-6-luna": { input: 10, cachedInput: 1, output: 50 },
 };
 
+const LONG_CONTEXT_RESPONSES_MODELS = new Set(["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6-luna"]);
+
 export function responsesContextPrice(model: string, base: ResponsesPrice, inputTokens: number): ResponsesPrice {
-  if (model !== "gpt-6.2-sol" || inputTokens <= 272_000) return base;
+  if (inputTokens <= 272_000 || !LONG_CONTEXT_RESPONSES_MODELS.has(model)) return base;
   return { input: base.input * 2, cachedInput: base.cachedInput * 2, output: base.output * 1.5 };
 }
 

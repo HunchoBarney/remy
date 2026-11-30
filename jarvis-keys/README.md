@@ -358,8 +358,9 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `ALERT_FROM` | none (`remy-alerts@gokayakusa.com` in wrangler.toml) | Sender of operator alerts; its domain needs Email Routing |
 | `ALERT_EMAIL` (secret) | none | Where alerts go. It must be a verified Email Routing destination address; until it is set and verified, alerts are only logged |
 
-For `gpt-6.2-sol`, `RESPONSES_CENTS_PER_MTOK` gives the short-context
-Standard rates. Above 272,000 input tokens, [OpenAI's long-context
+For `gpt-6.1-terra`, `gpt-6.2-sol`, and `gpt-6-luna`,
+`RESPONSES_CENTS_PER_MTOK` gives the short-context Standard rates.
+Above 272,000 input tokens, [OpenAI's long-context
 pricing](https://developers.openai.com/api/docs/pricing?context-length=long)
 doubles input and cache rates and multiplies output by 1.5 for the entire
 request. The gateway selects a rate from the maximum possible input before
