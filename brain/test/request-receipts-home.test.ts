@@ -115,6 +115,15 @@ function fixture(t: TestContext, enabled = true) {
 
 const receipt = (ws: Socket) => ws.last("request.receipt")!;
 
+const modelReply = (output: Record<string, unknown>[], index = 1) => Response.json({
+  id: `response-${index}`, object: "response", status: "completed", output,
+  usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
+});
+
+const appsCall = (args: Record<string, unknown>, index = 1) => modelReply([{
+  type: "function_call", id: `tool-${index}`, call_id: `call-${index}`, name: "apps", status: "completed", arguments: JSON.stringify(args),
+}], index);
+
 test("feature negotiation preserves the old typed ack and requires a proved, opted-in socket", async (t) => {
   const { connect, frame, drain, access } = fixture(t, false);
   const ws = await connect("device-1");
@@ -219,6 +228,59 @@ test("Stop during planning prevents the first model or node action", async (t) =
   await drain();
   assert.equal(models(), 0);
   assert.equal(ws.last("call"), undefined);
+});
+
+test("Stop fences OAuth provider writes and records when one was already sent", async (t) => {
+  for (const [pauseAt, expected] of [
+    ["GET /toolkits", []],
+    ["POST /auth_configs", ["POST /auth_configs"]],
+    ["POST /link", ["POST /link"]],
+  ] as const) {
+    await t.test(pauseAt, async (t) => {
+      const { access, connect, drain, frame, hooks, stored } = fixture(t);
+      access().env.COMPOSIO_API_KEY = "fixture";
+      access().directory().callsTake = async (_home: string, _service: string, wanted: number) => ({ granted: wanted });
+      stored.set("composioSessionAll", "fixture-session");
+      hooks.model = async () => appsCall({ action: "connect", app: "Gmail" });
+      const paused = Promise.withResolvers<RequestInit>();
+      const release = Promise.withResolvers<void>();
+      const writes: string[] = [];
+      t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+        const url = new URL(input);
+        assert.equal(url.hostname, "backend.composio.dev");
+        const route = `${init.method} /${url.pathname.split("/").at(-1)}`;
+        if (init.method === "POST") writes.push(route);
+        if (route === pauseAt) {
+          paused.resolve(init);
+          await release.promise;
+        }
+        switch (route) {
+          case "GET /toolkits": return Response.json({ items: [{ slug: "gmail", name: "Gmail", composio_managed_auth_schemes: ["OAUTH2"] }] });
+          case "GET /auth_configs": return Response.json({ items: pauseAt === "POST /link" ? [{ toolkit: { slug: "gmail" } }] : [] });
+          case "POST /auth_configs": return Response.json({ id: "fixture-config" });
+          case "POST /link": return Response.json({ redirect_url: "https://example.test/sign-in" });
+          default: throw new Error(`Unexpected provider route: ${route}`);
+        }
+      });
+      const ws = await connect("device-1", { kind: "mac" });
+      const request = crypto.randomUUID();
+      await frame(ws, "request.reserve", { request });
+      await frame(ws, "request", { id: request, text: "Connect Gmail." });
+      const sent = await paused.promise;
+      try {
+        await frame(ws, "request.stop", { request });
+        assert.equal(receipt(ws).state, expected.length ? "unknown" : "completed");
+        assert.equal(receipt(ws).outcome, expected.length ? undefined : "stopped");
+        assert.equal(receipt(ws).stop_requested, true);
+      } finally {
+        release.resolve();
+        await drain();
+      }
+      assert.deepEqual(writes, expected);
+      assert.equal(sent.signal?.aborted, true);
+      assert.equal(ws.last("call"), undefined);
+    });
+  }
 });
 
 test("replacement while a submit is awaiting fresh key validation fences the old generation", async (t) => {

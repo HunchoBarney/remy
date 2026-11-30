@@ -58,7 +58,7 @@ export function receipt(action: AppAction, app: App, result: { ok: boolean; data
 
 export interface Apps {
   /** The hosted sign-in page that connects the app called `name` to this home. */
-  connect(name: string): Promise<Connection>;
+  connect(name: string, signal?: AbortSignal): Promise<Connection>;
   /** The apps this home has connected. */
   connected(): Promise<App[]>;
   /** The tools that fit `task`, with their arguments, and which of their apps aren't connected yet. */
@@ -299,6 +299,7 @@ export class ComposioApps implements Apps {
 
   /** Every call to Composio, abandoned with a TimeoutError once `timeout` passes, so a hung read can't hold up the home. */
   private request(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+    if (signal?.aborted) return Promise.reject(stoppedBeforeDispatch());
     const deadline = AbortSignal.timeout(this.timeout);
     return this.send(`${API}${path}`, {
       method, signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
@@ -311,20 +312,20 @@ export class ComposioApps implements Apps {
    * The toolkit Composio's catalog has for `name`: an exact slug or name match, or the only search hit.
    * Several loose hits come back as their names, since Composio doesn't rank them and a wrong guess would open another app's sign-in.
    */
-  private async toolkit(name: string): Promise<{ slug: string; name: string; no_auth?: boolean; composio_managed_auth_schemes?: string[] } | string[]> {
-    const reply = await this.request("GET", `/toolkits?search=${encodeURIComponent(name)}&limit=20`);
+  private async toolkit(name: string, signal?: AbortSignal): Promise<{ slug: string; name: string; no_auth?: boolean; composio_managed_auth_schemes?: string[] } | string[]> {
+    const reply = await this.request("GET", `/toolkits?search=${encodeURIComponent(name)}&limit=20`, undefined, signal);
     if (!reply.ok) throw new ComposioError(reply.status, "/toolkits", await failure(reply));
     const { items = [] } = (await reply.json()) as { items?: { slug: string; name: string; no_auth?: boolean; composio_managed_auth_schemes?: string[] }[] };
     return items.find((item) => plain(item.slug) === plain(name) || plain(item.name) === plain(name)) ?? (items.length === 1 ? items[0] : items.slice(0, 5).map((item) => item.name));
   }
 
   /** Makes the project's Composio-managed auth config for `app` unless it has one, so no toolkit needs a dashboard step. */
-  private async ensureAuthConfig(app: string): Promise<void> {
-    const listed = await this.request("GET", `/auth_configs?toolkit_slug=${app}&is_composio_managed=true&limit=50`);
+  private async ensureAuthConfig(app: string, signal?: AbortSignal): Promise<void> {
+    const listed = await this.request("GET", `/auth_configs?toolkit_slug=${app}&is_composio_managed=true&limit=50`, undefined, signal);
     if (!listed.ok) throw new ComposioError(listed.status, "/auth_configs", await failure(listed));
     const { items = [] } = (await listed.json()) as { items?: { status?: string; toolkit?: { slug?: string } }[] };
     if (items.some((item) => item.toolkit?.slug === app && item.status !== "DISABLED")) return;
-    const made = await this.request("POST", "/auth_configs", { toolkit: { slug: app }, auth_config: { type: "use_composio_managed_auth" } });
+    const made = await this.request("POST", "/auth_configs", { toolkit: { slug: app }, auth_config: { type: "use_composio_managed_auth" } }, signal);
     if (!made.ok) {
       const error = await failure(made);
       console.error(JSON.stringify({ event: "composio_auth_config_failed", app, status: made.status, error }));
@@ -388,8 +389,8 @@ export class ComposioApps implements Apps {
     }
   }
 
-  async connect(name: string): Promise<Connection> {
-    const toolkit = await this.toolkit(name);
+  async connect(name: string, signal?: AbortSignal): Promise<Connection> {
+    const toolkit = await this.toolkit(name, signal);
     if (Array.isArray(toolkit)) {
       return toolkit.length
         ? { refused: `No app is called exactly ${name}. Did they mean ${toolkit.join(", ")}? Connect again with the exact name.`, reason: "ambiguous" }
@@ -399,8 +400,8 @@ export class ComposioApps implements Apps {
     if (!toolkit.composio_managed_auth_schemes?.length) {
       return { refused: `${toolkit.name} can't be connected yet: it needs its own sign-in setup, which Remy doesn't have.`, reason: "no_managed_auth", name: toolkit.name };
     }
-    await this.ensureAuthConfig(toolkit.slug);
-    const { redirect_url } = await this.call<{ redirect_url: string }>("POST", "/link", { toolkit: toolkit.slug, ...(this.callback ? { callback_url: this.callback } : {}) });
+    await this.ensureAuthConfig(toolkit.slug, signal);
+    const { redirect_url } = await this.call<{ redirect_url: string }>("POST", "/link", { toolkit: toolkit.slug, ...(this.callback ? { callback_url: this.callback } : {}) }, signal);
     return { app: { slug: toolkit.slug, name: toolkit.name }, url: redirect_url };
   }
 

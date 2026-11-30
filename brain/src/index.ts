@@ -1139,7 +1139,7 @@ export class Home extends DurableObject<Env> {
         const day = new Date().toISOString().slice(0, 10);
         const held = this.allowances.get(service);
         if (held?.day === day && held.left > 0) {
-          if (canDispatch && init?.method === "POST" && String(input).endsWith("/execute") && !canDispatch()) {
+          if (canDispatch && init?.method === "POST" && /\/(execute|auth_configs|link)$/.test(String(input)) && !canDispatch()) {
             throw new Error("The request was stopped or its approval expired before dispatch.");
           }
           held.left--;

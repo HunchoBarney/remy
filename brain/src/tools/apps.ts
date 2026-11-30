@@ -125,7 +125,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
       case "connect": {
         const name = String(args.app ?? "").trim();
         if (!name) return "Name the app to connect.";
-        const connection = await apps.connect(name);
+        const connection = await apps.connect(name, turn.abort.signal);
         if ("refused" in connection) return connection.refused;
         const opened = await direct("open_url", { url: connection.url }, `Opening ${connection.app.name} to connect it`);
         if (opened.startsWith("Failed")) return opened;
