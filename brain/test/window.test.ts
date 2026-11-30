@@ -3412,14 +3412,25 @@ test("KAR-381: a task's buttons send a reference, so its synced title reaches th
   await looking;
   assert.equal(held.stored.get("errands"), undefined, "a lookup that lands after his account is deleted keeps nothing");
 
-  const unsourced = home({ KEYS: { fetch: async () => Response.json({ id: "e2", object: "response", status: "completed", usage, output: [
-    { type: "message", id: "m2", role: "assistant", status: "completed", content: [{ type: "output_text", annotations: [],
-      text: JSON.stringify({ facts: [{ label: "Fee", text: "Made up", url: FEES }], options: [], next: { kind: "none", form: "", url: "" } }) }] },
-  ] }) }, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
+  let attempts = 0;
+  const unsourced = home({ KEYS: { fetch: async () => {
+    attempts++;
+    return Response.json({ id: "e2", object: "response", status: "completed", usage, output: [
+      { type: "web_search_call", id: "w2", status: "completed", action: { type: "search",
+        sources: Array.from({ length: 18 }, (_, i) => ({ type: "url", url: `https://agency.example/evidence/${i}` })) } },
+      { type: "message", id: "m2", role: "assistant", status: "completed", content: [{ type: "output_text", annotations: [],
+        text: JSON.stringify({ facts: ["Fee", "What you need", "Where"].map((label) => ({ label, text: "Unverified", url: FEES })),
+          options: [], next: { kind: "fill_form", form: "renewal", url: FEES } }) }] },
+    ] });
+  } }, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
   await unsourced.say({ type: "hello", device: "mac", tools: [] });
-  await unsourced.say({ type: "task.errand", id: "e10", task });
-  assert.deepEqual(unsourced.sent.filter((message) => message.type === "errand").map((message) => message.facts), [[]]);
-  assert.equal(unsourced.stored.get("errands"), undefined, "a lookup that found nothing sourced isn't kept, so opening the task again looks again");
+  for (const id of ["e10", "e11"]) {
+    await unsourced.say({ type: "task.errand", id, task });
+    assert.deepEqual(unsourced.sent.filter((message) => message.id === id),
+      [{ type: "error", id, error: "I couldn't verify an answer from the pages I found. Try again." }]);
+  }
+  assert.equal(attempts, 2, "Retry starts a fresh lookup");
+  assert.equal(unsourced.stored.get("errands"), undefined, "an unverified result isn't cached");
 });
 
 function homeReadProvider(read: (tool: string, args: Record<string, unknown>, account?: string) => Response | Promise<Response>, initialCalendar = "ca-cal", otherCalendar?: string) {
