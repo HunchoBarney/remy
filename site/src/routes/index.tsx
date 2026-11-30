@@ -75,45 +75,68 @@ function useIdleAfterLoad(enabled = true) {
   const [ready, setReady] = useState(false);
   useEffect(() => {
     if (!enabled) return;
-    const idle =
-      window.requestIdleCallback ?? ((cb: () => void) => setTimeout(cb, 200));
-    const start = () => idle(() => setReady(true), { timeout: 1500 });
+    let id: number | undefined;
+    const start = () => {
+      id = window.requestIdleCallback
+        ? window.requestIdleCallback(() => setReady(true), { timeout: 1500 })
+        : window.setTimeout(() => setReady(true), 200);
+    };
     if (document.readyState === "complete") start();
     else window.addEventListener("load", start, { once: true });
-    return () => window.removeEventListener("load", start);
+    return () => {
+      window.removeEventListener("load", start);
+      if (id === undefined) return;
+      if (window.cancelIdleCallback) window.cancelIdleCallback(id);
+      else window.clearTimeout(id);
+    };
   }, [enabled]);
-  return ready;
+  return enabled && ready;
 }
 
 /** The first paint is a still of the Dither's first frame, so the hero looks
  * finished at once. Once the page is idle the live Dither mounts under it and
  * the still fades away. Under Reduce Motion the still stays. */
 function HeroDither() {
-  const { reduce, paused } = useMotionPause();
-  const on = useIdleAfterLoad(!reduce);
+  const { reduce, paused, ready } = useMotionPause();
+  const on = useIdleAfterLoad(ready && !reduce);
   const [live, setLive] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!on) return;
+    setLive(false);
+    const root = ref.current;
+    if (!on || !root) return;
     /* The still stays until the Dither has sized its canvas and drawn a
-       frame. Without WebGL the canvas is never sized, so the still stays. */
+       frame, however long its chunk takes. Without WebGL the canvas is never
+       sized, so the still stays. */
     let id = 0;
-    let checks = 0;
-    let sized = 0;
-    const check = () => {
-      const canvas = ref.current?.querySelector("canvas");
-      if (canvas && (canvas.width !== 300 || canvas.height !== 150)) sized++;
-      if (sized >= 2) return setLive(true);
-      if (++checks < 600) id = requestAnimationFrame(check);
+    const sized = () => {
+      const canvas = root.querySelector("canvas");
+      return !!canvas && (canvas.width !== 300 || canvas.height !== 150);
     };
-    id = requestAnimationFrame(check);
-    return () => cancelAnimationFrame(id);
+    const reveal = () => {
+      seen.disconnect();
+      id = requestAnimationFrame(() => {
+        id = requestAnimationFrame(() => setLive(true));
+      });
+    };
+    const seen = new MutationObserver(() => sized() && reveal());
+    seen.observe(root, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["width", "height"],
+    });
+    if (sized()) reveal();
+    return () => {
+      seen.disconnect();
+      cancelAnimationFrame(id);
+    };
   }, [on]);
   return (
     <div
       ref={ref}
       className="h-dither"
-      data-live={live || undefined}
+      data-live={(on && live) || undefined}
       aria-hidden="true"
     >
       {on && (
