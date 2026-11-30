@@ -32,6 +32,15 @@ export function freeSlot(taken: Iterable<number>, limit: number): number | undef
   return undefined;
 }
 
+const REQUEST_PREFIX = /^(?:(?:hey remy|remy|please|(?:can|could|would|will) you|i (?:want|need) you to)[,\s]+)+/i;
+const DELEGATE = /^(?:(?:ask|have|get|let|use)\s+(?:(?:an?|the|another|new|one|two|\d+)\s+)*(?:(?:ai|background)\s+)?agents?\s+[^.?!\s]|(?:start|launch|spin up)\s+(?:(?:an?|the|another|new)\s+)*(?:(?:ai|background)\s+)?agents?\b|(?:delegate|hand off)\b[^.?!]*\bto\s+(?:(?:an?|the|another)\s+)?agents?\b)/i;
+const BACKGROUND = /^(?:in the background[,:]\s+|(?:do|run|handle|work on|find|look up|research|compare|search|book|draft|check)\b[^.?!]*\bin the background[.?!\s]*$)/i;
+
+export function isHandoff(text: string): boolean {
+  const request = text.trim().replace(REQUEST_PREFIX, "");
+  return DELEGATE.test(request) || BACKGROUND.test(request);
+}
+
 const FILLER = new Set(("hey remy hi hello ok okay so please can could would will you u i me my we our us let lets let's want need like have has "
   + "go and then also just now quickly real quick a an the some this that these those it its to for of on in at by with from "
   + "agent agents background up out back into over about around using via another new other one").split(" "));

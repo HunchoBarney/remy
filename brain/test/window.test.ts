@@ -2175,6 +2175,26 @@ test("a trial's budget spans its days from when it began, top-ups bought during 
   }
 });
 
+test("trial spend starts at the exact trial time without inheriting earlier beta spend or hold refunds", () => {
+  const sql = memorySql();
+  const spend = new Spend(sql);
+  const start = Date.parse("2026-12-30T14:05:00Z");
+  const end = start + PLANS.trial.days! * DAY;
+  spend.charge(PAID_STANDARD, 165, start - 1_000);
+  assert.deepEqual(spend.admit(PAID_STANDARD, DEFAULT_CAPS, 10, {}, start - 10), { held: 10 });
+  spend.setPlan(PAID_STANDARD, "trial", start);
+  assert.equal(spend.planUsage(PAID_STANDARD, start)?.budget.cents, 0);
+  assert.deepEqual(spend.admit(PAID_STANDARD, DEFAULT_CAPS, 15, {}, start), { held: 15 });
+  spend.settle(PAID_STANDARD, 0, 10, start - 10, start + 1);
+  assert.equal(spend.planUsage(PAID_STANDARD, start + 1)?.budget.cents, 15);
+  spend.settle(PAID_STANDARD, 6, 15, start, start + 2);
+  assert.equal(spend.planUsage(PAID_STANDARD, start + 2)?.budget.cents, 6);
+  assert.equal(spend.planUsage(PAID_STANDARD, start + 2)?.today.cents, 171);
+  spend.charge(PAID_STANDARD, 17, start + DAY);
+  assert.equal(new Spend(sql).planUsage(PAID_STANDARD, start + DAY)?.budget.cents, 23);
+  assert.equal(spend.check(PAID_STANDARD, DEFAULT_CAPS, 0, end), "trial_ended");
+});
+
 test("jarvis-keys' 403 trial_ended reaches the person as the trial's reply, and a Home's usageChanged pushes usage to every window", async () => {
   const KEYS = { fetch: async () => Response.json({ error: { code: "trial_ended", message: "x" } }, { status: 403 }) };
   const { instance, sent, say } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "gpt-6.2-sol" });
@@ -2413,6 +2433,9 @@ test("once a paid home's budget is used its calls run on the light model at Stan
 
   assert.deepEqual(await ask("answer", "what do you remember about me"), ["Done.", "done"]);
   assert.deepEqual(bodies.map((body) => [body.model, body.service_tier]), [["light-test", "default"]], "the light model, at Standard though the person is waiting");
+  assert.deepEqual(await ask("about-agents", "what is an AI agent?"), ["Done.", "done"]);
+  assert.deepEqual(await ask("capability", "Can you use agents?"), ["Done.", "done"]);
+  assert.deepEqual(await ask("about-background", "What runs in the background?"), ["Done.", "done"]);
   script = [[task(1)], [said("Added it.")]];
   assert.deepEqual(await ask("single", "add a task"), ["Added it.", "done"]);
   assert.equal(rows(), 1);
@@ -2424,8 +2447,57 @@ test("once a paid home's budget is used its calls run on the light model at Stan
   assert.equal(rows(), 2);
   const made = bodies.length;
   assert.deepEqual(await ask("handoff", "have an agent add a task in the background"), [BIG, "error"]);
+  assert.deepEqual(await ask("polite-handoff", "Could you have another agent check the calendar?"), [BIG, "error"]);
+  assert.deepEqual(await ask("background", "Research hotels in the background."), [BIG, "error"]);
   assert.equal(bodies.length, made, "a handoff is refused before its first call");
   assert.ok(bodies.every((body) => body.model === "light-test"));
+});
+
+test("an approval retains the job's earlier step count and handoff, without changing an exact action tap", async () => {
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  for (const mode of ["step count", "handoff", "direct tap"]) {
+    const shared = directory();
+    shared.spend.setPlan(PAID_PRO, "pro");
+    if (mode !== "handoff") shared.spend.charge(PAID_PRO, PLANS.pro.monthCents);
+    let modelCalls = 0;
+    let writes = 0;
+    const requested = { name: "apps", arguments: JSON.stringify({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "test@example.test" } }) };
+    const KEYS = { fetch: async () => {
+      modelCalls++;
+      const output = modelCalls === 1 ? {
+        type: "function_call", id: "fc1", call_id: "c1", status: "completed", ...requested,
+      } : modelCalls === 2 ? {
+        type: "function_call", id: "fc2", call_id: "c2", status: "completed", name: "confirm_pending", arguments: "{}",
+      } : {
+        type: "message", id: "m3", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Done.", annotations: [] }],
+      };
+      return Response.json({ id: "r" + modelCalls, object: "response", status: "completed", output: [output], usage });
+    } };
+    const { instance, sent, say, ws } = home({ KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t", MODEL: "gpt-test", LIGHT_MODEL: "light-test", DIRECTORY: shared });
+    (instance as any).apps = async () => ({
+      appOf: async () => ({ name: "Gmail", slug: "gmail" }),
+      run: async () => { writes++; return { ok: true, text: "Sent." }; },
+    });
+    ws.serializeAttachment({ home: PAID_PRO });
+    await say({ type: "hello", device: "mac", tools: [] });
+    await say({ type: "request", id: "first", text: mode === "handoff" ? "Have an agent send the email" : "Send the email" });
+    assert.equal(sent.find((message) => message.type === "reply" && message.id === "first")?.state, "confirm");
+    const card = sent.find((message) => message.type === "confirm");
+    assert.ok(card);
+    if (mode === "handoff") shared.spend.charge(PAID_PRO, PLANS.pro.monthCents);
+    if (mode === "direct tap") {
+      await say({ type: "confirm.answer", id: card.id, yes: true, source: "tap" });
+      assert.equal(modelCalls, 1);
+      assert.equal(writes, 1);
+    } else {
+      await say({ type: "request", id: "yes", text: "yes", via: "voice", quiet: true, final: true });
+      const reply = sent.find((message) => message.type === "reply" && message.id === "yes");
+      assert.equal(reply?.state, "error", mode);
+      assert.match(reply?.text, /bigger job/, mode);
+      assert.equal(modelCalls, mode === "handoff" ? 1 : 2, mode);
+      assert.equal(writes, 0, mode);
+    }
+  }
 });
 
 test("a paid home's yes in the Home window tells its windows usage.paused once its budget is used", async () => {
