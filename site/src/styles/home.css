@@ -436,17 +436,34 @@
 .h-presence .ppres__card--content .ppres__fade {
   width: 16px;
 }
-/* The radius handle keeps its 8px dot, drawn by ::before, inside a 44px
-   target (24px or more at the scene's smallest scale). */
+/* Grow each handle outward, leaving the artwork's centre available to press. */
 .h-presence .ppres__radius {
-  width: 44px;
-  height: 44px;
-  margin: -18px;
+  --dot-x: 8px;
+  --dot-y: 8px;
+  width: 48px;
+  height: 48px;
   border: 0;
   background: none;
+  border-radius: 12px;
+}
+.h-presence .ppres__radius[data-sx="1"] {
+  --dot-x: 32px;
+  margin-left: -32px;
+}
+.h-presence .ppres__radius[data-sx="-1"] {
+  margin-right: -32px;
+}
+.h-presence .ppres__radius[data-sy="1"] {
+  --dot-y: 32px;
+  margin-top: -32px;
+}
+.h-presence .ppres__radius[data-sy="-1"] {
+  margin-bottom: -32px;
 }
 .h-presence .ppres__radius::before {
-  inset: 18px;
+  inset: var(--dot-y) auto auto var(--dot-x);
+  width: 8px;
+  height: 8px;
   border: 1.5px solid var(--ppres-select);
   background: var(--ppres-handle);
 }
