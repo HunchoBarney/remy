@@ -3126,8 +3126,9 @@ test("JARA-139-12: model calls checked at once can't all pass under the cap: eac
   assert.equal(shared.spend.usage(DEFAULT_CAPS).homes[0].cents, 201);
 });
 
-test("JARA-139-07: a home over its day can still disconnect an app and forget its memory, since deletes aren't refused", async () => {
+test("JARA-139-07: a home over its day can still disconnect an app and forget its memory, since deletes aren't refused", async (t) => {
   const original = globalThis.fetch;
+  const audit = t.mock.method(console, "log", () => {});
   const calls: string[] = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
@@ -3150,6 +3151,15 @@ test("JARA-139-07: a home over its day can still disconnect an app and forget it
     await say({ type: "apps.disconnect", id: "d1", slug: "gmail" });
     assert.ok(calls.includes("DELETE https://backend.composio.dev/api/v3.1/connected_accounts/ca1"), calls.join("\n"));
     assert.equal(sent.find((message) => message.id === "d1")?.type, "apps");
+    const events = audit.mock.calls.map((call) => JSON.parse(String(call.arguments[0]))).filter((event) =>
+      event.event === "connector_disconnect_requested" || event.event === "connected_account_delete");
+    assert.deepEqual(events.map(({ source, slug, outcome }) => [source, slug, outcome]), [
+      ["home.mac.apps.disconnect", "gmail", undefined],
+      ["home.mac.apps.disconnect", "gmail", "attempt"],
+      ["home.mac.apps.disconnect", "gmail", "deleted"],
+    ]);
+    assert.ok(events.every(({ request }) => request === events[0].request));
+    assert.doesNotMatch(JSON.stringify(events), /ca1|"d1"/);
     await say({ type: "memory.forget", id: "m1", ids: "all" });
     assert.ok(calls.some((call) => call.startsWith("DELETE https://api.supermemory.ai/")), calls.join("\n"));
   } finally {
