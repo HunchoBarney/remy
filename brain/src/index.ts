@@ -2740,10 +2740,9 @@ export class Home extends DurableObject<Env> {
     if (!(ws.readyState >= 2) && this.ctx.getWebSockets().includes(ws)) {
       try { ws.send(frame); return true; } catch {}
     }
-    this.prunedPushSockets.add(ws);
     const closeCode = ws.readyState >= 2 ? null : 1011;
     console.warn(JSON.stringify({ event: "socket_push_pruned", close_code: closeCode }));
-    try { this.dropped(ws); } catch { console.warn(JSON.stringify({ event: "socket_push_cleanup_failed" })); }
+    this.ctx.waitUntil(this.socketDeparted(ws));
     if (closeCode !== null) {
       try { ws.close(closeCode, "push failed"); } catch {}
     }
@@ -3186,15 +3185,21 @@ export class Home extends DurableObject<Env> {
 
   async webSocketClose(ws: WebSocket, code?: number, _reason?: string, wasClean?: boolean): Promise<void> {
     if (code !== undefined) console.log(JSON.stringify({ event: "socket_closed", code, clean: wasClean === true }));
-    if (!this.prunedPushSockets.has(ws)) {
-      this.prunedPushSockets.add(ws);
-      this.dropped(ws);
-    }
+    await this.socketDeparted(ws);
+  }
+
+  private async socketDeparted(ws: WebSocket): Promise<void> {
+    if (this.prunedPushSockets.has(ws)) return;
+    this.prunedPushSockets.add(ws);
+    try { this.dropped(ws); } catch { console.warn(JSON.stringify({ event: "socket_push_cleanup_failed" })); }
     const { node, kind } = attached(ws);
     if (!node || !kind) return;
-    const seen = await this.ctx.storage.get<Record<string, Seen>>(NODES_SEEN);
-    if (seen?.[node]) await this.ctx.storage.put(NODES_SEEN, { ...seen, [node]: { ...seen[node], seen: Date.now() } });
-    this.ctx.waitUntil(this.pushDevices(ws));
+    try {
+      const seen = await this.ctx.storage.get<Record<string, Seen>>(NODES_SEEN);
+      if (seen?.[node]) await this.ctx.storage.put(NODES_SEEN, { ...seen, [node]: { ...seen[node], seen: Date.now() } });
+    } finally {
+      this.ctx.waitUntil(this.pushDevices(ws));
+    }
   }
 
   /** Whether screens are on here; SCREENS=staging on a Worker that isn't staging is refused, and logged. */

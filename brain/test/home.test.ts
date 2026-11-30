@@ -27,18 +27,24 @@ test("a device push drops stale sockets without skipping a healthy device", asyn
   });
   const closed = socket("closed"), rejected = socket("rejected"), live = socket("live");
   const pushes: Promise<unknown>[] = [];
-  const ctx = { storage: { sql: memorySql(), get: async () => undefined }, getWebSockets: () => [closed, rejected, live], waitUntil: (p: Promise<unknown>) => pushes.push(p) };
-  const home = new Home(ctx as never, {} as never) as any;
-  home.deviceList = async () => { closed.readyState = 3; return []; };
+  const ctx = { storage: { sql: memorySql(), get: async () => { closed.readyState = 3; return undefined; } }, getWebSockets: () => [closed, rejected, live], waitUntil: (p: Promise<unknown>) => pushes.push(p) };
+  const directory = { homeInstalls: async () => Object.keys(sent).map((install) => ({ install, at: 1, kind: "mac" })) };
+  const home = new Home(ctx as never, { DIRECTORY: { idFromName: () => "directory", get: () => directory } } as never) as any;
   const dropped: unknown[] = [];
   home.dropped = (ws: unknown) => { dropped.push(ws); if (ws === rejected) throw new Error("fixture cleanup failure"); };
   const warnings = t.mock.method(console, "warn", () => {});
   const logs = t.mock.method(console, "log", () => {});
 
   await home.pushDevices();
+  while (pushes.length) await Promise.all(pushes.splice(0));
+  assert.deepEqual(sent.closed, []);
+  assert.deepEqual(sent.rejected, []);
+  assert.deepEqual(sent.live.at(-1), { type: "devices", devices: [
+    { id: "closed", kind: "mac", name: "Mac", linked_at: 1, online: false },
+    { id: "rejected", kind: "mac", name: "Mac", linked_at: 1, online: false },
+    { id: "live", kind: "mac", name: "Mac", linked_at: 1, online: true, this: true },
+  ] });
   await home.webSocketClose(rejected, 1011, "fixture reason that must not be logged", true);
-  await Promise.all(pushes);
-  assert.deepEqual(sent, { closed: [], rejected: [], live: [{ type: "devices", devices: [] }, { type: "devices", devices: [] }] });
   assert.deepEqual(dropped, [closed, rejected]);
   assert.deepEqual(closes, [1011]);
   assert.deepEqual(warnings.mock.calls.map(({ arguments: [message] }) => JSON.parse(message)).filter((event) => event.event === "socket_push_pruned")
