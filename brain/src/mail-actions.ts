@@ -170,7 +170,7 @@ export class MailActions {
         at: item.at, expires_at: item.at + 3 * DAY,
         mail_actions: actions.map((kind) => ({ kind, label: ACTIONS[kind] })),
         source: [{ from: { name: item.from.name, email: item.from.handle }, at: item.at, text: item.text || item.subject,
-          app: "gmail", ...(!item.multi ? { url: `https://mail.google.com/mail/u/0/#inbox/${item.thread}` } : {}) }],
+          app: "gmail", ...(!item.multi ? { url: `https://mail.google.com/mail/u/0/#all/${item.thread}` } : {}) }],
       } }];
     });
   }

@@ -95,7 +95,7 @@ const FEED_RETRY_MS = 30_000;
 /** How long an item's detail (its thread, files and earlier threads) is reused while the item is unchanged. */
 export const DETAIL_CACHE_MS = 60 * 60 * 1000;
 /** His Gmail of the last two weeks, sent and received, read for threads he's still waiting on: one more call per Gmail refresh. */
-const WAITING_QUERY = "newer_than:14d (in:sent OR category:primary) -in:chats";
+const WAITING_QUERY = "newer_than:14d {in:sent category:primary (category:updates newer_than:3d -from:me)} -in:chats";
 const GMAIL_UNREAD = "in:inbox is:unread newer_than:3d -from:me";
 const GMAIL_REPLY_MAX = 20;
 const GMAIL_HEADER_AGE = 3 * DAY;
@@ -258,14 +258,14 @@ async function gmailReplies(run: Execute, now: number, cache: (key: string, find
   return { verified: verified.filter((item): item is Kept => item !== undefined), incomplete };
 }
 
-function incomingMail(data: unknown, recent: Record<string, any>[], verified: Kept[], now: number): IncomingMail[] {
+function incomingMail(unread: Record<string, any>[], recent: Record<string, any>[], verified: Kept[], now: number): IncomingMail[] {
   const canReply = new Set(verified.map((item) => item.id));
   const latestSent = new Map<string, number>();
   for (const message of recent) if (gmailId(message.threadId) && labelled(message, "SENT")) {
     latestSent.set(message.threadId, Math.max(latestSent.get(message.threadId) ?? 0, time(message.messageTimestamp, 0)));
   }
   const threads = new Map<string, IncomingMail>();
-  for (const message of list((data as any)?.messages)) {
+  for (const message of [...unread, ...recent.filter((item) => Array.isArray(item.labelIds) && !labelled(item, "UNREAD"))]) {
     if (!gmailId(message.messageId) || !gmailId(message.threadId)) continue;
     const labels = gmailLabels(message);
     if (["SPAM", "TRASH", "SENT", "DRAFT"].some((label) => labels.has(label))
@@ -414,7 +414,7 @@ export const SOURCES: Record<string, {
       const { verified, incomplete } = await gmailReplies(run, now, cache, data, recent);
       const replied = new Set(verified.map((item) => item.ref?.thread));
       const items = [...verified, ...unanswered(recent, now).filter((item) => !replied.has(item.ref?.thread))];
-      return { items, mail: incomingMail(data, recent, verified, now), ...(incomplete || (!Array.isArray(sent?.messages) && sent?.resultSizeEstimate !== 0) ? { incomplete: true as const } : {}) };
+      return { items, mail: incomingMail(list(inbox?.messages), recent, verified, now), ...(incomplete || (!Array.isArray(sent?.messages) && sent?.resultSizeEstimate !== 0) ? { incomplete: true as const } : {}) };
     },
     done: (run, item) => run("GMAIL_ADD_LABEL_TO_EMAIL", { message_id: item.ref?.message, remove_label_ids: ["UNREAD"] }),
     async reply(run, item, text) {

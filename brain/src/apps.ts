@@ -474,7 +474,9 @@ export class ComposioApps implements Apps {
       return { refused: `${toolkit.name} can't be connected yet: it needs its own sign-in setup, which Remy doesn't have.`, reason: "no_managed_auth", name: toolkit.name };
     }
     await this.ensureAuthConfig(toolkit.slug, signal);
-    const { redirect_url } = await this.call<{ redirect_url: string }>("POST", "/link", { toolkit: toolkit.slug, ...(this.callback ? { callback_url: this.callback } : {}) }, signal);
+    const callback = this.callback ? new URL(this.callback) : undefined;
+    callback?.searchParams.set("app", toolkit.slug);
+    const { redirect_url } = await this.call<{ redirect_url: string }>("POST", "/link", { toolkit: toolkit.slug, ...(callback ? { callback_url: callback.toString() } : {}) }, signal);
     return { app: { slug: toolkit.slug, name: toolkit.name }, url: redirect_url };
   }
 

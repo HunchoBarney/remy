@@ -435,7 +435,7 @@ export default {
     if (pathname === "/v1/apps/connected") {
       const name = url.searchParams.get("home") ?? "";
       if (name === OWNER || ACCOUNT.test(name) || /^install:[0-9a-f]{64}$/.test(name)) {
-        try { await env.HOME.get(env.HOME.idFromName(name)).appsConnected(url.searchParams.get("key") ?? ""); }
+        try { await env.HOME.get(env.HOME.idFromName(name)).appsConnected(url.searchParams.get("key") ?? "", url.searchParams.get("app") ?? undefined); }
         catch { console.warn(JSON.stringify({ event: "apps_callback_failed" })); }
       }
       return new Response("<!doctype html><meta charset=utf-8><title>Remy</title><p style=\"font:16px -apple-system,sans-serif;margin:3em\">Sign-in returned. You can close this tab and check the connection in Remy.</p>",
@@ -1049,7 +1049,7 @@ export class Home extends DurableObject<Env> {
   }
 
   /** A sign-in finished in the browser: push the fresh app list to the Home window. */
-  async appsConnected(key: string): Promise<void> {
+  async appsConnected(key: string, app?: string): Promise<void> {
     if (!key || key !== (await this.ctx.storage.get<string>("appsKey"))) return;
     console.log(JSON.stringify({ event: "apps_connected" }));
     this.feed.invalidate();
@@ -1066,8 +1066,15 @@ export class Home extends DurableObject<Env> {
     });
     if (!listed) return;
     const frame = JSON.stringify({ type: "apps", apps: listed });
-    for (const ws of this.ctx.getWebSockets()) if (attached(ws).home === home) this.pushToSocket(ws, frame);
+    let mail: WebSocket | undefined;
+    for (const ws of this.ctx.getWebSockets()) {
+      const link = attached(ws);
+      if (link.home === home && this.pushToSocket(ws, frame) && !mail && link.install && link.mailActions) mail = ws;
+    }
     this.offerResumes(listed);
+    if (mail && (app === "gmail" || app === undefined) && listed.some(({ slug, status }) => slug === "gmail" && status === "connected")) {
+      this.ctx.waitUntil(this.refreshMail(home, timeZoneOf(attached(mail).timeZone) ?? "America/Los_Angeles", mail));
+    }
   }
 
   /**
@@ -1572,7 +1579,8 @@ export class Home extends DurableObject<Env> {
     if (!this.mailEnabled()) return [];
     const items = this.feed.newMail(gmail);
     if (!items.length) return [];
-    const link = this.ctx.getWebSockets().map(attached).find((node) => node.mailActions && node.install && node.home === home);
+    const link = this.ctx.getWebSockets().filter((ws) => !this.prunedPushSockets.has(ws) && !(ws.readyState >= 2))
+      .map(attached).find((node) => node.mailActions && node.install && node.home === home);
     const passport = (await this.facts.recall("passport country for travel", 40)).map((fact) => passportFromFact(fact.text)).find(Boolean);
     const place = await this.ctx.storage.get<Place>("placeSet");
     const fromCity = place?.city;
@@ -1609,11 +1617,11 @@ export class Home extends DurableObject<Env> {
         ...await this.checkMail(home, now, timeZone, gmail, incomplete)];
       const read = incomplete ? [] : ["gmail"];
       const fresh = this.suggestions.found(found, now, read, undefined, (item) => this.feed.hidden(item));
-      const sockets = this.ctx.getWebSockets().filter((socket) => attached(socket).suggestions);
-      for (const socket of sockets) socket.send(JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(socket) }));
+      const sockets = this.ctx.getWebSockets().filter((socket) => attached(socket).home === home && attached(socket).suggestions);
+      for (const socket of sockets) this.pushToSocket(socket, JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(socket) }));
       if (fresh.length) {
         const snapshot = await this.feedNow(home, timeZone, undefined, false, true);
-        for (const socket of sockets) if (attached(socket).mailActions) socket.send(JSON.stringify({ type: "feed", ...snapshot }));
+        for (const socket of sockets) if (attached(socket).mailActions) this.pushToSocket(socket, JSON.stringify({ type: "feed", ...snapshot }));
       }
     })().catch((error) => {
       console.warn(JSON.stringify({ event: "mail_refresh_failed", app: "gmail", ...feedFailure(error) }));
