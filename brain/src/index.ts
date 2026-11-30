@@ -1041,7 +1041,7 @@ export class Home extends DurableObject<Env> {
       check: async (hold) => {
         const fast = Boolean(this.env.SERVICE_TIER) && (run?.waited() ?? false);
         if (home === OWNER) return { held: 0, ...(fast ? { tier: this.env.SERVICE_TIER } : {}) };
-        const admitted = (await directory.spendCheck(home, hold, fast && ACCOUNT.test(home), !!run && (run.progress.handoff || run.progress.steps >= TASK_STEPS)));
+        const admitted = (await directory.spendCheck(home, hold, fast && ACCOUNT.test(home), run?.progress.handoff ?? false));
         if ("refused" in admitted) return admitted;
         return { held: admitted.held, heldAt: admitted.heldAt, ...(admitted.light ? { model: this.env.LIGHT_MODEL || LIGHT_MODEL } : {}), ...(admitted.tier ? { tier: admitted.tier } : {}) };
       },
