@@ -24,9 +24,13 @@ export interface Trial {
   toolCalls: number;
   toolFailures: number;
   ms: number;
+  /** The step that failed: skipped, setup, request, check, clipboard or cleanup. */
+  step?: string;
+  /** Each focused-typing call's route and how it was verified (method/verification), or its refusal code. */
+  typing?: string[];
 }
 
-export interface ToolLine { tool: string; args: string; ok: boolean }
+export interface ToolLine { tool: string; args: string; ok: boolean; typingMethod?: string; typingVerification?: string; resultCode?: string }
 
 export function retries(calls: ToolLine[]): number {
   let count = 0;
@@ -112,5 +116,23 @@ export function markdown(s: Summary, label: string, wallMs: number): string {
     "Per run: " + s.perRun.retries.toFixed(1) + " retries, " + s.perRun.corrections.toFixed(2) + " corrections, " + s.perRun.stops.toFixed(2) + " stops, " + s.perRun.confirms.toFixed(2) + " confirms.", "",
     "| Task | Trials | pass^" + s.k + " | False done |", "|---|---|---|---|",
     ...s.tasks.map((t) => "| " + t.task + " | " + t.results.map((r) => mark[r]).join(" ") + " | " + pct(t.passK) + " | " + t.falseDone + " |"),
+  ].join("\n") + "\n";
+}
+
+/** The coverage table (KAR-423, KAR-434): each app or action, its trials, the first step that failed and why, and how
+ * focused typing went. A task skipped for a missing app or scratch target shows ⏭ with the reason. */
+export function coverageTable(trials: Trial[], labels: Record<string, string>): string {
+  const mark = { pass: "✅", fail: "❌", infra: "⚠️" } as const;
+  const byTask = new Map<string, Trial[]>();
+  for (const t of trials) byTask.set(t.task, [...(byTask.get(t.task) ?? []), t]);
+  const cell = (s: string) => s.replace(/\|/g, "/").replace(/\s*\n\s*/g, " ");
+  return [
+    "| App or action | Task | Trials | First failure | Typing path |", "|---|---|---|---|---|",
+    ...[...byTask].map(([task, list]) => {
+      const skipped = list.every((t) => t.step === "skipped");
+      const bad = list.find((t) => t.outcome !== "pass" || t.step);
+      return "| " + (labels[task] ?? task) + " | " + task + " | " + (skipped ? "⏭" : list.map((t) => mark[t.outcome]).join(" ")) + " | " +
+        (bad ? cell((bad.step ?? "check") + ": " + bad.why) : "") + " | " + [...new Set(list.flatMap((t) => t.typing ?? []))].join(", ") + " |";
+    }),
   ].join("\n") + "\n";
 }

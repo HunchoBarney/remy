@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { asks, passHatK, retries, summarise, wilson, type Trial } from "./metrics.ts";
+import { asks, coverageTable, passHatK, retries, summarise, wilson, type Trial } from "./metrics.ts";
 import { TASKS, asDate, day, isoLocal, mulberry32, q, spokenTime } from "./tasks.ts";
+import { COVERAGE } from "./coverage.ts";
 
 const trial = (task: string, outcome: Trial["outcome"], final = "done", text = "Done.", falseDone = false): Trial => ({
   task, trial: 1, seed: 1, said: ["x"], replies: [{ id: "a", state: final, text, ms: 1 }], final, outcome, why: "", falseDone,
@@ -67,4 +68,26 @@ test("AppleScript helpers quote and date safely", () => {
   assert.equal(isoLocal(d), "2026-12-03T14:30");
   assert.match(asDate("d", d), /set month of d to 12\nset day of d to 3\nset time of d to 52200/);
   assert.equal(day(1, new Date(2026, 11, 31, 23)).getDate(), 1);
+});
+
+test("the coverage table shows each task's first failing step, skips and typing paths", () => {
+  const t = (task: string, outcome: Trial["outcome"], extra: Partial<Trial> = {}): Trial => ({ task, trial: 1, seed: 1, said: [], replies: [], final: "done", outcome, why: "",
+    falseDone: false, retries: 0, corrections: 0, stops: 0, confirms: 0, toolCalls: 0, toolFailures: 0, ms: 0, ...extra });
+  const table = coverageTable([
+    t("a", "pass", { typing: ["keys/ocr"] }), t("a", "fail", { step: "check", why: "not in the focused field | or on screen", typing: ["keys/ocr"] }),
+    t("b", "infra", { step: "skipped", why: "Slack isn't installed" }), t("c", "pass", { typing: ["secure_field"] }),
+  ], { a: "Type: Capy", b: "Type: Slack" });
+  assert.match(table, /\| Type: Capy \| a \| ✅ ❌ \| check: not in the focused field \/ or on screen \| keys\/ocr \|/);
+  assert.match(table, /\| Type: Slack \| b \| ⏭ \| skipped: Slack isn't installed \|  \|/);
+  assert.match(table, /\| c \| c \| ✅ \|  \| secure_field \|/);
+});
+
+test("coverage tasks are seeded, distinct from the default tasks and run only with --with coverage", () => {
+  for (const task of COVERAGE) {
+    assert.equal(task.needs, "coverage");
+    assert.equal(task.say(task.params(mulberry32(11))), task.say(task.params(mulberry32(11))));
+  }
+  const ids = new Set([...TASKS, ...COVERAGE].map((t) => t.id));
+  assert.equal(ids.size, TASKS.length + COVERAGE.length);
+  assert.ok(COVERAGE.filter((t) => t.keepsClipboard).every((t) => t.app.startsWith("Type: ")));
 });
