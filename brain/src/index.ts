@@ -296,11 +296,11 @@ const SIGN_OUT_RETRY_MS = 60 * 1000;
 const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
 const DRAFTS_AT_ONCE = 10;
-/** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
 /** A catch-up is reused for this long when he opens the card again, so it costs one model call. */
 const CATCHUP_KEEP_MS = 30 * 60 * 1000;
 /** At most this many Slack messages go into one catch-up. */
 const CATCHUP_ITEMS = 12;
+/** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
 const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -817,6 +817,8 @@ export class Home extends DurableObject<Env> {
   private readonly memoryWrites = new Set<Promise<unknown>>();
   /** Counts the window's deletes, so a run that was answering meanwhile keeps nothing it captured before. */
   private deletions = 0;
+  /** Opened catch-ups by suggestion id, kept in memory only: they quote Slack messages, which never go to storage. */
+  private catchups = new Map<string, { at: number; value: Catchup }>();
   /** The last read of the Gmail inbox, until a bulk change or an undo makes it stale. */
   private inboxScan?: { at: number; scope: InboxScope; scan: Scan };
   /** The paid-service calls this home holds from the Directory for today (`metered`). */
@@ -1158,6 +1160,7 @@ export class Home extends DurableObject<Env> {
     for (const run of this.runs.values()) run.turn.abort.abort();
     await (await this.apps(home, false))?.disconnectAll();
     this.memory = undefined;
+    this.catchups.clear();
     while (this.memoryWrites.size) await Promise.allSettled([...this.memoryWrites]);
     if (this.env.SUPERMEMORY_API_KEY) await new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.deferMemory(work)).erase();
     await this.ctx.storage.deleteAlarm();
@@ -2003,17 +2006,19 @@ export class Home extends DurableObject<Env> {
       case "catchup.get": {
         const suggestion = this.suggestions.get(String(message.suggestion ?? ""));
         if (!suggestion?.catchup) return send({ type: "error", id: message.id, error: "That suggestion has gone." });
-        const kept = await this.ctx.storage.get<{ at: number; value: Catchup }>(`catchup:${suggestion.id}`);
-        if (kept && Date.now() - kept.at < CATCHUP_KEEP_MS) return send({ type: "catchup", id: message.id, suggestion: suggestion.id, ...kept.value });
+        for (const [id, { at }] of this.catchups) if (Date.now() - at >= CATCHUP_KEEP_MS) this.catchups.delete(id);
+        const kept = this.catchups.get(suggestion.id);
+        if (kept) return send({ type: "catchup", id: message.id, suggestion: suggestion.id, ...kept.value });
         const { apps, run } = await this.cloud(home);
         if (!run) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
         const now = Date.now();
         const pings = (await this.feed.get(apps, run, undefined, timeZone, false, this.promiseReader(home))).items
           .filter((item) => item.app === "slack" && item.kind === "mention").slice(0, CATCHUP_ITEMS);
-        const { events } = await this.calendar.get(apps, run, now, startOfDay(nextDay(localDay(now, timeZone), 15), timeZone), timeZone);
+        const { calendars, events } = await this.calendar.get(apps, run, now, startOfDay(nextDay(localDay(now, timeZone), 15), timeZone), timeZone);
         const { install } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
-        const value = await catchup(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, pings, events, now, timeZone);
-        await this.ctx.storage.put(`catchup:${suggestion.id}`, { at: now, value });
+        const value = await catchup(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, pings, events, now, timeZone,
+          new Set(calendars.filter((calendar) => calendar.writable).map((calendar) => calendar.id)));
+        this.catchups.set(suggestion.id, { at: now, value });
         return send({ type: "catchup", id: message.id, suggestion: suggestion.id, ...value });
       }
       case "suggestion.feedback":

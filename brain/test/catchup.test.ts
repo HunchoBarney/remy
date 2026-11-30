@@ -60,3 +60,11 @@ test("KAR-381: free slots start on the half hour in working hours, clear of ever
   assert.deepEqual(freeSlots(review, "2026-11-30", EVENTS, TZ, at("2026-11-30T17:10:00")), []);
   assert.equal(summary([], NOW, TZ), "Nothing here needs you");
 });
+
+test("KAR-381: a catch-up never offers to move an event on a calendar he can't change", async () => {
+  const rows = [{ n: 1, ask: "Move the launch review", due: "", move_event: "Launch review", move_day: "2026-12-03" }];
+  const done = await catchup(model(rows), "m", ITEMS, EVENTS, NOW, TZ, new Set(["googlecalendar:other"]));
+  assert.equal(done.rows[0].move, undefined);
+  assert.doesNotMatch(JSON.stringify(model.last.input), /Launch review/);
+  assert.ok((await catchup(model(rows), "m", ITEMS, EVENTS, NOW, TZ, new Set(["googlecalendar:primary"]))).rows[0].move);
+});

@@ -60,8 +60,9 @@ export function summary(rows: CatchupRow[], now: number, timeZone: string): stri
 }
 
 /** Asks the model what each message wants of him, then keeps only what checks out against the messages and his calendar. */
-export async function catchup(client: OpenAI, model: string, items: FeedItem[], events: CalEvent[], now: number, timeZone: string): Promise<Catchup> {
-  const mine = events.filter((event) => !event.all_day && event.start > now && (!event.attendees?.length || event.attendees.some((one) => one.you && one.organizer)));
+export async function catchup(client: OpenAI, model: string, items: FeedItem[], events: CalEvent[], now: number, timeZone: string, writable?: Set<string>): Promise<Catchup> {
+  const mine = events.filter((event) => !event.all_day && event.start > now && (!writable || writable.has(event.calendar))
+    && (!event.attendees?.length || event.attendees.some((one) => one.you && one.organizer)));
   const today = localDay(now, timeZone);
   const reply = await client.responses.create({
     model, reasoning: { effort: "low" }, max_output_tokens: 1500,
