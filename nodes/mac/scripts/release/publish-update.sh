@@ -1,12 +1,10 @@
 #!/bin/bash
 # Publishes one DMG as a Sparkle update. Never from CI.
 #
-# The EdDSA private key comes from the login Keychain through generate_keys
-# (sparkle-keys.sh), exported to a private temporary folder that's deleted on
-# exit; it must match Info.plist's SUPublicEDKey. generate_keys and
-# sign_update are checked against their pinned hashes right before use
-# (fetch-sparkle-tools.sh). r2.sh uploads with the R2 token or the pinned
-# wrangler.
+# sign_update reads the EdDSA private key directly from the login Keychain.
+# Its public key must match Info.plist's SUPublicEDKey. generate_keys and
+# sign_update are checked against their pinned hashes before use
+# (fetch-sparkle-tools.sh). r2.sh uploads with the R2 token or pinned wrangler.
 #
 #   make dmg, annotate and push the release tag, then make publish-update.
 #
@@ -15,7 +13,7 @@
 # 2. Fetches the live appcast, adds this release with its notes from
 #    release-notes/<version>.md, keeps the newest $REMY_UPDATES_KEEP, and
 #    signs the whole feed (Info.plist sets SURequireSignedFeed).
-# 3. Uploads the DMG to R2, checks the public URL serves all of it, uploads
+# 3. Uploads the DMG to R2, checks the served DMG's SHA-256, uploads
 #    the appcast, then deletes archives the appcast no longer lists.
 set -euo pipefail
 
@@ -37,6 +35,7 @@ notes="$root/release-notes/$version.md"
 if grep -q 'TODO' "$notes"; then echo "publish-update: $notes still has a TODO" >&2; exit 1; fi
 
 source "$here/detach.sh"
+source "$here/live-update.sh"
 umask 077
 work="$(mktemp -d)"
 mount="$work/mount"
@@ -72,14 +71,11 @@ detach_volume "$mount"
 generate_keys="$root/build/vendor/Sparkle/bin/generate_keys"
 [ "$("$generate_keys" --account "$REMY_SPARKLE_ACCOUNT" -p | tr -d '[:space:]')" = "$public_key" ] || {
     echo "publish-update: the Keychain key doesn't match Info.plist's SUPublicEDKey" >&2; exit 1; }
-key="$work/key/ed25519"
-(umask 077 && mkdir "$work/key")
-"$generate_keys" --account "$REMY_SPARKLE_ACCOUNT" -x "$key" >/dev/null
-sign_update() { "$root/build/vendor/Sparkle/bin/sign_update" --ed-key-file "$key" "$@"; }
+sign_update() { "$root/build/vendor/Sparkle/bin/sign_update" --account "$REMY_SPARKLE_ACCOUNT" "$@"; }
 signature="$(sign_update -p "$DMG")"
 
 archive="Remy-$version-$build.dmg"
-"$here/live-appcast.sh" "$REMY_UPDATES_FEED_URL" "$key" "$work/live.xml"
+fetch_live_appcast "$REMY_UPDATES_FEED_URL" "$work/live.xml"
 python3 -I "$here/appcast.py" add --appcast "$work/live.xml" --out "$work/appcast.xml" \
     --build "$build" --version "$version" --minimum-system "$minimum" \
     --url "$REMY_UPDATES_BASE/$archive" --length "$(stat -f %z "$DMG")" \
@@ -87,12 +83,10 @@ python3 -I "$here/appcast.py" add --appcast "$work/live.xml" --out "$work/appcas
 sign_update "$work/appcast.xml"
 sign_update --verify "$work/appcast.xml"
 sign_update --verify "$DMG" "$signature"
-rm -P "$key"
+snapshot_sha="$(shasum -a 256 "$DMG")"
 
 "$here/r2.sh" put "$DMG" "$archive" application/x-apple-diskimage
-served="$(curl -fsSI "$REMY_UPDATES_BASE/$archive" | tr -d '\r' | awk 'tolower($1) == "content-length:" { print $2 }')"
-[ "$served" = "$(stat -f %z "$DMG")" ] || {
-    echo "publish-update: $REMY_UPDATES_BASE/$archive serves ${served:-nothing}, not the DMG's $(stat -f %z "$DMG") bytes; the appcast wasn't published" >&2; exit 1; }
+verify_served_dmg "$REMY_UPDATES_BASE/$archive" "${snapshot_sha%% *}" "$work/served.dmg"
 "$here/r2.sh" put "$work/appcast.xml" appcast.xml "application/rss+xml; charset=utf-8" "public, max-age=300"
 while read -r old; do
     [ -n "$old" ] && "$here/r2.sh" delete "$old" || true

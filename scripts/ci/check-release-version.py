@@ -6,6 +6,7 @@ import plistlib
 import re
 import subprocess
 import sys
+from uuid import uuid4
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,11 +18,15 @@ PLATFORMS = {
 }
 
 
-def git(*args):
-    result = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, encoding="utf-8")
+def git_bytes(*args):
+    result = subprocess.run(["git", *args], cwd=ROOT, capture_output=True)
     if result.returncode:
-        raise ValueError(f"git {args[0]} failed: {result.stderr.strip()}")
-    return result.stdout.strip()
+        raise ValueError(f"git {args[0]} failed: {result.stderr.decode('utf-8', errors='replace').strip()}")
+    return result.stdout
+
+
+def git(*args):
+    return git_bytes(*args).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
 def version(platform, data):
@@ -82,6 +87,11 @@ def check(platform, base):
     return current
 
 
+def remote_tag(ref, peeled):
+    rows = git("ls-remote", "--tags", "origin", ref, peeled).splitlines()
+    return {name: oid for oid, name in (line.split("\t") for line in rows)}
+
+
 def check_publish_mac(app_plist, dmg):
     plist_bytes = app_plist.read_bytes()
     bundle = plistlib.loads(plist_bytes)
@@ -95,17 +105,23 @@ def check_publish_mac(app_plist, dmg):
     tag = f"mac-v{current}"
     ref = f"refs/tags/{tag}"
     peeled = ref + "^{}"
-    rows = git("ls-remote", "--tags", "origin", ref, peeled).splitlines()
-    remote = {name: oid for oid, name in (line.split("\t") for line in rows)}
+    remote = remote_tag(ref, peeled)
     if ref not in remote or peeled not in remote:
         raise ValueError(f"Publish requires an annotated {tag} tag on origin.")
     if remote[peeled] != commit:
         raise ValueError(f"Origin's {tag} tag does not point to the app's build commit.")
 
-    git("fetch", "--no-tags", "--no-write-fetch-head", "origin", ref)
-    annotation = git("cat-file", "tag", remote[ref])
-    header, _, message = annotation.partition("\n\n")
-    if header.splitlines()[:3] != [f"object {commit}", "type commit", f"tag {tag}"]:
+    snapshot = f"refs/remy/publish-check/{uuid4().hex}"
+    try:
+        git("fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", f"{ref}:{snapshot}")
+        if (git("rev-parse", "--verify", snapshot) != remote[ref]
+                or git("rev-parse", "--verify", f"{snapshot}^{{commit}}") != commit):
+            raise ValueError(f"Origin's {tag} tag moved during verification.")
+        annotation = git_bytes("cat-file", "tag", remote[ref])
+    finally:
+        git("update-ref", "-d", snapshot)
+    header, _, message = annotation.partition(b"\n\n")
+    if header.split(b"\n")[:3] != [f"object {commit}".encode("ascii"), b"type commit", f"tag {tag}".encode("ascii")]:
         raise ValueError(f"{tag} must directly annotate the app's build commit.")
 
     manifest, changelog = PLATFORMS["mac"]
@@ -118,13 +134,15 @@ def check_publish_mac(app_plist, dmg):
     if HEADING.findall(git("show", f"{commit}:{changelog}")).count(current) != 1:
         raise ValueError(f"{tag} must contain exactly one dated {changelog} entry for {current}.")
 
-    expected = [line for line in message.splitlines() if line.startswith("DMG SHA-256:")]
+    records = re.findall(rb"^[^\n]*DMG[ \t]+SHA-256[ \t]*:[^\n]*(?:\n|$)", message, re.M | re.I)
     digest = hashlib.sha256()
     with dmg.open("rb") as file:
         for chunk in iter(lambda: file.read(1024 * 1024), b""):
             digest.update(chunk)
-    if expected != [f"DMG SHA-256: {digest.hexdigest()}"]:
+    if records != [f"DMG SHA-256: {digest.hexdigest()}\n".encode("ascii")]:
         raise ValueError(f"The DMG SHA-256 must match the single digest in the {tag} annotation.")
+    if remote_tag(ref, peeled) != remote:
+        raise ValueError(f"Origin's {tag} tag moved during verification.")
     return current
 
 

@@ -40,10 +40,12 @@ flowchart LR
    certificate-signed, hardened beta artifact and checks its version, build,
    changelog and exact DMG digest against that annotated tag on origin. Then it
    signs those verified bytes and the appcast with the EdDSA key,
-   uploads the DMG to R2, checks the public URL serves every byte, uploads
+   uploads the DMG to R2, verifies the public download by SHA-256, uploads
    the signed appcast, and deletes archives the appcast no longer lists (it
-   keeps 5). The key comes from the login Keychain through
-   `generate_keys` and must match `SUPublicEDKey`. It builds only on a live appcast whose signature
+   keeps 5). `sign_update` reads the signing key directly from the login
+   Keychain without exporting it. Its public key must match `SUPublicEDKey`.
+   Publish only with the owner present in case macOS asks for Keychain access.
+   It builds only on a live appcast whose signature
    verifies with that key, and `generate_keys` and `sign_update` are
    checked against pinned SHA-256s right before use. The upload uses the R2
    API token when it's in the Keychain, otherwise the wrangler pinned in

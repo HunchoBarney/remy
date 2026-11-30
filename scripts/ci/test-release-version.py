@@ -1,4 +1,5 @@
 import hashlib
+import importlib.util
 from pathlib import Path
 import plistlib
 import shutil
@@ -6,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).with_name("check-release-version.py")
@@ -26,9 +28,9 @@ class ReleaseVersionTests(unittest.TestCase):
         self.git("config", "--local", "core.autocrlf", "false")
         self.git("config", "--local", "tag.gpgsign", "false")
         self.git("config", "--local", "core.hooksPath", str(Path(self.temp.name) / "no-hooks"))
-        remote = Path(self.temp.name) / "origin.git"
-        self.git("init", "--bare", "-q", str(remote))
-        self.git("remote", "add", "origin", str(remote))
+        self.remote = Path(self.temp.name) / "origin.git"
+        self.git("init", "--bare", "-q", str(self.remote))
+        self.git("remote", "add", "origin", str(self.remote))
         self.mac = self.root / "nodes" / "mac"
         self.win = self.root / "nodes" / "windows"
         self.mac.mkdir(parents=True)
@@ -159,6 +161,59 @@ class ReleaseVersionTests(unittest.TestCase):
         self.git("tag", "-a", "mac-v0.1.4", commit, "-m", f"DMG SHA-256: {digest}", "-m", f"DMG SHA-256: {digest}")
         self.git("push", "origin", "refs/tags/mac-v0.1.4")
         self.publish(error="must match the single digest")
+
+    def raw_tag(self, commit, message):
+        header = (
+            f"object {commit}\ntype commit\ntag mac-v0.1.4\n"
+            "tagger Release Guard Test Fixture <release-test@example.invalid> 1796036600 +0000\n\n"
+        )
+        return subprocess.check_output(
+            ["git", "hash-object", "-w", "-t", "tag", "--stdin"], cwd=self.root,
+            input=header.encode("ascii") + message,
+        ).decode("ascii").strip()
+
+    def test_publish_requires_canonical_raw_digest_bytes(self):
+        commit, _ = self.publish_fixture()
+        digest = hashlib.sha256(self.dmg.read_bytes()).hexdigest().encode("ascii")
+        line = b"DMG SHA-256: " + digest
+        for message in (
+            line + b"\r\n", line + b" \n", line + b"\t\n", line,
+            b"DMG SHA-256: " + digest.upper() + b"\n",
+            b"note: " + line + b"\n",
+            line + b"\ndmg sha-256: " + digest + b"\n",
+        ):
+            with self.subTest(message=message):
+                oid = self.raw_tag(commit, message)
+                self.git("push", "origin", f"{oid}:refs/fixtures/{oid}")
+                self.git("--git-dir", str(self.remote), "update-ref", "refs/tags/mac-v0.1.4", oid)
+                self.publish(error="must match the single digest")
+
+    def test_publish_rejects_tag_movement_even_with_the_old_object_cached(self):
+        commit, _ = self.publish_fixture()
+        line = f"DMG SHA-256: {hashlib.sha256(self.dmg.read_bytes()).hexdigest()}\n".encode("ascii")
+        original = self.raw_tag(commit, line)
+        replacement = self.raw_tag(commit, b"Different annotation\n\n" + line)
+        for oid in (original, replacement):
+            self.git("push", "origin", f"{oid}:refs/fixtures/{oid}")
+        spec = importlib.util.spec_from_file_location("fixture_guard", self.script)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        git_bytes = guard.git_bytes
+        for command in ("fetch", "cat-file"):
+            with self.subTest(command=command):
+                ref = "refs/tags/mac-v0.1.4"
+                self.git("--git-dir", str(self.remote), "update-ref", ref, original)
+
+                def move_ref(*args):
+                    if args[0] == command:
+                        self.git("--git-dir", str(self.remote), "update-ref", ref, replacement)
+                    return git_bytes(*args)
+
+                with patch.object(guard, "git_bytes", side_effect=move_ref):
+                    with self.assertRaisesRegex(ValueError, "tag moved during verification"):
+                        guard.check_publish_mac(self.app_plist, self.dmg)
+                self.assertEqual(self.git("for-each-ref", "refs/remy/publish-check"), "")
+                self.assertEqual(self.git("cat-file", "-t", original), "tag")
 
     def test_publish_refuses_dev_and_unstamped_apps_even_if_renamed(self):
         _, bundle = self.publish_fixture()
