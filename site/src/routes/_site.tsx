@@ -1,4 +1,5 @@
 import { createFileRoute, Outlet } from "@tanstack/react-router";
+import { DitherBand } from "@/components/dither-band";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 
@@ -15,8 +16,9 @@ function SiteLayout() {
       >
         Skip to content
       </a>
+      <DitherBand />
       <SiteHeader />
-      <main id="main" className="flex-1 pt-20">
+      <main id="main" className="relative flex-1 pt-20">
         <Outlet />
       </main>
       <SiteFooter />
