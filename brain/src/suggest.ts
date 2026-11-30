@@ -126,7 +126,7 @@ export function candidates(items: FeedItem[], now: number, timeZone: string): Ca
     const name = newest.from!.name;
     add("gmail.reply", "gmail", `${sender}:${newest.id}`, {
       title: `Reply to ${name}`, detail: `${mail.length} unread emails`, why: `${name} wrote ${mail.length} times since ${weekday(oldest, timeZone)}`,
-      ...(/^[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+$/.test(sender)
+      ...(!mail.some((item) => /^gmail:[a-f0-9]{64}:/.test(item.id)) && /^[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+$/.test(sender)
         ? { offer: { label: "Draft replies", request: `Draft replies to the ${mail.length} unread emails from ${sender}, and show me before sending anything.` } } : {}),
       ...filled({ source: [...mail].sort((a, b) => a.at - b.at).slice(-SOURCE_MAX).flatMap((item) => said(item)) }),
     });

@@ -90,6 +90,7 @@ export const REMY_DELETE_GOOGLE_EVENT = "REMY_DELETE_GOOGLE_EVENT";
 export const REMY = "remy";
 const REMY_COLOR = "#8E6CEF";
 const GOOGLE_VIEW = "googlecalendar-view:";
+const visibilityId = (id: string) => id.startsWith(GOOGLE_VIEW) ? "googlecalendar:" + id.slice(GOOGLE_VIEW.length) : id;
 
 export type GoogleCalendarRoute = { account: AccountRoute; key: string; run: Execute; writable: boolean };
 const googleScope = (google: GoogleCalendarRoute) => `${google.writable ? "googlecalendar:" : GOOGLE_VIEW}${google.key}:`;
@@ -390,7 +391,11 @@ export class Calendar {
     }));
     const shown = new Map(this.sql.exec("SELECT id, shown FROM calendar_shown").toArray().map((row) => [String(row.id), Number(row.shown) === 1]));
     const own: Listed = { id: REMY, name: "Remy", source: REMY, color: REMY_COLOR, writable: true };
-    return [own, ...found.flat()].map((calendar) => ({ ...calendar, shown: shown.get(calendar.id) ?? true }));
+    return [own, ...found.flat()].map((calendar) => {
+      const legacy = calendar.source === "googlecalendar" && google
+        ? "googlecalendar:" + calendar.id.slice(googleScope(google).length) : calendar.id;
+      return { ...calendar, shown: shown.get(visibilityId(calendar.id)) ?? shown.get(legacy) ?? true };
+    });
   }
 
   /** The calendars, and the events between `from` and `to` on the shown ones. */
@@ -402,13 +407,7 @@ export class Calendar {
       .filter((calendar, i, shown) => shown.slice(0, i).filter((other) => other.source === calendar.source).length < MAX_CALENDARS);
     const events = await Promise.all(read.map((calendar) => {
       const route = calendar.source === "googlecalendar" ? google : undefined;
-      const scope = route ? googleScope(route) : "";
-      const id = route ? calendar.id.slice(scope.length) : native(calendar.id);
-      return this.cache.read(`${eventKey(calendar.source, route)}${id}:${from}:${end}`,
-        async () => {
-          const events = await CALENDAR_APPS[calendar.source].events(route?.run ?? run!, id, from, end, timeZone);
-          return route ? events.map((event) => ({ ...event, id: googleEventId(scope, native(event.id), calendar.default ? undefined : id) })) : events;
-        })
+      return this.readEvents(calendar, run!, from, end, timeZone, route)
         .then((found) => found.map(({ attendees, ...event }) => ({
           ...event, calendar: calendar.id,
           ...(route?.writable !== false && attendees ? { attendees: attendees.map((attendee) =>
@@ -425,6 +424,22 @@ export class Calendar {
     const prep = run && apps.includes("gmail") ? await this.prep(all, run, timeZone) : new Map<string, Related[]>();
     return { calendars: calendars.map(({ default: _, ...calendar }) => calendar),
       events: all.map(({ guests: _, ...event }) => (prep.get(event.id)?.length ? { ...event, prep: prep.get(event.id) } : event)) };
+  }
+
+  private async readEvents(calendar: CalendarSource & { default?: boolean }, run: Execute, from: number, to: number,
+    timeZone: string, google?: GoogleCalendarRoute) {
+    const scope = google ? googleScope(google) : "";
+    const id = google ? calendar.id.slice(scope.length) : native(calendar.id);
+    return this.cache.read(`${eventKey(calendar.source, google)}${id}:${from}:${to}`, async () => {
+      const events = await CALENDAR_APPS[calendar.source].events(google?.run ?? run, id, from, to, timeZone);
+      return google ? events.map((event) => ({ ...event, id: googleEventId(scope, native(event.id), calendar.default ? undefined : id) })) : events;
+    });
+  }
+
+  async cachePrimaryInvite(google: GoogleCalendarRoute, id: string, from: number, to: number, timeZone: string): Promise<void> {
+    if (!google.writable || !id.startsWith(googleEventId(googleScope(google), ""))) return;
+    const primary = (await this.calendars(["googlecalendar"], google.run, true, google)).find((calendar) => calendar.default);
+    if (primary) await this.readEvents(primary, google.run, from, to, timeZone, google);
   }
 
   /** For today's next PREP_EVENTS meetings with guests, the last Gmail thread with any of them: one search per meeting, kept for the day. */
@@ -643,7 +658,7 @@ export class Calendar {
 
   show(id: string, shown: boolean): void {
     if (id !== REMY && !id.startsWith(GOOGLE_VIEW) && !CALENDAR_APPS[id.slice(0, Math.max(id.indexOf(":"), 0))]) throw new Refusal("Remy can't show or hide that calendar.");
-    this.sql.exec("INSERT OR REPLACE INTO calendar_shown (id, shown) VALUES (?, ?)", id, shown ? 1 : 0);
+    this.sql.exec("INSERT OR REPLACE INTO calendar_shown (id, shown) VALUES (?, ?)", visibilityId(id), shown ? 1 : 0);
   }
 
   /** Forgets one app's cached reads, or every app's, and the prep threads when Gmail may have changed. */

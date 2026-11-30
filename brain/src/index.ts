@@ -2071,12 +2071,9 @@ export class Home extends DurableObject<Env> {
         }
         if (message.action !== "reply" && message.action !== "rsvp") return send({ type: "error", id: message.id, error: "Unknown action." });
         if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
-        if (message.action === "reply" && item.gmailAccount) {
+        if (item.app === "gmail") {
           if (this.feed.unsent(item.id) || this.feed.legacyUnsent(item.id)) throw new Refusal("It may already have sent. Check Gmail before sending again.");
-          const gmail = (await apps?.activeAccounts())?.filter(({ app }) => app === "gmail");
-          if (gmail?.length !== 1 || gmail[0].id !== item.gmailAccount || await apps?.connectedAccount("gmail") !== item.gmailAccount) {
-            return send({ type: "error", id: message.id, error: "Use the reply box on this email so it comes from the right Gmail account." });
-          }
+          throw new Refusal("Use the reply box on this email so it comes from the right Gmail account.");
         }
         if (item.app === "googlecalendar") {
           if (message.action !== "rsvp") throw new Refusal("That invitation can only be answered with an RSVP.");
@@ -2532,6 +2529,9 @@ export class Home extends DurableObject<Env> {
           if (message.action === "accept" && message.mail_action !== undefined) {
             throw new Refusal("That email action is no longer available.");
           }
+          if (message.action === "accept" && suggestion.rule.id === "gmail.reply" && suggestion.offer) {
+            throw new Refusal("Open the email in Inbox and use its reply box.");
+          }
           this.suggestions.act(suggestion.id, message.action);
           if (message.action === "accept" && suggestion.offer) await this.answer(ws, message.id, suggestion.offer.request, [], "typed");
         } else return send({ type: "error", id: message.id, error: "Unknown action." });
@@ -2775,9 +2775,9 @@ export class Home extends DurableObject<Env> {
   private async inviteRoute(home: string | undefined, id: string, timeZone: string) {
     const { apps, run, google } = await this.cloudReads(home);
     const invite = this.feed.item(id, true);
-    if (invite?.due_at !== undefined && !this.calendar.cached(id, google)) {
+    if (google && invite?.ref?.calendar === "primary" && invite.due_at !== undefined && !this.calendar.cached(id, google)) {
       const day = localDay(invite.due_at, timeZone);
-      await this.calendar.get(apps, run, startOfDay(day, timeZone), startOfDay(nextDay(nextDay(day)), timeZone), timeZone, false, google);
+      await this.calendar.cachePrimaryInvite(google, id, startOfDay(day, timeZone), startOfDay(nextDay(nextDay(day)), timeZone), timeZone);
     }
     return { apps, run, google };
   }
@@ -3051,14 +3051,18 @@ export class Home extends DurableObject<Env> {
 
   /** The feed for this home's connected apps, from each app's cached read where it's fresh. */
   private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false): Promise<{ items: unknown[]; at: number; partial?: string[] }> {
-    const { feedApps, run, gmail, google } = await this.cloudReads(home);
+    const { feedApps, run, gmail, google, calendarUnavailable } = await this.cloudReads(home);
     if (!run) return { items: [], at: Date.now() };
     const { items, partial, failed } = await this.feed.get(feedApps, run, kinds, timeZone, false, this.promiseReader(home), gmail, google?.writable ? google : undefined);
-    if (reportFailure && !items.length && failed.length) {
-      const names = failed.map((app) => APP_NAMES[app] ?? app).join(", ");
-      throw new Refusal(`Couldn't check ${names}. Try again.`);
+    if (calendarUnavailable && (!kinds?.length || kinds.includes("invite"))) {
+      partial.push("googlecalendar");
+      failed.push("googlecalendar");
     }
     const shown = mailActions ? items.map((item) => this.withMailReply(item)).filter((item) => item.reply_expected !== false) : items;
+    if (reportFailure && !shown.length && failed.length) {
+      const names = failed.map((app) => APP_NAMES[app] ?? CALENDAR_APPS[app]?.name ?? app).join(", ");
+      throw new Refusal(`Couldn't check ${names}. Try again.`);
+    }
     return { items: shown, at: Date.now(), ...(partial.length ? { partial } : {}) };
   }
 

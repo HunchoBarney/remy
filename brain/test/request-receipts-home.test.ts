@@ -556,7 +556,7 @@ test("legacy work cannot take a receipt-owned run by supplying its server ID", a
     readingTools.resolve();
     if (reads === 1) await ready.promise;
   };
-  access().feed.item = () => ({ id: "example", kind: "reply", app: "gmail", ref: { thread: "example" } });
+  access().feed.item = () => ({ id: "example", kind: "mention", app: "slack", ref: { channel: "C1", ts: "1700000000.000001" } });
   access().feedNow = async () => ({});
   await frame(ws, "request.reserve", { request });
   await frame(ws, "request", { id: request, text: "Open a window" });
