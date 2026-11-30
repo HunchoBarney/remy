@@ -221,6 +221,7 @@ export class MailActions {
       return [{ app: "gmail", item: item.id, ...(due !== undefined && due > now ? { deadline: due } : {}), suggestion: {
         id: `${MAIL_RULE.id}:${item.id}`, kind: "offer", rule: MAIL_RULE, title: item.subject,
         detail: why, why, mail_rank: mailRank(found, item.canReply),
+        ...(local ? { mail_local: true as const } : {}),
         ...(lookup ? { mail_facts: lookup.facts } : {}),
         at: item.at, expires_at: due !== undefined && due > now ? due : item.at + (reply && item.at + MAIL_WINDOW_DAYS * DAY <= now ? MAIL_HISTORY_DAYS : MAIL_WINDOW_DAYS) * DAY,
         mail_actions: actions.map((kind) => ({ kind, label: ACTIONS[kind] })),

@@ -20,9 +20,17 @@ test("local date offers require an unambiguous future date in the source", () =>
   assert.equal(localMailEvidence(item, NOW, "UTC")?.due_at, "2026-12-20T00:00:00.000Z");
   for (const text of [
     "Payment is due Dec 20.", "Payment is due Nov 25, 2026.", "Payment is due Feb 31, 2027.",
+    "Payment is due 2026-12-200.",
     "Payment is due Dec 20, 2026. Pay by Dec 22, 2026.", "Payment is due Dec 20, 2026. Already paid.",
   ]) assert.equal(localMailEvidence({ ...item, text }, NOW, "UTC"), undefined, text);
   assert.equal(localMailEvidence({ ...item, subject: "Hotel booking Dec 20, 2026", text: "Your booking is not confirmed." }, NOW, "UTC"), undefined);
+  const invite = { ...item, subject: "Studio invitation" };
+  assert.equal(localMailEvidence({ ...invite, text: "Please RSVP by Dec 20, 2026. The date is to be announced." }, NOW, "UTC"), undefined);
+  assert.equal(localMailEvidence({ ...invite, text: "You’re invited Friday, Dec 11, 2026. Please RSVP by Dec 8, 2026." }, NOW, "UTC")?.due_at,
+    "2026-12-11T00:00:00.000Z");
+  const flight = { ...item, subject: "Flight confirmation", text: "Airline confirmed your outbound flight on Dec 20, 2026: 6:30 pm UTC." };
+  assert.ok(localMailEvidence(flight, NOW, "UTC"));
+  assert.equal(localMailEvidence({ ...flight, text: flight.text + " Outbound: Feb 31, 2027: 9:00 am UTC." }, NOW, "UTC"), undefined);
 });
 
 test("the 14-day mail read follows cursors after empty pages and reports a repeated cursor as partial", async () => {

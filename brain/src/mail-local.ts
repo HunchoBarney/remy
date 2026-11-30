@@ -4,7 +4,10 @@ import { departureFromQuote } from "./mail-research.ts";
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const WRITTEN = "(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)";
-const DATE = `(?:\\d{4}-\\d{2}-\\d{2}|${WRITTEN}\\s+\\d{1,2},?\\s+\\d{4})`;
+const DATE = `(?:\\d{4}-\\d{2}-\\d{2}|${WRITTEN}\\s+\\d{1,2},?\\s+\\d{4})(?![a-z0-9]|[-/.]\\d)`;
+const WEEKDAY = "(?:(?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)\\s*,?\\s+)?";
+const OUTBOUND_LABEL = /\boutbound(?:\s+flight)?(?:\s+(?:on|departs|departing|departure)\s+|\s*[:–—-]\s*)/gi;
+const ZONED_DATE = new RegExp(`^(${DATE}:?\\s+\\d{1,2}:[0-5]\\d(?:\\s+(?:am|pm))?\\s+(?:UTC|GMT|[ECMP][SD]T|(?:UTC|GMT)?[+-]\\d{2}:?\\d{2}))(?![a-z0-9]|[+-]\\d)`, "i");
 const CANCELLED = /\b(?:cancel(?:led|ed)|refunded|void(?:ed)?|unconfirmed|not (?:yet )?confirmed|pending confirmation|no (?:action|payment) (?:is )?(?:required|due))\b/i;
 
 export interface LocalMailEvidence {
@@ -43,24 +46,24 @@ export function localMailEvidence(item: IncomingMail, now: number, timeZone: str
   if (CANCELLED.test(text)) return;
   if (/\b(?:flight|itinerary|boarding pass)\b/i.test(text) && /\b(?:confirmed|confirmation|boarding pass)\b/i.test(text)) {
     const airport = /\bfrom\s+[^.!?\n]{1,100}?\(([A-Z]{3})\)/i.exec(text)?.[1].toUpperCase() ?? null;
-    const quotes = [...text.matchAll(new RegExp(`\\b(${DATE}:?\\s+\\d{1,2}:[0-5]\\d(?:\\s+(?:am|pm))?\\s+(?:UTC|GMT|[ECMP][SD]T|(?:UTC|GMT)?[+-]\\d{2}:?\\d{2}))\\b`, "gi"))];
-    const departures = [...new Set(quotes.flatMap(([, quote]) => {
-      const departure = departureFromQuote(quote, text, airport);
-      return departure ? [departure] : [];
-    }))];
-    if (departures.length === 1 && Date.parse(departures[0]) > now) {
-      const due_at = departures[0];
+    const labeled = [...text.matchAll(OUTBOUND_LABEL)];
+    const departures = labeled.map((match) => {
+      const quote = ZONED_DATE.exec(text.slice(match.index + match[0].length))?.[1];
+      return quote ? departureFromQuote(quote, text, airport) : undefined;
+    });
+    const due_at = departures[0];
+    if (due_at && departures.every((date) => date === due_at) && Date.parse(due_at) > now) {
       const day = new Intl.DateTimeFormat("en-US", { timeZone, month: "short", day: "numeric" }).format(Date.parse(due_at));
       return { intent: "travel", actions: ["calendar"], reply_expected: false, summary: `Confirmed flight on ${day}.`, due_at };
     }
   }
-  if (/\b(?:hotel|stay|reservation|booking)\b/i.test(item.subject) && /\b(?:confirmed|confirmation|hotel booking|hotel reservation)\b/i.test(text)) {
-    const date = explicitFutureDate(text, new RegExp(`\\b(?:hotel (?:booking|reservation)|check[- ]in|arrival date)\\s*(?::|on)?\\s*(${DATE})`, "gi"), now, timeZone);
+  if (/\b(?:hotel|stay|reservation|booking)\b/i.test(item.subject)
+    && /\b(?:(?:booking|reservation|stay) (?:is |has been )?confirmed|(?:confirmed|confirmation for (?:your|the)) (?:hotel |your )?(?:booking|reservation|stay))\b/i.test(text)) {
+    const date = explicitFutureDate(text, new RegExp(`\\b(?:check[- ]in(?: date)?|arrival date)\\s*(?::|on)?\\s*(${DATE})`, "gi"), now, timeZone);
     if (date) return { intent: "travel", actions: ["calendar"], reply_expected: false, summary: `Confirmed booking for ${date.label}.`, due_at: date.iso };
   }
-  const invitation = /\b(?:you(?:’|')re invited|you are invited|invitation|please rsvp)\b/i.exec(text);
-  if (invitation) {
-    const date = explicitFutureDate(text.slice(invitation.index, invitation.index + 180), new RegExp(`(${DATE})`, "gi"), now, timeZone);
+  if (/\b(?:you(?:’|')re invited|you are invited|invitation|please rsvp)\b/i.test(text)) {
+    const date = explicitFutureDate(text, new RegExp(`\\b(?:you(?:’|')re invited|you are invited|invitation (?:for|on)|event (?:date|starts?))\\s*(?::|on|for)?\\s*${WEEKDAY}(${DATE})`, "gi"), now, timeZone);
     if (date) return { intent: "invite", actions: /\bplease rsvp\b/i.test(text) ? ["rsvp", "calendar"] : ["calendar"],
       reply_expected: false, summary: `Invitation for ${date.label}.`, due_at: date.iso };
   }

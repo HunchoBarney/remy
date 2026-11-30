@@ -31,6 +31,7 @@ export interface Suggestion {
   offer?: { label: string; request: string };
   mail_actions?: MailOffer[];
   mail_rank?: number;
+  mail_local?: true;
   mail_facts?: MailFact[];
   /** Only a brief has items. */
   items?: { app: string; title: string; why?: string; url?: string; due_at?: number }[];
@@ -274,11 +275,15 @@ export class Suggestions {
    * in `read` that the check no longer finds are gone: the invite was answered, the review done. One whose feed item he
    * hid is kept, so it returns when a feed snooze ends. A brief is kept the same way. Nothing is made while suggestions are off.
    */
-  found(found: Candidate[], now: number, read: string[], briefed?: Candidate, hidden: (item: string) => boolean = () => false): Suggestion[] {
+  found(found: Candidate[], now: number, read: string[], briefed?: Candidate, hidden: (item: string) => boolean = () => false,
+    mail?: { complete: boolean; answered: ReadonlySet<string> }): Suggestion[] {
     const settings = this.settings();
     const ids = new Set(found.map((candidate) => candidate.suggestion.id));
-    for (const row of this.sql.exec("SELECT id, app, item FROM suggestions WHERE state IN ('open', 'snoozed') AND rule != ?", BRIEF).toArray()) {
-      if (read.includes(String(row.app)) && !ids.has(String(row.id)) && !(row.item && hidden(String(row.item)))) this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE id = ?", String(row.id));
+    for (const row of this.sql.exec("SELECT id, app, item, rule, value FROM suggestions WHERE state IN ('open', 'snoozed') AND rule != ?", BRIEF).toArray()) {
+      if (ids.has(String(row.id)) || (row.item && hidden(String(row.item)))) continue;
+      const localGone = mail && row.app === "gmail" && (mail.answered.has(String(row.item))
+        || (mail.complete && row.rule === MAIL_RULE.id && (JSON.parse(String(row.value)) as Suggestion).mail_local));
+      if (read.includes(String(row.app)) || localGone) this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE id = ?", String(row.id));
     }
     for (const row of this.sql.exec("SELECT id, app, rule FROM suggestions WHERE expires < ?", now - 7 * DAY).toArray()) {
       if (!ids.has(String(row.id)) && (row.rule === BRIEF || read.includes(String(row.app)))) this.sql.exec("DELETE FROM suggestions WHERE id = ?", String(row.id));

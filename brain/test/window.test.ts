@@ -6,7 +6,7 @@ import { ComposioApps } from "../src/apps.ts";
 import { holdCents, keysClient, type ModelStats, replyCents } from "../src/keys.ts";
 import { type Admit, type Caps, DEFAULT_CAPS, type Service, Spend } from "../src/spend.ts";
 import { CEILING_PERCENT, LIGHT_MODEL, NOTICE_PERCENT, PLANS, SPOKEN_ALERTS_PER_DAY, TOPUP, ULTRAFAST_SHARE } from "../src/plans.ts";
-import { arrange, endOfDay, Feed, person, same, type FeedItem, type IncomingMail } from "../src/feed.ts";
+import { arrange, endOfDay, Feed, HOME_MAIL_REFRESH_MS, person, same, type FeedItem, type IncomingMail } from "../src/feed.ts";
 import { MailActions } from "../src/mail-actions.ts";
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import { SqlMemory } from "../src/memory.ts";
@@ -3772,29 +3772,67 @@ test("KAR-432 sends only the legacy cohort to the model; a periodic refresh reco
       content: [{ type: "output_text", text: JSON.stringify({ emails: [{ n: 0, intent: "request", actions: [], reply_expected: true,
         summary: "A reply is needed." }] }), annotations: [] }] }] });
   } };
-  const { instance, ws, sent, work } = home({ KEYS, KEYS_URL: "https://keys.example.test", KEYS_TOKEN: "fixture" });
+  const { instance, ws, sent, work, stored, sql } = home({ KEYS, KEYS_URL: "https://keys.example.test", KEYS_TOKEN: "fixture" });
   const fields = { sender: "Casey <casey@example.test>", payload: { headers: [{ name: "From", value: "Casey <casey@example.test>" }] } };
   const legacy = { ...fields, messageId: "legacyOnly", threadId: "legacyThread", subject: "A question", messageText: "Private fixture body",
     messageTimestamp: new Date(now - HOUR).toISOString(), labelIds: ["INBOX", "UNREAD"] };
   const widened = { ...fields, messageId: "localBooking", threadId: "bookingThread", subject: "Hotel booking Dec 20, 2026",
-    messageText: "A private fixture itinerary.", messageTimestamp: new Date(now - 8 * DAY).toISOString(), labelIds: ["CATEGORY_UPDATES"] };
+    messageText: "Your reservation is confirmed. Check-in: Dec 20, 2026. A private fixture itinerary.", messageTimestamp: new Date(now - 8 * DAY).toISOString(), labelIds: ["CATEGORY_UPDATES"] };
+  const pending = { ...legacy, messageId: "localReply", threadId: "pendingThread", subject: "Local pending question", messageText: "Please reply." };
+  const answered = { ...pending, messageId: "localSent", labelIds: ["SENT"], messageTimestamp: new Date(now).toISOString() };
+  let replied = false;
+  let partial = false;
   const run = async (_tool: string, args: Record<string, unknown>) => {
     const query = String(args.query);
-    return { messages: query.includes("is:unread") ? [legacy] : query.startsWith("after:") && !query.includes("subject:invitation") ? [legacy, widened] : [] };
+    return { messages: query.includes("is:unread") ? [legacy, pending] : query.startsWith("after:") && !query.includes("subject:invitation")
+      ? [legacy, widened, pending, ...(replied ? [answered] : [])] : [] };
   };
   const inside = instance as any;
-  const gmail = [{ key: accountKey("fixture"), account: "fixture", multi: false, run }];
-  inside.cloudReads = async () => ({ run, gmail, feedApps: ["gmail"] });
+  const gmail = [{ key: accountKey("fixture"), account: "fixture", multi: true, run },
+    { key: accountKey("second"), account: "second", multi: true, run: async (_tool: string, args: Record<string, unknown>) => {
+      if (partial && String(args.query).startsWith("newer_than:14d")) throw new Error("Synthetic second-account read failure");
+      return { messages: [] };
+    } }];
+  new Suggestions(sql).configure({ kinds: { brief: false } });
+  inside.cloudReads = async () => ({ run, gmail, apps: ["gmail"], feedApps: ["gmail"] });
+  inside.admitted = async () => true;
+  stored.set("homeName", "owner");
   ws.serializeAttachment({ home: "owner", timeZone: "UTC", suggestions: true, install: "fixture", mailActions: true });
-  await inside.refreshMail("owner", "UTC", ws, false, true);
+  stored.set("mailCheckAt", now);
+  await instance.alarm();
   assert.equal(calls.length, 0);
-  assert.ok(sent.some((frame) => frame.type === "suggestions" && frame.suggestions.some((entry: any) => entry.title === widened.subject)));
+  const titles = () => sent.findLast((frame) => frame.type === "suggestions")?.suggestions.map((entry: any) => entry.title);
+  assert.ok(titles()?.includes(widened.subject));
+  assert.ok(titles()?.includes(pending.subject));
+
+  replied = true;
+  t.mock.timers.setTime(now + HOME_MAIL_REFRESH_MS + 1);
+  await instance.alarm();
+  assert.equal(calls.length, 0);
+  assert.ok(!titles()?.includes(pending.subject));
+
+  partial = true;
   await inside.refreshMail("owner", "UTC", ws);
+  assert.equal(calls.length, 0, "partial legacy read stays out of model classification");
+  assert.ok(!titles()?.includes(pending.subject));
+  inside.feed.invalidate("gmail");
+  stored.set("checkAt", Date.now());
+  stored.set("mailCheckAt", Date.now());
+  await instance.alarm();
+  assert.equal(calls.length, 0, "partial legacy read blocks hosted inference on the normal alarm too");
+
+  partial = false;
+  inside.feed.invalidate("gmail");
+  stored.set("checkAt", Date.now());
+  stored.set("mailCheckAt", Date.now());
+  await instance.alarm();
   while (work.length) await Promise.all(work.splice(0));
   assert.equal(calls.length, 1);
   const given = JSON.parse(String(calls[0].input).split("\n")[2]);
   assert.deepEqual(given.map((row: Record<string, unknown>) => row.subject), [legacy.subject]);
   assert.doesNotMatch(JSON.stringify(given), /fixture body|itinerary|casey@|snippet|text/);
+  assert.ok(!titles()?.includes(pending.subject));
+  assert.equal(inside.withMailReply({ id: `gmail:${accountKey("fixture")}:${pending.messageId}`, app: "gmail", kind: "reply" }).reply_expected, false);
 });
 
 test("Home reads both active Gmail accounts independently of the default session and uses the verified default Calendar", async () => {
