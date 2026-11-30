@@ -3,6 +3,28 @@ import Testing
 @testable import Remy
 
 struct ListenForWakeTests {
+    @Test func checkerClipCountsGapsAndUnderrunsOnlyInsideTheWindow() {
+        var clip = WakeClipDiagnostics()
+        clip.record(frames: 160, retaining: 320, inputStart: 1, inputEnd: 1.01, underrun: false)
+        clip.record(frames: 0, retaining: 320, inputStart: 1.02, inputEnd: 1.03, underrun: true)
+        clip.record(frames: 0, retaining: 320, inputStart: 1.03, inputEnd: 1.04, underrun: true)
+        clip.record(frames: 160, retaining: 320, inputStart: 1.041, inputEnd: 1.051, underrun: false)
+        #expect(clip.gaps == 1)
+        #expect(clip.underruns == 2)
+        clip.record(frames: 321, retaining: 320, inputStart: 1.051, inputEnd: 1.071, underrun: false)
+        #expect(clip.gaps == 0)
+        #expect(clip.underruns == 0)
+    }
+
+    @Test func checkerClipLevelsMeasureTheCapturedPCM() {
+        let silence = WakeClipDiagnostics.levels(in: [0, 0])
+        #expect(silence.peakDBFS == -120)
+        #expect(silence.rmsDBFS == -120)
+        let pulse = WakeClipDiagnostics.levels(in: [.min, 0])
+        #expect(pulse.peakDBFS == 0)
+        #expect(pulse.rmsDBFS == -3)
+    }
+
     @Test func onUntilTurnedOffOnThisMac() {
         let defaults = UserDefaults(suiteName: "remy.wake.tests.\(UUID().uuidString)")!
         let wake = ListenForWake(defaults: defaults)
