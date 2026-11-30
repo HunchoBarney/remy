@@ -14,6 +14,7 @@ final class BrainLink {
     static let mailActionsCapability = "mail.actions.v1"
     /// This Mac puts a consent_tier on every question, so the brain never falls back to its tierless legacy rules.
     static let consentTiersCapability = "consent.tiers.v1"
+    static let typingVerifyCapability = "typing.verify.v1"
 
     /// A result as the brain reads it. A brain that doesn't hold unsure results gets exactly what main's Mac sent for that
     /// write: done for a minimize the window accepted, else a failure, so its own checks behave as they do today.
@@ -26,7 +27,7 @@ final class BrainLink {
     /// thumbnail: every phone call (its screen can hold codes and messages),
     /// and any call the brain marks private because its run read the phone.
     static func isPrivate(_ tool: String, _ args: [String: JSONValue]) -> Bool {
-        Phone.names.contains(tool) || tool == "tv_screen" || args["private"]?.bool == true
+        Phone.names.contains(tool) || tool == "tv_screen" || tool == "type_focused" || args["private"]?.bool == true
     }
 
     var onStatus: ((RemyState) -> Void)?
@@ -477,7 +478,7 @@ final class BrainLink {
                 var hello: [String: Any] = ["type": "hello", "device": "mac", "remote_requester": true, "tools": tools, "time_zone": TimeZone.current.identifier,
                                             "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
                                             "tv": tv.enabled, "tv_paired": tv.host != nil || tv.service != nil,
-                                            "capabilities": [Self.receiptsCapability, Self.windowLayoutCapability, Self.mailActionsCapability, Self.consentTiersCapability]]
+                                            "capabilities": [Self.receiptsCapability, Self.windowLayoutCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.typingVerifyCapability]]
                 if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
                 send(hello)
                 let ponged = OSAllocatedUnfairLock(initialState: true)
@@ -558,7 +559,12 @@ final class BrainLink {
                 defer { if self.socket === callSocket, !Task.isCancelled { self.calls[id] = nil } }
                 guard self.socket === callSocket, !Task.isCancelled else { return }
                 let started = ContinuousClock.now
-                let result = await dispatchCall(tool, args, run: run, slot: message["slot"]?.integer ?? 0, label: message["label"]?.string ?? "Agent")
+                let result: NodeResult
+                if tool == "type_focused", message["from"] != nil {
+                    result = .failed("Typing into the focused field is only available for requests on this Mac.")
+                } else {
+                    result = await dispatchCall(tool, args, run: run, slot: message["slot"]?.integer ?? 0, label: message["label"]?.string ?? "Agent")
+                }
                 guard self.socket === callSocket, !Task.isCancelled else { return }
                 let quiet = Self.isPrivate(tool, args)
                 let personal = MessagesTool.names.contains(tool) || MailTool.names.contains(tool)
