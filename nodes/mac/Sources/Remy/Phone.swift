@@ -269,15 +269,15 @@ enum PhoneSafety {
         default:
             if let label, label.contains(consequential) {
                 let named = Consequence.all(control: label)
-                let shown = composing && !approval && !named.isEmpty && named.isSubset(of: [.send, .call]) ? nil : context
+                let shown = (composing || drafted) && !named.isEmpty && named.isSubset(of: [.send, .call]) ? nil : context
                 return "Tap \(target) on your iPhone\(place)" + (shown.map { ", on a screen showing \($0)" } ?? "") + "?"
             }
             if approval { return "Tap \(target) on your iPhone\(place), on a sign-in approval?" }
-            if let context, label.map({ $0.contains(proceed) }) ?? true {
-                return "Tap \(target) on your iPhone\(place), on a screen showing \(context)?"
-            }
             if let point, drafted ? sendCorner(point, size: size) : label == nil && composing && point.y > size.height * 0.75 && point.x > size.width * 0.6 {
                 return "Tap what looks like Send on your iPhone\(place)?"
+            }
+            if let context, label.map({ $0.contains(proceed) }) ?? true {
+                return "Tap \(target) on your iPhone\(place), on a screen showing \(context)?"
             }
             return nil
         }

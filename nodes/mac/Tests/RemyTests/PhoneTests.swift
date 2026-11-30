@@ -349,6 +349,20 @@ struct PhoneTests {
         #expect(enter == "Press Return to send what's typed on your iPhone in Messages?")
         let pay = PhoneSafety.question(action: "tap", label: "Pay", point: nil, size: FakePhone.size, screen: chat, app: "Messages")
         #expect(pay.map(NodeTools.phoneTier) == .tap)
+        let filled = [PhoneText(text: "Did the payment go through?", box: CGRect(x: 20, y: 300, width: 300, height: 20)),
+                      PhoneText(text: "Yes, I sent it", box: CGRect(x: 20, y: 760, width: 200, height: 20))]
+        let draftSend = PhoneSafety.question(action: "tap", label: "Send", point: nil, size: FakePhone.size, screen: filled, app: "Messages", drafted: true)
+        #expect(draftSend.map(NodeTools.phoneTier) == .spoken, "a filled draft with no placeholder")
+        let undrafted = PhoneSafety.question(action: "tap", label: "Send", point: nil, size: FakePhone.size, screen: filled, app: "Messages")
+        #expect(undrafted.map(NodeTools.phoneTier) == .tap, "Send outside a draft on a payment screen")
+        let asked = [PhoneText(text: "Is this you?", box: CGRect(x: 20, y: 300, width: 300, height: 20))]
+        let askedSend = PhoneSafety.question(action: "tap", label: "Send", point: nil, size: FakePhone.size, screen: asked, app: "Messages", drafted: true)
+        #expect(askedSend.map(NodeTools.phoneTier) == .spoken, "chat text that reads like a sign-in prompt")
+        let draftPay = PhoneSafety.question(action: "tap", label: "Pay", point: nil, size: FakePhone.size, screen: filled, app: "Messages", drafted: true)
+        #expect(draftPay.map(NodeTools.phoneTier) == .tap)
+        let corner = CGPoint(x: FakePhone.size.width - 20, y: FakePhone.size.height - 30)
+        let arrow = PhoneSafety.question(action: "tap", label: nil, point: corner, size: FakePhone.size, screen: filled, app: "Messages", drafted: true)
+        #expect(arrow == "Tap what looks like Send on your iPhone in Messages?", "the unlabeled Send arrow")
     }
 
     /// #297 review: a protected button stays tap-only even when a send word comes first or the screen shows a post.
