@@ -10,6 +10,7 @@ import { Quick } from "./quick.ts";
 import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { type Catchup, catchup } from "./catchup.ts";
+import { type Errand, type ErrandTask, errand, taskNote, taskRequest } from "./errand.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
 import { cloudLabel, pays, remoteConfirm, remoteYes, remoteYesHome, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
@@ -186,6 +187,8 @@ type Inbound =
   | { type: "suggestion.act"; id: string; suggestion?: string; rule?: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number }
   | { type: "suggestion.feedback"; id: string; suggestion: string; less: "rule" | "kind" | null }
   | { type: "catchup.get"; id: string; suggestion: string }
+  | { type: "task.errand"; id: string; task: WindowTask }
+  | { type: "task.help"; id: string; task: WindowTask; step?: boolean }
   | { type: "suggestions.settings"; id: string; on?: boolean; brief_at?: string; kinds?: Record<string, boolean>; unmute?: string | string[] }
   | { type: "devices.link"; id: string; pc_sign_in?: boolean }
   | { type: "devices.list"; id: string }
@@ -269,6 +272,7 @@ const OPEN_WINDOW = new Set<string>([
   "history.get", "apps.list", "apps.catalog", "weather.get", "feed.get", "feed.draft", "feed.detail", "feed.mutes", "feed.unmute",
   "quick.pin", "quick.remove", "place.set", "confirm.answer", "memory.list", "memory.learning", "calendar.get", "calendar.show", "tasks.get",
   "suggestions.get", "suggestion.act", "suggestion.feedback", "suggestions.settings", "catchup.get", "devices.list",
+  "task.errand", "task.help",
 ]);
 /** Window messages that add or take away a home's devices: only a socket that proved its device key, whatever DEVICE_KEYS says (L-1). */
 const KEYED_ALWAYS = new Set<string>(["devices.link", "devices.join.answer", "device.remove", "billing.open"]);
@@ -313,8 +317,20 @@ const DRAFTS_AT_ONCE = 10;
 const CATCHUP_KEEP_MS = 30 * 60 * 1000;
 /** At most this many Slack messages go into one catch-up. */
 const CATCHUP_ITEMS = 12;
+/** An errand lookup is reused for this long when he opens the task again, so each task costs one lookup. */
+const ERRAND_KEEP_MS = 12 * 60 * 60 * 1000;
+/** A task as the window sends it: its id, and its words, which are data from his task list and never his request. */
+type WindowTask = { id?: unknown; title?: unknown; notes?: unknown; due?: unknown; due_all_day?: unknown };
+const windowTask = (task: WindowTask | undefined): (ErrandTask & { key: string; id: string }) | undefined => {
+  const id = typeof task?.id === "string" ? task.id.slice(0, 200) : "";
+  const title = typeof task?.title === "string" ? task.title.trim() : "";
+  if (!id || !title) return undefined;
+  const due = typeof task?.due === "number" && Number.isFinite(task.due) ? task.due : undefined;
+  return { id, key: id + "\n" + title, title, ...(typeof task?.notes === "string" && task.notes.trim() ? { notes: task.notes } : {}),
+    ...(due !== undefined ? { due, ...(task?.due_all_day === true ? { due_all_day: true } : {}) } : {}) };
+};
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
-const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get"];
+const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long one proactive check may take before the alarm gives up on it and schedules the next. */
@@ -929,6 +945,8 @@ export class Home extends DurableObject<Env> {
   private deletions = 0;
   /** Opened catch-ups by suggestion id, kept in memory only: they quote Slack messages, which never go to storage. */
   private catchups = new Map<string, { at: number; value: Catchup }>();
+  /** Errand lookups still running, by task, so opening a task twice at once costs one lookup. */
+  private errandsLooking = new Map<string, Promise<Errand>>();
   /** The last read of the Gmail inbox, until a bulk change or an undo makes it stale. */
   private inboxScan?: { at: number; scope: InboxScope; scan: Scan };
   /** The paid-service calls this home holds from the Directory for today (`metered`). */
@@ -1275,6 +1293,7 @@ export class Home extends DurableObject<Env> {
     await (await this.apps(home, false))?.disconnectAll();
     this.memory = undefined;
     this.catchups.clear();
+    this.errandsLooking.clear();
     while (this.memoryWrites.size) await Promise.allSettled([...this.memoryWrites]);
     if (this.env.SUPERMEMORY_API_KEY) await new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.deferMemory(work)).erase();
     await this.ctx.storage.deleteAlarm();
@@ -1536,7 +1555,7 @@ export class Home extends DurableObject<Env> {
         ws.send(JSON.stringify({ type: "ready" }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         const billing = this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && billingAccounts(this.env).includes(before.home ?? "");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
@@ -1763,6 +1782,8 @@ export class Home extends DurableObject<Env> {
       case "suggestion.feedback":
       case "suggestions.settings":
       case "catchup.get":
+      case "task.errand":
+      case "task.help":
       case "devices.link":
       case "devices.list":
       case "device.remove":
@@ -1778,6 +1799,12 @@ export class Home extends DurableObject<Env> {
         }));
         break;
     }
+  }
+
+  /** A task's lookup while it's fresh: kept in storage for ERRAND_KEEP_MS, so a restart doesn't pay for it again. */
+  private async errandFor(key: string): Promise<Errand | undefined> {
+    const found = (await this.ctx.storage.get<Record<string, Errand>>("errands"))?.[key];
+    return found && Date.now() - found.checked_at < ERRAND_KEEP_MS ? found : undefined;
   }
 
   /** The Home window's requests: the chat transcript, connected apps, the feed, confirms, the Memory page, the calendar and tasks. */
@@ -2304,6 +2331,37 @@ export class Home extends DurableObject<Env> {
           new Set(calendars.filter((calendar) => calendar.writable).map((calendar) => calendar.id)));
         this.catchups.set(suggestion.id, { at: now, value });
         return send({ type: "catchup", id: message.id, suggestion: suggestion.id, ...value });
+      }
+      case "task.errand": {
+        const task = windowTask(message.task);
+        if (!task) return send({ type: "error", id: message.id, error: "That task has gone." });
+        if (this.env.WEB_SEARCH_SOURCES !== "on") return send({ type: "error", id: message.id, error: "Remy can't look this up yet." });
+        const kept = await this.errandFor(task.key);
+        if (kept) return send({ type: "errand", id: message.id, task: task.id, ...kept });
+        let looking = this.errandsLooking.get(task.key);
+        if (!looking) {
+          const { install, macPlace, ipPlace, locationTimeZone } = attached(ws);
+          looking = (async () => {
+            const place = requestLocation(macPlace, ipPlace, macPlace || ipPlace ? undefined : await this.ctx.storage.get<Place>("placeSet"), locationTimeZone);
+            const value = await errand(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, task, Date.now(), timeZone, place);
+            const kept = await this.ctx.storage.get<Record<string, Errand>>("errands") ?? {};
+            if (this.wiped) return value;
+            for (const [key, one] of Object.entries(kept)) if (Date.now() - one.checked_at >= ERRAND_KEEP_MS) delete kept[key];
+            await this.ctx.storage.put("errands", { ...kept, [task.key]: value });
+            return value;
+          })().finally(() => this.errandsLooking.delete(task.key));
+          this.errandsLooking.set(task.key, looking);
+        }
+        return send({ type: "errand", id: message.id, task: task.id, ...(await looking) });
+      }
+      case "task.help": {
+        const task = windowTask(message.task);
+        if (!task) return send({ type: "error", id: message.id, error: "That task has gone." });
+        const found = await this.errandFor(task.key);
+        const request = taskRequest(message.step === true, found);
+        if (!request) return send({ type: "error", id: message.id, error: "That lookup has expired. Open the task again." });
+        send({ type: "ok", id: message.id });
+        return void await this.answer(ws, message.id, request, [], "typed", undefined, "", false, undefined, undefined, undefined, taskNote(task, timeZone, found));
       }
       case "suggestion.feedback":
         this.suggestions.feedback(String(message.suggestion ?? ""), message.less ?? null);
@@ -3646,7 +3704,7 @@ export class Home extends DurableObject<Env> {
 
   /** Answers one request; says how it ended, or nothing when a newer request replaced it or it steered the runs going. */
   private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed", lookingAt?: unknown, aside = "", speechTrusted = false,
-    devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, work?: ReceiptWork): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
+    devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, work?: ReceiptWork, task?: string): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
     const started = Date.now();
     if (isReceiptRun(id) && (!work || this.receiptWork.get(id) !== work || attached(ws).node !== work.node
       || !this.receiptOpen(id) || work.abort.signal.aborted)) return;
@@ -3929,7 +3987,7 @@ export class Home extends DurableObject<Env> {
     let unsure = false;
     try {
       const notes = [
-        facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : "",
+        facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : "", task ?? "",
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
         clock(new Date(), timeZone),
       ].filter(Boolean).join("\n\n");
