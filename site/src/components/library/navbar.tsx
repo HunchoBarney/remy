@@ -1,8 +1,9 @@
 // knot-ui · Navbar · https://knot-ui.trupal.me/r/navbar.json (shadcn registry;
 // no licence published). Installed with the shadcn CLI. Changed for Remy: a
-// plain <a> in place of next/link, the panel in Remy's glass colours, and
-// optional page links that fade out while the bar is collapsed, and no width
-// animation on first paint.
+// plain <a> in place of next/link, the panel in Remy's glass colours,
+// optional page links that fade out while the bar is collapsed, a menu
+// button that lists them on narrow screens, and no width animation on first
+// paint.
 "use client";
 
 import { motion } from "motion/react";
@@ -22,7 +23,8 @@ export interface NavbarProps {
    * @default { label: "Knot-ui", href: "/" }
    */
   logo?: NavItem;
-  /** Page links in the middle, shown while the bar is expanded on wide screens. */
+  /** Page links: in the middle while the bar is expanded on wide screens,
+   * behind the menu button on narrow ones. */
   links?: NavItem[];
   /**
    * Label for the login / CTA link on the right.
@@ -68,6 +70,7 @@ export const Navbar = ({
   className = "",
 }: NavbarProps) => {
   const [isCollapsed, setIsCollapsed] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   useEffect(() => {
     const onScroll = () => setIsCollapsed(window.scrollY >= shrinkAfter);
@@ -78,6 +81,9 @@ export const Navbar = ({
   return (
     <div
       className={`fixed top-0 left-1/2 -translate-x-1/2 mt-5 z-50 ${className}`}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") setMenuOpen(false);
+      }}
     >
       <motion.nav
         initial={false}
@@ -86,12 +92,12 @@ export const Navbar = ({
         }}
         transition={{ type: "spring", stiffness: 300, damping: 30 }}
         aria-label="Site navigation"
-        className="relative bg-white/75 backdrop-blur-xl ring-1 ring-black/5 pl-5 pr-2 rounded-xl py-1 flex justify-between items-center shadow-sm overflow-hidden"
+        className="relative bg-white/75 backdrop-blur-xl ring-1 ring-black/5 pl-2 md:pl-5 pr-2 rounded-xl py-1 flex justify-between items-center shadow-sm overflow-hidden"
       >
         {/* Logo / brand */}
         <a
           href={logo.href}
-          className="inline-flex items-center gap-2 px-3 py-2 whitespace-nowrap"
+          className="inline-flex items-center gap-2 px-2 md:px-3 py-2 whitespace-nowrap"
         >
           {logo.icon && <span className="shrink-0">{logo.icon}</span>}
           <span className="text-base font-semibold text-neutral-900 tracking-tight">
@@ -116,14 +122,62 @@ export const Navbar = ({
           </ul>
         )}
 
-        {/* Login / CTA */}
-        <a
-          href={loginHref}
-          className="nav-cta inline-flex items-center my-1 px-3.5 h-8 rounded-full text-sm font-medium whitespace-nowrap"
-        >
-          {loginLabel}
-        </a>
+        <div className="flex items-center gap-1">
+          {/* Login / CTA */}
+          <a
+            href={loginHref}
+            className="nav-cta inline-flex items-center my-1 px-3.5 h-8 rounded-full text-sm font-medium whitespace-nowrap"
+          >
+            {loginLabel}
+          </a>
+          {links.length > 0 && (
+            <button
+              type="button"
+              aria-expanded={menuOpen}
+              aria-controls="site-menu"
+              onClick={() => setMenuOpen((v) => !v)}
+              className="md:hidden inline-flex size-10 items-center justify-center rounded-full text-neutral-900"
+            >
+              <span className="sr-only">
+                {menuOpen ? "Close menu" : "Open menu"}
+              </span>
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 18 18"
+                aria-hidden="true"
+              >
+                <path
+                  d={menuOpen ? "M4 4l10 10M14 4L4 14" : "M2.5 6h13M2.5 12h13"}
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
+          )}
+        </div>
       </motion.nav>
+
+      {links.length > 0 && (
+        <ul
+          id="site-menu"
+          hidden={!menuOpen}
+          className="md:hidden absolute left-1/2 top-full mt-2 w-[calc(100vw-2rem)] -translate-x-1/2 rounded-xl bg-white/90 p-2 shadow-sm ring-1 ring-black/5 backdrop-blur-xl"
+        >
+          {links.map((l) => (
+            <li key={l.href}>
+              <a
+                href={l.href}
+                onClick={() => setMenuOpen(false)}
+                className="flex min-h-11 items-center rounded-lg px-3 text-base font-medium text-neutral-900 hover:bg-black/5"
+              >
+                {l.label}
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 };

@@ -15,18 +15,18 @@ const plans: Array<Plan & { yearly?: { total: number } }> = [
   {
     id: "remy",
     name: "Remy",
-    tagline: "For everyday life on your Mac.",
-    price: { monthly: remyPrices.remy.monthly, yearly: remyYearlyPrice / 12 },
+    tagline: "For everyday life on your computer.",
+    price: { monthly: remyPrices.remy.monthly, yearly: remyYearlyPrice },
     yearly: {
       total: remyYearlyPrice,
-      billed: `Billed $${remyYearlyPrice} yearly`,
+      billed: "Billed yearly",
       badge: "2 months free",
     },
     popular: true,
     features: [
-      "Say \u201cHey Remy\u201d and talk, hands\u2011free",
-      "Real work on your Mac: at least 60 big jobs a month",
+      "At least 60 big jobs a month",
       "Up to 4 things at once",
+      "Say \u201cHey Remy\u201d and talk, hands\u2011free",
     ],
   },
   {
@@ -35,10 +35,10 @@ const plans: Array<Plan & { yearly?: { total: number } }> = [
     tagline: "For people who hand Remy most of their day.",
     price: { monthly: remyPrices.pro.monthly, yearly: remyPrices.pro.monthly },
     features: [
-      "About 4\u00d7 Remy",
       "At least 300 big jobs a month",
-      "Up to 6 at once",
-      "Faster replies when you\u2019re waiting",
+      "Up to 6 things at once",
+      "About 4\u00d7 Remy",
+      "More room for faster replies while you wait",
     ],
   },
   {
@@ -47,10 +47,10 @@ const plans: Array<Plan & { yearly?: { total: number } }> = [
     tagline: "For running Remy all day.",
     price: { monthly: remyPrices.max.monthly, yearly: remyPrices.max.monthly },
     features: [
-      "About 8\u00d7 Remy",
       "At least 600 big jobs a month",
-      "Up to 8 at once",
-      "The fastest replies",
+      "Up to 8 things at once",
+      "About 8\u00d7 Remy",
+      "The most room for faster replies while you wait",
     ],
   },
 ];
@@ -64,12 +64,11 @@ const faqs = [
   {
     question: "What\u2019s a big job?",
     answer:
-      "A task Remy carries out on your Mac from start to finish, often across several apps, like sorting your inbox or booking a meeting. Every month, each plan covers at least the number of big jobs it lists. Quick questions and short commands take far less.",
+      "A task Remy carries out from start to finish, often across several apps, like sorting your inbox or booking a meeting. The numbers on the cards describe expected usage, not a fixed task cap. Quick questions and short commands use less of your allowance.",
   },
   {
-    question: "How do I cancel?",
-    answer:
-      "In Remy\u2019s Settings, in two clicks, at any time. Cancel during your 7-day trial and you\u2019re never charged.",
+    question: "How do I leave the waitlist?",
+    answer: `Open the private leave link you got when you joined. It deletes your entry and any reservation. You can also email ${siteConfig.supportEmail ?? "our support inbox (address pending)"}. If we\u2019ve sent you a launch update, you can use its unsubscribe link to stop those emails. Unsubscribing from email does not by itself delete your waitlist data.`,
   },
   {
     question: "Does my plan change what Remy sees?",
@@ -77,15 +76,16 @@ const faqs = [
       "No. Every plan handles your voice, your screen and your connected apps the same way, as the privacy policy describes.",
   },
   {
-    question: "Which Macs does Remy work on?",
-    answer: `Macs running ${siteConfig.macOS} or later.`,
+    question: "Which devices are in the beta?",
+    answer: `Macs with Apple silicon running ${siteConfig.macOS} or later, and supported Windows PCs. iPhone and Fire TV are coming soon.`,
   },
 ];
 
 export const Route = createFileRoute("/_site/pricing")({
   head: () => ({
     ...buildPageSeo({
-      title: "Pricing",
+      title: "Remy pricing: voice assistant plans",
+      titleSuffix: null,
       description:
         "See the upcoming Remy, Remy Pro and Remy Max plans. Join the waitlist to reserve a spot without paying.",
       path: "/pricing",
@@ -100,7 +100,7 @@ function Pricing() {
   return (
     <>
       <OdometerPricing
-        title={["Say", "it.", "Remy", "does", "it."]}
+        title={["Plans", "and", "pricing"]}
         subtitle="Paid plans aren’t open yet."
         plans={plans}
         cta={{ label: "Join the waitlist", href: "/#waitlist" }}
@@ -110,8 +110,12 @@ function Pricing() {
         <section className="border-t border-border pt-10">
           <h2 className="text-2xl font-semibold tracking-tight">Every plan</h2>
           <p className="mt-3 text-fg-muted">
-            Asks before it sends, deletes or buys anything. Works on Macs with{" "}
-            {siteConfig.macOS}.
+            Prices describe the upcoming paid plans. The current beta is free
+            for invited Mac and Windows testers. Check{" "}
+            <Link to="/devices" className="underline underline-offset-4">
+              device availability
+            </Link>
+            .
           </p>
         </section>
 
@@ -120,9 +124,11 @@ function Pricing() {
             When paid plans open
           </h2>
           <p className="mt-3 text-fg-muted">
-            Each paid plan will start with a 7-day free trial. Joining the
-            waitlist or reserving a spot doesn&rsquo;t start a trial or charge
-            you anything.
+            Paid plans aren&rsquo;t available yet. Any trial or subscription
+            will require a separate signup. We&rsquo;ll show you the price,
+            trial and cancellation terms before you decide. Joining the waitlist
+            or reserving a spot does not take a card, start a trial or charge
+            you.
           </p>
         </section>
 

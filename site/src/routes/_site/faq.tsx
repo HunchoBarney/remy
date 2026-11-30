@@ -7,7 +7,7 @@ export const Route = createFileRoute("/_site/faq")({
     ...buildPageSeo({
       title: "FAQ",
       description:
-        "Answers about Remy: which Macs it runs on, what it listens to, what leaves your Mac, what it remembers and how to join the beta.",
+        "Get answers about the Mac and Windows beta, the upcoming iPhone companion and Fire TV pairing, voice privacy, and how to get an invite.",
       path: "/faq",
     }),
     scripts: jsonLdScripts(buildFaqJsonLd(faqs)),
@@ -17,7 +17,7 @@ export const Route = createFileRoute("/_site/faq")({
 
 function Faq() {
   return (
-    <div className="mx-auto max-w-3xl px-5 md:px-6">
+    <div className="mx-auto max-w-3xl px-5 pb-16 md:px-6 md:pb-24">
       <header className="py-16 md:py-24">
         <h1 className="text-5xl leading-[1.05] font-semibold tracking-[-0.035em] md:text-7xl">
           Questions

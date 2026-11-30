@@ -612,24 +612,148 @@
   padding-top: 0.2em;
 }
 
-@media (prefers-color-scheme: dark) {
-  .op-pricing-page {
-    --ink: #f5f5f7;
-    --ink-80: rgba(245, 245, 247, 0.82);
-    --ink-soft: #a1a1a8;
-    --ice: #0e1522;
-    --ice-2: #16213a;
-    --track: rgba(255, 255, 255, 0.08);
-    color-scheme: dark;
+/* ---------- Remy: the site's palette and inner-page header (KAR-398) ---------- */
+
+/* Neutral cards on the site's ink and greys; the popular plan gets an ink edge. */
+.op-pricing-page {
+  --ink: #1d1d1f;
+  --ink-80: #1d1d1f;
+  --ink-soft: #5f5f66;
+  --blue: #1d1d1f;
+  --blue-pill: #1d1d1f;
+  --ice: #ffffff;
+  --ice-2: #f5f5f7;
+  --line: #e3e3e8;
+}
+.op-plan {
+  border: 1px solid var(--line);
+}
+.op-plan--popular {
+  border-color: var(--ink);
+  box-shadow: none;
+}
+.op-plan__glow,
+.op-plan__trail {
+  display: none;
+}
+.op-plan__name,
+.op-plan__currency,
+.op-roll__col,
+.op-plan--popular .op-plan__name,
+.op-plan--popular .op-plan__currency,
+.op-plan--popular .op-roll__col {
+  --grad: linear-gradient(var(--ink), var(--ink));
+}
+.op-plan--popular .op-plan__per,
+.op-plan--popular .op-plan__tagline {
+  color: var(--ink-soft);
+}
+.op-plan__note,
+.op-plan--popular .op-plan__note {
+  color: var(--ink);
+}
+.op-plan--popular .op-plan__features li {
+  color: var(--ink);
+}
+.op-plan--popular .op-plan__features li > span {
+  background: none;
+  color: inherit;
+}
+.op-plan__tick,
+.op-plan--popular .op-plan__tick {
+  fill: var(--ink-soft);
+  fill-opacity: 1;
+}
+/* the site's ink button */
+.op-plan__cta,
+.op-plan--popular .op-plan__cta {
+  border: 0;
+  border-radius: 999px;
+  background: var(--ink);
+  box-shadow: 0 6px 16px -8px rgba(20, 20, 20, 0.5);
+  color: var(--white);
+  letter-spacing: -0.01em;
+}
+.op-billing__opt {
+  color: var(--ink);
+}
+.op-billing__pill {
+  box-shadow: none;
+}
+
+/* The header every inner page uses: 72px, left-aligned, 48px on phones. */
+.op-pricing {
+  justify-content: flex-start;
+  min-height: 0;
+  padding-block: 64px;
+}
+.op-pricing__head {
+  align-items: flex-start;
+  gap: 32px;
+  width: 100%;
+  max-width: calc(1336px + 48px);
+}
+.op-pricing__heading {
+  align-items: flex-start;
+  gap: 20px;
+}
+.op-pricing__title {
+  justify-content: flex-start;
+  font-size: 48px;
+  font-weight: 600;
+  line-height: 1.05;
+  letter-spacing: -0.035em;
+  text-align: left;
+}
+.op-pricing__subtitle {
+  font-size: 18px;
+  line-height: 28px;
+  text-align: left;
+}
+.op-pricing__track {
+  margin-top: 48px;
+}
+@media (min-width: 768px) {
+  .op-pricing {
+    padding-block: 96px;
   }
-  .op-billing__opt {
-    color: var(--ink);
+  .op-pricing__title {
+    font-size: 72px;
   }
-  .op-pricing__dot {
-    background: rgba(255, 255, 255, 0.2);
+  .op-pricing__subtitle {
+    font-size: 20px;
   }
-  .op-plan--popular .op-plan__cta,
-  .op-plan--popular .op-plan__badge {
-    background: #ebf6ff;
+}
+@media (max-width: 1023px) and (max-aspect-ratio: 5/4) {
+  .op-pricing__track {
+    margin-block: 20px -28px;
+  }
+}
+
+/* Phones: all three plans, one under another, instead of a carousel. */
+@media (max-width: 759px) {
+  .op-pricing__head {
+    padding-inline: 20px;
+  }
+  .op-pricing__track {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 16px;
+    margin-block: 40px 0;
+    padding: 0 20px;
+    overflow: visible;
+    scroll-snap-type: none;
+  }
+  .op-plan {
+    flex: none;
+    width: 100%;
+    max-width: none;
+    min-height: 0;
+  }
+  .op-plan:not(.is-active) {
+    scale: none;
+  }
+  .op-pricing__dots {
+    display: none;
   }
 }

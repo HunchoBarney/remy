@@ -33,10 +33,12 @@ const submissionSchema = z
     ({ payIntent, fairPrice }) =>
       fairPrice === undefined || payIntent === "maybe",
   );
+const reserveToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const confirmationSchema = z.object({
-  reserveToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  reserveToken,
   plan: z.enum(["remy", "pro", "max"]).default("remy"),
 });
+const leaveSchema = z.object({ reserveToken });
 
 type ReservationEnv = {
   RESERVATIONS_DB?: D1Database;
@@ -57,7 +59,7 @@ async function hashToken(token: string) {
 export async function handleReservations(
   request: Request,
   env: ReservationEnv,
-  action: "submit" | "confirm",
+  action: "submit" | "confirm" | "leave",
 ) {
   if (request.method !== "POST") {
     const response = json({ error: "Method not allowed." }, 405);
@@ -128,19 +130,52 @@ export async function handleReservations(
     reader.releaseLock();
   }
 
+  if (action === "leave") {
+    const parsed = leaveSchema.safeParse(body);
+    if (!parsed.success)
+      return json({ error: "That leave link isn't valid." }, 400);
+    try {
+      const result = await db
+        .prepare("DELETE FROM launch_waitlist WHERE reserve_token_hash = ?1")
+        .bind(await hashToken(parsed.data.reserveToken))
+        .run();
+      return json({ ok: true, removed: result.meta.changes === 1 }, 200);
+    } catch {
+      return json(
+        { error: "Couldn't remove your entry. Try again in a minute." },
+        500,
+      );
+    }
+  }
+
   if (action === "confirm") {
     const parsed = confirmationSchema.safeParse(body);
     if (!parsed.success)
       return json({ error: "Invalid reservation confirmation." }, 400);
     const { reserveToken, plan } = parsed.data;
     try {
+      const hash = await hashToken(reserveToken);
       const result = await db
         .prepare(
           "UPDATE launch_waitlist SET reserved_at = ?1, plan = ?2 WHERE reserve_token_hash = ?3 AND reserved_at IS NULL",
         )
-        .bind(new Date().toISOString(), plan, await hashToken(reserveToken))
+        .bind(new Date().toISOString(), plan, hash)
         .run();
-      return result.success ? json({ ok: true }, 200) : json(SAVE_FAILED, 500);
+      if (result.meta.changes === 1) return json({ ok: true }, 200);
+      // A repeated confirm finds the reservation already saved; anything else
+      // never reached the database, so it must not read as a success.
+      const saved = await db
+        .prepare(
+          "SELECT reserved_at FROM launch_waitlist WHERE reserve_token_hash = ?1",
+        )
+        .bind(hash)
+        .first<{ reserved_at: string | null }>();
+      return saved?.reserved_at
+        ? json({ ok: true }, 200)
+        : json(
+            { error: "We couldn't find that waitlist entry. Join again." },
+            404,
+          );
     } catch {
       return json(SAVE_FAILED, 500);
     }
@@ -191,9 +226,12 @@ export async function handleReservations(
         await hashToken(reserveToken),
       )
       .run();
-    return result.success
+    // An email already on the list keeps its entry and its first token: a
+    // retry or double submit gets no new token, because one that was never
+    // saved couldn't reserve or leave.
+    return result.meta.changes === 1
       ? json({ ok: true, reserveToken }, 200)
-      : json(SAVE_FAILED, 500);
+      : json({ ok: true, alreadyJoined: true }, 200);
   } catch {
     return json(SAVE_FAILED, 500);
   }

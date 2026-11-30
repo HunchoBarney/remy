@@ -13,9 +13,11 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as SiteRouteImport } from './routes/_site'
 import { Route as BillingRouteImport } from './routes/billing'
 import { Route as SiteAcceptableUseRouteImport } from './routes/_site/acceptable-use'
+import { Route as SiteDevicesRouteImport } from './routes/_site/devices'
 import { Route as SiteDownloadRouteImport } from './routes/_site/download'
 import { Route as SiteFaqRouteImport } from './routes/_site/faq'
 import { Route as SiteFeaturesRouteImport } from './routes/_site/features'
+import { Route as SiteLeaveRouteImport } from './routes/_site/leave'
 import { Route as SitePricingRouteImport } from './routes/_site/pricing'
 import { Route as SitePrivacyRouteImport } from './routes/_site/privacy'
 import { Route as SiteSupportRouteImport } from './routes/_site/support'
@@ -43,6 +45,11 @@ const SiteAcceptableUseRoute = SiteAcceptableUseRouteImport.update({
   path: '/acceptable-use',
   getParentRoute: () => SiteRoute,
 } as any)
+const SiteDevicesRoute = SiteDevicesRouteImport.update({
+  id: '/devices',
+  path: '/devices',
+  getParentRoute: () => SiteRoute,
+} as any)
 const SiteDownloadRoute = SiteDownloadRouteImport.update({
   id: '/download',
   path: '/download',
@@ -56,6 +63,11 @@ const SiteFaqRoute = SiteFaqRouteImport.update({
 const SiteFeaturesRoute = SiteFeaturesRouteImport.update({
   id: '/features',
   path: '/features',
+  getParentRoute: () => SiteRoute,
+} as any)
+const SiteLeaveRoute = SiteLeaveRouteImport.update({
+  id: '/leave',
+  path: '/leave',
   getParentRoute: () => SiteRoute,
 } as any)
 const SitePricingRoute = SitePricingRouteImport.update({
@@ -98,9 +110,11 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/billing': typeof BillingRoute
   '/acceptable-use': typeof SiteAcceptableUseRoute
+  '/devices': typeof SiteDevicesRoute
   '/download': typeof SiteDownloadRoute
   '/faq': typeof SiteFaqRoute
   '/features': typeof SiteFeaturesRoute
+  '/leave': typeof SiteLeaveRoute
   '/pricing': typeof SitePricingRoute
   '/privacy': typeof SitePrivacyRoute
   '/support': typeof SiteSupportRoute
@@ -113,9 +127,11 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/billing': typeof BillingRoute
   '/acceptable-use': typeof SiteAcceptableUseRoute
+  '/devices': typeof SiteDevicesRoute
   '/download': typeof SiteDownloadRoute
   '/faq': typeof SiteFaqRoute
   '/features': typeof SiteFeaturesRoute
+  '/leave': typeof SiteLeaveRoute
   '/pricing': typeof SitePricingRoute
   '/privacy': typeof SitePrivacyRoute
   '/support': typeof SiteSupportRoute
@@ -130,9 +146,11 @@ export interface FileRoutesById {
   '/_site': typeof SiteRouteWithChildren
   '/billing': typeof BillingRoute
   '/_site/acceptable-use': typeof SiteAcceptableUseRoute
+  '/_site/devices': typeof SiteDevicesRoute
   '/_site/download': typeof SiteDownloadRoute
   '/_site/faq': typeof SiteFaqRoute
   '/_site/features': typeof SiteFeaturesRoute
+  '/_site/leave': typeof SiteLeaveRoute
   '/_site/pricing': typeof SitePricingRoute
   '/_site/privacy': typeof SitePrivacyRoute
   '/_site/support': typeof SiteSupportRoute
@@ -147,9 +165,11 @@ export interface FileRouteTypes {
     | '/'
     | '/billing'
     | '/acceptable-use'
+    | '/devices'
     | '/download'
     | '/faq'
     | '/features'
+    | '/leave'
     | '/pricing'
     | '/privacy'
     | '/support'
@@ -162,9 +182,11 @@ export interface FileRouteTypes {
     | '/'
     | '/billing'
     | '/acceptable-use'
+    | '/devices'
     | '/download'
     | '/faq'
     | '/features'
+    | '/leave'
     | '/pricing'
     | '/privacy'
     | '/support'
@@ -178,9 +200,11 @@ export interface FileRouteTypes {
     | '/_site'
     | '/billing'
     | '/_site/acceptable-use'
+    | '/_site/devices'
     | '/_site/download'
     | '/_site/faq'
     | '/_site/features'
+    | '/_site/leave'
     | '/_site/pricing'
     | '/_site/privacy'
     | '/_site/support'
@@ -228,6 +252,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SiteAcceptableUseRouteImport
       parentRoute: typeof SiteRoute
     }
+    '/_site/devices': {
+      id: '/_site/devices'
+      path: '/devices'
+      fullPath: '/devices'
+      preLoaderRoute: typeof SiteDevicesRouteImport
+      parentRoute: typeof SiteRoute
+    }
     '/_site/download': {
       id: '/_site/download'
       path: '/download'
@@ -247,6 +278,13 @@ declare module '@tanstack/react-router' {
       path: '/features'
       fullPath: '/features'
       preLoaderRoute: typeof SiteFeaturesRouteImport
+      parentRoute: typeof SiteRoute
+    }
+    '/_site/leave': {
+      id: '/_site/leave'
+      path: '/leave'
+      fullPath: '/leave'
+      preLoaderRoute: typeof SiteLeaveRouteImport
       parentRoute: typeof SiteRoute
     }
     '/_site/pricing': {
@@ -303,9 +341,11 @@ declare module '@tanstack/react-router' {
 
 interface SiteRouteChildren {
   SiteAcceptableUseRoute: typeof SiteAcceptableUseRoute
+  SiteDevicesRoute: typeof SiteDevicesRoute
   SiteDownloadRoute: typeof SiteDownloadRoute
   SiteFaqRoute: typeof SiteFaqRoute
   SiteFeaturesRoute: typeof SiteFeaturesRoute
+  SiteLeaveRoute: typeof SiteLeaveRoute
   SitePricingRoute: typeof SitePricingRoute
   SitePrivacyRoute: typeof SitePrivacyRoute
   SiteSupportRoute: typeof SiteSupportRoute
@@ -315,9 +355,11 @@ interface SiteRouteChildren {
 
 const SiteRouteChildren: SiteRouteChildren = {
   SiteAcceptableUseRoute: SiteAcceptableUseRoute,
+  SiteDevicesRoute: SiteDevicesRoute,
   SiteDownloadRoute: SiteDownloadRoute,
   SiteFaqRoute: SiteFaqRoute,
   SiteFeaturesRoute: SiteFeaturesRoute,
+  SiteLeaveRoute: SiteLeaveRoute,
   SitePricingRoute: SitePricingRoute,
   SitePrivacyRoute: SitePrivacyRoute,
   SiteSupportRoute: SiteSupportRoute,

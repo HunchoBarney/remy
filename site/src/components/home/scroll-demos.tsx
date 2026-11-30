@@ -1,4 +1,3 @@
-import { useMotionValueEvent, useScroll } from "motion/react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { type Act, SCENES } from "@/components/home/demo-scenes";
 import { useMotionPause } from "@/components/remy/motion-pause";
@@ -166,36 +165,19 @@ function Listener({ on }: { on: boolean }) {
   );
 }
 
-/* One demo per screen, after heyclicky: the spoken request in a bubble, the
-   real recording in a window, and the steps beside it changing as you scroll.
-   The section pins (CSS sticky) and Motion's useScroll (MIT) maps the scroll
-   through it to a step. The window rises in on a CSS view timeline, so the
-   entrance runs on the compositor. Under Reduce Motion and on narrow screens it lays out
-   still, every step shown. */
+/* One demo per row, after heyclicky: the spoken request in a bubble, the
+   real recording in a window, and every step beside it. Nothing waits on
+   scroll: the whole demo is on the page from the first paint. Once it's in
+   view the steps play on a clock and the agent works the scene; under Reduce
+   Motion it shows the last step. */
 function ScrollDemo({ demo }: { demo: Demo }) {
   const ref = useRef<HTMLElement>(null);
   const [step, setStep] = useState(0);
   const [inView, setInView] = useState(false);
-  const [narrow, setNarrow] = useState(false);
   const { reduce } = useMotionPause();
   const last = demo.steps.length - 1;
-  const { scrollYProgress } = useScroll({
-    target: ref,
-    offset: ["start start", "end end"],
-  });
-  useMotionValueEvent(scrollYProgress, "change", (p) => {
-    if (!narrow) setStep(Math.min(last, Math.floor(p * demo.steps.length)));
-  });
-  /* Narrow screens don't pin, so the steps play on a clock once in view. */
   useEffect(() => {
-    const q = window.matchMedia("(max-width: 860px)");
-    const sync = () => setNarrow(q.matches);
-    sync();
-    q.addEventListener("change", sync);
-    return () => q.removeEventListener("change", sync);
-  }, []);
-  useEffect(() => {
-    if (!narrow || !inView) return;
+    if (!inView) return;
     if (reduce) {
       setStep(last);
       return;
@@ -206,7 +188,7 @@ function ScrollDemo({ demo }: { demo: Demo }) {
       3400,
     );
     return () => window.clearInterval(t);
-  }, [narrow, inView, reduce, last]);
+  }, [inView, reduce, last]);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -220,12 +202,7 @@ function ScrollDemo({ demo }: { demo: Demo }) {
     return () => seen.disconnect();
   }, []);
   return (
-    <section
-      ref={ref}
-      className="sd"
-      style={{ "--n": demo.steps.length } as React.CSSProperties}
-      aria-labelledby={`sd-${demo.id}`}
-    >
+    <section ref={ref} className="sd" aria-labelledby={`sd-${demo.id}`}>
       <div className="sd-pin">
         <div className="sd-copy">
           <h3 id={`sd-${demo.id}`}>{demo.title}</h3>

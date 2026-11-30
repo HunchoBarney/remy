@@ -8,26 +8,25 @@ import {
 } from "@animate-ui/react/primitives/radix-ui/accordion";
 import { ArrowRightIcon, PlusIcon } from "@phosphor-icons/react/dist/ssr";
 import { domAnimation, LazyMotion } from "motion/react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
-  lazy,
-  Suspense,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+  HomeProductShot,
+  landingShotPreloads,
+  landingShotSizes,
+} from "@/components/home-product-shot";
 import { type Demo, ScrollDemos } from "@/components/home/scroll-demos";
 import { FocusBeam } from "@/components/focus-beam";
 import { LaunchWaitlist } from "@/components/launch-waitlist";
-import { Navbar } from "@/components/library/navbar";
-import { Logo } from "@/components/logo";
 import {
   MotionPauseProvider,
   useMotionPause,
 } from "@/components/remy/motion-pause";
+import { SiteFooter } from "@/components/site-footer";
+import { SiteHeader } from "@/components/site-header";
+import PresenceCards from "@/components/pinui/PresenceCards";
 import { Marquee } from "@/components/ui/marquee";
-import { WaitlistForm } from "@/components/waitlist-form";
 import { faqs } from "@/lib/content";
+import { devices } from "@/lib/devices";
 import {
   buildPageSeo,
   buildSoftwareApplicationJsonLd,
@@ -35,23 +34,26 @@ import {
 } from "@/lib/seo";
 import { siteConfig } from "@/site.config";
 import homeCss from "@/styles/home.css?url";
-
-const launchHeadline = "Remy runs your computers for you. Just say it.";
+const launchHeadline = "Three screens. Zero hands.";
 const launchSubhead =
-  'Say "Hey Remy" and it does the job on your Mac, in the background. It asks before it sends, deletes or buys anything. Windows PC and Fire TV are coming next.';
+  "Works on your Mac and PC today. iPhone and Fire TV are coming.";
 
 export const Route = createFileRoute("/")({
   head: () => {
     const seo = buildPageSeo({
-      title: launchHeadline,
+      title: "Remy: voice assistant for Mac and Windows",
       titleSuffix: null,
-      description: launchSubhead,
+      description: siteConfig.description,
       path: "/",
     });
     return {
       ...seo,
-      meta: [...seo.meta, { name: "theme-color", content: "#ffffff" }],
-      links: [...seo.links, { rel: "stylesheet", href: homeCss }],
+      meta: seo.meta,
+      links: [
+        ...seo.links,
+        { rel: "stylesheet", href: homeCss },
+        ...landingShotPreloads,
+      ],
       scripts: jsonLdScripts(buildSoftwareApplicationJsonLd()),
     };
   },
@@ -64,11 +66,8 @@ export const Route = createFileRoute("/")({
   ),
 });
 
-/* The owner's components, as given: React Bits Dither, Pin UI's Presence
-   Cards and the footer (adapted from Pin UI's CareMetric Footer). Each loads on its own. */
+/* The owner's components, as given: React Bits Dither loads on its own. */
 const Dither = lazy(() => import("@/components/Dither"));
-const PresenceCards = lazy(() => import("@/components/pinui/PresenceCards"));
-const RemyFooter = lazy(() => import("@/components/blocx/RemyFooter"));
 const AgentCursors = lazy(() => import("@/components/remy/agent-cursors"));
 
 /** True once the page has loaded and the browser is idle, so decoration never
@@ -77,67 +76,70 @@ function useIdleAfterLoad(enabled = true) {
   const [ready, setReady] = useState(false);
   useEffect(() => {
     if (!enabled) return;
-    const idle =
-      window.requestIdleCallback ?? ((cb: () => void) => setTimeout(cb, 200));
-    const start = () => idle(() => setReady(true), { timeout: 1500 });
+    let id: number | undefined;
+    const start = () => {
+      id = window.requestIdleCallback
+        ? window.requestIdleCallback(() => setReady(true), { timeout: 1500 })
+        : window.setTimeout(() => setReady(true), 200);
+    };
     if (document.readyState === "complete") start();
     else window.addEventListener("load", start, { once: true });
-    return () => window.removeEventListener("load", start);
+    return () => {
+      window.removeEventListener("load", start);
+      if (id === undefined) return;
+      if (window.cancelIdleCallback) window.cancelIdleCallback(id);
+      else window.clearTimeout(id);
+    };
   }, [enabled]);
-  return ready;
-}
-
-/** Mounts its children once they come near the screen, so the given blocks
- * play their entrances in view. The fallback carries the same words for the
- * prerendered page. */
-function WhenNear({
-  children,
-  fallback,
-  className,
-}: {
-  children: ReactNode;
-  fallback: ReactNode;
-  className?: string;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [near, setNear] = useState(false);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const seen = new IntersectionObserver(
-      ([e]) => {
-        if (!e.isIntersecting) return;
-        seen.disconnect();
-        setNear(true);
-      },
-      { rootMargin: "0px 0px -15% 0px" },
-    );
-    seen.observe(el);
-    return () => seen.disconnect();
-  }, []);
-  return (
-    <div ref={ref} className={className}>
-      {near ? <Suspense fallback={fallback}>{children}</Suspense> : fallback}
-    </div>
-  );
+  return enabled && ready;
 }
 
 /** The first paint is a still of the Dither's first frame, so the hero looks
  * finished at once. Once the page is idle the live Dither mounts under it and
  * the still fades away. Under Reduce Motion the still stays. */
 function HeroDither() {
-  const { reduce, paused } = useMotionPause();
-  const on = useIdleAfterLoad(!reduce);
+  const { reduce, paused, ready } = useMotionPause();
+  const on = useIdleAfterLoad(ready && !reduce);
   const [live, setLive] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!on) return;
-    let id = requestAnimationFrame(() => {
-      id = requestAnimationFrame(() => setLive(true));
+    setLive(false);
+    const root = ref.current;
+    if (!on || !root) return;
+    /* The still stays until the Dither has sized its canvas and drawn a
+       frame, however long its chunk takes. Without WebGL the canvas is never
+       sized, so the still stays. */
+    let id = 0;
+    const sized = () => {
+      const canvas = root.querySelector("canvas");
+      return !!canvas && (canvas.width !== 300 || canvas.height !== 150);
+    };
+    const reveal = () => {
+      seen.disconnect();
+      id = requestAnimationFrame(() => {
+        id = requestAnimationFrame(() => setLive(true));
+      });
+    };
+    const seen = new MutationObserver(() => sized() && reveal());
+    seen.observe(root, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["width", "height"],
     });
-    return () => cancelAnimationFrame(id);
+    if (sized()) reveal();
+    return () => {
+      seen.disconnect();
+      cancelAnimationFrame(id);
+    };
   }, [on]);
   return (
-    <div className="h-dither" data-live={live || undefined} aria-hidden="true">
+    <div
+      ref={ref}
+      className="h-dither"
+      data-live={(on && live) || undefined}
+      aria-hidden="true"
+    >
       {on && (
         <Suspense fallback={null}>
           <Dither
@@ -151,6 +153,7 @@ function HeroDither() {
             waveAmplitude={0.32}
             brightness={0.18}
             mouseRadius={0.6}
+            dpr={1}
             disableAnimation={reduce || paused}
             intro={false}
           />
@@ -180,13 +183,13 @@ const DEMOS: Demo[] = [
   {
     id: "promise",
     agent: 1,
-    said: "Hey Remy, send Priya the deck from Downloads.",
-    title: "What you promised, before it slips",
+    said: "Hey Remy, find the deck and draft a reply to Priya.",
+    title: "Follow up on something you promised",
     app: "Gmail",
     steps: [
       "You told Priya you’d send the deck on Friday.",
-      "On Friday, Remy reminds you.",
-      "It attaches the deck and asks before it sends.",
+      "Ask Remy to find the deck and draft the reply.",
+      "Review the recipient and attachment before sending.",
     ],
   },
   {
@@ -220,9 +223,9 @@ const DEMOS: Demo[] = [
     title: "A text with your hands full",
     app: "Messages",
     steps: [
-      "Remy finds the right Eknoor, even when it mishears the name.",
-      "It reads the text back to you.",
-      "Say “send”, and it’s sent.",
+      "Remy prepares a message from your request.",
+      "Check the recipient and the text.",
+      "Approve it only if it’s right.",
     ],
   },
   {
@@ -325,56 +328,103 @@ const FAQ = [
   },
 ];
 
+/** CSS loops in a section that is off screen hold still until it is back. */
+function usePauseOffscreen() {
+  useEffect(() => {
+    const seen = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries)
+          e.target.toggleAttribute("data-offscreen", !e.isIntersecting);
+      },
+      { rootMargin: "200px 0px" },
+    );
+    document
+      .querySelectorAll("#main > section")
+      .forEach((s) => seen.observe(s));
+    return () => seen.disconnect();
+  }, []);
+}
+
 function Home() {
   const { paused } = useMotionPause();
   const crew = useIdleAfterLoad();
+  usePauseOffscreen();
   return (
     <div className={`home${paused ? " is-paused" : ""}`}>
       <a href="#main" className="h-skip">
         Skip to content
       </a>
-      <Navbar
-        logo={{ label: "Remy", href: "/", icon: <Logo size={24} /> }}
-        links={[
-          { label: "How it works", href: "#demos" },
-          { label: "Apps", href: "#apps" },
-          { label: "FAQ", href: "#faq" },
-          { label: "Download", href: "/download" },
-        ]}
-        loginLabel="Join the waitlist"
-        loginHref="#waitlist"
-        expandedWidth="min(64rem, calc(100vw - 2rem))"
-        collapsedWidth="min(19rem, calc(100vw - 2rem))"
-        shrinkAfter={160}
-      />
+      <SiteHeader />
       <main id="main">
         <section className="h-hero" aria-labelledby="h-title">
           <HeroDither />
           <div className="h-hero-copy">
+            <p className="mb-2 text-sm font-semibold text-fg-muted">
+              Invite beta on Mac and Windows
+            </p>
             <h1 id="h-title">{launchHeadline}</h1>
             <p className="h-sub">{launchSubhead}</p>
+            <p className="h-sub">
+              Remy runs your computer for you. Say “Hey Remy” from across the
+              room and it works in the apps you already use.
+            </p>
             <div className="h-ctas">
-              <a href="#waitlist" className="h-btn">
-                Join the waitlist
+              <a href={siteConfig.cta.href} className="h-btn">
+                {siteConfig.cta.label}
                 <ArrowRightIcon aria-hidden="true" weight="bold" />
               </a>
-              <a href="#join" className="h-link">
-                Request a beta invite
+              <a href="/download" className="h-link">
+                Have an invite? Download
               </a>
             </div>
           </div>
           <figure className="h-film">
-            <img
+            <HomeProductShot
               className="h-home"
-              src="/media/home-1082.webp"
-              srcSet="/media/home-480.webp 480w, /media/home-720.webp 720w, /media/home-1082.webp 1082w, /media/home-1623.webp 1623w, /media/home-2164.webp 2164w"
-              sizes="(max-width: 760px) calc(100vw - 32px), (max-width: 1128px) calc(100vw - 48px), 1080px"
-              width={2164}
-              height={1440}
-              alt="Remy’s Home window: a reply waiting for your yes, two emails waiting on you, today’s meetings and the weather."
-              fetchPriority="high"
+              sizes={landingShotSizes}
+              priority
             />
           </figure>
+        </section>
+
+        <section
+          id="devices"
+          aria-labelledby="h-devices-title"
+          className="mx-auto max-w-6xl px-5 pt-4 pb-8 md:px-6 md:pt-8 md:pb-12"
+        >
+          <h2 id="h-devices-title">One Remy, more screens.</h2>
+          <p className="h-lede">
+            Talk hands-free from across the room on your Mac today. Talking to
+            Remy away from your desk with the iPhone companion is coming soon.
+          </p>
+          <ul className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {devices.map(({ id, name, status, summary }) => (
+              <li key={id} className="min-w-0">
+                <Link
+                  to="/devices"
+                  hash={id}
+                  className="block h-full rounded-2xl border border-border bg-bg-raised p-5 no-underline hover:border-fg-muted"
+                >
+                  <span className="block text-xs font-semibold text-fg-muted">
+                    {status}
+                  </span>
+                  <span className="mt-1 block text-xl font-semibold">
+                    {name}
+                  </span>
+                  <span className="mt-2 block text-sm text-fg-muted">
+                    {summary}
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-8 text-center text-fg-muted">
+            Home puts your to-dos, the Needs you inbox and the Devices tab in
+            one place.{" "}
+            <Link to="/features" className="underline underline-offset-4">
+              Explore Home and voice
+            </Link>
+          </p>
         </section>
 
         <section className="h-said" aria-label="Things you can say">
@@ -403,26 +453,28 @@ function Home() {
         </section>
 
         <section id="demos" className="h-demos" aria-labelledby="h-demos-title">
-          <h2 id="h-demos-title">Say it. Watch it happen.</h2>
+          <h2 id="h-demos-title">Things you could ask Remy to do</h2>
+          <p className="h-lede">Illustrative examples from the Mac beta.</p>
           <ScrollDemos demos={DEMOS} />
         </section>
 
         <section className="h-agents" aria-labelledby="h-agents-title">
-          <h2 id="h-agents-title">Several things at once</h2>
+          <h2 id="h-agents-title">Keep using your Mac while Remy works</h2>
           <p className="h-lede">
-            Remy splits a job between agents, each with its own cursor. Yours
-            never moves.
+            Remy can work in the background with its own cursor without moving
+            yours.
           </p>
-          <WhenNear
-            className="h-presence"
-            fallback={<div className="h-presence-wait" />}
-          >
-            <PresenceCards fill autoplay={!paused} />
-          </WhenNear>
+          <div className="h-presence">
+            <PresenceCards
+              fill
+              autoplay={!paused}
+              copy={{ title: "Deck", subtitle: "Draft" }}
+            />
+          </div>
         </section>
 
         <section className="h-who" aria-labelledby="h-who-title">
-          <h2 id="h-who-title">Made for a busy day on your Mac</h2>
+          <h2 id="h-who-title">Made for a busy day</h2>
           <ul className="h-cards">
             {PEOPLE.map((p) => (
               <li key={p.who} style={{ background: p.tint }}>
@@ -434,17 +486,13 @@ function Home() {
         </section>
 
         <section id="apps" className="h-works" aria-labelledby="h-works-title">
-          <h2 id="h-works-title">Works in the apps you already use</h2>
+          <h2 id="h-works-title">Ask Remy to work in apps you already use</h2>
+          <p className="h-lede">
+            What Remy can do depends on the app and how it’s connected.
+          </p>
           <ul className="h-logos">
             {APPS.map(([slug, name]) => (
               <li key={slug}>
-                <img
-                  className="h-logo-glow"
-                  src={`/logos/${slug}.svg`}
-                  alt=""
-                  width={40}
-                  height={40}
-                />
                 <img src={`/logos/${slug}.svg`} alt="" width={40} height={40} />
                 <span>{name}</span>
               </li>
@@ -461,17 +509,6 @@ function Home() {
           <FocusBeam className="mx-auto mt-7 max-w-lg bg-bg-raised p-5 text-left sm:p-8">
             <LaunchWaitlist />
           </FocusBeam>
-        </section>
-
-        <section id="join" className="h-final" aria-labelledby="h-final-title">
-          <h2 id="h-final-title">Request a beta invite</h2>
-          <p className="h-lede">
-            A free private beta for a small group of Mac users on macOS 26 or
-            later. We’ll email you when there’s a spot.
-          </p>
-          <div className="h-final-form">
-            <WaitlistForm source="home" />
-          </div>
         </section>
 
         <section id="faq" className="h-faq" aria-labelledby="h-faq-title">
@@ -507,22 +544,7 @@ function Home() {
         </Suspense>
       )}
 
-      <WhenNear
-        fallback={
-          <footer className="h-footer-wait">
-            <nav aria-label="Footer">
-              <Link to="/features">Features</Link>
-              <Link to="/faq">FAQ</Link>
-              <Link to="/support">Support</Link>
-              <Link to="/privacy">Privacy</Link>
-              <Link to="/terms">Terms</Link>
-              <Link to="/acceptable-use">Acceptable use</Link>
-            </nav>
-          </footer>
-        }
-      >
-        <RemyFooter live />
-      </WhenNear>
+      <SiteFooter />
     </div>
   );
 }

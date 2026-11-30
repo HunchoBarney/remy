@@ -16,11 +16,14 @@ import {
 
 const requireStagingBilling = createMiddleware().server(
   async ({ request, next }) => {
-    if (
-      new URL(request.url).pathname !== "/billing" ||
-      !getBillingBrain(env as Env & StagingBillingEnv)
-    ) {
+    if (new URL(request.url).pathname !== "/billing") {
       return new Response(null, { status: 404, headers: billingHeaders });
+    }
+    if (!getBillingBrain(env as Env & StagingBillingEnv)) {
+      return new Response(null, {
+        status: 307,
+        headers: { ...billingHeaders, Location: "/pricing#" },
+      });
     }
     const result = await next();
     for (const [name, value] of Object.entries(billingHeaders)) {
