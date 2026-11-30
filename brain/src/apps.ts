@@ -85,7 +85,7 @@ function connectorSlug(value: unknown): string | null {
   return typeof value === "string" && /^(?!(?:acct|ca|ac|lk|trs)_)[a-z][a-z0-9_-]{0,63}$/.test(value) ? value : null;
 }
 
-type ConnectedRow = { id?: string; user_id?: string; toolkit?: { slug?: string }; status?: string; status_reason?: string | null; is_disabled?: boolean; state?: { val?: { displayName?: unknown } } };
+type ConnectedRow = { id?: string; user_id?: string; toolkit?: { slug?: string }; auth_config?: { id?: string; is_disabled?: boolean }; status?: string; status_reason?: string | null; is_disabled?: boolean; state?: { val?: { displayName?: unknown } } };
 
 const API = "https://backend.composio.dev/api/v3.1";
 
@@ -515,22 +515,23 @@ export class ComposioApps implements Apps {
     return items.filter((row) => row && (row.user_id === undefined || row.user_id === this.user));
   }
 
-  async activeAccounts(): Promise<AccountRoute[]> {
+  async activeAccounts(outlookMailConfig?: string): Promise<(AccountRoute & { outlookMail?: true })[]> {
     const active = (await this.accountRows()).flatMap((row) => {
       const app = row.toolkit?.slug;
-      return row.status === "ACTIVE" && !row.is_disabled && app && typeof row.id === "string" && row.id ? [{ app, id: row.id }] : [];
+      return row.status === "ACTIVE" && !row.is_disabled && app && typeof row.id === "string" && row.id ? [{ app, id: row.id,
+        ...(app === "outlook" && outlookMailConfig && row.auth_config?.id === outlookMailConfig && !row.auth_config.is_disabled ? { outlookMail: true as const } : {}) }] : [];
     });
     return [...new Map(active.map((account) => [JSON.stringify([account.app, account.id]), account])).values()];
   }
 
-  async activeAccount({ app, id }: AccountRoute): Promise<boolean> {
+  async activeAccount({ app, id }: AccountRoute, authConfig?: string): Promise<boolean> {
     const query = new URLSearchParams({ user_ids: this.user, toolkit_slugs: app, connected_account_ids: id });
     const reply = await this.request("GET", `/connected_accounts?${query}`);
     if (!reply.ok) throw new ComposioError(reply.status, "/connected_accounts", "Couldn't verify the app connection.");
     const { items } = await reply.json() as { items?: ConnectedRow[] };
     if (!Array.isArray(items)) throw new ComposioError(502, "/connected_accounts", "The app connections were unreadable.");
     return items.some((row) => row?.id === id && row.toolkit?.slug === app && (row.user_id === undefined || row.user_id === this.user)
-      && row.status === "ACTIVE" && !row.is_disabled);
+      && row.status === "ACTIVE" && !row.is_disabled && (!authConfig || row.auth_config?.id === authConfig && !row.auth_config.is_disabled));
   }
 
   /** Every app this home has a Composio account for, with whether it works: connected, waiting for a sign-in, or failed. */

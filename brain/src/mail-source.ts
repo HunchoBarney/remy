@@ -20,16 +20,19 @@ export interface IncomingMail {
   text: string;
   at: number;
   canReply: boolean;
+  labels?: string[];
   account?: string;
   multi?: true;
   url?: string;
-  older?: true;
-  marked?: true;
 }
 
 export const MAIL_DAY_MS = 86_400_000;
 export const MAIL_WINDOW_DAYS = 14;
+export const MAIL_HISTORY_DAYS = 180;
+export const MAIL_SCAN_MS = 35_000;
 export const OUTLOOK_MAIL_CAPABILITY = "mail.outlook.v1";
+
+export const ownMail = (text: unknown) => String(text ?? "").split(/\r?\n\s*(?:On [^\n]{1,200}wrote:|-{2,}\s*Original Message|>)/)[0].trim().slice(0, 2000);
 
 export const humanMailSender = (from: { name: string; handle?: string }) =>
   !/^(no-?reply|do-?not-?reply|notifications?|notify|alerts?|mailer-daemon|bounces?|updates?|automated|bot)([+._-][^@]*)?@/i.test(from.handle ?? "")

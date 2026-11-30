@@ -1,10 +1,9 @@
 import type { Detail, Execute, Kept } from "./feed.ts";
 import { scanAll, type ScanRead } from "./bulk.ts";
-import { bulkHeaders, gmailHeaders, marketingAddress } from "./gmail-metadata.ts";
-import { humanMailSender, type IncomingMail, MAIL_DAY_MS, MAIL_WINDOW_DAYS, mailThreadCloser } from "./mail-source.ts";
+import { bulkHeaders, gmailHeaders, mailHomeNoise, marketingAddress } from "./gmail-metadata.ts";
+import { humanMailSender, type IncomingMail, MAIL_DAY_MS, MAIL_SCAN_MS, MAIL_WINDOW_DAYS, mailThreadCloser, ownMail } from "./mail-source.ts";
 
 const PAGE_SIZE = 50;
-const OUTLOOK_SCAN_MS = 35_000;
 const FIELDS = ["id", "conversationId", "subject", "from", "toRecipients", "receivedDateTime", "sentDateTime", "bodyPreview", "isRead", "isDraft", "webLink", "flag"];
 const ADDRESS = /^[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+$/;
 const MAIL_HOSTS = new Set(["outlook.live.com", "outlook.office.com", "outlook.office365.com"]);
@@ -45,7 +44,10 @@ async function folder(run: ScanRead, name: string, from: number, to: number, max
     const raw = record(await run(tool, args, signal));
     const data = record(raw?.response_data) ?? raw;
     const values = data?.value ?? data?.messages;
-    if (!Array.isArray(values)) throw new TypeError("Outlook did not return a message list.");
+    if (!Array.isArray(values)) {
+      invalid = true;
+      return { values: [] };
+    }
     const next = raw?.next_page_token ?? data?.next_page_token;
     if (values.length > PAGE_SIZE || (next ? typeof next !== "string" || next.length > 8192 || seen.has(next) : Boolean(data?.["@odata.nextLink"]))) invalid = true;
     if (typeof next === "string" && !invalid) seen.add(next);
@@ -57,30 +59,35 @@ async function folder(run: ScanRead, name: string, from: number, to: number, max
       orderby: [`${field} desc`] },
     items: (page) => (page.values as unknown[]).slice(0, PAGE_SIZE).flatMap((value) => {
       const entry = record(value);
-      return entry ? [entry] : [];
+      if (entry && outlookMessageId(entry.id) && outlookMessageId(entry.conversationId)) return [entry];
+      invalid = true;
+      return [];
     }),
     next: (page) => typeof page.next === "string" ? page.next : undefined,
-  }, { deadline, maxPages, limits: { items: PAGE_SIZE * maxPages, ms: OUTLOOK_SCAN_MS }, key: (entry) => outlookMessageId(entry.id) ? entry.id : undefined });
+  }, { deadline, maxPages, limits: { items: PAGE_SIZE * maxPages, ms: MAIL_SCAN_MS }, key: (entry) => outlookMessageId(entry.id) ? entry.id : undefined });
   return { messages: result.items, incomplete: invalid || result.stopped !== undefined };
 }
 
 export async function readOutlookMail(run: ScanRead, now: number, options: { olderDays?: number; deadline?: AbortSignal } = {}): Promise<{
-  items: Kept[]; mail: IncomingMail[]; scanned: number; incomplete?: true;
+  items: Kept[]; mail: IncomingMail[]; scanned: number; mailSent: Record<string, number>; mailAnswered: Record<string, number>; incomplete?: true;
 }> {
   const cutoff = now - MAIL_WINDOW_DAYS * MAIL_DAY_MS;
   const oldest = now - Math.max(options.olderDays ?? 0, MAIL_WINDOW_DAYS) * MAIL_DAY_MS;
-  const deadline = options.deadline ? AbortSignal.any([options.deadline, AbortSignal.timeout(OUTLOOK_SCAN_MS)]) : AbortSignal.timeout(OUTLOOK_SCAN_MS);
-  const [inbox, archive, sent, olderInbox, olderArchive, olderSent] = await Promise.all([
+  const deadline = options.deadline ? AbortSignal.any([options.deadline, AbortSignal.timeout(MAIL_SCAN_MS)]) : AbortSignal.timeout(MAIL_SCAN_MS);
+  const [inbox, archive, sent, olderInbox, olderArchive] = await Promise.all([
     folder(run, "inbox", cutoff, now, 24, deadline),
     folder(run, "archive", cutoff, now, 8, deadline),
     folder(run, "sentitems", cutoff, now, 8, deadline),
     oldest < cutoff ? folder(run, "inbox", oldest, cutoff - 1, 4, deadline, true) : undefined,
     oldest < cutoff ? folder(run, "archive", oldest, cutoff - 1, 3, deadline, true) : undefined,
-    oldest < cutoff ? folder(run, "sentitems", oldest, cutoff - 1, 3, deadline, true) : undefined,
   ]);
+  const olderSent = olderInbox?.messages.length || olderArchive?.messages.length
+    ? await folder(run, "sentitems", oldest, cutoff - 1, 10, deadline) : undefined;
   const recentIncomplete = inbox.incomplete || archive.incomplete || sent.incomplete;
   const incomplete = recentIncomplete || olderInbox?.incomplete || olderArchive?.incomplete || olderSent?.incomplete;
   const latest = new Map<string, { raw: GraphMessage; id: string; at: number; sent: boolean }>();
+  const mailSent = new Map<string, number>();
+  const received = new Map<string, { thread: string; at: number }>();
   for (const [rows, outgoing, floor, ceiling] of [
     [inbox.messages, false, cutoff, now], [archive.messages, false, cutoff, now], [sent.messages, true, cutoff, now],
     [olderInbox?.messages ?? [], false, oldest, cutoff - 1], [olderArchive?.messages ?? [], false, oldest, cutoff - 1],
@@ -89,7 +96,9 @@ export async function readOutlookMail(run: ScanRead, now: number, options: { old
     for (const raw of rows) {
       const at = date(outgoing ? raw.sentDateTime : raw.receivedDateTime);
       if (!Number.isFinite(at) || at < floor || at > ceiling || raw.isDraft === true || !outlookMessageId(raw.id) || !outlookMessageId(raw.conversationId)) continue;
-      if (at < cutoff && record(raw.flag)?.flagStatus !== "flagged" && !BOOKING_TERMS.some((term) => text(raw.subject, 200).toLowerCase().includes(term))) continue;
+      if (!outgoing && at < cutoff && record(raw.flag)?.flagStatus !== "flagged" && !BOOKING_TERMS.some((term) => text(raw.subject, 200).toLowerCase().includes(term))) continue;
+      if (outgoing) mailSent.set(raw.conversationId, Math.max(mailSent.get(raw.conversationId) ?? 0, at));
+      else received.set(`outlook:${raw.id}`, { thread: raw.conversationId, at });
       const prev = latest.get(raw.conversationId);
       if (!prev || at > prev.at || (at === prev.at && outgoing)) latest.set(raw.conversationId, { raw, id: raw.id, at, sent: outgoing });
     }
@@ -103,20 +112,28 @@ export async function readOutlookMail(run: ScanRead, now: number, options: { old
     if (!from) continue;
     const id = `outlook:${message}`;
     const subject = text(raw.subject, 200) || "(no subject)";
-    const preview = text(raw.bodyPreview, 2000);
+    const preview = typeof raw.bodyPreview === "string" ? text(ownMail(raw.bodyPreview), 900) : "";
     const url = sourceUrl(raw.webLink);
-    const human = humanMailSender(from) && !marketingAddress(from.handle ?? "") && !bulkHeaders(gmailHeaders(raw.internetMessageHeaders));
+    const headers = gmailHeaders(raw.internetMessageHeaders);
+    const handle = from.handle ?? "";
+    if (!outgoing && mailHomeNoise(subject, preview, handle, new Set(), headers)) continue;
+    const human = humanMailSender(from) && !marketingAddress(handle) && !bulkHeaders(headers);
     const older = at < cutoff;
     const marked = record(raw.flag)?.flagStatus === "flagged";
-    const canReply = raw.isRead === false && human && !sent.incomplete && (!older || marked && !olderSent?.incomplete);
+    const unread = raw.isRead === false;
+    const canReply = human && !sent.incomplete && (!older || olderSent?.incomplete === false);
     if (!outgoing) mail.push({ id, app: "outlook", message, thread, from, subject, text: preview, at, canReply,
-      ...(older ? { older: true } : {}), ...(marked ? { marked: true } : {}), ...(url ? { url } : {}) });
-    if (outgoing ? older || recentIncomplete || !human || now - at < MAIL_DAY_MS || mailThreadCloser(preview) || address(raw.from)?.id === from.id : !canReply) continue;
+      labels: [...(unread ? ["UNREAD"] : []), ...(marked ? ["STARRED"] : [])], ...(url ? { url } : {}) });
+    if (outgoing ? older || recentIncomplete || !human || now - at < MAIL_DAY_MS || mailThreadCloser(preview) || address(raw.from)?.id === from.id : !unread || !canReply) continue;
     items.push({ id, app: "outlook", kind: outgoing ? "waiting" : "reply", from, title: subject, snippet: preview.slice(0, 500), at,
       ref: { message, thread }, ...(outgoing ? { sent_at: at } : {}), ...(url ? { url } : {}) });
   }
   const scanned = [inbox, archive, sent, olderInbox, olderArchive, olderSent].reduce((sum, page) => sum + (page?.messages.length ?? 0), 0);
-  return { items, mail, scanned, ...(incomplete ? { incomplete: true as const } : {}) };
+  const mailAnswered = Object.fromEntries([...received].flatMap(([id, { at, thread }]) => {
+    const sentAt = mailSent.get(thread);
+    return sentAt && at <= sentAt ? [[id, sentAt]] : [];
+  }));
+  return { items, mail, scanned, mailSent: Object.fromEntries(mailSent), mailAnswered, ...(incomplete ? { incomplete: true as const } : {}) };
 }
 
 export async function getOutlookMessage(run: Execute, id: string): Promise<GraphMessage> {
@@ -131,7 +148,7 @@ export async function outlookMailDetail(run: Execute, item: Kept): Promise<Detai
   const data = await getOutlookMessage(run, item.ref?.message ?? "");
   const from = address(data.from);
   const body = record(data.body);
-  const url = sourceUrl(data.webLink);
+  const url = item.outlookMulti ? undefined : sourceUrl(data.webLink);
   if (!from) throw new TypeError("Outlook didn’t return a message sender.");
   return { thread: [{ from: { name: from.name, email: from.handle, ...(item.kind === "waiting" ? { you: true } : {}) },
     at: item.at, text: (body?.contentType === "text" ? text(body.content, 16_000) : "") || text(data.bodyPreview, 2000),

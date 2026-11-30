@@ -3,7 +3,8 @@ import test from "node:test";
 import type OpenAI from "openai";
 import { buildAgent, Turn, type NodeLink } from "../src/agent.ts";
 import { type AppAction, type Apps, ComposioApps } from "../src/apps.ts";
-import type { Execute } from "../src/feed.ts";
+import { type Execute, Feed, HOME_MAIL_REFRESH_MS } from "../src/feed.ts";
+import type { MailSource } from "../src/mail-source.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { outlookMailDetail, readOutlookMail } from "../src/outlook-mail.ts";
 import { memorySql } from "./sqlite.ts";
@@ -34,7 +35,7 @@ test("Outlook reads both read and unread mail across the 14-day window and follo
   const result = await readOutlookMail(run, now);
   assert.equal(result.incomplete, undefined);
   assert.deepEqual(result.mail.map(({ id, canReply }) => [id, canReply]).sort(), [
-    ["outlook:archive-read", false], ["outlook:marketing", false], ["outlook:read", false], ["outlook:unread", true],
+    ["outlook:archive-read", true], ["outlook:read", true], ["outlook:unread", true],
   ]);
   assert.deepEqual(result.items.map(({ id, kind }) => [id, kind]), [["outlook:unread", "reply"]]);
   assert.equal(calls.length, 4);
@@ -56,10 +57,10 @@ test("the historical scan scopes older mail to bookings and flagged threads", as
   const calls: Record<string, unknown>[] = [];
   const result = await readOutlookMail(async (_, args) => {
     calls.push(args);
-    if (!String(args.filter).includes("flag/flagStatus")) return { value: [] };
-    if (args.folder === "sentitems") return { value: [
-      message("old-answer", 20, { conversationId: "thread_old-replied", flag: { flagStatus: "flagged" } }),
+    if (args.folder === "sentitems" && String(args.filter).includes("2026-06-03")) return { value: [
+      message("old-answer", 20, { conversationId: "thread_old-replied" }),
     ] };
+    if (!String(args.filter).includes("flag/flagStatus")) return { value: [] };
     if (args.folder === "archive") return { value: [message("old-booking", 50, { subject: "Flight booking", isRead: true })] };
     return { value: [
       message("old-replied", 30, { flag: { flagStatus: "flagged" } }),
@@ -67,10 +68,10 @@ test("the historical scan scopes older mail to bookings and flagged threads", as
       message("old-unmatched", 30), message("too-old", 181, { subject: "Flight booking" }),
     ] };
   }, now, { olderDays: 180 });
-  assert.deepEqual(result.mail.map(({ id, canReply, older }) => [id, canReply, older]).sort(), [
-    ["outlook:old-booking", false, true], ["outlook:old-pending", true, true],
+  assert.deepEqual(result.mail.map(({ id, canReply }) => [id, canReply]).sort(), [
+    ["outlook:old-booking", false], ["outlook:old-pending", true],
   ]);
-  assert.deepEqual(calls.filter(({ filter }) => String(filter).includes("flag/flagStatus")).length, 3);
+  assert.deepEqual(calls.filter(({ filter }) => String(filter).includes("flag/flagStatus")).length, 2);
 });
 
 test("Outlook marks a broken or capped page incomplete and retains mail already read", async () => {
@@ -147,4 +148,37 @@ test("Outlook onboarding links the chosen OAuth config, home, and callback attem
   assert.deepEqual(await apps.connectOutlookMail("ac_managed_outlook", "server-generated-attempt"),
     { url: "https://composio.example/connect", account: "ca_fixture" });
   assert.equal(requests, 1);
+});
+
+test("Outlook Home and suggestions share one cached scan, partitioned by active mailbox and refreshed on the mail cadence", async () => {
+  let clock = now;
+  let inboxReads = 0;
+  let received = "same-id";
+  const feed = new Feed(memorySql(), () => {}, () => clock);
+  const source = (id: string): MailSource => ({
+    app: "outlook", account: id, key: id.repeat(64), multi: true,
+    run: async (_, args) => {
+      if (args.folder !== "inbox" || String(args.filter).includes("flag/flagStatus")) return { value: [] };
+      inboxReads++;
+      return { value: [message(received, 1, { subject: `Only in ${id}`, webLink: "https://outlook.live.com/mail/inbox/id/fixture" })] };
+    },
+  });
+  const first = source("a"), second = source("b");
+  const noDefault: Execute = async () => { throw new Error("Outlook must never use the default session"); };
+  const show = (sources: MailSource[]) => feed.get(["outlook"], noDefault, undefined, "UTC", true, undefined, sources);
+
+  assert.deepEqual((await show([])).items, []);
+  assert.deepEqual((await show([first, second])).items.map(({ app, title, url }) => [app, title, url]), [
+    ["outlook", "Only in a", undefined], ["outlook", "Only in b", undefined],
+  ]);
+  assert.equal(await feed.scanMail([first, second]), false);
+  assert.equal(inboxReads, 2);
+  assert.deepEqual(feed.newMail([second]).map(({ id, account, subject }) => [id, account, subject]), [
+    [`outlook:${second.key}:same-id`, "b", "Only in b"],
+  ]);
+  received = "new-mail";
+  clock += HOME_MAIL_REFRESH_MS + 1;
+  assert.equal(await feed.scanMail([second]), false);
+  assert.equal(inboxReads, 3);
+  assert.deepEqual((await show([second])).items.map(({ id }) => id), [`outlook:${second.key}:new-mail`]);
 });

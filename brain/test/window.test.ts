@@ -4469,3 +4469,75 @@ test("a failed Outlook OAuth return pushes a retryable app error without opening
   ]]);
   assert.ok(!sent.some((frame) => frame.type === "scan"));
 });
+
+test("an exact Outlook OAuth success starts a scoped scan; a failed read can be retried into a sourced Home offer", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T17:00:00Z") });
+  const { instance, ws, connect, sent, say, stored, work } = home({
+    OUTLOOK_MAIL: "on", OUTLOOK_MAIL_AUTH_CONFIG_ID: "ac_fixture", COMPOSIO_API_KEY: "fixture", BRAIN_URL: "https://remy.example",
+  });
+  const legacy = connect();
+  ws.serializeAttachment({ home: "owner", scanProgress: true, mailActions: true, suggestions: true, timeZone: "UTC" });
+  stored.set("homeName", "owner");
+  stored.set("appsKey", "fixture-return");
+  stored.set("timeZone", "UTC");
+  let attempt = "";
+  let fail = true;
+  let open = true;
+  const msg = { id: "A+fixture/=", conversationId: "thread-fixture", from: { emailAddress: { name: "Air Canada", address: "tickets@example.test" } },
+    receivedDateTime: new Date(Date.now() - 8 * DAY).toISOString(), isRead: true, subject: "Confirmed flight",
+    bodyPreview: "Air Canada confirmed your outbound flight on Dec 4, 2026: 6:30 pm PST from Vancouver International (YVR), arriving in London Heathrow (LHR) at noon GMT on Dec 5.",
+    webLink: "https://outlook.office.com/mail/inbox/id/fixture" };
+  const calls: string[] = [];
+  (instance as any).apps = async () => ({
+    connectOutlookMail: async (_config: string, nonce: string) => {
+      attempt = nonce;
+      return { account: "ca_fixture", url: "https://outlook.example/oauth" };
+    },
+    activeAccount: async (account: unknown, config: string) => {
+      assert.deepEqual(account, { app: "outlook", id: "ca_fixture" });
+      assert.equal(config, "ac_fixture");
+      return open;
+    },
+    activeAccounts: async (config: string) => {
+      assert.equal(config, "ac_fixture");
+      return [{ app: "outlook", id: "ca_fixture", outlookMail: true }, { app: "outlook", id: "ca_calendar" }];
+    },
+    list: async () => [{ slug: "outlook", name: "Outlook", status: "connected" }],
+    execute: async (tool: string, args: Record<string, unknown>, _signal: AbortSignal, route: unknown) => {
+      assert.deepEqual(route, { app: "outlook", id: "ca_fixture" });
+      calls.push(tool);
+      if (fail) return {};
+      if (tool === "OUTLOOK_LIST_MESSAGES") return { value: args.folder === "inbox" && !String(args.filter).includes("flag/flagStatus") ? [msg] : [] };
+      assert.equal(tool, "OUTLOOK_GET_MESSAGE");
+      assert.equal(args.message_id, msg.id);
+      return msg;
+    },
+  });
+  await say({ type: "apps.connect", id: "connect", slug: "outlook" });
+  await instance.appsConnected("fixture-return", "outlook", { attempt, account: "ca_fixture", status: "success" });
+  while (work.length) await work.shift();
+  assert.deepEqual(sent.filter((frame) => frame.type === "scan").map(({ state }) => state), ["running", "failed"]);
+  await say({ type: "scan.status", id: "status" });
+  const failed = sent.find((frame) => frame.id === "status");
+  assert.equal(failed.state, "failed");
+  assert.equal(failed.retry, true);
+  assert.equal(failed.read, 0);
+
+  fail = false;
+  await say({ type: "scan.retry", id: "retry", scan: failed.scan });
+  const settled = sent.filter((frame) => frame.type === "scan").at(-1);
+  assert.deepEqual([settled.state, settled.source, settled.read, settled.found], ["done", "outlook", 1, 1]);
+  assert.ok(!legacy.sent.some((frame) => frame.type === "scan"));
+  const item = `outlook:${accountKey("ca_fixture")}:${msg.id}`;
+  const offers = sent.filter((frame) => frame.type === "suggestions").at(-1).suggestions;
+  assert.equal(offers[0].id, `gmail.next:${item}`);
+  assert.deepEqual(offers[0].mail_actions.map(({ kind }: { kind: string }) => kind), ["calendar"]);
+  await say({ type: "feed.detail", id: "open", item });
+  const detail = sent.find((frame) => frame.id === "open");
+  assert.equal(detail.item.thread[0].text, msg.bodyPreview);
+  assert.ok(!("outlookAccount" in detail.item));
+  open = false;
+  await say({ type: "feed.detail", id: "disconnected", item });
+  assert.match(sent.find((frame) => frame.id === "disconnected")?.error, /isn't connected/);
+  assert.equal(calls.filter((tool) => tool === "OUTLOOK_GET_MESSAGE").length, 1);
+});

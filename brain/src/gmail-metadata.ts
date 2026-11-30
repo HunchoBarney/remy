@@ -65,12 +65,14 @@ export function mailHint(subject: string): "travel" | "bill" | "invite" | "deliv
 export function gmailHomeNoise(message: Record<string, any>, address: string): boolean {
   const subject = String(message.subject ?? "");
   const body = String(message.messageText || message.preview?.body || "");
+  return mailHomeNoise(subject, body, address, gmailLabels(message), gmailHeaders(message));
+}
+
+export function mailHomeNoise(subject: string, body: string, address: string, labels: Set<string>, headers: Map<string, string>): boolean {
   const [local, domain = ""] = address.toLowerCase().split("@");
   if (BOT_DOMAIN.test(domain) && (/^(?:no[-_.]?reply|notifications?|bot|updates?)\b/.test(local) || /^re:\s*\[[^\]]+\/[^\]]+\]/i.test(subject))) return true;
   if (/\b(?:security alert|new sign[- ]?in|third.party access)\b/i.test(subject)
     && /\b(?:composio|remy)\b/i.test(subject + " " + body)) return true;
-  const labels = gmailLabels(message);
-  const headers = gmailHeaders(message);
   const mailingList = headers.has("list-unsubscribe") || headers.has("list-id") || /^(?:bulk|list)(?:\s|;|$)/i.test(headers.get("precedence")?.trim() ?? "");
   if (/\b(?:newsletter|weekly digest|unsubscribe|last chance|flash sale|sale ends)\b/i.test(subject)) return true;
   if (mailHint(subject) || (NO_REPLY.test(local) && (mailHint(body) || /\b(?:booking|confirmation)\b/i.test(subject)))) return false;

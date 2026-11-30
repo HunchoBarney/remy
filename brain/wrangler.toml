@@ -86,3 +86,5 @@ BETA_HOME_DAILY_CENTS = "200"
 BETA_DAILY_CENTS = "2500"
 # Where the browser lands after connecting an app (/v1/apps/connected), so the Home window updates.
 BRAIN_URL = "https://remy-brain.gokayakusa.workers.dev"
+# Outlook mail stays off until the reviewed managed OAuth config (Mail.Read, Calendars.ReadWrite, User.Read, offline_access)
+# is configured as OUTLOOK_MAIL_AUTH_CONFIG_ID and a real Outlook connection succeeds. Set OUTLOOK_MAIL to "on" to expose it.

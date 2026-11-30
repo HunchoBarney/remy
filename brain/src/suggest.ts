@@ -276,13 +276,14 @@ export class Suggestions {
    * hid is kept, so it returns when a feed snooze ends. A brief is kept the same way. Nothing is made while suggestions are off.
    */
   found(found: Candidate[], now: number, read: string[], briefed?: Candidate, hidden: (item: string) => boolean = () => false,
-    mail?: { complete: boolean; answered: ReadonlySet<string> }): Suggestion[] {
+    mail?: { complete: boolean; completeApps?: ReadonlySet<string>; answered: ReadonlySet<string> }): Suggestion[] {
     const settings = this.settings();
     const ids = new Set(found.map((candidate) => candidate.suggestion.id));
     for (const row of this.sql.exec("SELECT id, app, item, rule, value FROM suggestions WHERE state IN ('open', 'snoozed') AND rule != ?", BRIEF).toArray()) {
       if (ids.has(String(row.id)) || (row.item && hidden(String(row.item)))) continue;
-      const localGone = mail && row.app === "gmail" && (mail.answered.has(String(row.item))
-        || (mail.complete && row.rule === MAIL_RULE.id && (JSON.parse(String(row.value)) as Suggestion).mail_local));
+      const localGone = mail && (mail.answered.has(String(row.item))
+        || ((mail.completeApps ? mail.completeApps.has(String(row.app)) : row.app === "gmail" && mail.complete)
+          && row.rule === MAIL_RULE.id && (JSON.parse(String(row.value)) as Suggestion).mail_local));
       if (read.includes(String(row.app)) || localGone) this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE id = ?", String(row.id));
     }
     for (const row of this.sql.exec("SELECT id, app, rule FROM suggestions WHERE expires < ?", now - 7 * DAY).toArray()) {
