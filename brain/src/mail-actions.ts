@@ -7,12 +7,11 @@ import { composeMailFacts, departureFromQuote, quotedDeparture, type ResearchRes
 import { untrusted } from "./untrusted.ts";
 import { mailHint } from "./gmail-metadata.ts";
 import { MAIL_HISTORY_DAYS, MAIL_WINDOW_DAYS } from "./mail-scan.ts";
+import { localMailEvidence } from "./mail-local.ts";
 
 export const MAIL_RULE = { id: "gmail.next", label: "Next steps from email" };
 const MAIL_MODEL = "gpt-6-luna";
 const MAIL_BATCH = 6;
-export const MAIL_SNIPPET_LIMIT = 3;
-const MAIL_BATCHES = 4;
 const VERDICT_VERSION = 2;
 const DAY = 86_400_000;
 
@@ -48,7 +47,7 @@ const enumOf = (values: readonly string[]) => ({ type: "string", enum: [...value
 const rank: Partial<Record<Verdict["intent"], number>> = { travel: 1, bill: 2, invite: 3, delivery: 4 };
 const hintRank = (item: IncomingMail) => rank[mailHint(item.subject) ?? "ignore"] ?? (item.canReply ? 0 : 5);
 
-function selectMail(items: IncomingMail[], limit = MAIL_BATCH * MAIL_BATCHES): IncomingMail[] {
+function selectMail(items: IncomingMail[], limit = MAIL_BATCH): IncomingMail[] {
   if (items.length <= Math.min(limit, MAIL_BATCH)) return items;
   const buckets = Array.from({ length: 6 }, (_, priority) => items.filter((item) => hintRank(item) === priority).sort((a, b) => b.at - a.at));
   const batch: IncomingMail[] = [];
@@ -67,22 +66,14 @@ const mailRank = (found: Verdict, canReply: boolean) => found.reply_expected && 
 const MODEL_LABELS = new Set(["INBOX", "UNREAD", "IMPORTANT", "STARRED", "CATEGORY_PERSONAL", "CATEGORY_UPDATES",
   "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"]);
 const addressFree = (text: string) => text.replace(/\S*@\S*/gu, "[address]");
-const TIMING = /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}|today|tomorrow|Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)\b/i;
-const snippetForModel = (text: string) => addressFree(text)
-  .replace(/https?:\/\/\S+/gi, "[link]")
-  .replace(/\b((?:confirmation|booking|reservation|tracking|ticket|security|verification)\s+(?:number|code|reference|id)\s*[:#]?\s*)[a-z0-9-]{4,}\b/gi, "$1[redacted]")
-  .replace(/[$£€]\s*\d[\d,.]*/g, "[amount]")
-  .slice(0, 320);
 
-export async function classifyMail(client: OpenAI, items: IncomingMail[], day: string, signal?: AbortSignal, evidence = false): Promise<(Verdict | undefined)[]> {
+export async function classifyMail(client: OpenAI, items: IncomingMail[], day: string, signal?: AbortSignal): Promise<(Verdict | undefined)[]> {
   if (!items.length) return [];
-  if (evidence && items.length > MAIL_SNIPPET_LIMIT) throw new Error("Too many mail snippets");
-  const input = items.map(({ subject, text, canReply, at, from, labels }, n) => ({
+  const input = items.map(({ subject, canReply, at, from, labels }, n) => ({
     n, can_reply: canReply, subject: addressFree(subject),
     received_date: new Date(at).toISOString().slice(0, 10),
     sender_domain: /^[^@\s]+@([a-z0-9.-]+)$/i.exec(from.handle ?? "")?.[1].toLowerCase() ?? null,
     labels: labels?.filter((label) => MODEL_LABELS.has(label)) ?? [],
-    ...(evidence ? { snippet: snippetForModel(text) } : {}),
   }));
   const reply = await client.responses.create({
     model: MAIL_MODEL, reasoning: { effort: "none" }, max_output_tokens: 1_400,
@@ -111,7 +102,7 @@ export async function classifyMail(client: OpenAI, items: IncomingMail[], day: s
     if (!read.success) continue;
     const { n, ...found } = read.data;
     if (n >= items.length) continue;
-    const source = `${input[n].subject} ${input[n].snippet ?? ""}`;
+    const source = input[n].subject;
     const quote = found.due_quote?.trim();
     if (!quote || !found.due_at || !Number.isFinite(Date.parse(found.due_at))
       || !source.toLowerCase().includes(quote.toLowerCase())) found.due_at = null;
@@ -133,26 +124,6 @@ export async function classifyMail(client: OpenAI, items: IncomingMail[], day: s
   return items.map((_, n) => results.get(n));
 }
 
-export async function classifyMailWithEvidence(client: OpenAI, items: IncomingMail[], day: string,
-  allowance: { remaining: number }, signal?: AbortSignal): Promise<(Verdict | undefined)[]> {
-  const found = await classifyMail(client, items, day, signal);
-  const pending = found.flatMap((verdict, index) => {
-    if (!verdict || !TIMING.test(snippetForModel(items[index].text))) return [];
-    const needed = { travel: "calendar", invite: "calendar", bill: "reminder" } as const;
-    const action = needed[verdict.intent as keyof typeof needed];
-    return action && !verdict.actions.includes(action) ? [{ index, item: items[index], intent: verdict.intent, action }] : [];
-  }).sort((a, b) => (rank[a.intent] ?? 5) - (rank[b.intent] ?? 5));
-  const selected = pending.slice(0, Math.max(0, Math.min(MAIL_SNIPPET_LIMIT, allowance.remaining)));
-  if (!selected.length) return found;
-  allowance.remaining -= selected.length;
-  const detailed = await classifyMail(client, selected.map(({ item }) => item), day, signal, true).catch(() => []);
-  for (const [n, { index, intent, action }] of selected.entries()) {
-    const result = detailed[n];
-    if (result && result.intent === intent && result.actions.includes(action)) found[index] = result;
-  }
-  return found;
-}
-
 const noDetails = { company: null, arrivalAirport: null, airport: null, departure: null, firstDay: null, lastDay: null };
 const researchItem = (found: Verdict | undefined): ResearchItem | undefined => {
   if (!found?.actions.length || (found.intent !== "travel" && found.intent !== "bill" && found.intent !== "delivery")) return;
@@ -162,6 +133,7 @@ const researchItem = (found: Verdict | undefined): ResearchItem | undefined => {
 interface Lookups {
   profile: TravelProfile;
   lookup: (items: ResearchItem[], profile: TravelProfile) => Promise<ResearchResult[]>;
+  timeZone?: string;
 }
 
 export class MailActions {
@@ -190,19 +162,16 @@ export class MailActions {
     if (!this.reading) {
       const batch = selectMail(items.filter((item) => !this.get(item.id, item.at, item.canReply)));
       if (batch.length) this.reading = (async () => {
-        for (let i = 0; i < batch.length; i += MAIL_BATCH) {
-          const part = batch.slice(i, i + MAIL_BATCH);
-          const found = await classify(part);
-          for (const [n, item] of part.entries()) {
-            if (found[n]) this.sql.exec("INSERT OR REPLACE INTO mail_intents (id, at, value) VALUES (?, ?, ?)", item.id, item.at,
-              JSON.stringify({ ...found[n], cacheVersion: VERDICT_VERSION, canReply: item.canReply }));
-          }
+        const found = await classify(batch);
+        for (const [n, item] of batch.entries()) {
+          if (found[n]) this.sql.exec("INSERT OR REPLACE INTO mail_intents (id, at, value) VALUES (?, ?, ?)", item.id, item.at,
+            JSON.stringify({ ...found[n], cacheVersion: VERDICT_VERSION, canReply: item.canReply }));
         }
       })().finally(() => { this.reading = undefined; });
     }
     await this.reading;
-    if (lookups) await this.lookup(items, now, lookups);
-    return this.candidates(items, now, lookups?.profile);
+    if (lookups) await this.lookup(lookups.timeZone ? items.filter((item) => localMailEvidence(item, now, lookups.timeZone!)?.due_at) : items, now, lookups);
+    return this.candidates(items, now, lookups?.profile, lookups?.timeZone ? { timeZone: lookups.timeZone } : undefined);
   }
 
   private async lookup(items: IncomingMail[], now: number, lookups: Lookups): Promise<void> {
@@ -227,16 +196,23 @@ export class MailActions {
     return this.looking;
   }
 
-  candidates(items: IncomingMail[], now: number, profile: TravelProfile = {}): Candidate[] {
+  candidates(items: IncomingMail[], now: number, profile: TravelProfile = {},
+    policy?: { timeZone: string; localOnly?: boolean }): Candidate[] {
     return items.flatMap((item) => {
-      const found = this.get(item.id, item.at, item.canReply);
+      const local = policy && localMailEvidence(item, now, policy.timeZone);
+      const cached = policy?.localOnly ? undefined : this.get(item.id, item.at, item.canReply);
+      const found: Verdict | undefined = local ?? (policy && cached ? {
+        ...cached, actions: cached.actions.filter((action) => action === "tracking" || action === "availability"),
+        due_at: null, research: null,
+      } : cached);
       if (!found || found.intent === "ignore" || found.intent === "informational" || item.at + MAIL_HISTORY_DAYS * DAY <= now) return [];
       const reply = found.reply_expected && item.canReply;
       const due = found.due_at ? Date.parse(found.due_at) : found.research?.departure ? Date.parse(found.research.departure) : undefined;
       if (!reply && (due !== undefined && due <= now || (item.at + MAIL_WINDOW_DAYS * DAY <= now && (due === undefined || !Number.isFinite(due))))) return [];
       const actions: MailAction[] = [...found.actions];
       const target = researchItem(found);
-      const lookup = this.research(item.id, item.at) ?? (target && composeMailFacts(target, profile));
+      const lookup = (!policy || (cached && local && !policy.localOnly) ? this.research(item.id, item.at) : undefined)
+        ?? (target && composeMailFacts(target, profile));
       if (lookup?.checkInAt && Date.parse(lookup.checkInAt) > now) actions.push("check_in_reminder");
       if (target?.intent === "travel" && target.details.crossBorder === true && !profile.passport) actions.push("travel_profile");
       if (reply) actions.unshift("draft_reply");

@@ -26,7 +26,7 @@ import { admin, type AdminVia, api, type ApiDeps, dropApprovals, finishSignOut, 
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
-import { classifyMailWithEvidence, MailActions, mailActionRequest, MAIL_RULE, MAIL_SNIPPET_LIMIT, type MailScope } from "./mail-actions.ts";
+import { classifyMail, MailActions, mailActionRequest, MAIL_RULE, type MailScope } from "./mail-actions.ts";
 import { composeMailFacts, passportConsent, passportFromFact, passportInput, passportNote, passportNumberInput, researchMail, type TravelProfile } from "./mail-research.ts";
 import { type Budget, failedReply, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats, transient } from "./keys.ts";
 import { type CacheFamily, PromptCache, type PromptCacheEnv } from "./prompt-cache.ts";
@@ -1502,7 +1502,7 @@ export class Home extends DurableObject<Env> {
       });
       if (socket) {
         const link = attached(socket);
-        await this.refreshMail(link.home, timeZoneOf(link.timeZone) ?? "America/Los_Angeles", socket);
+        await this.refreshMail(link.home, timeZoneOf(link.timeZone) ?? "America/Los_Angeles", socket, false, true);
       }
     }
     if (this.pendingRun && isReceiptRun(this.pendingRun.id) && !this.cleanupLive()) this.clearConfirm();
@@ -1592,40 +1592,43 @@ export class Home extends DurableObject<Env> {
     return settings.on && settings.kinds.offer && !settings.muted.some((muted) => muted.id === MAIL_RULE.id);
   }
 
-  private async checkMail(home: string | undefined, now: number, timeZone: string, gmail: readonly GmailFeedAccount[]): Promise<Candidate[]> {
+  private async checkMail(home: string | undefined, now: number, timeZone: string, gmail: readonly GmailFeedAccount[], localOnly = false): Promise<Candidate[]> {
     if (!this.mailEnabled()) return [];
     const link = this.ctx.getWebSockets().filter((ws) => !this.prunedPushSockets.has(ws) && !(ws.readyState >= 2))
       .map(attached).find((node) => node.mailActions && node.install && node.home === home);
     if (link?.install) await this.feed.scanMail(gmail);
     const items = this.feed.newMail(gmail);
-    if (!items.length) return [];
+    const local = this.mail.candidates(items, now, {}, { timeZone, localOnly: true });
+    if (localOnly) return local;
+    const legacy = this.feed.newMail(gmail, true);
+    if (!legacy.length) return local;
     const passport = (await this.facts.recall("passport country for travel", 40)).map((fact) => passportFromFact(fact.text)).find(Boolean);
     const place = await this.ctx.storage.get<Place>("placeSet");
     const fromCity = place?.city;
     const profile: TravelProfile = { ...(passport ? { passport } : {}), ...(fromCity ? { fromCity } : {}) };
+    const ranked = (existing: Candidate[]) => [...new Map([...local, ...existing].map((candidate) => [candidate.suggestion.id, candidate])).values()];
     if (link?.install) {
       try {
-        const client = (family: "mail" | "mail-research") => keysClient(this.env, link.install, undefined, undefined, this.budget(home), this.promptCache.for(link.node, family), { retry: false });
+        const client = keysClient(this.env, link.install, undefined, undefined, this.budget(home), undefined, { retry: false });
         const classifyBy = AbortSignal.timeout(20_000);
-        const evidence = { remaining: MAIL_SNIPPET_LIMIT };
-        return await this.mail.check(items, now, (fresh) => classifyMailWithEvidence(client("mail"), fresh, localDay(now, timeZone), evidence, classifyBy), {
-          profile,
-          lookup: (targets, consentedProfile) => researchMail(client("mail-research"), targets, consentedProfile, AbortSignal.timeout(30_000), this.env.WEB_SEARCH_SOURCES === "on")
+        return ranked(await this.mail.check(legacy, now, (fresh) => classifyMail(client, fresh, localDay(now, timeZone), classifyBy), {
+          profile, timeZone,
+          lookup: (targets, consentedProfile) => researchMail(client, targets, consentedProfile, AbortSignal.timeout(30_000), this.env.WEB_SEARCH_SOURCES === "on")
             .catch((error) => {
               console.warn(JSON.stringify({ event: "mail_sources_failed", error: error instanceof Error ? error.name : "error" }));
               return targets.map((target) => composeMailFacts(target, consentedProfile));
             }),
-        });
+        }));
       } catch (error) {
         console.warn(JSON.stringify({ event: "mail_intents_failed", error: error instanceof Error ? error.name : "error" }));
       }
     }
-    return this.mail.candidates(items, now, profile);
+    return ranked(this.mail.candidates(legacy, now, profile, { timeZone }));
   }
 
   private refreshingMail?: Promise<void>;
 
-  private async refreshMail(home: string | undefined, timeZone: string, ws: WebSocket, afterSignIn = false): Promise<void> {
+  private async refreshMail(home: string | undefined, timeZone: string, ws: WebSocket, afterSignIn = false, localOnly = false): Promise<void> {
     if (afterSignIn && this.refreshingMail) await this.refreshingMail;
     if (!attached(ws).install || !attached(ws).mailActions || !this.mailEnabled() || this.refreshingMail) return;
     let hasGmail: boolean | undefined;
@@ -1634,16 +1637,17 @@ export class Home extends DurableObject<Env> {
       const { run, gmail } = await this.cloudReads(home, false);
       hasGmail = !!(run && gmail.length);
       if (!run || !gmail.length) return;
-      const { items, partial } = await this.feed.get(["gmail"], run, undefined, timeZone, true, this.promiseReader(home), gmail);
+      const { items, partial } = localOnly ? { items: [], partial: [] as string[] }
+        : await this.feed.get(["gmail"], run, undefined, timeZone, true, this.promiseReader(home), gmail);
       const now = Date.now();
       const incompleteFeed = partial.includes("gmail");
       const found = [...candidates(items, now, timeZone).filter(({ suggestion }) => suggestion.rule.id === "gmail.reply"),
-        ...await this.checkMail(home, now, timeZone, gmail)];
-      const read = incompleteFeed || this.feed.mailScanIncomplete(gmail) ? [] : ["gmail"];
+        ...await this.checkMail(home, now, timeZone, gmail, localOnly)];
+      const read = localOnly || incompleteFeed || this.feed.mailScanIncomplete(gmail) ? [] : ["gmail"];
       const fresh = this.suggestions.found(found, now, read, undefined, (item) => this.feed.hidden(item));
       const sockets = this.ctx.getWebSockets().filter((socket) => attached(socket).home === home && attached(socket).suggestions);
       for (const socket of sockets) this.pushToSocket(socket, JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(socket) }));
-      if (fresh.length) {
+      if (!localOnly && fresh.length) {
         const snapshot = await this.feedNow(home, timeZone, undefined, false, true);
         for (const socket of sockets) if (attached(socket).mailActions) this.pushToSocket(socket, JSON.stringify({ type: "feed", ...snapshot }));
       }

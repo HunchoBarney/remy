@@ -755,14 +755,14 @@ export class Feed {
     return value;
   }
 
-  newMail(gmail: readonly GmailFeedAccount[]): IncomingMail[] {
+  newMail(gmail: readonly GmailFeedAccount[], legacy = false): IncomingMail[] {
     const muted = new Set(this.mutes().filter((item) => item.app === "gmail").map((item) => item.id));
     return gmail.flatMap(({ key, account }) => {
-      const row = this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", mailScanKey(key)).toArray()[0]
+      const row = (!legacy ? this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", mailScanKey(key)).toArray()[0] : undefined)
         ?? this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", feedKey("gmail", key)).toArray()[0];
       const cached = row && JSON.parse(String(row.value)) as AppRead;
       return cached && !Array.isArray(cached) ? (cached.mail ?? [])
-        .filter((item) => !muted.has(item.from.id ?? "") && !this.hidden(item.id))
+        .filter((item) => (!legacy || item.at >= this.now() - GMAIL_HEADER_AGE) && !muted.has(item.from.id ?? "") && !this.hidden(item.id))
         .map((item) => ({ ...item, account })) : [];
     });
   }

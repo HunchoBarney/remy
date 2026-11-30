@@ -1844,13 +1844,13 @@ test("KAR-353: an email calendar readback accepts a spoken yes without a tap", a
 test("a check with only legacy nodes keeps cached mail offers for a capable Mac without exposing them to old Home", async () => {
   const now = Date.now();
   const known: IncomingMail = { id: `gmail:${accountKey("ca-first")}:cached`, thread: "cached", from: { name: "Synthetic sender" },
-    subject: "A cached deadline", text: "Synthetic fixture", at: now, canReply: false };
+    subject: "A cached reply", text: "Synthetic fixture", at: now, canReply: true };
   const unknown = { ...known, id: `gmail:${accountKey("ca-first")}:pending`, thread: "pending" };
   const { instance, sql, sent, say } = home();
   await say({ type: "hello", device: "mac", tools: [] });
   sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${accountKey("ca-first")}`, now, JSON.stringify({ items: [], mail: [known, unknown] }));
   const cached = await new MailActions(sql).check([known], now, async () => [
-    { intent: "bill", actions: ["reminder"], reply_expected: false, summary: "Cached deadline." },
+    { intent: "request", actions: [], reply_expected: true, summary: "Cached reply owed." },
   ]);
   const suggestions = new Suggestions(sql);
   suggestions.found(cached, now, ["gmail"]);
@@ -3759,6 +3759,42 @@ for (const inFlight of ["mail refresh", "feed read"]) test(`KAR-432: Gmail recon
   while (work.length) await Promise.all(work.splice(0));
   assert.equal(waitingReads, 2);
   assert.deepEqual(inside.feed.newMail(gmail).map(({ subject }: IncomingMail) => subject), ["Fixture flight"]);
+});
+
+test("KAR-432 sends only the legacy cohort to the model; a periodic refresh recovers an older booking locally", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T18:00:00Z") });
+  const now = Date.now();
+  const calls: Record<string, any>[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    const body = await request.json() as Record<string, any>;
+    calls.push(body);
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "o1", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: JSON.stringify({ emails: [{ n: 0, intent: "request", actions: [], reply_expected: true,
+        summary: "A reply is needed." }] }), annotations: [] }] }] });
+  } };
+  const { instance, ws, sent, work } = home({ KEYS, KEYS_URL: "https://keys.example.test", KEYS_TOKEN: "fixture" });
+  const fields = { sender: "Casey <casey@example.test>", payload: { headers: [{ name: "From", value: "Casey <casey@example.test>" }] } };
+  const legacy = { ...fields, messageId: "legacyOnly", threadId: "legacyThread", subject: "A question", messageText: "Private fixture body",
+    messageTimestamp: new Date(now - HOUR).toISOString(), labelIds: ["INBOX", "UNREAD"] };
+  const widened = { ...fields, messageId: "localBooking", threadId: "bookingThread", subject: "Hotel booking Dec 20, 2026",
+    messageText: "A private fixture itinerary.", messageTimestamp: new Date(now - 8 * DAY).toISOString(), labelIds: ["CATEGORY_UPDATES"] };
+  const run = async (_tool: string, args: Record<string, unknown>) => {
+    const query = String(args.query);
+    return { messages: query.includes("is:unread") ? [legacy] : query.startsWith("after:") && !query.includes("subject:invitation") ? [legacy, widened] : [] };
+  };
+  const inside = instance as any;
+  const gmail = [{ key: accountKey("fixture"), account: "fixture", multi: false, run }];
+  inside.cloudReads = async () => ({ run, gmail, feedApps: ["gmail"] });
+  ws.serializeAttachment({ home: "owner", timeZone: "UTC", suggestions: true, install: "fixture", mailActions: true });
+  await inside.refreshMail("owner", "UTC", ws, false, true);
+  assert.equal(calls.length, 0);
+  assert.ok(sent.some((frame) => frame.type === "suggestions" && frame.suggestions.some((entry: any) => entry.title === widened.subject)));
+  await inside.refreshMail("owner", "UTC", ws);
+  while (work.length) await Promise.all(work.splice(0));
+  assert.equal(calls.length, 1);
+  const given = JSON.parse(String(calls[0].input).split("\n")[2]);
+  assert.deepEqual(given.map((row: Record<string, unknown>) => row.subject), [legacy.subject]);
+  assert.doesNotMatch(JSON.stringify(given), /fixture body|itinerary|casey@|snippet|text/);
 });
 
 test("Home reads both active Gmail accounts independently of the default session and uses the verified default Calendar", async () => {

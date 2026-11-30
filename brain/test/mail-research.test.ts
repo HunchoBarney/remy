@@ -181,15 +181,15 @@ test("a null classifier timestamp can be recovered from one explicit outbound qu
 
 test("classification recovers only a null departure, never a conflicting or blank model timestamp", async () => {
   const research = MAIL_RESEARCH.travel;
-  const item = { id: "gmail:demo", thread: "demo", from: { name: "Example airline" }, subject: "Your flight", at: 0,
-    text: `Confirmed outbound flight on ${research.departureQuote} from YVR.`, canReply: false };
+  const item = { id: "gmail:demo", thread: "demo", from: { name: "Example airline" },
+    subject: `Confirmed outbound flight on ${research.departureQuote} from YVR.`, at: 0, text: "Not sent.", canReply: false };
   const departures = [null, research.departure, "2026-12-04T18:00:00-08:00", ""];
   const verdicts = await Promise.all(departures.map(async (departure) => (await classifyMail(clientFor(() => ({
     status: "completed", output_text: JSON.stringify({
       emails: [{ n: 0, intent: "travel", actions: ["calendar"], reply_expected: false, summary: "Travel fixture.",
         research: { ...research, departure } }],
     }),
-  })), [item], "2026-12-01", undefined, true))[0]));
+  })), [item], "2026-12-01"))[0]));
   assert.deepEqual(verdicts.map((verdict) => verdict?.research?.departure), [research.departure, research.departure, null, null]);
   assert.ok(verdicts.every((verdict) => verdict?.research?.departureQuote === undefined));
 });

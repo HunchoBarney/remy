@@ -1,0 +1,79 @@
+import { localDay, startOfDay } from "./calendar.ts";
+import type { IncomingMail } from "./feed.ts";
+import { departureFromQuote } from "./mail-research.ts";
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const WRITTEN = "(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)";
+const DATE = `(?:\\d{4}-\\d{2}-\\d{2}|${WRITTEN}\\s+\\d{1,2},?\\s+\\d{4})`;
+const CANCELLED = /\b(?:cancel(?:led|ed)|refunded|void(?:ed)?|unconfirmed|not (?:yet )?confirmed|pending confirmation|no (?:action|payment) (?:is )?(?:required|due))\b/i;
+
+export interface LocalMailEvidence {
+  intent: "travel" | "invite" | "bill" | "delivery" | "request" | "meeting";
+  actions: ("calendar" | "rsvp" | "reminder" | "tracking" | "availability")[];
+  reply_expected: boolean;
+  summary: string;
+  due_at?: string;
+}
+
+function exactDay(value: string): string | undefined {
+  let iso = value;
+  const written = /^([a-z]+)\s+(\d{1,2}),?\s+(\d{4})$/i.exec(value);
+  if (written) {
+    const month = MONTHS.indexOf(written[1].slice(0, 3).toLowerCase()) + 1;
+    if (!month) return;
+    iso = `${written[3]}-${String(month).padStart(2, "0")}-${written[2].padStart(2, "0")}`;
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return;
+  const at = Date.parse(iso + "T00:00:00Z");
+  return Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === iso ? iso : undefined;
+}
+
+function explicitFutureDate(text: string, label: RegExp, now: number, timeZone: string) {
+  const dates = [...text.matchAll(label)].map((match) => exactDay(match[1]));
+  if (!dates.length || dates.some((date) => !date) || new Set(dates).size !== 1) return;
+  const day = dates[0]!;
+  if (day <= localDay(now, timeZone)) return;
+  const at = startOfDay(day, timeZone);
+  if (!Number.isFinite(at) || at <= now) return;
+  return { iso: new Date(at).toISOString(), label: new Intl.DateTimeFormat("en-US", { timeZone, month: "short", day: "numeric" }).format(at) };
+}
+
+export function localMailEvidence(item: IncomingMail, now: number, timeZone: string): LocalMailEvidence | undefined {
+  const text = `${item.subject}\n${item.text}`;
+  if (CANCELLED.test(text)) return;
+  if (/\b(?:flight|itinerary|boarding pass)\b/i.test(text) && /\b(?:confirmed|confirmation|boarding pass)\b/i.test(text)) {
+    const airport = /\bfrom\s+[^.!?\n]{1,100}?\(([A-Z]{3})\)/i.exec(text)?.[1].toUpperCase() ?? null;
+    const quotes = [...text.matchAll(new RegExp(`\\b(${DATE}:?\\s+\\d{1,2}:[0-5]\\d(?:\\s+(?:am|pm))?\\s+(?:UTC|GMT|[ECMP][SD]T|(?:UTC|GMT)?[+-]\\d{2}:?\\d{2}))\\b`, "gi"))];
+    const departures = [...new Set(quotes.flatMap(([, quote]) => {
+      const departure = departureFromQuote(quote, text, airport);
+      return departure ? [departure] : [];
+    }))];
+    if (departures.length === 1 && Date.parse(departures[0]) > now) {
+      const due_at = departures[0];
+      const day = new Intl.DateTimeFormat("en-US", { timeZone, month: "short", day: "numeric" }).format(Date.parse(due_at));
+      return { intent: "travel", actions: ["calendar"], reply_expected: false, summary: `Confirmed flight on ${day}.`, due_at };
+    }
+  }
+  if (/\b(?:hotel|stay|reservation|booking)\b/i.test(item.subject) && /\b(?:confirmed|confirmation|hotel booking|hotel reservation)\b/i.test(text)) {
+    const date = explicitFutureDate(text, new RegExp(`\\b(?:hotel (?:booking|reservation)|check[- ]in|arrival date)\\s*(?::|on)?\\s*(${DATE})`, "gi"), now, timeZone);
+    if (date) return { intent: "travel", actions: ["calendar"], reply_expected: false, summary: `Confirmed booking for ${date.label}.`, due_at: date.iso };
+  }
+  const invitation = /\b(?:you(?:’|')re invited|you are invited|invitation|please rsvp)\b/i.exec(text);
+  if (invitation) {
+    const date = explicitFutureDate(text.slice(invitation.index, invitation.index + 180), new RegExp(`(${DATE})`, "gi"), now, timeZone);
+    if (date) return { intent: "invite", actions: /\bplease rsvp\b/i.test(text) ? ["rsvp", "calendar"] : ["calendar"],
+      reply_expected: false, summary: `Invitation for ${date.label}.`, due_at: date.iso };
+  }
+  if (/\b(?:bill|invoice|statement|payment)\b/i.test(text) && !/\b(?:already paid|paid in full|auto[- ]?pay (?:is )?scheduled)\b/i.test(text)) {
+    const date = explicitFutureDate(text, new RegExp(`\\b(?:payment (?:is )?due|due date|pay by)\\s*(?::|on)?\\s*(${DATE})`, "gi"), now, timeZone);
+    if (date) return { intent: "bill", actions: ["reminder"], reply_expected: false, summary: `Payment due ${date.label}.`, due_at: date.iso };
+  }
+  if (/\b(?:in transit|is on its way|out for delivery|order shipped)\b/i.test(text) && /\btracking (?:number|code)\s*:\s*[a-z0-9-]{5,}\b/i.test(text)) {
+    return { intent: "delivery", actions: ["tracking"], reply_expected: false, summary: "A shipment is in transit." };
+  }
+  if (item.canReply && /\b(?:please reply|could you email me|can you (?:reply|respond))\b/i.test(text)) {
+    const times = /\b(?:times you(?:’|')re free|your availability)\b/i.test(text);
+    return { intent: times ? "meeting" : "request", actions: times ? ["availability"] : [],
+      reply_expected: true, summary: times ? "They asked when you’re free." : "They asked for a reply." };
+  }
+}

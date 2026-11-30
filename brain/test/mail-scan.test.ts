@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Feed, HOME_MAIL_REFRESH_MS } from "../src/feed.ts";
 import { MailActions } from "../src/mail-actions.ts";
+import { localMailEvidence } from "../src/mail-local.ts";
 import { scanHomeMail } from "../src/mail-scan.ts";
 import { Suggestions } from "../src/suggest.ts";
 import { memorySql } from "./sqlite.ts";
@@ -12,6 +13,16 @@ const NOW = Date.parse("2026-12-01T18:00:00Z");
 const message = (id: string, subject: string, days: number, sender: string, labelIds = ["INBOX"], threadId = id) => ({
   messageId: id, threadId, subject, sender, labelIds, messageTimestamp: new Date(NOW - days * DAY).toISOString(),
   messageText: subject,
+});
+
+test("local date offers require an unambiguous future date in the source", () => {
+  const item = { id: "gmail:fixture", thread: "thread", from: { name: "Bank" }, subject: "Invoice", text: "Payment is due Dec 20, 2026.", at: NOW, canReply: false };
+  assert.equal(localMailEvidence(item, NOW, "UTC")?.due_at, "2026-12-20T00:00:00.000Z");
+  for (const text of [
+    "Payment is due Dec 20.", "Payment is due Nov 25, 2026.", "Payment is due Feb 31, 2027.",
+    "Payment is due Dec 20, 2026. Pay by Dec 22, 2026.", "Payment is due Dec 20, 2026. Already paid.",
+  ]) assert.equal(localMailEvidence({ ...item, text }, NOW, "UTC"), undefined, text);
+  assert.equal(localMailEvidence({ ...item, subject: "Hotel booking Dec 20, 2026", text: "Your booking is not confirmed." }, NOW, "UTC"), undefined);
 });
 
 test("the 14-day mail read follows cursors after empty pages and reports a repeated cursor as partial", async () => {
