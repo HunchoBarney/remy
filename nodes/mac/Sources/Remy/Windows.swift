@@ -52,8 +52,9 @@ enum Windows {
                 case .done:
                     onMinimized?(MinimizedWindow(element: window, app: name))
                     return NodeResult(text: "Minimized \(name).")
-                case .unverified:
-                    return NodeResult(ok: false, error: "I asked \(name) to minimize, but couldn't confirm it did, so I left it at that.", unsure: true, legacyDone: "Minimized \(name).")
+                case .unverified(let accepted):
+                    return NodeResult(ok: false, error: "I asked \(name) to minimize, but couldn't confirm it did, so I left it at that.", unsure: true,
+                                      legacyDone: accepted ? "Minimized \(name)." : nil)
                 case .refused: break
                 }
             }
@@ -242,7 +243,8 @@ enum Windows {
         return AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success ? value : nil
     }
 
-    enum Minimizing { case done, refused, unverified }
+    /// `accepted`: the window took the AXMinimized write itself, which main reported as done.
+    enum Minimizing { case done, refused, unverified(accepted: Bool) }
 
     /// Minimizes by AXMinimized, reading it back for up to `settle`, since Electron apps take it a beat after they
     /// accept it. Only a write the window refused outright moves on to its minimize button, and only a press it refused
@@ -252,11 +254,11 @@ enum Windows {
         guard live(), !Task.isCancelled else { return .refused }
         let set = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
         if await minimized(window) { return .done }
-        guard refused(set) else { return .unverified }
+        guard refused(set) else { return .unverified(accepted: set == .success) }
         guard live(), !Task.isCancelled, let button = value(window, kAXMinimizeButtonAttribute), CFGetTypeID(button) == AXUIElementGetTypeID() else { return .refused }
         let pressed = AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
         if await minimized(window) { return .done }
-        return refused(pressed) ? .refused : .unverified
+        return refused(pressed) ? .refused : .unverified(accepted: false)
     }
 
     /// An accessibility status that means the write didn't happen: anything else, success included, may have landed.
