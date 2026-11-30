@@ -24,7 +24,7 @@ function Download() {
   const { url, ready } = siteConfig.download;
   const windows = siteConfig.windowsDownload;
   return (
-    <div className="mx-auto max-w-3xl px-5 md:px-6">
+    <div className="mx-auto max-w-3xl px-5 pb-16 md:px-6 md:pb-24">
       <header className="py-16 md:py-24">
         <h1 className="text-5xl leading-[1.05] font-semibold tracking-[-0.035em] md:text-7xl">
           Download Remy
@@ -34,26 +34,18 @@ function Download() {
           from your invite or get the verified Windows 0.1.2 installer here.
         </p>
         <div className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-3">
-          {ready ? (
+          {ready && (
             <a
               href={url}
               className="pressable inline-flex h-12 items-center rounded-full bg-accent px-6 text-[15px] font-medium text-accent-fg hover:opacity-85"
             >
               Download for Mac
             </a>
-          ) : (
-            <button
-              type="button"
-              disabled
-              className="inline-flex h-12 cursor-not-allowed items-center rounded-full bg-bg-raised px-6 font-medium text-fg-muted opacity-65"
-            >
-              Mac download unavailable
-            </button>
           )}
           {windows.ready ? (
             <a
               href={windows.url}
-              className="pressable inline-flex h-12 items-center rounded-full border border-border px-6 text-[15px] font-medium hover:bg-bg-raised"
+              className={`pressable inline-flex h-12 items-center rounded-full px-6 text-[15px] font-medium ${ready ? "border border-border hover:bg-bg-raised" : "bg-accent text-accent-fg hover:opacity-85"}`}
             >
               Download for Windows (beta)
             </a>
@@ -184,19 +176,13 @@ function Download() {
         </a>
       </section>
 
-      <section className="mt-16">
+      <section className="mt-16 md:mt-24">
         <h2 className="text-2xl font-semibold tracking-tight">
           What you&rsquo;ll need on Mac
         </h2>
-        <ul className="mt-5 space-y-3 text-fg-muted">
+        <ul className="mt-5 list-disc space-y-3 pl-5 text-fg-muted">
           {needs.map((need) => (
-            <li key={need} className="flex gap-3">
-              <span
-                aria-hidden="true"
-                className="mt-2.5 size-1.5 shrink-0 rounded-full bg-siri-violet"
-              />
-              {need}
-            </li>
+            <li key={need}>{need}</li>
           ))}
         </ul>
       </section>

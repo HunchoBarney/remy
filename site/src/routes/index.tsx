@@ -331,7 +331,7 @@ function Home() {
         <section
           id="devices"
           aria-labelledby="h-devices-title"
-          className="mx-auto max-w-6xl px-5 py-16 md:px-6 md:py-24"
+          className="mx-auto max-w-6xl px-5 pt-4 pb-8 md:px-6 md:pt-8 md:pb-12"
         >
           <h2 id="h-devices-title">One Remy, more screens.</h2>
           <p className="h-lede">
@@ -406,7 +406,11 @@ function Home() {
             yours.
           </p>
           <div className="h-presence">
-            <PresenceCards fill autoplay={!paused} />
+            <PresenceCards
+              fill
+              autoplay={!paused}
+              copy={{ title: "Deck", subtitle: "Draft" }}
+            />
           </div>
         </section>
 
@@ -430,13 +434,6 @@ function Home() {
           <ul className="h-logos">
             {APPS.map(([slug, name]) => (
               <li key={slug}>
-                <img
-                  className="h-logo-glow"
-                  src={`/logos/${slug}.svg`}
-                  alt=""
-                  width={40}
-                  height={40}
-                />
                 <img src={`/logos/${slug}.svg`} alt="" width={40} height={40} />
                 <span>{name}</span>
               </li>

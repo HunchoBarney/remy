@@ -52,9 +52,12 @@ function Leave() {
   };
 
   return (
-    <div className="mx-auto max-w-2xl px-5 pb-16 md:px-6 md:pb-24">
+    <div
+      data-short-page
+      className="mx-auto max-w-2xl px-5 pb-16 md:px-6 md:pb-24"
+    >
       <header className="py-16 md:py-24">
-        <h1 className="text-5xl leading-[1.05] font-semibold tracking-[-0.035em] md:text-6xl">
+        <h1 className="text-5xl leading-[1.05] font-semibold tracking-[-0.035em] md:text-7xl">
           Leave the waitlist
         </h1>
       </header>

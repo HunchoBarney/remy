@@ -27,7 +27,7 @@ function Features() {
         </p>
       </header>
 
-      <section className="grid items-center gap-8 border-t border-border py-12 md:grid-cols-[1fr_1.6fr] md:gap-12">
+      <section className="grid items-center gap-8 border-t border-border py-8 md:grid-cols-[1fr_1.6fr] md:gap-12 md:py-12">
         <div>
           <p className="text-sm font-medium text-fg-muted">Mac invite beta</p>
           <h2 className="mt-2 text-3xl font-semibold tracking-tight">Home</h2>
@@ -45,7 +45,7 @@ function Features() {
           className="block h-auto w-full rounded-2xl border border-border"
         />
       </section>
-      <section className="grid gap-8 border-t border-border py-12 md:grid-cols-2">
+      <section className="grid gap-8 border-t border-border py-8 md:grid-cols-2 md:py-12">
         <div>
           <p className="text-sm font-medium text-fg-muted">Mac invite beta</p>
           <h2 className="mt-2 text-3xl font-semibold tracking-tight">
@@ -69,7 +69,7 @@ function Features() {
           </p>
         </div>
       </section>
-      <section className="border-t border-border pt-12">
+      <section className="border-t border-border pt-8 md:pt-12">
         <h2 className="text-3xl font-semibold tracking-tight">
           Away from your Mac
         </h2>

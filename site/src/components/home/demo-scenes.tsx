@@ -108,7 +108,7 @@ const nudge: Scene = {
           Waiting 4 days · due Mon
         </span>
       </div>
-      <Msg who="Dana Whitfield" c="#d9822b" when="Fri, Nov 21">
+      <Msg who="Dana Whitfield" c="#a8661d" when="Fri, Nov 21">
         Attached is the renewal. Please sign by Monday so I can file it.
       </Msg>
       <File name="Lease-renewal-2026.pdf" />
@@ -168,10 +168,10 @@ const promise: Scene = {
       <div className="sc-subj">
         <b>Q4 review deck</b>
       </div>
-      <Msg who="Priya Raman" c="#8a63d2" when="Tue">
+      <Msg who="Priya Raman" c="#7a55c4" when="Tue">
         Could you send me the deck before Monday’s review?
       </Msg>
-      <Msg who="You" c="#507eec" when="Tue">
+      <Msg who="You" c="#3d68d8" when="Tue">
         <span className={on(fx, "seen", "sc-hl")} data-hit="promise">
           Yes! I’ll send it on Friday.
         </span>
@@ -318,10 +318,10 @@ const meeting: Scene = {
         <div className="sc-stage">
           <div className="sc-tiles">
             {[
-              ["Sam", "#507eec"],
-              ["Priya", "#8a63d2"],
-              ["Alex", "#2f9e72"],
-              ["Jordan", "#d9822b"],
+              ["Sam", "#3d68d8"],
+              ["Priya", "#7a55c4"],
+              ["Alex", "#23805b"],
+              ["Jordan", "#a8661d"],
             ].map(([n, c]) => (
               <span key={n} className="sc-tile">
                 <Av c={c}>{n[0]}</Av>
@@ -392,14 +392,14 @@ const text: Scene = {
       <nav className="sc-list">
         <span className="sc-search">{fx.has("pick") ? "Eknoor" : "Eknor"}</span>
         <span className="sc-chat">
-          <Av c="#9aa3ad">E</Av>
+          <Av c="#6b7480">E</Av>
           <span>
             <b>Ekon Plumbing</b>
             <small>Invoice attached</small>
           </span>
         </span>
         <span className={on(fx, "pick", "sc-chat")} data-hit="eknoor">
-          <Av c="#2f9e72">E</Av>
+          <Av c="#23805b">E</Av>
           <span>
             <b>Eknoor Singh</b>
             <small>Ok see you at 7!</small>
