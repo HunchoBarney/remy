@@ -198,7 +198,9 @@ enum PhoneSafety {
         (#/(?i)\b(?:new post|share to|caption|publish)\b/#, "a post"),
     ]
     /// The buttons of a real sign-in approval, which chat text that reads like one doesn't have.
-    static let approvalControl = #/(?i)^(allow|don['’]?t allow|deny|approve|it['’]?s me|not me|this wasn['’]?t me|yes,? it['’]?s me|no,? it['’]?s not me)$/#
+    static let approvalControl = #/(?i)^(allow|don['’]?t allow|deny|approve|verify|it['’]?s me|not me|this wasn['’]?t me|yes,? it['’]?s me|no,? it['’]?s not me)$/#
+    /// Sign-in wording a chat doesn't use in passing, so it counts even over a compose box.
+    static let signInPrompt = #/(?i)\b(?:are you trying to sign in|approve sign[- ]in|sign[- ]in request|login request|verify it'?s you|enter the number)/#
     /// A compose box's placeholder ("iMessage", Slack's "Message #general",
     /// "Signal message"), where an unlabeled button near the bottom right is Send.
     static let compose = #/(?i)^(imessage|text message|rcs message|signal message|message|message( .+|…|\.\.\.)|type a message|(add a comment|write a (message|reply|comment)|send a message|reply)( .+|…|\.\.\.)?)$/#
@@ -264,7 +266,7 @@ enum PhoneSafety {
         let context = contexts.first { context in body.contains { $0.text.contains(context.pattern) } }?.about
         let composing = composing(body)
         let composer = composing || (drafted && !draftedElsewhere)
-        let approval = context == "a sign-in approval" && (!composer || body.contains { $0.text.contains(approvalControl) })
+        let approval = context == "a sign-in approval" && (!composer || body.contains { $0.text.contains(approvalControl) || $0.text.contains(signInPrompt) })
         let target = label.map { "“" + $0 + "”" } ?? "the unlabeled button"
         switch action {
         case "type":
@@ -275,17 +277,15 @@ enum PhoneSafety {
         default:
             if let label, label.contains(consequential) {
                 let named = Consequence.all(control: label)
-                let shown = composer && !named.isEmpty && named.isSubset(of: [.send, .call]) ? nil : context
+                let shown = composer && !approval && !named.isEmpty && named.isSubset(of: [.send, .call]) ? nil : context
                 return "Tap \(target) on your iPhone\(place)" + (shown.map { ", on a screen showing \($0)" } ?? "") + "?"
             }
             if approval { return "Tap \(target) on your iPhone\(place), on a sign-in approval?" }
-            if let point, drafted ? sendCorner(point, size: size) : label == nil && composing && point.y > size.height * 0.75 && point.x > size.width * 0.6 {
-                return "Tap what looks like Send on your iPhone\(place)?"
-            }
-            if let context, label.map({ $0.contains(proceed) }) ?? true {
+            let corner = point.map { drafted ? sendCorner($0, size: size) : label == nil && composing && $0.y > size.height * 0.75 && $0.x > size.width * 0.6 } ?? false
+            if let context, !(corner && label == nil && composer), label.map({ $0.contains(proceed) }) ?? true {
                 return "Tap \(target) on your iPhone\(place), on a screen showing \(context)?"
             }
-            return nil
+            return corner ? "Tap what looks like Send on your iPhone\(place)?" : nil
         }
     }
 }
@@ -513,7 +513,7 @@ private struct Step {
         if submit {
             if launch, let blocked = now.texts.lazy.compactMap({ settings.blockedName($0.text) }).first { return returnBlocked(blocked) }
             if let question = PhoneSafety.question(action: "submit", label: nil, point: nil, size: now.size, screen: now.texts, app: phone.app,
-                                                   drafted: phone.draft, draftedElsewhere: phone.draft && phone.draftApp != phone.app) {
+                                                   drafted: phone.draft, draftedElsewhere: phone.draft && (phone.draftApp == nil || phone.draftApp != phone.app)) {
                 if let stop = confirm(question) {
                     if !text.isEmpty { phone.held = text }
                     return stop
@@ -622,7 +622,7 @@ private struct Step {
         }
         if let handoff = PhoneSafety.handoff(label) { return .failed(handoff) }
         guard let question = PhoneSafety.question(action: action, label: label, point: point, size: shot.size, screen: shot.texts, app: phone.app,
-                                                  drafted: phone.draft, draftedElsewhere: phone.draft && phone.draftApp != phone.app) else { return nil }
+                                                  drafted: phone.draft, draftedElsewhere: phone.draft && (phone.draftApp == nil || phone.draftApp != phone.app)) else { return nil }
         return confirm(question)
     }
 

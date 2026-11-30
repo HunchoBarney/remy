@@ -375,6 +375,27 @@ struct PhoneTests {
         #expect(enter.map(NodeTools.phoneTier) == .tap)
     }
 
+    /// #297 review: a labeled control in the Send corner, a verification prompt over a composer, a confirmed approval's
+    /// Submit and a delete screen's Submit all keep their tap.
+    @Test func protectedScreensKeepTheirTapAroundADraft() {
+        let corner = CGPoint(x: FakePhone.size.width - 20, y: FakePhone.size.height - 30)
+        let checkout = [PhoneText(text: "Total $50.00", box: CGRect(x: 20, y: 300, width: 300, height: 20))]
+        let next = PhoneSafety.question(action: "tap", label: "Continue", point: corner, size: FakePhone.size, screen: checkout, app: "Venmo", drafted: true)
+        #expect(next == "Tap “Continue” on your iPhone in Venmo, on a screen showing a payment or order?")
+        #expect(next.map(NodeTools.phoneTier) == .tap)
+        let verify = [PhoneText(text: "Enter the number shown to sign in", box: CGRect(x: 20, y: 300, width: 400, height: 20)),
+                      PhoneText(text: "iMessage", box: CGRect(x: 20, y: 760, width: 200, height: 20))]
+        #expect(PhoneSafety.question(action: "type", label: nil, point: nil, size: FakePhone.size, screen: verify, app: "Messages") != nil)
+        let allow = [PhoneText(text: "Is this you?", box: CGRect(x: 20, y: 300, width: 300, height: 20)),
+                     PhoneText(text: "Allow", box: CGRect(x: 320, y: 600, width: 80, height: 20)),
+                     PhoneText(text: "iMessage", box: CGRect(x: 20, y: 760, width: 200, height: 20))]
+        let submit = PhoneSafety.question(action: "tap", label: "Submit", point: nil, size: FakePhone.size, screen: allow, app: "Messages", drafted: true)
+        #expect(submit.map(NodeTools.phoneTier) == .tap)
+        let erase = [PhoneText(text: "Are you sure you want to delete this account data?", box: CGRect(x: 20, y: 300, width: 400, height: 20))]
+        let confirmDelete = PhoneSafety.question(action: "tap", label: "Submit", point: nil, size: FakePhone.size, screen: erase, app: "Settings")
+        #expect(confirmDelete.map(NodeTools.phoneTier) == .tap)
+    }
+
     /// #297 review: chat text that reads like a sign-in prompt doesn't make his text a tap; a real approval does.
     @Test func signInWordsInAChatKeepTheSendSpoken() {
         let chat = [PhoneText(text: "Is this you?", box: CGRect(x: 20, y: 300, width: 300, height: 20)),
@@ -405,7 +426,7 @@ struct PhoneTests {
         #expect(NodeTools.phoneTier("Tap “Clear All” on your iPhone in Instagram, on a screen showing a post?") == .tap)
         #expect(NodeTools.phoneTier("Press Return on your iPhone in Instagram, on a screen showing a post?") == .spoken)
         #expect(NodeTools.phoneTier("Tap “Publish” on your iPhone in Medium?") == .spoken)
-        #expect(NodeTools.phoneTier("Tap “Send” on your iPhone in Messages, on a screen showing a delete?") == .spoken)
+        #expect(NodeTools.phoneTier("Tap “Send” on your iPhone in Messages, on a screen showing a delete?") == .tap)
         #expect(NodeTools.phoneTier("Tap “Delete” on your iPhone in Photos, on a screen showing a delete?") == .tap)
         #expect(NodeTools.phoneTier("Tap “Send” on your iPhone in Cash App, on a screen showing a payment or order?") == .tap)
         #expect(NodeTools.tier(of: "Remove Post") == .tap)

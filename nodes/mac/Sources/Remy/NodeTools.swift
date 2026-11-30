@@ -408,11 +408,12 @@ final class NodeTools {
         return !found.isEmpty && found.isSubset(of: [.send, .call]) ? .spoken : .tap
     }
 
-    /// A phone question's tier from what PhoneSafety found on the screen: a payment or sign-in approval takes a tap
-    /// whatever the button says; otherwise only a button whose label names nothing but a send or post (or Return after
-    /// typing a message or on a post) can take a spoken yes, so Send in a chat that mentions deleting stays spoken.
+    /// A phone question's tier from what PhoneSafety found on the screen: a payment, delete or sign-in approval takes a
+    /// tap whatever the button says (PhoneSafety leaves a chat's own words out of a Send in its composer, so Send in a
+    /// chat that mentions deleting stays spoken); otherwise only a button whose label names nothing but a send or post
+    /// (or Return after typing a message or on a post) can take a spoken yes.
     static func phoneTier(_ question: String) -> LocalConsent.Tier {
-        if ["a payment or order", "a sign-in approval"].contains(where: question.contains) { return .tap }
+        if ["a payment or order", "a sign-in approval", "a delete"].contains(where: question.contains) { return .tap }
         if question.hasPrefix("Press Return to send") || question.hasPrefix("Tap what looks like Send") { return .spoken }
         if question.hasPrefix("Press Return on your iPhone"), question.hasSuffix("showing a post?") { return .spoken }
         guard let open = question.firstIndex(of: "\u{201C}"), let close = question[open...].firstIndex(of: "\u{201D}") else { return .tap }
