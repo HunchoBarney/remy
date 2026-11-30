@@ -1,10 +1,12 @@
 import argparse
 from collections import Counter
+import hashlib
 from pathlib import Path
 import plistlib
 import re
 import subprocess
 import sys
+from uuid import uuid4
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,16 +18,20 @@ PLATFORMS = {
 }
 
 
-def git(*args):
-    result = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, encoding="utf-8")
+def git_bytes(*args):
+    result = subprocess.run(["git", "--no-replace-objects", *args], cwd=ROOT, capture_output=True)
     if result.returncode:
-        raise ValueError(f"git {args[0]} failed: {result.stderr.strip()}")
-    return result.stdout.strip()
+        raise ValueError(f"git {args[0]} failed: {result.stderr.decode('utf-8', errors='replace').strip()}")
+    return result.stdout
+
+
+def git(*args):
+    return git_bytes(*args).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
 def version(platform, data):
     if platform == "mac":
-        value = plistlib.loads(data.encode("utf-8")).get("CFBundleShortVersionString")
+        value = plistlib.loads(data.encode("utf-8") if isinstance(data, str) else data).get("CFBundleShortVersionString")
     else:
         project = re.search(r"^[ \t]*\[project\][ \t]*(?:#.*)?$", data, re.M)
         section = re.split(r"^[ \t]*\[", data[project.end():], maxsplit=1, flags=re.M)[0] if project else ""
@@ -81,6 +87,65 @@ def check(platform, base):
     return current
 
 
+def remote_tag(ref, peeled):
+    rows = git("ls-remote", "--tags", "origin", ref, peeled).splitlines()
+    return {name: oid for oid, name in (line.split("\t") for line in rows)}
+
+
+def check_publish_mac(app_plist, dmg):
+    plist_bytes = app_plist.read_bytes()
+    bundle = plistlib.loads(plist_bytes)
+    if bundle.get("RemyReleaseChannel") != "beta":
+        raise ValueError("The Mac app is not a beta release build.")
+    commit = bundle.get("RemyBuildCommit")
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("The Mac app is missing its full build commit.")
+    current = version("mac", plist_bytes)
+
+    tag = f"mac-v{current}"
+    ref = f"refs/tags/{tag}"
+    peeled = ref + "^{}"
+    remote = remote_tag(ref, peeled)
+    if ref not in remote or peeled not in remote:
+        raise ValueError(f"Publish requires an annotated {tag} tag on origin.")
+    if remote[peeled] != commit:
+        raise ValueError(f"Origin's {tag} tag does not point to the app's build commit.")
+
+    snapshot = f"refs/remy/publish-check/{uuid4().hex}"
+    try:
+        git("fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", f"{ref}:{snapshot}")
+        if (git("rev-parse", "--verify", snapshot) != remote[ref]
+                or git("rev-parse", "--verify", f"{snapshot}^{{commit}}") != commit):
+            raise ValueError(f"Origin's {tag} tag moved during verification.")
+        annotation = git_bytes("cat-file", "tag", remote[ref])
+    finally:
+        git("update-ref", "-d", snapshot)
+    header, _, message = annotation.partition(b"\n\n")
+    if header.split(b"\n")[:3] != [f"object {commit}".encode("ascii"), b"type commit", f"tag {tag}".encode("ascii")]:
+        raise ValueError(f"{tag} must directly annotate the app's build commit.")
+
+    manifest, changelog = PLATFORMS["mac"]
+    tagged_plist = git("show", f"{commit}:{manifest}")
+    build = bundle.get("CFBundleVersion")
+    if (not isinstance(build, str) or not re.fullmatch(r"[1-9][0-9]*", build)
+            or version("mac", tagged_plist) != current
+            or plistlib.loads(tagged_plist.encode("utf-8")).get("CFBundleVersion") != build):
+        raise ValueError(f"The app's version and build must match {manifest} at {tag}.")
+    if HEADING.findall(git("show", f"{commit}:{changelog}")).count(current) != 1:
+        raise ValueError(f"{tag} must contain exactly one dated {changelog} entry for {current}.")
+
+    records = re.findall(rb"^[^\n]*DMG[ \t]+SHA-256[ \t]*:[^\n]*(?:\n|$)", message, re.M | re.I)
+    digest = hashlib.sha256()
+    with dmg.open("rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if records != [f"DMG SHA-256: {digest.hexdigest()}\n".encode("ascii")]:
+        raise ValueError(f"The DMG SHA-256 must match the single digest in the {tag} annotation.")
+    if remote_tag(ref, peeled) != remote:
+        raise ValueError(f"Origin's {tag} tag moved during verification.")
+    return current
+
+
 def main():
     parser = argparse.ArgumentParser(description="Check Remy's platform release versions.")
     commands = parser.add_subparsers(dest="mode", required=True)
@@ -88,6 +153,10 @@ def main():
     pr.add_argument("base")
     release = commands.add_parser("release", help="Check a clean checkout before building for testers")
     release.add_argument("platform", choices=PLATFORMS)
+    publish = commands.add_parser("publish", help="Check a Mac update against its annotated origin tag")
+    publish.add_argument("platform", choices=("mac",))
+    publish.add_argument("app_plist", type=Path)
+    publish.add_argument("dmg", type=Path)
     args = parser.parse_args()
     try:
         if args.mode == "pr":
@@ -95,6 +164,8 @@ def main():
             for platform in PLATFORMS:
                 if current := check(platform, base):
                     print(f"{platform}: {current} has a matching changelog entry and is unused.")
+        elif args.mode == "publish":
+            print(check_publish_mac(args.app_plist, args.dmg))
         else:
             if git("status", "--porcelain", "--untracked-files=all"):
                 raise ValueError("A release build requires a clean Git worktree. Commit the release inputs first.")
