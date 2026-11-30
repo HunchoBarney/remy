@@ -15,7 +15,7 @@ const none = { kind: "none", form: "", url: "" };
 const model = (answer: unknown, read: string[], cited: string[] = []) => {
   const fake = { last: undefined as any, responses: { create: async (body: any) => {
     fake.last = body;
-    return { output_text: JSON.stringify(answer), output: [
+    return { status: "completed", output_text: JSON.stringify(answer), output: [
       { type: "web_search_call", status: "completed", action: { type: "search", sources: read.map((url) => ({ type: "url", url: url + "?utm_source=openai" })) } },
       { type: "message", role: "assistant", content: [{ type: "output_text", text: "", annotations: cited.map((url) => ({ type: "url_citation", url })) }] },
     ] };
@@ -110,8 +110,26 @@ test("KAR-381: a lookup cut short or not in the asked shape throws, so nothing i
   const half = '{"facts":[{"label":"Fee","text":"Adult renewal costs $130","url":"' + FEES;
   await assert.rejects(errand(reply({ status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output_text: half, output: [] }) as any, "m", { title: "Renew passport" }, NOW, TZ), /errand_unanswered/);
   await assert.rejects(errand(reply({ status: "completed", output_text: "", output: [] }) as any, "m", { title: "Renew passport" }, NOW, TZ), /errand_unanswered/);
+  for (const output_text of ['{}', 'true', '{"facts":[null],"options":[],"next":{}}']) {
+    await assert.rejects(errand(reply({ status: "completed", output_text, output: [] }) as any, "m", { title: "Renew passport" }, NOW, TZ), /errand_unanswered/);
+  }
+  await assert.rejects(errand(reply({ status: "incomplete", output_text: JSON.stringify({ facts: [], options: [], next: none }), output: [] }) as any,
+    "m", { title: "Renew passport" }, NOW, TZ), /errand_unanswered/, "even valid JSON is not an answer when the response is cut short");
   const asked = { last: undefined as any, responses: { create: async (body: any) => (asked.last = body, { status: "completed", output_text: JSON.stringify({ facts: [], options: [], next: none }), output: [] }) } };
   assert.deepEqual((await errand(asked as any, "m", { title: "Call mom" }, NOW, TZ)).facts, [], "a task the web doesn't answer is still an answer");
   assert.equal(asked.last.max_output_tokens, 4000, "the whole output cap, since reasoning counts against it");
 });
-
+test("KAR-381: lookup logs contain counts but no task, search, URL or provider error text", async (t) => {
+  const log = t.mock.method(console, "log", () => {});
+  const marker = "private-account-123";
+  const task = { title: marker, notes: marker };
+  const url = "https://" + marker + ".example/" + marker;
+  const fake = model({ facts: [{ label: "Fee", text: marker, url }], options: [], next: none }, []);
+  assert.deepEqual((await errand(fake as any, "m", task, NOW, TZ)).facts, []);
+  await assert.rejects(errand({ responses: { create: async () => { throw new Error(marker); } } } as any, "m", task, NOW, TZ), /private-account-123/);
+  assert.equal(log.mock.callCount(), 2);
+  const lines = log.mock.calls.map((call) => String(call.arguments[0]));
+  assert.ok(lines.every((line) => !line.includes(marker)));
+  assert.equal(JSON.parse(lines[0]).unread, 1);
+  assert.deepEqual(JSON.parse(lines[1]), { event: "errand_looked", status: "request_failed" });
+});

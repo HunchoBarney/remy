@@ -21,6 +21,22 @@ const OPTIONS = 3;
 const FORM = /^[a-z][a-z-]*(?: [a-z][a-z-]*)?$/i;
 const NEVER = /\b(?:pay|payment|checkout|submit|sign|book|buy|purchase|order|cancel|send)\b/i;
 const clip = (value: unknown, max: number) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+const LOOKUP_STATUSES = ["completed", "failed", "in_progress", "cancelled", "queued", "incomplete"];
+
+function parseLookup(text: string): {
+  facts: { label: string; text: string; url: string }[];
+  options: { name: string; price: string; why: string; url: string }[];
+  next: { kind: string; form: string; url: string };
+} | undefined {
+  const fields = (row: unknown, ...keys: string[]) => row !== null && typeof row === "object"
+    && keys.every((key) => typeof (row as Record<string, unknown>)[key] === "string");
+  try {
+    const value = JSON.parse(text);
+    if (Array.isArray(value?.facts) && value.facts.every((row: unknown) => fields(row, "label", "text", "url"))
+      && Array.isArray(value.options) && value.options.every((row: unknown) => fields(row, "name", "price", "why", "url"))
+      && fields(value.next, "kind", "form", "url")) return value;
+  } catch {}
+}
 
 /** The task as data: what the window says it is, never his words. */
 export const taskData = (task: ErrandTask, timeZone: string) => JSON.stringify({
@@ -55,17 +71,18 @@ export async function errand(client: OpenAI, model: string, task: ErrandTask, no
           properties: { kind: { type: "string", enum: ["none", "fill_form", "save_note"] }, form: { type: "string" }, url: { type: "string" } } },
       },
     } } },
-  } as any);
-  let parsed: { facts?: { label?: unknown; text?: unknown; url?: unknown }[]; options?: { name?: unknown; price?: unknown; why?: unknown; url?: unknown }[];
-    next?: { kind?: unknown; form?: unknown; url?: unknown } } | undefined;
-  try { parsed = JSON.parse((reply as any).output_text); } catch {}
-  const output = ((reply as any).output ?? []) as any[];
+  } as any).catch((error: unknown) => {
+    console.log(JSON.stringify({ event: "errand_looked", status: "request_failed" }));
+    throw error;
+  });
+  const parsed = parseLookup(reply.output_text);
+  const output = Array.isArray(reply.output) ? reply.output : [];
   const { cited, searched } = pagesOf(output, true);
   const read = new Set([...cited, ...searched]);
   const unread = new Set<string>();
   const sourced = (url: unknown): Source | undefined => {
     const found = page(url, true);
-    if (found && !read.has(found)) unread.add(site(found));
+    if (found && !read.has(found)) unread.add(found);
     return found && read.has(found) ? { url: found, site: site(found), checked_at: now } : undefined;
   };
   const facts: ErrandFact[] = [];
@@ -89,11 +106,14 @@ export async function errand(client: OpenAI, model: string, task: ErrandTask, no
   const next: NextStep | undefined = parsed?.next?.kind === "fill_form" && facts.length && formPage
     ? { kind: "fill_form", label: FORM.test(form) && !NEVER.test(form) ? `Fill in the ${form} form` : "Fill in the form", url: formPage.url }
     : parsed?.next?.kind === "save_note" && (facts.length || options.length) ? { kind: "save_note", label: options.length > 1 ? "Save these to a note" : "Save this to a note" } : undefined;
-  const status = String((reply as any).status ?? "");
-  console.log(JSON.stringify({ event: "errand_looked", status, incomplete: (reply as any).incomplete_details?.reason, output_tokens: (reply as any).usage?.output_tokens,
+  const status = reply.status && LOOKUP_STATUSES.includes(reply.status) ? reply.status : "unknown";
+  const reason = reply.incomplete_details?.reason;
+  const tokens = reply.usage?.output_tokens;
+  console.log(JSON.stringify({ event: "errand_looked", status, incomplete: reason === "max_output_tokens" || reason === "content_filter" ? reason : undefined,
+    output_tokens: typeof tokens === "number" ? tokens : undefined,
     searches: output.filter((item) => item?.type === "web_search_call").length, read: read.size, parsed: Boolean(parsed),
-    facts: [parsed?.facts?.length ?? 0, facts.length], options: [parsed?.options?.length ?? 0, options.length], unread: [...unread].slice(0, 5) }));
-  if (status === "incomplete" || !parsed) throw new Error("errand_unanswered");
+    facts: [parsed?.facts.length ?? 0, facts.length], options: [parsed?.options.length ?? 0, options.length], unread: unread.size }));
+  if (status !== "completed" || !parsed) throw new Error("errand_unanswered");
   return { facts, options, ...(next ? { next } : {}), checked_at: now };
 }
 

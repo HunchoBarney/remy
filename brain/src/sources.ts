@@ -48,7 +48,7 @@ export function sourcesOf(items: AgentInputItem[], checkedAt: number): Source[] 
 }
 
 /** Every https page a run's reply cited and every page its web searches read, each list without repeats. */
-export function pagesOf(items: AgentInputItem[], ignoreTextFragment = false): { cited: string[]; searched: string[] } {
+export function pagesOf(items: unknown[], ignoreTextFragment = false): { cited: string[]; searched: string[] } {
   const cited: unknown[] = [];
   const searched: unknown[] = [];
   for (const item of items as any[]) {
