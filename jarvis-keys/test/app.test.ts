@@ -861,7 +861,10 @@ describe("Responses proxy", () => {
     { scenario: "a Fast project default", forceFast: false, spent: 285.5, nextStatus: 200 },
     { scenario: "an unexpected Fast reply", forceFast: true, spent: 416, nextStatus: 429 },
   ])("reserves Standard for an omitted service tier with $scenario", async ({ forceFast, spent, nextStatus }) => {
-    const h = harness({ INSTALL_DAILY_CENTS: "300", RESPONSES_RESERVE_CENTS: "141", JEV_CALL_CENTS: "5" });
+    const h = harness({
+      INSTALL_DAILY_CENTS: "300", RESPONSES_RESERVE_CENTS: "141", JEV_CALL_CENTS: "5",
+      RESPONSES_CENTS_PER_MTOK: '{"gpt-6.2-sol":{"input":2000,"cachedInput":100,"output":1000}}',
+    });
     const { token } = await h.signedIn();
     const globalCents = () => h.local.usage(h.now()).globalCents;
     h.local.admit({ tokenHash: hashed(token), route: "jev", reserveCents: 155, limits: h.config.limits, now: h.now() });
@@ -872,7 +875,7 @@ describe("Responses proxy", () => {
       held = globalCents() - 155;
       return Response.json({
         service_tier: forceFast ? "fast" : call.body.service_tier ?? "fast",
-        usage: { input_tokens: 650_000, output_tokens: 500 },
+        usage: { input_tokens: 65_000, output_tokens: 500 },
       });
     });
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
