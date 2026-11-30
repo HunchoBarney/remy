@@ -18,13 +18,28 @@ final class RequestLog: @unchecked Sendable {
     #endif
 
     private let queue = DispatchQueue(label: "com.karanvirkang.remy.request-log", qos: .utility)
-    private let file: URL
+    let file: URL
     private static let limit = 5 << 20
     /// The ids of the latest requests, newest last, for Send Feedback.
     private let recent = Mutex<[String]>([])
 
-    init(directory: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Remy")) {
-        file = directory.appending(path: "requests.jsonl")
+    /// The person's log folder, ~/Library/Logs/Remy. A test process gets its own temporary folder instead.
+    static let folder = underTest ? FileManager.default.temporaryDirectory.appending(path: "RemyTestLogs-\(ProcessInfo.processInfo.processIdentifier)")
+        : person
+
+    private static let person = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Remy")
+
+    /// Whether this process runs tests (XCTest, or Swift Testing through SwiftPM's helper). The app never links XCTest.
+    static let underTest: Bool = {
+        let info = ProcessInfo.processInfo
+        return NSClassFromString("XCTestCase") != nil || info.environment["XCTestConfigurationFilePath"] != nil
+            || info.environment["XCTestBundlePath"] != nil || info.processName == "xctest" || info.processName.hasPrefix("swiftpm-testing-helper")
+    }()
+
+    /// A test that names the person's folder gets its own instead, so fixtures never land in his log.
+    init(directory: URL = RequestLog.folder) {
+        let refused = Self.underTest && directory.standardizedFileURL.path == Self.person.standardizedFileURL.path
+        file = (refused ? Self.folder : directory).appending(path: "requests.jsonl")
     }
 
     func write(_ event: String, _ fields: [String: Any]) {
