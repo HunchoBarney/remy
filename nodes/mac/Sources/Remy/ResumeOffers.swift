@@ -226,8 +226,13 @@ struct RemyButtonStyle: ButtonStyle {
             .frame(height: 30)
             .background {
                 ZStack {
-                    Capsule().fill(edge(dark: dark))
-                    Capsule().inset(by: 1).fill(fill(dark: dark))
+                    if primary {
+                        Capsule().fill(edge(dark: dark))
+                        Capsule().inset(by: 1).fill(fill(dark: dark))
+                    } else {
+                        Capsule().fill(fill(dark: dark))
+                        PillRing().fill(edge(dark: dark), style: FillStyle(eoFill: true))
+                    }
                     if primary {
                         Capsule().inset(by: 1).fill(LinearGradient(colors: [.white.opacity(dark ? 0.9 : 0.22), .clear], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.12)))
                     }
@@ -250,5 +255,16 @@ struct RemyButtonStyle: ButtonStyle {
     private func edge(dark: Bool) -> Color {
         if primary { return dark ? .black.opacity(0.6) : Color(red: 0x0B / 255, green: 0x0B / 255, blue: 0x0C / 255) }
         return dark ? .white.opacity(0.1) : Color(red: 0xEC / 255, green: 0xEE / 255, blue: 0xF2 / 255)
+    }
+}
+
+/// A 1-point ring just inside a capsule, filled even-odd, so a translucent pill's ring sits over its fill as in Home.
+private struct PillRing: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addRoundedRect(in: rect, cornerSize: CGSize(width: rect.height / 2, height: rect.height / 2))
+        let inner = rect.insetBy(dx: 1, dy: 1)
+        path.addRoundedRect(in: inner, cornerSize: CGSize(width: inner.height / 2, height: inner.height / 2))
+        return path
     }
 }
