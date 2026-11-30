@@ -16,6 +16,9 @@ enum Addressed {
     /// A request of a word or two that starts this soon after a command verb the cut left in the aside
     /// ("Minimize" while Remy was still talking, then "Cappy", KAR-353) takes the verb back.
     static let verbGapMs = 1500
+    /// The verbs that can be taken back: a fragment of their own, and only ones that are easy to undo, so room speech
+    /// can never supply a close or a quit.
+    static let joinableVerbs: Set<String> = ["minimize", "hide", "open", "show"]
 
     /// `fragments`: the input transcript since the last delegation, in order.
     /// `liveSpoke`: the end of each of Live's output fragments, on the same clock.
@@ -34,13 +37,15 @@ enum Addressed {
         var request = before.filter { $0.startMs >= cut }.map(\.text).joined()
         if (1...2).contains(request.split(whereSeparator: \.isWhitespace).count), let lead = before.last(where: { $0.startMs < cut }),
            let next = before.first(where: { $0.startMs >= cut }), next.startMs - lead.endMs <= verbGapMs {
-            let tail = aside.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-            let refused = ["don't", "don\u{2019}t", "dont", "do not", "not", "never", "no"]
-            if let verb = LaneCommand.appVerbs.first(where: { tail.lowercased() == $0 || tail.lowercased().hasSuffix(" " + $0) }),
-               !refused.contains(where: { tail.lowercased().dropLast(verb.count).trimmingCharacters(in: .whitespaces).hasSuffix($0) }) {
+            let trim = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+            let verb = lead.text.trimmingCharacters(in: trim).lowercased()
+            let earlier = before.filter { $0.startMs < lead.startMs }.map(\.text).joined()
+            let said = earlier.trimmingCharacters(in: trim).lowercased()
+            let refused = ["don't", "don\u{2019}t", "dont", "do not", "not", "never", "no", "ever"]
+            if Self.joinableVerbs.contains(verb), !refused.contains(where: { said == $0 || said.hasSuffix(" " + $0) }) {
                 log.notice("addressed_joined_verb \(verb, privacy: .public)")
-                aside = String(tail.dropLast(verb.count))
-                request = String(tail.suffix(verb.count)) + " " + request.trimmingCharacters(in: .whitespacesAndNewlines)
+                aside = earlier
+                request = lead.text.trimmingCharacters(in: .whitespacesAndNewlines) + " " + request.trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
         if let name = request.ranges(of: #/(?i)\b(?:hey|hi|ok|okay)[,\s]+remy\b[,.!?]*/#).last {

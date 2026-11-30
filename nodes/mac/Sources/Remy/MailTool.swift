@@ -52,11 +52,11 @@ enum MailTool {
                 return .failed("There's no open draft \(draft) in Mail any more.")
             }
             if let stop = confirm("Send the email \(described)?", "\(draft)|\(whole)") { return stop }
-            guard await integrations.script(describeScript, [draft]) == whole else {
-                return .failed("The draft changed after you approved it, so I didn't send it. Ask me again to send what's there now.")
+            switch await integrations.script(sendScript, [draft, whole]) {
+            case "sent": return NodeResult(text: "Sent the email \(described).")
+            case "changed": return .failed("The draft changed after you approved it, so I didn't send it. Ask me again to send what's there now.")
+            default: return .failed("Mail didn't send it; the draft is still open.")
             }
-            guard await integrations.script(sendScript, [draft]) == "sent" else { return .failed("Mail didn't send it; the draft is still open.") }
-            return NodeResult(text: "Sent the email \(described).")
         }
     }
 
@@ -223,13 +223,11 @@ enum MailTool {
         """
 
     /// argv: draft id. Recipients, subject and content of that open draft.
-    static let describeScript = """
-        on run argv
-            set theID to (item 2 of argv) as integer
+    /// The AppleScript handler both scripts read a draft with: To (names and addresses), subject, words, Cc and Bcc,
+    /// separated by character id 31, with every return as a linefeed so the text reads back the same through osascript.
+    private static let describeHandler = """
+        on described(o)
             tell application id "com.apple.mail"
-                set found to (outgoing messages whose id is theID)
-                if found is {} then return ""
-                set o to item 1 of found
                 set people to {}
                 repeat with r in to recipients of o
                     set theName to name of r
@@ -248,21 +246,46 @@ enum MailTool {
                     set end of hidden to address of r
                 end repeat
                 set AppleScript's text item delimiters to ", "
-                return (people as text) & (character id 31) & (subject of o) & (character id 31) & (content of o) & (character id 31) & (copied as text) & (character id 31) & (hidden as text)
+                set whole to (people as text) & (character id 31) & (subject of o) & (character id 31) & (content of o) & (character id 31) & (copied as text) & (character id 31) & (hidden as text)
             end tell
-        end run
+            set AppleScript's text item delimiters to return
+            set parts to text items of whole
+            set AppleScript's text item delimiters to linefeed
+            return parts as text
+        end described
+
         """
 
-    /// argv: draft id. Sends that open draft.
-    static let sendScript = """
+    /// argv: draft id. The open draft as `described` reads it, or "" when there's none.
+    static let describeScript = describeHandler + """
         on run argv
             set theID to (item 2 of argv) as integer
             tell application id "com.apple.mail"
                 set found to (outgoing messages whose id is theID)
                 if found is {} then return ""
-                if send (item 1 of found) then return "sent"
-                return ""
+                set o to item 1 of found
             end tell
+            return my described(o)
+        end run
+        """
+
+    /// argv: draft id, and the draft as describeScript read it when he approved. Sends that open draft only when it
+    /// still reads exactly the same in this one run, else answers "changed".
+    static let sendScript = describeHandler + """
+        on run argv
+            set theID to (item 2 of argv) as integer
+            tell application id "com.apple.mail"
+                set found to (outgoing messages whose id is theID)
+                if found is {} then return ""
+                set o to item 1 of found
+            end tell
+            considering case
+                if my described(o) is not (item 3 of argv) then return "changed"
+            end considering
+            tell application id "com.apple.mail"
+                if send o then return "sent"
+            end tell
+            return ""
         end run
         """
 }

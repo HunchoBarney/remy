@@ -28,7 +28,10 @@ enum MessagesTool {
 
     private struct Row { let element: AXUIElement; let title: String; let group: Bool }
     private enum Found { case chat(title: String, group: Bool, new: Bool), ask(String) }
-    private enum Recipient { case person(name: String, names: [String], handles: [String]), ask(String) }
+    enum Recipient { case person(name: String, names: [String], handles: [String]), ask(String) }
+    /// Texts the script route couldn't send, by handles and words, and when. The window asked about them instead, so
+    /// his yes to that question replays the send straight to the window, not back into the script's question.
+    private static var refused: [String: ContinuousClock.Instant] = [:]
 
     /// A send to a named person asks first without waiting on Messages' window: Contacts names the person,
     /// and Messages only has to be running to say whether Remy may script it. Each phase's time goes to the
@@ -125,22 +128,30 @@ enum MessagesTool {
     /// Messages can't be scripted or refused the send). The chat or handle it goes to is picked before he's asked, and
     /// his yes releases a send to exactly that one. Approval never carries from this route to the window: if the script
     /// can't send, the window asks again for the chat it finds.
-    private static func scripted(_ text: String, to found: Recipient?, scriptable: () async -> Bool, live: () -> Bool,
+    static func scripted(_ text: String, to found: Recipient?, scriptable: () async -> Bool, live: () -> Bool,
                                  confirm: (String, String) -> NodeResult?,
                                  script: (String, [String]) async -> AppIntegrations.ScriptOutcome) async -> NodeResult? {
         switch found {
         case .ask(let question)?: return .failed(question)
         case .person(let name, _, let handles)?:
+            let key = "\(handles.joined(separator: ","))|\(text)"
+            refused = refused.filter { ContinuousClock.now - $0.value < LocalConsent.questionLifetime }
+            if refused[key] != nil { return nil }
             guard await scriptable() else { return nil }
             guard live() else { return .failed("This request was stopped, so nothing was sent.") }
-            guard case .done(let list) = await script(chatIDsScript, []), let first = handles.first else { return nil }
+            guard case .done(let list) = await script(chatIDsScript, []), let first = handles.first else {
+                refused[key] = .now
+                return nil
+            }
             let target = directChat(for: handles, among: list.components(separatedBy: ", ")).map { ["chat", $0] } ?? ["participant", participantHandle(first)]
             if let stop = confirm("Send “\(text)” to \(name), one-on-one, in Messages?", "script|\(target.joined(separator: "|"))|\(text)") { return stop }
             guard live() else { return .failed("This request was stopped, so nothing was sent.") }
             switch await script(sendScript, [text] + target) {
             case .done: return NodeResult(text: "Sent “\(text)” to \(name).")
             case .timedOut: return .failed("Messages didn't say whether “\(text)” went to \(name), so check Messages before sending it again.")
-            case .failed: return nil
+            case .failed:
+                refused[key] = .now
+                return nil
             }
         case nil: return nil
         }

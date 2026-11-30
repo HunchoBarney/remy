@@ -33,4 +33,22 @@ struct MessagesToolTests {
         #expect(MessagesTool.participantHandle("+44 20 7946 0958") == "+442079460958")
         #expect(MessagesTool.participantHandle("sam@icloud.com") == "sam@icloud.com")
     }
+
+    /// #297 review: a script that refused the send falls to the window, which asks. His yes to that question replays the
+    /// send, and the replay goes straight to the window instead of asking the script's question again.
+    @Test func aSendTheScriptRefusedGoesStraightToTheWindowNextTime() async {
+        let sam = MessagesTool.Recipient.person(name: "Sam", names: ["Sam"], handles: ["+15035550142"])
+        var sends = 0, questions = 0
+        let script = { (source: String, _: [String]) async -> AppIntegrations.ScriptOutcome in
+            if source == MessagesTool.chatIDsScript { return .done("") }
+            sends += 1
+            return .failed
+        }
+        let first = await MessagesTool.scripted("on my way 4291", to: sam, scriptable: { true }, live: { true },
+                                                confirm: { _, _ in nil }, script: script)
+        #expect(first == nil && sends == 1, "the script refused, so the window takes it")
+        let replay = await MessagesTool.scripted("on my way 4291", to: sam, scriptable: { true }, live: { true },
+                                                 confirm: { _, _ in questions += 1; return .failed("asked") }, script: script)
+        #expect(replay == nil && sends == 1 && questions == 0, "no second script question")
+    }
 }

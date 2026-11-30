@@ -40,6 +40,12 @@ struct AddressedTests {
         #expect(Addressed.split(longer, offsetMs: 3400, liveSpoke: [1000]) == ("the game is on tonight", "Minimize"))
         let refused = heard([("don't close", 0, 800), (" Safari", 2200, 2600)])
         #expect(Addressed.split(refused, offsetMs: 3000, liveSpoke: [2000]).request == "Safari", "a refusal is never turned into the command")
+        let never = heard([("don't ever close", 0, 800), (" Safari", 1200, 1600)])
+        #expect(Addressed.split(never, offsetMs: 2000, liveSpoke: [1000]).request == "Safari")
+        let split = heard([("never", 0, 300), (" minimize", 400, 800), (" Safari", 1200, 1600)])
+        #expect(Addressed.split(split, offsetMs: 2000, liveSpoke: [1000]).request == "Safari", "a refusal in its own fragment")
+        let quit = heard([("I said", 0, 500), (" quit", 600, 900), (" Safari", 1200, 1600)])
+        #expect(Addressed.split(quit, offsetMs: 2000, liveSpoke: [1000]).request == "Safari", "room speech never supplies a quit")
     }
 
     @Test func aRequestAcrossAShortPauseStaysWholeAndLaterSpeechWaits() {

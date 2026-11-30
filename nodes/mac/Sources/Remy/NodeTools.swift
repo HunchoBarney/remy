@@ -413,6 +413,7 @@ final class NodeTools {
     /// tap whatever the button says; otherwise only a plain send or post can take a spoken yes.
     static func phoneTier(_ question: String) -> LocalConsent.Tier {
         if ["a payment or order", "a delete", "a sign-in approval"].contains(where: question.contains) { return .tap }
+        if let found = Consequence.of(control: question), tapConsequences.contains(found) { return .tap }
         if question.hasPrefix("Press Return to send") || question.hasPrefix("Tap what looks like Send") || question.hasSuffix("showing a post?") { return .spoken }
         return tier(of: question)
     }
@@ -1092,8 +1093,12 @@ final class NodeTools {
         }
         let before = Self.attribute(field, kAXValueAttribute) ?? ""
         let landed = { let now = Self.attribute(field, kAXValueAttribute) ?? ""; return now != before && now.contains(text) }
-        if AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFTypeRef) == .success {
+        let typed = AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFTypeRef)
+        if typed == .success || landed() {
             return landed() ? NodeResult(text: "Typed in \(place).") : .failed("I typed into \(place), but I can't see the words there; check it.")
+        }
+        guard [.attributeUnsupported, .notImplemented].contains(typed), (Self.attribute(field, kAXValueAttribute) ?? "") == before else {
+            return .failed("I may have typed into \(place); check it before I try again.")
         }
         let windows = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? [])
             .filter { ($0[kCGWindowOwnerPID] as? Int32) == pid && ($0[kCGWindowLayer] as? Int) == 0 }
