@@ -21,7 +21,7 @@ test("the 14-day mail read follows cursors after empty pages and reports a repea
     const query = String(args.query);
     calls.push([query, args.page_token]);
     if (query.includes("subject:invitation")) return { resultSizeEstimate: 0 };
-    assert.equal(query, `after:${(NOW - 14 * DAY) / 1000} before:${NOW / 1000 + 1} {in:inbox in:sent category:updates subject:flight subject:itinerary subject:reservation subject:booking}`);
+    assert.equal(query, `after:${(NOW - 14 * DAY) / 1000} before:${NOW / 1000 + 1} {in:inbox in:sent category:primary category:updates subject:flight subject:itinerary subject:reservation subject:booking}`);
     assert.equal(args.include_spam_trash, false);
     if (!args.page_token) return { messages: [], nextPageToken: "second" };
     return { messages: [message("flight", "Flight confirmed", 9, "no-reply@airline.test")], next_page_token: "second" };
@@ -42,7 +42,7 @@ test("Home keeps the older future booking and a read reply, ranks Gmail, and lea
   const suggestions = new Suggestions(sql);
   const recent = [
     { ...message("update-flight", "You're all set", 8, "no-reply@airline.test", ["CATEGORY_UPDATES"]), messageText: "Flight departs Dec 20." },
-    message("question", "Which version should we use?", 10, "pat@example.test"),
+    message("question", "Which version should we use?", 10, "pat@example.test", ["CATEGORY_PERSONAL"]),
     message("bill", "Internet bill due", 3, "billing@isp.test"),
     message("delivery", "Delivery on Friday", 2, "no-reply@shipper.test"),
     message("github", "Re: [org/repo] Codex review running", 1, "notifications@github.com"),
@@ -59,11 +59,14 @@ test("Home keeps the older future booking and a read reply, ranks Gmail, and lea
   let pages = 0;
   const gmail = [{ key: "a".repeat(64), account: "fixture-gmail", multi: false, run: async (_tool: string, args: Record<string, unknown>) => {
     pages++;
-    return { messages: String(args.query).includes("subject:invitation") ? old : recent };
+    const query = String(args.query);
+    if (query.endsWith(" in:sent")) return { messages: [] };
+    return { messages: query.includes("subject:invitation") ? old
+      : recent.filter((row) => !row.labelIds.includes("CATEGORY_PERSONAL") || query.includes("category:primary")) };
   } }];
   assert.equal(await feed.scanMail(gmail), false);
   assert.equal(await feed.scanMail(gmail), false);
-  assert.equal(pages, 2);
+  assert.equal(pages, 3);
   const items = feed.newMail(gmail);
   assert.deepEqual(items.map((row) => row.id.split(":").at(-1)).sort(), ["bill", "delivery", "future", "past", "question", "receipt", "update-flight"]);
   assert.equal(items.find((row) => row.subject === "You're all set")?.canReply, false);
@@ -84,5 +87,33 @@ test("Home keeps the older future booking and a read reply, ranks Gmail, and lea
   assert.match(cards[0].source![0].url!, /#all\/question$/);
   now += HOME_MAIL_REFRESH_MS;
   assert.equal(await feed.scanMail(gmail), false);
-  assert.equal(pages, 4);
+  assert.equal(pages, 6);
+});
+
+test("older replies require a complete sent check and suppress questions answered by unmarked mail", async () => {
+  let now = NOW;
+  let partial = true;
+  const feed = new Feed(memorySql(), () => {}, () => now);
+  const account = { key: "b".repeat(64), account: "fixture-gmail", multi: false, run: async (_tool: string, args: Record<string, unknown>) => {
+    const query = String(args.query);
+    if (query.endsWith(" in:sent")) {
+      if (partial) throw new Error("Sent mail unavailable");
+      return args.page_token
+        ? { messages: [message("answer", "Re: Can you check?", 40, "me@example.test", ["SENT"], "answered")] }
+        : { messages: [], nextPageToken: "sent-page-two" };
+    }
+    if (query.includes("subject:invitation")) return { messages: [
+      message("asked", "Can you check?", 45, "lee@example.test", ["INBOX", "STARRED"], "answered"),
+      message("pending", "Can you review?", 45, "lee@example.test", ["INBOX", "STARRED"]),
+    ] };
+    return { messages: [] };
+  } };
+  assert.equal(await feed.scanMail([account]), true);
+  assert.deepEqual(feed.newMail([account]).map(({ subject, canReply }) => [subject, canReply]), [
+    ["Can you check?", false], ["Can you review?", false],
+  ]);
+  partial = false;
+  now += HOME_MAIL_REFRESH_MS;
+  assert.equal(await feed.scanMail([account]), false);
+  assert.deepEqual(feed.newMail([account]).map(({ subject, canReply }) => [subject, canReply]), [["Can you review?", true]]);
 });

@@ -262,7 +262,8 @@ async function gmailReplies(run: Execute, now: number, cache: (key: string, find
   return { verified: verified.filter((item): item is Kept => item !== undefined), incomplete };
 }
 
-function incomingMail(unread: Record<string, any>[], recent: Record<string, any>[], verified: Kept[], now: number, scan = false): IncomingMail[] {
+function incomingMail(unread: Record<string, any>[], recent: Record<string, any>[], verified: Kept[], now: number,
+  scan?: { cutoff: number; olderRepliesVerified: boolean }): IncomingMail[] {
   const canReply = new Set(verified.map((item) => item.id));
   const latestSent = new Map<string, number>();
   for (const message of recent) if (gmailId(message.threadId) && labelled(message, "SENT")) {
@@ -283,7 +284,8 @@ function incomingMail(unread: Record<string, any>[], recent: Record<string, any>
     const from = { ...author, id: author.handle.toLowerCase() };
     const id = `gmail:${message.messageId}`;
     threads.set(message.threadId, {
-      id, thread: message.threadId, from, at, canReply: scan ? !gmailMachine(from) && !bulkHeaders(gmailHeaders(message)) : canReply.has(id),
+      id, thread: message.threadId, from, at, canReply: scan
+        ? (at > scan.cutoff || scan.olderRepliesVerified) && !gmailMachine(from) && !bulkHeaders(gmailHeaders(message)) : canReply.has(id),
       subject: line(message.subject, 200) ?? "(no subject)", text: line(own(message.messageText || message.preview?.body), 900) ?? "",
     });
   }
@@ -781,8 +783,9 @@ export class Feed {
       }
       const running = this.readingMail.get(key);
       if (running) return running;
-      const reading = scanHomeMail(account.run, now).then(({ messages, pages, requests, read, partial, ms }) => {
-        const mail = incomingMail([], messages, [], now, true).map((item) => ({
+      const reading = scanHomeMail(account.run, now).then((scan) => {
+        const { messages, pages, requests, read, partial, ms } = scan;
+        const mail = incomingMail([], messages, [], now, scan).map((item) => ({
           ...item, id: `gmail:${account.key}:${item.id.slice("gmail:".length)}`, ...(account.multi ? { multi: true as const } : {}),
         }));
         this.keepCache("gmail", key, this.now(), JSON.stringify({ items: [], mail, ...(partial ? { incomplete: true } : {}) }));
