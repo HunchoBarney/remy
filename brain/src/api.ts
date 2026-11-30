@@ -272,9 +272,12 @@ function revokeSigningOut(admission: InstallAdmin, accounts: Accounts, install: 
 }
 
 /** Revokes installs at jarvis-keys by their hashes; how many it couldn't. One jarvis-keys never had counts as revoked. */
-export async function revokeAll(admission: InstallAdmin | undefined, installs: string[]): Promise<number> {
+export async function revokeAll(admission: InstallAdmin | undefined, installs: string[], confirmed?: (install: string) => void): Promise<number> {
   if (!admission) return 0;
-  const results = await Promise.all(installs.map((tokenHash) => admission.revoke({ tokenHash }).then((state) => state.ok || state.error === "unknown_install", () => false)));
+  const results = await Promise.all(installs.map((tokenHash) => admission.revoke({ tokenHash }).then((state) => {
+    if (state.ok ? state.revoked : state.error === "unknown_install") confirmed?.(tokenHash);
+    return state.ok || state.error === "unknown_install";
+  }, () => false)));
   return results.filter((ok) => !ok).length;
 }
 
@@ -639,7 +642,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     const installs = deps.accounts.strays(id);
     deps.devices.forget(installs);
     await dropApprovals(deps, installs);
-    const failed = await revokeAll(deps.admission, installs);
+    const failed = await revokeAll(deps.admission, installs, (install) => deps.accounts.finishAccountRevocation(id, install));
     deps.inbox.forget(id);
     try {
       await (deps.wipe ?? deps.signOut)?.(id);

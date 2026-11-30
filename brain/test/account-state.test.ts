@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
-import { api, type ApiDeps } from "../src/api.ts";
+import { admin, api, type ApiDeps } from "../src/api.ts";
 import { ApprovalKeys } from "../src/approval-keys.ts";
 import { CHALLENGE_MS, DEVICE_PROOF, DeviceKeys, LIVE_CHALLENGES, proofMessage, type ProofPurpose } from "../src/device-keys.ts";
 import { type InstallAdmin, type InstallState, sha256 } from "../src/homes.ts";
@@ -182,7 +182,7 @@ test("a keyed revoked install can learn it was revoked with a scoped challenge, 
   assert.ok(devices.challenge(install), "recovery challenges do not exhaust the legacy quota");
 });
 
-test("account revocation is unavailable while the Directory has removed the binding but gateway revocation has not finished", async () => {
+test("account state stays unavailable during revocation, then reflects an authorized restore and new binding", async () => {
   const { accounts, deps, call } = fixture();
   const install = await sha256(token(1));
   const { account } = await accounts.invite({ name: "Desk" });
@@ -191,10 +191,32 @@ test("account revocation is unavailable while the Directory has removed the bind
     const reply = (await call())!;
     return [reply.status, await reply.json()];
   };
+  const revoking = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let revoked = false;
+  deps.admission!.getInstall = async () => ({ ...live, revoked });
+  deps.checkInstall = async () => revoked ? 403 : 200;
+  deps.admission!.revoke = async () => {
+    revoking.resolve();
+    await finish.promise;
+    revoked = true;
+    return { ...live, revoked };
+  };
+  deps.admission!.setTier = async () => ({ ...live, revoked });
+  accounts.join(install, account.id, "mac");
   assert.deepEqual(await replies(), [200, { state: "bound" }]);
-  assert.ok(accounts.revoke(account.id));
-  assert.equal(accounts.home(install), null);
-  assert.deepEqual(await replies(), [503, { state: "unavailable" }]);
-  deps.admission!.getInstall = async () => ({ ...live, revoked: true });
+  const removing = admin(new Request("https://brain/admin/accounts/" + account.id + "/revoke", { method: "POST" }), deps, "binding");
+  await revoking.promise;
+  try {
+    assert.equal(accounts.home(install), null);
+    assert.deepEqual(await replies(), [503, { state: "unavailable" }]);
+  } finally { finish.resolve(); }
+  assert.equal((await removing).status, 200);
   assert.deepEqual(await replies(), [410, { state: "revoked" }]);
+  revoked = false;
+  const replacement = await accounts.invite({ name: "New home" });
+  const signedIn = (await call(token(1), undefined, {}, "/v1/account/redeem", { code: replacement.code }))!;
+  assert.equal(signedIn.status, 200);
+  assert.equal(accounts.home(install), replacement.account.id);
+  assert.deepEqual(await replies(), [200, { state: "bound" }]);
 });
