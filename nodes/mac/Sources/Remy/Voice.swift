@@ -671,7 +671,6 @@ final class Voice {
         RequestLog.shared.write("turn", turn)
     }
 
-<<<<<<< HEAD
     /// Starting the billed session at the checker's early hit instead of its
     /// confirm, about 0.7 s sooner (KAR-396). Off unless `voice.earlyLive` is
     /// set on this Mac; an unconfirmed early session closes within 2 s, and
@@ -693,8 +692,6 @@ final class Voice {
         }
     }
 
-=======
->>>>>>> origin/main
     /// The microphone stopped delivering audio, delivers only exact zeros,
     /// or delivers audio the wake check hears no words in twice in a row, or
     /// the wake engine stopped looking at it: start it over, at most every
