@@ -230,4 +230,58 @@ struct BrainLinkReceiptsTests {
         #expect(wire.replies.map(\.text) == ["Remy paused before this request finished."])
         #expect(!wire.types.contains("request"))
     }
+
+    @Test func aReplyByTheClientUUIDReachesTheRequest() throws {
+        let (link, wire) = link(receipts: true)
+        ask(link, "a", "open Notes")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        link.handle(.object(["type": .string("reply"), "id": .string(request), "text": .string("Slow down."), "state": .string("error")]))
+        #expect(wire.replies.map(\.id) == ["a"])
+    }
+
+    @Test func aLiveConnectionThatNeverAnswersAsksForTheStatus() async throws {
+        let (link, wire) = link(receipts: true)
+        link.receiptFor = .milliseconds(20)
+        ask(link, "a", "open Notes")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(wire.last("request.status")?["request"] as? String == request)
+        link.handle(receipt(request, "reserved"))
+        #expect(wire.last("request")?["id"] as? String == request)
+        try await Task.sleep(for: .milliseconds(300))
+        link.handle(receipt(request, "unknown"))
+        #expect(wire.replies.first?.text.contains("couldn’t confirm whether that request ran") == true)
+    }
+
+    @Test func undoAfterTheReplyNamesTheBrainsRun() throws {
+        let (link, wire) = link(receipts: true)
+        ask(link, "a", "archive that email")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        link.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        link.handle(.object(["type": .string("reply"), "id": .string("rr_1"), "text": .string("Archived."), "state": .string("done")]))
+        link.forward(["type": "run.review", "id": "home-1", "run": "a", "keep": false]) {}
+        #expect(wire.last("run.review")?["run"] as? String == "rr_1")
+        var reviewed: String?
+        link.onHome = { reviewed = $0["run"]?.string }
+        link.handle(.object(["type": .string("run.reviewed"), "id": .string("home-1"), "run": .string("rr_1")]))
+        #expect(reviewed == "a")
+    }
+
+    @Test func aRequestStillRunningAfterAReconnectKeepsItsReply() async throws {
+        let (link, wire) = link(receipts: true)
+        link.reconcileFor = .milliseconds(20)
+        ask(link, "a", "send the report")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        link.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        link.disconnect(message: "lost", reconnecting: true)
+        open(link, receipts: true)
+        link.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(wire.replies.isEmpty)
+        link.handle(.object(["type": .string("reply"), "id": .string("rr_1"), "text": .string("Sent."), "state": .string("done")]))
+        #expect(wire.replies.map(\.id) == ["a"])
+    }
 }

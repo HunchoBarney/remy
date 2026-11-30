@@ -74,6 +74,10 @@ final class BrainLink {
     private var localOf: [String: String] = [:]
     /// Tests: takes each frame instead of the socket.
     var frames: (([String: Any]) -> Void)?
+    /// How long a request waits on a live connection for `reserved` or `accepted` before asking for its status.
+    var receiptFor: Duration = .seconds(15)
+    /// The brain's run ids for finished receipt requests, newest last, so Home's Undo (`run.review`) still names the brain's run.
+    private var reviewable: [(id: String, run: String)] = []
     /// How long a request the socket dropped under waits for the next connection to say what became of it.
     var reconcileFor: Duration = .seconds(60)
 
@@ -88,6 +92,8 @@ final class BrainLink {
         var stopping = false
         /// Its text went out on some socket, so the brain may have acted on it.
         var sent = false
+        /// Whether `lost` came from a dropped socket, rather than a live one that never answered.
+        var dropped = false
     }
 
     init(tools: NodeTools) {
@@ -253,7 +259,29 @@ final class BrainLink {
         }
         let request = UUID().uuidString.lowercased()
         receiptOf[id] = Receipt(request: request, frame: message.merging(["id": request]) { $1 })
+        localOf[request] = id
         send(["type": "request.reserve", "request": request])
+        expectReceipt(id)
+    }
+
+    /// A live connection can drop a receipt frame without answering (its rate limit, or admission it can't check),
+    /// so a request that hears neither `reserved` nor `accepted` in time asks for its status, as after a reconnect.
+    private func expectReceipt(_ id: String) {
+        let startedAt = sentAt[id]
+        let wait = receiptFor
+        Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard let self, sentAt[id] == startedAt, let receipt = receiptOf[id], receipt.run == nil, !receipt.lost, !receipt.stopping,
+                  connected, receipts else { return }
+            send(["type": "request.status", "request": receipt.request])
+            lose(id, dropped: false)
+        }
+    }
+
+    /// What he's told when a receipt can't say how a request ended: once its text went out, check before trying again.
+    private func uncertain(_ receipt: Receipt) -> String {
+        guard receipt.sent else { return "Remy couldn’t take that request just now, so it wasn’t sent. Try again in a moment." }
+        return receipt.dropped ? Self.disconnectedMessage : "Remy couldn’t confirm whether that request ran. Check what happened before trying again."
     }
 
     private func hold(_ id: String, _ message: [String: Any]) {
@@ -269,17 +297,18 @@ final class BrainLink {
 
     /// Marks a receipt for the next connection to ask about, or to send its Stop on, and gives it today's warning
     /// if that connection hasn't said what became of it in time. A held approval keeps its receipt for that Stop.
-    private func lose(_ id: String) {
+    private func lose(_ id: String, dropped: Bool = true) {
         guard var receipt = receiptOf[id] else { return }
         receipt.lost = true
+        receipt.dropped = dropped
         receipt.pending = false
         receiptOf[id] = receipt
         let startedAt = sentAt[id]
         let wait = reconcileFor
         Task { [weak self] in
             try? await Task.sleep(for: wait)
-            guard let self, sentAt[id] == startedAt, receiptOf[id]?.lost == true else { return }
-            close(id, Self.disconnectedMessage)
+            guard let self, sentAt[id] == startedAt, let receipt = receiptOf[id], receipt.lost else { return }
+            close(id, uncertain(receipt))
         }
     }
 
@@ -315,13 +344,20 @@ final class BrainLink {
         let state = message["state"]?.string
         switch state {
         case "reserved":
-            guard receipt.pending, !receipt.stopping, let frame = receipt.frame else { return }
+            guard receipt.pending || receipt.lost, !receipt.sent, !receipt.stopping, let frame = receipt.frame else { return }
             receipt.pending = false
+            receipt.lost = false
             receipt.sent = true
             receiptOf[id] = receipt
             send(frame)
+            expectReceipt(id)
         case "accepted":
-            guard let run = message["run"]?.string, receipt.run == nil else { return }
+            guard let run = message["run"]?.string, receipt.run == nil || receipt.run == run else { return }
+            if !receipt.stopping { receipt.lost = false }
+            guard receipt.run == nil else {
+                receiptOf[id] = receipt
+                return
+            }
             if !receipt.stopping, receipt.frame?["receipt"] as? Bool == true { onHome?(.object(["type": .string("ok"), "id": .string(id)])) }
             receipt.run = run
             receipt.frame = nil
@@ -344,12 +380,12 @@ final class BrainLink {
             }
         case "unknown":
             guard receipt.lost || receipt.stopping || receipt.run == nil else { return }
-            if receipt.stopping {
+            if receipt.stopping, receipt.sent {
                 close(id, "Remy stopped anything more from happening, but a step may already have gone out. Check what happened.")
-            } else if receipt.sent {
-                close(id, receipt.lost ? Self.disconnectedMessage : "Remy couldn’t confirm whether that request ran. Check what happened before trying again.")
+            } else if receipt.stopping {
+                close(id, "Okay, I stopped.", state: "done")
             } else {
-                close(id, "Remy couldn’t take that request just now, so it wasn’t sent. Try again in a moment.")
+                close(id, uncertain(receipt))
             }
         default: break
         }
@@ -357,6 +393,7 @@ final class BrainLink {
 
     private func forgetReceipt(_ id: String) {
         guard let receipt = receiptOf.removeValue(forKey: id) else { return }
+        localOf[receipt.request] = nil
         if let run = receipt.run { localOf[run] = nil }
     }
 
@@ -399,7 +436,7 @@ final class BrainLink {
     /// A Home window request for the brain, on this same socket. A run Home names goes by the brain's id for it.
     func forward(_ message: [String: Any], failed: @escaping () -> Void) {
         var message = message
-        if let run = message["run"] as? String, let server = receiptOf[run]?.run { message["run"] = server }
+        if let run = message["run"] as? String, let server = receiptOf[run]?.run ?? reviewable.last(where: { $0.id == run })?.run { message["run"] = server }
         send(message, failed: failed)
     }
 
@@ -480,8 +517,11 @@ final class BrainLink {
 
     func handle(_ message: JSONValue) {
         var message = message
-        if case .object(var fields) = message, !localOf.isEmpty, fields["type"]?.string != "request.receipt" {
-            for key in ["id", "run"] { if let run = fields[key]?.string, let id = localOf[run] { fields[key] = .string(id) } }
+        if case .object(var fields) = message, !localOf.isEmpty || !reviewable.isEmpty, fields["type"]?.string != "request.receipt" {
+            for key in ["id", "run"] {
+                guard let run = fields[key]?.string, let id = localOf[run] ?? (key == "run" ? reviewable.last(where: { $0.run == run })?.id : nil) else { continue }
+                fields[key] = .string(id)
+            }
             message = .object(fields)
         }
         switch message["type"]?.string {
@@ -525,7 +565,10 @@ final class BrainLink {
             guard let id = message["id"]?.string, !id.hasPrefix("rr_") else { return }
             acting = nil
             if message["state"]?.string != "confirm", let receipt = receiptOf[id] {
-                if let run = receipt.run { send(["type": "request.result_ack", "request": receipt.request, "run": run]) }
+                if let run = receipt.run {
+                    send(["type": "request.result_ack", "request": receipt.request, "run": run])
+                    reviewable = Array((reviewable + [(id, run)]).suffix(50))
+                }
                 forgetReceipt(id)
             }
             let total = sentAt.removeValue(forKey: id).map { (ContinuousClock.now - $0).milliseconds } ?? 0

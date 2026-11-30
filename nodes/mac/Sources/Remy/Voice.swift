@@ -428,10 +428,11 @@ final class Voice {
                     return self.ended(closing: session, state: .error("Remy's voice couldn't connect. Say “Hey Remy” to try again."))
                 }
                 self.retriedStart = true
+                let generation = self.armLifetime.generation
                 self.session = nil
                 Task { _ = await session.close() }
                 do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-                guard self.armed, self.session == nil, self.wokeAt == woke else { return }
+                guard self.armLifetime.accepts(generation), self.session == nil, self.wokeAt == woke else { return }
                 Self.log.notice("live_start_retry")
                 self.start(self.makeSession())
             }
