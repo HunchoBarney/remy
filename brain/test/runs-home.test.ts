@@ -80,7 +80,7 @@ const toolCall = (n: number, name: string, args: Record<string, unknown>) => ({
 });
 const modelSays = (text: string) => ({ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text }] });
 
-for (const outcome of ["initially visible", "opened", "still in sidebar", "unreadable", "only focused"] as const) {
+for (const outcome of ["initially visible", "opened", "still in sidebar", "unreadable", "only focused", "unverified claim with a question"] as const) {
   test(`KAR-430: opening the exact Mac sidebar item (${outcome})`, async () => {
     const visible = outcome === "initially visible";
     const window = { pid: 5, window_id: 7 };
@@ -125,6 +125,7 @@ for (const outcome of ["initially visible", "opened", "still in sidebar", "unrea
       if (attempt === 5) return toolCall(n, "list_windows", { app: "Capy" });
       if (attempt === 6) return toolCall(n, "get_window_state", { ...window, include_screenshot: false });
       if (attempt === 7) return toolCall(n, "click", picked);
+      if (outcome === "unverified claim with a question") return modelSays("I opened Remy Branding. Anything else?");
       return modelSays("Opened Remy Branding.");
     }, { screen: false, conn: "local-mac" });
     stored.set("nodeTools:n1", ["list_windows", "get_window_state", "click"].map((name) => ({ name, description: name, input_schema: { type: "object" } })));

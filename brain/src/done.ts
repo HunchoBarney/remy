@@ -105,7 +105,7 @@ export async function checkedRun(turn: Turn, run: (input: AgentInputItem[]) => P
         item.verified = true;
         return `Opened ${item.label}.`;
       }
-      if (!claims && item.inspected) return reply;
+      if (!claims && item.inspected && !item.app && !item.write && !item.triedLaunch) return "Which app is it in?";
       if (retried || item.write || turn.consequential || turn.screenless || turn.screenFailed) return `I couldn't confirm that ${item.label} opened.`;
       result = await run([...result.history, system(openItemNote(item))]);
     }
