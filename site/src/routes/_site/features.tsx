@@ -7,7 +7,7 @@ export const Route = createFileRoute("/_site/features")({
     buildPageSeo({
       title: "Features",
       description:
-        "Explore Remy Home and the Needs you inbox in the Mac and Windows beta. The iPhone companion and Fire TV pairing are coming soon.",
+        "Explore Remy Home and the Needs you inbox on Mac. Use voice on Windows in the invite beta. The iPhone companion and Fire TV pairing are coming soon.",
       path: "/features",
     }),
   component: Features,

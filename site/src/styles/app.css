@@ -154,6 +154,15 @@
   max-width: var(--site-nav-available);
 }
 
+.site-header #site-menu {
+  max-height: calc(
+    100svh - 6rem - env(safe-area-inset-top, 0px) -
+      env(safe-area-inset-bottom, 0px)
+  );
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 /* One focus ring for the whole site, offset clear of the element. */
 :focus-visible {
   outline: 2px solid var(--color-siri-blue);
