@@ -3402,7 +3402,11 @@ export class Home extends DurableObject<Env> {
     for (const timer of session.timers) clearTimeout(timer);
     const minutes = (Date.now() - session.started) / 60_000;
     this.screenReleasing(session.id, session.turn, minutes);
-    for (const other of this.ctx.getWebSockets()) if (attached(other).kind) other.send(JSON.stringify({ type: "screen.ended", session: session.id, reason }));
+    const frame = JSON.stringify({ type: "screen.ended", session: session.id, reason });
+    for (const other of this.ctx.getWebSockets()) {
+      if (this.prunedPushSockets.has(other) || other.readyState >= 2 || !attached(other).kind) continue;
+      try { other.send(frame); } catch {}
+    }
     console.log(JSON.stringify({ event: "screen_ended", session: session.id.slice(0, 8), reason, minutes: Math.round(minutes * 10) / 10 }));
   }
 

@@ -49,6 +49,24 @@ test("a device push drops stale sockets without skipping a healthy device", asyn
   }));
 });
 
+test("pruning a dead socket ends all its screen sessions and notifies the live peer", async () => {
+  const dead = { readyState: 1, deserializeAttachment: () => ({ conn: "dead", kind: "mac" }), send() { throw new Error("closed"); }, close() {} };
+  const frames: unknown[] = [];
+  const live = { readyState: 1, deserializeAttachment: () => ({ conn: "live", kind: "ios" }), send: (frame: string) => frames.push(JSON.parse(frame)) };
+  const stalePeer = { readyState: 1, deserializeAttachment: () => ({ conn: "stale", kind: "mac" }), send() { throw new Error("closed"); } };
+  const ctx = { storage: { sql: memorySql(), get: async () => undefined }, getWebSockets: () => [dead, stalePeer, live], waitUntil() {} };
+  const home = new Home(ctx as never, {} as never) as any;
+  const releases: string[] = [];
+  home.screenReleasing = (id: string) => releases.push(id);
+  for (const id of ["one", "two"]) home.screenSessions.set(id, { id, source: { conn: "dead" }, viewer: { conn: "live" }, timers: [], started: Date.now(), turn: [] });
+
+  assert.equal(home.pushToSocket(dead, "{}"), false);
+  await home.webSocketClose(dead as never);
+  assert.equal(home.screenSessions.size, 0);
+  assert.deepEqual(releases, ["one", "two"]);
+  assert.deepEqual(frames, ["one", "two"].map((session) => ({ type: "screen.ended", session, reason: "disconnected" })));
+});
+
 test("the app sign-in callback returns its page and updates healthy sockets when one closes", async (t) => {
   const listed = [{ slug: "gmail", name: "Gmail", status: "connected" }];
   const sent: unknown[] = [];
