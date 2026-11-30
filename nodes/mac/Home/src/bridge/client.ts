@@ -5,6 +5,8 @@ import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAc
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 export const DRAFT_BATCH = 10
+const FEED_DETAIL_PREFIX = "feed-detail-"
+export const feedDetailTarget = (itemId: string) => FEED_DETAIL_PREFIX + itemId
 
 export interface RemyState {
   loaded: { history: boolean; memory: boolean; node: boolean; apps: boolean; feed: boolean; place: boolean; activity: boolean; tasks: boolean }
@@ -16,6 +18,7 @@ export interface RemyState {
   /** The newest code for adding a device, or why there isn't one. */
   deviceCode: { code: string; url: string; expires_at: number } | { error: DeviceLinkError } | null
   feed: FeedItem[]
+  unavailableFeedDetails: Record<string, FeedItem>
   partial: string[]
   place: Place | null
   weather: Weather | null
@@ -70,6 +73,7 @@ const initial: RemyState = {
   deviceStates: {},
   deviceCode: null,
   feed: [],
+  unavailableFeedDetails: {},
   partial: [],
   place: null,
   weather: null,
@@ -183,6 +187,13 @@ export class RemyClient {
   refreshFeed() {
     if (this.state.connection !== "online" || [...this.pending.values()].includes("load-feed")) return
     this.send({ type: "feed.get" }, "load-feed")
+  }
+
+  loadFeedDetail(itemId: string) {
+    const target = feedDetailTarget(itemId)
+    const item = this.state.feed.find((item) => item.id === itemId)
+    if (!item || item.thread || this.state.unavailableFeedDetails[itemId] || [...this.pending.values()].includes(target)) return
+    this.send({ type: "feed.detail", id: FEED_DETAIL_PREFIX + nextId(), item: itemId }, target)
   }
 
   loadHistory() {
@@ -604,8 +615,8 @@ export class RemyClient {
         if (this.state.features.includes("billing.test")) this.loadUsage()
         return
       case "feed.detail":
-        if (message.id) this.pending.delete(message.id)
-        if (!message.item) return
+        if (!message.id || !message.item || this.pending.get(message.id) !== feedDetailTarget(message.item.id)) return
+        this.pending.delete(message.id)
         return this.set({ feed: s.feed.map((f) => (f.id === message.item.id ? { ...f, ...message.item } : f)) })
       case "catchup": {
         if (message.id) this.pending.delete(message.id)
@@ -729,6 +740,7 @@ export class RemyClient {
         return
       }
       case "error": {
+        if (message.id?.startsWith(FEED_DETAIL_PREFIX) && !this.pending.has(message.id)) return
         if (message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
         if (message.id?.startsWith("catalog-") && (message.id !== this.browsing || !this.pending.has(message.id))) return
         const target = this.pending.get(message.id) ?? "global"
@@ -736,6 +748,13 @@ export class RemyClient {
         this.billingPending.delete(message.id)
         if (target === "open") return void toast.error(message.error || "Couldn't open that.")
         if (target.startsWith("task-complete-")) return void toast.error(message.error || "Couldn't change that task.")
+        if (target.startsWith(FEED_DETAIL_PREFIX) && message.error === "That item has gone; refresh the feed.") {
+          const item = s.feed.find((item) => item.id === target.slice(FEED_DETAIL_PREFIX.length))
+          if (item?.app === "gmail") {
+            this.set({ unavailableFeedDetails: { ...s.unavailableFeedDetails, [item.id]: item } })
+            return this.refreshFeed()
+          }
+        }
         if (target.startsWith("task-help-")) {
           const { [target.slice("task-help-".length)]: _stale, ...errands } = this.state.errands
           this.set({ errands })
