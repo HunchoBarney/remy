@@ -1,4 +1,19 @@
-import { billingSnapshot, type BetaGrant, type BillingRecord, type StoredBilling } from "./billing-state.ts";
+import { ACCOUNT_ID, billingSnapshot, type BetaGrant, type BillingRecord, type StoredBilling } from "./billing-state.ts";
+import { MEMBER_PLANS, type MemberPlan } from "./config.ts";
+
+export type PcJoinCommand = "activate" | "cancel" | "status";
+export type PcJoinOutcome = "applied" | "revoked" | "expired" | "refused" | "pending";
+export type PcJoinInput = {
+  join: string;
+  applicant: string;
+  issuer: string;
+  home: string;
+  expires: number;
+  grant: { kind: "owner" } | { kind: "member"; plan?: MemberPlan; trialEndsAt?: number } | { kind: "billing" };
+};
+
+const PC_JOIN_ID = /^pcj_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const PC_JOIN_HASH = /^[0-9a-f]{64}$/;
 
 export type Route = "live" | "responses" | "jev";
 
@@ -220,6 +235,11 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS install_brain_accounts (
     install_id TEXT PRIMARY KEY,
     account_id TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS pc_join_receipts (
+    id TEXT PRIMARY KEY,
+    identity TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('applied', 'revoked'))
   )`,
   `CREATE TABLE IF NOT EXISTS billing_customers (
     account_id TEXT PRIMARY KEY,
@@ -680,6 +700,67 @@ export class Ledger {
   checkHostedAccess(input: { tokenHash: string; now: number }): Denial | null {
     const access = this.hostedSubject(input);
     return "status" in access ? access : null;
+  }
+
+  pcJoin(command: PcJoinCommand, input: PcJoinInput, now: number, configuredPaused: boolean): PcJoinOutcome {
+    if (command !== "activate" && command !== "cancel" && command !== "status") return "refused";
+    if (!input || typeof input !== "object") return "refused";
+    const { join, applicant, issuer, home, expires, grant } = input;
+    if (typeof join !== "string" || !PC_JOIN_ID.test(join)
+      || typeof applicant !== "string" || !PC_JOIN_HASH.test(applicant)
+      || typeof issuer !== "string" || !PC_JOIN_HASH.test(issuer) || issuer === applicant
+      || typeof home !== "string" || !ACCOUNT_ID.test(home)
+      || !Number.isSafeInteger(expires) || expires <= 0 || !grant || typeof grant !== "object") return "refused";
+    const { kind } = grant;
+    if ((kind !== "owner" && kind !== "member" && kind !== "billing") || (kind === "owner") !== (home === "owner")) return "refused";
+    if (Object.keys(grant).some((key) => key !== "kind" && (kind !== "member" || (key !== "plan" && key !== "trialEndsAt")))) return "refused";
+    const plan = kind === "member" ? grant.plan : undefined;
+    const trialEndsAt = kind === "member" ? grant.trialEndsAt : undefined;
+    if ((plan !== undefined && !MEMBER_PLANS.includes(plan))
+      || (trialEndsAt !== undefined && (plan !== "trial" || !Number.isSafeInteger(trialEndsAt) || trialEndsAt <= 0))) return "refused";
+
+    const identity = JSON.stringify([applicant, issuer, home, expires, kind, plan ?? null, trialEndsAt ?? null]);
+    const receipt = this.sql.all<{ identity: string; outcome: "applied" | "revoked" }>(
+      "SELECT identity, outcome FROM pc_join_receipts WHERE id = ?", join)[0];
+    if (receipt) return receipt.identity === identity ? receipt.outcome : "refused";
+    const record = (outcome: "applied" | "revoked") => {
+      this.sql.all("INSERT INTO pc_join_receipts (id, identity, outcome) VALUES (?, ?, ?)", join, identity, outcome);
+      return outcome;
+    };
+    if (command === "cancel") return record("revoked");
+    if (expires <= now) return "expired";
+    if (command === "status") return "pending";
+    if (configuredPaused || this.paused()) return "refused";
+
+    const candidate = this.sql.all<{ id: string; revoked_at: number | null; granted: number }>(
+      `SELECT i.id, i.revoked_at, (
+        EXISTS (SELECT 1 FROM install_tiers t WHERE t.install_id = i.id)
+        OR EXISTS (SELECT 1 FROM install_brain_accounts b WHERE b.install_id = i.id)
+        OR EXISTS (SELECT 1 FROM install_accounts a WHERE a.install_id = i.id)
+      ) AS granted FROM installs i WHERE i.token_hash = ?`, applicant)[0];
+    if (candidate && candidate.revoked_at !== null) return record("revoked");
+    const source = this.installState({ tokenHash: issuer, now });
+    if (source?.revoked) return record("revoked");
+    if (!candidate || candidate.granted || !source) return "refused";
+
+    if (kind === "billing") {
+      if (!this.billingEnabled || source.account !== home) return "refused";
+      if (this.linkBillingInstall({ installID: candidate.id, account: home }) !== true) return "refused";
+    } else {
+      const tier = kind === "owner" ? "developer" : "member";
+      if (!Object.hasOwn(this.plans.tiers, tier) || source.tier !== tier) return "refused";
+      if (kind === "owner") {
+        if (source.account !== undefined || this.sql.all("SELECT 1 FROM install_accounts WHERE install_id = ?", source.installID).length) return "refused";
+      } else if (this.billingEnabled || source.account !== home || source.plan !== (plan ?? null)
+        || (trialEndsAt !== undefined && (trialEndsAt > now + MAX_TRIAL_MS || source.trialEndsAt !== trialEndsAt))) {
+        return "refused";
+      }
+      if (this.setTier({
+        installID: candidate.id, tier, plan, account: kind === "member" ? home : null,
+        trial: plan === "trial" ? { now, endsAt: trialEndsAt } : undefined,
+      }) !== true) return "refused";
+    }
+    return record("applied");
   }
 
   private hostedSubject(input: { tokenHash: string; now: number }) {
@@ -1393,4 +1474,4 @@ export type LedgerClient = {
     | "openLiveSession" | "endLiveSession" | "linkBillingInstall" | "billingCustomer" | "bindBillingCustomer"
     | "seenBillingEvent" | "billingState" | "billingManaged" | "billingSnapshot" | "recordBillingEvent"]:
     (...args: Parameters<Ledger[K]>) => Promise<ReturnType<Ledger[K]>>;
-};
+} & { pcJoin(command: PcJoinCommand, input: PcJoinInput): Promise<PcJoinOutcome> };

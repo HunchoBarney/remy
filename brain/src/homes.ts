@@ -36,6 +36,11 @@ export type TopupState =
   | { ok: true; installID: string; tier: string | null; plan: Plan | null; revoked: boolean; trialEndsAt: number | null; topups: number; liveSecondsLimit: number | null }
   | { ok: false; error: "unknown_install" | "bad_request" | "wrong_month" | "topup_limit" };
 
+export type PCJoinGrant = { kind: "owner" } | { kind: "member"; plan?: Plan; trialEndsAt?: number } | { kind: "billing" };
+export type PCJoinActivation = { join: string; applicant: string; issuer: string; home: string; expires: number; grant: PCJoinGrant };
+export type PCJoinCommand = "activate" | "cancel" | "status";
+export type PCJoinOutcome = "applied" | "revoked" | "expired" | "refused" | "pending";
+
 /** jarvis-keys' InstallAdmin entrypoint, reached only over the KEYS_ADMIN service binding. Each call is idempotent; a throw is a transport failure to retry. */
 export interface InstallAdmin {
   /**
@@ -46,6 +51,7 @@ export interface InstallAdmin {
    */
   setTier(install: InstallRef, tier: InstallTier, plan?: Plan, options?: { account?: string; trialEndsAt?: number }): Promise<InstallState>;
   linkInstall?(install: InstallRef, options: { account: string }): Promise<{ ok: boolean }>;
+  pcJoin(command: PCJoinCommand, input: PCJoinActivation): Promise<PCJoinOutcome>;
   /**
    * Adds one "Add more this month" top-up's Live minutes (jarvis-keys' own config) for `month`, the current UTC month
    * as "YYYY-MM"; on an install linked to an account it counts once per account and `purchaseId`, so one install of

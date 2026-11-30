@@ -1,6 +1,6 @@
 import { sha256Hex } from "./app.ts";
 import { ACCOUNT_ID } from "./billing-state.ts";
-import { MEMBER_PLANS } from "./config.ts";
+import { MEMBER_PLANS, type MemberPlan } from "./config.ts";
 import { type LedgerClient, MAX_TRIAL_MS, type Tier, utcPeriod } from "./ledger.ts";
 
 /** The tiers the brain assigns: `developer` for the owner, `member` for an invited person, `none` to take access away. */
@@ -10,7 +10,7 @@ export type InstallTier = (typeof INSTALL_TIERS)[number];
  * A `member` install's plan, which sets its Live minutes (MEMBER_PLAN_LIVE_MINUTES) and spend caps (MEMBER_PLAN_CAPS);
  * `trial`'s are for the whole trial.
  */
-export type MemberPlan = (typeof MEMBER_PLANS)[number];
+export type { MemberPlan } from "./config.ts";
 
 /** An install, named by its raw `jv1_` token or by that token's SHA-256 in lowercase hex. */
 export type InstallRef = string | { tokenHash: string };

@@ -20,7 +20,7 @@ import { OwnerPasskeys } from "./passkeys.ts";
 import { retryWindow } from "./account-state.ts";
 import { freshInstall, installRecord, sweepPCJoins, type PCJoinDeps } from "./pc-join-api.ts";
 import { PC_JOIN_ID, PCJoins } from "./pc-joins.ts";
-import { admin, type AdminVia, api, type ApiDeps, finishSignOut, grantPCJoin, relinkOpen, repairInviteDemotions, revokeAll } from "./api.ts";
+import { admin, type AdminVia, api, type ApiDeps, finishSignOut, pcJoinGrant, relinkOpen, repairInviteDemotions, revokeAll } from "./api.ts";
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
@@ -562,7 +562,11 @@ export class Directory extends DurableObject<Env> {
     const ticket = this.pcJoins.get(link);
     if (!ticket?.applicant || ticket.issuer !== by || ticket.issuer_key !== key || ticket.home !== home || !this.pcJoins.eligible(ticket.applicant)) return null;
     const [issuer, applicant] = await Promise.all([installRecord(this.env.KEYS_ADMIN, by), installRecord(this.env.KEYS_ADMIN, ticket.applicant)]);
-    if (!issuer?.ok || issuer.revoked || !freshInstall(applicant) || !this.pcJoins.eligible(ticket.applicant)) return null;
+    if ((issuer?.ok && issuer.revoked) || (applicant?.ok && applicant.revoked) || this.pcJoins.applicantRetired(ticket.applicant) || !this.pcJoins.issuerLive(ticket)) {
+      this.pcJoins.change(ticket.id, "pending", "revoked");
+      return null;
+    }
+    if (!issuer?.ok || !freshInstall(applicant) || !this.pcJoins.eligible(ticket.applicant)) return null;
     return this.pcJoins.decide(ticket, by, shown, allow);
   }
 
@@ -591,9 +595,9 @@ export class Directory extends DurableObject<Env> {
 
   /** Takes an install out of `home` from another of its devices: revoked at jarvis-keys first, then unbound, and its keys forgotten. */
   async deviceRemove(home: string, install: string): Promise<"removed" | "not_found" | "unavailable"> {
-    if (this.accounts.home(install) !== home) return "not_found";
+    if (!this.accounts.startDeviceRemoval(install, home)) return "not_found";
     if (await revokeAll(this.env.KEYS_ADMIN, [install])) return "unavailable";
-    this.accounts.unbind(install);
+    this.accounts.finishDeviceRemoval(install, home);
     this.devices.forget([install]);
     this.approvals.forget([install]);
     console.log(JSON.stringify({ event: "device_removed", install: install.slice(0, 12) }));
@@ -734,7 +738,7 @@ export class Directory extends DurableObject<Env> {
       checkInstall: installStatus(this.env),
       ip: (request) => sha256(limitKey(request.headers.get("cf-connecting-ip") ?? "")),
       schedule: () => this.scheduleDirectoryAlarm(SIGN_OUT_RETRY_MS),
-      grant: (install, home) => grantPCJoin(this.deps(), install, home),
+      grant: (home) => pcJoinGrant(this.deps(), home),
       ask: (ask, key) => this.env.HOME.get(this.env.HOME.idFromName(ask.home)).joinAsk(ask, key),
       added: (home, install) => this.ctx.waitUntil(
         this.env.HOME.get(this.env.HOME.idFromName(home)).deviceAdded(install, "windows", "Windows PC").catch(() => {}),

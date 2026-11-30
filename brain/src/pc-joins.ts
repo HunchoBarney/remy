@@ -1,7 +1,7 @@
 import type { Accounts } from "./accounts.ts";
 import { fingerprint } from "./approval-keys.ts";
 import type { DeviceKeys } from "./device-keys.ts";
-import { sha256 } from "./homes.ts";
+import { sha256, type PCJoinActivation, type PCJoinGrant } from "./homes.ts";
 import type { JoinAsk } from "./links.ts";
 import type { Sql } from "./memory.ts";
 
@@ -18,7 +18,7 @@ export type JoinState = "pending" | "approved" | "committing" | "bound" | "denie
 export type PCJoinTicket = {
   id: string; code_hash: string; prefix: string; home: string; issuer: string; issuer_key: string;
   expires: number; state: "open" | JoinState; applicant: string | null; applicant_key: string | null;
-  key_hash: string | null; op: string | null; misses: number; grant_started: number;
+  key_hash: string | null; op: string | null; misses: number; authorization: string | null;
 };
 
 export class PCJoins {
@@ -26,20 +26,45 @@ export class PCJoins {
     sql.exec(`CREATE TABLE IF NOT EXISTS pc_join_tickets (
       id TEXT PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, home TEXT NOT NULL, issuer TEXT NOT NULL,
       issuer_key TEXT NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL, applicant TEXT, applicant_key TEXT,
-      key_hash TEXT, op TEXT, misses INTEGER NOT NULL DEFAULT 0, grant_started INTEGER NOT NULL DEFAULT 0, UNIQUE (applicant, op)
+      key_hash TEXT, op TEXT, misses INTEGER NOT NULL DEFAULT 0, authorization TEXT, UNIQUE (applicant, op)
     )`);
     sql.exec("CREATE TABLE IF NOT EXISTS pc_join_ip_misses (ip TEXT PRIMARY KEY, until_at INTEGER NOT NULL, count INTEGER NOT NULL)");
   }
 
   private readonly active = new Set<string>();
+  private readonly keyResets = new Set<string>();
 
   private rows(query: string, ...args: (string | number)[]): PCJoinTicket[] {
     return this.sql.exec(query, ...args).toArray() as unknown as PCJoinTicket[];
   }
 
+  applicantRetired(install: string): boolean {
+    return this.accounts.retired(install) || this.accounts.movedAt(install) !== null || this.accounts.accountRevocation(install).generation > 0;
+  }
+
   eligible(install: string): boolean {
-    return !this.accounts.ownerGrantPending(install) && !this.accounts.hasBound(install) && !this.accounts.retired(install) && !this.accounts.relinkRefusal(install)
-      && !this.accounts.accountRevocation(install).generation && this.devices.key(install) === null;
+    return !this.applicantRetired(install) && !this.accounts.ownerGrantPending(install) && !this.accounts.hasBound(install)
+      && !this.accounts.relinkRefusal(install) && this.devices.key(install) === null;
+  }
+
+  homeRevoked(home: string): boolean {
+    return this.accounts.revoked(home);
+  }
+
+  issuerChanging(issuer: string, home: string): boolean {
+    return this.accounts.deviceRemovalPending(issuer) || this.keyResets.has(issuer) || this.accounts.inviteReplacing(home);
+  }
+
+  async resetKey(install: string, fence: () => Promise<boolean>): Promise<boolean> {
+    if (this.keyResets.has(install)) return false;
+    this.keyResets.add(install);
+    try {
+      if (!(await fence())) return false;
+      this.devices.forget([install]);
+      return true;
+    } finally {
+      this.keyResets.delete(install);
+    }
   }
 
   issuerLive(ticket: Pick<PCJoinTicket, "issuer" | "issuer_key" | "home">): boolean {
@@ -51,15 +76,15 @@ export class PCJoins {
   async mint(issuer: string, proven: string, home: string): Promise<{ code: string; expires_at: number } | { error: string }> {
     const account = this.accounts.account(issuer);
     const key = this.devices.key(issuer);
-    if (!account || account.id !== home || !key || key !== proven || !this.issuerLive({ issuer, issuer_key: key, home: account.id })) return { error: "not_allowed" };
+    if (this.issuerChanging(issuer, home) || !account || account.id !== home || !key || key !== proven || !this.issuerLive({ issuer, issuer_key: key, home: account.id })) return { error: "not_allowed" };
     const bytes = crypto.getRandomValues(new Uint8Array(8));
     const plain = [...bytes].map((byte) => ALPHABET[byte % ALPHABET.length]).join("");
     const code = "PC-" + plain.slice(0, 4) + "-" + plain.slice(4);
     const [digest, prefix] = await Promise.all([sha256(code), sha256(plain.slice(0, 3))]);
     const now = Date.now();
-    if (!this.issuerLive({ issuer, issuer_key: key, home: account.id })) return { error: "not_allowed" };
-    this.sql.exec("DELETE FROM pc_join_tickets WHERE expires < ? AND (state <> 'committing' OR grant_started = 0)", now - RETAIN);
-    const busy = this.rows("SELECT * FROM pc_join_tickets WHERE issuer = ? AND ((state = 'committing' AND grant_started = 1) OR (expires > ? AND state IN ('open', 'pending', 'approved', 'committing')))", issuer, now);
+    if (this.issuerChanging(issuer, home) || !this.issuerLive({ issuer, issuer_key: key, home: account.id })) return { error: "not_allowed" };
+    this.sql.exec("DELETE FROM pc_join_tickets WHERE expires < ? AND (state <> 'committing' OR authorization IS NULL)", now - RETAIN);
+    const busy = this.rows("SELECT * FROM pc_join_tickets WHERE issuer = ? AND ((state = 'committing' AND authorization IS NOT NULL) OR (expires > ? AND state IN ('open', 'pending', 'approved', 'committing')))", issuer, now);
     if (busy.length) return { error: "join_pending" };
     if (this.rows("SELECT * FROM pc_join_tickets WHERE prefix = ? AND expires > ?", prefix, now).length) return { error: "unavailable" };
     const expires_at = now + WINDOW;
@@ -89,16 +114,16 @@ export class PCJoins {
       }
       return { error: "invalid_join" };
     }
-    if (!(await authorize(ticket.issuer))) return { error: "unavailable" };
+    if (this.issuerChanging(ticket.issuer, ticket.home) || !(await authorize(ticket.issuer))) return { error: "unavailable" };
     const current = this.get(ticket.id);
     const checkedAt = Date.now();
     const repeated = this.rows("SELECT * FROM pc_join_tickets WHERE applicant = ? AND op = ?", install, op)[0];
     if (repeated) return repeated.applicant_key === key && repeated.code_hash === digest ? { ticket: repeated } : { error: "invalid_join" };
-    if (!current || current.state !== "open" || current.expires <= checkedAt || current.misses >= MAX_MISSES || !this.issuerLive(current) || !this.eligible(install)) {
+    if (!current || current.state !== "open" || current.expires <= checkedAt || current.misses >= MAX_MISSES || !this.issuerLive(current) || this.issuerChanging(current.issuer, current.home) || !this.eligible(install)) {
       return { error: "invalid_join" };
     }
     if (Number(this.sql.exec("SELECT count FROM pc_join_ip_misses WHERE ip = ? AND until_at > ?", ip, checkedAt).toArray()[0]?.count ?? 0) >= IP_MISSES) return { error: "rate_limited" };
-    if (this.rows("SELECT * FROM pc_join_tickets WHERE applicant = ? AND ((state = 'committing' AND grant_started = 1) OR (expires > ? AND state IN ('pending', 'approved', 'committing')))", install, checkedAt).length) return { error: "join_pending" };
+    if (this.rows("SELECT * FROM pc_join_tickets WHERE applicant = ? AND ((state = 'committing' AND authorization IS NOT NULL) OR (expires > ? AND state IN ('pending', 'approved', 'committing')))", install, checkedAt).length) return { error: "join_pending" };
     this.sql.exec("UPDATE pc_join_tickets SET state = 'pending', applicant = ?, applicant_key = ?, key_hash = ?, op = ? WHERE id = ?", install, key, keyHash, op, ticket.id);
     const claimed = { ...ticket, state: "pending" as const, applicant: install, applicant_key: key, key_hash: keyHash, op };
     return { ticket: claimed, ask: this.ask(claimed) };
@@ -118,6 +143,7 @@ export class PCJoins {
   state(ticket: PCJoinTicket, now = Date.now()): JoinState {
     if (ticket.state === "open") return "expired";
     if (["denied", "cancelled", "expired", "revoked", "bound"].includes(ticket.state)) return ticket.state;
+    if (ticket.state === "committing" && ticket.authorization) return "committing";
     if (ticket.expires <= now) return "expired";
     return this.issuerLive(ticket) ? ticket.state : "revoked";
   }
@@ -133,27 +159,37 @@ export class PCJoins {
 
   asks(issuer: string, key: string): JoinAsk[] {
     return this.rows("SELECT * FROM pc_join_tickets WHERE issuer = ? AND state = 'pending' AND expires > ?", issuer, Date.now())
-      .filter((ticket) => ticket.issuer_key === key && this.issuerLive(ticket)).map((ticket) => this.ask(ticket));
+      .filter((ticket) => ticket.issuer_key === key && !this.issuerChanging(issuer, ticket.home) && this.issuerLive(ticket)).map((ticket) => this.ask(ticket));
   }
 
   decide(ticket: PCJoinTicket, issuer: string, shown: string, allow: boolean): JoinState | null {
-    if (ticket.issuer !== issuer || !ticket.key_hash || fingerprint(ticket.key_hash) !== shown || this.state(ticket) !== "pending") return null;
+    if (ticket.issuer !== issuer || this.issuerChanging(issuer, ticket.home) || !ticket.key_hash || fingerprint(ticket.key_hash) !== shown || this.state(ticket) !== "pending") return null;
     const next = allow ? "approved" : "denied";
     return this.change(ticket.id, "pending", next) ? next : null;
   }
 
   startCommit(ticket: PCJoinTicket): boolean {
     return !!ticket.applicant && this.state(ticket) === "approved" && this.eligible(ticket.applicant)
-      && this.change(ticket.id, "approved", "committing");
+      && !this.issuerChanging(ticket.issuer, ticket.home) && this.change(ticket.id, "approved", "committing");
   }
 
-  markGrant(id: string): void {
-    this.sql.exec("UPDATE pc_join_tickets SET grant_started = 1 WHERE id = ? AND state = 'committing'", id);
+  authorize(ticket: PCJoinTicket, grant: PCJoinGrant): PCJoinActivation | null {
+    const { applicant } = ticket;
+    if (!applicant || this.keyResets.has(applicant) || !this.eligible(applicant) || this.issuerChanging(ticket.issuer, ticket.home) || this.state(ticket) !== "committing") return null;
+    const input = { join: ticket.id, applicant, issuer: ticket.issuer, home: ticket.home, expires: ticket.expires, grant };
+    const authorized = this.sql.exec("UPDATE pc_join_tickets SET authorization = ? WHERE id = ? AND state = 'committing' AND authorization IS NULL RETURNING id",
+      JSON.stringify(input), ticket.id).toArray().length > 0;
+    return authorized ? input : null;
+  }
+
+  authorization(ticket: PCJoinTicket): PCJoinActivation | null {
+    return ticket.authorization ? JSON.parse(ticket.authorization) as PCJoinActivation : null;
   }
 
   finish(ticket: PCJoinTicket): boolean {
     const { applicant, applicant_key } = ticket;
-    if (!applicant || !applicant_key || !this.eligible(applicant) || this.state(ticket) !== "committing") return false;
+    if (ticket.state !== "committing" || !ticket.authorization || !applicant || !applicant_key ||
+        this.accounts.revoked(ticket.home) || !this.eligible(applicant)) return false;
     if (!this.devices.register(applicant, applicant_key)) return false;
     this.accounts.join(applicant, ticket.home, "windows");
     return this.change(ticket.id, "committing", "bound");
@@ -176,7 +212,12 @@ export class PCJoins {
     return this.rows("SELECT * FROM pc_join_tickets WHERE state = 'committing'");
   }
 
+  activating(home: string): string[] {
+    return this.rows("SELECT * FROM pc_join_tickets WHERE home = ? AND state = 'committing' AND authorization IS NOT NULL", home)
+      .flatMap((ticket) => ticket.applicant ? [ticket.applicant] : []);
+  }
+
   committing(install: string): boolean {
-    return this.rows("SELECT * FROM pc_join_tickets WHERE applicant = ? AND state = 'committing' AND (grant_started = 1 OR expires > ?)", install, Date.now()).length > 0;
+    return this.rows("SELECT * FROM pc_join_tickets WHERE applicant = ? AND state = 'committing' AND (authorization IS NOT NULL OR expires > ?)", install, Date.now()).length > 0;
   }
 }

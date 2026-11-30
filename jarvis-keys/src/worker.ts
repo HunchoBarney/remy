@@ -3,8 +3,8 @@ import { createInstallAdmin, type InstallRef, type InstallTier, type MemberPlan 
 import { type AlertDelivery, createApp, type CrashStore, type MeteredSession, type RateLimiter } from "./app.ts";
 import { type BillingAccountClient, billingUnavailable, createBillingAccount, createBillingRoutes, stripeClient, stripeWebhook } from "./billing.ts";
 import { loadBetaFallbackUntil, loadStripeBilling } from "./billing-state.ts";
-import { type Config, loadConfig, loadPlans } from "./config.ts";
-import { type Alert, Ledger, type LedgerClient, type Sql } from "./ledger.ts";
+import { type Config, configuredPause, loadConfig, loadPlans } from "./config.ts";
+import { type Alert, Ledger, type LedgerClient, type PcJoinCommand, type PcJoinInput, type PcJoinOutcome, type Sql } from "./ledger.ts";
 import { Meter, type MeterState, type SidebandHandlers, type SidebandSocket } from "./meter.ts";
 
 interface Env {
@@ -71,6 +71,10 @@ export class LedgerObject extends DurableObject<Env> {
   usage(now: number) { return this.ledger.usage(now); }
   lookup(input: Parameters<Ledger["lookup"]>[0]) { return this.ledger.lookup(input); }
   checkHostedAccess(input: Parameters<Ledger["checkHostedAccess"]>[0]) { return this.ledger.checkHostedAccess(input); }
+  pcJoin(command: PcJoinCommand, input: PcJoinInput): PcJoinOutcome {
+    const run = () => this.ledger.pcJoin(command, input, Date.now(), configuredPause(this.env.PAUSED));
+    return command === "status" ? run() : this.ctx.storage.transactionSync(run);
+  }
   setTier(input: Parameters<Ledger["setTier"]>[0]) {
     return this.ctx.storage.transactionSync(() => this.ledger.setTier(input));
   }
@@ -272,6 +276,9 @@ export class InstallAdmin extends WorkerEntrypoint<Env> {
   fetch(request: Request) { return createBillingRoutes(billingOf(this.env)).fetch(request); }
   getInstall(install: InstallRef) { return this.#admin().getInstall(install); }
   linkInstall(install: InstallRef, options: { account: string }) { return this.#admin().linkInstall(install, options); }
+  pcJoin(command: PcJoinCommand, input: PcJoinInput): Promise<PcJoinOutcome> {
+    return ledgerOf(this.env).pcJoin(command, input);
+  }
   setTier(install: InstallRef, tier: InstallTier, plan?: MemberPlan, options?: { account?: string; trialEndsAt?: number }) {
     return this.#admin().setTier(install, tier, plan, options);
   }

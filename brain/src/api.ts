@@ -5,8 +5,8 @@ import { type DeviceKeys, sentProof } from "./device-keys.ts";
 import { type OwnerPasskeys, removeMessage, rootChallenge, rootMessage } from "./passkeys.ts";
 import { KIND, type Kind } from "./devices.ts";
 import { type JoinAsk, linkCode, type Links } from "./links.ts";
-import { pcJoin, type PCJoinDeps, type PCJoinOperation } from "./pc-join-api.ts";
-import { ACCOUNT, bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
+import { fencePCJoins, pcJoin, type PCJoinDeps, type PCJoinOperation } from "./pc-join-api.ts";
+import { ACCOUNT, bearer, type InstallAdmin, type InstallRef, type InstallState, type PCJoinGrant, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
 import { isPlan, type Plan } from "./plans.ts";
 import type { Inbox } from "./inbox.ts";
 import { isHome, type RequestStats, type TurnFilter, type TurnRow, type TurnSummary } from "./requests.ts";
@@ -287,8 +287,11 @@ export async function repairInviteDemotions(deps: ApiDeps, home: string, install
   }
 }
 
-export function grantPCJoin(deps: ApiDeps, install: string, home: string): Promise<boolean> {
-  return setTier(deps, install, grantFor(deps, home));
+export function pcJoinGrant(deps: ApiDeps, home: string): PCJoinGrant {
+  if (home === OWNER) return { kind: "owner" };
+  if (deps.billingManaged) return { kind: "billing" };
+  const { plan, trialEndsAt } = grantFor(deps, home);
+  return { kind: "member", ...(plan ? { plan } : {}), ...(trialEndsAt != null ? { trialEndsAt } : {}) };
 }
 
 const revoking = new WeakMap<Accounts, Map<string, Promise<"revoked" | "refused" | "unknown">>>();
@@ -685,6 +688,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     }
     const issued = await deps.accounts.reissue(id, {
       expected,
+      fence: deps.pcJoin ? () => fencePCJoins(deps.pcJoin!, (ticket) => ticket.home === id) : undefined,
       repair: (holders) => repairInviteDemotions(deps, id, holders),
       schedule: deps.retrySignOuts,
       demote: async (holders) => {
@@ -709,7 +713,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
   const revoke = /^\/admin\/accounts\/([^/]+)\/revoke$/.exec(pathname);
   if (method === "POST" && revoke) {
     const id = revoke[1];
-    const intents = deps.accounts.revoke(id);
+    const intents = deps.accounts.revoke(id, Date.now(), deps.pcJoin?.joins.activating(id));
     if (!intents) return error(404, "not_found");
     const installs = [...intents.keys()];
     deps.devices.forget(installs);
@@ -855,7 +859,11 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
   const reset = /^\/admin\/installs\/([^/]+)\/device-key\/reset$/.exec(pathname);
   if (method === "POST" && reset) {
     if (!HASH.test(reset[1])) return error(400, "invalid");
-    deps.devices.forget([reset[1]]);
+    if (deps.pcJoin) {
+      const joins = deps.pcJoin;
+      if (!(await joins.joins.resetKey(reset[1], () => fencePCJoins(joins,
+        (ticket) => ticket.issuer === reset[1] || ticket.applicant === reset[1])))) return error(502, "keys_unavailable");
+    } else deps.devices.forget([reset[1]]);
     await dropApprovals(deps, [reset[1]]);
     const home = deps.accounts.home(reset[1]);
     if (home) await Promise.resolve(deps.reverify?.(home, reset[1])).catch(() => console.error(JSON.stringify({ event: "reverify_failed" })));
@@ -866,9 +874,10 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
   if (method === "POST" && unbind) {
     const install = unbind[1];
     if (!HASH.test(install)) return error(400, "invalid");
-    if (!deps.accounts.home(install)) return error(404, "not_found");
+    const home = deps.accounts.home(install);
+    if (!home || !deps.accounts.startDeviceRemoval(install, home)) return error(404, "not_found");
     if (await revokeAll(deps.admission, [install])) return error(502, "keys_unavailable");
-    const home = deps.accounts.unbind(install)!;
+    deps.accounts.finishDeviceRemoval(install, home);
     deps.devices.forget([install]);
     await dropApprovals(deps, [install]);
     await deps.signOut?.(home);

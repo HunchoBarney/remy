@@ -29,6 +29,7 @@ export const SIGN_OUT_REARM_MS = 24 * HOUR;
 export interface Account { id: string; name?: string }
 interface InviteReceipt { generation: number; hash: string | null }
 interface InviteReplacementChecks {
+  fence?(): Promise<boolean>;
   expected?: number;
   demote(installs: string[]): Promise<boolean>;
   cleanup(installs: string[]): Promise<void>;
@@ -73,6 +74,7 @@ export class Accounts {
     sql.exec("CREATE TABLE IF NOT EXISTS homes (install TEXT PRIMARY KEY, home TEXT NOT NULL, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT, code TEXT NOT NULL UNIQUE, uses INTEGER NOT NULL, revoked_at INTEGER, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS bound_install_history (install TEXT PRIMARY KEY)");
+    sql.exec("CREATE TABLE IF NOT EXISTS device_removals (install TEXT PRIMARY KEY, home TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS sign_ins (account TEXT NOT NULL, install TEXT NOT NULL, PRIMARY KEY (account, install))");
     sql.exec("CREATE TABLE IF NOT EXISTS redeem_tries (install TEXT NOT NULL, hour INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (install, hour))");
     sql.exec("CREATE TABLE IF NOT EXISTS account_state_limits (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, reset_at INTEGER NOT NULL)");
@@ -190,6 +192,21 @@ export class Accounts {
   installs(home?: string): { install: string; home: string; at: number; kind: string | null }[] {
     return this.sql.exec(`SELECT install, home, at, kind FROM homes${home ? " WHERE home = ?" : ""} ORDER BY at DESC, install`, ...(home ? [home] : [])).toArray()
       .map((row) => ({ install: row.install as string, home: row.home as string, at: Number(row.at), kind: (row.kind as string | null | undefined) ?? null }));
+  }
+
+  startDeviceRemoval(install: string, home: string): boolean {
+    if (this.home(install) !== home) return false;
+    this.sql.exec("INSERT OR IGNORE INTO device_removals (install, home) VALUES (?, ?)", install, home);
+    return true;
+  }
+
+  deviceRemovalPending(install: string): boolean {
+    return this.sql.exec("SELECT 1 FROM device_removals WHERE install = ?", install).toArray().length > 0;
+  }
+
+  finishDeviceRemoval(install: string, home: string): void {
+    if (this.home(install) === home) this.unbind(install);
+    this.sql.exec("DELETE FROM device_removals WHERE install = ? AND home = ?", install, home);
   }
 
   /** Takes an install out of its home, the owner's included; the home it was in, or null when it wasn't bound. */
@@ -330,6 +347,10 @@ export class Accounts {
     return this.sql.exec("SELECT 1 FROM invite_demotions LIMIT 1").toArray().length > 0;
   }
 
+  inviteReplacing(home: string): boolean {
+    return this.replacingInvites.has(home);
+  }
+
   reissue(id: string): Promise<{ code: string; account: Account } | null>;
   reissue(id: string, checks: InviteReplacementChecks): Promise<InviteReplacement>;
   async reissue(id: string, checks?: InviteReplacementChecks): Promise<InviteReplacement | { code: string; account: Account } | null> {
@@ -349,6 +370,8 @@ export class Accounts {
       }
       const plain = newCode();
       const [code, hash] = await Promise.all([sha256(plain), sha256(crypto.randomUUID() + crypto.randomUUID())]);
+      if (!this.inviteReceipt(id)) return checks ? { error: "not_found" } : null;
+      if (checks?.fence && !(await checks.fence())) return { error: "keys_unavailable" };
       if (!this.inviteReceipt(id)) return checks ? { error: "not_found" } : null;
       const holders = checks ? this.installs(id).map((row) => row.install) : [];
       if (checks) {
@@ -566,7 +589,7 @@ export class Accounts {
   }
 
   /** Turns the account's code off and signs out its installs, returning the gateway revocations that must settle. */
-  revoke(id: string, now = Date.now()): Map<string, number> | null {
+  revoke(id: string, now = Date.now(), activating: string[] = []): Map<string, number> | null {
     if (!this.sql.exec("SELECT id FROM accounts WHERE id = ?", id).toArray().length) return null;
     const intents = this.sql.exec(`INSERT INTO account_revoke_intents (install, home, generation, pending)
       SELECT s.install, s.account, 1, 1 FROM sign_ins s LEFT JOIN homes h ON h.install = s.install
@@ -575,7 +598,14 @@ export class Accounts {
     this.sql.exec("UPDATE accounts SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?", now, id);
     this.sql.exec("DELETE FROM homes WHERE home = ?", id);
     this.sql.exec("DELETE FROM sign_out_rearms WHERE account = ?", id);
-    return new Map(intents.map((row) => [String(row.install), Number(row.generation)]));
+    const all = new Map(intents.map((row) => [String(row.install), Number(row.generation)]));
+    for (const install of activating) {
+      if (all.has(install)) continue;
+      const row = this.sql.exec(`INSERT INTO account_revoke_intents (install, home, generation, pending) VALUES (?, ?, 1, 1)
+        ON CONFLICT (install, home) DO UPDATE SET generation = generation + 1, pending = 1 RETURNING generation`, install, id).toArray()[0];
+      all.set(install, Number(row.generation));
+    }
+    return all;
   }
 
   /** Every account for the owner, newest first, without codes: whether its current code has been redeemed (`used` of `uses`, 1). */
