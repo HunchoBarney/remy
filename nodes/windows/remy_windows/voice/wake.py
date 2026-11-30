@@ -108,7 +108,7 @@ class Recognizer:
         self._recognizer.Reset()
 
 
-def load_model(directory: Path | None = None):
+def load_model(directory: Path):
     """The pinned model, checked file by file before Vosk sees it."""
     from vosk import Model, SetLogLevel
 

@@ -1,7 +1,7 @@
 """End-to-end voice on a real PC against a staging brain, for testing only.
 The installer doesn't ship tests/, so nothing here is in the shipping CLI.
 
-  uv run python tests/e2e_voice.py --brain wss://<staging>/v1/node --input-wav script.wav \
+  uv run python tests/e2e_voice.py --brain wss://<staging>/v1/node --input-wav script.wav --model-dir <fixture-dir> \
       [--seconds 50] [--playback remy.wav]
 
 --input-wav plays a mono 16-bit WAV into the capture path in place of the
@@ -15,6 +15,7 @@ import argparse
 import logging
 import os
 import sys
+import tempfile
 import threading
 import time
 import wave
@@ -131,12 +132,19 @@ def main() -> int:
     parser.add_argument("--input-wav", required=True, type=Path)
     parser.add_argument("--playback", type=Path, help="keep a WAV of what Remy played")
     parser.add_argument("--seconds", type=float, default=50, help="quit after this long")
+    model_paths = parser.add_mutually_exclusive_group(required=True)
+    model_paths.add_argument("--model-dir", type=Path, help="a separately fetched pinned Vosk model; logs go to a temp folder")
+    model_paths.add_argument("--use-installed-model-and-logs", action="store_true",
+                             help="opt in to Remy's normal model and rotating log paths")
     args = parser.parse_args()
-    logs.setup()
+    log_directory = None if args.use_installed_model_and_logs else Path(tempfile.mkdtemp(prefix="remy-voice-"))
+    logs.setup(directory=log_directory)
+    if log_directory is not None:
+        print(f"Voice harness logs: {log_directory}", file=sys.stderr)
     app = QApplication(sys.argv)
     QTimer.singleShot(int(args.seconds * 1000), app.quit)
     harness = Harness(args.input_wav, args.playback, os.environ.get("REMY_KEYS_URL", KEYS_URL))
-    return run_node(args.brain, args.name, voice=True, voice_test=harness)
+    return run_node(args.brain, args.name, voice=True, voice_test=harness, model_directory=args.model_dir)
 
 
 if __name__ == "__main__":

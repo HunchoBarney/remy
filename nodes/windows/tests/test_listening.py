@@ -100,7 +100,7 @@ def test_installed_app_rereads_the_preference_after_relaunch(qt, user_key, monke
     assert shown == ([] if startup else [True, True])
 
 
-def test_both_controls_stop_live_and_prevent_wake_or_manual_talk(qt, monkeypatch):
+def test_both_controls_stop_live_and_prevent_wake_or_manual_talk(qt, monkeypatch, tmp_path):
     from remy_windows.ui import HomeWindow, QtSurface
     from remy_windows.voice import live, model, run as voice_run, voice, wake
     from remy_windows.voice.audio import AudioEngine
@@ -142,7 +142,11 @@ def test_both_controls_stop_live_and_prevent_wake_or_manual_talk(qt, monkeypatch
     monkeypatch.setattr(voice, "WakeWorker", Worker)
     monkeypatch.setattr(voice, "Voice", Voice)
     monkeypatch.setattr(voice_run, "EchoCanceller", lambda: calls.append("echo"))
-    monkeypatch.setattr(model, "verify", lambda: calls.append("verify"))
+    def verify(directory):
+        assert directory == tmp_path
+        calls.append("verify")
+
+    monkeypatch.setattr(model, "verify", verify)
     monkeypatch.setattr(live, "Broker", lambda *_: calls.append("broker"))
     monkeypatch.setattr(live, "LiveSession", Session)
     monkeypatch.setattr(AudioEngine, "start", lambda self, cancelled=None: calls.append("mic"))
@@ -160,7 +164,7 @@ def test_both_controls_stop_live_and_prevent_wake_or_manual_talk(qt, monkeypatch
         node = SimpleNamespace(on_brain=previous, request=lambda *_: True, asking_calls={})
         saved = []
         indicator = voice_run.start(asyncio.get_running_loop(), node, surface, lambda: None, enabled=False,
-                                    save_enabled=lambda on: saved.append(on) or on)
+                                    save_enabled=lambda on: saved.append(on) or on, model_directory=tmp_path)
         try:
             assert home.listen_for_wake.text() == indicator.toggle.text() == "Listen for Hey Remy"
             indicator.listen.trigger()
@@ -208,7 +212,7 @@ def test_both_controls_stop_live_and_prevent_wake_or_manual_talk(qt, monkeypatch
             await drain()
             assert saved == [True, False, True, False]
 
-            def missing_model():
+            def missing_model(_directory):
                 raise model.ModelError("missing")
 
             monkeypatch.setattr(model, "verify", missing_model)
@@ -255,7 +259,7 @@ def test_failed_speaker_start_closes_the_already_started_mic(monkeypatch):
 
 
 @pytest.mark.parametrize("blocked_at", ["enumeration", "open", "start"])
-def test_off_cancels_inflight_capture_and_waits_for_close(qt, monkeypatch, blocked_at):
+def test_off_cancels_inflight_capture_and_waits_for_close(qt, monkeypatch, blocked_at, tmp_path):
     import sounddevice as sd
 
     from remy_windows.ui import HomeWindow, QtSurface
@@ -292,7 +296,7 @@ def test_off_cancels_inflight_capture_and_waits_for_close(qt, monkeypatch, block
         start=lambda: events.append("speaker_started"), close=lambda **_: None))
     monkeypatch.setattr(voice, "WakeWorker", lambda *_: SimpleNamespace(listen=lambda _: None, stop=lambda: None))
     monkeypatch.setattr(voice_run, "EchoCanceller", lambda: None)
-    monkeypatch.setattr(model, "verify", lambda: None)
+    monkeypatch.setattr(model, "verify", lambda _directory: None)
     monkeypatch.setattr(live, "Broker", lambda *_: None)
 
     loop = asyncio.new_event_loop()
@@ -300,7 +304,7 @@ def test_off_cancels_inflight_capture_and_waits_for_close(qt, monkeypatch, block
     home = HomeWindow("0.1.2", True, None)
     surface = QtSurface(lambda: None, lambda: None, home=home)
     node = SimpleNamespace(on_brain=None, request=lambda *_: True, asking_calls={})
-    indicator = voice_run.start(loop, node, surface, lambda: None)
+    indicator = voice_run.start(loop, node, surface, lambda: None, model_directory=tmp_path)
     thread.start()
     try:
         assert reached.wait(5)

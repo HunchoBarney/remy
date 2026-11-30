@@ -19,6 +19,7 @@ import ctypes
 import logging
 import sys
 import threading
+from pathlib import Path
 
 DEFAULT_NAME = "Karanvir's PC"
 log = logging.getLogger("remy")
@@ -41,7 +42,7 @@ def _time_zone() -> str:
 
 
 def run_node(url: str, name: str, demo: bool = False, wait_for_answer: bool = False, voice: bool = False,
-             voice_test=None) -> int:
+             voice_test=None, *, model_directory: Path | None = None) -> int:
     from PySide6.QtWidgets import QApplication
 
     from . import desktop, devicekey, token
@@ -84,7 +85,7 @@ def run_node(url: str, name: str, demo: bool = False, wait_for_answer: bool = Fa
         from .voice import run as voice_run
 
         holder["voice"] = voice_run.start(loop, node, surface, lambda: token.install_token(register=False),
-                                          voice_test)
+                                          voice_test, model_directory=model_directory)
 
     async def main() -> None:
         runner = asyncio.create_task(node.run_forever())
@@ -169,14 +170,12 @@ def main(argv: list[str] | None = None) -> int:
     relink.add_argument("--yes", action="store_true", help="don't ask first")
     args = parser.parse_args(argv)
 
-    logs.setup()
+    logs.setup(to_file=args.command != "voice-fetch")
     if args.command == "app":
         from .app import run_app
 
         return run_app(_single_instance, _time_zone(), startup=args.startup, update_failed=args.update_failed)
     if args.command == "uninstall-cleanup":
-        from pathlib import Path
-
         from . import maintenance
 
         maintenance.uninstall_cleanup(Path(sys.executable).parent)
@@ -193,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "voice-fetch":
         from .voice import model
 
-        print(f"The wake-word model is ready in {model.fetch()}.")
+        print(f"The wake-word model is ready in {model.fetch(model.model_dir())}.")
         return 0
     if args.command == "fake-demo":
         return run_node("", DEFAULT_NAME, demo=True, wait_for_answer=args.wait_for_answer)
