@@ -4,7 +4,7 @@
 
 ### What's new
 
-- Adds diagnostics for when the wake word doesn't confirm. Remy logs what reached the wake checker without saving audio. This doesn't change when Remy wakes. (KAR-395)
+- Adds diagnostics for when the wake word doesn't confirm. Remy logs what reached the wake checker without saving audio. This doesn't change when Remy wakes. (#325, KAR-395)
 
 ### Known limits
 
