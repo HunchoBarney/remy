@@ -241,7 +241,7 @@ export function weatherNote(forecast: Forecast, timeZone: string, guide = true):
     "Now: " + forecast.now.text.toLowerCase() + ", " + forecast.now.temp + unit + ", feels like " + forecast.now.feels + unit + ", wind " + forecast.now.wind + " " + wind + ", humidity " + forecast.now.humidity + "%" + (sun ? "; " + sun : "") + ".",
     ...(hours.length ? ["Next hours: " + hours.join(", ") + "."] : []),
     ...days,
-    ...(guide ? ["If this forecast answers the question, answer in one short sentence without web_search. Use web_search for somewhere else or when the time requested isn't covered."] : []),
+    ...(guide ? ["If this forecast answers the question, answer in one short sentence without web_search, saying it's according to MET Norway. Use web_search for somewhere else or when the time requested isn't covered."] : []),
   ].join("\n");
 }
 

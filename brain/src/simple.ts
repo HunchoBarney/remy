@@ -47,7 +47,7 @@ export function simpleLane(text: string): Lane | undefined {
 
 const INSTRUCTIONS: Record<Lane, string> = {
   weather: "You are Remy, a voice assistant. Answer the person's weather question from the forecast below in one short, natural spoken sentence, "
-    + "the answer first, with no lists, markdown or links, in the forecast's units. "
+    + "the answer first, then \"according to MET Norway\", with no lists, markdown or links, in the forecast's units. "
     + "If the forecast doesn't answer exactly what they asked (another place, a time it doesn't cover, or something that isn't about this weather), reply with exactly " + HANDOFF + ".",
 };
 

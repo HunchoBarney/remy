@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type AgentInputItem, system, user } from "@openai/agents";
 import { type NodeLink, type NodeResult, Turn } from "../src/agent.ts";
-import { checkedRun, claimsDone, consequentialPress, goal, type Ran, screenWrite, UNCONFIRMED, windowCheck } from "../src/done.ts";
+import { checkedRun, claimsDone, consequentialPress, goal, handsBack, type Ran, screenWrite, UNCONFIRMED, windowCheck } from "../src/done.ts";
 
 /** Node results shaped as cua-driver 0.38.0 reports them (platform-macos click.rs, set_value.rs), with `effect` forwarded from structuredContent. */
 const CLICKED: NodeResult = { ok: true, text: "Pressed AXButton \"Subtitles/closed captions (c)\".", effect: "unverifiable" };
@@ -311,4 +311,39 @@ test("a failed check after a computer-tool click never retries: the click names 
   assert.equal(bodies.length, 1);
   assert.equal(calls.filter((call) => (call.args.action as { type: string }).type === "click").length, 1);
   assert.equal(consequentialPress("computer", { action: { type: "double_click", x: 1, y: 2 } }, "Clicked."), true);
+});
+
+test("a reply that hands him a step his tools could do is sent back once to do it, and kept when it's his alone", async () => {
+  const { node } = mac();
+  const turn = new Turn(node, "renew my car registration");
+  const { client, bodies } = model();
+  const { run, inputs } = agent(turn,
+    { steps: [], reply: "Go to the DMV site and check the fee, then renew there." },
+    { steps: [], reply: "Renewal is $84 according to dmv.ca.gov. Want me to fill in the form? Paying needs your yes." });
+  assert.equal(await checkedRun(turn, run, [user("renew my car registration")], windowCheck(client, "sol", turn, "renew")),
+    "Renewal is $84 according to dmv.ca.gov. Want me to fill in the form? Paying needs your yes.");
+  assert.equal(inputs.length, 2);
+  assert.match(JSON.stringify(inputs[1].at(-1)), /hands the person a step to do himself/);
+  assert.equal(bodies.length, 0);
+});
+
+test("the homework check sends a reply back at most once, and never after a consequential step or on a plain answer", async () => {
+  const { node } = mac();
+  const again = new Turn(node, "open my notes");
+  const twice = agent(again, { steps: [], reply: "Try again in a moment." }, { steps: [], reply: "Turn it on in System Settings, Privacy & Security, Accessibility: only you can allow that." });
+  assert.match(await checkedRun(again, twice.run, [user("open my notes")], windowCheck(model().client, "sol", again, "open")), /only you can allow/);
+  assert.equal(twice.inputs.length, 2);
+
+  const sent = new Turn(node, "yes");
+  sent.consequential = true;
+  const once = agent(sent, { steps: [], reply: "It may not have gone through, so please check it." });
+  await checkedRun(sent, once.run, [user("yes")], windowCheck(model().client, "sol", sent, "yes"));
+  assert.equal(once.inputs.length, 1);
+
+  const plain = new Turn(node, "what's the weather");
+  const answer = agent(plain, { steps: [], reply: "Sunny and 64°F, according to MET Norway." });
+  await checkedRun(plain, answer.run, [user("what's the weather")], windowCheck(model().client, "sol", plain, "weather"));
+  assert.equal(answer.inputs.length, 1);
+  assert.equal(handsBack("Priya asks you to review the deck by Thursday."), false);
+  assert.equal(handsBack("You\u2019ll need to open Settings and turn it on."), true);
 });

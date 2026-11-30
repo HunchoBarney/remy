@@ -1,0 +1,50 @@
+import type { AgentInputItem } from "@openai/agents";
+
+/**
+ * Where a fact Remy states came from on the web: the page, the site's name, and when Remy read it (epoch ms).
+ * Mail cards (KAR-376) carry `{ text, sources: { url }[] }`; a Source is that `{ url }` with the site and date added,
+ * so one renderer shows both. The site comes from the page's own address, never from the model's words, and a spoken
+ * answer names it as "according to <site>".
+ */
+export interface Source { url: string; site: string; checked_at: number }
+
+const MAX_SOURCES = 5;
+
+/** The site as people say it: the page's host without www. */
+export function site(url: string): string {
+  return new URL(url).hostname.replace(/^www\./, "");
+}
+
+/** An https page address without OpenAI's tracking parameter, or undefined for anything else. */
+function page(url: unknown): string | undefined {
+  if (typeof url !== "string") return undefined;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:") return undefined;
+    if (parsed.searchParams.get("utm_source") === "openai") parsed.searchParams.delete("utm_source");
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The pages behind a run's answer: the url_citation annotations on its reply, else the pages its web searches read
+ * (`web_search_call.action.sources`, which the gateway returns only once it allows that include). Pass only this run's new items.
+ */
+export function sourcesOf(items: AgentInputItem[], checkedAt: number): Source[] {
+  const cited: unknown[] = [];
+  const searched: unknown[] = [];
+  for (const item of items as any[]) {
+    if (item?.type === "message" && item.role === "assistant" && Array.isArray(item.content)) {
+      for (const part of item.content) {
+        const annotations = part?.providerData?.annotations ?? part?.annotations;
+        if (Array.isArray(annotations)) for (const note of annotations) if (note?.type === "url_citation") cited.push(note.url ?? note.url_citation?.url);
+      }
+    }
+    const call = item?.type === "hosted_tool_call" ? item.providerData : item;
+    if (call?.type === "web_search_call" && Array.isArray(call.action?.sources)) for (const found of call.action.sources) searched.push(found?.url);
+  }
+  const urls = [...new Set((cited.length ? cited : searched).map(page).filter((url): url is string => Boolean(url)))];
+  return urls.slice(0, MAX_SOURCES).map((url) => ({ url, site: site(url), checked_at: checkedAt }));
+}
