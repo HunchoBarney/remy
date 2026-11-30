@@ -638,11 +638,12 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
   const revoke = /^\/admin\/accounts\/([^/]+)\/revoke$/.exec(pathname);
   if (method === "POST" && revoke) {
     const id = revoke[1];
-    if (!deps.accounts.revoke(id)) return error(404, "not_found");
-    const installs = deps.accounts.strays(id);
+    const intents = deps.accounts.revoke(id);
+    if (!intents) return error(404, "not_found");
+    const installs = [...intents.keys()];
     deps.devices.forget(installs);
     await dropApprovals(deps, installs);
-    const failed = await revokeAll(deps.admission, installs, (install) => deps.accounts.finishAccountRevocation(id, install));
+    const failed = await revokeAll(deps.admission, installs, (install) => deps.accounts.finishAccountRevocation(id, install, intents.get(install)!));
     deps.inbox.forget(id);
     try {
       await (deps.wipe ?? deps.signOut)?.(id);

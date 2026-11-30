@@ -65,7 +65,7 @@ export class Accounts {
     sql.exec("CREATE TABLE IF NOT EXISTS owner_codes (code TEXT PRIMARY KEY, expires INTEGER NOT NULL, install TEXT)");
     sql.exec("CREATE TABLE IF NOT EXISTS relinks (install TEXT PRIMARY KEY, home TEXT NOT NULL, key TEXT NOT NULL, code TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, moved_to TEXT UNIQUE, at INTEGER, finished_at INTEGER)");
     sql.exec("CREATE TABLE IF NOT EXISTS sign_out_rearms (account TEXT PRIMARY KEY, code TEXT NOT NULL, key TEXT NOT NULL, expires INTEGER NOT NULL)");
-    sql.exec("CREATE TABLE IF NOT EXISTS account_revoke_intents (install TEXT NOT NULL, home TEXT NOT NULL, PRIMARY KEY (install, home))");
+    sql.exec("CREATE TABLE IF NOT EXISTS account_revoke_intents (install TEXT NOT NULL, home TEXT NOT NULL, generation INTEGER NOT NULL, pending INTEGER NOT NULL, PRIMARY KEY (install, home))");
     sql.exec("CREATE TABLE IF NOT EXISTS sign_outs (install TEXT PRIMARY KEY, home TEXT NOT NULL, rearm_code TEXT, rearm_key TEXT, left_home INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, finished_at INTEGER)");
     try {
       sql.exec(`ALTER TABLE accounts ADD COLUMN code_install TEXT DEFAULT '${LEGACY}'`);
@@ -443,22 +443,26 @@ export class Accounts {
     return this.sql.exec("SELECT 1 FROM accounts WHERE id = ? AND revoked_at IS NOT NULL", id).toArray().length > 0;
   }
 
-  accountRevoking(install: string): boolean {
-    return this.sql.exec("SELECT 1 FROM account_revoke_intents WHERE install = ? LIMIT 1", install).toArray().length > 0;
+  accountRevocation(install: string): { pending: boolean; generation: number } {
+    const row = this.sql.exec("SELECT MAX(pending) AS pending, SUM(generation) AS generation FROM account_revoke_intents WHERE install = ?", install).toArray()[0];
+    return { pending: row?.pending === 1, generation: Number(row?.generation ?? 0) };
   }
 
-  finishAccountRevocation(home: string, install: string): void {
-    this.sql.exec("DELETE FROM account_revoke_intents WHERE install = ? AND home = ?", install, home);
+  finishAccountRevocation(home: string, install: string, generation: number): void {
+    this.sql.exec("UPDATE account_revoke_intents SET pending = 0 WHERE install = ? AND home = ? AND generation = ?", install, home, generation);
   }
 
-  /** Turns an account's code off and signs out every Mac on it. False when there's no such account. */
-  revoke(id: string, now = Date.now()): boolean {
-    if (!this.sql.exec("SELECT id FROM accounts WHERE id = ?", id).toArray().length) return false;
-    this.sql.exec("INSERT OR IGNORE INTO account_revoke_intents (install, home) SELECT install, home FROM homes WHERE home = ? UNION SELECT s.install, s.account FROM sign_ins s LEFT JOIN homes h ON h.install = s.install WHERE s.account = ? AND h.install IS NULL", id, id);
+  /** Turns the account's code off and signs out its installs, returning the gateway revocations that must settle. */
+  revoke(id: string, now = Date.now()): Map<string, number> | null {
+    if (!this.sql.exec("SELECT id FROM accounts WHERE id = ?", id).toArray().length) return null;
+    const intents = this.sql.exec(`INSERT INTO account_revoke_intents (install, home, generation, pending)
+      SELECT s.install, s.account, 1, 1 FROM sign_ins s LEFT JOIN homes h ON h.install = s.install
+      WHERE s.account = ? AND (h.home = s.account OR h.install IS NULL)
+      ON CONFLICT (install, home) DO UPDATE SET generation = generation + 1, pending = 1 RETURNING install, generation`, id).toArray();
     this.sql.exec("UPDATE accounts SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?", now, id);
     this.sql.exec("DELETE FROM homes WHERE home = ?", id);
     this.sql.exec("DELETE FROM sign_out_rearms WHERE account = ?", id);
-    return true;
+    return new Map(intents.map((row) => [String(row.install), Number(row.generation)]));
   }
 
   /** Every account for the owner, newest first, without codes: whether its current code has been redeemed (`used` of `uses`, 1). */

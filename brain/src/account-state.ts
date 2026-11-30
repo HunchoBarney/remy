@@ -37,6 +37,7 @@ export async function accountState(request: Request, deps: StateDeps, address: (
   }
   const key = deps.devices.key(install);
   const bound = deps.accounts.account(install)?.id;
+  const revoke = deps.accounts.accountRevocation(install);
   const checked = await deps.devices.check(install, "account_state", sentProof(request), false);
   if ("refused" in checked) return json({ error: checked.refused }, 401);
   const [state, admitted] = await Promise.all([
@@ -49,7 +50,9 @@ export async function accountState(request: Request, deps: StateDeps, address: (
   if ((state?.ok && state.revoked) || (deps.accounts.retired(install) && !deps.accounts.signingOut(install))) {
     return json({ state: "revoked" }, 410);
   }
-  if (!state || deps.accounts.signingOut(install) || deps.accounts.pendingRelink(install) || deps.accounts.accountRevoking(install)) return json({ state: "unavailable" }, 503);
+  const current = deps.accounts.accountRevocation(install);
+  if (!state || revoke.pending || current.pending || current.generation !== revoke.generation
+      || deps.accounts.signingOut(install) || deps.accounts.pendingRelink(install)) return json({ state: "unavailable" }, 503);
   if (!state.ok && state.error === "unknown_install" && (admitted === 401 || admitted === 403)) return json({ state: "unknown" }, 401);
   const account = deps.accounts.account(install);
   if (!state.ok || admitted !== 200 || account?.id !== bound) return json({ state: "unavailable" }, 503);

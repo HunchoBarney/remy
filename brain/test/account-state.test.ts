@@ -207,11 +207,25 @@ test("account state stays unavailable during revocation, then reflects an author
   assert.deepEqual(await replies(), [200, { state: "bound" }]);
   const removing = admin(new Request("https://brain/admin/accounts/" + account.id + "/revoke", { method: "POST" }), deps, "binding");
   await revoking.promise;
+  const observing = Promise.withResolvers<void>();
+  const releaseRead = Promise.withResolvers<void>();
+  let overlapping: ReturnType<typeof replies> | undefined;
   try {
     assert.equal(accounts.home(install), null);
     assert.deepEqual(await replies(), [503, { state: "unavailable" }]);
+    deps.admission!.getInstall = async () => {
+      const snapshot = { ...live, revoked };
+      observing.resolve();
+      await releaseRead.promise;
+      return snapshot;
+    };
+    overlapping = replies();
+    await observing.promise;
   } finally { finish.resolve(); }
-  assert.equal((await removing).status, 200);
+  try {
+    assert.equal((await removing).status, 200);
+  } finally { releaseRead.resolve(); }
+  assert.deepEqual(await overlapping, [503, { state: "unavailable" }], "pre-confirmation gateway results cannot cross the cleared fence");
   assert.deepEqual(await replies(), [410, { state: "revoked" }]);
   revoked = false;
   const replacement = await accounts.invite({ name: "New home" });
@@ -219,4 +233,26 @@ test("account state stays unavailable during revocation, then reflects an author
   assert.equal(signedIn.status, 200);
   assert.equal(accounts.home(install), replacement.account.id);
   assert.deepEqual(await replies(), [200, { state: "bound" }]);
+});
+
+test("a read spanning an entire revoke of an already-unbound install cannot report stale unbound", async () => {
+  const { accounts, deps, call } = fixture();
+  const install = await sha256(token(1));
+  const { account } = await accounts.invite({});
+  accounts.join(install, account.id, "mac");
+  accounts.unbind(install);
+  const captured = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  deps.admission!.getInstall = async () => { captured.resolve(); await release.promise; return live; };
+  deps.admission!.revoke = async () => ({ ...live, revoked: true });
+  const reading = call();
+  await captured.promise;
+  try {
+    const revoked = await admin(new Request("https://brain/admin/accounts/" + account.id + "/revoke", { method: "POST" }), deps, "binding");
+    assert.equal(revoked.status, 200);
+    assert.equal(accounts.accountRevocation(install).pending, false);
+  } finally { release.resolve(); }
+  const reply = (await reading)!;
+  assert.equal(reply.status, 503);
+  assert.deepEqual(await reply.json(), { state: "unavailable" });
 });
