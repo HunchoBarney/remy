@@ -255,10 +255,11 @@ enum PhoneSafety {
     /// message and not sent yet, so Return or a tap in the Send corner asks
     /// whatever the screen shows; draftedElsewhere means that draft was typed
     /// in another app, or something was tapped since, so this screen may not be
-    /// its composer. In a composer, Send, Return or the unlabeled Send corner
-    /// leave out a delete or post the chat mentions; payment and sign-in
-    /// wording always counts, since OCR can't tell a chat from a checkout or
-    /// an approval behind it. The status bar (the top 7%) never counts, so
+    /// its composer. In a composer, only a control plainly labeled Send leaves
+    /// out a delete or post the chat mentions: Return or an unlabeled press
+    /// could land on a dialog in front of it, and payment and sign-in wording
+    /// always counts, since OCR can't tell a chat from a checkout or an
+    /// approval behind it. The status bar (the top 7%) never counts, so
     /// the question stays the same from one look to the next.
     static func question(action: String, label: String?, point: CGPoint?, size: CGSize, screen: [PhoneText], app: String?, drafted: Bool = false, draftedElsewhere: Bool = false) -> String? {
         let place = app.map { " in \($0)" } ?? ""
@@ -272,7 +273,7 @@ enum PhoneSafety {
         case "type":
             return approval ? "Type that on your iPhone\(place), on a sign-in approval?" : nil
         case "submit":
-            if let context, !chat { return "Press Return on your iPhone\(place), on a screen showing \(context)?" }
+            if let context { return "Press Return on your iPhone\(place), on a screen showing \(context)?" }
             return composing || drafted ? "Press Return to send what's typed on your iPhone\(place)?" : nil
         default:
             if let label, label.contains(consequential) {
@@ -281,7 +282,7 @@ enum PhoneSafety {
             }
             if approval { return "Tap \(target) on your iPhone\(place), on a sign-in approval?" }
             let corner = point.map { drafted ? sendCorner($0, size: size) : label == nil && composing && $0.y > size.height * 0.75 && $0.x > size.width * 0.6 } ?? false
-            if let context, !(corner && label == nil && chat), label.map({ $0.contains(proceed) }) ?? true {
+            if let context, label.map({ $0.contains(proceed) }) ?? true {
                 return "Tap \(target) on your iPhone\(place), on a screen showing \(context)?"
             }
             return corner ? "Tap what looks like Send on your iPhone\(place)?" : nil

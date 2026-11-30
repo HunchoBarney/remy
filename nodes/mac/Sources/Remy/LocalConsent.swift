@@ -35,6 +35,7 @@ final class LocalConsent {
         var asked: ContinuousClock.Instant
         let by: String?
         let tier: Tier
+        let quiet: Bool
         var yes: (run: String, at: ContinuousClock.Instant)?
     }
     private var open: [String: Ask] = [:]
@@ -53,15 +54,17 @@ final class LocalConsent {
 
     /// Asks `question` before `step`, for run `by`: returns the token for it. The same question about the same step,
     /// asked again while it's open (a replay his yes didn't release, KAR-353), keeps its token, so one action has one question.
-    func ask(_ question: String, step: String, by run: String? = nil, tier: Tier = .spoken) -> String {
+    /// A `quiet` question was found by reading a screen or guessing what a key does, not from a send Remy can name, so it
+    /// keeps main's rule: a spoken yes counts only from a quiet room (KAR-308), and a tap or typed yes always does.
+    func ask(_ question: String, step: String, by run: String? = nil, tier: Tier = .spoken, quiet: Bool = false) -> String {
         let now = now()
         open = open.filter { now - $0.value.asked < Self.questionLifetime }
-        if let (token, _) = open.first(where: { $0.value.question == question && $0.value.step == step && $0.value.tier == tier }) {
+        if let (token, _) = open.first(where: { $0.value.question == question && $0.value.step == step && $0.value.tier == tier && $0.value.quiet == quiet }) {
             open[token]?.asked = now
             return token
         }
         let token = UUID().uuidString
-        open[token] = Ask(question: question, step: step, asked: now, by: run, tier: tier)
+        open[token] = Ask(question: question, step: step, asked: now, by: run, tier: tier, quiet: quiet)
         return token
     }
 
@@ -77,7 +80,7 @@ final class LocalConsent {
     func heard(_ text: String, run: String, spoken: Bool = false, quiet: Bool = true) {
         remember(text, run: run, spoken: spoken, trusted: !spoken || quiet)
         guard Self.isYes(text) else { return repeatsAQuestion(text) ? () : clear() }
-        approve(run: run, tap: false)
+        approve(run: run, tap: false, trusted: !spoken || quiet)
     }
 
     /// Whether `text` is the request an open question came from, said again.
@@ -191,11 +194,15 @@ final class LocalConsent {
 
     /// Only a tap releases a question that takes one; a spoken or typed yes leaves it open for his tap. A spoken yes
     /// that began before the open question was asked answers nothing (JARA-229).
-    private func approve(run: String, tap: Bool) {
+    private func approve(run: String, tap: Bool, trusted: Bool = true) {
         let now = now()
         open = open.filter { now - $0.value.asked < Self.questionLifetime }
         guard open.count == 1, let only = open.keys.first else { return clear() }
         if !tap, open[only]?.tier == .tap { return }
+        if !trusted, open[only]?.quiet == true {
+            if open[only]?.yes?.run == run { open[only]?.yes = nil }
+            return
+        }
         if !tap, let began = openWhenSpoken.last(where: { $0.run == run }), !began.tokens.contains(only) { return }
         open[only]?.yes = (run, now)
     }

@@ -29,7 +29,7 @@ enum Consequence: String, CaseIterable, Sendable {
 
     private static let phrases: [(Consequence, [String])] = [
         (.pay, ["send payment", "send money", "transfer", "pay now", "buy now", "purchase now", "place order", "place your order",
-                "confirm purchase", "checkout", "check out", "purchase", "subscribe", "donate", "pay", "buy"]),
+                "confirm purchase", "checkout", "check out", "purchase", "subscribe", "donate", "send tip", "tip", "pay", "buy"]),
         (.account, ["sign out", "log out", "sign in", "log in", "change password", "remove device", "firewall", "filevault", "two-factor",
                     "two factor", "lockdown mode", "turn off passcode", "change passcode"]),
         (.restart, ["update now", "upgrade now", "restart now", "install and restart", "restart", "shut down"]),

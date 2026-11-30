@@ -421,6 +421,23 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertFalse(consent.spoke("typed-run"))
     }
 
+    /// #297 review: a question found by reading a screen or guessing a key's effect keeps main's quiet-room rule, so a yes
+    /// heard over the room leaves it open; a quiet yes, a typed yes or a tap releases it, and a named send is unchanged.
+    func testAQuestionFromAGuessNeedsAQuietYes() {
+        let consent = LocalConsent()
+        let guess = consent.ask("Press Return to send what's typed on your iPhone?", step: "phone_type", quiet: true)
+        consent.heard("yes, send it", run: "noisy-run", spoken: true, quiet: false)
+        XCTAssertFalse(consent.approves(guess, question: "Press Return to send what's typed on your iPhone?", step: "phone_type", run: "noisy-run"))
+        consent.heard("Yeah, I approve", run: "quiet-run", spoken: true, quiet: true)
+        XCTAssertTrue(consent.approves(guess, question: "Press Return to send what's typed on your iPhone?", step: "phone_type", run: "quiet-run"))
+        let again = consent.ask("Press Return to send what's typed on your iPhone?", step: "phone_type", quiet: true)
+        consent.heard("yes", run: "typed-run")
+        XCTAssertTrue(consent.approves(again, question: "Press Return to send what's typed on your iPhone?", step: "phone_type", run: "typed-run"))
+        let named = consent.ask(send, step: step)
+        consent.heard("yes, send it", run: "room-run", spoken: true, quiet: false)
+        XCTAssertTrue(consent.approves(named, question: send, step: step, run: "room-run"), "a send Remy can name still takes his yes anywhere")
+    }
+
     /// Owner, KAR-353: a fuller transcript of the same yes keeps it, quiet room or not, and "Yeah, I approve" is a yes.
     func testAFullerOrNoisyYesKeepsItsApproval() {
         let consent = LocalConsent()
