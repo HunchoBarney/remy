@@ -125,7 +125,7 @@ export function replyCents(model: string, reply: unknown, now = Date.now()): num
 }
 
 /** A budget's answer for one call: its refusal code, or the hold it took and how the call runs. */
-export type Admitted = { refused: string } | { held: number; model?: string; tier?: string };
+export type Admitted = { refused: string } | { held: number; heldAt?: number; model?: string; tier?: string };
 
 /**
  * A home's allowance: asked once before each model call, which it refuses (a refusal code) or lets through with a
@@ -228,6 +228,7 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
     const admitted = await budget?.check(hold);
     if (admitted && "refused" in admitted) return refusal(admitted.refused);
     if (admitted) hold = admitted.held;
+    const heldAt = admitted?.heldAt ?? checkedAt;
     const light = admitted?.model;
     let trial: CacheCall["arm"];
     if (parsed) {
@@ -301,7 +302,7 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
         attempt++;
       }
     } finally {
-      budget?.charge(cost, hold, checkedAt, premium);
+      budget?.charge(cost, hold, heldAt, premium);
     }
   };
   return new OpenAI({ apiKey: install, baseURL: `${env.KEYS_URL}/v1`, fetch: shaped, maxRetries: 0 });

@@ -46,7 +46,7 @@ import { errorClass, isRequestId, type Milestone, recording, RequestStats, type 
 import { REQUEST_RECEIPTS_CAPABILITY, RequestReceipts, isReceiptRun, validReceiptID, type ReceiptOutcome } from "./request-receipts.ts";
 import { checkedRun, goal, windowCheck } from "./done.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
-import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
+import { type Control, control, freeSlot, isHandoff, listed, runLabel, runLimit, type Tier } from "./runs.ts";
 import { builtUndo, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -223,7 +223,8 @@ interface Attachment { device: string; timeZone: string; locationTimeZone?: stri
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
 /** `from`: the connection that asked; `on`: the other devices' connections it has called; `asking`: one of them holds a call while it asks the person for a yes. */
 interface ReceiptWork { abort: AbortController; conn?: string; node?: string; close?: () => void }
-interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true }
+interface RunBudget { handoff: boolean; steps: number }
+interface Run { handoff: boolean; id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
 interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; canDispatch?: () => boolean; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
@@ -278,7 +279,6 @@ const OPEN_WINDOW = new Set<string>([
 /** Window messages that add or take away a home's devices: only a socket that proved its device key, whatever DEVICE_KEYS says (L-1). */
 const KEYED_ALWAYS = new Set<string>(["devices.link", "devices.join.answer", "device.remove", "billing.open"]);
 const attached = (ws: WebSocket) => (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
-/** He hands the request to an agent: the Mac then shows the agent cursor while it works. */
 const HANDOFF = /\bagents?\b|\bin the background\b/i;
 /** Set only by the Worker on a connection it routed: the install token to bill, and the home's name. */
 const BILLING = "x-remy-billing";
@@ -298,7 +298,7 @@ type SavedCleanup = {
   node: string;
   prompt: string;
   action: AppAction;
-  run: { id: string; label: string; slot: number };
+  run: { id: string; label: string; slot: number; budget?: RunBudget };
   confirm: { id: string; at: number; sent: Record<string, unknown> };
   contested: boolean;
 };
@@ -708,9 +708,11 @@ export class Directory extends DurableObject<Env> {
    * Whether and how a home may make another model call (src/spend.ts admit), holding `hold` cents of its day when it
    * may: `fast` when the person is waiting on it, `handoff` when it's an agent's.
    */
-  async spendCheck(home: string, hold = 0, fast = false, handoff = false): Promise<Admit> {
+  async spendCheck(home: string, hold = 0, fast = false, handoff = false): Promise<Admit & { heldAt?: number }> {
     await this.syncBilling(home);
-    return this.spend.admit(home, caps(this.env), hold, { fast, handoff });
+    const heldAt = Date.now();
+    const admit = this.spend.admit(home, caps(this.env), hold, { fast, handoff }, heldAt);
+    return "refused" in admit ? admit : { ...admit, heldAt };
   }
 
   /** The plan an account's home is on (src/plans.ts); null on the beta's caps. */
@@ -1132,26 +1134,25 @@ export class Home extends DurableObject<Env> {
    * runs at Standard. Once a paid home's budget is used, its calls run on the light model (LIGHT_MODEL) and big jobs
    * pause: a handoff's first call is refused, and so is the reply whose steps take the request to TASK_STEPS.
    */
-  private budget(home: string | undefined, run?: { waited: () => boolean; handoff: boolean }): Budget | undefined {
+  private budget(home: string | undefined, run?: { waited: () => boolean; progress: RunBudget }): Budget | undefined {
     if (!home) return undefined;
     const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
-    let steps = 0;
     return {
       check: async (hold) => {
         const fast = Boolean(this.env.SERVICE_TIER) && (run?.waited() ?? false);
         if (home === OWNER) return { held: 0, ...(fast ? { tier: this.env.SERVICE_TIER } : {}) };
-        const admitted = (await directory.spendCheck(home, hold, fast && ACCOUNT.test(home), run?.handoff ?? false)) as Admit;
+        const admitted = (await directory.spendCheck(home, hold, fast && ACCOUNT.test(home), run?.progress.handoff ?? false));
         if ("refused" in admitted) return admitted;
-        return { held: admitted.held, ...(admitted.light ? { model: this.env.LIGHT_MODEL || LIGHT_MODEL } : {}), ...(admitted.tier ? { tier: admitted.tier } : {}) };
+        return { held: admitted.held, heldAt: admitted.heldAt, ...(admitted.light ? { model: this.env.LIGHT_MODEL || LIGHT_MODEL } : {}), ...(admitted.tier ? { tier: admitted.tier } : {}) };
       },
       charge: (cents, hold, checkedAt, premium) => {
         const held = home === OWNER ? 0 : hold;
         if (cents || held) this.ctx.waitUntil(directory.spendCharge(home, cents, held, checkedAt, premium));
       },
-      steps: (asked, light) => {
-        steps += asked;
-        return light && steps >= TASK_STEPS ? "plan_big_job" : undefined;
-      },
+      ...(run ? { steps: (asked: number, light: boolean) => {
+        run.progress.steps += asked;
+        return light && run.progress.steps >= TASK_STEPS ? "plan_big_job" : undefined;
+      } } : {}),
     };
   }
 
@@ -3922,10 +3923,12 @@ export class Home extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "confirm.cleared", id: archive.id, outcome: "refused" }));
       return void await this.say(ws, id, text, via, "Approve that action on a verified device.");
     }
+    let approvedBudget: RunBudget | undefined;
     if (mine && this.pendingConfirm) {
       const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS;
       const outcome = expired ? "expired" : cleanupPending ? approvedCleanup ? "yes" : "no" : !affirmative(text) ? "no" : unkeyed ? "refused" : "yes";
       const answered = this.pendingConfirm.id;
+      if (outcome === "yes") approvedBudget = this.pendingRun?.budget;
       if (this.pendingRun && isReceiptRun(this.pendingRun.id) && !(resuming && outcome === "yes")) this.clearConfirm();
       else if (cleanupPending) this.clearConfirm(resuming);
       else if (expired || this.pendingConfirm.cloud) this.pending = this.pendingToken = this.pendingAction = undefined;
@@ -3951,7 +3954,8 @@ export class Home extends DurableObject<Env> {
     if (work) work.close = link.close;
     turn.openApps = apps;
     turn.resumable = task === undefined;
-    const handoff = HANDOFF.test(text);
+    const progress: RunBudget = { handoff: isHandoff(text), steps: 0, ...approvedBudget };
+    const { handoff } = progress;
     turn.agent = handoff || others.length > 0;
     for (const other of others) other.turn.agent = true;
     if (unkeyed && affirmative(text)) console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", kind: attached(ws).kind ?? "mac" }));
@@ -3964,7 +3968,7 @@ export class Home extends DurableObject<Env> {
       this.pendingAction = undefined;
       this.pendingRun = undefined;
     }
-    const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), ...(approvedCleanup ? { archive: true } : {}) };
+    const run: Run = { id, request: text, ...tag, handoff, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), ...(approvedCleanup ? { archive: true } : {}) };
     this.runs.set(id, run);
     const status = link.status;
     link.status = (now) => {
@@ -4050,9 +4054,9 @@ export class Home extends DurableObject<Env> {
       },
     };
     const plan = await this.plan(attachment.home);
-    const waited = () => !handoff && [...this.runs.values()].filter((other) => !HANDOFF.test(other.request)).at(-1) === run;
+    const waited = () => !handoff && [...this.runs.values()].filter((other) => !other.handoff).at(-1) === run;
     let cents = 0;
-    const budget = this.budget(attachment.home, { waited, handoff });
+    const budget = this.budget(attachment.home, { waited, progress });
     const callBudget: Budget | undefined = budget && {
       ...budget,
       charge: (spent, hold, checkedAt, premium) => {
@@ -4247,7 +4251,7 @@ export class Home extends DurableObject<Env> {
       this.pendingNode = attached(ws).node;
       this.pendingToken = turn.consentToken;
       this.pendingAction = turn.consentAction;
-      const runTag = this.pendingRun = { ...tag, id };
+      const runTag = this.pendingRun = { ...tag, id, budget: progress };
       this.pendingConfirm = confirm;
       const tool = this.pendingAction?.tool ?? "";
       if (!confirm.cloud && attachment.registered === "ios") this.ctx.waitUntil(this.notify({ ...attachment, node: this.pendingNode }, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
