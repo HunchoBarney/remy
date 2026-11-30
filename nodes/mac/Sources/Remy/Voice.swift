@@ -62,7 +62,7 @@ final class Voice {
     var runOnMac: (@MainActor (_ id: String, _ text: String) async -> LocalVoiceResult)?
 
     private let microphone = LiveMicrophone()
-    private let wakeWord = VoskWakeWordDetector()
+    private var wakeWord = VoskWakeWordDetector()
     private let broker: HostedLiveSessions
     private var session: LiveSession?
     struct ArmLifetime {
@@ -106,8 +106,14 @@ final class Voice {
     private let requests = VoiceRequestQueue()
     private var watchdog: Task<Void, Never>?
     private var meter: Task<Void, Never>?
-    /// Uptime of the newest microphone buffer.
-    private let heardAt = OSAllocatedUnfairLock(initialState: ProcessInfo.processInfo.systemUptime)
+    private var wakeCheck: Task<Void, Never>?
+    /// When the newest microphone buffer arrived, and the newest one with any sound in it.
+    private let health = OSAllocatedUnfairLock(initialState: MicHealth(now: ProcessInfo.processInfo.systemUptime))
+    private let level = OSAllocatedUnfairLock(initialState: Double(0))
+    /// The wake engine hasn't looked at a buffer for this long while they arrive: it's stuck.
+    private static let wakeStalledFor: TimeInterval = 20
+    /// After every arm (a launch, an update's relaunch, Listen turned on), how long until the wake check.
+    private static let wakeCheckAfter: TimeInterval = 10
     /// This clock hour's wake-word hits and confirmed wakes.
     private var wakeHour: (start: Date, hits: Int, confirms: Int) = (Date.distantPast, 0, 0)
     /// Wake checks in a row that heard no words at all.
@@ -126,16 +132,8 @@ final class Voice {
 
     func arm(allowSpeechAuthorization: Bool = false) throws {
         guard !armed else { return }
-        let detector = wakeWord
-        let level = OSAllocatedUnfairLock(initialState: Double(0))
-        let heardAt = heardAt
-        heardAt.withLock { $0 = ProcessInfo.processInfo.systemUptime }
-        microphone.onInput = { buffer, time in
-            heardAt.withLock { $0 = ProcessInfo.processInfo.systemUptime }
-            detector.hear(buffer, at: time)
-            let rms = Self.rms(buffer)
-            level.withLock { $0 = rms }
-        }
+        health.withLock { $0 = MicHealth(now: ProcessInfo.processInfo.systemUptime) }
+        hearInput()
         do {
             try microphone.start()
             try listenForWake()
@@ -158,8 +156,12 @@ final class Voice {
                 try? await Task.sleep(for: .milliseconds(150))
                 guard let self else { return }
                 self.closeIfIdle()
-                if self.session == nil, ProcessInfo.processInfo.systemUptime - self.heardAt.withLock({ $0 }) > 3 {
-                    self.recoverMicrophone("no_input")
+                guard self.session == nil else { continue }
+                let now = ProcessInfo.processInfo.systemUptime
+                if let problem = self.health.withLock({ $0.problem(at: now) }) {
+                    self.recoverMicrophone(problem.rawValue, silence: problem == .digitalSilence)
+                } else if now - self.wakeWord.spottedAt > Self.wakeStalledFor {
+                    self.recoverMicrophone("wake_stalled", newEngine: true)
                 }
             }
         }
@@ -167,9 +169,51 @@ final class Voice {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(33))
                 guard let self else { return }
-                self.onLevel?(self.session == nil ? 0 : level.withLock { $0 })
+                self.onLevel?(self.session == nil ? 0 : self.level.withLock { $0 })
             }
         }
+        wakeCheck = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(Self.wakeCheckAfter)) } catch { return }
+            guard let self, self.armLifetime.accepts(generation) else { return }
+            self.checkWake()
+        }
+    }
+
+    /// Every buffer goes to the wake engine, the level meter and the health watch.
+    private func hearInput() {
+        let detector = wakeWord
+        let level = level
+        let health = health
+        microphone.onInput = { buffer, time in
+            let silent = MicHealth.silent(buffer)
+            health.withLock { $0.heard(silent: silent, at: ProcessInfo.processInfo.systemUptime) }
+            detector.hear(buffer, at: time)
+            let rms = Self.rms(buffer)
+            level.withLock { $0 = rms }
+        }
+    }
+
+    /// The wake check after a launch, an update or Listen turned on: the
+    /// engine is looking at buffers with sound in them, on a named route. A
+    /// failing part is restarted by the watchdog; this records the state.
+    private func checkWake() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let mic = health.withLock { $0 }
+        let route = microphone.inputRoute
+        let info = Bundle.main.infoDictionary ?? [:]
+        let fields: [String: Any] = [
+            "version": "\(info["CFBundleShortVersionString"] as? String ?? "?") (\(info["CFBundleVersion"] as? String ?? "?"))",
+            "engine": session != nil || (wakeWord.spottedAt.isFinite && now - wakeWord.spottedAt <= 3),
+            "audio": now - mic.heardAt <= MicHealth.stoppedFor,
+            "sound": now - mic.signalAt <= MicHealth.silentFor,
+            "transport": route?.transport ?? "none",
+            "channels": route?.inputs ?? 0,
+            "fallback": microphone.usesBuiltInFallback,
+            "live": session != nil,
+        ]
+        let line = fields.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+        Self.log.notice("wake_check \(line, privacy: .public)")
+        RequestLog.shared.write("wake_check", fields)
     }
 
     func disarm() {
@@ -177,6 +221,7 @@ final class Voice {
         hearsOnMac = false
         watchdog?.cancel()
         meter?.cancel()
+        wakeCheck?.cancel()
         onMac?.cancel()
         onMac = nil
         wakeWord.stop()
@@ -282,7 +327,7 @@ final class Voice {
         awaitingConfirm = false
         self.session = nil
         sessionReady = false
-        heardAt.withLock { $0 = ProcessInfo.processInfo.systemUptime }
+        health.withLock { $0.restarted(at: ProcessInfo.processInfo.systemUptime) }
         let generation = armLifetime.generation
         Task { [weak self] in
             _ = await session.close()
@@ -479,7 +524,8 @@ final class Voice {
         case .delegation(let delegation):
             lastActivity = now
             working.insert(delegation.id)
-            record(turns.delegated(delegation, at: now))
+            let relayed = microphone.relay.stats
+            record(turns.delegated(delegation, at: now, speechEnded: relayed.spoken > 0 ? now - relayed.quiet : nil))
             onState?(.thinking)
             if let wokeAt { Self.log.notice("live_delegated after=\(self.since(wokeAt), privacy: .public)s") }
             let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
@@ -612,16 +658,28 @@ final class Voice {
         RequestLog.shared.write("turn", turn)
     }
 
-    /// The microphone stopped delivering audio, or delivers audio the wake
-    /// check hears no words in twice in a row: start it over, at most every 30 s.
-    private func recoverMicrophone(_ reason: String) {
+    /// The microphone stopped delivering audio, delivers only exact zeros,
+    /// or delivers audio the wake check hears no words in twice in a row, or
+    /// the wake engine stopped looking at it: start it over, at most every
+    /// 30 s. Zeros from a Bluetooth or other non-built-in mic move Standby
+    /// to the built-in mic until the input changes (KAR-395).
+    private func recoverMicrophone(_ reason: String, silence: Bool = false, newEngine: Bool = false) {
         let now = ProcessInfo.processInfo.systemUptime
         guard armed, session == nil, onMac == nil, now - recoveredAt > 30 else { return }
         recoveredAt = now
         deafChecks = 0
-        Self.log.notice("mic_recover reason=\(reason, privacy: .public)")
-        heardAt.withLock { $0 = now }
+        let fallback = silence && microphone.fallBackToBuiltIn()
+        Self.log.notice("mic_recover reason=\(reason, privacy: .public) fallback=\(fallback, privacy: .public)")
+        RequestLog.shared.write("mic_recover", ["reason": reason, "fallback": fallback])
+        health.withLock { health in
+            if silence { health.recovered(.digitalSilence, at: now) } else { health.restarted(at: now) }
+        }
         microphone.stop()
+        if newEngine {
+            wakeWord.stop()
+            wakeWord = VoskWakeWordDetector()
+            hearInput()
+        }
         do {
             try microphone.start()
             try listenForWake()

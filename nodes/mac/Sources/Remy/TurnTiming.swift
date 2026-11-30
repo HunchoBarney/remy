@@ -41,6 +41,9 @@ struct TurnTiming {
     var firstAudioMs: Int?
     var delegation: LiveDelegation?
     var delegated: TimeInterval?
+    /// When the person's words ended, by the relay's own speech detector, as
+    /// the delegation arrived: the start of the 3 s and 5 s targets (KAR-353).
+    var speechEnded: TimeInterval?
     /// The first request for the delegation went to the brain.
     var requested: TimeInterval?
     /// The brain's reply arrived.
@@ -79,6 +82,9 @@ struct TurnTiming {
         row["request"] = delegation?.id ?? ranOnMac?.id
         spans["delegation_request_ms"] = ms(delegated, requested)
         spans["delegation_reply_ms"] = ms(delegated, replied)
+        spans["speech_delegation_ms"] = ms(speechEnded, delegated)
+        spans["speech_reply_ms"] = ms(speechEnded, replied)
+        spans["speech_answer_ms"] = ms(speechEnded, replySpoken)
         if overlap { row["overlap"] = true }
         if cancelled { row["cancelled"] = true }
         if overlap || cancelled {
@@ -138,13 +144,14 @@ struct TurnLog {
         if turn.replied != nil, turn.replySpoken == nil { turn.replySpoken = now }
     }
 
-    mutating func delegated(_ delegation: LiveDelegation, at now: TimeInterval) -> [String: Any]? {
+    mutating func delegated(_ delegation: LiveDelegation, at now: TimeInterval, speechEnded: TimeInterval? = nil) -> [String: Any]? {
         guard turn.delegation?.id != delegation.id, pending[delegation.id] == nil else { return nil }
         let done = turn.delegation != nil ? end(carrySpeech: true) : nil
         turn.overlap = !pending.isEmpty
         for id in pending.keys { pending[id]?.overlap = true }
         turn.delegation = delegation
         turn.delegated = now
+        turn.speechEnded = speechEnded.map { min($0, now) }
         return done
     }
 
