@@ -2568,7 +2568,8 @@ export class Home extends DurableObject<Env> {
           const { install, macPlace, ipPlace, locationTimeZone } = attached(ws);
           looking = (async () => {
             const place = requestLocation(macPlace, ipPlace, macPlace || ipPlace ? undefined : await this.ctx.storage.get<Place>("placeSet"), locationTimeZone);
-            const value = await errand(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, task, Date.now(), timeZone, place);
+            const { verificationFailed, ...value } = await errand(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, task, Date.now(), timeZone, place);
+            if (verificationFailed) throw new Refusal("I couldn't verify an answer for this task. Try again.");
             if (!value.facts.length && !value.options.length) return value;
             const kept = await this.ctx.storage.get<Record<string, Errand>>("errands") ?? {};
             if (this.wiped) return value;

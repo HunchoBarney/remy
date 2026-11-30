@@ -64,7 +64,7 @@ test("KAR-381: the next step is one of a few kinds with its own label, so the mo
     { kind: "save_note", label: "Save these to a note" });
   assert.equal(await next({ kind: "save_note", form: "", url: "" }, []), undefined, "nothing to save");
   assert.deepEqual(await errand(model({ facts: [fact], options: [], next: { kind: "fill_form", form: "renewal", url: RENEW } }, []) as any, "m", { title: "Renew" }, NOW, TZ),
-    { facts: [], options: [], checked_at: NOW }, "nothing sourced means nothing shown");
+    { facts: [], options: [], checked_at: NOW, verificationFailed: true }, "unverified claims are withheld and marked for retry");
   await assert.rejects(errand({ responses: { create: async () => ({ output_text: "not json", output: [] }) } } as any, "m", { title: "Call mom" }, NOW, TZ), /errand_unanswered/, "a reply not in the asked shape is no answer");
 
   assert.equal(taskRequest(false), "Help me with this task.");
@@ -116,7 +116,8 @@ test("KAR-381: a lookup cut short or not in the asked shape throws, so nothing i
   await assert.rejects(errand(reply({ status: "incomplete", output_text: JSON.stringify({ facts: [], options: [], next: none }), output: [] }) as any,
     "m", { title: "Renew passport" }, NOW, TZ), /errand_unanswered/, "even valid JSON is not an answer when the response is cut short");
   const asked = { last: undefined as any, responses: { create: async (body: any) => (asked.last = body, { status: "completed", output_text: JSON.stringify({ facts: [], options: [], next: none }), output: [] }) } };
-  assert.deepEqual((await errand(asked as any, "m", { title: "Call mom" }, NOW, TZ)).facts, [], "a task the web doesn't answer is still an answer");
+  assert.deepEqual(await errand(asked as any, "m", { title: "Call mom" }, NOW, TZ),
+    { facts: [], options: [], checked_at: NOW }, "a task that doesn't need research stays quiet");
   assert.equal(asked.last.max_output_tokens, 4000, "the whole output cap, since reasoning counts against it");
 });
 
