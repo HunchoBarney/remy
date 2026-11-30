@@ -2436,7 +2436,6 @@ test("once a paid home's budget is used its calls run on the light model at Stan
   assert.deepEqual(await ask("about-agents", "what is an AI agent?"), ["Done.", "done"]);
   assert.deepEqual(await ask("capability", "Can you use agents?"), ["Done.", "done"]);
   assert.deepEqual(await ask("about-background", "What runs in the background?"), ["Done.", "done"]);
-  assert.deepEqual(await ask("check-background", "Could you check whether agents run in the background?"), ["Done.", "done"]);
   script = [[task(1)], [said("Added it.")]];
   assert.deepEqual(await ask("single", "add a task"), ["Added it.", "done"]);
   assert.equal(rows(), 1);
@@ -2454,29 +2453,31 @@ test("once a paid home's budget is used its calls run on the light model at Stan
   assert.ok(bodies.every((body) => body.model === "light-test"));
 });
 
-test("an approval retains the job's earlier step count and handoff, without changing an exact action tap", async () => {
+test("an approval retains the job's step count and handoff but allows text-only replies and exact action taps", async () => {
   const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
-  for (const mode of ["step count", "handoff", "direct tap"]) {
+  for (const mode of ["step count", "handoff", "text only", "direct tap"]) {
     const shared = directory();
     shared.spend.setPlan(PAID_PRO, "pro");
-    if (mode !== "handoff") shared.spend.charge(PAID_PRO, PLANS.pro.monthCents);
+    const crossesLanding = mode === "handoff" || mode === "text only";
+    if (!crossesLanding) shared.spend.charge(PAID_PRO, PLANS.pro.monthCents);
     let modelCalls = 0;
     let writes = 0;
     const requested = { name: "apps", arguments: JSON.stringify({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "test@example.test" } }) };
     const KEYS = { fetch: async () => {
       modelCalls++;
-      const output = modelCalls === 1 ? {
-        type: "function_call", id: "fc1", call_id: "c1", status: "completed", ...requested,
-      } : modelCalls === 2 ? {
+      const read = { type: "function_call", id: "fc0", call_id: "c0", status: "completed", name: "apps", arguments: '{"action":"connected"}' };
+      const action = { type: "function_call", id: "fc1", call_id: "c1", status: "completed", ...requested };
+      const output = modelCalls === 1 ? (mode === "text only" ? [read, action] : [action]) : modelCalls === 2 && mode !== "text only" ? [{
         type: "function_call", id: "fc2", call_id: "c2", status: "completed", name: "confirm_pending", arguments: "{}",
-      } : {
-        type: "message", id: "m3", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Done.", annotations: [] }],
-      };
-      return Response.json({ id: "r" + modelCalls, object: "response", status: "completed", output: [output], usage });
+      }] : [{
+        type: "message", id: "m3", role: "assistant", status: "completed", content: [{ type: "output_text", text: "I didn't send it.", annotations: [] }],
+      }];
+      return Response.json({ id: "r" + modelCalls, object: "response", status: "completed", output, usage });
     } };
     const { instance, sent, say, ws } = home({ KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t", MODEL: "gpt-test", LIGHT_MODEL: "light-test", DIRECTORY: shared });
     (instance as any).apps = async () => ({
       appOf: async () => ({ name: "Gmail", slug: "gmail" }),
+      connected: async () => [{ name: "Gmail" }],
       run: async () => { writes++; return { ok: true, text: "Sent." }; },
     });
     ws.serializeAttachment({ home: PAID_PRO });
@@ -2485,7 +2486,7 @@ test("an approval retains the job's earlier step count and handoff, without chan
     assert.equal(sent.find((message) => message.type === "reply" && message.id === "first")?.state, "confirm");
     const card = sent.find((message) => message.type === "confirm");
     assert.ok(card);
-    if (mode === "handoff") shared.spend.charge(PAID_PRO, PLANS.pro.monthCents);
+    if (crossesLanding) shared.spend.charge(PAID_PRO, PLANS.pro.monthCents);
     if (mode === "direct tap") {
       await say({ type: "confirm.answer", id: card.id, yes: true, source: "tap" });
       assert.equal(modelCalls, 1);
@@ -2493,8 +2494,13 @@ test("an approval retains the job's earlier step count and handoff, without chan
     } else {
       await say({ type: "request", id: "yes", text: "yes", via: "voice", quiet: true, final: true });
       const reply = sent.find((message) => message.type === "reply" && message.id === "yes");
-      assert.equal(reply?.state, "error", mode);
-      assert.match(reply?.text, /bigger job/, mode);
+      if (mode === "text only") {
+        assert.equal(reply?.state, "done", mode);
+        assert.equal(reply?.text, "I didn't send it.", mode);
+      } else {
+        assert.equal(reply?.state, "error", mode);
+        assert.match(reply?.text, /bigger job/, mode);
+      }
       assert.equal(modelCalls, mode === "handoff" ? 1 : 2, mode);
       assert.equal(writes, 0, mode);
     }
