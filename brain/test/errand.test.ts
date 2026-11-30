@@ -33,15 +33,15 @@ test("KAR-381: an errand lookup keeps only facts and options whose page the sear
       { label: "Price", text: "Not a label", url: FEES },
       { label: "What you need", text: "Plate number, last 5 of the VIN, insurance, smog on file", url: RENEW },
     ],
-    options: [{ name: "A", price: "$10", why: "  Cheapest;   crank by hand ", url: FEES }, { name: "B", price: "call", why: "", url: FEES }, { name: "C", price: "$12", why: "", url: RENEW },
-      { name: "D", price: "$9", why: "", url: LATE }, { name: "E", price: "$8", why: "", url: FEES }],
+    options: [{ name: "A", price: "$10", why: "  Cheapest;   crank by hand ", url: FEES }, { name: "B", price: "call", why: "Calls back", url: FEES }, { name: "C", price: "$12", why: "Lightest", url: RENEW },
+      { name: "N", price: "$11", why: "  ", url: RENEW }, { name: "D", price: "$9", why: "Sturdiest", url: LATE }, { name: "E", price: "$8", why: "Fourth", url: FEES }],
     next: { kind: "fill_form", form: "Renewal", url: RENEW },
   }, [RENEW, LATE], [FEES]);
   const found = await errand(fake as any, "m", { title: INJECTION, due: NOW - 86_400_000, due_all_day: true }, NOW, TZ, { city: "Los Angeles", region: "California", country: "US" });
   assert.deepEqual(found.facts.map((fact) => [fact.label, fact.source.url, fact.source.site, fact.source.checked_at]), [
     ["Fee", FEES, "dmv.ca.gov", NOW], ["What you need", RENEW, "dmv.ca.gov", NOW], ["Deadline", LATE, "dmv.ca.gov", NOW],
   ], "a cited page and pages the search only read both count");
-  assert.deepEqual(found.options.map((option) => [option.name, option.why]), [["A", "Cheapest; crank by hand"], ["C", undefined], ["D", undefined]]);
+  assert.deepEqual(found.options.map((option) => [option.name, option.why]), [["A", "Cheapest; crank by hand"], ["C", "Lightest"], ["D", "Sturdiest"]], "a price, a reason and a read page, three at most");
   assert.deepEqual(found.next, { kind: "fill_form", label: "Fill in the renewal form", url: RENEW });
   assert.equal(found.checked_at, NOW);
   assert.deepEqual(fake.last.include, [SEARCH_SOURCES_INCLUDE]);
@@ -60,7 +60,7 @@ test("KAR-381: the next step is one of a few kinds with its own label, so the mo
   assert.equal(await next({ kind: "fill_form", form: "renewal", url: "https://pay-here.example/" }), undefined, "a form page the search never read");
   assert.equal(await next({ kind: "checkout", form: "", url: RENEW }), undefined);
   assert.equal(await next(none), undefined);
-  assert.deepEqual(await next({ kind: "save_note", form: "", url: "" }, [], [{ name: "A", price: "$1", why: "", url: FEES }, { name: "B", price: "$2", why: "", url: RENEW }]),
+  assert.deepEqual(await next({ kind: "save_note", form: "", url: "" }, [], [{ name: "A", price: "$1", why: "Cheapest", url: FEES }, { name: "B", price: "$2", why: "Sturdiest", url: RENEW }]),
     { kind: "save_note", label: "Save these to a note" });
   assert.equal(await next({ kind: "save_note", form: "", url: "" }, []), undefined, "nothing to save");
   assert.deepEqual(await errand(model({ facts: [fact], options: [], next: { kind: "fill_form", form: "renewal", url: RENEW } }, []) as any, "m", { title: "Renew" }, NOW, TZ),

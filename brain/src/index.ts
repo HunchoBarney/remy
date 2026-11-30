@@ -2342,6 +2342,7 @@ export class Home extends DurableObject<Env> {
             const place = requestLocation(macPlace, ipPlace, macPlace || ipPlace ? undefined : await this.ctx.storage.get<Place>("placeSet"), locationTimeZone);
             const value = await errand(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, task, Date.now(), timeZone, place);
             const kept = await this.ctx.storage.get<Record<string, Errand>>("errands") ?? {};
+            if (this.wiped) return value;
             for (const [key, one] of Object.entries(kept)) if (Date.now() - one.checked_at >= ERRAND_KEEP_MS) delete kept[key];
             await this.ctx.storage.put("errands", { ...kept, [task.key]: value });
             return value;
@@ -2356,6 +2357,7 @@ export class Home extends DurableObject<Env> {
         const found = await this.errandFor(task.key);
         const request = taskRequest(message.step === true, found);
         if (!request) return send({ type: "error", id: message.id, error: "That lookup has expired. Open the task again." });
+        send({ type: "ok", id: message.id });
         return void await this.answer(ws, message.id, request, [], "typed", undefined, "", false, undefined, undefined, undefined, taskNote(task, timeZone, found));
       }
       case "suggestion.feedback":

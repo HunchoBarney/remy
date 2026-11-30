@@ -353,7 +353,7 @@ function ErrandAnswer({ found, started, className }: { found: Errand; started: b
             <li key={option.source.url + option.name} className="flex items-center gap-3 py-2.5 first:pt-0">
               <div className="min-w-0 flex-1">
                 <p className="truncate text-body font-medium" title={option.name}>{option.name}</p>
-                {option.why && <p className="text-small text-muted-foreground text-pretty">{option.why}</p>}
+                <p className="text-small text-muted-foreground text-pretty">{option.why}</p>
                 <SourceChips sources={[option.source]} checked={false} className="mt-1.5" />
               </div>
               <span className="shrink-0 text-body tabular">{option.price}</span>

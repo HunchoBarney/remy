@@ -702,6 +702,7 @@ export class MockBrain implements Bridge {
       }
       case "task.help": {
         const step = message.step === true
+        this.emit({ type: "ok", id: message.id }, 40)
         const now = clock()
         this.emit({ type: "turn", turn: { id: message.id, conversation: "c-live", at: now, who: "you", via: "typed", text: !step ? "Help me with this task." : message.task.id === "t12" ? "Save what you looked up for this task to a new note." : "Fill in this task's form on its official page, then stop there. Don't submit, pay, sign or send anything." } }, 60)
         this.emit({ type: "voice", state: "thinking" }, 80)

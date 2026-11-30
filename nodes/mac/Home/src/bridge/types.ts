@@ -55,7 +55,7 @@ export interface CatchupRow { item: string; who: string; ask: string; due_at?: n
 export interface Catchup { summary: string; rows: CatchupRow[] }
 /** What one lookup found when he opened an errand task: each fact or option with the page that states it, and the step Remy can do next. */
 export interface ErrandFact { label: "Fee" | "What you need" | "Deadline" | "Where"; text: string; source: Source }
-export interface ErrandOption { name: string; price: string; why?: string; source: Source }
+export interface ErrandOption { name: string; price: string; why: string; source: Source }
 export interface Errand { facts: ErrandFact[]; options: ErrandOption[]; next?: { kind: "fill_form"; label: string; url: string } | { kind: "save_note"; label: string }; checked_at: number }
 /** A task as its buttons send it: the brain reads its words as data from his list, never as his request. */
 export type TaskRef = Pick<Task, "id" | "title" | "notes" | "due" | "due_all_day">

@@ -3020,6 +3020,7 @@ test("KAR-381: a task's buttons send a reference, so its synced title reaches th
   assert.deepEqual(Object.keys(stored.get("errands") as object), ["t5\n" + TITLE], "the lookup outlives a restart");
 
   await say({ type: "task.help", id: "h1", task, step: true });
+  assert.ok(sent.some((message) => message.type === "ok" && message.id === "h1"), "the window hears the step was taken");
   assert.equal(sent.find((reply) => reply.type === "reply" && reply.id === "h1")?.text, "On it.");
   const input = bodies.at(-1).input as any[];
   assert.deepEqual(input.filter((item) => item.role === "user").map((item) => JSON.stringify(item.content)), [JSON.stringify([{ type: "input_text", text: "Fill in this task's form on its official page, then stop there. Don't submit, pay, sign or send anything." }])]);
@@ -3032,5 +3033,16 @@ test("KAR-381: a task's buttons send a reference, so its synced title reaches th
 
   await say({ type: "task.help", id: "h2", task: { ...task, id: "t9" }, step: true });
   assert.deepEqual(sent.pop(), { type: "error", id: "h2", error: "That lookup has expired. Open the task again." });
+
+  let release = () => {};
+  const held = home({ KEYS: { fetch: async (request: Request) => { await new Promise<void>((done) => { release = done; }); return KEYS.fetch(request); } },
+    KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
+  await held.say({ type: "hello", device: "mac", tools: [] });
+  const looking = held.say({ type: "task.errand", id: "e9", task: { ...task, id: "t9" } });
+  await new Promise((done) => setTimeout(done, 10));
+  (held.instance as any).wiped = true;
+  release();
+  await looking;
+  assert.equal(held.stored.get("errands"), undefined, "a lookup that lands after his account is deleted keeps nothing");
 });
 

@@ -10,7 +10,7 @@ import { untrusted } from "./untrusted.ts";
 export interface ErrandTask { title: string; notes?: string; due?: number; due_all_day?: boolean }
 export const FACTS = ["Fee", "What you need", "Deadline", "Where"] as const;
 export interface ErrandFact { label: (typeof FACTS)[number]; text: string; source: Source }
-export interface ErrandOption { name: string; price: string; why?: string; source: Source }
+export interface ErrandOption { name: string; price: string; why: string; source: Source }
 /** The only next steps a task offers. The button's run is asked for by kind, never by the model's words. */
 export type NextStep = { kind: "fill_form"; label: string; url: string } | { kind: "save_note"; label: string };
 /** Nothing in facts and options means the task isn't one the web answers. */
@@ -72,7 +72,7 @@ export async function errand(client: OpenAI, model: string, task: ErrandTask, no
     const price = clip(option.price, 24);
     const why = clip(option.why, 60);
     const source = sourced(option.url);
-    if (name && /\d/.test(price) && source && options.length < OPTIONS) options.push({ name, price, ...(why ? { why } : {}), source });
+    if (name && /\d/.test(price) && why && source && options.length < OPTIONS) options.push({ name, price, why, source });
   }
   const form = clip(parsed.next?.form, 30).toLowerCase();
   const formPage = sourced(parsed.next?.url);
