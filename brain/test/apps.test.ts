@@ -47,6 +47,7 @@ test("KAR-353: plain calendar and task creates skip approval but invites, deleti
     assert.equal(asksFirst(tool, { summary: "Lunch" }), false, tool);
   }
   assert.equal(asksFirst("GOOGLECALENDAR_CREATE_EVENT", { attendees: [{ email: "sam@example.test" }] }), true);
+  assert.equal(asksFirst("GOOGLECALENDAR_CREATE_EVENT", { summary: "Lunch", attendees: [] }), false);
   assert.equal(asksFirst("OUTLOOK_CALENDAR_CREATE_EVENT", { event: { attendees: ["sam@example.test"] } }), true);
   assert.equal(asksFirst("OUTLOOK_CALENDAR_CREATE_EVENT", { sendNotifications: true }), true);
   assert.equal(asksFirst("GOOGLECALENDAR_DELETE_EVENT"), true);

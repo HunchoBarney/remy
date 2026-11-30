@@ -50,7 +50,7 @@ import { checkedRun, goal, screenWrite, windowCheck } from "./done.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, isHandoff, listed, runLabel, runLimit, type Tier } from "./runs.ts";
-import { type Bulk, builtUndo, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
+import { type Bulk, type BulkStep, builtUndo, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
 import { archiveReply, archiveResult, type InboxScope, isCleanup, KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
@@ -141,20 +141,6 @@ const trustedSpeech = (message: { quiet?: unknown; final?: unknown }) => message
 const LEGACY_SCREEN_SEND = /^(?:Pressing|Dropping that on) “[^”\r\n]+” sends this to other people\. Send it\? Say “yes, send it”, or “not yet”\.$/u;
 const LEGACY_KEY_SEND = /^That key in (?:“[^”\r\n]+”|this field) could submit it, and “(?:Send|Send message)” is right there\. Do you want me to press it\? Say “yes”, or “not yet”\.$/u;
 const isUndo = (action: AppAction | undefined) => action?.tool === REMY_UNDO || action?.tool === REMY_BULK_UNDO;
-const tapOnly = (action: AppAction | undefined, tier?: NodeResult["consent_tier"], question = ""): boolean => {
-  if (!action) return false;
-  if (action.tool === REMY_MAC) {
-    if (tier !== undefined) return tier === "tap";
-    const { tool, args } = action.arguments as { tool: string; args: Record<string, unknown> };
-    return !(tool === "messages_send" || tool === "mail_send" || (screenWrite(tool, args)
-      && (LEGACY_SCREEN_SEND.test(question) || (tool === "press_key" && /^(?:return|enter)$/i.test(String(args.key ?? "")) && LEGACY_KEY_SEND.test(question)))));
-  }
-  if (isUndo(action) || isCleanup(action)) return false;
-  if (action.tool !== REMY_BULK) return tapEffect(action.tool, action.arguments);
-  const bulk = action.arguments as unknown as Bulk;
-  for (const args of bulkArguments(bulk)) if (tapEffect(bulk.tool, args)) return true;
-  return false;
-};
 const remoteText = (value: unknown, limit: number) => typeof value === "string"
   ? [...value.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim()].slice(0, limit).join("")
   : "";
@@ -2280,8 +2266,8 @@ export class Home extends DurableObject<Env> {
             return send({ type: "confirm.cleared", id: message.id, outcome });
           }
         }
-        if (!cloud && message.source === "spoken" && (isUndo(action) || isCleanup(action) || tapOnly(action, pending.mac?.tier, this.pending)
-          || message.final !== true || (action?.tool === REMY_MAC && pending.mac?.tier === undefined && !trustedSpeech(message)))) {
+        if (!cloud && message.source === "spoken" && (isCleanup(action) || this.tapOnly(action, pending.mac?.tier, this.pending)
+          || message.final !== true || ((isUndo(action) || (action?.tool === REMY_MAC && pending.mac?.tier === undefined)) && !trustedSpeech(message)))) {
           return send({ type: "error", id: message.id, error: "tap_required" });
         }
         if (action && action.tool !== REMY_MAC && !this.mayApprove(ws)) {
@@ -2798,6 +2784,29 @@ export class Home extends DurableObject<Env> {
     this.forgetCleanup();
     this.pending = this.pendingToken = this.pendingAction = this.pendingRun = this.pendingConfirm = undefined;
     this.pendingContested = false;
+  }
+
+  private tapOnly(action: AppAction | undefined, tier?: NodeResult["consent_tier"], question = ""): boolean {
+    if (!action) return false;
+    if (action.tool === REMY_MAC) {
+      if (tier !== undefined) return tier === "tap";
+      const { tool, args } = action.arguments as { tool: string; args: Record<string, unknown> };
+      return !(tool === "messages_send" || tool === "mail_send" || (screenWrite(tool, args)
+        && (LEGACY_SCREEN_SEND.test(question) || (tool === "press_key" && /^(?:return|enter)$/i.test(String(args.key ?? "")) && LEGACY_KEY_SEND.test(question)))));
+    }
+    if (isCleanup(action)) return false;
+    let steps: BulkStep[];
+    if (isUndo(action)) {
+      const undo = action.tool === REMY_UNDO ? this.undos.peek(String(action.arguments.receipt ?? "")) : action;
+      if (!undo || !builtUndo(undo) || !Array.isArray(undo.arguments.steps)) return true;
+      steps = undo.arguments.steps as BulkStep[];
+    } else if (action.tool === REMY_BULK) {
+      steps = [action.arguments as unknown as Bulk];
+    } else {
+      return tapEffect(action.tool, action.arguments);
+    }
+    for (const step of steps) for (const args of bulkArguments(step)) if (tapEffect(step.tool, args)) return true;
+    return false;
   }
 
   /** Asks the person before a delete, with the same confirm a run that stops for consent sends. */
@@ -4025,7 +4034,7 @@ export class Home extends DurableObject<Env> {
       if (pending.busy || (mac.reminded && !speechFinal)) {
         return "It's still waiting for your approval.";
       }
-      if (tapOnly(this.pendingAction, mac.tier, this.pending)) return mac.reminded ? "It's still waiting for your approval." : mac.reminder;
+      if (this.tapOnly(this.pendingAction, mac.tier, this.pending)) return mac.reminded ? "It's still waiting for your approval." : mac.reminder;
       if (via === "voice" && (!speechFinal || (mac.tier === undefined && !speechTrusted))) return mac.reminder;
     };
     const archive = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
@@ -4047,8 +4056,8 @@ export class Home extends DurableObject<Env> {
       const action = this.pendingAction;
       if (action?.tool === REMY_MAC) return false;
       if (!action) return via === "voice";
-      if (!archive && tapOnly(action)) return true;
-      return via !== "typed" && (via !== "voice" || !speechFinal || isUndo(action) || (!!archive && !speechTrusted));
+      if (!archive && this.tapOnly(action)) return true;
+      return via !== "typed" && (via !== "voice" || !speechFinal || ((!!archive || isUndo(action)) && !speechTrusted));
     };
     const held = owned.filter((run) => run.asking);
     if (held.length && !confirmId && (affirmative(text) || archiveAnswer === "yes" || /^\s*(?:no|nope|don't|do not|cancel|never mind)[\s.!]*$/i.test(text))) {

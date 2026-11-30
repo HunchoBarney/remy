@@ -161,14 +161,14 @@ export const bulkAction = (bulk: Bulk): AppAction => ({ tool: REMY_BULK, argumen
 const idsOf = (value: unknown): Id[] => (Array.isArray(value)
   ? value.filter((id): id is Id => (typeof id === "string" && id.length > 0) || (typeof id === "number" && Number.isFinite(id))) : []);
 
-const bulkParts = (bulk: Bulk) => bulk.groups?.length
+const bulkParts = (bulk: BulkStep & Pick<Bulk, "groups">) => bulk.groups?.length
   ? bulk.groups.map((group) => ({ args: { ...bulk.args, ...group.args }, ids: idsOf(group.ids) }))
   : [{ args: bulk.args, ids: idsOf(bulk.ids) }];
 const batchSize = (step: BulkStep) => Math.max(1, Math.floor(step.batch ?? 1));
 const batchArgs = (idsArg: string, args: Record<string, unknown> | undefined, size: number, batch: Id[]) =>
   ({ ...args, [idsArg]: size === 1 ? batch[0] : batch });
 
-export function* bulkArguments(bulk: Bulk): IterableIterator<Record<string, unknown>> {
+export function* bulkArguments(bulk: BulkStep & Pick<Bulk, "groups">): IterableIterator<Record<string, unknown>> {
   const size = batchSize(bulk);
   for (const { args, ids } of bulkParts(bulk)) {
     for (let at = 0; at < ids.length; at += size) yield batchArgs(bulk.idsArg, args, size, ids.slice(at, at + size));

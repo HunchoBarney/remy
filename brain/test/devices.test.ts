@@ -3,6 +3,8 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
 import { ApprovalKeys, actionHash } from "../src/approval-keys.ts";
+import { REMY_UNDO, runBulk } from "../src/bulk.ts";
+import { Undos } from "../src/calendar.ts";
 import { DeviceKeys } from "../src/device-keys.ts";
 import { pays, remoteConfirm, remoteYes, tapEffect, type RemoteFields, type RemoteStep } from "../src/remote-approval.ts";
 import { RemoteUsage } from "../src/remote-usage.ts";
@@ -765,6 +767,61 @@ for (const [tool, roleMention] of [
   }
 });
 
+for (const tool of ["GOOGLECALENDAR_PATCH_EVENT", "GOOGLECALENDAR_UPDATE_EVENT"]) {
+  for (const attendees of [[], ["kept@example.test"]]) {
+    test(`KAR-353: ${tool} with a ${attendees.length ? "shorter" : "blank"} guest list writes only after a tap`, async () => {
+      const toolkit = { slug: "googlecalendar", name: "Google Calendar" };
+      const args = { calendar_id: "primary", event_id: "fixture-event", attendees, send_updates: "none" };
+      const originalGuests = ["kept@example.test", "removed@example.test"];
+      let guests = originalGuests;
+      const executed: unknown[] = [];
+      const original = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith("/tool_router/session")) return Response.json({ session_id: "fixture-session" }, { status: 201 });
+        if (path.includes("/toolkits")) return Response.json({ items: [{ ...toolkit, connected_account: { id: "fixture-connection" } }] });
+        if (path.endsWith(`/tools/${tool}`)) return Response.json({ toolkit });
+        if (path.endsWith("/execute")) {
+          const body = JSON.parse(String(init?.body));
+          if (body.tool_slug === "GOOGLECALENDAR_LIST_CALENDARS") return Response.json({ result_type: "completed", data: { items: [] } });
+          assert.equal(body.tool_slug, tool);
+          executed.push(body);
+          guests = body.arguments.attendees;
+          return Response.json({ result_type: "completed", data: { id: args.event_id } });
+        }
+        assert.fail(`unexpected test fetch: ${path}`);
+      };
+      try {
+        const { tell, settled, connect, directory } = home((body) => outputs(body).has("calendar") ? [say("Updated.")]
+          : [call("calendar", "apps", { action: "run", tool, arguments: args })], { COMPOSIO_API_KEY: "test-composio" });
+        directory.callsTake = async () => ({ granted: 30 });
+        const mac = await connect("calendar-mac", { device: MAC }, 1);
+        mac.serializeAttachment({ ...mac.deserializeAttachment(), keyed: true });
+        await tell(mac, { type: "request", id: "calendar", text: "Remove guests from the fixture event", via: "typed" });
+        await settled();
+        assert.deepEqual(executed, []);
+        const card = mac.sent.find((message) => message.type === "confirm");
+        assert.ok(card);
+        await tell(mac, { type: "request", id: "calendar-yes", text: "yes", via: "voice", quiet: true, final: true });
+        await settled();
+        await tell(mac, { type: "request", id: "calendar-typed-yes", text: "yes", via: "typed" });
+        await settled();
+        await tell(mac, { type: "confirm.answer", id: card.id, yes: true, source: "spoken", quiet: true, final: true });
+        await settled();
+        assert.equal(mac.sent.findLast((message) => message.type === "error")?.error, "tap_required");
+        assert.deepEqual(executed, []);
+        assert.deepEqual(guests, originalGuests);
+        await tell(mac, { type: "confirm.answer", id: card.id, yes: true, source: "tap" });
+        await settled();
+        assert.deepEqual(executed, [{ tool_slug: tool, arguments: args }]);
+        assert.deepEqual(guests, attendees);
+      } finally {
+        globalThis.fetch = original;
+      }
+    });
+  }
+}
+
 test("KAR-353: protected effect names require a tap at whole underscore boundaries", () => {
   const protectedEffects = [
     "REVOKE", "GRANT", "ERASE", "DESTROY", "PURGE", "WIPE", "EMPTY", "UNINSTALL", "DEACTIVATE", "DISABLE", "TERMINATE",
@@ -781,14 +838,24 @@ test("KAR-353: protected effect names require a tap at whole underscore boundari
 });
 
 test("KAR-353: pay, cloud deletion, role assignment, account changes and grouped cancellation don't take a spoken yes", async () => {
-  const { instance, tell, settled, connect, bodies } = home(() => [say("No action.")]);
+  const { instance, tell, settled, connect, bodies, ctx } = home(() => [say("No action.")]);
   const mac = await connect("mac-1", { device: MAC }, 1);
+  const { restore } = await runBulk(async () => ({}), {
+    app: "linear", tool: "LINEAR_UPDATE_ISSUE", idsArg: "issue_id", batch: 1, ids: ["one"], noun: "issues", verb: "updated",
+    undo: [
+      { tool: "LINEAR_UPDATE_ISSUE", idsArg: "issue_id", args: { state_id: "active" } },
+      { tool: "LINEAR_UPDATE_ISSUE", idsArg: "issue_id", args: { operation: "revoke" } },
+    ],
+  });
+  assert.ok(restore);
+  new Undos(ctx.storage.sql).keep("protected-undo", restore);
   for (const action of [
     { tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: {} },
     { tool: "STRIPE_CREATE_PAYMENT_INTENT", arguments: {} },
     { tool: "FIXTURE_UPDATE", arguments: { effect: "charge_card" } },
     { tool: "SLACK_UPDATE_ACCOUNT", arguments: {} },
     { tool: "DISCORDBOT_MODIFY_GUILD_MEMBER", arguments: { member: { roles: ["fixture-admin-role"] } } },
+    { tool: REMY_UNDO, arguments: { receipt: "protected-undo" } },
     { tool: "REMY_BULK", arguments: { tool: "LINEAR_UPDATE_ISSUE", ids: ["one", "two"], groups: [
       { ids: ["one"], args: { state_id: "active" } }, { ids: ["two"], args: { state_id: "team_canceled" } },
     ] } },
@@ -799,7 +866,7 @@ test("KAR-353: pay, cloud deletion, role assignment, account changes and grouped
       pending: "Approve this change?", pendingNode: mac.deserializeAttachment().node,
       pendingAction: action, pendingConfirm: card,
     });
-    await tell(mac, { type: "request", id: `yes-${tool}`, text: "I approve", via: "voice", quiet: false, final: true });
+    await tell(mac, { type: "request", id: `yes-${tool}`, text: "I approve", via: "voice", quiet: true, final: true });
     await settled();
     await tell(mac, { type: "confirm.answer", id: card.id, yes: true, source: "spoken", quiet: true, final: true });
     assert.equal(mac.sent.findLast((message) => message.type === "error")?.error, "tap_required");

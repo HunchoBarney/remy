@@ -126,6 +126,7 @@ const protectedEffect = (name: string) => TAP_EFFECT.test(name) || PAY_TOOL.test
 export function tapEffect(tool: string, args: Record<string, unknown>): boolean {
   const name = slug(tool);
   if (protectedEffect(name) || MONEY_TOOLKIT.test(name) || CLOUD_TOOLKIT.test(name)) return true;
+  const replacesGuests = /^GOOGLECALENDAR_(PATCH|UPDATE)_EVENT$/i.test(name);
   const nested = [args];
   while (nested.length) {
     const fields = nested.pop()!;
@@ -133,7 +134,7 @@ export function tapEffect(tool: string, args: Record<string, unknown>): boolean 
       if (value == null || value === false) continue;
       const field = slug(key);
       if (fields === args && name === "DISCORDBOT_CREATE_MESSAGE" && field.toLowerCase() === "allowed_mentions") continue;
-      if (TAP_FIELD.test(field) || (EFFECT_FIELD.test(field)
+      if ((replacesGuests && /^attendees$/i.test(field) && Array.isArray(value)) || TAP_FIELD.test(field) || (EFFECT_FIELD.test(field)
         && (Array.isArray(value) ? value : [value]).some((item) => typeof item === "string" && protectedEffect(slug(item))))) return true;
       if (typeof value === "object") nested.push(value as Record<string, unknown>);
     }
