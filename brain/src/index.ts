@@ -138,24 +138,10 @@ type RemoteHold = {
 type CloudHold = { step: RemoteStep & RemoteFields; requester: WebSocket; run: string };
 
 const trustedSpeech = (message: { quiet?: unknown; final?: unknown }) => message.quiet === true && message.final === true;
-const LEGACY_SCREEN_SEND = /^(?:Pressing|Dropping that on) “[^”\r\n]+” sends this to other people\. Send it\? Say “yes, send it”, or “not yet”\.$/u;
-const LEGACY_KEY_SEND = /^That key in (?:“[^”\r\n]+”|this field) could submit it, and “(?:Send|Send message)” is right there\. Do you want me to press it\? Say “yes”, or “not yet”\.$/u;
-const LEGACY_QUESTION_NAME = String.raw`[^,"'“”‘’«»?\r\n\u2028\u2029]+`;
-const LEGACY_PHONE_PLACE = String.raw`(?: in ${LEGACY_QUESTION_NAME})?`;
-const LEGACY_PHONE_SEND = new RegExp(String.raw`^Tap “(?:Send(?: Message| Email)?|Reply|Post|Publish|Tweet)” on your iPhone${LEGACY_PHONE_PLACE}(?:, on a screen showing a post)?\?$`, "iu");
-const LEGACY_PHONE_RETURN = new RegExp(String.raw`^Press Return(?: to send what's typed on your iPhone${LEGACY_PHONE_PLACE}| on your iPhone${LEGACY_PHONE_PLACE}, on a screen showing a post)\?$`, "u");
-const LEGACY_CALENDAR_MOVE = new RegExp(String.raw`^Move “${LEGACY_QUESTION_NAME}” to [^?"“”\r\n\u2028\u2029]+\? Its (?:1 guest|(?:[2-9]|[1-9]\d+) guests) will get an update\.$`, "u");
-const LEGACY_SCREEN_CALL = /^(?:Pressing|Dropping that on) “(?:Call|FaceTime|Start Video|Join Call)” starts a call\. Call now\? Say “yes, call”, or “not yet”\.$/iu;
-const LEGACY_QUIT = new RegExp(String.raw`^Quit ${LEGACY_QUESTION_NAME}\?$`, "u");
-const LEGACY_MAC_QUESTIONS: ReadonlyArray<readonly [RegExp, (tool: string, args: Record<string, unknown>) => boolean]> = [
-  [LEGACY_SCREEN_SEND, screenWrite],
-  [LEGACY_KEY_SEND, (tool, args) => tool === "press_key" && /^(?:return|enter)$/i.test(String(args.key ?? ""))],
-  [LEGACY_PHONE_SEND, (tool, args) => tool === "phone_tap" && args.long !== true],
-  [LEGACY_PHONE_RETURN, (tool, args) => tool === "phone_type" && args.submit === true],
-  [LEGACY_CALENDAR_MOVE, (tool) => tool === "move_event"],
-  [LEGACY_SCREEN_CALL, screenWrite],
-  [LEGACY_QUIT, (tool, args) => tool === "window" && args.action === "quit_app"],
-];
+const LEGACY_PROTECTED_WORDING = /\b(?:pay|payment|purchase|buy|order|checkout|check out|transfer|tip|subscribe|subscription|unsubscribe|cancel|withdraw|donate|delete[ds]?|remove|trash|erase[ds]?|reset|(?:sign|log)[\s\p{Pd}]*(?:in|out)|password|passcode|passkey|two[\s\p{Pd}]+factor|2fa|account|security|permissions?|approve|approval|allow|firewall|filevault|is (?:this|it) you|verify it['’]?s you|enter the number|unlock|disarm|it['’]?s me|clear all|send money|spends money|changes your account|deletes or erases something|gives an app new access|grants? access|restarts or shuts down your Mac|unsaved changes|on a screen showing a payment or order|a delete|a sign[\s\p{Pd}]+in approval)\b/iu;
+const LEGACY_TAP_LEAD = /^(?:Tap what looks like Send\b|Tap the unlabel(?:l)?ed button\b|Tap “(?:continue|next|done|ok|okay|yes|go|agree|got it|→|›|>)” on your iPhone\b|I'm about to (?:press something|drop that on something) on screen I can't name for sure\b|“[\s\S]*” runs as a program on this Mac\.|Run (?:this(?: script)?|the script) in\b|Press Return in [\s\S]+\? I can't read the command it would run\.|That key in [\s\S]+ could submit it, and I couldn't check what it would submit\.|Turning (?:Wi-Fi|Bluetooth) off\b)/iu;
+const LEGACY_COPIED_ADDRESS = /^Open [\s\S]+ with what you copied in its address\?/u;
+const LEGACY_TAP_TOOLS = new Set(["delete_event", "run_shortcut", "phone_swipe", "phone_drag", "tv_setup", "tv_open", "tv_key", "tv_type"]);
 const isUndo = (action: AppAction | undefined) => action?.tool === REMY_UNDO || action?.tool === REMY_BULK_UNDO;
 const remoteText = (value: unknown, limit: number) => typeof value === "string"
   ? [...value.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim()].slice(0, limit).join("")
@@ -241,7 +227,8 @@ type ScreenMessage =
 /** `registered`: the kind the Directory registered its install as, checked at hello; iPhone-only behaviour (push, a run that outlives its socket) keys on it, never on the hello alone. */
 const WINDOW_LAYOUT_CAPABILITY = "window.layout.v1";
 const MAIL_ACTIONS_CAPABILITY = "mail.actions.v1";
-interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; mailActions?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+const CONSENT_TIERS_CAPABILITY = "consent.tiers.v1";
+interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; mailActions?: boolean; consentTiers?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
@@ -942,7 +929,7 @@ export class Home extends DurableObject<Env> {
   private pendingRun?: SavedCleanup["run"];
   private pendingAction?: AppAction;
   /** The confirm the Home window shows for `pending`, when it was asked, and the message it went out as, sent again to the install's next socket. */
-  private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean; answers?: Set<string>; mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; mailScope?: MailScope } };
+  private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean; answers?: Set<string>; mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; consentTiers?: boolean; mailScope?: MailScope } };
   private pendingRecipient?: NonNullable<Turn["recipient"]> & { node?: string; at: number; request: string };
   /** Another question was still waiting on the same install when `pending` was asked, so a bare yes can't tell which it answers. */
   private pendingContested = false;
@@ -1723,6 +1710,7 @@ export class Home extends DurableObject<Env> {
             && before.receiptGeneration !== undefined && capabilities.includes(REQUEST_RECEIPTS_CAPABILITY)),
           windowLayout: device.kind === "mac" && capabilities.includes(WINDOW_LAYOUT_CAPABILITY),
           mailActions: device.kind === "mac" && capabilities.includes(MAIL_ACTIONS_CAPABILITY),
+          consentTiers: device.kind === "mac" && (before.consentTiers === true || capabilities.includes(CONSENT_TIERS_CAPABILITY)),
           timeZone, ...(locationTimeZone ? { locationTimeZone } : {}),
           screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true, tv: message.tv === true, tvPaired: typeof message.tv_paired === "boolean" ? message.tv_paired : undefined,
           ...(typeof message.screens === "object" && message.screens !== null
@@ -2305,7 +2293,8 @@ export class Home extends DurableObject<Env> {
           }
         }
         if (!cloud && message.source === "spoken") {
-          const tier = this.approvalTier(action, pending.mac?.tier, this.pending);
+          const peer = attached(ws);
+          const tier = this.approvalTier(action, pending.mac?.tier, this.pending, peer.kind !== "mac" || peer.consentTiers || pending.mac?.consentTiers);
           if (isCleanup(action) || tier === "tap" || message.final !== true || (tier === "trusted" && !trustedSpeech(message))) {
             return send({ type: "error", id: message.id, error: "tap_required" });
           }
@@ -2873,13 +2862,15 @@ export class Home extends DurableObject<Env> {
     this.pendingContested = false;
   }
 
-  private approvalTier(action: AppAction | undefined, tier?: NodeResult["consent_tier"], question = ""): "tap" | "trusted" | "spoken" {
+  private approvalTier(action: AppAction | undefined, tier?: NodeResult["consent_tier"], question = "", consentTiers = false): "tap" | "trusted" | "spoken" {
     if (!action) return "spoken";
     if (action.tool === REMY_MAC) {
-      if (tier !== undefined) return tier;
+      if (tier === "tap" || tier === "spoken") return tier;
+      if (consentTiers || tier !== undefined || typeof question !== "string" || !question.trim()) return "tap";
       const { tool, args } = action.arguments as { tool: string; args: Record<string, unknown> };
-      return tool === "messages_send" || tool === "mail_send" || LEGACY_MAC_QUESTIONS.some(([prompt, matchesTool]) => matchesTool(tool, args) && prompt.test(question))
-        ? "trusted" : "tap";
+      return LEGACY_TAP_TOOLS.has(tool) || LEGACY_PROTECTED_WORDING.test(question) || /[$€£]\s*\d/u.test(question)
+        || LEGACY_TAP_LEAD.test(question) || (tool === "open_url" && LEGACY_COPIED_ADDRESS.test(question))
+        || (tool === "phone_tap" && args.long === true) || (tool === "phone_type" && args.submit !== true) ? "tap" : "trusted";
     }
     if (isCleanup(action)) return "trusted";
     let steps: BulkStep[];
@@ -4095,7 +4086,7 @@ export class Home extends DurableObject<Env> {
     const concurrent = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).runs === true;
     const from = attached(ws).conn;
     /** Whether the question waiting for a yes was asked of this install; another device's yes or no never touches it. */
-    const { node: install, registered } = attached(ws);
+    const { node: install, registered, consentTiers } = attached(ws);
     const passportPending = fresh === undefined && this.passportAsked?.node === install && this.passportAsked !== undefined && started - this.passportAsked.at < 10 * 60_000;
     const passportPrivate = passportPending || passportInput(text);
     if (!mailScope && passportNumberInput(text)) {
@@ -4129,8 +4120,8 @@ export class Home extends DurableObject<Env> {
     if (isReceiptRun(id) && confirmId && !resuming) return;
     const tappedMac = confirmId && mine && this.pendingConfirm?.mac && this.pendingConfirm.id === confirmId ? this.pendingConfirm : undefined;
     const waiting = () => fresh === undefined && this.waiting(ws);
-    const legacyMac = waiting() && this.pendingConfirm?.mac?.tier === undefined && this.pendingToken !== undefined
-      && this.pendingAction?.tool === REMY_MAC;
+    const legacyMac = waiting() && !consentTiers && !this.pendingConfirm?.mac?.consentTiers
+      && this.pendingConfirm?.mac?.tier === undefined && this.pendingToken !== undefined && this.pendingAction?.tool === REMY_MAC;
     const legacyRepeat = !confirmId && legacyMac && this.pendingConfirm?.mac?.request.trim() === text.trim();
     const macReply = () => {
       const pending = waiting() ? this.pendingConfirm : undefined;
@@ -4141,8 +4132,9 @@ export class Home extends DurableObject<Env> {
       if (pending.busy || (mac.reminded && !speechFinal)) {
         return "It's still waiting for your approval.";
       }
-      if (this.approvalTier(this.pendingAction, mac.tier, this.pending) === "tap") return mac.reminded ? "It's still waiting for your approval." : mac.reminder;
-      if (via === "voice" && (!speechFinal || (mac.tier === undefined && !speechTrusted))) return mac.reminder;
+      const tier = this.approvalTier(this.pendingAction, mac.tier, this.pending, mac.consentTiers || consentTiers);
+      if (tier === "tap") return mac.reminded ? "It's still waiting for your approval." : mac.reminder;
+      if (via !== "typed" && (via !== "voice" || !speechFinal || (tier === "trusted" && !speechTrusted))) return mac.reminder;
     };
     const archive = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
     const archiveAnswer = archive || owned.some((run) => run.archive) ? archiveReply(text) ?? (archive && affirmative(text) ? "clarify" : undefined) : undefined;
@@ -4694,7 +4686,7 @@ export class Home extends DurableObject<Env> {
         if (typeof body === "string") reminder = `Text to ${who}: “${body}”. Tap Approve on the Mac to send it.`;
       }
       confirm.mac = { request: replay?.mac?.request ?? (chosenRecipient && recipient ? recipient.request : text), reminder: turn.private ? masked(reminder) : reminder,
-        reminded: (!!replay && !turn.releasedMac) || turn.consentTier === "tap", tier: turn.consentTier, mailScope };
+        reminded: (!!replay && !turn.releasedMac) || turn.consentTier === "tap", tier: turn.consentTier, consentTiers: attachment.consentTiers, mailScope };
       confirm.answers = replay?.answers;
       if (confirm.mac.reminded) reply = confirm.mac.reminder;
     }

@@ -34,6 +34,7 @@ A device that is signed in to a home adds another device to it. The device being
 - `device.remote: true` says the node speaks the remote protocol on this page: `from` on a call, `asking` for a held call, `approval`, `cancel`, and the node requirements below. Only a device that says so can act for another device's request or make one. Today's Mac sends no object, so it's neither until its node implements the protocol and gets its security review, and not before #118 merges.
 - A hello with no `device`, or with the string `"mac"` (today's Mac), means `{kind: "mac", name: "Mac"}`, so the shipped Mac works unchanged.
 - `runs: true`: the node gets `run`, `label` and `slot` on each call, so it can draw one cursor colour per run.
+- Macs that send `consent_tier: "spoken" | "tap"` on every tool result carrying a consent question advertise `consent.tiers.v1` in `hello.capabilities`. If such a Mac omits the tier, the question requires a tap. Macs without the capability use the legacy question policy.
 - The brain answers `ready`, then pushes `features`, `quick`, `place` and `weather`. A node that has no use for them can ignore them.
 
 ## Messages
