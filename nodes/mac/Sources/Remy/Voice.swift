@@ -204,7 +204,7 @@ final class Voice {
         let info = Bundle.main.infoDictionary ?? [:]
         let fields: [String: Any] = [
             "version": "\(info["CFBundleShortVersionString"] as? String ?? "?") (\(info["CFBundleVersion"] as? String ?? "?"))",
-            "engine": session != nil || now - wakeWord.spottedAt <= 3,
+            "engine": session != nil || (wakeWord.spottedAt.isFinite && now - wakeWord.spottedAt <= 3),
             "audio": now - mic.heardAt <= MicHealth.stoppedFor,
             "sound": now - mic.signalAt <= MicHealth.silentFor,
             "transport": route?.transport ?? "none",
@@ -706,12 +706,12 @@ final class Voice {
         health.withLock { health in
             if silence { health.recovered(.digitalSilence, at: now) } else { health.restarted(at: now) }
         }
+        microphone.stop()
         if newEngine {
             wakeWord.stop()
             wakeWord = VoskWakeWordDetector()
             hearInput()
         }
-        microphone.stop()
         do {
             try microphone.start()
             try listenForWake()

@@ -146,11 +146,14 @@ final class LiveMicrophone: NSObject, LKRTCAudioDeviceModuleDelegate, @unchecked
     /// Standby moved to the built-in mic because the chosen or default input
     /// delivered only exact zeros (KAR-395), until the input changes.
     private(set) var usesBuiltInFallback = false
+    /// The input that delivered only zeros; the fallback ends once the chosen or default input is another one.
+    private var silentInput: String?
 
     /// The chosen microphone's Core Audio UID; empty for the system default.
     func useInput(uid: String) {
         inputUID = uid
         usesBuiltInFallback = false
+        silentInput = nil
         if running { applyInput() }
     }
 
@@ -162,8 +165,10 @@ final class LiveMicrophone: NSObject, LKRTCAudioDeviceModuleDelegate, @unchecked
     /// Moves to the built-in mic when the current input isn't it. False
     /// when it already is, there is none, or the fallback is already on.
     func fallBackToBuiltIn() -> Bool {
-        guard !usesBuiltInFallback, AudioRoute.input(chosen: inputUID)?.builtIn == false, AudioRoute.builtInInput() != nil else { return false }
+        guard !usesBuiltInFallback, let current = AudioRoute.input(chosen: inputUID), !current.builtIn,
+              AudioRoute.builtInInput() != nil else { return false }
         usesBuiltInFallback = true
+        silentInput = current.uid
         return true
     }
 
@@ -173,6 +178,11 @@ final class LiveMicrophone: NSObject, LKRTCAudioDeviceModuleDelegate, @unchecked
     }
 
     private func applyInput() {
+        if usesBuiltInFallback, AudioRoute.input(chosen: inputUID)?.uid != silentInput {
+            usesBuiltInFallback = false
+            silentInput = nil
+            Self.log.notice("mic_fallback_cleared the input changed")
+        }
         let route = inputRoute
         let uid = usesBuiltInFallback ? route?.uid ?? inputUID : inputUID
         let devices = module.inputDevices
