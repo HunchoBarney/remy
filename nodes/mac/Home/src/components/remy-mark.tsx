@@ -1,12 +1,17 @@
-import { useId } from "react"
-import { motion, useReducedMotion } from "motion/react"
+import { useEffect, useId } from "react"
+import { animate, motion, useMotionValue, useReducedMotion } from "motion/react"
 
 const eye = "M0,5.6 C0,1.6 2,0 4.3,0 C6.6,0 8.6,1.6 8.6,5.6 C8.6,9.6 6.6,11.2 4.3,11.2 C2,11.2 0,9.6 0,5.6Z"
 
 export function RemyMark({ size = 28, blink = true, className }: { size?: number; blink?: boolean; className?: string }) {
   const id = useId().replace(/:/g, "")
   const reduce = useReducedMotion()
-  const animate = blink && !reduce
+  const lids = useMotionValue(1)
+  useEffect(() => {
+    if (!blink || reduce) return
+    const timer = setInterval(() => animate(lids, [1, 0.1, 1], { duration: 0.31, ease: "easeInOut" }), 5200)
+    return () => clearInterval(timer)
+  }, [blink, reduce, lids])
   return (
     <svg width={size} height={size} viewBox="0 0 100 100" className={className} aria-hidden>
       <mask id={`m${id}`}>
@@ -29,9 +34,7 @@ export function RemyMark({ size = 28, blink = true, className }: { size?: number
           <motion.path
             d={eye}
             className="fill-ink dark:fill-paper"
-            style={{ transformBox: "fill-box", transformOrigin: "center" }}
-            animate={animate ? { scaleY: [1, 1, 0.1, 1] } : undefined}
-            transition={animate ? { duration: 5.2, times: [0, 0.94, 0.97, 1], repeat: Infinity, ease: "easeInOut" } : undefined}
+            style={{ transformBox: "fill-box", transformOrigin: "center", scaleY: lids }}
           />
         </g>
       ))}

@@ -16,6 +16,9 @@ import { useClient, useRemyState } from "@/state"
 import { AppIcon } from "./app-icon"
 import { CuaCursor } from "./cua-cursor"
 import { InlineError } from "./inline-error"
+import { useAwake } from "@/hooks/use-awake"
+
+const LAPS = 2
 
 export function Section({ title, action, children, className }: { title: string; action?: ReactNode; children: ReactNode; className?: string }) {
   return (
@@ -39,7 +42,9 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
   const client = useClient()
   const { errors } = useRemyState()
   const { resolvedTheme } = useTheme()
+  const awake = useAwake()
   const [now, setNow] = useState(currentTime())
+  const [arrived] = useState(currentTime)
   useEffect(() => {
     const timer = setInterval(() => setNow(currentTime()), 1000)
     return () => clearInterval(timer)
@@ -47,8 +52,9 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
   const target = `confirm-${confirm.id}`
   const answer = (yes: boolean) => client.send({ type: "confirm.answer", id: confirm.id, yes }, target)
   const late = confirm.expires_at - now < 60_000
+  const beam = awake && (late || now - arrived < LAPS * 3200)
   return (
-    <BorderBeam size="md" colorVariant="sunset" theme={resolvedTheme === "dark" ? "dark" : "light"} strength={0.55} duration={3.2} borderRadius={14}>
+    <BorderBeam size="md" colorVariant="sunset" theme={resolvedTheme === "dark" ? "dark" : "light"} strength={0.55} duration={3.2} borderRadius={14} className={beam ? undefined : "beam-rest"}>
       <div className="rounded-[14px] border bg-card p-3">
         <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
           <span className="size-1.5 rounded-full bg-coral" />

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef } from "react"
-import { animate, motion, useAnimationFrame, useMotionValue, useReducedMotionConfig, useTransform, type MotionValue } from "motion/react"
+import { animate, motion, useMotionValue, useReducedMotionConfig, useTransform, type MotionValue } from "motion/react"
 
 /**
  * The desktop buddy's character on the web: the Pillow D-pad with Drops
@@ -153,17 +153,25 @@ export function RemyCharacter({ state = "idle", level = 0, size = 28, className,
     return () => clearTimeout(timer)
   }, [state, reduce, open])
 
-  useAnimationFrame((ms) => {
-    const goal = target.current
-    shown.current += (goal - shown.current) * (goal > shown.current ? 0.55 : 0.12)
-    const t = ms / 1000
+  useEffect(() => {
+    const moving = state === "listening" || state === "speaking" || state === "thinking"
     const weights = [1, 0.8, 0.6, 0.8]
-    arms.forEach((arm, i) => {
-      const reach = reduce ? 0 : shown.current * listening.get() * 5.5 * weights[i] + waving.get() * 2.6 * Math.sin(2 * Math.PI * 0.85 * t - (i * Math.PI) / 2)
-      offsets[i].x.set(arm.dir[0] * reach)
-      offsets[i].y.set(arm.dir[1] * reach)
-    })
-  })
+    let id = 0
+    const frame = (ms: number) => {
+      const goal = target.current
+      shown.current += (goal - shown.current) * (goal > shown.current ? 0.55 : 0.12)
+      const t = ms / 1000
+      arms.forEach((arm, i) => {
+        const reach = reduce ? 0 : shown.current * listening.get() * 5.5 * weights[i] + waving.get() * 2.6 * Math.sin(2 * Math.PI * 0.85 * t - (i * Math.PI) / 2)
+        offsets[i].x.set(arm.dir[0] * reach)
+        offsets[i].y.set(arm.dir[1] * reach)
+      })
+      if (moving || listening.get() > 0 || waving.get() > 0) id = requestAnimationFrame(frame)
+    }
+    id = requestAnimationFrame(frame)
+    return () => cancelAnimationFrame(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, reduce])
 
   return (
     <svg width={size} height={size} viewBox="0 0 100 100" className={className} style={{ overflow: "visible" }} role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true}>

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react"
 import { useReducedMotionConfig } from "motion/react"
 import { useTheme } from "next-themes"
+import { useAwake } from "@/hooks/use-awake"
 import { cn } from "@/lib/utils"
 
 const Dither = lazy(() => import("@/vendor/reactbits/dither"))
@@ -9,24 +10,6 @@ const Dither = lazy(() => import("@/vendor/reactbits/dither"))
 const looks = {
   light: { background: "#ffffff", palette: ["#ffffff", "#F784AA", "#E85262", "#507EEC", "#B8DC36"] },
   dark: { background: "#1d1e22", palette: ["#1d1e22", "#F784AA", "#E85262", "#507EEC", "#B8DC36"] },
-}
-
-/** Runs only while the window is shown and focused; a Home left open in the background draws nothing. */
-function useAwake() {
-  const read = () => !document.hidden && document.hasFocus()
-  const [awake, setAwake] = useState(read)
-  useEffect(() => {
-    const update = () => setAwake(read())
-    document.addEventListener("visibilitychange", update)
-    window.addEventListener("focus", update)
-    window.addEventListener("blur", update)
-    return () => {
-      document.removeEventListener("visibilitychange", update)
-      window.removeEventListener("focus", update)
-      window.removeEventListener("blur", update)
-    }
-  }, [])
-  return awake
 }
 
 /**
