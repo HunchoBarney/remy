@@ -1709,8 +1709,18 @@ test("a mailbox offer accepts only a live offered action, and a calendar click a
   const found = await new MailActions(sql).check([incoming], now, async () => [
     { intent: "travel", actions: ["calendar"], reply_expected: false, summary: "Demo flight." },
   ]);
-  new Suggestions(sql).found(found, now, ["gmail"]);
   const suggestion = found[0].suggestion.id;
+  const legacy = "gmail.reply:legacy";
+  new Suggestions(sql).found([...found, { app: "gmail", suggestion: {
+    id: legacy, kind: "offer", rule: { id: "gmail.reply", label: "People waiting on a reply" }, title: "Legacy reply", at: now,
+  } }], now, ["gmail"]);
+  await say({ type: "suggestions.get", id: "old", shape: 2 });
+  assert.deepEqual(sent.at(-1)?.suggestions.map((row: { id: string }) => row.id), [legacy]);
+  await say({ type: "suggestion.act", id: "old-click", suggestion, action: "accept", mail_action: "calendar" });
+  assert.equal(sent.at(-1)?.error, "That email action is no longer available.");
+  await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
+  await say({ type: "suggestions.get", id: "new", shape: 2 });
+  assert.deepEqual(sent.at(-1)?.suggestions.map((row: { id: string }) => row.id), [suggestion]);
   await say({ type: "suggestion.act", id: "wrong", suggestion, action: "accept", mail_action: "draft_reply" });
   assert.equal(sent.at(-1)?.error, "That email action is no longer available.");
   await say({ type: "suggestion.act", id: "flight", suggestion, action: "accept", mail_action: "calendar" });
@@ -1729,7 +1739,7 @@ test("a flight asks for passport country once and saves only an explicit country
   const mail: IncomingMail = { id: "gmail:travel1", thread: "travel1", at, from: { name: "Sample Air" },
     subject: "Your trip", text: "Synthetic fixture", canReply: false };
   const { sql, sent, say, stored } = home();
-  await say({ type: "hello", device: "mac", tools: [] });
+  await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
   sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", "items:gmail:v3", at, JSON.stringify({ items: [], mail: [mail] }));
   const found = await new MailActions(sql).check([mail], at, async () => [{
     intent: "travel", actions: ["calendar"], reply_expected: false, summary: "Your trip.",
@@ -1787,7 +1797,7 @@ test("Home reconnect removes a cached mail offer even when the inbox has no repl
   });
   t.after(() => fake.mock.restore());
   const { sql, ws, sent, say } = home({ COMPOSIO_API_KEY: "key" });
-  ws.serializeAttachment({ home: "owner", install: "synthetic", checked: Date.now() });
+  ws.serializeAttachment({ home: "owner", install: "synthetic", checked: Date.now(), mailActions: true });
   const now = Date.now();
   const incoming: IncomingMail = { id: "gmail:old", thread: "thread", from: { name: "Synthetic sender" },
     subject: "Sample parcel", text: "A package is on its way", at: now - 2 * HOUR, canReply: false };
