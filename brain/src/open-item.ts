@@ -38,7 +38,7 @@ export function openRequest(text: string, apps: string[]): OpenRequest | undefin
   const label = /^(?:(?:please|(?:can|could|would|will) you)[, ]+)*open(?: up)?\s+(.+?)(?:,? please)?$/i.exec(said)?.[1].trim();
   if (!label || label.length > 120 || /^(?:this|that|it|(?:a |the )?(?:new )?(?:window|tab))$/i.test(label)
       || /[,;]|\b(?:then|and (?:open|put|play|listen|read|write|type|send|close|delete|move|show|search|look|find|check|switch|go))\b/i.test(label)
-      || /(?:[a-z][\w+.-]*:\/\/|\bx-apple\.systempreferences:|\bwww\.)|^[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|edu|gov|io|ai|dev)(?:[/?#].*)?$/i.test(label)) return;
+      || /(?:[a-z][\w+.-]*:\/\/|\bx-apple\.systempreferences:|\bwww\.)|^[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|edu|gov|dev|[a-z]{2})(?:[/?#].*)?$/i.test(label)) return;
   const app = label.replace(/^(?:the|my) /i, "");
   const host = /\bin (.+)$/i.exec(app)?.[1];
   if (host && (knownMacApp(host) || reportedApp(host, apps))) return;

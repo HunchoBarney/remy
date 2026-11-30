@@ -233,7 +233,8 @@ test("KAR-430: known, reported and explicitly named apps and URLs stay direct; a
     attempts.set(text, attempt);
     if (attempt === 1) {
       const app = ({ "Open Safari": "Safari", "Open Capy": "Capy", "Open the Figaro app": "Figaro", "Open Notes": "Notes" } as Record<string, string>)[text];
-      return toolCall(n, "open", app ? { app, final: true } : { url: "https://example.app", final: true });
+      const url = text === "Open example.co.uk" ? "https://example.co.uk" : "https://example.app";
+      return toolCall(n, "open", app ? { app, final: true } : { url, final: true });
     }
     assert.equal(text, "Open Notes");
     if (attempt === 2) return modelSays("Is that a file or a page?");
@@ -253,7 +254,7 @@ test("KAR-430: known, reported and explicitly named apps and URLs stay direct; a
     queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id, ...result })));
   };
   try {
-    for (const [request, tool] of [["Open Safari", "open_app"], ["Open Capy", "open_app"], ["Open the Figaro app", "open_app"], ["Open https://example.app", "open_url"], ["Open Notes", "open_app"]]) {
+    for (const [request, tool] of [["Open Safari", "open_app"], ["Open Capy", "open_app"], ["Open the Figaro app", "open_app"], ["Open https://example.app", "open_url"], ["Open example.co.uk", "open_url"], ["Open Notes", "open_app"]]) {
       const id = "launch-" + request;
       const before = calls.length;
       await say(id, request, "typed", { apps: ["Capy"] });
