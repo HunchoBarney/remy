@@ -264,6 +264,8 @@ final class NodeTools {
             }
         } catch let taken as AppTaken {
             return NodeResult(ok: false, error: taken.errorDescription, busy: (taken.app, taken.run))
+        } catch let uncertain as CuaUncertainOutcome {
+            return .unsure(uncertain.localizedDescription)
         } catch {
             Self.log.error("tool_failed \(tool, privacy: .public) \(error.localizedDescription, privacy: .public)")
             return .failed(error.localizedDescription)
@@ -355,10 +357,12 @@ final class NodeTools {
         case .askFirst(let consequence) where consequence != .unnamed:
             let named = Self.tapConsequences.contains(consequence) || !Consequence.all(control: label ?? "").isDisjoint(with: Self.tapConsequences)
             let beside = named || !["press_key", "hotkey"].contains(tool) ? nil : formSubmit(tool, args, pid: pid)
-            let guarded = named || beside.map { !Consequence.all(control: $0).isDisjoint(with: Self.tapConsequences) } == true
+            let paying = !named && CuaPolicy.pressTools.contains(tool) && paymentNear(pid: pid, window: args["window_id"]?.integer, around: args["element_token"]?.string)
+            let guarded = named || paying || beside.map { !Consequence.all(control: $0).isDisjoint(with: Self.tapConsequences) } == true
+            let app = pid.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
             return confirm(consequence.question(target: label ?? "", dropping: tool == "drag"), step: Self.pressStep(tool, args, pid: pid, label: label ?? ""), approval: approval,
                            tier: guarded ? .tap : .spoken,
-                           quiet: guarded || !(label ?? "").contains(Self.plainSend) || !CuaPolicy.pressTools.contains(tool) || tool == "invoke_menu"
+                           quiet: guarded || !Self.spokenSend(label ?? "", app: app) || !CuaPolicy.pressTools.contains(tool) || tool == "invoke_menu"
                                || args["element_token"]?.string.flatMap { labels[$0] } != label)
         case .allow, .needsConfirm, .askFirst: break
         }
@@ -410,6 +414,27 @@ final class NodeTools {
     /// A control label that plainly sends a message or post, so his yes to it counts from anywhere (owner: email, texts and
     /// posts). Submit, Share, Call and the like keep the quiet-room rule.
     static let plainSend = #/(?i)^\s*(send|send message|send email|send now|reply|reply all|post|forward|tweet|publish)\s*$/#
+
+    /// Apps where a plain Send is a message or post. A Send on a web page or in any other app could be a payment's
+    /// confirmation, so it keeps the quiet-room rule.
+    static let messagingApps: Set<String> = [
+        "com.apple.MobileSMS", "com.apple.mail", "com.tinyspeck.slackmacgap", "com.hnc.Discord", "net.whatsapp.WhatsApp", "desktop.WhatsApp",
+        "ru.keepcoder.Telegram", "org.telegram.desktop", "org.whispersystems.signal-desktop", "com.microsoft.Outlook", "com.microsoft.teams2",
+    ]
+
+    /// A press his yes counts for from anywhere: a plain Send in a messaging app.
+    static func spokenSend(_ label: String, app: String?) -> Bool {
+        label.contains(plainSend) && app.map(messagingApps.contains) == true
+    }
+
+    /// A Pay control this run read beside the pressed one, so a plain Send on a payment screen takes a tap.
+    func paymentNear(pid: Int32?, window: Int?, around token: String?) -> Bool {
+        guard let pid, let token, let area = fields[token]?.rect.insetBy(dx: -240, dy: -160) else { return false }
+        return fields.contains { other, field in
+            other != token && Int32(exactly: field.pid) == pid && (window == nil || field.window == window) && area.intersects(field.rect)
+                && labels[other].map { Consequence.all(control: $0).contains(.pay) } == true
+        }
+    }
 
     /// The owner's line (KAR-353, 11-30): a tap only for paying, deleting, and account or security changes. A press
     /// takes the tier of what it does, so window control is never a way round it (JARA-116).
@@ -1129,7 +1154,16 @@ final class NodeTools {
               let now = focused(in: pid), CFEqual(now, field), !finished, !Task.isCancelled else {
             return .failed("I couldn't type into \(place) directly. Which field should I type in?")
         }
-        _ = try await cuaCall("type_text", ["pid": .number(Double(pid)), "window_id": .number(Double(windowID)), "text": .string(text), "session": .string(session)])
+        do {
+            _ = try await cuaCall("type_text", ["pid": .number(Double(pid)), "window_id": .number(Double(windowID)), "text": .string(text), "session": .string(session)])
+        } catch let error as DriverConnectionError {
+            switch error {
+            case .toolRefused, .refused, .unavailable: throw error
+            default: return .unsure("I may have typed into \(place); check it before I try again.")
+            }
+        } catch {
+            return .unsure("I may have typed into \(place); check it before I try again.")
+        }
         return landed() ? NodeResult(text: "Typed in \(place).") : .unsure("I typed into \(place), but I can't see the words there; check it.")
     }
 

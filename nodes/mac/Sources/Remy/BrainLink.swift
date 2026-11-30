@@ -12,6 +12,13 @@ final class BrainLink {
     static let receiptsCapability = "request.receipts.v1"
     static let windowLayoutCapability = "window.layout.v1"
 
+    /// A result as the brain reads it. A brain that doesn't hold unsure results would take one for a failure and try
+    /// again, so it gets main's shape: done, with words saying it couldn't be confirmed.
+    static func wire(_ result: NodeResult, readsUnsure: Bool) -> [String: Any] {
+        guard result.unsure, !readsUnsure else { return result.json }
+        return NodeResult(text: result.error).json
+    }
+
     /// Whether a tool call stays out of the request log and the live
     /// thumbnail: every phone call (its screen can hold codes and messages),
     /// and any call the brain marks private because its run read the phone.
@@ -39,6 +46,8 @@ final class BrainLink {
     /// signed in, or its account moved to another Mac.
     var onRefused: (() -> Void)?
     private(set) var connected = false
+    /// The brain said it holds an unsure result as unconfirmed and never runs it again (KAR-353).
+    private var readsUnsure = false
     /// The brain's answer to this socket's `device.relink`, while one is waiting.
     private var relinking: CheckedContinuation<Relink.Code, Never>?
 
@@ -159,6 +168,7 @@ final class BrainLink {
         if closeSocket { socket?.cancel(with: .goingAway, reason: nil) }
         socket = nil
         connected = false
+        readsUnsure = false
         negotiated = false
         receipts = false
         for call in calls.values { call.cancel() }
@@ -533,6 +543,7 @@ final class BrainLink {
         case "ready":
             backoff = 1
             connected = true
+            readsUnsure = message["reads_unsure"]?.bool == true
             onConnected?(true)
             Self.log.notice("brain_ready")
         case "call":
@@ -555,7 +566,7 @@ final class BrainLink {
                     .flatMap { String(data: $0, encoding: .utf8) } ?? ""
                 RequestLog.shared.write("tool", ["tool": tool, "args": quiet || personal ? "private" : String(argsText.prefix(400)), "ok": result.ok, "ms": ms,
                                                  "result": quiet || personal ? "private" : String((result.text ?? result.error ?? result.consent ?? (result.image == nil ? "" : "screenshot")).prefix(300))])
-                send(["type": "result", "id": id].merging(result.json) { $1 })
+                send(["type": "result", "id": id].merging(Self.wire(result, readsUnsure: self.readsUnsure)) { $1 })
             }
         case "status":
             if let id = message["id"]?.string { takeSlot(message["slot"]?.integer, for: id) }
