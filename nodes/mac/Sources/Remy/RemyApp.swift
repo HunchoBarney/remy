@@ -46,6 +46,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Other devices asking to join with this Mac's code.
     private let deviceJoins = DeviceJoins()
     private let remoteConfirmations = RemoteConfirmations()
+    private let resumeOffers = ResumeOffers()
     private var checkingSignIn = false
     private var signInProblem: Account.Status?
     private var signInMessage: String? { signInProblem?.signInMessage }
@@ -119,6 +120,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !up {
                 self?.deviceJoins.disconnected()
                 self?.remoteConfirmations.disconnected()
+                self?.resumeOffers.disconnected()
             }
             if up, self?.onboarding.step == .apps { self?.onboarding.apps.refresh() }
             if up, self?.onboarding.step == .devices, self?.onboarding.devices.link == nil { self?.onboarding.devices.start() }
@@ -129,13 +131,14 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onHome = { [weak self] message in
             guard let self else { return }
             if let object = message.foundation as? [String: Any],
-               self.remoteConfirmations.fromBrain(object) || self.deviceJoins.fromBrain(object)
+               self.remoteConfirmations.fromBrain(object) || self.deviceJoins.fromBrain(object) || self.resumeOffers.fromBrain(object)
                 || self.onboarding.apps.fromBrain(object) || self.onboarding.devices.fromBrain(object) { return }
             if !self.paused, !self.held { self.buddyConfirmation.fromBrain(message) }
             self.home.fromBrain(message)
         }
         wireOnboarding()
         deviceJoins.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
+        resumeOffers.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
         remoteConfirmations.send = { [weak self] message, failed in
             guard let self else { return failed() }
             self.brain.forward(message, failed: failed)

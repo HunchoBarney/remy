@@ -134,7 +134,7 @@ const remoteText = (value: unknown, limit: number) => typeof value === "string"
 /** Node → brain. */
 type Inbound =
   | { type: "hello"; device?: unknown; remote_requester?: unknown; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tv_paired?: boolean; onboarded?: boolean; screens?: unknown }
-  | { type: "resume.run"; id: string; app: string }
+  | { type: "resume.run"; id: string; offer: string; source?: unknown }
   | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed"; receipt?: true; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
@@ -297,9 +297,12 @@ const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
 const DRAFTS_AT_ONCE = 10;
 /** A request waiting on an app's sign-in, and the connection it came from. */
-interface Resume { slug: string; request: string; conn: string; at: number; offered?: string }
+interface Resume { slug: string; request: string; conn: string; at: number; offer?: string; name?: string }
 /** A sign-in that lands later than this offers nothing: he has likely moved on. */
 const RESUME_MS = 15 * 60 * 1000;
+/** Requests longer than this aren't kept to finish, and a home keeps at most this many at once. */
+const RESUME_CHARS = 1000;
+const RESUMES = 10;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
 const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
@@ -898,8 +901,12 @@ export class Home extends DurableObject<Env> {
    * connected (a sign-in can land before the turn ends). Never a confirmation's answer: that belongs to its own question.
    */
   private async armResume(resume: Resume, home: string | undefined): Promise<void> {
-    if (affirmative(resume.request)) return;
-    this.resumes.set(`${resume.conn}:${resume.slug}`, resume);
+    if (affirmative(resume.request) || resume.request.length > RESUME_CHARS) return;
+    const key = `${resume.conn}:${resume.slug}`;
+    this.resumes.delete(key);
+    this.resumes.set(key, resume);
+    for (const old of this.resumes.keys()) if (this.resumes.size > RESUMES) this.resumes.delete(old);
+    await this.schedule();
     const apps = await this.apps(home);
     if (apps) this.offerResumes(await apps.list().catch(() => []));
   }
@@ -911,14 +918,15 @@ export class Home extends DurableObject<Env> {
   private offerResumes(listed: AppStatus[]): void {
     this.sweepResumes();
     for (const [key, resume] of this.resumes) {
-      if (resume.offered) continue;
+      if (resume.offer) continue;
       const app = listed.find((one) => one.slug === resume.slug && one.status === "connected");
       if (!app) continue;
       const ws = this.socketOf(resume.conn);
       if (!ws || ws.readyState !== WebSocket.OPEN) { this.resumes.delete(key); continue; }
-      resume.offered = app.name;
+      resume.offer = crypto.randomUUID();
+      resume.name = app.name;
       console.log(JSON.stringify({ event: "apps_resume_offered", app: resume.slug }));
-      ws.send(JSON.stringify({ type: "resume", app: app.slug, name: app.name, request: resume.request }));
+      ws.send(JSON.stringify({ type: "resume", offer: resume.offer, app: app.slug, name: app.name, request: resume.request, expires_at: resume.at + RESUME_MS }));
     }
   }
 
@@ -928,27 +936,33 @@ export class Home extends DurableObject<Env> {
   }
 
   /**
-   * His tap on "Finish it": only the device it was offered to, once, while it's fresh and that device is still signed in.
-   * A question waiting for his answer or a run still going on that device comes first, so the request never answers it.
+   * His tap on Finish it, from the Mac's own window where only a physical click or key counts (Home's web view can't send it).
+   * It must name the exact offer, from the socket it went to, and runs once, while fresh and that device is still signed in,
+   * all checked again after the waits. A question waiting for his answer or a run still going on that device comes first.
    */
-  private async finishResume(ws: WebSocket, id: string, slug: string): Promise<void> {
+  private async finishResume(ws: WebSocket, id: string, offer: string, source: unknown): Promise<void> {
     const fail = (error: string) => ws.send(JSON.stringify({ type: "error", id, error }));
-    const { conn, node } = attached(ws);
-    const key = `${conn}:${slug}`;
-    this.sweepResumes();
-    const resume = this.resumes.get(key);
-    if (!resume?.offered || !isRequestId(id)) return fail("That request has expired. Ask Remy again.");
+    const { conn, node, kind } = attached(ws);
+    if (source !== "tap" || kind !== "mac") return fail("tap_required");
+    const find = () => {
+      this.sweepResumes();
+      return [...this.resumes].find(([, resume]) => resume.offer === offer && resume.conn === conn);
+    };
+    const kept = find();
+    if (!kept || !isRequestId(id)) return fail("That request has expired. Ask Remy again.");
     if (!(await this.allow("request"))) return fail(TOO_FAST);
-    if (!(await this.admitted(ws, true)) || this.resumes.get(key) !== resume) return;
+    if (!(await this.admitted(ws, true))) return;
+    const [key, resume] = kept;
+    if (find()?.[1] !== resume || this.socketOf(conn) !== ws || ws.readyState !== WebSocket.OPEN) return fail("That request has expired. Ask Remy again.");
     const busy = [...this.runs.values()].some((run) => run.from === conn)
       || (this.pendingNode === node && (this.pending !== undefined || this.pendingAction !== undefined || this.pendingConfirm !== undefined));
     if (busy) {
       fail("Answer what Remy's waiting on first, then tap Finish it.");
-      return void ws.send(JSON.stringify({ type: "resume", app: slug, name: resume.offered, request: resume.request }));
+      return void ws.send(JSON.stringify({ type: "resume", offer, app: resume.slug, name: resume.name, request: resume.request, expires_at: resume.at + RESUME_MS }));
     }
     this.resumes.delete(key);
     ws.send(JSON.stringify({ type: "ok", id }));
-    console.log(JSON.stringify({ event: "apps_resumed", app: slug }));
+    console.log(JSON.stringify({ event: "apps_resumed", app: resume.slug }));
     await this.answer(ws, id, resume.request, [], "typed");
   }
 
@@ -1194,6 +1208,7 @@ export class Home extends DurableObject<Env> {
   /** Signs one connection out (4003): its install's push token goes, every run its install asked for stops (an iPhone's from a socket already gone too), and its screens end. */
   private async signedOut(ws: WebSocket): Promise<void> {
     const { conn, node } = attached(ws);
+    for (const [key, resume] of this.resumes) if (resume.conn === conn) this.resumes.delete(key);
     if (node && node === this.pendingNode && isCleanup(this.pendingAction)) this.clearConfirm();
     for (const run of this.runs.values()) if (run.from === conn || (node !== undefined && run.node === node)) run.turn.abort.abort();
     if (node) await this.ctx.storage.delete(pushKey(node));
@@ -1307,7 +1322,8 @@ export class Home extends DurableObject<Env> {
     const held = (await this.ctx.storage.get<Record<string, ScreenRecord>>(SCREEN_TURN)) ?? {};
     const revoke = Object.keys(held).some((session) => !this.screenSessions.has(session)) ? now + REVOKE_RETRY_MS : Infinity;
     const cleanup = this.savedCleanup && this.pendingConfirm ? this.pendingConfirm.at + CONFIRM_TTL_MS : Infinity;
-    const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, expires ?? Infinity, revoke, cleanup);
+    const resumes = Math.min(...[...this.resumes.values()].map((resume) => resume.at + RESUME_MS));
+    const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, expires ?? Infinity, revoke, cleanup, resumes);
     if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
   }
 
@@ -1498,7 +1514,7 @@ export class Home extends DurableObject<Env> {
         break;
       }
       case "resume.run":
-        if (typeof message.app === "string" && typeof message.id === "string") this.ctx.waitUntil(this.finishResume(ws, message.id, message.app));
+        if (typeof message.offer === "string" && typeof message.id === "string") this.ctx.waitUntil(this.finishResume(ws, message.id, message.offer, message.source));
         break;
       case "request": {
         const receipt = message.receipt === true && message.via === "typed";
@@ -2463,7 +2479,6 @@ export class Home extends DurableObject<Env> {
 
   async webSocketClose(ws: WebSocket): Promise<void> {
     this.dropped(ws);
-    for (const [key, resume] of this.resumes) if (resume.conn === attached(ws).conn) this.resumes.delete(key);
     const { node, kind } = attached(ws);
     if (!node || !kind) return;
     const seen = await this.ctx.storage.get<Record<string, Seen>>(NODES_SEEN);
@@ -2862,6 +2877,7 @@ export class Home extends DurableObject<Env> {
   /** A node left, or a new connection of its install replaced it: its calls fail, and the runs it asked for stop, except an iPhone's, whose answer is pushed. Runs it only acted for go on. */
   private dropped(ws: WebSocket): void {
     const { conn, kind, registered, node } = attached(ws);
+    for (const [key, resume] of this.resumes) if (resume.conn === conn) this.resumes.delete(key);
     if (this.pendingConfirm?.cloud?.requester === ws) this.cancelCloudConfirm("expired");
     for (const [write, stop] of this.remoteWrites) if (write.requester === ws) stop.abort();
     for (const hold of this.remoteHolds.values()) if (hold.requester === ws || hold.target === ws) hold.finish("expired");
@@ -3710,7 +3726,7 @@ export class Home extends DurableObject<Env> {
       reply = "Okay, I stopped.";
     }
     if (this.runs.get(id) === run) this.runs.delete(id);
-    if (turn.resume && state === "done" && !stopped && !turn.private && from) await this.armResume({ slug: turn.resume, request: text, conn: from, at: Date.now() }, attachment.home);
+    if (turn.resume && state === "done" && !stopped && !turn.private && from && attachment.kind === "mac") await this.armResume({ slug: turn.resume, request: text, conn: from, at: Date.now() }, attachment.home);
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}, with what its tools reported: ${untrusted(link.device, turn.actions.join("; "))}`));
     const kept = turn.private ? masked(reply) : reply;

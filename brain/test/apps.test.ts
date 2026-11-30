@@ -239,7 +239,7 @@ test("KAR-381: a request that needed a signed-out app opens its sign-in, says wh
   const run = appsTool(fakeComposio().apps, turn, async () => "opened") as any;
   await run.invoke({}, JSON.stringify({ action: "connect", app: "Notion" }));
   assert.equal(turn.resume, "notion");
-  assert.equal(turn.finalText, "I need you signed in to Notion for that, so I've opened its sign-in in your browser. Once you're in, tap Finish it in Home and I'll do the rest.");
+  assert.equal(turn.finalText, "I need you signed in to Notion for that, so I've opened its sign-in in your browser. Once you're in, tap Finish it on this Mac and I'll do the rest.");
   const kept = async (request: string) => {
     const asked = new Turn(node([]), request);
     await (appsTool(fakeComposio().apps, asked, async () => "opened") as any).invoke({}, JSON.stringify({ action: "connect", app: "Notion" }));

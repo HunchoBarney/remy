@@ -1,7 +1,7 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
 import { toast } from "sonner"
-import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Resume, Run, Settings, Suggestion, Turn, VoiceState, Tv, TvBrand, TvPairState } from "./types"
+import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, VoiceState, Tv, TvBrand, TvPairState } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 export const DRAFT_BATCH = 10
@@ -29,7 +29,6 @@ export interface RemyState {
   memorySearch: { query: string; facts: Fact[] } | null
   learning: boolean
   confirms: Confirm[]
-  resumes: Resume[]
   runs: Run[]
   agenda: AgendaItem[]
   activity: ActivityItem[]
@@ -80,7 +79,6 @@ const initial: RemyState = {
   memorySearch: null,
   learning: true,
   confirms: [],
-  resumes: [],
   runs: [],
   agenda: [],
   activity: [],
@@ -329,16 +327,6 @@ export class RemyClient {
     }
     this.bridge.send({ ...message, id } as Outbound)
     return id
-  }
-
-  /** His tap on Finish it: the brain runs the kept request as a new one from this device, or says why not and offers it again. */
-  finishResume(app: string) {
-    this.set({ resumes: this.state.resumes.filter((r) => r.app !== app) })
-    this.send({ type: "resume.run", app }, "resume")
-  }
-
-  dismissResume(app: string) {
-    this.set({ resumes: this.state.resumes.filter((r) => r.app !== app) })
   }
 
   clearError(target: string) {
@@ -670,8 +658,6 @@ export class RemyClient {
         if (message.id) this.pending.delete(message.id)
         for (const id of list(message.turns, [])) this.deletedTurns.add(id)
         return this.set({ turns: s.turns.filter((turn) => !this.deletedTurns.has(turn.id)) })
-      case "resume":
-        return this.set({ resumes: [...s.resumes.filter((r) => r.app !== message.app), { app: message.app, name: message.name, request: message.request }] })
       case "apps":
         if (message.id) this.pending.delete(message.id)
         return this.set({ apps: list(message.apps, s.apps), loaded: { ...s.loaded, apps: s.loaded.apps || Array.isArray(message.apps) } })

@@ -610,7 +610,6 @@ export class MockBrain implements Bridge {
           this.later(() => this.clearConfirm(confirm.id, "expired"), confirm.expires_at - clock())
         })
         if (d.runs.some((r) => r.id === "run-desk")) this.tickDesk(0)
-        if (globalThis.location?.search.includes("resume")) this.emit({ type: "resume", app: "notion", name: "Notion", request: "Summarise my Notion pages from this week" }, 300)
         return
       case "history.get":
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "History is unavailable while Remy is offline." }, 500)

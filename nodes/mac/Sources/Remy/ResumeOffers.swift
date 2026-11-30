@@ -1,0 +1,180 @@
+import AppKit
+import SwiftUI
+
+/// A request that stopped for an app's sign-in, offered back once he's signed in
+/// (the brain's "resume"). Remy asks in its own small window, and only his own
+/// click or key runs it: never voice, the agent, or Home's web view, whose
+/// clicks prove nothing about who made them. The answer names the exact offer.
+@MainActor
+@Observable
+final class ResumeOffers {
+    struct Offer: Equatable, Identifiable {
+        let id: String
+        let name: String
+        let request: String
+        let expires: Date
+    }
+
+    static let prefix = "resume"
+
+    private(set) var offers: [Offer] = []
+    var current: Offer? { offers.first }
+    private(set) var note: String?
+
+    @ObservationIgnored var send: (_ message: [String: Any], _ failed: @escaping () -> Void) -> Void = { _, failed in failed() }
+    @ObservationIgnored var now: () -> Date = Date.init
+    /// Off for tests and the harness, which have no windows.
+    @ObservationIgnored var presents = true
+    private let isHardwareTap: (NSEvent?) -> Bool
+    @ObservationIgnored private var window: NSPanel?
+    @ObservationIgnored private var closeObserver: NSObjectProtocol?
+    @ObservationIgnored private var pruning: Task<Void, Never>?
+
+    init(isHardwareTap: @escaping (NSEvent?) -> Bool = HardwareTap.isPhysical) {
+        self.isHardwareTap = isHardwareTap
+    }
+
+    /// Finish it runs only from a person's own click or key; Not now just drops the offer here.
+    func answer(offer id: String, finish: Bool, event: NSEvent? = nil) {
+        guard let offer = current, offer.id == id, !finish || isHardwareTap(event) else { return }
+        offers.removeFirst()
+        note = nil
+        defer { update() }
+        guard finish, offer.expires > now() else { return }
+        send(["type": "resume.run", "id": "\(Self.prefix)-\(UUID().uuidString)", "offer": offer.id, "source": "tap"]) { [weak self] in
+            self?.note = "Remy can't reach its home. Ask again in a moment."
+            self?.update()
+        }
+    }
+
+    func dismissNote() {
+        note = nil
+        update()
+    }
+
+    func disconnected() {
+        offers.removeAll()
+        note = nil
+        update()
+    }
+
+    /// A brain message. Returns true when it was about an offer, which nothing else needs.
+    @discardableResult
+    func fromBrain(_ message: [String: Any]) -> Bool {
+        switch message["type"] as? String {
+        case "resume":
+            guard let id = message["offer"] as? String, !id.isEmpty,
+                  let request = message["request"] as? String, !request.isEmpty,
+                  let millis = message["expires_at"] as? Double, millis.isFinite else { return true }
+            let expires = Date(timeIntervalSince1970: millis / 1000)
+            guard expires > now() else { return true }
+            let name = message["name"] as? String ?? message["app"] as? String ?? "the app"
+            offers.removeAll { $0.id == id }
+            offers.append(Offer(id: id, name: name, request: String(request.prefix(1000)), expires: expires))
+            update()
+            return true
+        case "error":
+            guard let request = message["id"] as? String, request.hasPrefix("\(Self.prefix)-") else { return false }
+            let error = message["error"] as? String ?? ""
+            note = error == "tap_required" ? "Remy needs your own click to finish that." : error
+            update()
+            return true
+        case "ok":
+            return (message["id"] as? String)?.hasPrefix("\(Self.prefix)-") == true
+        default:
+            return false
+        }
+    }
+
+    /// Drops offers that ran out, shows the window while an offer or a note is left, and checks again at the next expiry.
+    private func update() {
+        let now = now()
+        offers.removeAll { $0.expires <= now }
+        pruning?.cancel()
+        if let next = offers.map(\.expires).min() {
+            pruning = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(max(next.timeIntervalSince(now), 0.5)))
+                guard !Task.isCancelled else { return }
+                self?.update()
+            }
+        }
+        guard presents else { return }
+        if offers.isEmpty && note == nil {
+            window?.close()
+            window = nil
+            return
+        }
+        if window == nil {
+            let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: ResumePrompt.width, height: 170), styleMask: [.titled, .closable, .fullSizeContentView],
+                                backing: .buffered, defer: false)
+            panel.titlebarAppearsTransparent = true
+            panel.titleVisibility = .hidden
+            panel.title = "Finish a request"
+            panel.level = .floating
+            panel.isReleasedWhenClosed = false
+            panel.contentView = NSHostingView(rootView: ResumePrompt(offers: self))
+            panel.center()
+            closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: panel, queue: .main) { [weak self, weak panel] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let panel, self.window === panel else { return }
+                    self.closePrompt()
+                }
+            }
+            window = panel
+        }
+        window?.orderFront(nil)
+    }
+
+    func closePrompt() {
+        if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
+        closeObserver = nil
+        window = nil
+        note = nil
+        if let offer = current { answer(offer: offer.id, finish: false) }
+    }
+}
+
+/// The offer: which app he's signed in to, his own words, and two buttons.
+struct ResumePrompt: View {
+    static let width: CGFloat = 360
+
+    let offers: ResumeOffers
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let offer = offers.current {
+                Text("You're signed in to \(offer.name)")
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1)
+                Text("Finish \u{201C}\(offer.request)\u{201D}?")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let note = offers.note {
+                Text(note).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                Spacer()
+                if let offer = offers.current {
+                    Button("Not now") { offers.answer(offer: offer.id, finish: false) }
+                        .keyboardShortcut(.cancelAction)
+                    Button("Finish it") {}
+                        .buttonStyle(.borderedProminent)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .overlay(PhysicalConsentButton(title: "Finish it") { offers.answer(offer: offer.id, finish: true, event: $0) }.id(offer.id))
+                } else {
+                    Button("OK") { offers.dismissNote() }.keyboardShortcut(.defaultAction)
+                }
+            }
+            .controlSize(.large)
+            .padding(.top, 4)
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 30)
+        .padding(.bottom, 20)
+        .frame(width: Self.width, alignment: .leading)
+    }
+}
