@@ -244,6 +244,23 @@ const HISTORY_ITEMS = 30;
 /** The conversation is dropped an hour after the last request. */
 const HISTORY_TTL_MS = 60 * 60 * 1000;
 const CALL_TIMEOUT_MS = 30_000;
+const CUA_PRE_DISPATCH_REFUSALS = new Set([
+  "window_not_found", "owner_pid_mismatch", "off_space_or_ax_unresolved", "minimized_or_hidden_window",
+  "same_pid_keyboard_ambiguity", "element_outside_target_window", "screen_locked",
+  "window_target_resolution_failed", "window_target_not_found", "ambiguous_window_target", "window_id_required", "window_not_key",
+  "element_not_found", "stale_element_token", "invalid_element_token", "conflicting_element_target", "zoom_context_missing",
+  "target_focus_unconfirmed", "no_focused_text_input", "browser_field_needs_keystrokes", "select_menu_would_raise_window",
+  "SCREEN_SHARING_REQUIRES_FOREGROUND_HID", "px_window_not_found", "px_capture_unavailable", "px_frame_mismatch",
+  "capture_binding_failed", "capture_id_invalid", "capture_not_found", "capture_expired", "capture_generation_mismatch",
+  "capture_target_mismatch", "capture_coordinate_invalid", "capture_frame_mismatch",
+  "invalid_arguments", "input_busy", "session_ended", "session_unavailable", "permission_denied",
+]);
+const CUA_INSPECT_BEFORE_RETRY = "Inspect the target before retrying.";
+const legacyCuaUnknown = (error: string) =>
+  /A dispatched action may have completed; inspect before retrying\.|An effect may have occurred; inspect the target before retrying\./.test(error)
+  || (error.includes(CUA_INSPECT_BEFORE_RETRY) && !CUA_PRE_DISPATCH_REFUSALS.has(
+    /^Cua could not complete [\w.-]+ \(([\w.-]+)\)\. Inspect the target before retrying\.$/.exec(error)?.[1] ?? "",
+  ));
 /** How long a device that runs a step may hold its call while it asks the person there for a yes. */
 const ASKING_MS = 5 * 60 * 1000;
 /** How long a run waits for another run to finish in the app it needs, and how often it looks. */
@@ -3838,7 +3855,7 @@ export class Home extends DurableObject<Env> {
           if (relayStarted && (!confirm || this.remoteHolds.has(confirm))) return settle({ ok: false, error: "remote approval did not finish" });
           const legacyUnknown = tool === "messages_send" && /^(Messages didn't say whether|I pressed Return but can't see)/.test(result.error ?? "")
             || tool === "mail_send" && result.error === "Mail didn't send it; the draft is still open."
-            || !read && /A dispatched action may have completed; inspect before retrying\.|An effect may have occurred; inspect the target before retrying\.|Inspect the target before retrying\./.test(result.error ?? "");
+            || !read && legacyCuaUnknown(result.error ?? "");
           if (!result.ok && !result.consent && (result.unsure === true || legacyUnknown)) {
             return settle(unanswered(`${tool} didn't confirm its outcome`));
           }

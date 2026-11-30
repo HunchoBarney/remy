@@ -141,16 +141,22 @@ test("KAR-353: a timed-out Messages read is a plain failure and can be tried aga
   }
 });
 
-for (const [name, first, error, unknown] of [
+for (const [name, first, error, unknown, retarget] of [
   ["disconnected write", "type_text", "Cua disconnected. A dispatched action may have completed; inspect before retrying.", true],
   ["timed-out write", "type_text", "Cua timed out. A dispatched action may have completed; inspect before retrying.", true],
   ["partial write", "type_text", "Cua reported a partial or uncertain outcome for type_text. An effect may have occurred; inspect the target before retrying.", true],
-  ["remote isError write", "type_text", "Cua could not complete type_text (AX_FAILURE). Inspect the target before retrying.", true],
+  ["unknown refusal code", "type_text", "Cua could not complete type_text (AX_FAILURE). Inspect the target before retrying.", true],
+  ["codeless error", "type_text", "Cua could not complete type_text. Inspect the target before retrying.", true],
+  ["mixed-effect code", "type_text", "Cua could not complete type_text (background_unavailable). Inspect the target before retrying.", true],
+  ["missing window refusal", "type_text", "Cua could not complete type_text (window_not_found). Inspect the target before retrying.", false, true],
+  ["missing element refusal", "type_text", "Cua could not complete type_text (element_not_found). Inspect the target before retrying.", false, true],
   ["disconnected read", "get_window_state", "Cua disconnected. A dispatched action may have completed; inspect before retrying.", false],
   ["ordinary write error", "type_text", "Cua returned an invalid response. No action will be replayed.", false],
 ] as const) test(`KAR-353: legacy driver ${name} ${unknown ? "blocks a second write" : "leaves writes available"}`, async () => {
-  const write = { element_token: "field-1", text: "hello" };
-  const firstArgs = first === "type_text" ? write : { pid: 1, window_id: 2 };
+  const write = { element_token: "field-1", text: "hello", ...(retarget ? { pid: 1, window_id: 2 } : {}) };
+  const firstArgs = first === "type_text"
+    ? retarget ? { ...write, element_token: "stale-field", window_id: 1 } : write
+    : { pid: 1, window_id: 2 };
   let secondReport: string | undefined;
   const { home, ws, sent, say, settle, stored, done } = scriptedMac((body, n) => {
     if (n === 1) return toolCall(n, first, firstArgs);
