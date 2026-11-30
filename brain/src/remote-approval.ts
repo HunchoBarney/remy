@@ -125,6 +125,12 @@ const OUTLOOK_EVENT_EDIT = /^OUTLOOK(?=.*_(?:PATCH|UPDATE)(?:_|$))(?=.*_EVENT(?:
 const GITHUB_REPO_WRITE = /^GITHUB(?=.*_(?:CREATE|UPDATE|PATCH|EDIT)(?:_|$))(?=.*_REPO(?:SITORY)?(?:_|$))_/i;
 const CREATE_SHARING_LINK = /^(?:ONE_DRIVE|EGNYTE)_CREATE_LINK$/i;
 const EFFECT_FIELD = /^(action|effect|operation|state|state_id|status|status_id|intent)$/i;
+const SLACK_ARCHIVE = /^SLACK_(?!.*UNARCHIVE)(?:[A-Z0-9]+_)*ARCHIVE(?:_|$)/i;
+const NOTION_TRASH_FIELDS = new Map([
+  ["NOTION_UPDATE_PAGE", /^(archived|in_trash)$/i],
+  ["NOTION_UPDATE_ROW_DATABASE", /^delete_row$/i],
+  ["NOTION_REPLACE_PAGE_CONTENT", /^archive_existing_children$/i],
+]);
 const NAMED_SENDS = new Set([
   "GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD", "GMAIL_FORWARD_MESSAGE", "GMAIL_SEND_DRAFT",
   "OUTLOOK_SEND_EMAIL", "OUTLOOK_REPLY_EMAIL", "OUTLOOK_REPLY_ALL", "OUTLOOK_FORWARD_MESSAGE", "OUTLOOK_SEND_DRAFT",
@@ -137,16 +143,18 @@ const protectedEffect = (name: string) => TAP_EFFECT.test(name) || PAY_TOOL.test
 export function tapEffect(tool: string, args: Record<string, unknown>): boolean {
   const name = slug(tool);
   if (protectedEffect(name) || MONEY_TOOLKIT.test(name) || CLOUD_TOOLKIT.test(name) || CREATE_SHARING_LINK.test(name)) return true;
-  if (name === "NOTION_ARCHIVE_NOTION_PAGE" && args.archive !== false) return true;
+  if (SLACK_ARCHIVE.test(name) || (name === "NOTION_ARCHIVE_NOTION_PAGE" && args.archive !== false)) return true;
   const replacesGuests = /^GOOGLECALENDAR_(PATCH|UPDATE)_EVENT$/i.test(name) || OUTLOOK_EVENT_EDIT.test(name);
   const calendarWrite = replacesGuests || CALENDAR_CREATE.test(name);
   const repoWrite = GITHUB_REPO_WRITE.test(name);
+  const notionTrash = NOTION_TRASH_FIELDS.get(name);
   const nested = [args];
   while (nested.length) {
     const fields = nested.pop()!;
     for (const [key, value] of Object.entries(fields)) {
       const field = slug(key);
       if (fields === args && name === "DISCORDBOT_CREATE_MESSAGE" && field.toLowerCase() === "allowed_mentions") continue;
+      if (fields === args && value === true && notionTrash?.test(field)) return true;
       if (calendarWrite && value !== undefined && CALENDAR_ACCESS_FIELD.test(field)) return true;
       if ((repoWrite && /^private$/i.test(field)) || (value === null && /^shared_link$/i.test(field))) return true;
       if (value == null) continue;

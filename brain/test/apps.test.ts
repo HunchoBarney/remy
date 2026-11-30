@@ -121,6 +121,26 @@ test("KAR-353: Notion trash takes a tap, while restoring or archiving Gmail does
   assert.equal(tapEffect("GMAIL_ARCHIVE_EMAIL", {}), false);
 });
 
+test("KAR-353: Slack channel archives require a tap, but reopening and Gmail archives do not", () => {
+  assert.equal(tapEffect("SLACK_ARCHIVE_CONVERSATION", { channel: "fixture" }), true);
+  assert.equal(tapEffect("SLACK_CONVERSATIONS_ARCHIVE", { channel: "fixture" }), true);
+  assert.equal(tapEffect("SLACK_UNARCHIVE_CONVERSATION", { channel: "fixture" }), false);
+  assert.equal(tapEffect("SLACK_LIST_ARCHIVED_CONVERSATIONS", {}), false);
+  assert.equal(tapEffect("GMAIL_ARCHIVE_EMAIL", {}), false);
+});
+
+test("KAR-353: each explicit Notion trash flag requires a tap only when true", () => {
+  for (const [tool, ...fields] of [
+    ["NOTION_UPDATE_PAGE", "archived", "in_trash", "inTrash"],
+    ["NOTION_UPDATE_ROW_DATABASE", "delete_row", "deleteRow"],
+    ["NOTION_REPLACE_PAGE_CONTENT", "archive_existing_children", "archiveExistingChildren"],
+  ]) for (const field of fields) {
+    assert.equal(tapEffect(tool, { [field]: true }), true, field);
+    assert.equal(tapEffect(tool, { [field]: false }), false, field);
+  }
+  assert.equal(tapEffect("NOTION_UPDATE_PAGE", { properties: { archived: true } }), false);
+});
+
 test("KAR-353: existing task writes ask even without a project in the arguments", () => {
   for (const tool of ["TODOIST_UPDATE_TASK", "TODOIST_CLOSE_TASK_V1", "TODOIST_REOPEN_TASK2", "ASANA_UPDATE_A_TASK", "GOOGLETASKS_PATCH_TASK"]) {
     assert.equal(asksFirst(tool, { task_id: "task" }), true, tool);

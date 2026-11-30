@@ -744,6 +744,7 @@ for (const [tool, roleMention, needsQuiet, route, grouped] of [
   ["DISCORDBOT_CREATE_MESSAGE", false, false, "request", false],
   ["DISCORDBOT_CREATE_MESSAGE", true, false, "request", false],
   ["SLACK_UPDATES_A_SLACK_MESSAGE", false, true, "request", false],
+  ["SLACK_UNARCHIVE_CONVERSATION", false, true, "request", false],
   ["GITHUB_UPDATE_AN_ISSUE", false, true, "request", false],
   ["GITHUB_UPDATE_AN_ISSUE", false, true, "confirm.answer", false],
   ["SLACK_SEND_MESSAGE", false, false, "request", true],
@@ -769,6 +770,7 @@ for (const [tool, roleMention, needsQuiet, route, grouped] of [
     GMAIL_SEND_EMAIL: { recipient_email: "fixture@example.com", subject: "Fixture", body: "Hello" },
     SLACK_SEND_MESSAGE: { channel: "fixture-channel", markdown_text: "Hello" },
     SLACK_UPDATES_A_SLACK_MESSAGE: { channel: "fixture-channel", ts: "1.0", text: "edited" },
+    SLACK_UNARCHIVE_CONVERSATION: { channel: "fixture-channel" },
     DISCORDBOT_CREATE_MESSAGE: { channel_id: "fixture-channel", content: "hello", ...(roleMention ? { allowed_mentions: { roles: ["fixture-role"] } } : {}) },
     GITHUB_UPDATE_AN_ISSUE: { ...repo, issue_number: 1, title: "Updated fixture title" },
     GITHUB_CREATE_REACTION_FOR_AN_ISSUE_COMMENT: { ...repo, comment_id: 2, content: "+1" },
@@ -911,14 +913,18 @@ for (const [tool, access] of [
   ["GOOGLECALENDAR_PATCH_EVENT", { anyoneCanAddSelf: false }],
   ["GOOGLECALENDAR_PATCH_EVENT", { anyoneCanAddSelf: true }],
   ["NOTION_ARCHIVE_NOTION_PAGE", {}],
+  ["SLACK_ARCHIVE_CONVERSATION", {}],
 ] as const) {
   test(`KAR-353: ${tool} access change ${JSON.stringify(access)} requires a tap`, async () => {
     const calendar = tool === "GOOGLECALENDAR_PATCH_EVENT";
     const notion = tool === "NOTION_ARCHIVE_NOTION_PAGE";
+    const slack = tool === "SLACK_ARCHIVE_CONVERSATION";
     const toolkit = calendar ? { slug: "googlecalendar", name: "Google Calendar" }
-      : notion ? { slug: "notion", name: "Notion" } : { slug: "github", name: "GitHub" };
+      : notion ? { slug: "notion", name: "Notion" }
+        : slack ? { slug: "slack", name: "Slack" } : { slug: "github", name: "GitHub" };
     const args = calendar ? { calendar_id: "primary", event_id: "fixture-event", ...access }
-      : notion ? { page_id: "fixture-page", ...access } : { owner: "fixture-owner", repo: "fixture-repo", ...access };
+      : notion ? { page_id: "fixture-page", ...access }
+        : slack ? { channel: "fixture-channel" } : { owner: "fixture-owner", repo: "fixture-repo", ...access };
     const original = globalThis.fetch;
     const executed: unknown[] = [];
     globalThis.fetch = async (input, init) => {
