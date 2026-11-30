@@ -3,7 +3,7 @@ import { test } from "node:test";
 import OpenAI from "openai";
 import { buildAgent, instructions, Turn } from "../src/agent.ts";
 import { SqlMemory } from "../src/memory.ts";
-import { spoken, WEB_SEARCH_GUIDE, webSearch } from "../src/tools/web-search.ts";
+import { ERRAND_GUIDE, spoken, WEB_SEARCH_GUIDE, webSearch } from "../src/tools/web-search.ts";
 import { MEMORY_GUIDE } from "../src/tools/memory.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -31,6 +31,7 @@ test("the agent offers web search and memory, and tells the model when to use th
   for (const name of ["web_search", "remember", "forget", "recall"]) assert.ok(names.includes(name), name);
   assert.ok(agent.tools.length <= 32, "jarvis-keys allows at most 32 tools");
   assert.match(String(agent.instructions), /web_search/);
+  assert.ok(String(agent.instructions).includes(ERRAND_GUIDE));
   assert.match(String(agent.instructions), /remember/);
 });
 
@@ -40,5 +41,8 @@ test("Remy is told to do the work, ask only what he alone knows, and name where 
   assert.match(WEB_SEARCH_GUIDE, /according to <site>/);
   assert.doesNotMatch(WEB_SEARCH_GUIDE, /no sources/);
   assert.match(MEMORY_GUIDE, /ask once, and remember his answer/);
+  assert.match(ERRAND_GUIDE, /official page/);
+  assert.match(ERRAND_GUIDE, /at most three options/);
+  assert.match(ERRAND_GUIDE, /still waits for his yes/);
   assert.equal(spoken("Renewal is $84 according to dmv.ca.gov ([dmv.ca.gov](https://www.dmv.ca.gov/x?utm_source=openai))."), "Renewal is $84 according to dmv.ca.gov.");
 });

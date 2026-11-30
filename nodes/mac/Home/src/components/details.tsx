@@ -241,7 +241,7 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
   )
 }
 
-function TaskDetail({ task, container, open }: { task: Task } & CardProps) {
+function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View) => void } & CardProps) {
   const client = useClient()
   const { tasks } = useRemyState()
   const list = tasks?.lists.find((l) => l.id === task.list)
@@ -260,6 +260,7 @@ function TaskDetail({ task, container, open }: { task: Task } & CardProps) {
       footer={
         <>
           <Button size="sm" className="rounded-full px-3.5" onClick={() => { client.completeTask(task.id, !task.done); if (!task.done) close() }}><Check /> {task.done ? "Mark not done" : "Complete"}</Button>
+          {!task.done && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => { client.ask(`Help me get this done: ${task.title}${due ? ` (${task.due! < now ? "it was due" : "due"} ${due.replace(/^(Yesterday|Today|Tomorrow)/, (d) => d.toLowerCase())})` : ""}`); close(); go("chat") }}>Help with this</Button>}
           {task.url && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => client.send({ type: "open", target: task.url! })}>Open in {app} <ArrowUpRight /></Button>}
         </>
       }
@@ -383,7 +384,7 @@ export function DetailHost({ container, go }: { container: HTMLElement | null; g
   if (detail.kind === "plan") return <PlanSheet key="plan" paused={detail.id === "paused"} container={container} open={open} />
   if (detail.kind === "task") {
     const t = tasks?.tasks.find((x) => x.id === detail.id)
-    return t ? <TaskDetail key={t.id} task={t} container={container} open={open} /> : null
+    return t ? <TaskDetail key={t.id} task={t} container={container} open={open} go={go} /> : null
   }
   return <EventDetail key={detail.id} id={detail.id} container={container} go={go} open={open} />
 }
