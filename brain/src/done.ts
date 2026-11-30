@@ -98,7 +98,7 @@ export async function checkedRun(turn: Turn, run: (input: AgentInputItem[]) => P
     const item = turn.openItem;
     for (let retried = false; ; retried = true) {
       const reply = String(result.finalOutput ?? "");
-      if (turn.uncertain) return reply;
+      if (item.verified || turn.uncertain) return reply;
       const claims = claimsDone(reply);
       const evidence = item.read ?? item.write;
       if (evidence && (claims || item.write) && (await check(evidence))?.achieved) {

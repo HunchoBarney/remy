@@ -4479,7 +4479,8 @@ export class Home extends DurableObject<Env> {
     const view = remyView && (!remoteCloud || remyView.explicitRemy) ? remyView.view : undefined;
     if (desktopOpen && !view && !remoteCloud && !picked && !replay && !approvedCleanup && !chosenRecipient && !turn.pending && !passportPrivate) {
       turn.opening = desktopOpen.request;
-      turn.openItem = desktopOpen.item ?? (turn.opening && !turn.opening.launch ? { label: turn.opening.label } : undefined);
+      turn.openItem = desktopOpen.item ?? (turn.opening && !turn.opening.launch
+        ? { label: turn.opening.label, appFallback: turn.opening.appFallback } : undefined);
     }
     const away = await Promise.all((picked && !view ? [picked] : []).map(async (device) => {
       const socket = this.ctx.getWebSockets().find((other) => attached(other).conn === device.conn)!;

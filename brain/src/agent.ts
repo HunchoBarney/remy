@@ -27,7 +27,7 @@ import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain,
 import type { Location } from "./location.ts";
 import { MAX_SEARCHES, SEARCH_SOURCES_INCLUDE, type Source } from "./sources.ts";
 import { isRemyViewAlias, REMY_SHOW_VIEW, REMY_VIEW_FALLBACK } from "./remy-views.ts";
-import { type OpenItem, openItemNote, type OpenRequest } from "./open-item.ts";
+import { type OpenItem, openItemNote, type OpenRequest, sameOpenName } from "./open-item.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step, and `consent_token` the
  * node's one-time key for that step, which the brain sends back as `approval` only after the person's yes; `busy` names the app
@@ -554,13 +554,32 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   const remyAlias = (node: NodeLink, name: string, args: Record<string, unknown>) => (node.kind ?? "mac") === "mac"
     && ((name === "open_app" && isRemyViewAlias(args.name)) || (name === "window" && args.action === "show_app" && isRemyViewAlias(args.app)));
   const call = (name: string, args: Record<string, unknown>, step: string) => turn.call(name, args, step).then(report);
+  const appMissing = (result: NodeResult) => !result.ok && !result.unsure && !result.busy && /\bno app (?:is )?called\b/i.test(result.error ?? "");
   const direct: Direct = async (name, args, step) => {
     const { final, ...rest } = args;
     if (remyAlias(turn.node, name, rest)) return REMY_VIEW_FALLBACK;
-    if (turn.openItem && name === "open_app" && rest.name !== turn.openItem.app) return openItemNote(turn.openItem);
+    const item = turn.openItem;
+    if (item?.app && (name === "open_app" || name === "open_url" || (name === "window" && rest.action === "show_app"))) {
+      const key = name === "open_app" ? "name" : "app";
+      if (!sameOpenName(rest[key], item.app)) return openItemNote(item);
+      rest[key] = item.app;
+    }
+    if (item && !item.app && name === "open_app") {
+      const wanted = item.appFallback;
+      const look = item.read?.looked;
+      if (!wanted || item.triedLaunch || item.write || !look || rest.background === true || !sameOpenName(rest.name, wanted)
+        || look.text?.match(/"[^"\n]*"|“[^”\n]*”/g)?.some((label) => sameOpenName(label.slice(1, -1), wanted))) return openItemNote(item);
+      item.triedLaunch = true;
+      const result = await turn.call(name, { name: wanted }, step);
+      const front = result.text?.replace(/, on desktop [1-9]\d*\.$/i, ".");
+      if (result.ok && !result.unsure && (sameOpenName(front, `${wanted} is open and in front.`) || sameOpenName(front, `${wanted} is in front.`))) {
+        item.verified = true;
+        turn.finalText = spoken(turn.text(result));
+      } else if (appMissing(result)) item.inspected = true;
+      return directReport(result, false);
+    }
     const result = await turn.call(name, rest, step, turn.node, final === true && !turn.openItem);
-    if (name === "open_app" && turn.opening?.launch && !turn.openItem && !result.ok && !result.unsure && !result.busy
-      && /\bno app (?:is )?called\b/i.test(result.error ?? "")) {
+    if (name === "open_app" && turn.opening?.launch && !turn.openItem && appMissing(result)) {
       turn.openItem = { label: turn.opening.label };
       if (turn.node.tools.some((tool) => tool.name === "list_windows")) {
         await turn.call("list_windows", {}, "Looking for the requested item");

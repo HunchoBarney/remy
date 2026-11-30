@@ -106,20 +106,25 @@ for (const outcome of ["initially visible", "opened", "still in sidebar", "unrea
       if (request === initial) {
         if (attempt === 1) return toolCall(n, "open", { app: "Remy Branding", final: true });
         if (attempt === 2) return toolCall(n, "get_window_state", { ...(visible ? window : { pid: 1, window_id: 2 }), include_screenshot: false });
-        if (visible) return attempt === 3 ? toolCall(n, "click", picked) : modelSays("Opened Remy Branding.");
+        if (visible) {
+          if (attempt === 3) return toolCall(n, "open", { app: "Remy Branding", final: true });
+          return attempt === 4 ? toolCall(n, "click", picked) : modelSays("Opened Remy Branding.");
+        }
         return modelSays("I couldn't find Remy Branding. Which app is it in?");
       }
       assert.equal(request, correction);
-      if (outcome === "opened" && attempt > 6) {
+      if (outcome === "opened" && attempt > 8) {
         assert.doesNotMatch(JSON.stringify(body.input), /Remy Branding/);
         return modelSays("What should I do in Capy?");
       }
       assert.match(JSON.stringify(body.input), /outstanding.*Remy Branding.*Capy/i);
-      if (attempt === 1) return toolCall(n, "window", { action: "show_app", app: "Capy", final: true });
-      if (attempt === 2 || outcome === "only focused") return modelSays("Capy is in front.");
-      if (attempt === 3) return toolCall(n, "list_windows", { app: "Capy" });
-      if (attempt === 4) return toolCall(n, "get_window_state", { ...window, include_screenshot: false });
-      if (attempt === 5) return toolCall(n, "click", picked);
+      if (attempt === 1) return toolCall(n, "open", { app: "Safari", final: true });
+      if (attempt === 2) return toolCall(n, "window", { action: "show_app", app: "Safari", final: true });
+      if (attempt === 3) return toolCall(n, "window", { action: "show_app", app: "Capy", final: true });
+      if (attempt === 4 || outcome === "only focused") return modelSays("Capy is in front.");
+      if (attempt === 5) return toolCall(n, "list_windows", { app: "Capy" });
+      if (attempt === 6) return toolCall(n, "get_window_state", { ...window, include_screenshot: false });
+      if (attempt === 7) return toolCall(n, "click", picked);
       return modelSays("Opened Remy Branding.");
     }, { screen: false, conn: "local-mac" });
     stored.set("nodeTools:n1", ["list_windows", "get_window_state", "click"].map((name) => ({ name, description: name, input_schema: { type: "object" } })));
@@ -171,6 +176,47 @@ for (const outcome of ["initially visible", "opened", "still in sidebar", "unrea
         assert.equal(replies(sent).at(-1).text, "What should I do in Capy?");
         assert.equal(calls.filter((tool) => tool === "click").length, 1);
       }
+    } finally {
+      await done();
+    }
+  });
+}
+
+for (const launch of [
+  { text: "Wavebox is open and in front.", done: true },
+  { text: "Wavebox is in front, on desktop 2.", done: true },
+  { text: "Wavebox was opened, but Finder is in front.", done: false },
+  { text: "Wavebox Beta is open and in front.", done: false },
+  { error: "Wavebox didn't confirm its outcome.", unsure: true, done: false },
+]) {
+  test(`KAR-430: an unlisted app gets one exact launch only after a screen read (${launch.text ?? "unknown outcome"})`, async () => {
+    const calls: { tool: string; args: any }[] = [];
+    const { home, ws, sent, say, settle, stored, done } = scriptedMac((body, n) => {
+      if (n === 2) return toolCall(n, "get_window_state", { pid: 1, window_id: 2 });
+      if (n === 3) return toolCall(n, "open", { app: "Wavebox Beta", final: true });
+      if (n === 5) return modelSays("Opened Wavebox.");
+      if (n < 7) return toolCall(n, "open", { app: "Wavebox", final: true });
+      return modelSays("Done.");
+    }, { screen: false, conn: "local-mac" });
+    stored.set("nodeTools:n1", ["list_windows", "get_window_state"].map((name) => ({ name, description: name, input_schema: { type: "object" } })));
+    const send = ws.send;
+    ws.send = (raw) => {
+      send(raw);
+      const { type, id, tool, args } = JSON.parse(raw);
+      if (type !== "call") return;
+      calls.push({ tool, args });
+      const result = tool === "open_app" ? { ok: !launch.unsure, text: launch.text, error: launch.error, unsure: launch.unsure }
+        : { ok: true, text: tool === "list_windows" ? "Finder: pid=1 window_id=2" : '[1] AXHeading "Finder"' };
+      queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id, ...result })));
+    };
+    try {
+      await say("unlisted", "Open Wavebox", "voice", { apps: ["Finder"] });
+      await settle(() => replies(sent).some((reply) => reply.id === "unlisted"));
+      assert.deepEqual(calls.map(({ tool }) => tool), ["list_windows", "get_window_state", "open_app"]);
+      assert.equal(calls[2].args.name, "Wavebox");
+      assert.equal(replies(sent).at(-1).state, launch.done ? "done" : "error");
+      if (launch.done) assert.equal(replies(sent).at(-1).text, launch.text);
+      else assert.match(replies(sent).at(-1).text, /couldn't confirm/);
     } finally {
       await done();
     }

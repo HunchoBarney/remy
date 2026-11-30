@@ -8,11 +8,14 @@ export const OPEN_FOLLOWUP_MS = 60_000;
 export interface OpenRequest {
   label: string;
   launch: boolean;
+  appFallback?: string;
 }
 
 export interface OpenItem {
   label: string;
   app?: string;
+  appFallback?: string;
+  triedLaunch?: boolean;
   inspected?: boolean;
   windows?: string;
   read?: Write;
@@ -21,6 +24,7 @@ export interface OpenItem {
 }
 
 const name = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
+export const sameOpenName = (text: unknown, wanted: string) => typeof text === "string" && name(text) === name(wanted);
 const heard = (text: string) => /^(?:cappy|cappie)$/.test(name(text)) ? "capy" : name(text);
 
 function reportedApp(text: string, apps: string[]): string | undefined {
@@ -38,8 +42,10 @@ export function openRequest(text: string, apps: string[]): OpenRequest | undefin
   const app = label.replace(/^(?:the|my) /i, "");
   const host = /\bin (.+)$/i.exec(app)?.[1];
   if (host && (knownMacApp(host) || reportedApp(host, apps))) return;
-  return { label, launch: Boolean(reportedApp(app, apps) || knownMacApp(app) || /^(?:(?:default |web )?browser|email|apple home|mission control|capy|cappy|cappie)$/i.test(app)
-    || /\.app$|^(?:the )?app\b|\bapp$/i.test(label)) };
+  const launch = Boolean(reportedApp(app, apps) || knownMacApp(app) || /^(?:(?:default |web )?browser|email|apple home|mission control|capy|cappy|cappie)$/i.test(app)
+    || /\.app$|^(?:the )?app\b|\bapp$/i.test(label));
+  const qualified = /[./\\]|^(?:a|the|my|your|file|folder|page|tab|document|thread|link)\s|\b(?:in|from|on)\s/i.test(label);
+  return { label, launch, ...(!launch && !qualified ? { appFallback: label } : {}) };
 }
 
 export function appCorrection(text: string, apps: string[]): { app?: string } | undefined {
@@ -55,6 +61,7 @@ export function openItemNote(item: OpenItem): string {
     + (item.app ? `The person corrected only the app: ${untrusted("reported open app", item.app)}. Bring it forward if needed, then find the item there. `
       : "Look at the front window and other visible windows first. Don't guess that the item is an app. ")
     + "Use list_windows and get_window_state (or a screenshot if needed). Only open a matching item via the normal screen tools. "
+    + (item.appFallback && !item.triedLaunch ? "If a real screen read finds no matching item, you may try launching the original exact name once, in front. " : "")
     + "An app coming forward, a sidebar entry by itself, or a click report is not completion. Read the resulting view and check that the item itself is open. "
     + "Don't repeat an already dispatched action. Ask one question only if the screen can't answer it.";
 }
