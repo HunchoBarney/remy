@@ -138,6 +138,7 @@ export class RemyClient {
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
+  private feedDetailPreviews = new Map<string, FeedItem>()
   private writes = new Map<string, (message?: Inbound) => void>()
   private sending = new Set<string>()
   private sentReplies = new Set<string>()
@@ -193,7 +194,9 @@ export class RemyClient {
     const target = feedDetailTarget(itemId)
     const item = this.state.feed.find((item) => item.id === itemId)
     if (!item || item.thread || this.state.unavailableFeedDetails[itemId] || [...this.pending.values()].includes(target)) return
-    this.send({ type: "feed.detail", id: FEED_DETAIL_PREFIX + nextId(), item: itemId }, target)
+    const id = FEED_DETAIL_PREFIX + nextId()
+    if (item.app === "gmail") this.feedDetailPreviews.set(id, item)
+    this.send({ type: "feed.detail", id, item: itemId }, target)
   }
 
   loadHistory() {
@@ -339,6 +342,7 @@ export class RemyClient {
       if (target !== "composer") {
         setTimeout(() => {
           this.billingPending.delete(id)
+          this.feedDetailPreviews.delete(id)
           if (!this.pending.delete(id)) return
           if (target === "open") return
           if (target.startsWith("task-complete-")) return void toast.error("Couldn't confirm the task change.")
@@ -617,6 +621,7 @@ export class RemyClient {
       case "feed.detail":
         if (!message.id || !message.item || this.pending.get(message.id) !== feedDetailTarget(message.item.id)) return
         this.pending.delete(message.id)
+        this.feedDetailPreviews.delete(message.id)
         return this.set({ feed: s.feed.map((f) => (f.id === message.item.id ? { ...f, ...message.item } : f)) })
       case "catchup": {
         if (message.id) this.pending.delete(message.id)
@@ -750,16 +755,16 @@ export class RemyClient {
         if (message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
         if (message.id?.startsWith("catalog-") && (message.id !== this.browsing || !this.pending.has(message.id))) return
         const target = this.pending.get(message.id) ?? "global"
+        const detailPreview = this.feedDetailPreviews.get(message.id)
         this.pending.delete(message.id)
         this.billingPending.delete(message.id)
+        this.feedDetailPreviews.delete(message.id)
         if (target === "open") return void toast.error(message.error || "Couldn't open that.")
         if (target.startsWith("task-complete-")) return void toast.error(message.error || "Couldn't change that task.")
-        if (target.startsWith(FEED_DETAIL_PREFIX) && message.error === "That item has gone; refresh the feed.") {
-          const item = s.feed.find((item) => item.id === target.slice(FEED_DETAIL_PREFIX.length))
-          if (item?.app === "gmail") {
-            this.set({ unavailableFeedDetails: { ...s.unavailableFeedDetails, [item.id]: item } })
-            return this.refreshFeed()
-          }
+        if (detailPreview && message.error === "That item has gone; refresh the feed.") {
+          const item = s.feed.find((item) => item.id === detailPreview.id) ?? detailPreview
+          this.set({ unavailableFeedDetails: { ...s.unavailableFeedDetails, [item.id]: item } })
+          return this.refreshFeed()
         }
         if (target.startsWith("task-help-")) {
           const { [target.slice("task-help-".length)]: _stale, ...errands } = this.state.errands

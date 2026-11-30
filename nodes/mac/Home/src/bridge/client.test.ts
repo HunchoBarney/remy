@@ -217,6 +217,20 @@ describe("RemyClient", () => {
     expect(client.state.replyEdits[selected.id]).toBe("My edited draft")
   })
 
+  it("retains the unavailable card if a feed push removes the selected email before its detail error", () => {
+    const { client, push, outbound } = harness()
+    const selected = { ...reply("gmail:work:1"), snippet: "Original snippet" }
+    push({ type: "connection", state: "online" })
+    push({ type: "feed", id: outbound.find((message) => message.type === "feed.get")!.id, items: [selected] })
+    client.loadFeedDetail(selected.id)
+    const request = outbound.at(-1)!
+    push({ type: "feed", items: [] })
+    push({ type: "error", id: request.id, error: "That item has gone; refresh the feed." })
+    expect(client.state.unavailableFeedDetails[selected.id]).toEqual(selected)
+    expect(client.state.errors).toEqual({})
+    expect(outbound.at(-1)).toMatchObject({ type: "feed.get" })
+  })
+
   it("reconciles late, matching undo receipts without restoring undone changes from a run replay", async () => {
     const { client, push, outbound } = harness()
     const run = { type: "run", id: "run", changes: [item("a", 1), item("b", 1)].map((i) => ({ app: i.app, text: i.text, activity: i.id })) }
