@@ -347,3 +347,25 @@ test("the homework check sends a reply back at most once, and never after a cons
   assert.equal(handsBack("Priya asks you to review the deck by Thursday."), false);
   assert.equal(handsBack("You\u2019ll need to open Settings and turn it on."), true);
 });
+
+test("the homework check leaves a report of what Remy did alone, and keeps the first reply when the send-back fails before acting", async () => {
+  const { node } = mac();
+  assert.equal(handsBack("I turned on Dark Mode in System Settings."), false);
+  assert.equal(handsBack("Want me to go to the DMV site and fill it in?"), false);
+  assert.equal(handsBack("Go to the DMV site and check the fee."), true);
+
+  const done = new Turn(node, "turn on dark mode");
+  const report = agent(done, { steps: [], reply: "I turned on Dark Mode in System Settings." });
+  await checkedRun(done, report.run, [user("turn on dark mode")], windowCheck(model().client, "sol", done, "dark mode"));
+  assert.equal(report.inputs.length, 1);
+
+  const failing = new Turn(node, "renew my car registration");
+  let runs = 0;
+  const run = async (input: AgentInputItem[]): Promise<Ran> => {
+    if (runs++) throw new Error("rate limited");
+    return { finalOutput: "Go to the DMV site and check the fee.", history: input };
+  };
+  assert.equal(await checkedRun(failing, run, [user("renew my car registration")], windowCheck(model().client, "sol", failing, "renew")),
+    "Go to the DMV site and check the fee.");
+  assert.equal(runs, 2);
+});

@@ -92,7 +92,12 @@ export function claimsDone(reply: string): boolean {
 export async function checkedRun(turn: Turn, run: (input: AgentInputItem[]) => Promise<Ran>, input: AgentInputItem[], check: Check): Promise<string> {
   let result = await run(input);
   if (turn.finalText === undefined && !turn.consequential && !turn.screenless && handsBack(String(result.finalOutput ?? ""))) {
-    result = await run([...result.history, system(HOMEWORK)]);
+    const acted = turn.actions.length;
+    try {
+      result = await run([...result.history, system(HOMEWORK)]);
+    } catch (error) {
+      if (turn.consent || turn.abort.signal.aborted || turn.screenFailed || turn.actions.length > acted) throw error;
+    }
   }
   for (let retried = false; ; retried = true) {
     const reply = String(result.finalOutput ?? "");
@@ -109,7 +114,7 @@ export async function checkedRun(turn: Turn, run: (input: AgentInputItem[]) => P
 }
 
 /** A reply that hands the person a step to do himself: try again, check it, go somewhere, turn something on in Settings. */
-const HANDS_BACK = /\b(try (it )?again|please check|check (it|that|this)\b|(you('ll)? (need|want|have) to|you (can|could|should|may|might)|please) (check|open|go|turn|sign|tap|click|try|restart|reopen|quit)|go to |turn (it|this|that) (back )?on|in (System )?Settings|quit and (re)?open|sign in again)/i;
+const HANDS_BACK = /\b(try (it )?again|please check|check (it|that|this)\b|(you('ll)? (need|want|have) to|you (can|could|should|may|might)|please) (check|open|go|turn|sign|tap|click|try|restart|reopen|quit)|turn (it|this|that) (back )?on|quit and (re)?open|sign in again)|(^|[.!?;:]\s+)(go to|open|check|turn on|enable|restart)\b/i;
 
 export const handsBack = (reply: string) => HANDS_BACK.test(reply.replace(/\u2019/g, "'"));
 
