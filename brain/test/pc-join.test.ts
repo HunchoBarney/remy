@@ -76,13 +76,14 @@ async function fixture(enabled = true) {
           receipts.set(input.join, "revoked");
           return "revoked";
         }
-        if (prior === "applied" && records.get(input.applicant)?.revoked) return "revoked";
         if (prior === "applied" && superseded.has(input.join)) return "superseded";
+        if (prior === "applied" && confirmed.has(input.join)) return records.get(input.applicant)?.revoked ? "confirmed_revoked" : "confirmed";
+        if (prior === "applied" && records.get(input.applicant)?.revoked) return "revoked";
         if (command === "confirm") {
           if (prior !== "applied") return "refused";
           confirmed.add(input.join);
           if (control.confirmFails) throw new Error("confirmation reply lost");
-          return "applied";
+          return "confirmed";
         }
         if (prior) return prior;
         if (command === "cancel") {
@@ -867,7 +868,7 @@ test("an unbound revoked grant remains in the cleanup journal until exact withdr
   assert.equal(restarted.home(pc.hash), null);
 });
 
-test("the alarm materializes membership after a gateway confirmation reply is lost", async () => {
+test("restart preserves a confirmed grant revoked after a lost confirmation reply", async () => {
   const b = await fixture();
   const mac = await b.node("a", "owner");
   const pc = await b.node("b");
@@ -880,11 +881,17 @@ test("the alarm materializes membership after a gateway confirmation reply is lo
   assert.equal(b.confirmed.has(join), true);
   assert.equal(b.sql.exec("SELECT finalizing FROM pc_join_tickets WHERE id = ?", join).toArray()[0].finalizing, 1);
 
+  const statusProof = await pc.prove("pc_join_status");
+  pc.record.revoked = true;
   b.control.confirmFails = false;
   b.resetAlarm();
   const restarted = b.restartDirectory();
   await restarted.alarm();
-  assert.equal(restarted.home(pc.hash), "owner");
+  assert.equal(restarted.home(pc.hash), "owner", "the original confirmation is still durable");
+  assert.equal((await http(b, pc, "status", { join }, statusProof)).body.state, "revoked");
+  assert.equal((await b.request("/v1/node", pc.headers)).status, 401, "recovery does not restore admission");
+  assert.equal(pc.record.tier, "developer", "do not withdraw the confirmed grant");
+  pc.record.revoked = false;
   assert.equal((await http(b, pc, "complete", { join })).body.state, "bound");
   assert.equal(b.grants(), 1);
   assert.equal(b.alarm(), null);

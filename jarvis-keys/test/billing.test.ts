@@ -285,7 +285,7 @@ function harness(overrides: Record<string, unknown> = {}) {
   };
   return {
     admin, checkout, portal, snapshot, subscription, customer, newInstall, send, env, ctx, request, route, get ledger() { return ledger; }, calls, sessions,
-    completeCheckout, failure, settle, register, responses, hosted, ledgerStorage,
+    completeCheckout, failure, settle, register, responses, hosted, ledgerStorage, reloadLedger,
     setClock: (time: number) => { now = time; },
     intercept: (fn?: typeof intercept) => { intercept = fn; },
     loseNextCheckout: () => { loseCheckoutReply = true; },
@@ -577,7 +577,7 @@ describe("PC join activation", () => {
     expect((await payload(await h.responses(applicant))).error.code).toBe("sign_in_required");
   });
 
-  it("permits restore when exact confirmation won before credential revocation", async () => {
+  it("preserves confirmation across a lost reply, revoke, restart, and restore", async () => {
     const h = harness();
     const issuer = await h.register();
     const applicant = await h.register();
@@ -586,11 +586,20 @@ describe("PC join activation", () => {
     expect(await h.admin.pcJoin("confirm", input)).toBe("refused");
     expect(await h.admin.pcJoin("activate", input)).toBe("applied");
     expect(await h.admin.pcJoin("confirm", { ...input, expires: input.expires + 1 })).toBe("refused");
-    expect(await h.admin.pcJoin("confirm", input)).toBe("applied");
+    const commit = h.ledger.pcJoin.bind(h.ledger);
+    vi.spyOn(h.ledger, "pcJoin").mockImplementationOnce((...args) => {
+      expect(commit(...args)).toBe("confirmed");
+      throw new Error("fixture lost confirmation");
+    });
+    await expect(h.admin.pcJoin("confirm", input)).rejects.toThrow("fixture lost confirmation");
     await h.admin.revoke(applicant);
-    expect(await h.admin.pcJoin("confirm", input)).toBe("revoked");
+    h.reloadLedger();
+    for (const command of ["status", "confirm", "activate", "cancel"] as const) {
+      expect(await h.admin.pcJoin(command, input)).toBe("confirmed_revoked");
+    }
     expect((await payload(await h.responses(applicant))).error.code).toBe("revoked");
     expect(await h.ledger.setRevoked({ installID: applicant.installID, revoked: false, now: time })).toBe(true);
+    expect(await h.admin.pcJoin("status", input)).toBe("confirmed");
     expect((await h.responses(applicant)).status).toBe(200);
   });
 

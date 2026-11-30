@@ -2,7 +2,7 @@ import { ACCOUNT_ID, billingSnapshot, type BetaGrant, type BillingRecord, type S
 import { MEMBER_PLANS, type MemberPlan } from "./config.ts";
 
 export type PcJoinCommand = "activate" | "cancel" | "status" | "withdraw" | "confirm";
-export type PcJoinOutcome = "applied" | "revoked" | "expired" | "refused" | "pending" | "superseded";
+export type PcJoinOutcome = "applied" | "confirmed" | "confirmed_revoked" | "revoked" | "expired" | "refused" | "pending" | "superseded";
 export type PcJoinInput = {
   join: string;
   applicant: string;
@@ -733,19 +733,19 @@ export class Ledger {
       if (receipt.outcome === "revoked") return "revoked";
       if (command !== "withdraw") {
         const current = this.installState({ tokenHash: applicant, now });
-        if (current?.revoked) return "revoked";
         if (!current) return "superseded";
         const grant = this.sql.all<{ state: "unconfirmed" | "confirmed" | "revoked" }>(
           "SELECT state FROM pc_join_grants WHERE install_id = ? AND join_id = ? AND kind = ?", current.installID, join, kind)[0];
-        if (!grant) return "superseded";
+        if (!grant) return current.revoked ? "revoked" : "superseded";
         if (grant.state === "revoked") return "revoked";
         const matches = kind === "owner" ? current.tier === "developer" && current.account === undefined
           : current.account === home && (kind === "billing" || current.tier === "member");
         if (!matches) return "superseded";
-        if (command === "confirm" && grant.state === "unconfirmed") {
-          this.sql.all("UPDATE pc_join_grants SET state = 'confirmed' WHERE install_id = ? AND join_id = ?", current.installID, join);
-        }
-        return "applied";
+        if (grant.state === "confirmed") return current.revoked ? "confirmed_revoked" : "confirmed";
+        if (current.revoked) return "revoked";
+        if (command !== "confirm") return "applied";
+        this.sql.all("UPDATE pc_join_grants SET state = 'confirmed' WHERE install_id = ? AND join_id = ?", current.installID, join);
+        return "confirmed";
       }
       this.withdrawPcJoin(join, applicant, home, kind);
       this.sql.all("UPDATE pc_join_receipts SET outcome = 'revoked' WHERE id = ?", join);
