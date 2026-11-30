@@ -1,0 +1,6 @@
+# What can run with the Sparkle signing key (nodes/mac/RELEASE.md). On a
+# private repository on GitHub Free this isn't enforced; it only names who
+# must read these changes.
+/.github/ @HunchoBarney
+/nodes/mac/release-repo/ @HunchoBarney
+/nodes/mac/scripts/release/ @HunchoBarney

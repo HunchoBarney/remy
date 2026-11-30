@@ -70,8 +70,8 @@ dmg: check-release-version
 	scripts/release/make-dmg.sh "$(APP)" "$(DMG)"
 	scripts/release/notarize.sh "$(DMG)"
 
-# Owner only: signs the DMG and appcast with the Keychain's EdDSA key and
-# publishes both to R2 (scripts/release/publish-update.sh).
+# Uploads the DMG to R2 for the Publish update workflow, which alone holds the
+# EdDSA key and signs (scripts/release/publish-update.sh, RELEASE.md).
 publish-update:
 	scripts/release/publish-update.sh "$(DMG)"
 
