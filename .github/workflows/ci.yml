@@ -35,6 +35,7 @@ jobs:
       home: ${{ steps.filter.outputs.home }}
       jarvis-keys: ${{ steps.filter.outputs.jarvis-keys }}
       release-version: ${{ steps.filter.outputs.release-version }}
+      windows: ${{ steps.filter.outputs.windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,6 +64,9 @@ jobs:
               - '.github/workflows/ci.yml'
             jarvis-keys:
               - 'jarvis-keys/**'
+              - '.github/workflows/ci.yml'
+            windows:
+              - 'nodes/windows/**'
               - '.github/workflows/ci.yml'
             release-version:
               - 'nodes/mac/Info.plist'
@@ -177,6 +181,49 @@ jobs:
         run: corepack pnpm typecheck
       - name: Vitest
         run: corepack pnpm test
+
+  windows:
+    name: windows
+    needs: changes
+    if: needs.changes.outputs.windows == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, remy-pc]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: powershell
+        working-directory: nodes/windows
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONFAULTHANDLER: '1'
+      REMY_DESKTOP_TESTS: '0'
+      REMY_TPM_TESTS: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.12.9'
+          python-version: '3.12'
+          enable-cache: false
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Run isolated Windows tests
+        run: |
+          $sandbox = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "remy-windows-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT")
+          try {
+            $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path (Join-Path $sandbox.FullName 'local')).FullName
+            $env:APPDATA = (New-Item -ItemType Directory -Path (Join-Path $sandbox.FullName 'roaming')).FullName
+            $env:REMY_VOSK_MODEL = Join-Path $sandbox.FullName 'vosk'
+            uv run --locked --offline python -m remy_windows voice-fetch
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            uv run --locked --offline pytest -q -rs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -LiteralPath $sandbox.FullName -Recurse -Force
+          }
 
   swift:
     name: swift
