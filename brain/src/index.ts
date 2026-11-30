@@ -5,7 +5,7 @@ import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, c
 import { type ActivityItem, type AppAction, type AppStatus, appRead, connectorRemoval, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
-import { type Execute, Feed, type GmailFeedAccount, type FeedItem, googleEventId, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES, feedFailure } from "./feed.ts";
+import { type Execute, Feed, type GmailFeedAccount, type FeedItem, googleEventId, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
 import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
@@ -1493,6 +1493,18 @@ export class Home extends DurableObject<Env> {
         .catch((error) => console.error(JSON.stringify({ event: "suggest_failed", error: error instanceof Error ? error.name : "error" })))
         .finally(() => clearTimeout(timer));
     }
+    const mailAt = await this.ctx.storage.get<number>("mailCheckAt");
+    if (mailAt !== undefined && mailAt <= Date.now()) {
+      await this.ctx.storage.delete("mailCheckAt");
+      const socket = this.ctx.getWebSockets().find((ws) => {
+        const link = attached(ws);
+        return link.home && link.install && link.mailActions && !this.prunedPushSockets.has(ws) && !(ws.readyState >= 2);
+      });
+      if (socket) {
+        const link = attached(socket);
+        await this.refreshMail(link.home, timeZoneOf(link.timeZone) ?? "America/Los_Angeles", socket, false, true);
+      }
+    }
     if (this.pendingRun && isReceiptRun(this.pendingRun.id) && !this.cleanupLive()) this.clearConfirm();
     await this.schedule();
   }
@@ -1516,7 +1528,9 @@ export class Home extends DurableObject<Env> {
     const revoke = Object.keys(held).some((session) => !this.screenSessions.has(session)) ? now + REVOKE_RETRY_MS : Infinity;
     const cleanup = (this.savedCleanup || (this.pendingRun && isReceiptRun(this.pendingRun.id))) && this.pendingConfirm ? this.pendingConfirm.at + CONFIRM_TTL_MS : Infinity;
     const resumes = Math.min(...[...this.resumes.values()].map((resume) => resume.at + RESUME_MS));
-    const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity);
+    const mailAt = this.mailEnabled() ? await this.ctx.storage.get<number>("mailCheckAt") : undefined;
+    const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, mailAt ?? Infinity,
+      expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity);
     if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
   }
 
@@ -1534,7 +1548,9 @@ export class Home extends DurableObject<Env> {
     const { apps: connected, feedApps, run, gmail, google } = await this.cloudReads(home);
     const feed = run && reads ? await this.feed.get(feedApps, run, undefined, timeZone, true, this.promiseReader(home), gmail, google?.writable ? google : undefined) : undefined;
     const found = candidates(feed?.items ?? [], now, timeZone);
-    if (gmail.length) found.push(...await this.checkMail(home, now, timeZone, gmail, feed?.partial.includes("gmail")));
+    if (gmail.length) found.push(...await this.checkMail(home, now, timeZone, gmail, { legacyPartial: feed?.partial.includes("gmail") }));
+    const mail = this.feed.mailScanState(gmail);
+    const current = found.filter(({ app, item }) => app !== "gmail" || !item || !mail.answered.has(item));
     let briefed: Candidate | undefined;
     if (day) {
       const { calendars, events } = await this.calendar.get(connected, run, startOfDay(day, timeZone), startOfDay(nextDay(day), timeZone), timeZone, false, google);
@@ -1542,18 +1558,18 @@ export class Home extends DurableObject<Env> {
       const app = (calendar: string) => calendars.find((source) => source.id === calendar)?.source ?? "remy";
       const less = this.suggestions.less();
       const mailActions = this.ctx.getWebSockets().some((ws) => attached(ws).mailActions);
-      const shown = found.filter(({ suggestion }) => this.visibleSuggestion(suggestion.rule.id, mailActions)
+      const shown = current.filter(({ suggestion }) => this.visibleSuggestion(suggestion.rule.id, mailActions)
         && allowed(settings, suggestion) && !this.suggestions.dealt(suggestion.id, now) && !this.suggestions.demoted(suggestion, less));
       briefed = brief(shown, events.map((event) => ({ ...event, app: app(event.calendar) })), forecast, now, timeZone);
     }
-    const read = feed ? feedApps.filter((slug) => !feed.partial.includes(slug)) : [];
+    const read = feed ? feedApps.filter((slug) => !feed.partial.includes(slug) && (slug !== "gmail" || !mail.incomplete)) : [];
     const sockets = this.ctx.getWebSockets().filter((ws) => ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).suggestions);
     const today = new Date(now).toLocaleDateString("en-CA", { timeZone });
     const said = await this.ctx.storage.get<{ day: string; count: number }>("spokenAlerts");
     const spoken = said?.day === today ? said : { day: today, count: 0 };
-    const previousMail = read.includes("gmail") && sockets.length ? this.openSuggestions().filter((suggestion) => suggestion.mail_actions).map((suggestion) => suggestion.id) : [];
-    const fresh = this.suggestions.found(found, now, read, briefed, (item) => this.feed.hidden(item));
-    for (const suggestion of fresh) {
+    const previousMail = sockets.length ? this.openSuggestions().filter((suggestion) => suggestion.mail_actions).map((suggestion) => suggestion.id) : [];
+    const fresh = this.suggestions.found(current, now, read, briefed, (item) => this.feed.hidden(item), mail);
+    for (const suggestion of fresh.filter((entry) => !entry.mail_actions)) {
       console.log(JSON.stringify({ event: "suggested", rule: suggestion.rule.id, kind: suggestion.kind }));
       const recipients = sockets.filter((ws) => this.visibleSuggestion(suggestion.rule.id, attached(ws).mailActions === true));
       const speak = !suggestion.mail_actions && recipients.length > 0 && spoken.count < SPOKEN_ALERTS_PER_DAY;
@@ -1561,13 +1577,13 @@ export class Home extends DurableObject<Env> {
       for (const ws of recipients) ws.send(JSON.stringify({ type: "suggestion", suggestion, ...(speak ? { speak: true } : {}) }));
     }
     if (spoken.count !== (said?.day === today ? said.count : 0)) await this.ctx.storage.put("spokenAlerts", spoken);
-    if (previousMail.length) {
-      const suggestions = this.openSuggestions();
-      if (previousMail.some((id) => !suggestions.some((suggestion) => suggestion.id === id))) {
-        for (const socket of sockets) if (attached(socket).mailActions) socket.send(JSON.stringify({ type: "suggestions", suggestions }));
+    const freshMail = fresh.some((suggestion) => suggestion.mail_actions);
+    if (freshMail || previousMail.some((id) => !this.openSuggestions().some((suggestion) => suggestion.id === id))) {
+      for (const socket of sockets) if (attached(socket).mailActions) {
+        this.pushToSocket(socket, JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(socket) }));
       }
     }
-    if (fresh.some((suggestion) => suggestion.mail_actions) && sockets.length) {
+    if (freshMail && sockets.length) {
       const snapshot = await this.feedNow(home, timeZone, undefined, false, true);
       for (const socket of sockets) if (attached(socket).mailActions) socket.send(JSON.stringify({ type: "feed", ...snapshot }));
     }
@@ -1578,59 +1594,81 @@ export class Home extends DurableObject<Env> {
     return settings.on && settings.kinds.offer && !settings.muted.some((muted) => muted.id === MAIL_RULE.id);
   }
 
-  private async checkMail(home: string | undefined, now: number, timeZone: string, gmail: readonly GmailFeedAccount[], partial = false): Promise<Candidate[]> {
+  private async checkMail(home: string | undefined, now: number, timeZone: string, gmail: readonly GmailFeedAccount[],
+    options: { localOnly?: boolean; legacyPartial?: boolean } = {}): Promise<Candidate[]> {
     if (!this.mailEnabled()) return [];
-    const items = this.feed.newMail(gmail);
-    if (!items.length) return [];
     const link = this.ctx.getWebSockets().filter((ws) => !this.prunedPushSockets.has(ws) && !(ws.readyState >= 2))
       .map(attached).find((node) => node.mailActions && node.install && node.home === home);
+    const expandedPartial = link?.install ? await this.feed.scanMail(gmail) : false;
+    const items = this.feed.newMail(gmail);
+    const local = this.mail.candidates(items, now, {}, { timeZone, localOnly: true });
+    if (options.localOnly) return local;
+    const legacy = this.feed.newMail(gmail, true);
+    if (!legacy.length) return local;
     const passport = (await this.facts.recall("passport country for travel", 40)).map((fact) => passportFromFact(fact.text)).find(Boolean);
     const place = await this.ctx.storage.get<Place>("placeSet");
     const fromCity = place?.city;
     const profile: TravelProfile = { ...(passport ? { passport } : {}), ...(fromCity ? { fromCity } : {}) };
-    if (link?.install && !partial) {
+    const ranked = (existing: Candidate[]) => [...new Map([...local, ...existing].map((candidate) => [candidate.suggestion.id, candidate])).values()];
+    if (link?.install && !options.legacyPartial && !expandedPartial) {
       try {
-        const client = (family: "mail" | "mail-research") => keysClient(this.env, link.install, undefined, undefined, this.budget(home), this.promptCache.for(link.node, family), { retry: false });
-        return await this.mail.check(items, now, (fresh) => classifyMail(client("mail"), fresh, localDay(now, timeZone), AbortSignal.timeout(20_000)), {
-          profile,
-          lookup: (targets, consentedProfile) => researchMail(client("mail-research"), targets, consentedProfile, AbortSignal.timeout(30_000), this.env.WEB_SEARCH_SOURCES === "on")
+        const client = keysClient(this.env, link.install, undefined, undefined, this.budget(home), undefined, { retry: false });
+        const classifyBy = AbortSignal.timeout(20_000);
+        return ranked(await this.mail.check(legacy, now, (fresh) => classifyMail(client, fresh, localDay(now, timeZone), classifyBy), {
+          profile, timeZone,
+          lookup: (targets, consentedProfile) => researchMail(client, targets, consentedProfile, AbortSignal.timeout(30_000), this.env.WEB_SEARCH_SOURCES === "on")
             .catch((error) => {
               console.warn(JSON.stringify({ event: "mail_sources_failed", error: error instanceof Error ? error.name : "error" }));
               return targets.map((target) => composeMailFacts(target, consentedProfile));
             }),
-        });
+        }));
       } catch (error) {
         console.warn(JSON.stringify({ event: "mail_intents_failed", error: error instanceof Error ? error.name : "error" }));
       }
     }
-    return this.mail.candidates(items, now, profile);
+    return ranked(this.mail.candidates(legacy, now, profile, { timeZone }));
   }
 
   private refreshingMail?: Promise<void>;
 
-  private async refreshMail(home: string | undefined, timeZone: string, ws: WebSocket, afterSignIn = false): Promise<void> {
+  private async refreshMail(home: string | undefined, timeZone: string, ws: WebSocket, afterSignIn = false, localOnly = false): Promise<void> {
     if (afterSignIn && this.refreshingMail) await this.refreshingMail;
     if (!attached(ws).install || !attached(ws).mailActions || !this.mailEnabled() || this.refreshingMail) return;
+    let hasGmail: boolean | undefined;
     this.refreshingMail = (async () => {
       if (afterSignIn) await this.feed.invalidateGmailAfterRead();
       const { run, gmail } = await this.cloudReads(home, false);
+      hasGmail = !!(run && gmail.length);
       if (!run || !gmail.length) return;
-      const { items, partial } = await this.feed.get(["gmail"], run, undefined, timeZone, true, this.promiseReader(home), gmail);
+      const { items, partial } = localOnly ? { items: [], partial: [] as string[] }
+        : await this.feed.get(["gmail"], run, undefined, timeZone, true, this.promiseReader(home), gmail);
       const now = Date.now();
-      const incomplete = partial.includes("gmail");
+      const incompleteFeed = partial.includes("gmail");
       const found = [...candidates(items, now, timeZone).filter(({ suggestion }) => suggestion.rule.id === "gmail.reply"),
-        ...await this.checkMail(home, now, timeZone, gmail, incomplete)];
-      const read = incomplete ? [] : ["gmail"];
-      const fresh = this.suggestions.found(found, now, read, undefined, (item) => this.feed.hidden(item));
+        ...await this.checkMail(home, now, timeZone, gmail, { localOnly, legacyPartial: incompleteFeed })];
+      const mail = this.feed.mailScanState(gmail);
+      const read = localOnly || incompleteFeed || mail.incomplete ? [] : ["gmail"];
+      const current = found.filter(({ app, item }) => app !== "gmail" || !item || !mail.answered.has(item));
+      const fresh = this.suggestions.found(current, now, read, undefined, (item) => this.feed.hidden(item), mail);
       const sockets = this.ctx.getWebSockets().filter((socket) => attached(socket).home === home && attached(socket).suggestions);
       for (const socket of sockets) this.pushToSocket(socket, JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(socket) }));
-      if (fresh.length) {
+      if (!localOnly && fresh.length) {
         const snapshot = await this.feedNow(home, timeZone, undefined, false, true);
         for (const socket of sockets) if (attached(socket).mailActions) this.pushToSocket(socket, JSON.stringify({ type: "feed", ...snapshot }));
       }
     })().catch((error) => {
       console.warn(JSON.stringify({ event: "mail_refresh_failed", app: "gmail", ...feedFailure(error) }));
-    }).finally(() => { this.refreshingMail = undefined; });
+    }).finally(async () => {
+      try {
+        if (hasGmail === false) await this.ctx.storage.delete("mailCheckAt");
+        else await this.ctx.storage.put("mailCheckAt", Date.now() + HOME_MAIL_REFRESH_MS);
+        await this.schedule();
+      } catch (error) {
+        console.warn(JSON.stringify({ event: "mail_refresh_schedule_failed", ...feedFailure(error) }));
+      } finally {
+        this.refreshingMail = undefined;
+      }
+    });
     await this.refreshingMail;
   }
 
@@ -2854,7 +2892,8 @@ export class Home extends DurableObject<Env> {
     const mailboxes = active.filter(({ app }) => app === "gmail");
     const gmail = await Promise.all(mailboxes.map(async ({ id }) => ({
       account: id, key: await sha256(id), multi: mailboxes.length > 1,
-      run: (tool: string, args: Record<string, unknown>) => client.execute(tool, args, signal, id),
+      run: (tool: string, args: Record<string, unknown>, deadline?: AbortSignal) =>
+        client.execute(tool, args, signal && deadline ? AbortSignal.any([signal, deadline]) : deadline ?? signal, id),
     })));
     const defaultId = checkCalendar && calendars.length ? await client.connectedAccount("googlecalendar").catch(() => undefined) : undefined;
     const selected = calendars.find(({ id }) => id === defaultId);
@@ -3170,6 +3209,7 @@ export class Home extends DurableObject<Env> {
 
   private withMailReply(item: FeedItem): FeedItem {
     if (item.app !== "gmail" || item.kind !== "reply") return item;
+    if (this.feed.gmailAnswered(item.id)) return { ...item, reply_expected: false, draft: undefined };
     let reply_expected: boolean | null = null;
     try { reply_expected = this.mail.get(item.id, item.at)?.reply_expected ?? null; }
     catch (error) { console.warn(JSON.stringify({ event: "feed_mail_state_failed", app: "gmail", ...feedFailure(error) })); }

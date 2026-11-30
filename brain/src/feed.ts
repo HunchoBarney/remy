@@ -1,7 +1,9 @@
 import { ComposioError } from "./apps.ts";
 import type { Sql } from "./memory.ts";
 import { type Extract, Promises, SAID } from "./promises.ts";
-import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailLabels, marketingAddress } from "./gmail-metadata.ts";
+import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailHomeNoise, gmailLabels, marketingAddress } from "./gmail-metadata.ts";
+import { MAIL_HISTORY_DAYS, scanHomeMail } from "./mail-scan.ts";
+import type { ScanRead } from "./bulk.ts";
 
 export function feedFailure(error: unknown): { error_class: string; status?: number } {
   if (error instanceof ComposioError) return { error_class: "ComposioError", status: error.status };
@@ -69,18 +71,19 @@ export interface IncomingMail {
   text: string;
   at: number;
   canReply: boolean;
+  labels?: string[];
   multi?: true;
   account?: string;
 }
 
-type AppRead = Kept[] | { items: Kept[]; incomplete?: true; mail?: IncomingMail[] };
+type AppRead = Kept[] | { items: Kept[]; incomplete?: true; mail?: IncomingMail[]; mailSent?: Record<string, number>; mailAnswered?: Record<string, number> };
 const readItems = (read: AppRead) => Array.isArray(read) ? read : read.items;
 const incompleteRead = (read: AppRead | undefined) => !read || (!Array.isArray(read) && read.incomplete === true);
 
 /** Runs one Composio tool for the home and returns its data. */
 export type Execute = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 
-export interface GmailFeedAccount { account: string; key: string; run: Execute; multi: boolean }
+export interface GmailFeedAccount { account: string; key: string; run: ScanRead; multi: boolean }
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -99,7 +102,9 @@ const WAITING_QUERY = "newer_than:14d {in:sent category:primary (category:update
 const GMAIL_UNREAD = "in:inbox is:unread newer_than:3d -from:me";
 const GMAIL_REPLY_MAX = 20;
 const GMAIL_HEADER_AGE = 3 * DAY;
+export const HOME_MAIL_REFRESH_MS = 30 * 60 * 1000;
 const feedKey = (app: string, key?: string) => `items:${app}${app === "gmail" ? ":v3" : ""}${key ? ":" + key : ""}`;
+const mailScanKey = (key: string) => `gmail:home-scan:v1:${key}`;
 export const googleEventId = (scope: string, event: string, calendar?: string) =>
   scope + (calendar === undefined ? "p:" : `c:${encodeURIComponent(calendar)}:`) + event;
 
@@ -258,27 +263,34 @@ async function gmailReplies(run: Execute, now: number, cache: (key: string, find
   return { verified: verified.filter((item): item is Kept => item !== undefined), incomplete };
 }
 
-function incomingMail(unread: Record<string, any>[], recent: Record<string, any>[], verified: Kept[], now: number): IncomingMail[] {
-  const canReply = new Set(verified.map((item) => item.id));
+function gmailSentTimes(recent: Record<string, any>[]): Map<string, number> {
   const latestSent = new Map<string, number>();
   for (const message of recent) if (gmailId(message.threadId) && labelled(message, "SENT")) {
     latestSent.set(message.threadId, Math.max(latestSent.get(message.threadId) ?? 0, time(message.messageTimestamp, 0)));
   }
+  return latestSent;
+}
+
+function incomingMail(unread: Record<string, any>[], recent: Record<string, any>[], verified: Kept[], now: number,
+  scan?: { cutoff: number; olderRepliesVerified: boolean }, latestSent = gmailSentTimes(recent)): IncomingMail[] {
+  const canReply = new Set(verified.map((item) => item.id));
   const threads = new Map<string, IncomingMail>();
-  for (const message of [...unread, ...recent.filter((item) => Array.isArray(item.labelIds) && !labelled(item, "UNREAD"))]) {
-    if (!gmailId(message.messageId) || !gmailId(message.threadId)) continue;
+  const messages = scan ? recent : [...unread, ...recent.filter((item) => Array.isArray(item.labelIds) && !labelled(item, "UNREAD"))];
+  for (const message of messages) {
+    if (!gmailId(message.messageId) || !gmailId(message.threadId) || (scan && !Array.isArray(message.labelIds))) continue;
     const labels = gmailLabels(message);
     if (["SPAM", "TRASH", "SENT", "DRAFT"].some((label) => labels.has(label))
-      || clutterCategories(labels).some((kind) => kind !== "updates")) continue;
+      || (!scan && clutterCategories(labels).some((kind) => kind !== "updates"))) continue;
     const at = time(message.messageTimestamp, 0);
-    if (!at || at < now - GMAIL_HEADER_AGE || at <= (latestSent.get(message.threadId) ?? 0)
+    if (!at || at > now || (!scan && at < now - GMAIL_HEADER_AGE) || at <= (latestSent.get(message.threadId) ?? 0)
       || at <= (threads.get(message.threadId)?.at ?? 0)) continue;
     const author = mailbox(message.sender);
-    if (!author) continue;
+    if (!author || gmailHomeNoise(message, author.handle)) continue;
     const from = { ...author, id: author.handle.toLowerCase() };
     const id = `gmail:${message.messageId}`;
     threads.set(message.threadId, {
-      id, thread: message.threadId, from, at, canReply: canReply.has(id),
+      id, thread: message.threadId, from, at, labels: [...labels], canReply: scan
+        ? (at > scan.cutoff || scan.olderRepliesVerified) && !gmailMachine(from) && !bulkHeaders(gmailHeaders(message)) : canReply.has(id),
       subject: line(message.subject, 200) ?? "(no subject)", text: line(own(message.messageText || message.preview?.body), 900) ?? "",
     });
   }
@@ -612,6 +624,7 @@ export class Feed {
 
   /** Reads still running, so a refresh joins one instead of paying for another. */
   private readonly reading = new Map<string, Promise<AppRead>>();
+  private readonly readingMail = new Map<string, Promise<boolean>>();
   /**
    * The feed across `apps` (the connected ones), newest first, within FEED_WAIT_MS unless `patient`; apps still reading or incomplete are in `partial`.
    * With `extract`, a fresh read also finds his promises in what he sent.
@@ -746,15 +759,81 @@ export class Feed {
     return value;
   }
 
-  newMail(gmail: readonly GmailFeedAccount[]): IncomingMail[] {
+  newMail(gmail: readonly GmailFeedAccount[], legacy = false): IncomingMail[] {
     const muted = new Set(this.mutes().filter((item) => item.app === "gmail").map((item) => item.id));
     return gmail.flatMap(({ key, account }) => {
-      const row = this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", feedKey("gmail", key)).toArray()[0];
-      const cached = row && JSON.parse(String(row.value)) as AppRead;
+      const expanded = this.cachedMailScan(key);
+      const row = legacy || !expanded ? this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", feedKey("gmail", key)).toArray()[0] : undefined;
+      const cached = row ? JSON.parse(String(row.value)) as AppRead : legacy ? undefined : expanded?.value;
       return cached && !Array.isArray(cached) ? (cached.mail ?? [])
-        .filter((item) => !muted.has(item.from.id ?? "") && !this.hidden(item.id))
+        .filter((item) => (!legacy || (item.at >= this.now() - GMAIL_HEADER_AGE && item.at > (expanded?.value.mailSent?.[item.thread] ?? 0)))
+          && !muted.has(item.from.id ?? "") && !this.hidden(item.id))
         .map((item) => ({ ...item, account })) : [];
     });
+  }
+
+  private cachedMailScan(key: string): { at: number; value: Exclude<AppRead, Kept[]> } | undefined {
+    const row = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", mailScanKey(key)).toArray()[0];
+    const value = row && JSON.parse(String(row.value)) as AppRead;
+    return value && !Array.isArray(value) ? { at: Number(row.at), value } : undefined;
+  }
+
+  gmailAnswered(id: string): boolean {
+    const key = /^gmail:([a-f0-9]{64}):/.exec(id)?.[1];
+    return !!key && !!this.cachedMailScan(key)?.value.mailAnswered?.[id];
+  }
+
+  mailScanState(gmail: readonly GmailFeedAccount[]): { complete: boolean; incomplete: boolean; answered: Set<string> } {
+    const scans = gmail.map(({ key }) => this.cachedMailScan(key));
+    const fresh = (scan: NonNullable<(typeof scans)[number]>) => this.now() - scan.at < HOME_MAIL_REFRESH_MS;
+    return {
+      complete: scans.length > 0 && scans.every((scan) => scan && fresh(scan) && !scan.value.incomplete),
+      incomplete: scans.some((scan) => scan && (!fresh(scan) || scan.value.incomplete)),
+      answered: new Set(scans.flatMap((scan) => Object.keys(scan?.value.mailAnswered ?? {}))),
+    };
+  }
+
+  async scanMail(gmail: readonly GmailFeedAccount[]): Promise<boolean> {
+    const partial = await Promise.all(gmail.map((account) => {
+      const key = mailScanKey(account.key);
+      const now = this.now();
+      const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
+      if (cached && now - Number(cached.at) < HOME_MAIL_REFRESH_MS) {
+        return Promise.resolve(incompleteRead(JSON.parse(String(cached.value)) as AppRead));
+      }
+      const running = this.readingMail.get(key);
+      if (running) return running;
+      const reading = scanHomeMail(account.run, now).then((scan) => {
+        const { messages, pages, requests, read, partial, ms } = scan;
+        const sent = gmailSentTimes(messages);
+        const older = partial ? this.cachedMailScan(account.key)?.value : undefined;
+        const cutoff = now - MAIL_HISTORY_DAYS * DAY;
+        for (const [thread, at] of Object.entries(older?.mailSent ?? {})) {
+          if (at >= cutoff && at > (sent.get(thread) ?? 0)) sent.set(thread, at);
+        }
+        const prefix = `gmail:${account.key}:`;
+        const mail = incomingMail([], messages, [], now, scan, sent).map((item) => ({
+          ...item, id: prefix + item.id.slice("gmail:".length), ...(account.multi ? { multi: true as const } : {}),
+        }));
+        const answered = new Map(Object.entries(older?.mailAnswered ?? {}).filter(([, at]) => at >= cutoff));
+        for (const message of messages) {
+          if (!gmailId(message.messageId) || !gmailId(message.threadId) || labelled(message, "SENT")) continue;
+          const at = time(message.messageTimestamp, 0);
+          const sentAt = sent.get(message.threadId);
+          if (at && sentAt && at <= sentAt) answered.set(prefix + message.messageId, sentAt);
+        }
+        this.keepCache("gmail", key, this.now(), { items: [], mail, mailSent: Object.fromEntries(sent), mailAnswered: Object.fromEntries(answered),
+          ...(partial ? { incomplete: true as const } : {}) });
+        console.log(JSON.stringify({ event: "home_mail_scan", days: 14, pages, requests, read, candidates: mail.length, partial, ms }));
+        return partial;
+      }).catch((error) => {
+        console.warn(JSON.stringify({ event: "home_mail_scan_failed", ...feedFailure(error) }));
+        return true;
+      }).finally(() => this.readingMail.delete(key));
+      this.readingMail.set(key, reading);
+      return reading;
+    }));
+    return partial.some(Boolean);
   }
 
   /** The kept item behind `id`, with its native ids, unless it's hidden. */
@@ -835,7 +914,7 @@ export class Feed {
 
   async invalidateGmailAfterRead(): Promise<void> {
     const key = feedKey("gmail");
-    await Promise.all([...this.reading].flatMap(([name, read]) => name === key || name.startsWith(key + ":") ? [read] : []));
+    await Promise.all([...this.readingMail.values(), ...[...this.reading].flatMap(([name, read]) => name === key || name.startsWith(key + ":") ? [read] : [])]);
     this.invalidate("gmail");
   }
 

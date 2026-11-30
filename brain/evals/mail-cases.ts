@@ -90,7 +90,7 @@ export const MAIL_CASES = [
     id: "informational", intent: "informational", sender: "Avery <avery@example.net>",
     subject: "FYI: West entrance is closed Thursday", category: "",
     text: "The west entrance will be closed Thursday for painting. The east entrance is open as usual. This is just a heads-up.",
-    actions: ["summary"], reply: false,
+    actions: [], reply: false,
     model: { actions: [], summary: "The west entrance closes Thursday for painting; use the east entrance." },
   },
 ] as const;

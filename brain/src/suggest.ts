@@ -30,6 +30,8 @@ export interface Suggestion {
   /** Accepting runs `request` as a typed turn, so a send still asks first. */
   offer?: { label: string; request: string };
   mail_actions?: MailOffer[];
+  mail_rank?: number;
+  mail_local?: true;
   mail_facts?: MailFact[];
   /** Only a brief has items. */
   items?: { app: string; title: string; why?: string; url?: string; due_at?: number }[];
@@ -169,7 +171,16 @@ export function brief(found: Candidate[], events: (CalEvent & { app: string })[]
 
 /** Closest deadline first, then the rest oldest first. */
 function ranked(found: Candidate[]): Candidate[] {
-  return [...found].sort((a, b) => (a.deadline ?? Infinity) - (b.deadline ?? Infinity) || a.suggestion.at - b.suggestion.at);
+  const byTime = [...found].sort((a, b) => (a.deadline ?? Infinity) - (b.deadline ?? Infinity) || a.suggestion.at - b.suggestion.at);
+  return rankMail(byTime, ({ suggestion }) => suggestion);
+}
+
+function rankMail<T>(items: T[], suggestion: (item: T) => Suggestion, demoted: (item: Suggestion) => boolean = () => false): T[] {
+  const positions = items.map((item, index) => suggestion(item).mail_actions ? index : -1).filter((index) => index >= 0);
+  const mail = positions.map((index) => items[index]).sort((a, b) => Number(demoted(suggestion(a))) - Number(demoted(suggestion(b)))
+    || (suggestion(a).mail_rank ?? 5) - (suggestion(b).mail_rank ?? 5));
+  for (const [i, index] of positions.entries()) items[index] = mail[i];
+  return items;
 }
 
 /** The next check in `timeZone`: every 2 hours from 8 am to 10 pm, and at the brief's time; undefined while suggestions are off. */
@@ -264,11 +275,15 @@ export class Suggestions {
    * in `read` that the check no longer finds are gone: the invite was answered, the review done. One whose feed item he
    * hid is kept, so it returns when a feed snooze ends. A brief is kept the same way. Nothing is made while suggestions are off.
    */
-  found(found: Candidate[], now: number, read: string[], briefed?: Candidate, hidden: (item: string) => boolean = () => false): Suggestion[] {
+  found(found: Candidate[], now: number, read: string[], briefed?: Candidate, hidden: (item: string) => boolean = () => false,
+    mail?: { complete: boolean; answered: ReadonlySet<string> }): Suggestion[] {
     const settings = this.settings();
     const ids = new Set(found.map((candidate) => candidate.suggestion.id));
-    for (const row of this.sql.exec("SELECT id, app, item FROM suggestions WHERE state IN ('open', 'snoozed') AND rule != ?", BRIEF).toArray()) {
-      if (read.includes(String(row.app)) && !ids.has(String(row.id)) && !(row.item && hidden(String(row.item)))) this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE id = ?", String(row.id));
+    for (const row of this.sql.exec("SELECT id, app, item, rule, value FROM suggestions WHERE state IN ('open', 'snoozed') AND rule != ?", BRIEF).toArray()) {
+      if (ids.has(String(row.id)) || (row.item && hidden(String(row.item)))) continue;
+      const localGone = mail && row.app === "gmail" && (mail.answered.has(String(row.item))
+        || (mail.complete && row.rule === MAIL_RULE.id && (JSON.parse(String(row.value)) as Suggestion).mail_local));
+      if (read.includes(String(row.app)) || localGone) this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE id = ?", String(row.id));
     }
     for (const row of this.sql.exec("SELECT id, app, rule FROM suggestions WHERE expires < ?", now - 7 * DAY).toArray()) {
       if (!ids.has(String(row.id)) && (row.rule === BRIEF || read.includes(String(row.app)))) this.sql.exec("DELETE FROM suggestions WHERE id = ?", String(row.id));
@@ -280,9 +295,11 @@ export class Suggestions {
       const held = this.sql.exec("SELECT state, value FROM suggestions WHERE id = ?", suggestion.id).toArray()[0];
       if (held) {
         const value = JSON.stringify(suggestion);
-        if (suggestion.mail_actions && (held.state === "open" || held.state === "snoozed") && held.value !== value) {
-          this.sql.exec("UPDATE suggestions SET value = ? WHERE id = ?", value, suggestion.id);
-          if (held.state === "open") fresh.push(suggestion);
+        if (suggestion.mail_actions && (held.state === "gone" || ((held.state === "open" || held.state === "snoozed") && held.value !== value))) {
+          const state = held.state === "snoozed" ? "snoozed" : "open";
+          this.sql.exec("UPDATE suggestions SET state = ?, value = ?, deadline = ?, expires = ? WHERE id = ?", state, value,
+            deadline ?? null, suggestion.expires_at ?? Number.MAX_SAFE_INTEGER, suggestion.id);
+          if (state === "open") fresh.push(suggestion);
         }
         continue;
       }
@@ -303,12 +320,15 @@ export class Suggestions {
     const settings = this.settings();
     if (!settings.on) return [];
     const less = this.less();
-    return this.sql.exec(`SELECT item, value FROM suggestions WHERE expires > ? AND (state = 'open' OR (state = 'snoozed' AND until <= ?))
+    const items = this.sql.exec(`SELECT item, value FROM suggestions WHERE expires > ? AND (state = 'open' OR (state = 'snoozed' AND until <= ?))
       ORDER BY rule = ? DESC, deadline IS NULL, deadline, at`, now, now, BRIEF).toArray()
       .filter((row) => !(row.item && hidden(String(row.item))))
       .map((row) => JSON.parse(String(row.value)) as Suggestion)
       .filter((suggestion) => allowed(settings, suggestion))
       .sort((a, b) => Number(this.demoted(a, less)) - Number(this.demoted(b, less)));
+    let shownMail = 0;
+    return rankMail(items, (suggestion) => suggestion, (suggestion) => this.demoted(suggestion, less))
+      .filter((suggestion) => !suggestion.mail_actions || ++shownMail <= BRIEF_ITEMS);
   }
 
   get(id: string): Suggestion | undefined {
