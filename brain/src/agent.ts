@@ -6,6 +6,7 @@ import { type ActivityItem, type AppAction, type Apps, receipt, settle } from ".
 import { MAX_OUTPUT_TOKENS } from "./keys.ts";
 import { untrusted, UNTRUSTED_GUIDE } from "./untrusted.ts";
 import type { Memory } from "./memory.ts";
+import type { MailScope } from "./mail-actions.ts";
 import { confirmedPlayback, findTrack, trackURI, type SpotifyEnv } from "./spotify.ts";
 import { MEMORY_GUIDE, memoryTools } from "./tools/memory.ts";
 import { ERRAND_GUIDE, WEB_SEARCH_GUIDE, webSearch } from "./tools/web-search.ts";
@@ -209,9 +210,10 @@ export class Turn {
   screenFailed?: string;
   /** The screen can't be used this turn, so the agent is built without the computer tool or cua-driver's tools. */
   screenless = false;
+  passportPrivate = false;
 
   /** @param request what the person said this turn. */
-  constructor(readonly node: NodeLink, readonly request: string, readonly abort = new AbortController()) {}
+  constructor(readonly node: NodeLink, readonly request: string, readonly abort = new AbortController(), readonly mailScope?: MailScope) {}
 
   /** Stops the run on `question`, his one yes for `action`. */
   ask(question: string, action: AppAction, app?: string): never {
@@ -702,7 +704,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   const core = [
     ...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")),
     webSearch(timeZone, turn.location), ...memoryTools(memory, turn),
-    ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct)] : []),
+    ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct, turn)] : []),
     ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []),
     ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []),
     ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []),
@@ -729,11 +731,17 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     keep = new Set([...new Set(priority)].slice(0, limit));
     console.log(JSON.stringify({ event: "responses_tools_trimmed", offered: tools.length, sent: keep.size, limit }));
   }
-  const offeredTools = [...core, ...passthrough.sort(compareToolNames), ...elsewhere.sort(compareToolNames)].filter((t) => !keep || keep.has(t));
+  const mail = turn.mailScope?.kind;
+  const offeredTools = [...core, ...passthrough.sort(compareToolNames), ...elsewhere.sort(compareToolNames)].filter((t) => mail
+    ? t.name === "apps" || (t.name === "calendar" && (mail === "calendar" || mail === "availability" || mail === "rsvp"))
+      || (t.name === "reminders" && (mail === "reminder" || mail === "check_in_reminder"))
+    : !keep || keep.has(t));
 
   return new Agent({
     name: "Remy",
-    instructions: [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
+    instructions: mail
+      ? "You are Remy. Use apps run to fetch the exact Gmail message by ID (GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID, message_id). Only for a draft, you may also read its thread (GMAIL_FETCH_MESSAGE_BY_THREAD_ID, thread_id). Do only the selected email action, using the exact facts in the email. Use the calendar or reminders tool when available. For changes, let the tool ask for confirmation. Be brief.\n\n" + UNTRUSTED_GUIDE
+      : [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },

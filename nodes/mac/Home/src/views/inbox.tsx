@@ -3,12 +3,12 @@ import { AppBrowser } from "@/components/app-browser"
 import { NeedsYou } from "@/components/needs-you"
 import { Proactive } from "@/components/proactive"
 
-export function Inbox() {
+export function Inbox({ onChat }: { onChat: () => void }) {
   const [adding, setAdding] = useState(false)
   return (
     <div className="mx-auto w-full max-w-[720px] space-y-8 px-5 pt-1 pb-12">
       <NeedsYou title="Waiting on you" limit={100} full onConnect={() => setAdding(true)} />
-      <Proactive limit={8} />
+      <Proactive limit={8} onChat={onChat} />
       <AppBrowser open={adding} onOpenChange={setAdding} />
     </div>
   )
