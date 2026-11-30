@@ -53,16 +53,24 @@ struct FocusedTypingTests {
 
     @Test func ocrProvesOnlyAnExactVisibleEdit() {
         let beginning = NSRange(location: 0, length: 0)
-        #expect(FocusedTyping.rendered("one two", before: [], after: ["one two"], beforeValue: "", afterValue: nil, selection: beginning, placeholder: nil))
+        #expect(FocusedTyping.rendered("one two", before: [], after: ["one two"], beforeValue: "", afterValue: "one two", selection: beginning, placeholder: nil))
         #expect(!FocusedTyping.rendered("one two", before: [], after: ["one", "two"], beforeValue: "", afterValue: nil, selection: beginning, placeholder: nil))
         #expect(!FocusedTyping.rendered("one two", before: [], after: ["one"], beforeValue: "", afterValue: nil, selection: beginning, placeholder: nil))
-        #expect(FocusedTyping.rendered("one two", before: ["Message"], after: ["one two"], beforeValue: nil, afterValue: nil, selection: nil, placeholder: "Message"))
+        #expect(FocusedTyping.rendered("one two", before: ["Message"], after: ["one two"], beforeValue: "", afterValue: "one two", selection: beginning, placeholder: "Message"))
+        #expect(!FocusedTyping.rendered("one two", before: ["Message"], after: ["one two"], beforeValue: nil, afterValue: nil, selection: nil, placeholder: "Message"))
+        #expect(!FocusedTyping.rendered("one two", before: ["Message"], after: ["one two"], beforeValue: "", afterValue: "one two three", selection: beginning, placeholder: "Message"))
         #expect(!FocusedTyping.rendered("Message", before: ["Message"], after: ["Message"], beforeValue: nil, afterValue: nil, selection: nil, placeholder: "Message"))
         #expect(!FocusedTyping.rendered(" one two", before: [], after: ["one two"], beforeValue: "", afterValue: nil, selection: beginning, placeholder: nil))
         #expect(!FocusedTyping.rendered("one two ", before: [], after: ["one two"], beforeValue: "", afterValue: nil, selection: beginning, placeholder: nil))
         #expect(!FocusedTyping.rendered("one  two", before: [], after: ["one two"], beforeValue: "", afterValue: nil, selection: beginning, placeholder: nil))
         #expect(FocusedTyping.rendered("X", before: ["abc"], after: ["Xabc"], beforeValue: "abc", afterValue: "Xabc", selection: beginning, placeholder: nil))
         #expect(!FocusedTyping.rendered("X", before: ["abc"], after: ["abcX"], beforeValue: "abc", afterValue: "abcX", selection: beginning, placeholder: nil))
+    }
+
+    @Test func onlyAnAncestryThatReachesTheWindowProvesNative() {
+        #expect(FocusedTyping.isNative(roles: ["AXTextField", "AXWindow"], reachedWindow: true))
+        #expect(!FocusedTyping.isNative(roles: ["AXTextArea", "AXWebArea", "AXWindow"], reachedWindow: true))
+        #expect(!FocusedTyping.isNative(roles: ["AXTextArea", "AXGroup"], reachedWindow: false))
     }
 
     @MainActor @Test func keystrokesKeepEveryGraphemeAndItsOrder() async {
@@ -73,9 +81,9 @@ struct FocusedTypingTests {
                                                  confirmPrefix: { prefixes.append($0); return chunks.joined() == $0 })
         #expect(result == .sent)
         #expect(chunks.count > 1)
-        #expect(chunks.allSatisfy { $0.utf16.count <= 16 })
+        #expect(chunks.allSatisfy { $0.count == 1 && $0.utf16.count <= 16 })
         #expect(chunks.joined() == text)
-        #expect(prefixes.count == chunks.count - 1)
+        #expect(prefixes.count == chunks.count)
     }
 
     @MainActor @Test func focusOrPhysicalInputChangeStopsTheRemainingKeys() async {
@@ -83,7 +91,7 @@ struct FocusedTypingTests {
         let result = await FocusedTyping.sendKeys("0123456789abcdefghijklmnopqrstuvwxyz", canSend: { sent.isEmpty },
                                                   post: { sent.append($0); return true }, confirmPrefix: { _ in true })
         #expect(result == .interrupted)
-        #expect(sent == ["0123456789abcdef"])
+        #expect(sent == ["0"])
     }
 
     @MainActor @Test func anUnverifiedChunkStopsTheRemainingKeys() async {
@@ -91,7 +99,7 @@ struct FocusedTypingTests {
         let result = await FocusedTyping.sendKeys("0123456789abcdefghijklmnopqrstuvwxyz", canSend: { true },
                                                   post: { sent.append($0); return true }, confirmPrefix: { _ in false })
         #expect(result == .interrupted)
-        #expect(sent == ["0123456789abcdef"])
+        #expect(sent == ["0"])
     }
 
     @MainActor @Test func partialDeliveryStaysUnconfirmedEvenIfAReadbackCouldPass() async {

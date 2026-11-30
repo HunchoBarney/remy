@@ -1,8 +1,20 @@
 import Foundation
+import IOKit
 
 enum FocusedTyping {
+    static let experimentalKeysPreference = "experimentalFocusedTypingKeys"
     enum Attempt: Equatable { case refused, sent, unknown, interrupted, unavailable }
     enum Outcome: Equatable { case verified, notTyped, unconfirmed }
+
+    static func lastPhysicalInput(_ service: io_service_t) -> TimeInterval? {
+        let value = IORegistryEntryCreateCFProperty(service, "HIDIdleTime" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+        guard let idle = (value as? NSNumber)?.doubleValue, idle.isFinite, idle >= 0 else { return nil }
+        return ProcessInfo.processInfo.systemUptime - idle / 1_000_000_000
+    }
+
+    static func isNative(roles: [String], reachedWindow: Bool) -> Bool {
+        reachedWindow && !roles.contains("AXWebArea")
+    }
 
     @MainActor
     static func deliver(
@@ -35,23 +47,11 @@ enum FocusedTyping {
         _ text: String, canSend: () -> Bool, post: (String) -> Bool, confirmPrefix: (String) async -> Bool
     ) async -> Attempt {
         guard !text.isEmpty, text.allSatisfy({ $0.utf16.count <= 16 }) else { return .unavailable }
-        var start = text.startIndex
-        while start < text.endIndex {
-            var end = start
-            var units = 0
-            var endOfVisibleText: String.Index?
-            while end < text.endIndex, units + text[end].utf16.count <= 16 {
-                let character = text[end]
-                units += character.utf16.count
-                text.formIndex(after: &end)
-                if !character.isWhitespace { endOfVisibleText = end }
-            }
-            if end < text.endIndex, let endOfVisibleText { end = endOfVisibleText }
-            guard canSend(), post(String(text[start..<end])) else {
-                return start == text.startIndex ? .unavailable : .interrupted
-            }
-            if end < text.endIndex, !(await confirmPrefix(String(text[..<end]))) { return .interrupted }
-            start = end
+        var prefix = ""
+        for character in text {
+            guard canSend(), post(String(character)) else { return prefix.isEmpty ? .unavailable : .interrupted }
+            prefix.append(character)
+            guard await confirmPrefix(prefix) else { return .interrupted }
         }
         return .sent
     }
@@ -63,10 +63,8 @@ enum FocusedTyping {
         guard after.count == 1, let new = after.first, before != after, !text.isEmpty,
               text.first?.isWhitespace == false, text.last?.isWhitespace == false,
               !text.contains("  "), !text.contains(where: { $0.isWhitespace && $0 != " " }) else { return false }
-        let startedAtPlaceholder = placeholder.map { before == [$0] } == true
-        if before.isEmpty || startedAtPlaceholder {
-            return (beforeValue == "" || (beforeValue == nil && startedAtPlaceholder))
-                && (afterValue == nil || afterValue == beforeValue || afterValue == text) && new == text
+        if before.isEmpty || placeholder.map({ before == [$0] }) == true {
+            return beforeValue == "" && afterValue == text && new == text
         }
         guard before.count == 1, let old = before.first, beforeValue == old, afterValue == new, let selection else { return false }
         return inserted(text, before: old, after: new, selection: selection)

@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CryptoKit
 import Foundation
+import IOKit
 import os
 
 /// One tool call's answer to the brain. `consent` is the question to ask
@@ -1109,6 +1110,7 @@ final class NodeTools {
         if Self.isPasswordManager([pid]) { return .failed(Self.passwordManagerRefusal) }
         try claim(pid)
         let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.12)
         AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         func frontWindow() -> AXUIElement? {
             var value: CFTypeRef?
@@ -1125,6 +1127,7 @@ final class NodeTools {
             return DriveCandidates.isSecure(role: role, label: Self.label(of: field) ?? "")
         }
         guard let axWindow = frontWindow() else { return .failed("I couldn't identify the front window.") }
+        AXUIElementSetMessagingTimeout(axWindow, 0.12)
         let field: AXUIElement
         let current = focused(in: pid)
         if let current, secure(current) { return .failed("Refused: I never type passwords.") }
@@ -1137,22 +1140,33 @@ final class NodeTools {
             guard candidates.count == 1 else { return .failed("I couldn't identify a single text field in the front window.") }
             field = candidates[0]
         }
+        AXUIElementSetMessagingTimeout(field, 0.12)
         guard !secure(field) else { return .failed("Refused: I never type passwords.") }
         let appName = front.localizedName ?? "the app"
         let label = Self.label(of: field)
         let place = label.map { "“\($0)” in \(appName)" } ?? appName
         if let stop = await check("type_text", ["text": .string(text)], label: label, pid: pid, approval: approval) { return stop }
+        let hid = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"))
+        guard hid != 0 else { return .failed("I couldn't detect keyboard or mouse activity safely, so I didn't type.") }
+        defer { IOObjectRelease(hid) }
+        guard let inputAtStart = FocusedTyping.lastPhysicalInput(hid) else {
+            return .failed("I couldn't detect keyboard or mouse activity safely, so I didn't type.")
+        }
         var interrupted = false
         guard let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel], handler: { event in
             if event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) == 0 { interrupted = true }
         }) else { return .failed("I couldn't monitor the focus safely, so I didn't type.") }
         defer { NSEvent.removeMonitor(monitor) }
+        func inputUnchanged() -> Bool {
+            !interrupted && !finished && !Task.isCancelled
+                && (FocusedTyping.lastPhysicalInput(hid).map { $0 <= inputAtStart + 0.015 } == true)
+        }
         func sameWindow() -> Bool {
-            !interrupted && !finished && !Task.isCancelled && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
-                && frontWindow().map { CFEqual($0, axWindow) } == true
+            frontWindow().map { CFEqual($0, axWindow) } == true && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+                && inputUnchanged()
         }
         func sameField() -> Bool {
-            sameWindow() && focused(in: pid).map { CFEqual($0, field) } == true && !secure(field)
+            focused(in: pid).map { CFEqual($0, field) } == true && !secure(field) && sameWindow()
         }
         let stillFocused = focused(in: pid)
         guard sameWindow(), current.map({ saved in stillFocused.map { CFEqual(saved, $0) } == true }) ?? (stillFocused == nil),
@@ -1160,23 +1174,30 @@ final class NodeTools {
             return .failed("The focused field changed before I could type.")
         }
         var ancestor: AXUIElement? = field
-        var web = false
+        var roles: [String] = []
+        var reachedWindow = false
         for _ in 0..<32 {
-            guard let element = ancestor else { break }
-            if Self.attribute(element, kAXRoleAttribute) == "AXWebArea" { web = true; break }
+            guard let element = ancestor, let role = Self.attribute(element, kAXRoleAttribute) else { break }
+            roles.append(role)
+            if CFEqual(element, axWindow) { reachedWindow = true; break }
             ancestor = Self.parent(of: element)
         }
+        let native = FocusedTyping.isNative(roles: roles, reachedWindow: reachedWindow)
         guard let window = Self.focusedTypingWindow(pid: pid, frame: Panes.frame(of: axWindow)) else {
             return .failed("I couldn't identify the exact window for \(place), so I didn't type.")
         }
-        let keysFirst = web || !settable(field, kAXSelectedTextAttribute)
+        let keysFirst = !native || !settable(field, kAXSelectedTextAttribute)
+        let keysEnabled = UserDefaults.standard.bool(forKey: FocusedTyping.experimentalKeysPreference)
+        if keysFirst && !keysEnabled {
+            return .failed("\(place) doesn't offer a verified text insertion path, so I didn't type.")
+        }
         if current.map({ CFEqual($0, field) }) != true {
             guard !keysFirst else { return .failed("I couldn't establish focus in \(place), so I didn't type.") }
             AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         }
         guard sameField() else { return .failed("I couldn't focus \(place), so I didn't type.") }
 
-        let before = Self.attribute(field, kAXValueAttribute)
+        let before = Self.typingValue(field)
         let placeholder = before?.isEmpty != false ? Self.attribute(field, kAXPlaceholderValueAttribute as String) : nil
         let selection = Self.typingSelection(field)
         let driver = CGPreflightScreenCaptureAccess() ? (try? await cua()) : nil
@@ -1189,27 +1210,32 @@ final class NodeTools {
         }
         func unchanged() -> Bool {
             sameField() && Self.focusedTypingWindow(pid: pid, frame: Panes.frame(of: axWindow))?.id == window.id
-                && Self.attribute(field, kAXValueAttribute) == before && Self.typingSelection(field) == selection
+                && Self.typingValue(field) == before && Self.typingSelection(field) == selection && inputUnchanged()
         }
         guard unchanged() else { return .failed("The text or selection in \(place) changed before I could type.") }
         var beforeOCR: [PhoneText]?
+        func confirmsAX(_ typed: String, until deadline: ContinuousClock.Instant) async -> Bool {
+            for _ in 0..<8 {
+                guard ContinuousClock.now < deadline, sameField() else { return false }
+                let after = Self.typingValue(field)
+                if FocusedTyping.inserted(typed, before: before, after: after, selection: selection),
+                   sameField(), ContinuousClock.now < deadline { return true }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            return false
+        }
         func verifies(_ typed: String) async -> Bool {
-            if web {
+            if !native {
                 try? await Task.sleep(for: .milliseconds(180))
-            } else {
-                for _ in 0..<8 {
-                    guard sameField() else { return false }
-                    let after = Self.attribute(field, kAXValueAttribute)
-                    if FocusedTyping.inserted(typed, before: before, after: after, selection: selection), sameField() { return true }
-                    try? await Task.sleep(for: .milliseconds(65))
-                }
+            } else if await confirmsAX(typed, until: .now + .seconds(1)) {
+                return true
             }
             guard sameField(), let driver, let beforeImage, let fieldFrame, Panes.frame(of: field) == fieldFrame,
                   let afterImage = await Self.typingCapture(driver, session: session, pid: pid, window: window, field: fieldFrame),
                   sameField(), Panes.frame(of: field) == fieldFrame else { return false }
             if beforeOCR == nil { beforeOCR = try? await LivePhoneHands.recognize(beforeImage) }
             guard sameField(), let old = beforeOCR, let new = try? await LivePhoneHands.recognize(afterImage), sameField() else { return false }
-            let after = Self.attribute(field, kAXValueAttribute)
+            let after = Self.typingValue(field)
             guard sameField() else { return false }
             return FocusedTyping.rendered(typed, before: old.map(\.text), after: new.map(\.text),
                                           beforeValue: before, afterValue: after, selection: selection, placeholder: placeholder)
@@ -1221,14 +1247,14 @@ final class NodeTools {
             if [.attributeUnsupported, .notImplemented].contains(status), before != nil, selection != nil, unchanged() { return .refused }
             return .unknown
         }, keys: {
-            guard unchanged(), current.map({ CFEqual($0, field) }) == true,
+            guard keysEnabled, unchanged(), current.map({ CFEqual($0, field) }) == true,
                   front.bundleIdentifier != "com.apple.ScreenSharing", CGPreflightPostEventAccess(),
-                  !web || beforeImage != nil,
+                  native || (beforeImage != nil && before != nil && selection != nil),
                   let source = CGEventSource(stateID: .privateState) else { return .unavailable }
             let deadline = ContinuousClock.now + .seconds(15)
+            let blockedModifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
             return await FocusedTyping.sendKeys(text, canSend: {
-                ContinuousClock.now < deadline && sameField()
-                    && Self.focusedTypingWindow(pid: pid, frame: Panes.frame(of: axWindow))?.id == window.id
+                ContinuousClock.now < deadline && inputUnchanged()
             }, post: { key in
                 guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
                       let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else { return false }
@@ -1238,17 +1264,34 @@ final class NodeTools {
                     up.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
                 }
                 down.flags = []; up.flags = []
-                guard sameField() else { return false }
+                guard Self.focusedTypingWindow(pid: pid, frame: Panes.frame(of: axWindow))?.id == window.id,
+                      sameField(), ContinuousClock.now < deadline,
+                      CGEventSource.flagsState(.hidSystemState).intersection(blockedModifiers).isEmpty,
+                      inputUnchanged() else { return false }
                 down.postToPid(pid)
                 up.postToPid(pid)
                 return true
-            }, confirmPrefix: { await verifies($0) })
+            }, confirmPrefix: { await confirmsAX($0, until: deadline) })
         }, verify: { await verifies(text) })
         switch result {
         case .verified: return NodeResult(text: "Typed in \(place).", effect: "confirmed")
         case .notTyped: return .failed("I couldn't deliver keystrokes to \(place), so I didn't type.")
         case .unconfirmed: return .unsure("I couldn't confirm the words appeared in \(place), so I didn't type them again.")
         }
+    }
+
+    private static func typingValue(_ field: AXUIElement) -> String? {
+        if let value = attribute(field, kAXValueAttribute) { return value }
+        var count: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(field, kAXNumberOfCharactersAttribute as CFString, &count) == .success,
+              let length = (count as? NSNumber)?.intValue, (0...65_536).contains(length) else { return nil }
+        if length == 0 { return "" }
+        var range = CFRange(location: 0, length: length)
+        var value: CFTypeRef?
+        guard let parameter = AXValueCreate(.cfRange, &range),
+              AXUIElementCopyParameterizedAttributeValue(field, kAXStringForRangeParameterizedAttribute as CFString, parameter, &value) == .success,
+              let text = value as? String, text.utf16.count == length else { return nil }
+        return text
     }
 
     private static func typingSelection(_ field: AXUIElement) -> NSRange? {
