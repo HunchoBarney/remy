@@ -61,6 +61,9 @@ final class ResumeOffersTests: XCTestCase {
         lines["request"] = "a\nb\nc\nd\ne\nf\ng"
         offers.fromBrain(lines)
         XCTAssertNil(offers.current, "nor a request of more lines than it shows")
+        lines["request"] = "a\rb\u{2028}c\rd\u{2028}e\rf\u{2028}g"
+        offers.fromBrain(lines)
+        XCTAssertNil(offers.current, "however its lines break")
         var named = offer
         named["account"] = "Karanvir Kang"
         offers.fromBrain(named)

@@ -70,7 +70,7 @@ final class ResumeOffers {
         case "resume":
             guard let id = message["offer"] as? String, !id.isEmpty,
                   let request = message["request"] as? String, !request.isEmpty, request.count <= Self.maxRequest,
-                  request.split(separator: "\n", omittingEmptySubsequences: false).count <= Self.maxLines,
+                  request.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count <= Self.maxLines,
                   let millis = message["expires_at"] as? Double, millis.isFinite else { return true }
             let expires = Date(timeIntervalSince1970: millis / 1000)
             guard expires > now() else { return true }

@@ -271,6 +271,8 @@ test("KAR-381: a sign-in Remy opened mid-request offers that request back on the
   await home.armResume({ slug: "notion", request: "yes", conn: "c1", turn: "t-yes", at }, "owner");
   await home.armResume({ slug: "slack", request: "x".repeat(281), conn: "c1", turn: "t-long", at }, "owner");
   await home.armResume({ slug: "linear", request: "a\nb\nc\nd\ne\nf\ng", conn: "c1", turn: "t-lines", at }, "owner");
+  await home.armResume({ slug: "asana", request: "a\rb\rc\rd\re\rf\rg", conn: "c1", turn: "t-returns", at }, "owner");
+  await home.armResume({ slug: "jira", request: "a\u2028b\u2028c\u2028d\u2028e\u2028f\u2028g", conn: "c1", turn: "t-separators", at }, "owner");
   assert.equal(home.resumes.size, 1, "a yes, an overlong or a many-line request is never kept");
   assert.equal(alarms.at(-1), at + 15 * 60 * 1000, "the alarm is set for its deadline");
   await home.appsConnected("wrong");

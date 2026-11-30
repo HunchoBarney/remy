@@ -902,7 +902,7 @@ export class Home extends DurableObject<Env> {
    * connected (a sign-in can land before the turn ends). Never a confirmation's answer: that belongs to its own question.
    */
   private async armResume(resume: Resume, home: string | undefined): Promise<void> {
-    if (affirmative(resume.request) || resume.request.length > RESUME_CHARS || resume.request.split("\n").length > RESUME_LINES) return;
+    if (affirmative(resume.request) || resume.request.length > RESUME_CHARS || resume.request.split(/\r\n|[\n\v\f\r\u0085\u2028\u2029]/).length > RESUME_LINES) return;
     const key = `${resume.conn}:${resume.slug}`;
     this.resumes.delete(key);
     this.resumes.set(key, resume);
