@@ -8,11 +8,11 @@ setTracingDisabled(true);
 
 type Call = [name: string, args: Record<string, unknown>];
 
-async function scripted(request: string, script: Call[], respond: (name: string, args: Call[1]) => NodeResult) {
+async function scripted(request: string, script: Call[], respond: (name: string, args: Call[1]) => NodeResult, windowLayout = false) {
   const calls: Call[] = [];
   let modelCalls = 0;
   const node: NodeLink = {
-    device: "Mac", kind: "mac", screen: true, status() {},
+    device: "Mac", kind: "mac", screen: true, windowLayout, status() {},
     tools: ["list_windows", "get_window_state", "run_steps"].map((name) => ({ name, description: name, input_schema: { type: "object", properties: {} } })),
     async call(name, args) { calls.push([name, args]); return respond(name, args); },
   };
@@ -48,7 +48,7 @@ test("open and arrange a Mac app in one model call, with no screen steps", async
     if (name === "open_app") { opened = true; return { ok: true, text: "Safari is open and in front." }; }
     if (name === "window" && opened) return { ok: true, text: report };
     return { ok: false, error: "Safari isn't open." };
-  });
+  }, true);
   assert.deepEqual(result, { modelCalls: 1, reply: report, calls: [
     ["open_app", { name: "Safari" }], ["window", { action: "left", app: "Safari", wait_for_window: true }],
   ] });
@@ -58,7 +58,7 @@ test("side-by-side sends the two named apps to the direct window action and stop
   const args = { action: "side_by_side", app: "Safari", other_app: "Notes" };
   const report = "Safari and Notes are side by side.";
   const result = await scripted("Put Safari and Notes side by side", [["window", { ...args, final: true }]], (name) =>
-    name === "window" ? { ok: true, text: report } : { ok: false });
+    name === "window" ? { ok: true, text: report } : { ok: false }, true);
   assert.deepEqual(result, { modelCalls: 1, reply: report, calls: [["window", args]] });
 });
 
