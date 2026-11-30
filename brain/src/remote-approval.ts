@@ -119,8 +119,8 @@ export function cloudLabel(name: string): "pay" | "send" | "delete" | "other" {
 const TAP_EFFECT = /(^|_)(PAY|BUY|PURCHASE|ACCOUNT|SECURITY|AUTH|PASSWORD|PASSKEY|PERMISSIONS?|ACCESS_TOKEN|API_KEY|MEMBERS?|ROLES?|INVITE|SHARE|SHARING|SHARED_LINK|PUBLIC_LINK|TRANSFER|DELETE|CANCEL|CANCELLED|CANCELED|TRASH|REMOVE|REVOKE|GRANT|ERASE|DESTROY|PURGE|WIPE|EMPTY|UNINSTALL|DEACTIVATE|DISABLE|TERMINATE|BAN|KICK|TOKEN|OAUTH|SECRET|COLLABORATORS?|COLLABORATIONS?|OWNER|ADMIN|VISIBILITY|WEBHOOK|DEPLOY_KEY|SSH_KEY|GPG_KEY|DELEGATES?|FORWARDING|FILTERS?)(_|$)/i;
 const TAP_FIELD = /^(account_status|security|password|passkey|api_key|access_token|permissions?|permission_overwrites|permission_type|permission_role|roles?|role_ids?|assigned_roles|members?|collaborators?|visibility|privacy|access_level|shared_with|share_link|shared_link|shared_link_access|sharing_link|link_access|link_scope|sharing_scope|cancel|canceled|cancelled|delete|deleted)$/i;
 const ACCESS_TOGGLE = /^(share|public|is_public|is_private|public_link|public_access|anyone_with_link|allow_file_discovery|writers_can_share)$/i;
-export const PERSONAL_CALENDAR = /^(GOOGLECALENDAR_(CREATE_EVENT|PATCH_EVENT)|OUTLOOK_(CALENDAR_CREATE_EVENT|UPDATE_CALENDAR_EVENT))$/i;
-const CALENDAR_ACCESS_FIELD = /^guests?_can(?:_|$)|(?:^|_)(?:acls?|access_control|permissions?|visibility|sensitivity|hide_attendees)(?:_|$)/i;
+export const CALENDAR_CREATE = /^(GOOGLECALENDAR_CREATE_EVENT|OUTLOOK_CALENDAR_CREATE_EVENT)$/i;
+const CALENDAR_ACCESS_FIELD = /^guests?_can(?:_|$)|(?:^|_)(?:acls?|access_control|permissions?|visibility|sensitivity|hide_attendees|anyone_can_add_self)(?:_|$)/i;
 const OUTLOOK_EVENT_EDIT = /^OUTLOOK(?=.*_(?:PATCH|UPDATE)(?:_|$))(?=.*_EVENT(?:_|$))_/i;
 const GITHUB_REPO_WRITE = /^GITHUB(?=.*_(?:CREATE|UPDATE|PATCH|EDIT)(?:_|$))(?=.*_REPO(?:SITORY)?(?:_|$))_/i;
 const CREATE_SHARING_LINK = /^(?:ONE_DRIVE|EGNYTE)_CREATE_LINK$/i;
@@ -137,8 +137,9 @@ const protectedEffect = (name: string) => TAP_EFFECT.test(name) || PAY_TOOL.test
 export function tapEffect(tool: string, args: Record<string, unknown>): boolean {
   const name = slug(tool);
   if (protectedEffect(name) || MONEY_TOOLKIT.test(name) || CLOUD_TOOLKIT.test(name) || CREATE_SHARING_LINK.test(name)) return true;
+  if (name === "NOTION_ARCHIVE_NOTION_PAGE" && args.archive !== false) return true;
   const replacesGuests = /^GOOGLECALENDAR_(PATCH|UPDATE)_EVENT$/i.test(name) || OUTLOOK_EVENT_EDIT.test(name);
-  const calendarWrite = replacesGuests || PERSONAL_CALENDAR.test(name);
+  const calendarWrite = replacesGuests || CALENDAR_CREATE.test(name);
   const repoWrite = GITHUB_REPO_WRITE.test(name);
   const nested = [args];
   while (nested.length) {

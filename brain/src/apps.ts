@@ -8,7 +8,7 @@
  */
 
 import { safeSchema, stripReserved } from "./untrusted.ts";
-import { PERSONAL_CALENDAR, tapEffect } from "./remote-approval.ts";
+import { CALENDAR_CREATE, tapEffect } from "./remote-approval.ts";
 
 /** A toolkit in Composio's catalog. */
 export interface App { slug: string; name: string }
@@ -253,13 +253,15 @@ export function appRead(tool: string, args: Record<string, unknown> = {}): boole
 
 export function asksFirst(tool: string, args: Record<string, unknown> = {}): boolean {
   const task = PERSONAL_TASK_CREATE.test(tool);
-  if (task || PERSONAL_CALENDAR.test(tool)) {
+  const calendar = CALENDAR_CREATE.test(tool);
+  if (task || calendar) {
     if (tapEffect(tool, args)) return true;
     const nested = [args];
     while (nested.length) {
       for (const [key, value] of Object.entries(nested.pop()!)) {
         if (/^(assignee|assignee_?id|user_?id)$/i.test(key) && value === "me") continue;
         if (/^(user_?id|rsvp_?response|deleted|cancelled|canceled|send_?response)$/i.test(key) && value != null && value !== false) return true;
+        if (calendar && /^auto_?decline_?mode$/i.test(key) && value !== undefined && value !== "declineNone") return true;
         if (task && TASK_DESTINATION.test(key) && value != null && value !== "" && !(Array.isArray(value) && !value.length)
           && !(tool.startsWith("GOOGLETASKS_") && /^task_?list(?:_?id)?$/i.test(key) && value === "@default")) return true;
         if (REACHES_OTHERS.test(key) && value != null && value !== false && value !== "none" && !(Array.isArray(value) && !value.length)) return true;

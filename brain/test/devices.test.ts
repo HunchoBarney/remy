@@ -756,8 +756,12 @@ for (const [tool, roleMention, needsQuiet, route, grouped] of [
   ["TODOIST_CREATE_TASK", false, true, "request", false],
   ["TODOIST_CREATE_TASK", false, false, "direct", false],
   ["TODOIST_CLOSE_TASK_V1", false, true, "request", false],
+  ["GOOGLECALENDAR_PATCH_EVENT", false, true, "request", false],
+  ["GOOGLECALENDAR_CREATE_EVENT", false, true, "confirm.answer", false],
+  ["GOOGLECALENDAR_CREATE_EVENT", false, false, "direct", false],
+  ["NOTION_ARCHIVE_NOTION_PAGE", false, true, "request", false],
 ] as const) test(`KAR-353: ${tool}${roleMention ? " with allowed role mentions" : ""}${grouped ? " bulk" : ""} runs ${route === "direct"
-  ? "in the personal inbox without a question" : `after ${needsQuiet ? "a quiet" : "a non-quiet"} final yes via ${route}`}`, async () => {
+  ? "without a question and refreshes its list" : `after ${needsQuiet ? "a quiet" : "a non-quiet"} final yes via ${route}`}`, async () => {
   const slug = tool.split("_")[0].toLowerCase();
   const toolkit = { slug, name: slug };
   const repo = { owner: "fixture-owner", repo: "fixture-repo" };
@@ -773,6 +777,9 @@ for (const [tool, roleMention, needsQuiet, route, grouped] of [
     ASANA_CREATE_A_TASK: { data: { name: "Fixture task", projects: ["project-fixture"] } },
     TODOIST_CREATE_TASK: { content: "Fixture task", ...(route === "direct" ? {} : { project_id: "project-fixture" }) },
     TODOIST_CLOSE_TASK_V1: { task_id: "task-fixture" },
+    GOOGLECALENDAR_PATCH_EVENT: { calendar_id: "primary", event_id: "fixture-event", start_time: "2026-12-01T14:00:00Z" },
+    GOOGLECALENDAR_CREATE_EVENT: { summary: "Focus time", focusTimeProperties: { autoDeclineMode: route === "direct" ? "declineNone" : "declineAllConflictingInvitations" } },
+    NOTION_ARCHIVE_NOTION_PAGE: { page_id: "fixture-page", archive: false },
   }[tool];
   const github = slug === "github";
   const idArg = github ? "issue_number" : "channel";
@@ -782,6 +789,7 @@ for (const [tool, roleMention, needsQuiet, route, grouped] of [
   globalThis.fetch = (async (input, init) => {
     const path = new URL(String(input)).pathname;
     if (path.endsWith("/tool_router/session")) return Response.json({ session_id: "fixture-session" }, { status: 201 });
+    if (path.endsWith("/connected_accounts")) return Response.json({ items: [] });
     if (path.includes("/toolkits")) return Response.json({ items: [{ ...toolkit, connected_account: { id: "fixture-connection" } }] });
     if (path.endsWith(`/tools/${tool}`)) return Response.json({ toolkit });
     if (path.endsWith("/execute")) {
@@ -806,6 +814,7 @@ for (const [tool, roleMention, needsQuiet, route, grouped] of [
     if (route === "direct") {
       assert.deepEqual(cards, []);
       assert.deepEqual(executed, [{ tool_slug: tool, arguments: args }]);
+      assert.ok(mac.sent.some((message) => message.type === (slug === "googlecalendar" ? "calendar" : "tasks")));
       return;
     }
     assert.equal(cards.length, 1);
@@ -897,17 +906,25 @@ for (const [tool, access] of [
   ["GOOGLECALENDAR_PATCH_EVENT", { guests_can_invite_others: false }],
   ["GOOGLECALENDAR_PATCH_EVENT", { guests_can_see_other_guests: false }],
   ["GOOGLECALENDAR_PATCH_EVENT", { guestsCanModify: false }],
+  ["GOOGLECALENDAR_PATCH_EVENT", { anyone_can_add_self: false }],
+  ["GOOGLECALENDAR_PATCH_EVENT", { anyone_can_add_self: true }],
+  ["GOOGLECALENDAR_PATCH_EVENT", { anyoneCanAddSelf: false }],
+  ["GOOGLECALENDAR_PATCH_EVENT", { anyoneCanAddSelf: true }],
+  ["NOTION_ARCHIVE_NOTION_PAGE", {}],
 ] as const) {
   test(`KAR-353: ${tool} access change ${JSON.stringify(access)} requires a tap`, async () => {
     const calendar = tool === "GOOGLECALENDAR_PATCH_EVENT";
-    const toolkit = calendar ? { slug: "googlecalendar", name: "Google Calendar" } : { slug: "github", name: "GitHub" };
+    const notion = tool === "NOTION_ARCHIVE_NOTION_PAGE";
+    const toolkit = calendar ? { slug: "googlecalendar", name: "Google Calendar" }
+      : notion ? { slug: "notion", name: "Notion" } : { slug: "github", name: "GitHub" };
     const args = calendar ? { calendar_id: "primary", event_id: "fixture-event", ...access }
-      : { owner: "fixture-owner", repo: "fixture-repo", ...access };
+      : notion ? { page_id: "fixture-page", ...access } : { owner: "fixture-owner", repo: "fixture-repo", ...access };
     const original = globalThis.fetch;
     const executed: unknown[] = [];
     globalThis.fetch = async (input, init) => {
       const path = new URL(String(input)).pathname;
       if (path.endsWith("/tool_router/session")) return Response.json({ session_id: "fixture-session" }, { status: 201 });
+      if (path.endsWith("/connected_accounts")) return Response.json({ items: [] });
       if (path.includes("/toolkits")) return Response.json({ items: [{ ...toolkit, connected_account: { id: "fixture-connection" } }] });
       if (path.endsWith(`/tools/${tool}`)) return Response.json({ toolkit });
       if (path.endsWith("/execute")) {

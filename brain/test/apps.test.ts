@@ -56,11 +56,11 @@ test("KAR-353: plain calendar and task creates skip approval but invites, deleti
   assert.equal(asksFirst("GOOGLETASKS_DELETE_TASK"), true);
 });
 
-test("KAR-353: personal calendar edits and task creates can skip approval without affecting another person", () => {
+test("KAR-353: calendar edits ask even without attendees, but personal task creates can skip approval", () => {
   assert.equal(asksFirst("ASANA_CREATE_A_TASK", { data: { name: "Buy milk", assignee: "me" } }), false);
   assert.equal(asksFirst("ASANA_CREATE_A_TASK", { data: { name: "Buy milk", assignee: "other" } }), true);
-  assert.equal(asksFirst("GOOGLECALENDAR_PATCH_EVENT", { calendar_id: "primary", event_id: "event", summary: "New title", send_updates: "none" }), false);
-  assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT", { user_id: "me", event_id: "event", subject: "New title" }), false);
+  assert.equal(asksFirst("GOOGLECALENDAR_PATCH_EVENT", { calendar_id: "primary", event_id: "event", start_time: "2026-12-01T14:00:00Z" }), true);
+  assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT", { user_id: "me", event_id: "event", subject: "New title" }), true);
   assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT", { user_id: "me", event_id: "event", attendees: [] }), true);
   assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT_IN_CALENDAR", { user_id: "me", calendar_id: "calendar", event_id: "event", attendees: [] }), true);
   assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT", { user_id: "other", event_id: "event" }), true);
@@ -90,15 +90,35 @@ test("KAR-353: calendar access fields ask even when a permission is false or cle
   assert.equal(asksFirst("GOOGLECALENDAR_CREATE_EVENT", { summary: "Personal lunch" }), false);
 });
 
-test("KAR-353: ordinary calendar scheduling stays direct while guest permissions require a tap", () => {
+test("KAR-353: ordinary calendar scheduling does not take a tap, but guest permissions do", () => {
   for (const [tool, args] of [
     ["GOOGLECALENDAR_CREATE_EVENT", { transparency: "opaque" }],
     ["GOOGLECALENDAR_PATCH_EVENT", { allow_new_time_proposals: false }],
   ] as const) {
     assert.equal(tapEffect(tool, args), false);
-    assert.equal(asksFirst(tool, args), false);
+    assert.equal(asksFirst(tool, args), tool === "GOOGLECALENDAR_PATCH_EVENT");
   }
   assert.equal(tapEffect("GOOGLECALENDAR_PATCH_EVENT", { guests_can_modify: false }), true);
+});
+
+test("KAR-353: automatic declines ask on calendar creates without raising the tap tier", () => {
+  for (const [field, key] of [
+    ["focusTimeProperties", "autoDeclineMode"],
+    ["out_of_office_properties", "auto_decline_mode"],
+  ]) {
+    const create = "GOOGLECALENDAR_CREATE_EVENT";
+    const args = { [field]: { [key]: "declineAllConflictingInvitations" } };
+    assert.equal(asksFirst(create, args), true);
+    assert.equal(tapEffect(create, args), false);
+    assert.equal(asksFirst(create, { [field]: { [key]: "declineNone" } }), false);
+  }
+});
+
+test("KAR-353: Notion trash takes a tap, while restoring or archiving Gmail does not", () => {
+  assert.equal(tapEffect("NOTION_ARCHIVE_NOTION_PAGE", {}), true);
+  assert.equal(tapEffect("NOTION_ARCHIVE_NOTION_PAGE", { archive: true }), true);
+  assert.equal(tapEffect("NOTION_ARCHIVE_NOTION_PAGE", { archive: false }), false);
+  assert.equal(tapEffect("GMAIL_ARCHIVE_EMAIL", {}), false);
 });
 
 test("KAR-353: existing task writes ask even without a project in the arguments", () => {
