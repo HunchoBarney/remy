@@ -71,10 +71,11 @@ export function CatchUp({ s }: { s: Suggestion }) {
   const { catchups, errors } = useRemyState()
   const found = catchups[s.id]
   const target = `catchup-${s.id}`
+  const read = () => client.send({ type: "catchup.get", suggestion: s.id }, target)
   useEffect(() => {
-    if (!found) client.send({ type: "catchup.get", suggestion: s.id }, target)
+    if (!found) read()
   }, [s.id])
-  if (errors[target]) return <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
+  if (!found && errors[target]) return <InlineError message={errors[target]} onRetry={read} />
   if (!found) return <TextShimmer as="p" duration={1.6} className="text-body">Reading what they need…</TextShimmer>
   if (!found.rows.length) return <p className="text-body text-muted-foreground">Nothing here needs you. They were updates, not asks.</p>
   return (
