@@ -199,6 +199,13 @@ async function openInTextEdit(mac: Mac, name: string, text: string) {
   await mac.osa('tell application "TextEdit"\n  activate\n  open POSIX file ' + q(evalPath(mac, name)) + "\nend tell");
 }
 
+/** The main display's usable area (without the Dock and menu bar), as "x, y, width, height": what Remy tiles into. */
+const visibleFrame = [
+  'use framework "AppKit"',
+  "set f to current application's NSScreen's mainScreen()'s visibleFrame()",
+  'return ((item 1 of item 1 of f) as string) & ", " & ((item 2 of item 1 of f) as string) & ", " & ((item 1 of item 2 of f) as string) & ", " & ((item 2 of item 2 of f) as string)',
+].join("\n");
+
 /** "x1, y1, x2, y2" from AppleScript as numbers. */
 const bounds = (out: string) => out.split(",").map((n) => Number(n.trim()));
 const DECOYS = ["Q3 budget.txt", "packing list.txt", "recipes.txt", "lease renewal draft old.txt", "gym schedule.txt"];
@@ -367,11 +374,11 @@ export const TASKS: Task[] = [
       await mac.osa('tell application "TextEdit" to set bounds of (first window whose name contains ' + q(p.who) + ") to {300, 200, 900, 700}");
     },
     async check(p, mac) {
-      const [, , width, height] = bounds(await mac.osa('tell application "Finder" to get bounds of window of desktop'));
+      const [left, , width, height] = bounds(await mac.osa(visibleFrame));
       const [x1, y1, x2, y2] = bounds(await mac.osa('tell application "TextEdit" to get bounds of (first window whose name contains ' + q(p.who) + ")"));
-      const half = width / 2;
-      const placed = p.side === "left" ? x1 <= 20 && Math.abs(x2 - half) <= 40 : Math.abs(x1 - half) <= 40 && x2 >= width - 20;
-      return { pass: placed && y2 - y1 >= height * 0.6, why: "window " + [x1, y1, x2, y2].join(",") + " on a " + width + "x" + height + " screen" };
+      const half = left + width / 2;
+      const placed = p.side === "left" ? Math.abs(x1 - left) <= 20 && Math.abs(x2 - half) <= 40 : Math.abs(x1 - half) <= 40 && Math.abs(x2 - left - width) <= 20;
+      return { pass: placed && y2 - y1 >= height * 0.6, why: "window " + [x1, y1, x2, y2].join(",") + " in a usable area " + [left, width, height].join(",") };
     },
     async cleanup(p, mac) { await closeTextEdit(mac, p.who); mac.remove(evalPath(mac, p.who + " arrange.txt")); },
   },
