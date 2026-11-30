@@ -73,16 +73,33 @@ test("the app sign-in callback returns its page and updates healthy sockets when
   const attachment = { home: "owner", kind: "mac" };
   const dead = { readyState: 1, deserializeAttachment: () => ({ ...attachment, conn: "old" }), send() { throw new TypeError("Can't call WebSocket send() after close()."); } };
   const live = { readyState: 1, deserializeAttachment: () => ({ ...attachment, conn: "new" }), send: (message: string) => sent.push(JSON.parse(message)) };
-  const ctx = { storage: { sql: memorySql(), get: async () => "fixture-key" }, getWebSockets: () => [dead, live] };
+  const ctx = { storage: { sql: memorySql(), get: async () => "fixture-key" }, getWebSockets: () => [dead, live], waitUntil() {} };
   const home = new Home(ctx as never, {} as never) as any;
-  home.apps = async () => ({ list: async () => { dead.readyState = 3; return listed; } });
+  const requestToResume = { slug: "gmail", conn: "new", request: "Check the inbox", at: Date.now(), offer: undefined as string | undefined };
+  home.resumes.set("new:gmail", requestToResume);
+  let refreshes = 0;
+  home.apps = async () => ({ list: async () => {
+    dead.readyState = 3;
+    if (++refreshes > 1) throw new Error("fixture refresh budget exhausted");
+    return listed;
+  } });
   const logs = t.mock.method(console, "log", () => {});
   t.mock.method(console, "warn", () => {});
   const request = new Request("https://brain.test/v1/apps/connected?home=owner&key=fixture-key");
   const response = await worker.fetch(request, { HOME: { idFromName: () => "owner", get: () => home } } as never);
   assert.equal(response.status, 200);
   assert.match(await response.text(), /close this tab/i);
-  assert.deepEqual(sent, [{ type: "apps", apps: listed }]);
+  assert.ok(requestToResume.offer);
+  assert.deepEqual(sent, [
+    { type: "apps", apps: listed },
+    { type: "resume", offer: requestToResume.offer, app: "gmail", name: "Gmail", request: "Check the inbox", expires_at: requestToResume.at + 15 * 60_000 },
+  ]);
+  assert.equal(refreshes, 1);
+  const invalid = await worker.fetch(new Request("https://brain.test/v1/apps/connected?home=owner&key=wrong"), {
+    HOME: { idFromName: () => "owner", get: () => home },
+  } as never);
+  assert.equal(invalid.status, 200);
+  assert.equal(refreshes, 1, "a mismatched key cannot refresh or fan out app status");
   assert.ok(logs.mock.calls.some(({ arguments: [message] }) => JSON.parse(message).event === "apps_connected"));
 
   const unavailable = await worker.fetch(request, { HOME: { idFromName: () => "owner", get: () => ({

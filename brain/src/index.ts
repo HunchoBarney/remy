@@ -1053,20 +1053,19 @@ export class Home extends DurableObject<Env> {
     this.feed.invalidate();
     this.calendar.invalidate();
     this.tasks.invalidate(undefined, true);
-    let listed: AppStatus[] | undefined;
-    for (const ws of this.ctx.getWebSockets()) {
-      if (this.prunedPushSockets.has(ws)) continue;
-      const apps = await this.apps(attached(ws).home);
-      if (!apps) continue;
-      const fresh = await apps.list().catch(() => {
-        console.warn(JSON.stringify({ event: "apps_callback_refresh_failed" }));
-        return undefined;
-      });
-      if (!fresh) continue;
-      listed = fresh;
-      this.pushToSocket(ws, JSON.stringify({ type: "apps", apps: fresh }));
-    }
-    if (listed) this.offerResumes(listed);
+    const home = this.ctx.getWebSockets().filter((ws) => !this.prunedPushSockets.has(ws) && !(ws.readyState >= 2))
+      .map((ws) => attached(ws).home).find(Boolean);
+    if (!home) return;
+    const apps = await this.apps(home);
+    if (!apps) return;
+    const listed = await apps.list().catch(() => {
+      console.warn(JSON.stringify({ event: "apps_callback_refresh_failed" }));
+      return undefined;
+    });
+    if (!listed) return;
+    const frame = JSON.stringify({ type: "apps", apps: listed });
+    for (const ws of this.ctx.getWebSockets()) if (attached(ws).home === home) this.pushToSocket(ws, frame);
+    this.offerResumes(listed);
   }
 
   /**
