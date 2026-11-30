@@ -13,7 +13,7 @@ A confirm the brain relays here for a step this PC asked another device to
 take (`remote: true`, the PC as requester) is shown on the same prompt, which
 only the person's own hardware input can answer. Only a tap on Yes sends
 `confirm.answer {id, yes: true, action}`, echoing `action` exactly. A
-payment needs Windows Hello (KAR-292), so it's declined. A malformed confirm
+payment needs an additional Windows Hello signature over a brain challenge. A malformed confirm
 is declined, an expired one closes, and an answer for an id that isn't open
 does nothing. A spoken yes never counts.
 
@@ -31,6 +31,7 @@ import random
 import re
 import time
 import unicodedata
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable
 from urllib.parse import urlsplit
@@ -38,7 +39,7 @@ from urllib.parse import urlsplit
 from websockets.asyncio.client import connect as _connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from . import devicekey, devicelink
+from . import approvalkey, devicekey, devicelink
 from .surface import Surface
 from .token import USER_AGENT, RegistrationError, sha256_hex
 from .tools import TOOLS, Call, Result, ToolBox, failed, strip_reserved
@@ -53,9 +54,12 @@ LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 CONFIRM_MAX_S = 300  # a relayed confirm stays up at most this long, whatever its expires_at says
 CONFIRM_PROMPT_MAX = 300
 DEVICE_NAME_MAX = 30
+LOCAL_CHALLENGE_TIMEOUT_S = 5
 ASKING_KINDS = {"send", "delete", "other", "pay"}
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
-HELLO_NEEDED = "Needs Windows Hello: approving a payment from this PC isn't available yet."
+APPROVAL_NONCE = re.compile(r"[A-Za-z0-9_-]{43}")
+APPROVAL_ID = re.compile(r"[A-Za-z0-9_:-]{1,128}")
+HELLO_NEEDED = "Needs Windows Hello: Remy didn't approve this payment."
 JOIN_UNCHECKABLE = "A device asked to join your home without a security code to compare, so Remy didn't answer."
 LINK_ERRORS = {
     "no_account": "This PC isn't in a Remy home yet, so it can't add devices.",
@@ -102,7 +106,7 @@ def plain_prompt(text: str, limit: int = CONFIRM_PROMPT_MAX) -> str:
     characters (so no bidi overrides or zero-width characters), at most limit characters."""
     kept = "".join(" " if c in "\r\n\t" else c for c in text if unicodedata.category(c) not in ("Cc", "Cf")
                    or c in "\r\n\t")
-    return " ".join(kept.split())[:limit]
+    return " ".join(kept.split())[:limit].rstrip()
 
 
 def check_brain_url(url: str) -> str:
@@ -117,6 +121,25 @@ def is_loopback(url: str) -> bool:
     return urlsplit(url).hostname in LOOPBACK
 
 
+@dataclass
+class LocalApproval:
+    question: str
+    answered: asyncio.Future[bool]
+    challenge: asyncio.Event
+    challenge_deadline: float
+    confirm_id: str | None = None
+    signed: tuple[str, float] | None = None
+
+
+@dataclass
+class Confirm:
+    action: str
+    expiry: asyncio.TimerHandle
+    payload: bytes | None = None
+    signing: asyncio.Task | None = None
+    local: LocalApproval | None = None
+
+
 class connect(_connect):
     """websockets' connect, following no redirects: on a cross-origin redirect it would send the
     Authorization header, and with it the install token, to the other origin."""
@@ -128,7 +151,8 @@ class connect(_connect):
 class Node:
     def __init__(self, url: str, token: Callable[[], str], toolbox: ToolBox, surface: Surface,
                  name: str, time_zone: str, ssl_context: Any = None,
-                 device_key: devicekey.DeviceKey | None = None, http: devicekey.Http = devicekey.brain_request):
+                 device_key: devicekey.DeviceKey | None = None, http: devicekey.Http = devicekey.brain_request,
+                 approval_key: approvalkey.ApprovalKey | None = None):
         self.url = check_brain_url(url)
         self.token = token
         self.toolbox = toolbox
@@ -137,6 +161,11 @@ class Node:
         self.time_zone = time_zone
         self.ssl_context = ssl_context
         self.device_key = device_key
+        self.approval_key = approval_key
+        self._approval_install: str | None = None
+        self._seen_nonces: dict[str, int] = {}
+        self._local_approval_enabled = False
+        self._local_approvals: dict[str, LocalApproval] = {}
         self.http = http
         self._proof_retried = False
         self._fingerprint = ""
@@ -152,7 +181,7 @@ class Node:
         self._wake: asyncio.Event | None = None
         self._connection: asyncio.Task | None = None
         self._replaced = 0
-        self.confirms: dict[str, tuple[Any, asyncio.TimerHandle | None]] = {}  # open relayed confirms: action, expiry
+        self.confirms: dict[str, Confirm] = {}
         self.can_link = False  # the brain lists devices.link in features (only on a keyed socket)
         self.link_requests: set[str] = set()
         self.joins: dict[str, tuple[str, asyncio.TimerHandle]] = {}
@@ -240,6 +269,7 @@ class Node:
                 if self.url != url:
                     return 0, delay
                 self.ws = ws
+                self._approval_install = sha256_hex(token) if devicekey.PROOF_HEADER in headers else None
                 await self._send(self.hello())
                 ready = False
                 async for raw in ws:
@@ -308,6 +338,8 @@ class Node:
                 pass
 
     def _drop_all(self) -> None:
+        self._approval_install = None
+        self._local_approval_enabled = False
         for call_id in list(self.calls):
             self._cancel(call_id)
         for confirm_id in list(self.confirms):
@@ -345,11 +377,29 @@ class Node:
             task = asyncio.create_task(self._run_call(call))
             self.calls[call.id] = (call, task)
         elif kind == "approval":
-            waiting = self.approvals.get(str(message.get("id")))
+            call_id = str(message.get("id"))
+            local = self._local_approvals.get(call_id)
+            if local is not None and not local.answered.done() and local.confirm_id is not None:
+                if message.get("confirm") == local.confirm_id:
+                    signed = local.signed
+                    local.answered.set_result(message.get("yes") is True and signed is not None
+                                              and message.get("action") == signed[0]
+                                              and signed[1] > asyncio.get_running_loop().time())
+            waiting = self.approvals.get(call_id)
             if waiting is not None and not waiting.done():
                 waiting.set_result(message.get("yes") is True)
         elif kind == "confirm" and message.get("remote") is True:
             self._confirm(message)
+        elif kind == "confirm" and message.get("tier") == "payment":
+            call_id = message.get("call")
+            if message.get("remote") is False and isinstance(call_id, str):
+                local = self._local_approvals.get(call_id)
+                if (local is not None and local.confirm_id is None
+                        and asyncio.get_running_loop().time() < local.challenge_deadline):
+                    self._confirm(message, local)
+            elif isinstance(message.get("id"), str):
+                self.surface.notice(HELLO_NEEDED)
+                self._answer_confirm(message["id"], False, message.get("action"))
         elif kind == "confirm.cleared" and isinstance(message.get("id"), str):
             self._close_confirm(message["id"])
         elif kind == "cancel":
@@ -358,6 +408,7 @@ class Node:
             self._end_run(str(message.get("id")))
         elif kind == "features":
             types = message.get("types")
+            self._local_approval_enabled = isinstance(types, list) and "approval.local" in types
             can = isinstance(types, list) and "devices.link" in types
             if can != self.can_link:
                 self.can_link = can
@@ -468,47 +519,106 @@ class Node:
             answer["action"] = action
         asyncio.ensure_future(self._send(answer))
 
-    def _confirm(self, message: dict[str, Any]) -> None:
-        confirm_id, action, prompt = message.get("id"), message.get("action"), message.get("prompt")
+    def _confirm(self, message: dict[str, Any], local: LocalApproval | None = None) -> None:
+        confirm_id, action, prompt, target = (message.get(k) for k in ("id", "action", "prompt", "target"))
         if not isinstance(confirm_id, str) or not confirm_id or confirm_id in self.confirms:
             return
         device = plain_prompt(message["device"], DEVICE_NAME_MAX) if isinstance(message.get("device"), str) else ""
-        left = confirm_seconds_left(message.get("expires_at"), time.time())
+        now = time.time()
+        expires = message.get("expires_at")
+        left = confirm_seconds_left(expires, now)
         shown = plain_prompt(prompt) if isinstance(prompt, str) else ""
-        if message.get("tier") == "payment":
-            self.surface.notice(HELLO_NEEDED)
-            self._answer_confirm(confirm_id, False, action)
-            log.info("declined a relayed payment confirm: it needs Windows Hello")
-            return
-        if (message.get("tier") != "ordinary" or not shown or left is None or not isinstance(action, str)
-                or not SHA256_HEX.fullmatch(action) or not SHA256_HEX.fullmatch(str(message.get("target", "")))):
+        tier = message.get("tier")
+        payment = tier == "payment"
+        if (tier not in ("ordinary", "payment") or not shown or left is None or not isinstance(action, str)
+                or not SHA256_HEX.fullmatch(action) or not isinstance(target, str) or not SHA256_HEX.fullmatch(target)
+                or (not payment and "approval" in message)):
+            if payment:
+                self.surface.notice(HELLO_NEEDED)
             self._answer_confirm(confirm_id, False, action)
             log.info("declined a relayed confirm the PC couldn't read whole")
             return
+        payload = None
+        if payment:
+            approval = message.get("approval")
+            nonce = approval.get("nonce") if isinstance(approval, dict) else None
+            install = self._approval_install
+            self._seen_nonces = {n: exp for n, exp in self._seen_nonces.items() if exp > now * 1000}
+            if (self.approval_key is None or install is None or not APPROVAL_ID.fullmatch(confirm_id)
+                    or not isinstance(nonce, str) or not APPROVAL_NONCE.fullmatch(nonce)
+                    or type(expires) is not int or not 0 < expires - now * 1000 <= (CONFIRM_MAX_S + 30) * 1000
+                    or approval.get("expires") != expires or approval.get("action") != action
+                    or approval.get("target") != target or len(prompt) > CONFIRM_PROMPT_MAX
+                    or (local is not None and (target != install or shown != local.question))
+                    or nonce in self._seen_nonces or len(self._seen_nonces) >= 128):
+                self.surface.notice(HELLO_NEEDED)
+                self._answer_confirm(confirm_id, False, action)
+                return
+            self._seen_nonces[nonce] = expires
+            payload = f"remy-approve-v1\n{confirm_id}\n{nonce}\n{install}\n{target}\n{expires}\n{action}".encode()
         loop = asyncio.get_running_loop()
         expiry = loop.call_later(left, self._close_confirm, confirm_id)
-        self.confirms[confirm_id] = (action, expiry)
+        entry = self.confirms[confirm_id] = Confirm(action, expiry, payload, local=local)
+        if local is not None:
+            local.confirm_id = confirm_id
+            local.challenge.set()
 
         def answered(yes: bool) -> None:
-            loop.call_soon_threadsafe(self._confirm_answered, confirm_id, yes is True)
+            loop.call_soon_threadsafe(self._confirm_answered, confirm_id, yes is True, entry)
 
-        self.surface.ask_confirm(f"confirm:{confirm_id}", shown, device or "another device", answered)
+        self.surface.ask_confirm(f"confirm:{confirm_id}", shown, "this PC" if local else device or "another device", answered)
 
-    def _confirm_answered(self, confirm_id: str, yes: bool) -> None:
-        entry = self.confirms.pop(confirm_id, None)
-        if entry is None:
+    def _confirm_answered(self, confirm_id: str, yes: bool, shown: Confirm | None = None) -> None:
+        entry = self.confirms.get(confirm_id)
+        if (entry is None or (shown is not None and entry is not shown) or entry.signing is not None
+                or entry.expiry.when() <= asyncio.get_running_loop().time()):
             return
-        action, expiry = entry
-        if expiry is not None:
-            expiry.cancel()
-        self._answer_confirm(confirm_id, yes, action, tapped=True)
+        if yes and entry.payload is not None:
+            entry.signing = asyncio.create_task(self._sign_payment(confirm_id, entry))
+            return
+        self._close_confirm(confirm_id)
+        self._answer_confirm(confirm_id, yes, entry.action, tapped=True)
+
+    async def _sign_payment(self, confirm_id: str, entry: Confirm) -> None:
+        def live() -> bool:
+            return self.confirms.get(confirm_id) is entry and entry.expiry.when() > asyncio.get_running_loop().time()
+
+        def sending() -> bool:
+            if not live():
+                return False
+            if signature and entry.local is not None:
+                entry.local.signed = (entry.action, entry.expiry.when())
+            return True
+
+        key, payload = self.approval_key, entry.payload
+        if not live():
+            return
+        try:
+            with self.toolbox.hold_input():
+                signature = await key.sign(payload) if key and payload else None
+            if not live():
+                return
+            answer = {"type": "confirm.answer", "id": confirm_id, "action": entry.action, "yes": bool(signature)}
+            if signature:
+                answer.update(source="tap", signature=signature)
+            else:
+                self.surface.notice(HELLO_NEEDED)
+            await self._send(answer, guard=sending)
+        finally:
+            if self.confirms.get(confirm_id) is entry:
+                if entry.local is None or entry.local.signed is None:
+                    entry.signing = None
+                    self._close_confirm(confirm_id)
 
     def _close_confirm(self, confirm_id: str) -> None:
         entry = self.confirms.pop(confirm_id, None)
         if entry is None:
             return
-        if entry[1] is not None:
-            entry[1].cancel()
+        entry.expiry.cancel()
+        if entry.signing is not None:
+            entry.signing.cancel()
+        if entry.local is not None and not entry.local.answered.done():
+            entry.local.answered.set_result(False)
         self.surface.close_prompt(f"confirm:{confirm_id}")
 
     def _cancel(self, call_id: str) -> None:
@@ -572,10 +682,16 @@ class Node:
             finally:
                 self.approvals.pop(call.id, None)
 
+        if getattr(question, "explicit_payment", False):
+            return await self._ask_local_payment(call, question)
+
         def answer(yes: bool) -> None:
             loop.call_soon_threadsafe(lambda: answered.done() or answered.set_result(yes))
 
-        await self._send({"type": "asking", "id": call.id, **asking_fields(question)})
+        fields = asking_fields(question)
+        if fields["kind"] == "pay":
+            fields["kind"] = "other"
+        await self._send({"type": "asking", "id": call.id, **fields})
         log.info("call %s asking", call.tool)
         self.asking_calls.add(call.id)
         self.surface.ask(call.id, question, call.label or "Remy", call.slot or 0, answer)
@@ -588,6 +704,28 @@ class Node:
         finally:
             self.asking_calls.discard(call.id)
             self.surface.close_prompt(call.id)
+
+    async def _ask_local_payment(self, call: Call, question: str) -> bool:
+        shown = plain_prompt(question)
+        if not self._local_approval_enabled or self.approval_key is None or self._approval_install is None or not shown:
+            self.surface.notice(HELLO_NEEDED)
+            return False
+        loop = asyncio.get_running_loop()
+        local = self._local_approvals[call.id] = LocalApproval(
+            shown, loop.create_future(), asyncio.Event(), loop.time() + LOCAL_CHALLENGE_TIMEOUT_S)
+        try:
+            async with asyncio.timeout_at(local.challenge_deadline):
+                await self._send({"type": "asking", "id": call.id, "prompt": shown, **asking_fields(question),
+                                  "approval": "windows_hello"})
+                await local.challenge.wait()
+            return await asyncio.wait_for(local.answered, PROMPT_TIMEOUT_S)
+        except TimeoutError:
+            self.surface.notice(HELLO_NEEDED)
+            return False
+        finally:
+            self._local_approvals.pop(call.id, None)
+            if local.confirm_id is not None:
+                self._close_confirm(local.confirm_id)
 
     def request(self, request_id: str, text: str) -> bool:
         """A request the person spoke on this PC (asyncio thread). Its words
@@ -609,6 +747,9 @@ class Node:
             if run:
                 message["run"] = run
             asyncio.ensure_future(self._send(message))
+            if run is None:
+                for confirm_id in list(self.confirms):
+                    self._close_confirm(confirm_id)
             for call_id, (call, _) in list(self.calls.items()):
                 if run is None or call.run == run:
                     self._cancel(call_id)

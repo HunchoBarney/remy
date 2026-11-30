@@ -40,6 +40,11 @@ STOPPED = "Signing in stopped."
 RELINK = ("Signed in, but this PC's security key couldn't be registered, because this install signed in before. "
           "Click Start over, then sign in with a new code.")
 POLL_S = 3.0
+APPROVAL_NOTICES = {
+    "missing": "Windows Hello wasn't set up for Remy payments. Set up Hello, then sign in here with a fresh invite or device-link code.",
+    "invalid": "Remy couldn't register the Windows Hello payment key. Sign out and sign in with a fresh invite or device-link code.",
+    "pending": "Check the Windows Hello payment key on your other device or the Remy dashboard. It can approve payments only after it's trusted.",
+}
 
 
 def sign_out(store, targets: tuple[str, str], key: devicekey.DeviceKey) -> None:
@@ -59,26 +64,32 @@ class SignIn:
     ok: bool
     message: str
     relink: bool = False
+    approval_key: str | None = None
 
 
 def sign_in(base: str, token: str, code: str, key: devicekey.DeviceKey, name: str,
             http: devicekey.Http = devicekey.brain_request,
             on_waiting: Callable[[str, float], None] = lambda fingerprint, seconds: None,
             sleep: Callable[[float], None] = time.sleep, now: Callable[[], float] = time.time,
-            stopped: Callable[[], bool] = lambda: False, renew: bool = True) -> SignIn:
+            stopped: Callable[[], bool] = lambda: False, renew: bool = True,
+            approval: Callable[[str, str], dict[str, str] | None] | None = None) -> SignIn:
     """Redeem code (blocking; run it off the UI thread). on_waiting(fingerprint, seconds left) is called on
     each 202 while a join waits for the other device."""
     code = code.strip()
     if not code:
         return SignIn(False, EMPTY)
     device = {"kind": "windows", "name": name}
+    approval_status = "missing" if approval is not None else None
     deadline = None
     mine = ""
     try:
         while True:
             try:
                 answer = devicekey.redeem(base, token, code, key, http, device=device,
-                                          renew=renew and deadline is None, stopped=stopped)
+                                          renew=renew and deadline is None, stopped=stopped, approval=approval)
+                approval = None
+                if answer.get("approval_key") in ("pending", "trusted", "invalid"):
+                    approval_status = answer["approval_key"]
             except devicekey.Retryable:
                 if deadline is None:
                     raise
@@ -118,4 +129,5 @@ def sign_in(base: str, token: str, code: str, key: devicekey.DeviceKey, name: st
         return SignIn(False, RELINK, relink=True)
     account = answer.get("account")
     shown = account.get("name") if isinstance(account, dict) else None
-    return SignIn(True, f"Signed in{f' as {shown}' if isinstance(shown, str) and shown else ''}. Connecting…")
+    return SignIn(True, f"Signed in{f' as {shown}' if isinstance(shown, str) and shown else ''}. Connecting…",
+                  approval_key=approval_status)

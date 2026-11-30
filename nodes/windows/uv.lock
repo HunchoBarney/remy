@@ -569,6 +569,12 @@ dependencies = [
     { name = "tzlocal" },
     { name = "vosk" },
     { name = "websockets" },
+    { name = "winrt-windows-foundation", marker = "sys_platform == 'win32'" },
+    { name = "winrt-windows-security-credentials", marker = "sys_platform == 'win32'" },
+    { name = "winrt-windows-security-credentials-ui", marker = "sys_platform == 'win32'" },
+    { name = "winrt-windows-security-cryptography", marker = "sys_platform == 'win32'" },
+    { name = "winrt-windows-security-cryptography-core", marker = "sys_platform == 'win32'" },
+    { name = "winrt-windows-storage-streams", marker = "sys_platform == 'win32'" },
 ]
 
 [package.dev-dependencies]
@@ -590,6 +596,12 @@ requires-dist = [
     { name = "tzlocal", specifier = "==5.3.1" },
     { name = "vosk", specifier = "==0.3.44" },
     { name = "websockets", specifier = "==15.0.1" },
+    { name = "winrt-windows-foundation", marker = "sys_platform == 'win32'", specifier = "==3.2.1" },
+    { name = "winrt-windows-security-credentials", marker = "sys_platform == 'win32'", specifier = "==3.2.1" },
+    { name = "winrt-windows-security-credentials-ui", marker = "sys_platform == 'win32'", specifier = "==3.2.1" },
+    { name = "winrt-windows-security-cryptography", marker = "sys_platform == 'win32'", specifier = "==3.2.1" },
+    { name = "winrt-windows-security-cryptography-core", marker = "sys_platform == 'win32'", specifier = "==3.2.1" },
+    { name = "winrt-windows-storage-streams", marker = "sys_platform == 'win32'", specifier = "==3.2.1" },
 ]
 
 [package.metadata.requires-dev]
@@ -771,4 +783,123 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/86/eb/20b6cdf273913d0ad05a6a14aed4b9a85591c18a987a3d47f20fa13dcc47/websockets-15.0.1-cp313-cp313-win32.whl", hash = "sha256:ba9e56e8ceeeedb2e080147ba85ffcd5cd0711b89576b83784d8605a7df455fa", size = 176393, upload-time = "2025-03-05T20:02:53.814Z" },
     { url = "https://files.pythonhosted.org/packages/1b/6c/c65773d6cab416a64d191d6ee8a8b1c68a09970ea6909d16965d26bfed1e/websockets-15.0.1-cp313-cp313-win_amd64.whl", hash = "sha256:e09473f095a819042ecb2ab9465aee615bd9c2028e4ef7d933600a8401c79561", size = 176837, upload-time = "2025-03-05T20:02:55.237Z" },
     { url = "https://files.pythonhosted.org/packages/fa/a8/5b41e0da817d64113292ab1f8247140aac61cbf6cfd085d6a0fa77f4984f/websockets-15.0.1-py3-none-any.whl", hash = "sha256:f7a866fbc1e97b5c617ee4116daaa09b722101d4a3c170c787450ba409f9736f", size = 169743, upload-time = "2025-03-05T20:03:39.41Z" },
+]
+
+[[package]]
+name = "winrt-runtime"
+version = "3.2.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/16/dd/acdd527c1d890c8f852cc2af644aa6c160974e66631289420aa871b05e65/winrt_runtime-3.2.1.tar.gz", hash = "sha256:c8dca19e12b234ae6c3dadf1a4d0761b51e708457492c13beb666556958801ea", size = 21721, upload-time = "2025-06-06T14:40:27.593Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d3/54/3dd06f2341fab6abb06588a16b30e0b213b0125be7b79dafc3bdba3b334a/winrt_runtime-3.2.1-cp312-cp312-win32.whl", hash = "sha256:762b3d972a2f7037f7db3acbaf379dd6d8f6cda505f71f66c6b425d1a1eae2f1", size = 210090, upload-time = "2025-06-06T06:44:08.151Z" },
+    { url = "https://files.pythonhosted.org/packages/ca/a1/1d7248d5c62ccbea5f3e0da64ca4529ce99c639c3be2485b6ed709f5c740/winrt_runtime-3.2.1-cp312-cp312-win_amd64.whl", hash = "sha256:06510db215d4f0dc45c00fbb1251c6544e91742a0ad928011db33b30677e1576", size = 241391, upload-time = "2025-06-06T06:44:09.442Z" },
+    { url = "https://files.pythonhosted.org/packages/8a/ae/6a205d8dafc79f7c242be7f940b1e0c1971fd64ab3079bda4b514aa3d714/winrt_runtime-3.2.1-cp312-cp312-win_arm64.whl", hash = "sha256:14562c29a087ccad38e379e585fef333e5c94166c807bdde67b508a6261aa195", size = 415242, upload-time = "2025-06-06T06:44:10.407Z" },
+    { url = "https://files.pythonhosted.org/packages/79/d4/1a555d8bdcb8b920f8e896232c82901cc0cda6d3e4f92842199ae7dff70a/winrt_runtime-3.2.1-cp313-cp313-win32.whl", hash = "sha256:44e2733bc709b76c554aee6c7fe079443b8306b2e661e82eecfebe8b9d71e4d1", size = 210022, upload-time = "2025-06-06T06:44:11.767Z" },
+    { url = "https://files.pythonhosted.org/packages/aa/24/2b6e536ca7745d788dfd17a2ec376fa03a8c7116dc638bb39b035635484f/winrt_runtime-3.2.1-cp313-cp313-win_amd64.whl", hash = "sha256:3c1fdcaeedeb2920dc3b9039db64089a6093cad2be56a3e64acc938849245a6d", size = 241349, upload-time = "2025-06-06T06:44:12.661Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/7f/6d72973279e2929b2a71ed94198ad4a5d63ee2936e91a11860bf7b431410/winrt_runtime-3.2.1-cp313-cp313-win_arm64.whl", hash = "sha256:28f3dab083412625ff4d2b46e81246932e6bebddf67bea7f05e01712f54e6159", size = 415126, upload-time = "2025-06-06T06:44:13.702Z" },
+]
+
+[[package]]
+name = "winrt-windows-foundation"
+version = "3.2.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "winrt-runtime" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0c/55/098ce7ea0679efcc1298b269c48768f010b6c68f90c588f654ec874c8a74/winrt_windows_foundation-3.2.1.tar.gz", hash = "sha256:ad2f1fcaa6c34672df45527d7c533731fdf65b67c4638c2b4aca949f6eec0656", size = 30485, upload-time = "2025-06-06T14:41:53.344Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f3/f8/495e304ddedd5ff2f196efbde906265cb75ade4d79e2937837f72ef654a0/winrt_windows_foundation-3.2.1-cp312-cp312-win32.whl", hash = "sha256:867642ccf629611733db482c4288e17b7919f743a5873450efb6d69ae09fdc2b", size = 112169, upload-time = "2025-06-06T07:11:01.438Z" },
+    { url = "https://files.pythonhosted.org/packages/9b/5e/b5059e4ece095351c496c9499783130c302d25e353c18031d5231b1b3b3c/winrt_windows_foundation-3.2.1-cp312-cp312-win_amd64.whl", hash = "sha256:45550c5b6c2125cde495c409633e6b1ea5aa1677724e3b95eb8140bfccbe30c9", size = 118668, upload-time = "2025-06-06T07:11:02.475Z" },
+    { url = "https://files.pythonhosted.org/packages/a5/70/acbcb3ef07b1b67e2de4afab9176a5282cfd775afd073efe6828dfc65ace/winrt_windows_foundation-3.2.1-cp312-cp312-win_arm64.whl", hash = "sha256:94f4661d71cb35ebc52be7af112f2eeabdfa02cb05e0243bf9d6bd2cafaa6f37", size = 109671, upload-time = "2025-06-06T07:11:03.538Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/71/5e87131e4aecc8546c76b9e190bfe4e1292d028bda3f9dd03b005d19c76c/winrt_windows_foundation-3.2.1-cp313-cp313-win32.whl", hash = "sha256:3998dc58ed50ecbdbabace1cdef3a12920b725e32a5806d648ad3f4829d5ba46", size = 112184, upload-time = "2025-06-06T07:11:04.459Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/7f/8d5108461351d4f6017f550af8874e90c14007f9122fa2eab9f9e0e9b4e1/winrt_windows_foundation-3.2.1-cp313-cp313-win_amd64.whl", hash = "sha256:6e98617c1e46665c7a56ce3f5d28e252798416d1ebfee3201267a644a4e3c479", size = 118672, upload-time = "2025-06-06T07:11:05.55Z" },
+    { url = "https://files.pythonhosted.org/packages/44/f5/2edf70922a3d03500dab17121b90d368979bd30016f6dbca0d043f0c71f1/winrt_windows_foundation-3.2.1-cp313-cp313-win_arm64.whl", hash = "sha256:2a8c1204db5c352f6a563130a5a41d25b887aff7897bb677d4ff0b660315aad4", size = 109673, upload-time = "2025-06-06T07:11:06.398Z" },
+]
+
+[[package]]
+name = "winrt-windows-security-credentials"
+version = "3.2.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "winrt-runtime" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/3a/9b/6a78700ddd4cc7fd9cc3952c2e65a720da7f23d16a0e3d3a0d3246004468/winrt_windows_security_credentials-3.2.1.tar.gz", hash = "sha256:dbfb9c70d8b12d28c83a12f74f5bd895477068d153b7c9598d5c67e9eaf3568f", size = 13090, upload-time = "2025-06-06T14:43:06.198Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/74/97/62420829fb81655d651311c4ec18ae1239acfe033645e3b293bce80e77c2/winrt_windows_security_credentials-3.2.1-cp312-cp312-win32.whl", hash = "sha256:4926b332c2aa0835262ae2f0c128b3d04313eacff20c4983406a87de02d39af1", size = 77870, upload-time = "2025-06-06T13:56:01.911Z" },
+    { url = "https://files.pythonhosted.org/packages/a3/5b/68aad6983f3f9532e850b9a74311df07b4427a8c17792a47d987085b4997/winrt_windows_security_credentials-3.2.1-cp312-cp312-win_amd64.whl", hash = "sha256:8c7e29a04da0a591ff44585eba508aa867804df757b9ee6c9b67a57978dffce0", size = 85114, upload-time = "2025-06-06T13:56:02.874Z" },
+    { url = "https://files.pythonhosted.org/packages/22/48/c43f70d05cf8df36855817e2dd716c193e1300b400b8702e43dfc2260c64/winrt_windows_security_credentials-3.2.1-cp312-cp312-win_arm64.whl", hash = "sha256:7fb360d3e59b4cdd4266b8a51b33ca80f928dcbb69c5aac1862870dc9d64528a", size = 77783, upload-time = "2025-06-06T13:56:03.62Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/9a/bbf286c3a78515e35ba008c5a865581f180c311dce16cda48a614f00c57a/winrt_windows_security_credentials-3.2.1-cp313-cp313-win32.whl", hash = "sha256:08564190008e63148586f4adae23b258e59b2598719b914585c2b86bb185e393", size = 77871, upload-time = "2025-06-06T13:56:04.494Z" },
+    { url = "https://files.pythonhosted.org/packages/08/26/c8626a3c6f74ace5625e91d2be97fbc22f8204007a0cbfdd3519842ee872/winrt_windows_security_credentials-3.2.1-cp313-cp313-win_amd64.whl", hash = "sha256:5be271a224e7d4fe9d83bf30a674aae5a8cf07ad4ef2507bfdd73bf6301fba5a", size = 85120, upload-time = "2025-06-06T13:56:05.264Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/45/3f420944f8572d33cb8001f73fbb3d386d2c9828faf864b80e4c3aaa04a2/winrt_windows_security_credentials-3.2.1-cp313-cp313-win_arm64.whl", hash = "sha256:fc07e17776f2bc2df56a83b8e2fada8c50e34a919fc2aa6117692dad827f6d65", size = 77798, upload-time = "2025-06-06T13:56:06.034Z" },
+]
+
+[[package]]
+name = "winrt-windows-security-credentials-ui"
+version = "3.2.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "winrt-runtime" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/bd/e4/231502379b5b1428a4eed4a306034fc84e2809a0e9cd2f0ebfc864af1f77/winrt_windows_security_credentials_ui-3.2.1.tar.gz", hash = "sha256:51e3c8182cd558123c4b4eb321692e78be38dc84e43d2d1aebe95415b3c74071", size = 8630, upload-time = "2025-06-06T14:43:06.776Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2b/95/d3fb570ec66f4f7277593ebcd9f26aae724e34a9263309e0bc53b14a517f/winrt_windows_security_credentials_ui-3.2.1-cp312-cp312-win32.whl", hash = "sha256:6d722644b3cf1616b884f1f9624c999643528bd1adfd7f62a83773dac643aea0", size = 40649, upload-time = "2025-06-06T13:56:14.255Z" },
+    { url = "https://files.pythonhosted.org/packages/5f/b2/4a624aca886207c10bc9f524ee45f53063c0115d6c483ebaee9b72f7e6f9/winrt_windows_security_credentials_ui-3.2.1-cp312-cp312-win_amd64.whl", hash = "sha256:0af712c9a014e4b683cd6aa8e006edb758e08f8e03c6092c697b8e2cd3e8040d", size = 44137, upload-time = "2025-06-06T13:56:14.996Z" },
+    { url = "https://files.pythonhosted.org/packages/a3/56/d4070306b11be25266b21a1aaea44be664998637cb29504ec7c160d03bd1/winrt_windows_security_credentials_ui-3.2.1-cp312-cp312-win_arm64.whl", hash = "sha256:ce563731240d36c02379c7f50d072603c471c10fad909c3cd72aa72f08d228a7", size = 39570, upload-time = "2025-06-06T13:56:15.74Z" },
+    { url = "https://files.pythonhosted.org/packages/be/63/08c59b89bd273210c68da38bc5ea8550b4b19301e2cc1fff84a0736e0c7b/winrt_windows_security_credentials_ui-3.2.1-cp313-cp313-win32.whl", hash = "sha256:b2b7e9c0df9e42ea6695cc89e53543ffb8999fee9e80ec40ecc9c599ca80107e", size = 40655, upload-time = "2025-06-06T13:56:16.572Z" },
+    { url = "https://files.pythonhosted.org/packages/fd/35/fd661aa8a65ec7d7a6bda8ca06508ffc6b7263d1b947de37856c81a46a2f/winrt_windows_security_credentials_ui-3.2.1-cp313-cp313-win_amd64.whl", hash = "sha256:ae1b757d8bb13a30c4ac6732c4cba3128a55f5126a4496f96d8f513837d30406", size = 44142, upload-time = "2025-06-06T13:56:17.305Z" },
+    { url = "https://files.pythonhosted.org/packages/db/55/3f42d0519b61b60f7a8a77fa807acbf46bb62675078033e383fc59947313/winrt_windows_security_credentials_ui-3.2.1-cp313-cp313-win_arm64.whl", hash = "sha256:aa13db73b4ed9004527636271cabfe216d461c8274e97de8ee0021432d636a70", size = 39564, upload-time = "2025-06-06T13:56:18.285Z" },
+]
+
+[[package]]
+name = "winrt-windows-security-cryptography"
+version = "3.2.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "winrt-runtime" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/70/f6/cb1a6a5974ab735c76c67837ab0fd7ef63700feffc3aecb55d48edc25a78/winrt_windows_security_cryptography-3.2.1.tar.gz", hash = "sha256:100d4459e1199b4b887dfe23d1feccfa40950bee978f7f4d3a7d27a3d266523e", size = 5519, upload-time = "2025-06-06T14:43:07.333Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/98/f3/3aaa907bf1d3218d17deef97eafd9c288f23ff249c86f8fdf550e59fa258/winrt_windows_security_cryptography-3.2.1-cp312-cp312-win32.whl", hash = "sha256:0af7f8e478d6ef3b78077fd399da3f15de1e11cbce588cf3c0cf3e28f9c2b2fb", size = 24979, upload-time = "2025-06-06T13:56:26.948Z" },
+    { url = "https://files.pythonhosted.org/packages/15/44/0cd53ed45a26b8f752f7f737897ff36d2a57fe60706b3fa01b4db0aa327a/winrt_windows_security_cryptography-3.2.1-cp312-cp312-win_amd64.whl", hash = "sha256:86b61450923461a2e8dbe7bcb966cd3f225a8c6bbf13fa64bbe89d083f04f1f4", size = 27408, upload-time = "2025-06-06T13:56:28.102Z" },
+    { url = "https://files.pythonhosted.org/packages/d8/0e/62f6776de019d5479f3b05aa7fbd41e5aaaed93b8ce4d4cb2d12064b2cf8/winrt_windows_security_cryptography-3.2.1-cp312-cp312-win_arm64.whl", hash = "sha256:a3855aff450ddf63e8d3d0b9ad19b7084c155eeedc02a71372a52f55529b60e0", size = 22664, upload-time = "2025-06-06T13:56:28.84Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/d9/78e468e98e2146c1f8dc99f4fb67db9316058e18c71f3453fe2a52147d79/winrt_windows_security_cryptography-3.2.1-cp313-cp313-win32.whl", hash = "sha256:c67978943b711ee7cd25af9a9d9f4b9a3314725df574c566011875e7f20caa69", size = 24986, upload-time = "2025-06-06T13:56:30.392Z" },
+    { url = "https://files.pythonhosted.org/packages/39/9b/f6b72ba0c3897f0a969f8dbac5f97418b397f8b642ba1b1462314ebdea78/winrt_windows_security_cryptography-3.2.1-cp313-cp313-win_amd64.whl", hash = "sha256:caf129e3bfeaf9b970decc4407f3f206d265c2b88db828983acb7fa37aee1a47", size = 27403, upload-time = "2025-06-06T13:56:31.093Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/37/fdd88ba90531416b2f701d479cb79ef4e320226cc93992d8c7733c857fd2/winrt_windows_security_cryptography-3.2.1-cp313-cp313-win_arm64.whl", hash = "sha256:22936cd3598d9e51833333c3dd8479aba7d6799c5d1a27fdc79d921b0279db2e", size = 22662, upload-time = "2025-06-06T13:56:32.564Z" },
+]
+
+[[package]]
+name = "winrt-windows-security-cryptography-core"
+version = "3.2.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "winrt-runtime" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f1/54/2b6cd55aee997dbdbea21a28ef16d934d9f08cb282362ac1fa35c9ad3425/winrt_windows_security_cryptography_core-3.2.1.tar.gz", hash = "sha256:56fac051c07ddbe7fbd48985769614e88303f8fc5f1a38f2cbcbd5f0fabe7c2c", size = 20431, upload-time = "2025-06-06T14:43:08.578Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b0/24/f4821abf8ee9b165937464628e0b5a0c24d4d7525933dbbdd8fcecb1d971/winrt_windows_security_cryptography_core-3.2.1-cp312-cp312-win32.whl", hash = "sha256:2044923d100157023a1482654570a03de16bedd8d7df70b74ed19b4e977a7550", size = 83808, upload-time = "2025-06-06T13:56:56.908Z" },
+    { url = "https://files.pythonhosted.org/packages/32/ec/a3c6c3c8d414ae268a1f2418ce2716f47c5d2b794ed0206e3cbf0a860931/winrt_windows_security_cryptography_core-3.2.1-cp312-cp312-win_amd64.whl", hash = "sha256:9923a7bbc909b7ae670a47ea804bafd5caef2985c809c924ec82fdd37517ed8f", size = 96290, upload-time = "2025-06-06T13:56:57.666Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/b8/cd4eb3b01bd1af3b1b32e6e3d0c9185a1f7987d2d8b184dde715e1bddd56/winrt_windows_security_cryptography_core-3.2.1-cp312-cp312-win_arm64.whl", hash = "sha256:0272c3de036a3ef15cb2ffdc16425f9f7d77ed70f5fe8c767836c8e81624cd3e", size = 81567, upload-time = "2025-06-06T13:56:58.463Z" },
+    { url = "https://files.pythonhosted.org/packages/b0/f1/f5aa0ec1da82500327ad6434a5c614ab2aa4feb7c7a8d2f9efefcea00579/winrt_windows_security_cryptography_core-3.2.1-cp313-cp313-win32.whl", hash = "sha256:f3638af4df3c41ea1ed73b0a4d476d301908c9b83cd2932ee0da3d8e4caf76a5", size = 83811, upload-time = "2025-06-06T13:56:59.995Z" },
+    { url = "https://files.pythonhosted.org/packages/eb/76/3717244c05b79ba3939ecfdaf81bfc10643e5c50630a818e22ad09309598/winrt_windows_security_cryptography_core-3.2.1-cp313-cp313-win_amd64.whl", hash = "sha256:2eee13e96f5b7c52a5a3c382d09c8316ba50455acf951d17ea96fab9eb156785", size = 96306, upload-time = "2025-06-06T13:57:01.115Z" },
+    { url = "https://files.pythonhosted.org/packages/ed/f6/0494349c41a58c513d33a31d6038406ddb3bb9ee5d52d69173d3c81ec2a6/winrt_windows_security_cryptography_core-3.2.1-cp313-cp313-win_arm64.whl", hash = "sha256:21ebd43a7f981e6ad78ea4bfb5b0b4ee4d18f87b9a45e0c0317fddee1111cc66", size = 81571, upload-time = "2025-06-06T13:57:01.955Z" },
+]
+
+[[package]]
+name = "winrt-windows-storage-streams"
+version = "3.2.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "winrt-runtime" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/00/50/f4488b07281566e3850fcae1021f0285c9653992f60a915e15567047db63/winrt_windows_storage_streams-3.2.1.tar.gz", hash = "sha256:476f522722751eb0b571bc7802d85a82a3cae8b1cce66061e6e758f525e7b80f", size = 34335, upload-time = "2025-06-06T14:43:23.905Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/87/e7/7d3f2a4a442f264e05cab2bdf20ed1b95cb3f753bd1b0f277f2b49fb8335/winrt_windows_storage_streams-3.2.1-cp312-cp312-win32.whl", hash = "sha256:77c1f0e004b84347b5bd705e8f0fc63be8cd29a6093be13f1d0869d0d97b7d78", size = 127787, upload-time = "2025-06-06T14:02:02.277Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/2f/cc36f475f8af293f40e2c2a5d6c2e75a189c2c2d4d01ecb3551578518c79/winrt_windows_storage_streams-3.2.1-cp312-cp312-win_amd64.whl", hash = "sha256:e4508ee135af53e4fc142876abbf4bc7c2a95edfc7d19f52b291a8499cacd6dc", size = 131849, upload-time = "2025-06-06T14:02:03.09Z" },
+    { url = "https://files.pythonhosted.org/packages/94/84/896fb734f7456910ec412f3f3adfdc3f0dc3134864a496d5b120592f3bfd/winrt_windows_storage_streams-3.2.1-cp312-cp312-win_arm64.whl", hash = "sha256:040cb94e6fb26b0d00a00e8b88b06fadf29dfe18cf24ed6cb3e69709c3613307", size = 128144, upload-time = "2025-06-06T14:02:03.946Z" },
+    { url = "https://files.pythonhosted.org/packages/d9/d2/24d9f59bdc05e741261d5bec3bcea9a848d57714126a263df840e2b515a8/winrt_windows_storage_streams-3.2.1-cp313-cp313-win32.whl", hash = "sha256:401bb44371720dc43bd1e78662615a2124372e7d5d9d65dfa8f77877bbcb8163", size = 127774, upload-time = "2025-06-06T14:02:04.752Z" },
+    { url = "https://files.pythonhosted.org/packages/15/59/601724453b885265c7779d5f8025b043a68447cbc64ceb9149d674d5b724/winrt_windows_storage_streams-3.2.1-cp313-cp313-win_amd64.whl", hash = "sha256:202c5875606398b8bfaa2a290831458bb55f2196a39c1d4e5fa88a03d65ef915", size = 131827, upload-time = "2025-06-06T14:02:05.601Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/c2/a419675a6087c9ea496968c9b7805ef234afa585b7483e2269608a12b044/winrt_windows_storage_streams-3.2.1-cp313-cp313-win_arm64.whl", hash = "sha256:ca3c5ec0aab60895006bf61053a1aca6418bc7f9a27a34791ba3443b789d230d", size = 128180, upload-time = "2025-06-06T14:02:06.759Z" },
 ]

@@ -598,6 +598,28 @@ def test_an_asking_in_a_browser_carries_the_page_host(origin):
     run(body())
 
 
+@pytest.mark.parametrize("label", ["Checkout", "Payment", "Purchase", "Subscription", "Send money"])
+def test_local_payment_cannot_be_approved_by_a_tap(label):
+    async def body():
+        desktop = FakeDesktop()
+        desktop.label = label
+        async with session("yes", desktop) as (brain, _, surface, _):
+            result = await brain.run_call("computer", {"action": CLICK})
+            assert result["ok"] is False and result["error"] == "declined"
+            assert not surface.asked and not desktop.actions
+            assert any("Windows Hello" in notice for notice in surface.notices)
+    run(body())
+
+
+def test_local_payment_context_is_not_downgraded_by_a_generic_button_or_keyboard_path():
+    focus = Focus("Allow", "Button")
+    context = "Start a paid subscription?"
+    for decision in (policy.press_decision(focus.name, context),
+                     policy.keypress_decision(["ctrl", "enter"], focus, NOTEPAD, context),
+                     policy.type_decision("name\n", focus, NOTEPAD, context=context)):
+        assert isinstance(decision, Ask) and decision.kind == "pay"
+
+
 @pytest.mark.parametrize("text,host", [
     ("Example.COM/path", "example.com"), ("https://b\u00fccher.de/x", "xn--bcher-kva.de"),
     ("http://Shop.Example.com.:8443/a", "shop.example.com"), ("localhost:8080", "localhost"),

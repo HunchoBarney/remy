@@ -22,7 +22,7 @@ def test_local_payment_never_opens_a_tap_prompt(label, dialog):
     run(body())
 
 
-@pytest.mark.parametrize("label,kind", [("", "pay"), ("Send", "send"), ("Grant", "other")])
+@pytest.mark.parametrize("label,kind", [("", "other"), ("Send", "send"), ("Grant", "other")])
 def test_unnamed_and_ordinary_local_consent_keep_their_tap_policy(label, kind):
     async def body():
         desktop = FakeDesktop()
