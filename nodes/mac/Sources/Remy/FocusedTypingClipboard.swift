@@ -11,12 +11,14 @@ final class FocusedTypingClipboard {
     private var installed: Int?
     private let marker = Data(UUID().uuidString.utf8)
     private var hasPayload = false
+    private var restoration: [NSPasteboardItem] = []
 
     init?(_ board: NSPasteboard) {
         self.board = board
         change = board.changeCount
         saved = []
-        for item in board.pasteboardItems ?? [] {
+        guard let items = board.pasteboardItems else { return nil }
+        for item in items {
             guard Set(item.types).isSubset(of: Self.ordinary), let text = item.string(forType: .string),
                   Self.ordinaryText(text) else { wipe(); return nil }
             var data: [NSPasteboard.PasteboardType: NSMutableData] = [:]
@@ -27,6 +29,11 @@ final class FocusedTypingClipboard {
                 data[type] = NSMutableData(data: value)
             }
             saved.append(data)
+        }
+        for types in saved {
+            let item = NSPasteboardItem()
+            guard types.allSatisfy({ item.setData($0.value as Data, forType: $0.key) }) else { wipe(); return nil }
+            restoration.append(item)
         }
         guard board.changeCount == change else { wipe(); return nil }
     }
@@ -44,8 +51,10 @@ final class FocusedTypingClipboard {
         let item = NSPasteboardItem()
         guard item.setString(text, forType: .string), item.setData(marker, forType: Self.transient),
               item.setData(Data(), forType: Self.concealed), board.changeCount == change else { return false }
-        installed = board.prepareForNewContents(with: .currentHostOnly)
-        guard ownsClipboard, board.writeObjects([item]) else { return false }
+        let cleared = board.prepareForNewContents(with: .currentHostOnly)
+        guard cleared == change + 1, board.changeCount == cleared else { return false }
+        installed = cleared
+        guard board.writeObjects([item]) else { return false }
         installed = board.changeCount
         hasPayload = true
         return ownsClipboard
@@ -57,17 +66,13 @@ final class FocusedTypingClipboard {
         return board.pasteboardItems?.first?.data(forType: Self.transient) == marker && board.changeCount == installed
     }
 
-    func restore() {
+    @discardableResult
+    func restore() -> Bool {
         defer { wipe() }
-        guard ownsClipboard else { return }
-        let items = saved.map { types in
-            let item = NSPasteboardItem()
-            for (type, bytes) in types { item.setData(bytes as Data, forType: type) }
-            return item
-        }
-        guard ownsClipboard else { return }
-        board.prepareForNewContents(with: .currentHostOnly)
-        if !items.isEmpty { board.writeObjects(items) }
+        guard let installed, ownsClipboard else { return true }
+        let cleared = board.prepareForNewContents(with: .currentHostOnly)
+        guard cleared == installed + 1, board.changeCount == cleared else { return false }
+        return restoration.isEmpty || board.writeObjects(restoration)
     }
 
     private func wipe() {
@@ -75,5 +80,6 @@ final class FocusedTypingClipboard {
             for bytes in types.values { bytes.resetBytes(in: NSRange(location: 0, length: bytes.length)) }
         }
         saved.removeAll()
+        restoration.removeAll()
     }
 }

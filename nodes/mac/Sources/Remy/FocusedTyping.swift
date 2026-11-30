@@ -6,10 +6,12 @@ enum FocusedTyping {
     enum Attempt: Equatable { case refused, sent, verified, unknown, interrupted, unavailable }
     enum Outcome: Equatable { case verified, notTyped, unconfirmed }
 
-    static func lastPhysicalInput(_ service: io_service_t) -> TimeInterval? {
+    static func lastPhysicalInput(_ service: io_service_t) -> ClosedRange<TimeInterval>? {
+        let start = ProcessInfo.processInfo.systemUptime
         let value = IORegistryEntryCreateCFProperty(service, "HIDIdleTime" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
         guard let idle = (value as? NSNumber)?.doubleValue, idle.isFinite, idle >= 0 else { return nil }
-        return ProcessInfo.processInfo.systemUptime - idle / 1_000_000_000
+        let elapsed = idle / 1_000_000_000
+        return (start - elapsed)...(ProcessInfo.processInfo.systemUptime - elapsed)
     }
 
     static func isNative(roles: [String], reachedWindow: Bool) -> Bool {
@@ -33,9 +35,15 @@ enum FocusedTyping {
 
     static func inserted(_ text: String, before: String?, after: String?, selection: NSRange? = nil) -> Bool {
         guard let before, let after, before != after, !text.isEmpty, let selection,
-              selection.location >= 0, selection.length >= 0, selection.location <= before.utf16.count,
-              selection.length <= before.utf16.count - selection.location, let range = Range(selection, in: before) else { return false }
+              let range = selectionRange(selection, in: before) else { return false }
         return before.replacingCharacters(in: range, with: text) == after
+    }
+
+    static func selectionRange(_ selection: NSRange, in before: String) -> Range<String.Index>? {
+        guard
+              selection.location >= 0, selection.length >= 0, selection.location <= before.utf16.count,
+              selection.length <= before.utf16.count - selection.location else { return nil }
+        return Range(selection, in: before)
     }
 
     @MainActor
@@ -57,6 +65,7 @@ enum FocusedTyping {
         selection: NSRange?, placeholder: String?
     ) -> Bool {
         guard after.count == 1, let new = after.first, before != after, !text.isEmpty,
+              !before.joined(separator: " ").contains(text),
               text.first?.isWhitespace == false, text.last?.isWhitespace == false,
               !text.contains("  "), !text.contains(where: { $0.isWhitespace && $0 != " " }) else { return false }
         if before.isEmpty || placeholder.map({ before == [$0] }) == true {

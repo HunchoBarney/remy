@@ -66,6 +66,7 @@ struct FocusedTypingTests {
         #expect(!FocusedTyping.rendered("one  two", before: [], after: ["one two"], beforeValue: "", afterValue: nil, selection: beginning, placeholder: nil))
         #expect(FocusedTyping.rendered("X", before: ["abc"], after: ["Xabc"], beforeValue: "abc", afterValue: "Xabc", selection: beginning, placeholder: nil))
         #expect(!FocusedTyping.rendered("X", before: ["abc"], after: ["abcX"], beforeValue: "abc", afterValue: "abcX", selection: beginning, placeholder: nil))
+        #expect(!FocusedTyping.rendered("X", before: ["aX"], after: ["XaX"], beforeValue: "aX", afterValue: "XaX", selection: beginning, placeholder: nil))
     }
 
     @Test func onlyAnAncestryThatReachesTheWindowProvesNative() {
