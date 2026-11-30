@@ -65,6 +65,9 @@ final class Remy {
     let voice = PhoneVoice()
 
     private let link: NodeLink
+    private let relay: RequestRelay
+    /// Stops for another device's run that waited for the link to come back. A stop is safe to send late.
+    private var pendingStops: Set<String> = []
     private var waitingReplies: [String: CheckedContinuation<String, Never>] = [:]
     private var waitingNonces: [String: CheckedContinuation<String?, Never>] = [:]
     private var active = true
@@ -76,14 +79,16 @@ final class Remy {
     private init() {
         link = NodeLink(token: { try await Services.installToken() },
                         proof: { try await DeviceKey.headers(purpose: "node", token: $0) }, hello: Remy.hello)
+        relay = RequestRelay(send: { [link] in link.send($0) })
         link.onState = { [weak self] in self?.linked($0) }
         link.onMessage = { [weak self] in self?.receive($0) }
+        relay.onSettle = { [weak self] id, text, _ in self?.replied(id: id, text: text, quiet: false, spoken: true) }
         voice.onRequest = { [weak self] id, text in self?.request(id: id, text: text, via: "voice") }
     }
 
     static func hello() -> [String: Any] {
         ["type": "hello", "device": ["kind": "ios", "name": UIDevice.current.name, "remote": true] as [String: Any], "tools": [] as [Any],
-         "time_zone": TimeZone.current.identifier, "runs": false]
+         "time_zone": TimeZone.current.identifier, "runs": false, "capabilities": [RequestRelay.capability]]
     }
 
     // MARK: sign-in
@@ -213,9 +218,12 @@ final class Remy {
 
     private func linked(_ state: NodeLink.State) {
         connection = state
+        if state == .signedOut { relay.reset() } else if state != .online { relay.disconnected() }
         switch state {
         case .online:
             load()
+            for id in pendingStops { link.send(["type": "stop", "run": id]) }
+            pendingStops.removeAll()
             if let pushToken { link.send(["type": "push.register", "token": pushToken, "env": Notifications.pushEnvironment]) }
         case .signedOut:
             generation += 1
@@ -274,7 +282,7 @@ final class Remy {
     func ask(_ text: String) async -> String {
         if phase == .starting { await start() }
         guard phase == .ready else { return "Open Remy and sign in first." }
-        guard await link.ready() else { return "I can't reach Remy right now." }
+        link.start()
         let id = nextID("siri")
         request(id: id, text: text, via: "typed")
         let late = Task { [weak self] in
@@ -288,12 +296,11 @@ final class Remy {
     private func request(id: String, text: String, via: String) {
         lines.append(Line(id: id + ":you", who: .you, text: text))
         working[id] = Work(step: "Thinking")
-        guard link.send(["type": "request", "id": id, "text": text, "via": via]) else {
-            return replied(id: id, text: "I can't reach Remy right now.", quiet: false, spoken: true)
-        }
+        relay.submit(id, ["type": "request", "id": id, "text": text, "via": via])
     }
 
     func stop() {
+        for id in relay.stoppable { relay.stop(id) }
         link.send(["type": "stop"])
         voice.end()
     }
@@ -316,16 +323,13 @@ final class Remy {
     /// Stop one run, from any device.
     /// The run stays, marked Stop requested and still stoppable, until the
     /// brain ends it: the brain doesn't answer a stop.
+    /// A Stop for this iPhone's own request goes by its receipt, and any Stop made while the link is down
+    /// goes out once it's back: stopping a run twice is harmless.
     func stop(run id: String) {
-        let sent = link.send(["type": "stop", "run": id]) { [weak self] reason in
-            self?.working[id]?.stopRequested = false
-            self?.notice = "Remy couldn't send that Stop (\(reason)). Try again."
-        }
-        guard sent else {
-            notice = "Remy isn't connected, so nothing was stopped. Try again in a moment."
-            return
-        }
         working[id]?.stopRequested = true
+        if relay.stop(id) { return }
+        let sent = link.send(["type": "stop", "run": id]) { [weak self] _ in self?.pendingStops.insert(id) }
+        if !sent { pendingStops.insert(id) }
     }
 
     /// The device stays listed until the brain's new `devices` list drops it.
@@ -511,6 +515,7 @@ final class Remy {
     // MARK: from the brain
 
     private func receive(_ message: JSONValue) {
+        guard let message = relay.handle(message) else { return }
         switch message["type"]?.string {
         case "reply":
             guard let id = message["id"]?.string else { return }
