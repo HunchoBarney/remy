@@ -143,11 +143,10 @@ enum MessagesTool {
                 return nil
             }
             guard live() else { return .failed("This request was stopped, so nothing was sent.") }
-            guard case .done(let list) = await script(chatIDsScript, []), let first = handles.first else {
-                refused[key] = .now
-                return nil
-            }
-            let target = directChat(for: handles, among: list.components(separatedBy: ", ")).map { ["chat", $0] } ?? ["participant", participantHandle(first)]
+            guard let first = handles.first else { return nil }
+            var chats: [String] = []
+            if case .done(let list) = await script(chatIDsScript, []) { chats = list.components(separatedBy: ", ") }
+            let target = directChat(for: handles, among: chats).map { ["chat", $0] } ?? ["participant", participantHandle(first)]
             if let stop = confirm("Send “\(text)” to \(name), one-on-one, in Messages?", "script|\(handles.joined(separator: ","))|\(text)") { return stop }
             guard live() else { return .failed("This request was stopped, so nothing was sent.") }
             switch await script(sendScript, [text] + target) {

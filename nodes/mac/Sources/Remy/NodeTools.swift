@@ -194,7 +194,7 @@ final class NodeTools {
                     guard !finished else { throw RunEnded() }
                     try claim(app.processIdentifier)
                 }
-                return await Windows.run(args, onMinimized: onMinimized) { [unowned self] question, tier in
+                return await Windows.run(args, onMinimized: onMinimized, live: { [unowned self] in !self.finished && !Task.isCancelled }) { [unowned self] question, tier in
                     self.confirm(question, step: tool, approval: approval, tier: tier)
                 }
             case "system": return SystemControls.run(args, confirm: confirm)
@@ -321,12 +321,8 @@ final class NodeTools {
     /// presses Return, so it's checked as Return too.
     private func check(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?, near: (() -> String?)? = nil) async -> NodeResult? {
         guard !finished else { return .failed("This request was stopped or ended.") }
-        var decision = CuaPolicy.decide(tool: tool, args: args, elementText: label, standingGrant: true)
+        let decision = CuaPolicy.decide(tool: tool, args: args, elementText: label, standingGrant: true)
         if case .deny(let why) = decision { return .failed(why) }
-        if case .askFirst(.send) = decision, tool == "press_key" || tool == "hotkey", CuaPolicy.keyNames(args).isSuperset(of: ["cmd", "shift", "d"]),
-           pid.flatMap({ NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }) != "com.apple.mail" {
-            decision = .allow
-        }
         if let file = CodeSurfaces.runnable(tool, args, app: pid.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }, label: label),
            let stop = confirm(CodeSurfaces.openQuestion(file), step: "\(tool)|\(pid.map(String.init) ?? "")|runs|\(file)", approval: approval, tier: .tap) { return stop }
         if let pid, let app = NSRunningApplication(processIdentifier: pid), let kind = CodeSurfaces.kind(of: app.bundleIdentifier, label: label) {
@@ -417,7 +413,9 @@ final class NodeTools {
         if question.hasPrefix("Press Return to send") || question.hasPrefix("Tap what looks like Send") { return .spoken }
         if question.hasPrefix("Press Return on your iPhone"), question.hasSuffix("showing a post?") { return .spoken }
         guard let open = question.firstIndex(of: "\u{201C}"), let close = question[open...].firstIndex(of: "\u{201D}") else { return .tap }
-        return tier(of: String(question[question.index(after: open)..<close]))
+        let label = String(question[question.index(after: open)..<close])
+        if Consequence.all(control: label).isEmpty, !Set(ContactsLookup.words(label)).isDisjoint(with: ["publish", "tweet", "upload"]) { return .spoken }
+        return tier(of: label)
     }
 
     /// A short, stable fingerprint of what a step sends, so his yes covers exactly that send.

@@ -62,5 +62,13 @@ struct MessagesToolTests {
                                             script: { source, _ in source == MessagesTool.chatIDsScript ? .done(chats) : .failed })
         }
         #expect(steps.count == 2 && steps[0] == steps[1], "a chat list that fills in keeps one question")
+        var sent: [String] = []
+        let approved = await MessagesTool.scripted("be there at 8 4291", to: sam, scriptable: { true }, live: { true }, confirm: { _, _ in nil },
+                                                   script: { source, arguments in
+                                                       if source == MessagesTool.chatIDsScript { return .failed }
+                                                       sent = arguments
+                                                       return .done("sent")
+                                                   })
+        #expect(approved?.ok == true && sent == ["be there at 8 4291", "participant", "+15035550142"], "an unreadable chat list still sends on his yes")
     }
 }

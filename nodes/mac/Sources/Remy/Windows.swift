@@ -24,7 +24,9 @@ enum Windows {
         }
     }
 
-    static func run(_ args: [String: JSONValue], onMinimized: ((MinimizedWindow) -> Void)? = nil, confirm: (String, LocalConsent.Tier) -> NodeResult?) async -> NodeResult {
+    /// `live` is false once the request was stopped or ended: nothing more is pressed or hidden after that.
+    static func run(_ args: [String: JSONValue], onMinimized: ((MinimizedWindow) -> Void)? = nil, live: () -> Bool = { true },
+                    confirm: (String, LocalConsent.Tier) -> NodeResult?) async -> NodeResult {
         let action = (args["action"]?.string ?? "").lowercased()
         if action == "quit_app" { return quit(args["app"]?.string, confirm: confirm) }
         let app: NSRunningApplication
@@ -45,11 +47,11 @@ enum Windows {
             }
             let focused = [kAXFocusedWindowAttribute, kAXMainWindowAttribute].lazy.compactMap { value(element, $0) }
                 .filter { CFGetTypeID($0) == AXUIElementGetTypeID() }.map { $0 as! AXUIElement }.first(where: eligible)
-            if let window = focused ?? (value(element, kAXWindowsAttribute) as? [AXUIElement] ?? []).first(where: eligible), await minimize(window) {
+            if let window = focused ?? (value(element, kAXWindowsAttribute) as? [AXUIElement] ?? []).first(where: eligible), await minimize(window, live: live) {
                 onMinimized?(MinimizedWindow(element: window, app: name))
                 return NodeResult(text: "Minimized \(name).")
             }
-            guard !Task.isCancelled else { return .failed("This request was stopped.") }
+            guard live(), !Task.isCancelled else { return .failed("This request was stopped.") }
             guard app.hide() else { return .failed("\(name) has no window I could minimize, and \(name) didn't hide.") }
             return NodeResult(text: "\(name)'s window wouldn't minimize, so I hid \(name). Say “show \(name)” to bring it back.")
         }
@@ -236,13 +238,13 @@ enum Windows {
 
     /// Minimizes by AXMinimized, then by pressing the window's minimize button, reading AXMinimized back after
     /// each for up to `settle`, since Electron apps take it a beat after they accept it.
-    private static func minimize(_ window: AXUIElement) async -> Bool {
+    private static func minimize(_ window: AXUIElement, live: () -> Bool) async -> Bool {
         let tries: [() -> Void] = [
             { _ = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue) },
             { _ = value(window, kAXMinimizeButtonAttribute).map { AXUIElementPerformAction($0 as! AXUIElement, kAXPressAction as CFString) } },
         ]
         for attempt in tries {
-            guard !Task.isCancelled else { return false }
+            guard live(), !Task.isCancelled else { return false }
             attempt()
             let deadline = ContinuousClock.now + settle
             repeat {
