@@ -54,9 +54,11 @@ test("trial uses Stripe's clock, settled payment restores paid caps, and cancell
   spend.syncBilling(free(0), START);
   assert.equal(spend.planUsage(ACCT, START), undefined);
   const end = START + 7 * DAY;
-  spend.syncBilling(billed({ state: "trial", trial_end: iso(end), paid_through: null }), START);
-  assert.equal(spend.planUsage(ACCT, START)?.ends_at, end);
-  assert.equal(spend.planUsage(ACCT, START)?.budget.limit, PLANS.trial.monthCents);
+  spend.charge(ACCT, 100, START - 1);
+  spend.charge(ACCT, 10, START + 1);
+  spend.syncBilling(billed({ state: "trial", trial_end: iso(end), paid_through: null }), START + 2);
+  assert.equal(spend.planUsage(ACCT, START + 2)?.ends_at, end);
+  assert.deepEqual(spend.planUsage(ACCT, START + 2)?.budget, { cents: 10, limit: PLANS.trial.monthCents });
   assert.equal(spend.planUsage(ACCT, end), undefined);
   const paidThrough = end + 365 * DAY;
   const paid = billed({ revision: 2, interval: "year", paid_through: iso(paidThrough), as_of: iso(end) });
