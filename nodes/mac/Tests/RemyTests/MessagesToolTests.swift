@@ -50,5 +50,10 @@ struct MessagesToolTests {
         let replay = await MessagesTool.scripted("on my way 4291", to: sam, scriptable: { true }, live: { true },
                                                  confirm: { _, _ in questions += 1; return .failed("asked") }, script: script)
         #expect(replay == nil && sends == 1 && questions == 0, "no second script question")
+        let blocked = await MessagesTool.scripted("running late 4291", to: sam, scriptable: { false }, live: { true },
+                                                  confirm: { _, _ in nil }, script: script)
+        let granted = await MessagesTool.scripted("running late 4291", to: sam, scriptable: { true }, live: { true },
+                                                  confirm: { _, _ in questions += 1; return .failed("asked") }, script: script)
+        #expect(blocked == nil && granted == nil && questions == 0, "automation granted after the window asked")
     }
 }

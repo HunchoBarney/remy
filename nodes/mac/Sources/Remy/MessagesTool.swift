@@ -137,7 +137,10 @@ enum MessagesTool {
             let key = "\(handles.joined(separator: ","))|\(text)"
             refused = refused.filter { ContinuousClock.now - $0.value < LocalConsent.questionLifetime }
             if refused[key] != nil { return nil }
-            guard await scriptable() else { return nil }
+            guard await scriptable() else {
+                refused[key] = .now
+                return nil
+            }
             guard live() else { return .failed("This request was stopped, so nothing was sent.") }
             guard case .done(let list) = await script(chatIDsScript, []), let first = handles.first else {
                 refused[key] = .now

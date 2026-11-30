@@ -413,7 +413,7 @@ final class NodeTools {
     /// tap whatever the button says; otherwise only a plain send or post can take a spoken yes.
     static func phoneTier(_ question: String) -> LocalConsent.Tier {
         if ["a payment or order", "a delete", "a sign-in approval"].contains(where: question.contains) { return .tap }
-        if let found = Consequence.of(control: question), tapConsequences.contains(found) { return .tap }
+        if !Consequence.all(control: question).isDisjoint(with: tapConsequences) { return .tap }
         if question.hasPrefix("Press Return to send") || question.hasPrefix("Tap what looks like Send") || question.hasSuffix("showing a post?") { return .spoken }
         return tier(of: question)
     }

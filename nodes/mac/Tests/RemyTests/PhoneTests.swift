@@ -336,4 +336,11 @@ struct PhoneTests {
         #expect(github.box.minY < code.box.minY)
         #expect(PhoneScreen.lines(texts, query: "github").contains(code))
     }
+
+    /// #297 review: a protected button stays tap-only even when a send word comes first or the screen shows a post.
+    @Test func aProtectedButtonOnAPostStaysTapOnly() {
+        #expect(NodeTools.phoneTier("Tap “Remove Post” on your iPhone in Instagram, on a screen showing a post?") == .tap)
+        #expect(NodeTools.phoneTier("Tap “Post” on your iPhone in Instagram, on a screen showing a post?") == .spoken)
+        #expect(NodeTools.phoneTier("Tap what looks like Send on your iPhone in Messages?") == .spoken)
+    }
 }

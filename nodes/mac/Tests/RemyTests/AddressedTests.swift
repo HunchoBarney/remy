@@ -44,6 +44,8 @@ struct AddressedTests {
         #expect(Addressed.split(never, offsetMs: 2000, liveSpoke: [1000]).request == "Safari")
         let split = heard([("never", 0, 300), (" minimize", 400, 800), (" Safari", 1200, 1600)])
         #expect(Addressed.split(split, offsetMs: 2000, liveSpoke: [1000]).request == "Safari", "a refusal in its own fragment")
+        let even = heard([("don't even", 0, 400), (" minimize", 500, 900), (" Safari", 1200, 1600)])
+        #expect(Addressed.split(even, offsetMs: 2000, liveSpoke: [1000]).request == "Safari", "a refusal a word back")
         let quit = heard([("I said", 0, 500), (" quit", 600, 900), (" Safari", 1200, 1600)])
         #expect(Addressed.split(quit, offsetMs: 2000, liveSpoke: [1000]).request == "Safari", "room speech never supplies a quit")
     }
