@@ -14,9 +14,9 @@ struct BrainLinkReceiptsTests {
 
     @MainActor
     final class Timer {
-        private var pending: [(Duration, @MainActor () -> Void)] = []
+        private var pending: [(Duration, BrainLink.ReceiptTimeout)] = []
 
-        func schedule(_ delay: Duration, _ fire: @escaping @MainActor () -> Void) {
+        func schedule(_ delay: Duration, _ fire: @escaping BrainLink.ReceiptTimeout) {
             pending.append((delay, fire))
         }
 

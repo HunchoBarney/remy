@@ -96,7 +96,8 @@ final class BrainLink {
     private var reviewable: [(id: String, run: String)] = []
     /// How long a request the socket dropped under waits for the next connection to say what became of it.
     var reconcileFor: Duration = .seconds(60)
-    typealias ReceiptTimer = @MainActor (Duration, @escaping @MainActor () -> Void) -> Void
+    typealias ReceiptTimeout = @MainActor @Sendable () -> Void
+    typealias ReceiptTimer = @MainActor @Sendable (Duration, @escaping ReceiptTimeout) -> Void
     private let scheduleReceiptTimer: ReceiptTimer
 
     /// A request the brain knows by a client UUID. `frame` is the request itself, kept until the brain accepts it;
