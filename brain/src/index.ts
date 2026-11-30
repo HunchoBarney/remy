@@ -3837,7 +3837,8 @@ export class Home extends DurableObject<Env> {
           finished = Date.now();
           if (relayStarted && (!confirm || this.remoteHolds.has(confirm))) return settle({ ok: false, error: "remote approval did not finish" });
           const legacyUnknown = tool === "messages_send" && /^(Messages didn't say whether|I pressed Return but can't see)/.test(result.error ?? "")
-            || tool === "mail_send" && result.error === "Mail didn't send it; the draft is still open.";
+            || tool === "mail_send" && result.error === "Mail didn't send it; the draft is still open."
+            || !read && /A dispatched action may have completed; inspect before retrying\.|An effect may have occurred; inspect the target before retrying\.|Inspect the target before retrying\./.test(result.error ?? "");
           if (!result.ok && !result.consent && (result.unsure === true || legacyUnknown)) {
             return settle(unanswered(`${tool} didn't confirm its outcome`));
           }
