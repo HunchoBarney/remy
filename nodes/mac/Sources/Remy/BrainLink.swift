@@ -86,6 +86,8 @@ final class BrainLink {
         var pending = true
         var lost = false
         var stopping = false
+        /// Its text went out on some socket, so the brain may have acted on it.
+        var sent = false
     }
 
     init(tools: NodeTools) {
@@ -159,20 +161,23 @@ final class BrainLink {
         for run in Array(runs.keys) { finish(run, keepQuestion: false) }
         askers.removeAll()
         ended.removeAll()
-        for id in Array(receiptOf.keys) where sentAt[id] == nil { forgetReceipt(id) }
+        for (id, receipt) in receiptOf where sentAt[id] == nil {
+            guard reconnecting, receipt.run != nil else {
+                forgetReceipt(id)
+                continue
+            }
+            if receipt.stopping, !receipt.lost { lose(id) }
+        }
         for id in Array(sentAt.keys) {
             if held[id] != nil {
                 if !reconnecting { settle(id, message == Self.disconnectedMessage ? Self.notSentMessage : message) }
                 continue
             }
-            guard reconnecting, var receipt = receiptOf[id], !receipt.stopping else {
+            guard reconnecting, let receipt = receiptOf[id] else {
                 settle(id, message)
                 continue
             }
-            receipt.lost = true
-            receipt.pending = false
-            receiptOf[id] = receipt
-            awaitOutcome(id)
+            if !receipt.lost { lose(id) }
         }
         if wasActive { onConnected?(false) }
     }
@@ -262,22 +267,36 @@ final class BrainLink {
         }
     }
 
-    /// Settles a request the socket dropped under with today's warning if the next connection hasn't said what became of it in time.
-    private func awaitOutcome(_ id: String) {
+    /// Marks a receipt for the next connection to ask about, or to send its Stop on, and gives it today's warning
+    /// if that connection hasn't said what became of it in time. A held approval keeps its receipt for that Stop.
+    private func lose(_ id: String) {
+        guard var receipt = receiptOf[id] else { return }
+        receipt.lost = true
+        receipt.pending = false
+        receiptOf[id] = receipt
         let startedAt = sentAt[id]
         let wait = reconcileFor
         Task { [weak self] in
             try? await Task.sleep(for: wait)
             guard let self, sentAt[id] == startedAt, receiptOf[id]?.lost == true else { return }
-            settle(id, Self.disconnectedMessage)
+            close(id, Self.disconnectedMessage)
         }
+    }
+
+    /// Settles a receipt's request, or, when its reply already came (a held approval), only forgets the receipt.
+    private func close(_ id: String, _ message: String, state: String = "error") {
+        if sentAt[id] == nil { forgetReceipt(id) } else { settle(id, message, state: state) }
     }
 
     /// The new connection's features are in: ask what became of each request the old one dropped,
     /// and send the requests that never reached a socket.
     private func resume() {
         for (id, receipt) in receiptOf where receipt.lost {
-            if receipts { send(["type": "request.status", "request": receipt.request]) } else { settle(id, Self.disconnectedMessage) }
+            guard receipts else {
+                close(id, Self.disconnectedMessage)
+                continue
+            }
+            send(["type": receipt.stopping ? "request.stop" : "request.status", "request": receipt.request])
         }
         for (id, message) in held {
             held[id] = nil
@@ -285,23 +304,25 @@ final class BrainLink {
         }
     }
 
-    /// The brain's receipt for a request. Only `unsent` sends it again; any other outcome after a reconnect
-    /// is reported as it is, and `unknown` keeps today's warning, since a step may already have gone out.
+    /// The brain's receipt for a request. Only `unsent` sends it again. Any other outcome is reported as it is, and
+    /// `unknown` after its text went out keeps the check-first warning, since a step may already have gone out.
+    /// A Stop is answered by its receipt too: `completed` stopped means nothing was dispatched; `unknown` means
+    /// later steps are fenced off but one already sent may have happened.
     private func received(_ message: JSONValue) {
         guard let request = message["request"]?.string, let entry = receiptOf.first(where: { $0.value.request == request }) else { return }
         let id = entry.key
         var receipt = entry.value
-        guard !receipt.stopping || receipt.run == nil else { return }
         let state = message["state"]?.string
         switch state {
         case "reserved":
-            guard receipt.pending, let frame = receipt.frame else { return }
+            guard receipt.pending, !receipt.stopping, let frame = receipt.frame else { return }
             receipt.pending = false
+            receipt.sent = true
             receiptOf[id] = receipt
             send(frame)
         case "accepted":
             guard let run = message["run"]?.string, receipt.run == nil else { return }
-            if receipt.frame?["receipt"] as? Bool == true { onHome?(.object(["type": .string("ok"), "id": .string(id)])) }
+            if !receipt.stopping, receipt.frame?["receipt"] as? Bool == true { onHome?(.object(["type": .string("ok"), "id": .string(id)])) }
             receipt.run = run
             receipt.frame = nil
             receiptOf[id] = receipt
@@ -312,15 +333,23 @@ final class BrainLink {
             receipt.pending = true
             receiptOf[id] = receipt
             send(["type": "request.reserve", "request": request])
-        case "completed", "unknown":
-            guard receipt.lost || receipt.run == nil else { return }
-            if receipt.stopping { return settle(id, "Okay, I stopped.", state: "done") }
+        case "completed":
+            guard receipt.lost || receipt.stopping || receipt.run == nil else { return }
             if let run = message["run"]?.string { send(["type": "request.result_ack", "request": request, "run": run]) }
-            switch state == "completed" ? message["outcome"]?.string : nil {
-            case "done": settle(id, "Remy finished that, but its reply was lost when the connection dropped.", state: "done")
-            case "error": settle(id, "Remy couldn’t finish that, and the connection dropped before it could say why.")
-            case "stopped": settle(id, "Remy lost its connection before it did anything, so nothing changed. Ask again when you’re ready.")
-            default: settle(id, receipt.lost ? Self.disconnectedMessage : "Remy couldn’t take that request just now, so it wasn’t sent. Try again in a moment.")
+            switch message["outcome"]?.string {
+            case "done": close(id, "Remy finished that, but its reply was lost when the connection dropped.", state: "done")
+            case "stopped" where receipt.stopping: close(id, "Okay, I stopped.", state: "done")
+            case "stopped": close(id, "Remy lost its connection before it did anything, so nothing changed. Ask again when you’re ready.")
+            default: close(id, "Remy couldn’t finish that, and the connection dropped before it could say why.")
+            }
+        case "unknown":
+            guard receipt.lost || receipt.stopping || receipt.run == nil else { return }
+            if receipt.stopping {
+                close(id, "Remy stopped anything more from happening, but a step may already have gone out. Check what happened.")
+            } else if receipt.sent {
+                close(id, receipt.lost ? Self.disconnectedMessage : "Remy couldn’t confirm whether that request ran. Check what happened before trying again.")
+            } else {
+                close(id, "Remy couldn’t take that request just now, so it wasn’t sent. Try again in a moment.")
             }
         default: break
         }
@@ -342,27 +371,28 @@ final class BrainLink {
     }
 
     /// Stops one agent run, or all of them, including requests whose first tool call hasn't arrived yet.
-    /// A request under a receipt stops by its client UUID, which works even from a newer connection; one that
-    /// never reached the brain, or whose connection dropped, settles here as stopped, as the brain's own reply would.
+    /// A request under a receipt stops by its client UUID, which works from a newer connection too: while the link is
+    /// down, the Stop waits for the next connection, and the Stop's own receipt says how the request ended.
+    /// A request that never reached a socket settles here as stopped, as the brain's own reply would.
     func stopRun(_ run: String? = nil) {
-        let stopping = run.map { Set([$0]) } ?? Set(sentAt.keys).union(runs.keys)
+        let stopping = run.map { Set([$0]) } ?? Set(sentAt.keys).union(runs.keys).union(receiptOf.keys)
         for id in stopping { finish(id, keepQuestion: false) }
         var local: [String] = []
         for id in stopping {
             if held.removeValue(forKey: id) != nil {
                 local.append(id)
-            } else if var receipt = receiptOf[id] {
-                receipt.stopping = true
-                receipt.frame = nil
-                receiptOf[id] = receipt
-                send(["type": "request.stop", "request": receipt.request])
-                if receipt.lost { local.append(id) }
+                continue
             }
+            guard var receipt = receiptOf[id] else { continue }
+            receipt.stopping = true
+            receipt.frame = nil
+            receiptOf[id] = receipt
+            if connected, receipts { send(["type": "request.stop", "request": receipt.request]) } else if !receipt.lost { lose(id) }
         }
         if !local.isEmpty {
             Task { [weak self] in for id in local { self?.settle(id, "Okay, I stopped.", state: "done") } }
         }
-        if let run, held[run] == nil, receiptOf[run] != nil || local.contains(run) { return }
+        if let run, receiptOf[run] != nil || local.contains(run) { return }
         send(["type": "stop"].merging(run.map { ["run": $0] } ?? [:]) { $1 })
     }
 

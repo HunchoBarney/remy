@@ -134,6 +134,46 @@ struct BrainLinkReceiptsTests {
         #expect(!wire.types.contains("request") && !wire.types.contains("request.reserve"))
         #expect(wire.replies.map(\.state) == ["error"])
         #expect(wire.replies.first?.text.hasPrefix(Self.warning) == true)
+        #expect(!wire.types.contains("request.result_ack"))
+    }
+
+    @Test func anUnknownOutcomeAfterTheResendIsNeverCalledUnsent() throws {
+        let (link, wire, request) = try dropped(accepted: false)
+        open(link, receipts: true)
+        link.handle(receipt(request, "unsent"))
+        link.handle(receipt(request, "reserved"))
+        link.handle(receipt(request, "unknown"))
+        #expect(wire.replies.count == 1)
+        #expect(wire.replies.first?.text.contains("wasn’t sent") == false)
+        #expect(wire.replies.first?.text.contains("Check what happened") == true)
+    }
+
+    @Test func aStopWhileTheLinkIsDownGoesOutOnTheNextConnection() throws {
+        let (link, wire, request) = try dropped(accepted: true)
+        link.stopRun("a")
+        #expect(wire.frames.isEmpty)
+        try #require(wire.replies.isEmpty)
+        open(link, receipts: true)
+        #expect(wire.types == ["request.stop"])
+        #expect(wire.last("request.stop")?["request"] as? String == request)
+        link.handle(receipt(request, "unknown", ["run": .string("rr_1"), "stop_requested": .bool(true)]))
+        #expect(wire.replies.first?.text.contains("a step may already have gone out") == true)
+        #expect(!wire.types.contains("request"))
+    }
+
+    @Test func aHeldApprovalKeepsItsReceiptForAStopAfterAReconnect() throws {
+        let (link, wire) = link(receipts: true)
+        ask(link, "a", "send the report")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        link.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        link.handle(.object(["type": .string("reply"), "id": .string("rr_1"), "text": .string("Send it?"), "state": .string("confirm")]))
+        link.disconnect(message: "lost", reconnecting: true)
+        wire.frames.removeAll()
+        open(link, receipts: true)
+        #expect(!wire.types.contains("request.status"))
+        link.stopRun()
+        #expect(wire.last("request.stop")?["request"] as? String == request)
     }
 
     @Test func aCompletedOutcomeSaysHowItEndedAndIsAcknowledged() throws {
