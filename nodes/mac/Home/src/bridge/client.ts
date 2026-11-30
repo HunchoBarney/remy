@@ -716,8 +716,14 @@ export class RemyClient {
         for (const failure of message.failed ?? []) {
           if (failure.maybe_sent && !this.sentReplies.has(failure.item)) this.unsureReplies.add(failure.item)
         }
+        const feed = this.feedWithReceipts(list(message.items, s.feed))
+        const unavailableFeedDetails = { ...s.unavailableFeedDetails }
+        if (Array.isArray(message.items)) {
+          for (const { id } of feed) delete unavailableFeedDetails[id]
+        }
         return this.set({
-          feed: this.feedWithReceipts(list(message.items, s.feed)),
+          feed,
+          unavailableFeedDetails,
           replyEdits,
           partial: list(message.partial, message.items ? [] : s.partial),
           loaded: { ...s.loaded, feed: s.loaded.feed || Array.isArray(message.items) },

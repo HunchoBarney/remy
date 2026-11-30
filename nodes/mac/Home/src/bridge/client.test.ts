@@ -196,6 +196,27 @@ describe("RemyClient", () => {
     expect(outbound.filter((message) => message.type === "open")).toEqual([])
   })
 
+  it("loads a previously unavailable email once an Inbox snapshot includes it again", () => {
+    const { client, push, outbound } = harness()
+    const selected = reply(`gmail:${"a".repeat(64)}:1`)
+    const other = reply(`gmail:${"b".repeat(64)}:1`)
+    push({ type: "connection", state: "online" })
+    push({ type: "feed", id: outbound.find((message) => message.type === "feed.get")!.id, items: [selected, other] })
+    client.setReplyDraft(selected.id, "My edited draft")
+    client.loadFeedDetail(selected.id)
+    push({ type: "error", id: outbound.at(-1)!.id, error: "That item has gone; refresh the feed." })
+    const refresh = outbound.at(-1)!
+    push({ type: "feed", sent: [] })
+    expect(client.state.unavailableFeedDetails[selected.id]).toEqual(selected)
+    push({ type: "feed", id: refresh.id, items: [other] })
+    expect(client.state.unavailableFeedDetails[selected.id]).toEqual(selected)
+    push({ type: "feed", items: [selected, other] })
+    expect(client.state.unavailableFeedDetails).toEqual({})
+    client.loadFeedDetail(selected.id)
+    expect(outbound.at(-1)).toMatchObject({ type: "feed.detail", item: selected.id })
+    expect(client.state.replyEdits[selected.id]).toBe("My edited draft")
+  })
+
   it("reconciles late, matching undo receipts without restoring undone changes from a run replay", async () => {
     const { client, push, outbound } = harness()
     const run = { type: "run", id: "run", changes: [item("a", 1), item("b", 1)].map((i) => ({ app: i.app, text: i.text, activity: i.id })) }

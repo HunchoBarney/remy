@@ -92,8 +92,8 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
   const sending = writing[target]
   const drafting = replyExpected && writing[draftTarget]
   useEffect(() => {
-    if (open && canLoadDetail) client.loadFeedDetail(item.id)
-  }, [client, open, canLoadDetail, item.id])
+    if (open && canLoadDetail && !unavailable) client.loadFeedDetail(item.id)
+  }, [client, open, canLoadDetail, unavailable, item.id])
   const act = async (action: "done" | "snooze" | "mute" | "rsvp", extra: { until?: number; answer?: "yes" | "no" | "maybe" } = {}) => {
     const result = await client.write({ type: "feed.act", item: item.id, action, ...extra }, target, "feed")
     if (result) closeDetail(detail)
