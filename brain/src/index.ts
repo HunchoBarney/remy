@@ -2346,7 +2346,7 @@ export class Home extends DurableObject<Env> {
             const place = requestLocation(macPlace, ipPlace, macPlace || ipPlace ? undefined : await this.ctx.storage.get<Place>("placeSet"), locationTimeZone);
             const value = await errand(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, task, Date.now(), timeZone, place);
             const kept = await this.ctx.storage.get<Record<string, Errand>>("errands") ?? {};
-            if (this.wiped) return value;
+            if (this.wiped || (!value.facts.length && !value.options.length)) return value;
             for (const [key, one] of Object.entries(kept)) if (Date.now() - one.checked_at >= ERRAND_KEEP_MS) delete kept[key];
             await this.ctx.storage.put("errands", { ...kept, [task.key]: value });
             return value;

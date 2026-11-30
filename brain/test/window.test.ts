@@ -3190,5 +3190,14 @@ test("KAR-381: a task's buttons send a reference, so its synced title reaches th
   release();
   await looking;
   assert.equal(held.stored.get("errands"), undefined, "a lookup that lands after his account is deleted keeps nothing");
+
+  const unsourced = home({ KEYS: { fetch: async () => Response.json({ id: "e2", object: "response", status: "completed", usage, output: [
+    { type: "message", id: "m2", role: "assistant", status: "completed", content: [{ type: "output_text", annotations: [],
+      text: JSON.stringify({ facts: [{ label: "Fee", text: "Made up", url: FEES }], options: [], next: { kind: "none", form: "", url: "" } }) }] },
+  ] }) }, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
+  await unsourced.say({ type: "hello", device: "mac", tools: [] });
+  await unsourced.say({ type: "task.errand", id: "e10", task });
+  assert.deepEqual(unsourced.sent.filter((message) => message.type === "errand").map((message) => message.facts), [[]]);
+  assert.equal(unsourced.stored.get("errands"), undefined, "a lookup that found nothing sourced isn't kept, so opening the task again looks again");
 });
 

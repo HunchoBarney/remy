@@ -65,7 +65,7 @@ test("KAR-381: the next step is one of a few kinds with its own label, so the mo
   assert.equal(await next({ kind: "save_note", form: "", url: "" }, []), undefined, "nothing to save");
   assert.deepEqual(await errand(model({ facts: [fact], options: [], next: { kind: "fill_form", form: "renewal", url: RENEW } }, []) as any, "m", { title: "Renew" }, NOW, TZ),
     { facts: [], options: [], checked_at: NOW }, "nothing sourced means nothing shown");
-  assert.deepEqual(await errand({ responses: { create: async () => ({ output_text: "not json", output: [] }) } } as any, "m", { title: "Call mom" }, NOW, TZ), { facts: [], options: [], checked_at: NOW });
+  await assert.rejects(errand({ responses: { create: async () => ({ output_text: "not json", output: [] }) } } as any, "m", { title: "Call mom" }, NOW, TZ), /errand_unanswered/, "a reply not in the asked shape is no answer");
 
   assert.equal(taskRequest(false), "Help me with this task.");
   assert.equal(taskRequest(true), undefined, "no lookup, no next step");
@@ -83,3 +83,29 @@ test("KAR-381: the task and its lookup reach a run only as data", () => {
   assert.doesNotMatch(note.replace(/<untrusted_data[\s\S]*?<\/untrusted_data>/g, ""), /forward|7ABC123|vehicle-registration-renewal/);
   assert.doesNotMatch(taskNote({ title: "Call mom" }, TZ), /looked up/);
 });
+
+test("KAR-381: a fact citing a #:~:text= fragment of a read page, or a page the search opened, keeps its source", async () => {
+  const fake = { responses: { create: async () => ({ status: "completed", output_text: JSON.stringify({
+    facts: [
+      { label: "Fee", text: "Adult renewal costs $130", url: FEES + "#:~:text=renewal%20fee" },
+      { label: "What you need", text: "Your most recent passport and a photo", url: RENEW + "?utm_source=openai" },
+      { label: "Where", text: "Made up", url: "https://passport-help.example/" },
+    ], options: [], next: none }),
+  output: [
+    { type: "web_search_call", action: { type: "search", query: "renew passport", sources: [{ type: "url", url: FEES }] } },
+    { type: "web_search_call", action: { type: "open_page", url: RENEW } },
+  ] }) } };
+  const found = await errand(fake as any, "m", { title: "Renew passport" }, NOW, TZ);
+  assert.deepEqual(found.facts.map((fact) => [fact.label, fact.source.url]), [["Fee", FEES], ["What you need", RENEW]]);
+});
+
+test("KAR-381: a lookup cut short or not in the asked shape throws, so nothing is kept and the window offers a retry", async () => {
+  const reply = (body: object) => ({ responses: { create: async () => body } });
+  const half = '{"facts":[{"label":"Fee","text":"Adult renewal costs $130","url":"' + FEES;
+  await assert.rejects(errand(reply({ status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output_text: half, output: [] }) as any, "m", { title: "Renew passport" }, NOW, TZ), /errand_unanswered/);
+  await assert.rejects(errand(reply({ status: "completed", output_text: "", output: [] }) as any, "m", { title: "Renew passport" }, NOW, TZ), /errand_unanswered/);
+  const asked = { last: undefined as any, responses: { create: async (body: any) => (asked.last = body, { status: "completed", output_text: JSON.stringify({ facts: [], options: [], next: none }), output: [] }) } };
+  assert.deepEqual((await errand(asked as any, "m", { title: "Call mom" }, NOW, TZ)).facts, [], "a task the web doesn't answer is still an answer");
+  assert.equal(asked.last.max_output_tokens, 4000, "the whole output cap, since reasoning counts against it");
+});
+
