@@ -2868,6 +2868,7 @@ export class Home extends DurableObject<Env> {
       if (tier === "tap" || tier === "spoken") return tier;
       if (consentTiers || tier !== undefined || typeof question !== "string" || !question.trim()) return "tap";
       const { tool, args } = action.arguments as { tool: string; args: Record<string, unknown> };
+      if (tool === "messages_send" || tool === "mail_send") return "trusted";
       return LEGACY_TAP_TOOLS.has(tool) || LEGACY_PROTECTED_WORDING.test(question) || /[$€£]\s*\d/u.test(question)
         || LEGACY_TAP_LEAD.test(question) || (tool === "open_url" && LEGACY_COPIED_ADDRESS.test(question))
         || (tool === "phone_tap" && args.long === true) || (tool === "phone_type" && args.submit !== true) ? "tap" : "trusted";

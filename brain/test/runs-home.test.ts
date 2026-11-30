@@ -559,7 +559,9 @@ for (const [name, input, tool, args, prompt, trusted] of [
   ["window", { action: "quit_app", app: "Messages" }, "window", { action: "quit_app", app: "Messages" }, "Quit Messages?", true],
   ["window", { action: "quit_app", app: "Messages" }, "window", { action: "quit_app", app: "Messages" }, "Messages has unsaved changes. Quit it anyway?", false],
   ["mail", { action: "send", draft_id: 1 }, "mail_send", { draft_id: 1 }, "Send the email to sam@example.test, “Notes”, saying “Looks good”?", true],
+  ["mail", { action: "send", draft_id: 1 }, "mail_send", { draft_id: 1 }, "Send the email to sam@example.test, “Account update”, saying “Looks good”?", true],
   ["messages", { action: "send", chat: "Sam", text: "Hello." }, "messages_send", { chat: "Sam", text: "Hello." }, "Send “Hello.” to Sam, one-on-one, in Messages?", true],
+  ["messages", { action: "send", chat: "Sam", text: "cancel the order" }, "messages_send", { chat: "Sam", text: "cancel the order" }, "Send “cancel the order” to Sam, one-on-one, in Messages?", true],
   ["messages", { action: "send", chat: "Sam", text: "Hello." }, "messages_send", { chat: "Sam", text: "Hello." }, "Start a new chat with Sam and send “Hello.”?", true],
   ["messages", { action: "send", chat: "Team", group: true, text: "Hello." }, "messages_send", { chat: "Team", group: true, text: "Hello." }, "Send “Hello.” to Team in Messages?", true],
 ] as const) test(`KAR-353: legacy Mac confirmation ${prompt} ${trusted ? "takes quiet final yes" : "stays tap-only"}`, () =>
@@ -582,6 +584,10 @@ test("KAR-353: an explicit typed yes still approves a trusted legacy question", 
 test("KAR-353: a missing tier on a consent-capable hello cannot be released by either voice path", () =>
   legacyMacApproval("window", { action: "quit_app", app: "Messages" }, "window", { action: "quit_app", app: "Messages" }, "Quit Messages?", false,
     { capabilities: ["consent.tiers.v1"], answer: "tap" }));
+
+test("KAR-353: a consent-capable Mac's native send with no tier still requires a tap", () =>
+  legacyMacApproval("mail", { action: "send", draft_id: 1 }, "mail_send", { draft_id: 1 },
+    "Send the email to sam@example.test, “Account update”, saying “Looks good”?", false, { capabilities: ["consent.tiers.v1"], answer: "tap" }));
 
 test("KAR-353: an explicit tier still wins on a consent-capable hello", () =>
   legacyMacApproval("click", { element_token: "control" }, "click", { element_token: "control" }, "Continue?", true,
