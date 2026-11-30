@@ -353,7 +353,7 @@ describe("PC join activation", () => {
     await h.admin.revoke(issuer);
     h.setClock(input.expires + 1);
     for (const command of ["status", "cancel", "activate"] as const) {
-      expect(await h.admin.pcJoin(command, input)).toBe("applied");
+      expect(await h.admin.pcJoin(command, input)).toBe("revoked");
     }
     expect(await h.admin.getInstall(applicant)).toMatchObject({ tier: "none", revoked: true });
     expect((await payload(await h.responses(applicant))).error.code).toBe("revoked");
@@ -610,7 +610,11 @@ describe("PC join activation", () => {
     const input = envelope(issuer, applicant, { home: ALICE, grant: { kind: "member", plan: "pro" } });
     expect(await h.admin.pcJoin("activate", input)).toBe("applied");
     expect(await h.admin.setTier(applicant, "member", "pro", { account: BOB })).toMatchObject({ account: BOB });
+    expect(await h.admin.pcJoin("status", input)).toBe("superseded");
     expect(await h.admin.setTier(applicant, "member", "pro", { account: ALICE })).toMatchObject({ account: ALICE });
+    for (const command of ["status", "cancel", "activate"] as const) {
+      expect(await h.admin.pcJoin(command, input)).toBe("superseded");
+    }
     expect(await h.admin.pcJoin("withdraw", input)).toBe("revoked");
     expect(await h.admin.getInstall(applicant)).toMatchObject({ account: ALICE, tier: "member", plan: "pro", revoked: false });
     expect((await h.responses(applicant)).status).toBe(200);

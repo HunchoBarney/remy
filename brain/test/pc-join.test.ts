@@ -23,6 +23,7 @@ async function fixture(enabled = true) {
   const records = new Map<string, Live>();
   let alarm: number | null = null;
   const receipts = new Map<string, PCJoinOutcome>();
+  const superseded = new Set<string>();
   let grants = 0;
   let revokes = 0;
   const control = { alarmFails: false, grantFails: false, appliedHold: undefined as (() => Promise<void>) | undefined, revokeFails: false, cancelHold: undefined as (() => Promise<void>) | undefined, withdrawHold: undefined as (() => Promise<void>) | undefined, gatewayAt: undefined as number | undefined, revokeHold: undefined as (() => Promise<void>) | undefined, grantHold: undefined as (() => Promise<void>) | undefined };
@@ -66,13 +67,15 @@ async function fixture(enabled = true) {
         const prior = receipts.get(input.join);
         if (command === "withdraw") {
           const applicant = records.get(input.applicant);
-          if (prior === "applied" && applicant?.account === input.home) {
+          if (prior === "applied" && !superseded.has(input.join) && applicant?.account === input.home) {
             applicant.tier = "none";
             applicant.account = undefined;
           }
           receipts.set(input.join, "revoked");
           return "revoked";
         }
+        if (prior === "applied" && records.get(input.applicant)?.revoked) return "revoked";
+        if (prior === "applied" && superseded.has(input.join)) return "superseded";
         if (prior) return prior;
         if (command === "cancel") {
           receipts.set(input.join, "revoked");
@@ -149,7 +152,7 @@ async function fixture(enabled = true) {
     await home.webSocketMessage(ws as never, JSON.stringify(message));
     while (work.length) await Promise.all(work.splice(0));
   }
-  return { sql, accounts, devices, directory, sockets, env, request, node, tell, control, grants: () => grants,
+  return { sql, accounts, devices, directory, sockets, env, request, node, tell, control, superseded, grants: () => grants,
     revokes: () => revokes, alarm: () => alarm, forwarded: () => forwarded, resetAlarm: () => { alarm = null; },
     restartDirectory: () => (directory = new Directory(ctx as never, env as never)) };
 }
@@ -653,10 +656,10 @@ test("a bound receipt fails closed while removal waits and its lost reply is rec
   const signed = await pc.prove("pc_join_status");
   const entered = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
-  const original = b.env.KEYS_ADMIN.getInstall;
-  b.env.KEYS_ADMIN.getInstall = async (ref) => {
-    const snapshot = await original(ref);
-    if (ref.tokenHash === pc.hash) { entered.resolve(); await resume.promise; }
+  const original = b.env.KEYS_ADMIN.pcJoin;
+  b.env.KEYS_ADMIN.pcJoin = async (command, input) => {
+    const snapshot = await original(command, input);
+    if (command === "status" && input.applicant === pc.hash) { entered.resolve(); await resume.promise; }
     return snapshot;
   };
   const receipt = http(b, pc, "status", { join }, signed);
@@ -773,4 +776,53 @@ test("an applied reply cannot write membership while home revoke waits for exact
   assert.equal(pc.record.account, undefined);
   assert.equal(b.revokes(), 1, "only the existing issuer's credential was revoked");
   assert.equal((await http(b, pc, "status", { join })).body.state, "revoked");
+});
+
+test("a lost activation receipt cannot claim a replacement grant even with the same account and tier", async () => {
+  const b = await fixture();
+  const home = (await b.accounts.invite({})).account.id;
+  const mac = await b.node("a", home);
+  const pc = await b.node("b");
+  const issuer = await connect(b, mac, true);
+  const { join, fingerprint } = await pending(b, issuer, pc);
+  await b.tell(issuer, answer(join, fingerprint, "tap"));
+  b.control.grantFails = true;
+  assert.equal((await http(b, pc, "complete", { join })).status, 503);
+  assert.equal(pc.record.account, home);
+  assert.equal(pc.record.tier, "member");
+  b.superseded.add(join);
+  assert.equal((await http(b, pc, "complete", { join })).body.state, "revoked");
+  assert.equal(b.accounts.home(pc.hash), null);
+  assert.equal(b.devices.key(pc.hash), null);
+  assert.equal(pc.record.account, home);
+  assert.equal(pc.record.revoked, false);
+});
+
+test("issuer removal recovers after restart without getting stuck on a superseded receipt", async () => {
+  const b = await fixture();
+  const home = (await b.accounts.invite({})).account.id;
+  const mac = await b.node("a", home);
+  const pc = await b.node("b");
+  const issuer = await connect(b, mac, true);
+  const { join, fingerprint } = await pending(b, issuer, pc);
+  await b.tell(issuer, answer(join, fingerprint, "tap"));
+  b.control.grantFails = true;
+  assert.equal((await http(b, pc, "complete", { join })).status, 503);
+  const original = b.env.KEYS_ADMIN.pcJoin;
+  b.env.KEYS_ADMIN.pcJoin = (command, input) => command === "cancel" ? Promise.reject(new Error("transport failure")) : original(command, input);
+  assert.equal(await b.directory.deviceRemove(home, mac.hash), "unavailable");
+  assert.equal(b.accounts.deviceRemovalPending(mac.hash), true);
+  b.env.KEYS_ADMIN.pcJoin = original;
+  b.resetAlarm();
+  b.superseded.add(join);
+  pc.record.account = undefined;
+  pc.record.tier = "developer";
+  const restarted = b.restartDirectory();
+  await restarted.alarm();
+  assert.equal(b.accounts.deviceRemovalPending(mac.hash), false);
+  assert.equal(restarted.home(mac.hash), null);
+  assert.equal((await http(b, pc, "complete", { join })).body.state, "revoked");
+  assert.equal(pc.record.revoked, false);
+  assert.equal(pc.record.tier, "developer");
+  assert.equal(restarted.home(pc.hash), null);
 });

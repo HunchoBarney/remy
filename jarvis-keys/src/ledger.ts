@@ -2,7 +2,7 @@ import { ACCOUNT_ID, billingSnapshot, type BetaGrant, type BillingRecord, type S
 import { MEMBER_PLANS, type MemberPlan } from "./config.ts";
 
 export type PcJoinCommand = "activate" | "cancel" | "status" | "withdraw";
-export type PcJoinOutcome = "applied" | "revoked" | "expired" | "refused" | "pending";
+export type PcJoinOutcome = "applied" | "revoked" | "expired" | "refused" | "pending" | "superseded";
 export type PcJoinInput = {
   join: string;
   applicant: string;
@@ -729,7 +729,16 @@ export class Ledger {
       "SELECT identity, outcome FROM pc_join_receipts WHERE id = ?", join)[0];
     if (receipt) {
       if (receipt.identity !== identity) return "refused";
-      if (command !== "withdraw" || receipt.outcome === "revoked") return receipt.outcome;
+      if (receipt.outcome === "revoked") return "revoked";
+      if (command !== "withdraw") {
+        const current = this.installState({ tokenHash: applicant, now });
+        if (current?.revoked) return "revoked";
+        if (!current || !this.sql.all("SELECT 1 FROM pc_join_grants WHERE install_id = ? AND join_id = ? AND kind = ?",
+          current.installID, join, kind).length) return "superseded";
+        const matches = kind === "owner" ? current.tier === "developer" && current.account === undefined
+          : current.account === home && (kind === "billing" || current.tier === "member");
+        return matches ? "applied" : "superseded";
+      }
       this.withdrawPcJoin(join, applicant, home, kind);
       this.sql.all("UPDATE pc_join_receipts SET outcome = 'revoked' WHERE id = ?", join);
       return "revoked";

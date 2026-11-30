@@ -37,22 +37,20 @@ function gateway(deps: PCJoinDeps, command: PCJoinCommand, input: PCJoinActivati
 }
 
 async function settle(deps: PCJoinDeps, input: PCJoinActivation, outcome: PCJoinOutcome | null): Promise<boolean> {
+  if (outcome === "applied") outcome = await gateway(deps, "status", input);
   const ticket = deps.joins.get(input.join);
   if (!ticket || ticket.state !== "committing") return true;
-  if (outcome === "expired" || outcome === "revoked") {
-    deps.joins.change(ticket.id, "committing", outcome);
+  if (outcome === "expired" || outcome === "revoked" || outcome === "superseded") {
+    deps.joins.change(ticket.id, "committing", outcome === "expired" ? "expired" : "revoked");
     return true;
   }
   if (outcome !== "applied") return false;
-  const applicant = await installRecord(deps.admission, input.applicant);
-  const current = deps.joins.get(input.join);
-  if (!current || current.state !== "committing") return true;
-  if (deps.joins.homeRevoked(current.home) || deps.joins.applicantRetired(input.applicant) || (applicant?.ok && applicant.revoked)) {
+  if (deps.joins.homeRevoked(ticket.home) || deps.joins.applicantRetired(input.applicant)) {
     if (await gateway(deps, "withdraw", input) !== "revoked") return false;
-    deps.joins.change(current.id, "committing", "revoked");
+    deps.joins.change(ticket.id, "committing", "revoked");
     return true;
   }
-  if (!grantMatches(input, applicant) || !deps.joins.finish(current)) return false;
+  if (!deps.joins.finish(ticket)) return false;
   deps.added(ticket.home, input.applicant);
   return true;
 }
@@ -141,7 +139,7 @@ async function readJoin(deps: PCJoinDeps, ticket: PCJoinTicket, token: string, s
     const latest = deps.joins.get(current.id)!;
     if (latest.state === "bound") return boundReceipt(deps, latest, token);
     if (latest.state !== "committing") return view(deps, latest);
-    if (result === "revoked" || result === "expired") {
+    if (result === "revoked" || result === "expired" || result === "superseded") {
       deps.joins.change(current.id, "committing", result === "expired" ? "expired" : "revoked");
       return view(deps, deps.joins.get(current.id)!);
     }
@@ -160,24 +158,14 @@ async function readJoin(deps: PCJoinDeps, ticket: PCJoinTicket, token: string, s
   return view(deps, deps.joins.get(current.id)!);
 }
 
-function grantMatches(input: PCJoinActivation, applicant: InstallState | null) {
-  if (!applicant?.ok || applicant.revoked) return false;
-  switch (input.grant.kind) {
-    case "owner": return applicant.tier === "developer" && !applicant.account;
-    case "member": return applicant.tier === "member" && applicant.account === input.home;
-    case "billing": return applicant.account === input.home;
-  }
-}
-
 async function boundReceipt(deps: PCJoinDeps, ticket: PCJoinTicket, token: string): Promise<Response> {
-  if (!ticket.applicant) return refused("unknown_join", 404);
-  const [live, applicant] = await Promise.all([deps.checkInstall(token).catch(() => 0), installRecord(deps.admission, ticket.applicant)]);
-  if (!deps.joins.ownsBinding(ticket) || (applicant?.ok && applicant.revoked)) {
+  const input = deps.joins.authorization(ticket);
+  if (!input) return refused("unavailable");
+  const [live, owned] = await Promise.all([deps.checkInstall(token).catch(() => 0), gateway(deps, "status", input)]);
+  if (!deps.joins.ownsBinding(ticket) || owned === "revoked" || owned === "superseded") {
     return reply({ join: ticket.id, state: "revoked", expires_at: ticket.expires });
   }
-  if (deps.joins.bindingChanging(ticket)) return refused("unavailable");
-  const input = deps.joins.authorization(ticket);
-  if (live !== 200 || !input || !grantMatches(input, applicant)) return refused("unavailable");
+  if (live !== 200 || owned !== "applied" || deps.joins.bindingChanging(ticket)) return refused("unavailable");
   return view(deps, ticket);
 }
 
