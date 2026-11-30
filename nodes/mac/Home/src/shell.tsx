@@ -26,6 +26,7 @@ import { HomeDither } from "@/components/home-dither"
 import { useDither } from "@/lib/dither"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
+import { acknowledgeNativeView } from "@/bridge/native"
 
 export type View = "home" | "calendar" | "tasks" | "inbox" | "chat" | "devices" | "memory" | "activity" | "settings"
 
@@ -196,7 +197,7 @@ export function Shell({ native }: { native: boolean }) {
   }, [native])
 
   useLayoutEffect(() => {
-    if (native) window.webkit?.messageHandlers?.remy?.postMessage({ type: "view.rendered", view, revision: nativeViewRevision ?? null })
+    if (native) acknowledgeNativeView(view, nativeViewRevision)
   }, [native, view, nativeViewRevision])
 
   useEffect(() => {
