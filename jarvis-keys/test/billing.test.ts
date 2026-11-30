@@ -546,6 +546,23 @@ describe("PC join activation", () => {
     expect((await h.responses(applicant)).status).toBe(200);
   });
 
+  it("withdraws the revoked join's own grant so credential restoration cannot reopen its hosted access", async () => {
+    const h = harness();
+    const issuer = await h.register();
+    const applicant = await h.register();
+    await h.admin.setTier(issuer, "developer");
+    const input = envelope(issuer, applicant);
+    expect(await h.admin.pcJoin("activate", input)).toBe("applied");
+    expect((await h.responses(applicant)).status).toBe(200);
+    await h.admin.revoke(applicant);
+    expect(await h.admin.pcJoin("status", input)).toBe("revoked");
+    expect(await h.admin.getInstall(applicant)).toMatchObject({ tier: "developer", revoked: true });
+    expect(await h.admin.pcJoin("withdraw", input)).toBe("revoked");
+    h.ledger.setRevoked({ installID: applicant.installID, revoked: false, now: time });
+    expect(await h.admin.getInstall(applicant)).toMatchObject({ tier: "none", revoked: false });
+    expect((await payload(await h.responses(applicant))).error.code).toBe("sign_in_required");
+  });
+
   it("withdraws a classic attachment after a same-account plan update without changing the home's plan", async () => {
     const h = harness({ STRIPE_SECRET_KEY: undefined });
     const issuer = await h.register();

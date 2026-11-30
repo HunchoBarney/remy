@@ -36,21 +36,28 @@ function gateway(deps: PCJoinDeps, command: PCJoinCommand, input: PCJoinActivati
   catch { return Promise.resolve(null); }
 }
 
+function terminal(outcome: PCJoinOutcome | null): "expired" | "revoked" | null {
+  return outcome === "expired" ? "expired" : outcome === "revoked" || outcome === "superseded" ? "revoked" : null;
+}
+
 async function settle(deps: PCJoinDeps, input: PCJoinActivation, outcome: PCJoinOutcome | null): Promise<boolean> {
-  if (outcome === "applied") outcome = await gateway(deps, "status", input);
-  const ticket = deps.joins.get(input.join);
-  if (!ticket || ticket.state !== "committing") return true;
-  if (outcome === "expired" || outcome === "revoked" || outcome === "superseded") {
-    deps.joins.change(ticket.id, "committing", outcome === "expired" ? "expired" : "revoked");
-    return true;
+  let ticket = deps.joins.get(input.join);
+  if (ticket?.state !== "committing") return true;
+  if (outcome === "applied" && !ticket.closing) {
+    outcome = await gateway(deps, "status", input);
+    ticket = deps.joins.get(input.join);
+    if (ticket?.state !== "committing") return true;
   }
-  if (outcome !== "applied") return false;
-  if (deps.joins.homeRevoked(ticket.home) || deps.joins.applicantRetired(input.applicant)) {
+  const reason = ticket.closing ?? terminal(outcome) ??
+    (deps.joins.homeRevoked(ticket.home) || deps.joins.applicantRetired(input.applicant) ? "revoked" : null);
+  if (reason) {
+    const closing = deps.joins.startClosing(ticket.id, reason);
+    if (!closing) return true;
     if (await gateway(deps, "withdraw", input) !== "revoked") return false;
-    deps.joins.change(ticket.id, "committing", "revoked");
+    deps.joins.change(ticket.id, "committing", closing);
     return true;
   }
-  if (!deps.joins.finish(ticket)) return false;
+  if (outcome !== "applied" || !deps.joins.finish(ticket)) return false;
   deps.added(ticket.home, input.applicant);
   return true;
 }
@@ -62,7 +69,7 @@ export async function sweepPCJoins(deps: PCJoinDeps): Promise<boolean> {
       if (!current || current.state !== "committing") return;
       const input = deps.joins.authorization(current);
       if (input) {
-        await settle(deps, input, await gateway(deps, "status", input));
+        await settle(deps, input, current.closing ? null : await gateway(deps, "status", input));
       } else if (ticket.expires <= Date.now()) deps.joins.change(ticket.id, "committing", "expired");
     });
   }
@@ -135,13 +142,12 @@ async function readJoin(deps: PCJoinDeps, ticket: PCJoinTicket, token: string, s
     (applicant?.ok && applicant.revoked) || (issuer?.ok && issuer.revoked);
   const authorization = deps.joins.authorization(current);
   if (authorization) {
-    const result = await gateway(deps, revoked ? "cancel" : "status", authorization);
+    const result = current.closing ? null : await gateway(deps, revoked ? "cancel" : "status", authorization);
     const latest = deps.joins.get(current.id)!;
     if (latest.state === "bound") return boundReceipt(deps, latest, token);
     if (latest.state !== "committing") return view(deps, latest);
-    if (result === "revoked" || result === "expired" || result === "superseded") {
-      deps.joins.change(current.id, "committing", result === "expired" ? "expired" : "revoked");
-      return view(deps, deps.joins.get(current.id)!);
+    if (latest.closing || terminal(result)) {
+      return await settle(deps, authorization, result) ? view(deps, deps.joins.get(current.id)!) : refused("unavailable");
     }
     return result === "pending" || result === "applied" ? view(deps, latest) : refused("unavailable");
   }
@@ -193,13 +199,13 @@ async function completePCJoin(deps: PCJoinDeps, id: string, install: string, tok
 
   const prior = deps.joins.authorization(ticket);
   if (prior) {
-    const outcome = await gateway(deps, "status", prior);
+    const outcome = ticket.closing ? null : await gateway(deps, "status", prior);
     if (outcome !== "pending") {
       return await settle(deps, prior, outcome) ? readJoin(deps, deps.joins.get(id)!, token, stored) : refused("unavailable");
     }
     const [live, applicant, issuer] = await current();
     ticket = deps.joins.get(id)!;
-    if (ticket.state !== "committing") return readJoin(deps, ticket, token, stored);
+    if (ticket.state !== "committing" || ticket.closing) return readJoin(deps, ticket, token, stored);
     if (!deps.joins.issuerLive(ticket) || deps.joins.applicantRetired(install) || (issuer?.ok && issuer.revoked) || (applicant?.ok && applicant.revoked)) {
       const stopped = await gateway(deps, "cancel", prior);
       return await settle(deps, prior, stopped) ? readJoin(deps, deps.joins.get(id)!, token, stored) : refused("unavailable");

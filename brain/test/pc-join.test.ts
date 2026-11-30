@@ -67,7 +67,8 @@ async function fixture(enabled = true) {
         const prior = receipts.get(input.join);
         if (command === "withdraw") {
           const applicant = records.get(input.applicant);
-          if (prior === "applied" && !superseded.has(input.join) && applicant?.account === input.home) {
+          if (prior === "applied" && !superseded.has(input.join) && applicant
+            && (input.grant.kind === "owner" ? applicant.tier === "developer" && !applicant.account : applicant.account === input.home)) {
             applicant.tier = "none";
             applicant.account = undefined;
           }
@@ -824,5 +825,37 @@ test("issuer removal recovers after restart without getting stuck on a supersede
   assert.equal((await http(b, pc, "complete", { join })).body.state, "revoked");
   assert.equal(pc.record.revoked, false);
   assert.equal(pc.record.tier, "developer");
+  assert.equal(restarted.home(pc.hash), null);
+});
+
+test("an unbound revoked grant remains in the cleanup journal until exact withdrawal", async () => {
+  const b = await fixture();
+  const mac = await b.node("a", "owner");
+  const pc = await b.node("b");
+  const issuer = await connect(b, mac, true);
+  const { join, fingerprint } = await pending(b, issuer, pc);
+  await b.tell(issuer, answer(join, fingerprint, "tap"));
+  b.control.grantFails = true;
+  assert.equal((await http(b, pc, "complete", { join })).status, 503);
+  assert.equal(pc.record.tier, "developer");
+  assert.equal(b.accounts.home(pc.hash), null);
+
+  const signed = await pc.prove("pc_join_status");
+  pc.record.revoked = true;
+  b.control.withdrawHold = async () => { throw new Error("withdraw unavailable"); };
+  assert.equal((await http(b, pc, "status", { join }, signed)).status, 503);
+  assert.equal(b.sql.exec("SELECT closing FROM pc_join_tickets WHERE id = ?", join).toArray()[0].closing, "revoked");
+
+  pc.record.revoked = false;
+  assert.equal((await http(b, pc, "complete", { join })).status, 503);
+  assert.equal(b.accounts.home(pc.hash), null, "restoring the credential cannot resurrect a closing join");
+  b.control.withdrawHold = undefined;
+  b.resetAlarm();
+  const restarted = b.restartDirectory();
+  await restarted.alarm();
+  assert.equal(pc.record.tier, "none");
+  assert.equal(pc.record.revoked, false);
+  assert.equal(b.devices.key(pc.hash), null);
+  assert.equal((await http(b, pc, "complete", { join })).body.state, "revoked");
   assert.equal(restarted.home(pc.hash), null);
 });

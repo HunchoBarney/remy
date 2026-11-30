@@ -18,7 +18,7 @@ export type JoinState = "pending" | "approved" | "committing" | "bound" | "denie
 export type PCJoinTicket = {
   id: string; code_hash: string; prefix: string; home: string; issuer: string; issuer_key: string;
   expires: number; state: "open" | JoinState; applicant: string | null; applicant_key: string | null;
-  key_hash: string | null; op: string | null; misses: number; authorization: string | null;
+  key_hash: string | null; op: string | null; misses: number; authorization: string | null; closing: "expired" | "revoked" | null;
 };
 
 export class PCJoins {
@@ -26,7 +26,7 @@ export class PCJoins {
     sql.exec(`CREATE TABLE IF NOT EXISTS pc_join_tickets (
       id TEXT PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, home TEXT NOT NULL, issuer TEXT NOT NULL,
       issuer_key TEXT NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL, applicant TEXT, applicant_key TEXT,
-      key_hash TEXT, op TEXT, misses INTEGER NOT NULL DEFAULT 0, authorization TEXT, UNIQUE (applicant, op)
+      key_hash TEXT, op TEXT, misses INTEGER NOT NULL DEFAULT 0, authorization TEXT, closing TEXT, UNIQUE (applicant, op)
     )`);
     sql.exec("CREATE TABLE IF NOT EXISTS pc_join_ip_misses (ip TEXT PRIMARY KEY, until_at INTEGER NOT NULL, count INTEGER NOT NULL)");
   }
@@ -188,9 +188,17 @@ export class PCJoins {
     return ticket.authorization ? JSON.parse(ticket.authorization) as PCJoinActivation : null;
   }
 
+  startClosing(id: string, reason: "expired" | "revoked"): "expired" | "revoked" | null {
+    const ticket = this.get(id);
+    if (ticket?.state !== "committing" || !ticket.authorization) return null;
+    if (ticket.closing) return ticket.closing;
+    this.sql.exec("UPDATE pc_join_tickets SET closing = ? WHERE id = ?", reason, id);
+    return reason;
+  }
+
   finish(ticket: PCJoinTicket): boolean {
     const { applicant, applicant_key } = ticket;
-    if (ticket.state !== "committing" || !ticket.authorization || !applicant || !applicant_key
+    if (ticket.state !== "committing" || !ticket.authorization || ticket.closing || !applicant || !applicant_key
         || this.revokingHomes.has(ticket.home) || this.accounts.revoked(ticket.home) || !this.eligible(applicant)) return false;
     if (!this.devices.register(applicant, applicant_key)) return false;
     this.accounts.join(applicant, ticket.home, "windows");
