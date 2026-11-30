@@ -62,7 +62,9 @@ enum Windows {
             guard app.hide() else { return .failed("\(name) has no window I could minimize, and \(name) didn't hide.") }
             return NodeResult(text: "\(name)'s window wouldn't minimize, so I hid \(name). Say “show \(name)” to bring it back.")
         }
-        guard let window = window(of: app, minimized: action == "restore"), let frame = frame(of: window) else { return .failed("\(name) has no window to move.") }
+        guard let window = action == "close" ? frontWindow(of: app) : window(of: app, minimized: action == "restore"), let frame = frame(of: window) else {
+            return .failed("\(name) has no window to move.")
+        }
         let screens = displays()
         guard let here = display(containing: frame, in: screens) else {
             return .failed("I can't read this Mac's displays.")
@@ -236,6 +238,16 @@ enum Windows {
         }
         let windows = value(element, kAXWindowsAttribute) as? [AXUIElement] ?? []
         return windows.first(where: fits) ?? (minimized ? nil : windows.first { (value($0, kAXMinimizedAttribute) as? Bool) != true })
+    }
+
+    /// The window Close means, as on main: the focused one whatever its kind (a floating panel he's in closes, not the
+    /// document behind it), else the main one, else the first.
+    private static func frontWindow(of app: NSRunningApplication) -> AXUIElement? {
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        for attribute in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+            if let found = value(element, attribute), CFGetTypeID(found) == AXUIElementGetTypeID() { return (found as! AXUIElement) }
+        }
+        return (value(element, kAXWindowsAttribute) as? [AXUIElement])?.first
     }
 
     private static func value(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
