@@ -116,8 +116,12 @@ export function cloudLabel(name: string): "pay" | "send" | "delete" | "other" {
   return OTHER_TOOL.test(tool) ? "other" : "pay";
 }
 
-const TAP_EFFECT = /(^|_)(PAY|BUY|PURCHASE|ACCOUNT|SECURITY|AUTH|PASSWORD|PASSKEY|PERMISSIONS?|ACCESS_TOKEN|API_KEY|MEMBERS?|ROLES?|INVITE|SHARE|TRANSFER|DELETE|CANCEL|CANCELLED|CANCELED|TRASH|REMOVE|REVOKE|GRANT|ERASE|DESTROY|PURGE|WIPE|EMPTY|UNINSTALL|DEACTIVATE|DISABLE|TERMINATE|BAN|KICK|TOKEN|OAUTH|SECRET|COLLABORATORS?|OWNER|ADMIN|VISIBILITY|WEBHOOK|DEPLOY_KEY|SSH_KEY|GPG_KEY|DELEGATES?|FORWARDING|FILTERS?)(_|$)/i;
-const TAP_FIELD = /^(account_status|security|password|passkey|api_key|access_token|permissions?|permission_overwrites|roles?|role_ids?|assigned_roles|members?|share|shared_with|cancel|canceled|cancelled|delete|deleted)$/i;
+const TAP_EFFECT = /(^|_)(PAY|BUY|PURCHASE|ACCOUNT|SECURITY|AUTH|PASSWORD|PASSKEY|PERMISSIONS?|ACCESS_TOKEN|API_KEY|MEMBERS?|ROLES?|INVITE|SHARE|SHARING|SHARED_LINK|PUBLIC_LINK|TRANSFER|DELETE|CANCEL|CANCELLED|CANCELED|TRASH|REMOVE|REVOKE|GRANT|ERASE|DESTROY|PURGE|WIPE|EMPTY|UNINSTALL|DEACTIVATE|DISABLE|TERMINATE|BAN|KICK|TOKEN|OAUTH|SECRET|COLLABORATORS?|COLLABORATIONS?|OWNER|ADMIN|VISIBILITY|WEBHOOK|DEPLOY_KEY|SSH_KEY|GPG_KEY|DELEGATES?|FORWARDING|FILTERS?)(_|$)/i;
+const TAP_FIELD = /^(account_status|security|password|passkey|api_key|access_token|permissions?|permission_overwrites|permission_type|permission_role|roles?|role_ids?|assigned_roles|members?|collaborators?|visibility|privacy|access_level|shared_with|share_link|shared_link|shared_link_access|sharing_link|link_access|link_scope|sharing_scope|cancel|canceled|cancelled|delete|deleted)$/i;
+const ACCESS_TOGGLE = /^(share|public|is_public|is_private|public_link|public_access|anyone_with_link|allow_file_discovery|writers_can_share)$/i;
+const OUTLOOK_EVENT_EDIT = /^OUTLOOK(?=.*_(?:PATCH|UPDATE)(?:_|$))(?=.*_EVENT(?:_|$))_/i;
+const GITHUB_REPO_WRITE = /^GITHUB(?=.*_(?:CREATE|UPDATE|PATCH|EDIT)(?:_|$))(?=.*_REPO(?:SITORY)?(?:_|$))_/i;
+const CREATE_SHARING_LINK = /^(?:ONE_DRIVE|EGNYTE)_CREATE_LINK$/i;
 const EFFECT_FIELD = /^(action|effect|operation|state|state_id|status|status_id|intent)$/i;
 const SPOKEN_EFFECT = /(^|_)(SEND|REPLY|POST|FORWARD|PUBLISH|TWEET|RETWEET|COMMENT)(_|$)/i;
 const EDIT_EFFECT = /(^|_)(EDIT|EDITS|UPDATE|UPDATES|PATCH|MODIFY|CHANGE|REPLACE|RENAME|RESCHEDULE)(_|$)/i;
@@ -125,16 +129,20 @@ const protectedEffect = (name: string) => TAP_EFFECT.test(name) || PAY_TOOL.test
 
 export function tapEffect(tool: string, args: Record<string, unknown>): boolean {
   const name = slug(tool);
-  if (protectedEffect(name) || MONEY_TOOLKIT.test(name) || CLOUD_TOOLKIT.test(name)) return true;
-  const replacesGuests = /^GOOGLECALENDAR_(PATCH|UPDATE)_EVENT$/i.test(name);
+  if (protectedEffect(name) || MONEY_TOOLKIT.test(name) || CLOUD_TOOLKIT.test(name) || CREATE_SHARING_LINK.test(name)) return true;
+  const replacesGuests = /^GOOGLECALENDAR_(PATCH|UPDATE)_EVENT$/i.test(name) || OUTLOOK_EVENT_EDIT.test(name);
+  const repoWrite = GITHUB_REPO_WRITE.test(name);
   const nested = [args];
   while (nested.length) {
     const fields = nested.pop()!;
     for (const [key, value] of Object.entries(fields)) {
-      if (value == null || value === false) continue;
       const field = slug(key);
       if (fields === args && name === "DISCORDBOT_CREATE_MESSAGE" && field.toLowerCase() === "allowed_mentions") continue;
-      if ((replacesGuests && /^attendees$/i.test(field) && Array.isArray(value)) || TAP_FIELD.test(field) || (EFFECT_FIELD.test(field)
+      if ((repoWrite && /^private$/i.test(field)) || (value === null && /^shared_link$/i.test(field))) return true;
+      if (value == null) continue;
+      if (ACCESS_TOGGLE.test(field)) return true;
+      if (value === false) continue;
+      if ((replacesGuests && /^attendees(?:_info)?$/i.test(field) && Array.isArray(value)) || TAP_FIELD.test(field) || (EFFECT_FIELD.test(field)
         && (Array.isArray(value) ? value : [value]).some((item) => typeof item === "string" && protectedEffect(slug(item))))) return true;
       if (typeof value === "object") nested.push(value as Record<string, unknown>);
     }

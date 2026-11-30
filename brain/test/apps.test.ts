@@ -60,6 +60,8 @@ test("KAR-353: actual personal plan edits and completions don't ask, but reachin
   assert.equal(asksFirst("ASANA_CREATE_A_TASK", { data: { name: "Buy milk", assignee: "other" } }), true);
   assert.equal(asksFirst("GOOGLECALENDAR_PATCH_EVENT", { calendar_id: "primary", event_id: "event", summary: "New title", send_updates: "none" }), false);
   assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT", { user_id: "me", event_id: "event", subject: "New title" }), false);
+  assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT", { user_id: "me", event_id: "event", attendees: [] }), true);
+  assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT_IN_CALENDAR", { user_id: "me", calendar_id: "calendar", event_id: "event", attendees: [] }), true);
   assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT", { user_id: "other", event_id: "event" }), true);
   assert.equal(asksFirst("GOOGLETASKS_PATCH_TASK", { task_id: "task", status: "completed" }), false);
   assert.equal(asksFirst("GOOGLETASKS_PATCH_TASK", { task_id: "task", status: "cancelled" }), true);

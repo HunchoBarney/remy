@@ -767,13 +767,16 @@ for (const [tool, roleMention] of [
   }
 });
 
-for (const tool of ["GOOGLECALENDAR_PATCH_EVENT", "GOOGLECALENDAR_UPDATE_EVENT"]) {
+for (const tool of ["GOOGLECALENDAR_PATCH_EVENT", "GOOGLECALENDAR_UPDATE_EVENT", "OUTLOOK_UPDATE_CALENDAR_EVENT", "OUTLOOK_UPDATE_CALENDAR_EVENT_IN_CALENDAR"]) {
   for (const attendees of [[], ["kept@example.test"]]) {
     test(`KAR-353: ${tool} with a ${attendees.length ? "shorter" : "blank"} guest list writes only after a tap`, async () => {
-      const toolkit = { slug: "googlecalendar", name: "Google Calendar" };
-      const args = { calendar_id: "primary", event_id: "fixture-event", attendees, send_updates: "none" };
+      const outlook = tool.startsWith("OUTLOOK_");
+      const toolkit = outlook ? { slug: "outlook", name: "Outlook" } : { slug: "googlecalendar", name: "Google Calendar" };
+      const args = { event_id: "fixture-event", ...(outlook
+        ? { user_id: "me", ...(tool.endsWith("_IN_CALENDAR") ? { calendar_id: "fixture-calendar" } : {}), attendees: attendees.map((address) => ({ emailAddress: { address } })) }
+        : { calendar_id: "primary", send_updates: "none", attendees }) };
       const originalGuests = ["kept@example.test", "removed@example.test"];
-      let guests = originalGuests;
+      let guests: unknown = originalGuests;
       const executed: unknown[] = [];
       const original = globalThis.fetch;
       globalThis.fetch = async (input, init) => {
@@ -800,8 +803,9 @@ for (const tool of ["GOOGLECALENDAR_PATCH_EVENT", "GOOGLECALENDAR_UPDATE_EVENT"]
         await tell(mac, { type: "request", id: "calendar", text: "Remove guests from the fixture event", via: "typed" });
         await settled();
         assert.deepEqual(executed, []);
-        const card = mac.sent.find((message) => message.type === "confirm");
-        assert.ok(card);
+        const cards = mac.sent.filter((message) => message.type === "confirm");
+        assert.equal(cards.length, 1);
+        const [card] = cards;
         await tell(mac, { type: "request", id: "calendar-yes", text: "yes", via: "voice", quiet: true, final: true });
         await settled();
         await tell(mac, { type: "request", id: "calendar-typed-yes", text: "yes", via: "typed" });
@@ -814,13 +818,77 @@ for (const tool of ["GOOGLECALENDAR_PATCH_EVENT", "GOOGLECALENDAR_UPDATE_EVENT"]
         await tell(mac, { type: "confirm.answer", id: card.id, yes: true, source: "tap" });
         await settled();
         assert.deepEqual(executed, [{ tool_slug: tool, arguments: args }]);
-        assert.deepEqual(guests, attendees);
+        assert.deepEqual(guests, args.attendees);
       } finally {
         globalThis.fetch = original;
       }
     });
   }
 }
+
+for (const access of [{ visibility: "public" }, { private: false }, { private: true }]) {
+  test(`KAR-353: GitHub repository access ${JSON.stringify(access)} requires a tap`, async () => {
+    const tool = "GITHUB_UPDATE_A_REPOSITORY";
+    const toolkit = { slug: "github", name: "GitHub" };
+    const args = { owner: "fixture-owner", repo: "fixture-repo", ...access };
+    const original = globalThis.fetch;
+    const executed: unknown[] = [];
+    globalThis.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/tool_router/session")) return Response.json({ session_id: "fixture-session" }, { status: 201 });
+      if (path.includes("/toolkits")) return Response.json({ items: [{ ...toolkit, connected_account: { id: "fixture-connection" } }] });
+      if (path.endsWith(`/tools/${tool}`)) return Response.json({ toolkit });
+      if (path.endsWith("/execute")) {
+        executed.push(JSON.parse(String(init?.body)));
+        return Response.json({ result_type: "completed", data: { id: "fixture-repo" } });
+      }
+      assert.fail(`unexpected test fetch: ${path}`);
+    };
+    try {
+      const { tell, settled, connect, directory } = home((body) => outputs(body).has("repo") ? [say("Updated.")]
+        : [call("repo", "apps", { action: "run", tool, arguments: args })], { COMPOSIO_API_KEY: "test-composio" });
+      directory.callsTake = async () => ({ granted: 30 });
+      const mac = await connect("github-mac", { device: MAC }, 1);
+      mac.serializeAttachment({ ...mac.deserializeAttachment(), keyed: true });
+      await tell(mac, { type: "request", id: "repo", text: "Change repository access", via: "typed" });
+      await settled();
+      const cards = mac.sent.filter((message) => message.type === "confirm");
+      assert.equal(cards.length, 1);
+      const [card] = cards;
+      await tell(mac, { type: "confirm.answer", id: card.id, yes: true, source: "spoken", quiet: false, final: true });
+      await settled();
+      assert.equal(mac.sent.findLast((message) => message.type === "error")?.error, "tap_required");
+      assert.deepEqual(executed, []);
+      await tell(mac, { type: "confirm.answer", id: card.id, yes: true, source: "tap" });
+      await settled();
+      assert.deepEqual(executed, [{ tool_slug: tool, arguments: args }]);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+}
+
+test("KAR-353: named link tools and structured access changes require a tap", () => {
+  for (const tool of [
+    "BOX_ADD_SHARED_LINK_TO_FILE", "BOX_CREATE_COLLABORATION", "DROPBOX_CREATE_SHARED_LINK_WITH_SETTINGS",
+    "GOOGLEDRIVE_ADD_FILE_SHARING_PREFERENCE", "FIXTURE_CREATE_PUBLIC_LINK", "ONE_DRIVE_CREATE_LINK", "EGNYTE_CREATE_LINK",
+  ]) assert.equal(tapEffect(tool, {}), true, tool);
+  for (const [key, value] of Object.entries({
+    visibility: "private", privacy: "secret", collaborators: [], collaborator: "fixture", permission_type: "anyone", permission_role: "reader",
+    access_level: "public", share_link: { scope: "anonymous" }, shared_link: { access: "open" }, shared_link_access: "open", shared__link__access: "open",
+    link_access: "open", sharing_link: { scope: "anonymous" }, link_scope: "anonymous", sharing_scope: "organization",
+    share: false, public: false, is_public: false, is_private: false, public_link: false, public_access: false,
+    anyone_with_link: false, allowFileDiscovery: false, writersCanShare: false,
+  })) assert.equal(tapEffect("FIXTURE_UPDATE_ITEM", { settings: { [key]: value } }), true, key);
+  assert.equal(tapEffect("GITHUB_CREATE_A_REPOSITORY_FOR_THE_AUTHENTICATED_USER", { private: false }), true);
+  assert.equal(tapEffect("GITHUB_CREATE_AN_ORGANIZATION_REPOSITORY", { private: true }), true);
+  assert.equal(tapEffect("GITHUB_UPDATE_A_REPOSITORY", { description: "A private note" }), false);
+  assert.equal(tapEffect("BOX_UPDATE_FILE", { shared_link: null }), true);
+  assert.equal(tapEffect("FIXTURE_UPDATE_ITEM", { private: false, delete: false, cancel: false }), false);
+  assert.equal(tapEffect("OUTLOOK_UPDATE_USER_CALENDAR_EVENT", { event: { attendees_info: [] } }), true);
+  assert.equal(tapEffect("OUTLOOK_CALENDAR_EVENT_PATCH", { attendees: [] }), true);
+  assert.equal(tapEffect("OUTLOOK_CALENDAR_CREATE_EVENT", { attendees: [] }), false);
+});
 
 test("KAR-353: protected effect names require a tap at whole underscore boundaries", () => {
   const protectedEffects = [
