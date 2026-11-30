@@ -49,6 +49,7 @@ enum Windows {
                 onMinimized?(MinimizedWindow(element: window, app: name))
                 return NodeResult(text: "Minimized \(name).")
             }
+            guard !Task.isCancelled else { return .failed("This request was stopped.") }
             guard app.hide() else { return .failed("\(name) has no window I could minimize, and \(name) didn't hide.") }
             return NodeResult(text: "\(name)'s window wouldn't minimize, so I hid \(name). Say “show \(name)” to bring it back.")
         }
@@ -241,6 +242,7 @@ enum Windows {
             { _ = value(window, kAXMinimizeButtonAttribute).map { AXUIElementPerformAction($0 as! AXUIElement, kAXPressAction as CFString) } },
         ]
         for attempt in tries {
+            guard !Task.isCancelled else { return false }
             attempt()
             let deadline = ContinuousClock.now + settle
             repeat {

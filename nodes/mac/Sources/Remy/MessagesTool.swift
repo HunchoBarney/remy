@@ -125,12 +125,13 @@ enum MessagesTool {
     // MARK: the scripting route
 
     /// A text to the person Contacts found, through Messages' AppleScript: nil leaves it to the window (no person, or
-    /// Messages can't be scripted or refused the send). The chat or handle it goes to is picked before he's asked, and
-    /// his yes releases a send to exactly that one. Approval never carries from this route to the window: if the script
-    /// can't send, the window asks again for the chat it finds.
+    /// Messages can't be scripted or refused the send). His yes releases these words to this contact's own numbers and
+    /// emails, and the Mac picks which one (their existing one-on-one chat, else their first handle), so a chat list that
+    /// fills in between the question and his yes keeps one question. Approval never carries from this route to the
+    /// window: if the script can't send, the window asks again for the chat it finds.
     static func scripted(_ text: String, to found: Recipient?, scriptable: () async -> Bool, live: () -> Bool,
-                                 confirm: (String, String) -> NodeResult?,
-                                 script: (String, [String]) async -> AppIntegrations.ScriptOutcome) async -> NodeResult? {
+                         confirm: (String, String) -> NodeResult?,
+                         script: (String, [String]) async -> AppIntegrations.ScriptOutcome) async -> NodeResult? {
         switch found {
         case .ask(let question)?: return .failed(question)
         case .person(let name, _, let handles)?:
@@ -147,7 +148,7 @@ enum MessagesTool {
                 return nil
             }
             let target = directChat(for: handles, among: list.components(separatedBy: ", ")).map { ["chat", $0] } ?? ["participant", participantHandle(first)]
-            if let stop = confirm("Send “\(text)” to \(name), one-on-one, in Messages?", "script|\(target.joined(separator: "|"))|\(text)") { return stop }
+            if let stop = confirm("Send “\(text)” to \(name), one-on-one, in Messages?", "script|\(handles.joined(separator: ","))|\(text)") { return stop }
             guard live() else { return .failed("This request was stopped, so nothing was sent.") }
             switch await script(sendScript, [text] + target) {
             case .done: return NodeResult(text: "Sent “\(text)” to \(name).")

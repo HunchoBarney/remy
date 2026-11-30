@@ -342,5 +342,9 @@ struct PhoneTests {
         #expect(NodeTools.phoneTier("Tap “Remove Post” on your iPhone in Instagram, on a screen showing a post?") == .tap)
         #expect(NodeTools.phoneTier("Tap “Post” on your iPhone in Instagram, on a screen showing a post?") == .spoken)
         #expect(NodeTools.phoneTier("Tap what looks like Send on your iPhone in Messages?") == .spoken)
+        #expect(NodeTools.phoneTier("Tap “Clear All” on your iPhone in Instagram, on a screen showing a post?") == .tap)
+        #expect(NodeTools.phoneTier("Press Return on your iPhone in Instagram, on a screen showing a post?") == .spoken)
+        #expect(NodeTools.tier(of: "Remove Post") == .tap)
+        #expect(NodeTools.tier(of: "Reply") == .spoken)
     }
 }

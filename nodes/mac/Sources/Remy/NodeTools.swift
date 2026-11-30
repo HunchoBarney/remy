@@ -354,7 +354,7 @@ final class NodeTools {
                            tier: Self.tier(of: shown))
         case .askFirst(let consequence) where consequence != .unnamed:
             return confirm(consequence.question(target: label ?? "", dropping: tool == "drag"), step: Self.pressStep(tool, args, pid: pid, label: label ?? ""), approval: approval,
-                           tier: Self.tapConsequences.contains(consequence) ? .tap : .spoken)
+                           tier: Self.tapConsequences.contains(consequence) || !Consequence.all(control: label ?? "").isDisjoint(with: Self.tapConsequences) ? .tap : .spoken)
         case .allow, .needsConfirm, .askFirst: break
         }
         if let shown = formSubmit(tool, args, pid: pid) {
@@ -405,17 +405,19 @@ final class NodeTools {
 
     /// The tier for a control Remy found but couldn't name a consequence for: a tap, unless it's plainly a send.
     static func tier(of shown: String) -> LocalConsent.Tier {
-        let found = Consequence.of(control: shown)
-        return found == .send || found == .call ? .spoken : .tap
+        let found = Consequence.all(control: shown)
+        return !found.isEmpty && found.isSubset(of: [.send, .call]) ? .spoken : .tap
     }
 
     /// A phone question's tier from what PhoneSafety found on the screen: a payment, delete or sign-in approval takes a
-    /// tap whatever the button says; otherwise only a plain send or post can take a spoken yes.
+    /// tap whatever the button says; otherwise only a button whose label names nothing but a send or post (or Return
+    /// after typing a message or on a post) can take a spoken yes.
     static func phoneTier(_ question: String) -> LocalConsent.Tier {
         if ["a payment or order", "a delete", "a sign-in approval"].contains(where: question.contains) { return .tap }
-        if !Consequence.all(control: question).isDisjoint(with: tapConsequences) { return .tap }
-        if question.hasPrefix("Press Return to send") || question.hasPrefix("Tap what looks like Send") || question.hasSuffix("showing a post?") { return .spoken }
-        return tier(of: question)
+        if question.hasPrefix("Press Return to send") || question.hasPrefix("Tap what looks like Send") { return .spoken }
+        if question.hasPrefix("Press Return on your iPhone"), question.hasSuffix("showing a post?") { return .spoken }
+        guard let open = question.firstIndex(of: "\u{201C}"), let close = question[open...].firstIndex(of: "\u{201D}") else { return .tap }
+        return tier(of: String(question[question.index(after: open)..<close]))
     }
 
     /// A short, stable fingerprint of what a step sends, so his yes covers exactly that send.

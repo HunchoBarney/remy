@@ -55,5 +55,12 @@ struct MessagesToolTests {
         let granted = await MessagesTool.scripted("running late 4291", to: sam, scriptable: { true }, live: { true },
                                                   confirm: { _, _ in questions += 1; return .failed("asked") }, script: script)
         #expect(blocked == nil && granted == nil && questions == 0, "automation granted after the window asked")
+        var steps: [String] = []
+        for chats in ["", "any;-;+15035550142"] {
+            _ = await MessagesTool.scripted("see you soon 4291", to: sam, scriptable: { true }, live: { true },
+                                            confirm: { _, step in steps.append(step); return .failed("asked") },
+                                            script: { source, _ in source == MessagesTool.chatIDsScript ? .done(chats) : .failed })
+        }
+        #expect(steps.count == 2 && steps[0] == steps[1], "a chat list that fills in keeps one question")
     }
 }
