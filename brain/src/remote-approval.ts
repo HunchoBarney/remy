@@ -123,8 +123,13 @@ const OUTLOOK_EVENT_EDIT = /^OUTLOOK(?=.*_(?:PATCH|UPDATE)(?:_|$))(?=.*_EVENT(?:
 const GITHUB_REPO_WRITE = /^GITHUB(?=.*_(?:CREATE|UPDATE|PATCH|EDIT)(?:_|$))(?=.*_REPO(?:SITORY)?(?:_|$))_/i;
 const CREATE_SHARING_LINK = /^(?:ONE_DRIVE|EGNYTE)_CREATE_LINK$/i;
 const EFFECT_FIELD = /^(action|effect|operation|state|state_id|status|status_id|intent)$/i;
-const SEND_VERB = /^[A-Z0-9]+_(?:SEND|REPLY|POST|FORWARD|PUBLISH|TWEET|RETWEET)(?:_|$)/i;
-const CREATE_SEND = /^[A-Z0-9]+_CREATE_(?:AN?_)?(?:MESSAGE|POST|TWEET|REPLY|(?:(?:ISSUE|COMMIT|DISCUSSION|PULL_REQUEST(?:_REVIEW)?)_)?COMMENT)$/i;
+const NAMED_SENDS = new Set([
+  "GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD", "GMAIL_FORWARD_MESSAGE", "GMAIL_SEND_DRAFT",
+  "OUTLOOK_SEND_EMAIL", "OUTLOOK_REPLY_EMAIL", "OUTLOOK_REPLY_ALL", "OUTLOOK_FORWARD_MESSAGE", "OUTLOOK_SEND_DRAFT",
+  "SLACK_SEND_MESSAGE", "SLACK_POST_MESSAGE", "SLACK_CHAT_POST_MESSAGE", "DISCORDBOT_CREATE_MESSAGE",
+  "GITHUB_CREATE_AN_ISSUE_COMMENT", "GITHUB_CREATE_A_COMMIT_COMMENT", "GITHUB_CREATE_A_REVIEW_COMMENT_FOR_A_PULL_REQUEST",
+  "GOOGLEDRIVE_CREATE_COMMENT", "LINEAR_CREATE_LINEAR_COMMENT", "NOTION_CREATE_COMMENT",
+]);
 const protectedEffect = (name: string) => TAP_EFFECT.test(name) || PAY_TOOL.test(name);
 
 export function tapEffect(tool: string, args: Record<string, unknown>): boolean {
@@ -151,8 +156,7 @@ export function tapEffect(tool: string, args: Record<string, unknown>): boolean 
 }
 
 export function remoteSendEffect(tool: string): boolean {
-  const name = slug(tool);
-  return cloudLabel(tool) === "send" && (SEND_VERB.test(name) || CREATE_SEND.test(name));
+  return NAMED_SENDS.has(tool);
 }
 
 export function remoteSpoken(step: RemoteStep): boolean {

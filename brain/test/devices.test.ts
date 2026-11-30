@@ -721,14 +721,18 @@ test("KAR-353: a final Mac-local voice yes can approve a cloud send without quie
   assert.match(outputs(bodies.at(-1)).get("y1")!, /Cloud apps aren't available/);
 });
 
-test("KAR-353: named sends describe the action, not its target", () => {
+test("KAR-353: only allowlisted connector slugs qualify as named sends", () => {
   for (const tool of [
-    "GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD", "GMAIL_FORWARD_MESSAGE", "SLACK_SEND_MESSAGE",
-    "GITHUB_CREATE_AN_ISSUE_COMMENT", "GITHUB_CREATE_A_COMMIT_COMMENT", "DISCORDBOT_CREATE_MESSAGE",
+    "GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD", "GMAIL_FORWARD_MESSAGE", "GMAIL_SEND_DRAFT",
+    "OUTLOOK_SEND_EMAIL", "OUTLOOK_REPLY_EMAIL", "OUTLOOK_REPLY_ALL", "OUTLOOK_FORWARD_MESSAGE", "OUTLOOK_SEND_DRAFT",
+    "SLACK_SEND_MESSAGE", "SLACK_POST_MESSAGE", "SLACK_CHAT_POST_MESSAGE", "DISCORDBOT_CREATE_MESSAGE",
+    "GITHUB_CREATE_AN_ISSUE_COMMENT", "GITHUB_CREATE_A_COMMIT_COMMENT", "GITHUB_CREATE_A_REVIEW_COMMENT_FOR_A_PULL_REQUEST",
+    "GOOGLEDRIVE_CREATE_COMMENT", "LINEAR_CREATE_LINEAR_COMMENT", "NOTION_CREATE_COMMENT",
   ]) assert.equal(remoteSendEffect(tool), true, tool);
   for (const tool of [
     "GITHUB_CREATE_REACTION_FOR_AN_ISSUE_COMMENT", "GITHUB_UPDATE_AN_ISSUE_COMMENT", "GITHUB_UPDATE_A_REVIEW_COMMENT_FOR_A_PULL_REQUEST",
     "SLACK_UPDATES_A_SLACK_MESSAGE", "DISCORDBOT_EDIT_MESSAGE", "GMAIL_CREATE_EMAIL_DRAFT",
+    "CONVEYOR_POST_FOLDER", "FIXTURE_SEND_MESSAGE", "GMAIL_SEND_EMAIL_V2",
     "FIXTURE_CREATE_LABEL_FOR_A_MESSAGE", "FIXTURE_CREATE_WEBHOOK_POST", "FIXTURE_CREATE_REACTION_COMMENT",
   ]) assert.equal(remoteSendEffect(tool), false, tool);
 });
@@ -747,9 +751,11 @@ for (const [tool, roleMention, needsQuiet, route, grouped] of [
   ["GITHUB_CREATE_REACTION_FOR_AN_ISSUE_COMMENT", false, true, "request", false],
   ["GITHUB_CREATE_REACTION_FOR_AN_ISSUE_COMMENT", false, true, "confirm.answer", false],
   ["GITHUB_CREATE_AN_ISSUE_COMMENT", false, false, "request", false],
+  ["CONVEYOR_POST_FOLDER", false, true, "confirm.answer", false],
   ["ASANA_CREATE_A_TASK", false, true, "confirm.answer", false],
   ["TODOIST_CREATE_TASK", false, true, "request", false],
   ["TODOIST_CREATE_TASK", false, false, "direct", false],
+  ["TODOIST_CLOSE_TASK_V1", false, true, "request", false],
 ] as const) test(`KAR-353: ${tool}${roleMention ? " with allowed role mentions" : ""}${grouped ? " bulk" : ""} runs ${route === "direct"
   ? "in the personal inbox without a question" : `after ${needsQuiet ? "a quiet" : "a non-quiet"} final yes via ${route}`}`, async () => {
   const slug = tool.split("_")[0].toLowerCase();
@@ -763,8 +769,10 @@ for (const [tool, roleMention, needsQuiet, route, grouped] of [
     GITHUB_UPDATE_AN_ISSUE: { ...repo, issue_number: 1, title: "Updated fixture title" },
     GITHUB_CREATE_REACTION_FOR_AN_ISSUE_COMMENT: { ...repo, comment_id: 2, content: "+1" },
     GITHUB_CREATE_AN_ISSUE_COMMENT: { ...repo, issue_number: 1, body: "Fixture comment" },
+    CONVEYOR_POST_FOLDER: { name: "Fixture folder" },
     ASANA_CREATE_A_TASK: { data: { name: "Fixture task", projects: ["project-fixture"] } },
     TODOIST_CREATE_TASK: { content: "Fixture task", ...(route === "direct" ? {} : { project_id: "project-fixture" }) },
+    TODOIST_CLOSE_TASK_V1: { task_id: "task-fixture" },
   }[tool];
   const github = slug === "github";
   const idArg = github ? "issue_number" : "channel";

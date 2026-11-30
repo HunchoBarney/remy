@@ -55,7 +55,7 @@ test("KAR-353: plain calendar and task creates skip approval but invites, deleti
   assert.equal(asksFirst("GOOGLETASKS_DELETE_TASK"), true);
 });
 
-test("KAR-353: actual personal plan edits and completions don't ask, but reaching another person or canceling does", () => {
+test("KAR-353: personal calendar edits and task creates can skip approval without affecting another person", () => {
   assert.equal(asksFirst("ASANA_CREATE_A_TASK", { data: { name: "Buy milk", assignee: "me" } }), false);
   assert.equal(asksFirst("ASANA_CREATE_A_TASK", { data: { name: "Buy milk", assignee: "other" } }), true);
   assert.equal(asksFirst("GOOGLECALENDAR_PATCH_EVENT", { calendar_id: "primary", event_id: "event", summary: "New title", send_updates: "none" }), false);
@@ -63,9 +63,7 @@ test("KAR-353: actual personal plan edits and completions don't ask, but reachin
   assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT", { user_id: "me", event_id: "event", attendees: [] }), true);
   assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT_IN_CALENDAR", { user_id: "me", calendar_id: "calendar", event_id: "event", attendees: [] }), true);
   assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT", { user_id: "other", event_id: "event" }), true);
-  assert.equal(asksFirst("GOOGLETASKS_PATCH_TASK", { task_id: "task", status: "completed" }), false);
   assert.equal(asksFirst("GOOGLETASKS_PATCH_TASK", { task_id: "task", status: "cancelled" }), true);
-  assert.equal(asksFirst("TODOIST_CLOSE_TASK_V1", { task_id: "task" }), false);
 });
 
 test("KAR-353: named task destinations ask, but the default inbox and list don't", () => {
@@ -79,6 +77,12 @@ test("KAR-353: named task destinations ask, but the default inbox and list don't
   assert.equal(asksFirst("GOOGLETASKS_INSERT_TASK", { tasklist_id: "named-list", title: "Plan" }), true);
   assert.equal(asksFirst("GOOGLETASKS_INSERT_TASK", { tasklist_id: "@default", task_parent: "parent", title: "Plan" }), true);
   assert.equal(asksFirst("GOOGLETASKS_INSERT_TASK", { tasklist_id: "@default", title: "Personal task" }), false);
+});
+
+test("KAR-353: existing task writes ask even without a project in the arguments", () => {
+  for (const tool of ["TODOIST_UPDATE_TASK", "TODOIST_CLOSE_TASK_V1", "TODOIST_REOPEN_TASK2", "ASANA_UPDATE_A_TASK", "GOOGLETASKS_PATCH_TASK"]) {
+    assert.equal(asksFirst(tool, { task_id: "task" }), true, tool);
+  }
 });
 
 test("the consent question names the app, the action and every detail, who it reaches first", () => {

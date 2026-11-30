@@ -239,7 +239,7 @@ const GRAPHQL = /_(MUTATION|GRAPHQL)(_|$)/;
  */
 const READ_APPS = new Set(["GMAIL", "GOOGLECALENDAR", "SLACK", "NOTION", "LINEAR", "GITHUB", "GOOGLEDRIVE", "TODOIST", "SPOTIFY", "OUTLOOK", "ASANA", "GOOGLETASKS"]);
 const PERSONAL_CALENDAR = /^(GOOGLECALENDAR_(CREATE_EVENT|PATCH_EVENT)|OUTLOOK_(CALENDAR_CREATE_EVENT|UPDATE_CALENDAR_EVENT))$/;
-const PERSONAL_TASK = /^(GOOGLETASKS_(INSERT|PATCH)_TASK|TODOIST_(CREATE_TASK|UPDATE_TASK|CLOSE_TASK_V1|REOPEN_TASK2)|ASANA_(CREATE_TASK|CREATE_A_TASK|UPDATE_A_TASK))$/;
+const PERSONAL_TASK_CREATE = /^(GOOGLETASKS_INSERT_TASK|TODOIST_CREATE_TASK|ASANA_CREATE(?:_A)?_TASK)$/;
 const TASK_DESTINATION = /^(?:(?:project|section|workspace|team|task_?list|list|(?:task_?)?parent)(?:s|_?(?:ids?|gids?))?|memberships?)$/i;
 const REACHES_OTHERS = /attendees?|participants?|guests?|invitees?|recipients?|followers?|collaborators?|assignees?|send_?updates|send_?notifications/i;
 
@@ -253,7 +253,7 @@ export function appRead(tool: string, args: Record<string, unknown> = {}): boole
 }
 
 export function asksFirst(tool: string, args: Record<string, unknown> = {}): boolean {
-  const task = PERSONAL_TASK.test(tool);
+  const task = PERSONAL_TASK_CREATE.test(tool);
   if (task || PERSONAL_CALENDAR.test(tool)) {
     if (tapEffect(tool, args)) return true;
     const nested = [args];
