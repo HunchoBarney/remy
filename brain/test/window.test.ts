@@ -1635,6 +1635,7 @@ test("a check with every feed rule off and no brief due reads nothing from Compo
     await say({ type: "hello", device: "mac", tools: [], time_zone: "America/Los_Angeles" });
     await say({ type: "suggestions.settings", id: "s0", kinds: { nudge: false, follow_up: false, brief: false } });
     await say({ type: "suggestion.act", id: "a0", rule: "gmail.reply", action: "never" });
+    await say({ type: "suggestion.act", id: "a1", rule: "slack.catchup", action: "never" });
     asked.length = 0;
     stored.set("checkAt", Date.now() - 1);
     await instance.alarm();

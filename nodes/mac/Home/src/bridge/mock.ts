@@ -126,6 +126,7 @@ function seed(now: number) {
       : { id: "s-join", kind: "nudge", title: "Design review in 9 min", detail: "Zoom · with Priya, Sam and 3 others", at: now, expires_at: now + 9 * MIN, offer: { label: "Join", request: "Join the Remy design review on Zoom" }, rule: { id: "calendar.join", label: "meeting reminders" } },
     { id: "s-deck", kind: "follow_up", title: "Send Sam the Q4 deck", detail: "You said you would today", at: now - 40 * MIN, offer: { label: "Draft it", request: "Draft a message to Sam with the Q4 deck attached" }, rule: { id: "followup.promises", label: "follow-ups you promised" } },
     { id: "s-replies", kind: "offer", title: "Draft replies to Priya and Alex", detail: "Both asked you something today", why: "You usually answer within a day", at: now - 10 * MIN, offer: { label: "Draft 2", request: "Draft replies to Priya and Alex" }, rule: { id: "offer.drafts", label: "draft offers" } },
+    { id: "s-slack", kind: "offer", title: "Catch up on Slack", detail: "3 messages from 2 people", why: "3 mentions and direct messages since 7:52 am", at: now - 20 * MIN, offer: { label: "Catch me up", request: "Catch me up on my unread Slack mentions and direct messages: a short summary, the replies I owe and any deadlines in them. Offer to add the deadlines as tasks, and ask me before adding or sending anything." }, rule: { id: "slack.catchup", label: "Slack catch-ups" } },
     { id: "s-lease", kind: "follow_up", title: "Sign Dana's lease renewal", detail: "Due Monday · PDF in Gmail", at: now - 26 * HOUR, offer: { label: "Open PDF", request: "Open the lease renewal from Dana" }, rule: { id: "followup.deadlines", label: "deadline reminders" } },
     { id: "s-planning", kind: "nudge", title: "Answer the planning invite", detail: "Quarterly planning · Thu 10:00", at: now - 5 * HOUR, offer: { label: "Accept", request: "Accept the Quarterly planning invite" }, rule: { id: "calendar.rsvp", label: "invite reminders" } },
     { id: "s-review", kind: "offer", title: "Summarise PR #41 before you review", detail: "maya-dev · 23 files changed", why: "You're the only reviewer and it touches billing", at: now - 2 * HOUR, offer: { label: "Summarise", request: "Summarise PR #41 Per-user homes and billing" }, rule: { id: "offer.summaries", label: "summary offers" } },
@@ -261,6 +262,13 @@ function seed(now: number) {
     if (e.id.startsWith("brunch-")) Object.assign(e, { lat: 37.76545, lon: -122.44977 })
   }
   const evidence: Record<string, Partial<Suggestion>> = {
+    "s-slack": {
+      source: [
+        { from: sam, at: now - 80 * MIN, app: "slack", where: "DM", text: "Did the pricing page copy land? Legal wants a look by Wednesday.", url: "https://slack.com" },
+        { from: sam, at: now - 50 * MIN, app: "slack", where: "#remy-launch", text: "@you can we move the launch review to Thursday?", url: "https://slack.com" },
+        { from: priya, at: now - 25 * MIN, app: "slack", where: "#remy-launch", text: "@you onboarding notes before 4 please, I'm putting the deck together.", url: "https://slack.com" },
+      ],
+    },
     "s-deck": {
       source: [
         { from: sam, at: now - 3 * HOUR, app: "slack", where: "DM", text: "Can you send me the Q4 deck before board prep on Friday? Want to go through the revenue slides first.", url: "https://slack.com" },

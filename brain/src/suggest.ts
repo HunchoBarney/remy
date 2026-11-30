@@ -54,6 +54,8 @@ const BRIEF_LATE_MS = 4 * HOUR;
 const BRIEF = "brief.morning";
 /** At most this many messages behind one suggestion. */
 const SOURCE_MAX = 5;
+/** Slack mentions and direct messages it takes before a catch-up is offered, at most once a day. */
+const CATCHUP_MIN = 3;
 
 /** A feed item as the message behind a suggestion, saying `text`. */
 const said = (item: FeedItem, text = item.snippet ?? item.title): Message[] => (item.from ? [{
@@ -68,6 +70,7 @@ export const RULES: Record<string, { label: string; kind: Kind }> = {
   "linear.due": { label: "Issues due today", kind: "nudge" },
   "github.review": { label: "Reviews waiting on you", kind: "nudge" },
   "gmail.reply": { label: "People waiting on a reply", kind: "offer" },
+  "slack.catchup": { label: "Slack catch-ups", kind: "offer" },
   [BRIEF]: { label: "Morning brief", kind: "brief" },
 };
 
@@ -119,6 +122,16 @@ export function candidates(items: FeedItem[], now: number, timeZone: string): Ca
       ...(/^[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+$/.test(sender)
         ? { offer: { label: "Draft replies", request: `Draft replies to the ${mail.length} unread emails from ${sender}, and show me before sending anything.` } } : {}),
       ...filled({ source: [...mail].sort((a, b) => a.at - b.at).slice(-SOURCE_MAX).flatMap((item) => said(item)) }),
+    });
+  }
+  const pings = items.filter((item) => item.app === "slack" && item.kind === "mention").sort((a, b) => a.at - b.at);
+  if (pings.length >= CATCHUP_MIN) {
+    const people = [...new Set(pings.map((item) => item.from?.name).filter(Boolean))];
+    add("slack.catchup", "slack", today, {
+      title: "Catch up on Slack", detail: `${pings.length} messages${people.length ? ` from ${people.length === 1 ? people[0] : `${people.length} people`}` : ""}`,
+      why: `${pings.length} mentions and direct messages since ${localDay(pings[0].at, timeZone) === today ? clock(pings[0].at, timeZone) : weekday(pings[0].at, timeZone)}`,
+      offer: { label: "Catch me up", request: "Catch me up on my unread Slack mentions and direct messages: a short summary, the replies I owe and any deadlines in them. Offer to add the deadlines as tasks, and ask me before adding or sending anything." },
+      ...filled({ source: pings.slice(-SOURCE_MAX).flatMap((item) => said(item)) }),
     });
   }
   return found;
