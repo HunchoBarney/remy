@@ -8,7 +8,8 @@ struct HomeLinkTests {
     @Test func nativeShowCallsOnlyKnownViewsAndReturnsTheWindowVerdict() async {
         let tools = NodeTools(consent: LocalConsent())
         var called: [HomeWindow.View] = []
-        tools.showRemyView = { view in
+        tools.showRemyView = { view, live in
+            #expect(live())
             called.append(view)
             return view == .activity ? .failed("Window not visible.") : NodeResult(text: "Verified \(view.title).")
         }
@@ -20,6 +21,18 @@ struct HomeLinkTests {
         #expect(called == [.chat, .activity])
         #expect(visible.ok && visible.text == "Verified Chat.")
         #expect(!hidden.ok && hidden.error == "Window not visible.")
+    }
+
+    @Test func stoppingARunInvalidatesItsPendingNativeNavigation() async {
+        let tools = NodeTools(consent: LocalConsent())
+        tools.showRemyView = { [weak tools] _, live in
+            #expect(live())
+            tools?.invalidate()
+            #expect(!live())
+            return .failed("This request was stopped.")
+        }
+        let result = await tools.run("remy_show_view", ["view": .string("chat")])
+        #expect(!result.ok)
     }
 
     @Test func regularAppAndWindowCallsCannotTargetRemy() async {

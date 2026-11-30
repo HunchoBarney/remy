@@ -22,7 +22,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     private var window: NSWindow?
     private(set) var webView: WKWebView?
     private var pageReady = false
-    private var requestedView: View?
+    private var requestedView: (view: View, live: () -> Bool)?
     private var renderedView: (view: View, revision: Int)?
     private var showRevision = 0
 
@@ -35,23 +35,24 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
 
     func showSettings() {
         showRevision += 1
-        requestedView = .settings
+        requestedView = (.settings, { true })
         show()
         deliverViewRequest()
     }
 
-    func showVerified(_ view: View) async -> NodeResult {
-        guard !Task.isCancelled else { return .failed("This request was stopped.") }
+    func showVerified(_ view: View, live: @escaping () -> Bool) async -> NodeResult {
+        guard live(), !Task.isCancelled else { return .failed("This request was stopped.") }
         showRevision += 1
         let revision = showRevision
         defer { if showRevision == revision { requestedView = nil } }
-        requestedView = view
+        requestedView = (view, live)
         show()
         guard let target = window else { return .failed("I couldn't open Remy's window.") }
         deliverViewRequest()
         let deadline = ContinuousClock.now + .seconds(4)
         while ContinuousClock.now < deadline {
-            guard !Task.isCancelled, window === target, showRevision == revision else {
+            guard live(), !Task.isCancelled else { return .failed("This request was stopped.") }
+            guard window === target, showRevision == revision else {
                 return .failed("I couldn't finish opening Remy \(view.title); its window was closed or the request changed.")
             }
             if renderedView?.view == view, renderedView?.revision == revision,
@@ -67,8 +68,9 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     }
 
     private func deliverViewRequest() {
-        guard let view = requestedView, pageReady, let webView else { return }
+        guard let (view, live) = requestedView, pageReady, let webView else { return }
         requestedView = nil
+        guard live() else { return }
         webView.evaluateJavaScript("""
             window.dispatchEvent(new CustomEvent("remy:navigate", {detail: {type: "navigate", view: "\(view.rawValue)", revision: \(showRevision)}}))
             """)

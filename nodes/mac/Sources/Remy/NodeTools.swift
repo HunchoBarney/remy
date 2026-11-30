@@ -68,7 +68,7 @@ final class NodeTools {
     let consent: LocalConsent
     /// This run stopped on a question to the person, so the run that carries his yes takes its window reads (`handOff`).
     private(set) var asked = false
-    var showRemyView: ((HomeWindow.View) async -> NodeResult)?
+    var showRemyView: ((HomeWindow.View, @escaping () -> Bool) async -> NodeResult)?
 
     init(run: AgentRun? = nil, consent: LocalConsent = .shared) {
         self.run = run
@@ -176,7 +176,7 @@ final class NodeTools {
             case "remy_show_view":
                 guard let view = args["view"]?.string.flatMap(HomeWindow.View.init(rawValue:)) else { return .failed("Choose Remy Home, Settings, Chat, or Activity.") }
                 guard let showRemyView else { return .failed("Remy's window isn't available here.") }
-                return await showRemyView(view)
+                return await showRemyView(view) { [weak self] in self?.finished == false }
             case "open_url":
                 return try await openURL(args["url"]?.string ?? "", app: args["app"]?.string, background: args["background"]?.bool ?? false, newTab: args["new_tab"]?.bool ?? false,
                                          approval: approval)
