@@ -20,7 +20,7 @@ import { OwnerPasskeys } from "./passkeys.ts";
 import { retryWindow } from "./account-state.ts";
 import { fencePCJoins, freshInstall, installRecord, sweepPCJoins, type PCJoinDeps } from "./pc-join-api.ts";
 import { PC_JOIN_ID, PCJoins } from "./pc-joins.ts";
-import { admin, type AdminVia, api, type ApiDeps, dropApprovals, finishSignOut, pcJoinGrant, relinkOpen, repairInviteDemotions } from "./api.ts";
+import { admin, type AdminVia, api, type ApiDeps, dropApprovals, finishSignOut, pcJoinGrant, relinkOpen, repairInviteDemotions, revokeAll } from "./api.ts";
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
@@ -595,8 +595,17 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** Takes an install out of `home` from another of its devices: revoked at jarvis-keys first, then unbound, and its keys forgotten. */
-  async deviceRemove(home: string, install: string): Promise<"removed" | "not_found" | "unavailable"> {
+  async deviceRemove(home: string, install: string, adminRemoval = false): Promise<"removed" | "not_found" | "unavailable"> {
     const pending = this.accounts.deviceRemovalPending(install);
+    if (this.env.PC_SIGN_IN !== "on" && !pending && !this.pcJoins.pending().some((ticket) => ticket.issuer === install && ticket.authorization)) {
+      if (this.accounts.home(install) !== home) return "not_found";
+      if (await revokeAll(this.env.KEYS_ADMIN, [install])) return "unavailable";
+      this.accounts.unbind(install);
+      this.devices.forget([install]);
+      if (adminRemoval) await dropApprovals(this.deps(), [install]);
+      else this.approvals.forget([install]);
+      return "removed";
+    }
     if (!this.accounts.startDeviceRemoval(install, home)) return "not_found";
     return await this.removeDevice(home, install, !pending) ? "removed" : "unavailable";
   }
@@ -797,7 +806,7 @@ export class Directory extends DurableObject<Env> {
       signOut: async (home) => { await this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(); },
       added: (home, install, kind) => this.env.HOME.get(this.env.HOME.idFromName(home)).deviceAdded(install, kind),
       reverify: (home, install, retired) => this.env.HOME.get(this.env.HOME.idFromName(home)).reverify(install, retired),
-      removeInstall: (home, install) => this.deviceRemove(home, install),
+      removeInstall: (home, install) => this.deviceRemove(home, install, true),
       installSignedOut: (home, install) => this.env.HOME.get(this.env.HOME.idFromName(home)).installSignedOut(install),
       retrySignOuts: () => this.scheduleDirectoryAlarm(SIGN_OUT_RETRY_MS),
       links: this.links,
