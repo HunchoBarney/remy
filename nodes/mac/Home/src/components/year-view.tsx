@@ -311,7 +311,7 @@ export function YearView({ onDayClick, className }: YearViewProps) {
   return (
     <div
       className={cn(
-        "@container/year relative flex h-full flex-col overflow-hidden bg-background",
+        "@container/year relative flex h-full flex-col overflow-hidden",
         className,
       )}
       aria-busy={loading || undefined}

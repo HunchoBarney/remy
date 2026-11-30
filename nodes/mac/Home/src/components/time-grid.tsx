@@ -813,7 +813,7 @@ export function TimeGrid({
             }}
             className="overflow-hidden"
           >
-            <div className="flex bg-background">
+            <div className="flex">
               {/* Time zone labels, one per time axis column - rendered outside scroll container */}
               {[...extraColumns, mainColumn].map((column, index) => (
                 <TimeZoneAxisLabel

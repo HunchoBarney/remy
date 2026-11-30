@@ -23,6 +23,7 @@ import { FeedbackDialog } from "@/components/feedback"
 import { DetailHost } from "@/components/details"
 import { PlanEvents } from "@/components/plan-sheet"
 import { HomeDither } from "@/components/home-dither"
+import { useDither } from "@/lib/dither"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 
@@ -115,10 +116,8 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
       animate={{ width: collapsed ? RAIL : WIDE }}
       transition={{ ...m.width, delay: collapsed && m.hide.duration ? 0.06 : 0 }}
       data-collapsed={collapsed || undefined}
-      data-band={view === "home" || undefined}
-      className="material relative flex shrink-0 flex-col overflow-hidden border-r border-sidebar-border bg-sidebar/85 backdrop-blur-2xl"
+      className="relative flex shrink-0 flex-col overflow-hidden"
     >
-      {view === "home" && <span aria-hidden className="absolute inset-0 -z-20 bg-sidebar" />}
       <div className="h-[52px] shrink-0" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })} />
       <div className="flex items-center gap-2 pt-1 pb-4 pl-[15px]">
         <RemyMark size={26} className="shrink-0" />
@@ -179,6 +178,7 @@ export function Shell({ native }: { native: boolean }) {
   const [query, setQuery] = useState("")
   const sidebar = useSidebar()
   const m = useMotions(Boolean(useReducedMotionConfig()))
+  const dither = useDither()
 
   useLayoutEffect(() => {
     if (!native) return
@@ -224,7 +224,7 @@ export function Shell({ native }: { native: boolean }) {
 
   return (
     <div ref={setRoot} className="relative isolate flex h-full min-h-0 bg-background text-foreground">
-      {(view === "home" || view === "devices" || view === "settings") && <HomeDither calm={view === "settings"} />}
+      {dither && <HomeDither />}
       <Sidebar view={view} go={setView} openApps={() => openSettings("apps")} native={native} collapsed={sidebar.collapsed} />
       {!native && (
         <span className="pointer-events-none absolute top-5 left-4 z-20 flex gap-2" aria-hidden>

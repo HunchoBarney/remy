@@ -21,6 +21,8 @@ Rules the owner set. Each one quotes him. Read this before you change any visibl
 
 ## Layout
 
+- **Every page and every sheet sits on Home's dither, drawn once for the whole window.** One band across the top of the window runs behind the sidebar and every pane, so nothing breaks or shifts at a pane's edge. Panes have no fill and no line at their edge; spacing separates them. Sheets and cards that open over the window carry a still of the band. Settings → General → Appearance → Dither background turns it off everywhere, leaving the plain light or dark surface.
+- Why (owner, 2026-11-30, on the prototype): "everything should like the home screen, with the dither effect, also make it so you can turn it off in the settings it turns into normal dark/light mode, also this line is super bad it feel seemless".
 - **Home keeps the OG layout and its dither.** New surfaces never restyle, declutter or reorder Home on the owner's behalf. No "one item at a time", no "1 of N".
 - **Devices get their own tab.** The sidebar's Devices tab, after Chat, lists the Mac, PC, iPhone and TV, each drawn as its own device shape, with a status line and a detail beside it (Playing, Working on, Recently, then Remove…). Settings links there and keeps no device list of its own. Whatever the detail opens, such as TV setup, still opens as the centred card.
 - **Home is never a generic dashboard.** No card grids, no tiles of stats and no per-device widgets on Home. Device state lives in the Devices tab.

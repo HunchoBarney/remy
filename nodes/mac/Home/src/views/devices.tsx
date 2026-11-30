@@ -279,7 +279,7 @@ export function DevicesView() {
   const canAdd = features.includes("devices.link") && !offline
   return (
     <div className="grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] @[760px]/view:grid-cols-[292px_minmax(0,1fr)]">
-      <aside className="flex min-h-0 flex-col border-r px-3 pt-1 pb-4">
+      <aside className="flex min-h-0 flex-col px-3 pt-1 pb-4">
         <p className="mb-2 h-5 px-2 text-small text-muted-foreground tabular">{!seen || offline ? "" : online + " of " + seen.length + " online"}</p>
         <nav aria-label="Your devices" className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
           {!seen ? [0, 1, 2].map((i) => <Skeleton key={i} className="h-[52px] rounded-[12px]" />) : entries.map((e) => <Item key={e.id} e={e} active={!adding && e.id === current?.id} onSelect={() => { setAdding(false); setChosen(e.id) }} />)}
