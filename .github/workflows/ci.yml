@@ -33,8 +33,12 @@ jobs:
       admin: ${{ steps.filter.outputs.admin }}
       home: ${{ steps.filter.outputs.home }}
       jarvis-keys: ${{ steps.filter.outputs.jarvis-keys }}
+      release-version: ${{ steps.filter.outputs.release-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
       - id: filter
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
@@ -51,6 +55,35 @@ jobs:
             jarvis-keys:
               - 'jarvis-keys/**'
               - '.github/workflows/ci.yml'
+            release-version:
+              - 'nodes/mac/Info.plist'
+              - 'nodes/mac/CHANGELOG.md'
+              - 'nodes/mac/Makefile'
+              - 'nodes/windows/pyproject.toml'
+              - 'nodes/windows/CHANGELOG.md'
+              - 'nodes/windows/packaging/build.ps1'
+              - 'nodes/windows/tests/test_release_build.py'
+              - 'scripts/ci/*release-version.py'
+              - '.github/workflows/ci.yml'
+
+  release-version:
+    name: release-version
+    needs: changes
+    if: needs.changes.outputs.release-version == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, remy-pc]
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: py -3.13 -I -B scripts/ci/test-release-version.py -v
+      - run: py -3.13 -I -B scripts/ci/check-release-version.py pr "$env:PR_BASE"
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
 
   brain:
     name: brain

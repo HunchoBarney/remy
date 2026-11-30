@@ -43,34 +43,8 @@ $Tag = "win-v$Version"
 $TagRef = "refs/tags/$Tag"
 
 if ($Channel -eq "beta") {
-    if (Run git @("-C", $Root, "status", "--porcelain", "--untracked-files=all")) {
-        throw "A Windows release build requires a clean Git worktree. Commit or remove the changes, or use -Channel dev for local testing."
-    }
-    $Changelog = Join-Path $Root "CHANGELOG.md"
-    $Heading = '^## ' + [regex]::Escape($Version) + ' - \d{4}-\d{2}-\d{2}$'
-    if (-not (Test-Path -LiteralPath $Changelog -PathType Leaf) -or
-        -not (Select-String -LiteralPath $Changelog -Pattern $Heading -Quiet)) {
-        throw "CHANGELOG.md needs a release entry for ${Version}: ## $Version - YYYY-MM-DD."
-    }
-
-    git -C $Root show-ref --verify --quiet $TagRef
-    if ($LASTEXITCODE -eq 0) {
-        $LocalCommit = Run git @("-C", $Root, "rev-parse", "$TagRef^{commit}")
-        if ($LocalCommit -ne $Commit) { throw "Local tag $Tag already points to $LocalCommit, not $Commit. Use a new Windows version." }
-    } elseif ($LASTEXITCODE -ne 1) {
-        throw "Couldn't check local tag $Tag."
-    }
-
-    $RemoteTags = @{}
-    foreach ($Line in (Run git @("-C", $Root, "ls-remote", "--tags", "origin", $TagRef, "$TagRef^{}"))) {
-        $Hash, $Ref = $Line -split "`t", 2
-        $RemoteTags[$Ref] = $Hash
-    }
-    if ($RemoteTags.ContainsKey($TagRef)) {
-        $RemoteCommit = $RemoteTags["$TagRef^{}"]
-        if (-not $RemoteCommit) { $RemoteCommit = $RemoteTags[$TagRef] }
-        if ($RemoteCommit -ne $Commit) { throw "Origin tag $Tag already points to $RemoteCommit, not $Commit. Use a new Windows version." }
-    }
+    Run uv @("run", "--no-project", "--python", ">=3.12,<3.14", "python", "-I", "-B",
+             (Join-Path $Root "../../scripts/ci/check-release-version.py"), "release", "win")
 }
 
 Step "Remy for Windows $Version ($Channel, $Commit)"
@@ -209,7 +183,7 @@ Write-Host "Size:      $($item.Length) bytes"
 Write-Host "Minimum:   Windows 10 version 2004 (build 19041), 64-bit"
 if ($Channel -eq "beta") {
     Write-Host ""
-    Write-Host "If not already tagged, run:"
+    Write-Host "Tag this build before sharing it:"
     Write-Host "  git tag -a $Tag $Commit -m `"Remy for Windows $Version`""
     Write-Host "  git push origin $TagRef"
 }
