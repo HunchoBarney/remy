@@ -1,0 +1,15 @@
+# A comment may mention Path.home() and a user's log path.
+with tempfile.TemporaryDirectory() as directory:
+    load_model(directory)
+    model.fetch(directory=directory)
+logs.setup(to_file=False)
+logs.setup(directory=directory)
+run_node("fixture", "fixture", voice=True, model_directory=directory)
+example = "Path.home() is not evaluated here"
+model.fetch(download=lambda url, headers=None: b"fixture", directory=directory)
+model.fetch(directory=directory, download=lambda url, headers=None: b"fixture")
+model.fetch(directory, lambda url, headers=None: b"fixture")
+load_model("test-model")
+inert = f"{{Path.home()}} {price:Path.home()}"
+rendered = f"""{render("Path.home()") # os.getenv("HOME")
+}"""

@@ -1,5 +1,6 @@
 import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
+import { mockMailOffers } from "./mock-mail"
 import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
 
 export type MockMode = "live" | "empty" | "loading" | "offline"
@@ -468,6 +469,8 @@ export class MockBrain implements Bridge {
   }
   private pendingBoot: Outbound[] = []
   mode: MockMode = "live"
+  private mailScene = false
+  private travelProfileAsked = false
   private paused = false
   private used = 0
   failWrites = false
@@ -530,10 +533,12 @@ export class MockBrain implements Bridge {
     this.timers.add(timer)
   }
 
-  setMode(mode: MockMode) {
+  setMode(mode: MockMode, mailScene = "") {
     this.timers.forEach(clearTimeout)
     this.timers.clear()
     this.mode = mode
+    this.mailScene = Boolean(mailScene)
+    this.travelProfileAsked = false
     this.data = seed(clock())
     this.calendarDelete = undefined
     this.devices = homeDevices()
@@ -543,6 +548,9 @@ export class MockBrain implements Bridge {
       this.states = { mac: { ...this.states.mac, playing: undefined } }
       this.data.settings = { ...this.data.settings, tv: { on: false }, login: "approval", apps: this.data.settings.apps.map((a) => ({ ...a, granted: a.app === "Microphone" || a.app === "Accessibility" })) }
       this.data = { ...this.data, facts: [], older: [], turns: [], agenda: [], activity: [], runs: [], confirms: [], suggestions: [], quick: [], apps: [], feed: [], calendars: this.data.calendars.filter((c) => c.source === "remy"), events: [], lists: this.data.lists.filter((l) => l.source === "remy").map((l) => ({ ...l, default: true })), tasks: [] }
+    }
+    if (mailScene) {
+      this.data = { ...this.data, turns: [], older: [], runs: [], confirms: [], feed: [], suggestions: mockMailOffers(mailScene, clock()) }
     }
     this.usage = mode === "empty" ? null : planUsage(45)
     this.learning = true
@@ -680,6 +688,35 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "suggestions", id: message.id, suggestions: d.suggestions, used: this.used }, 900)
       case "suggestion.act": {
         const s = d.suggestions.find((x) => x.id === message.suggestion)
+        if (message.action === "accept" && s?.mail_actions) {
+          const offered = s.mail_actions.find(({ kind }) => kind === message.mail_action)
+          if (!offered) return this.emit({ type: "error", id: message.id, error: "That action isn’t offered." })
+          if (offered.kind === "travel_profile" && this.travelProfileAsked) {
+            return this.emit({ type: "suggestions", id: message.id, suggestions: d.suggestions, used: this.used }, 160)
+          }
+          if (offered.kind === "travel_profile") this.travelProfileAsked = true
+          const at = clock()
+          this.emit({ type: "turn", turn: { id: message.id, conversation: "c-live", at, who: "you", via: "typed", text: offered.label } }, 60)
+          if (offered.kind === "calendar" || offered.kind === "reminder" || offered.kind === "check_in_reminder") {
+            const prompt = offered.kind === "check_in_reminder" ? "Remind you when online check-in opens Dec 10 at 9:10 am Pacific?"
+              : offered.kind === "reminder" ? "Set a reminder for the internet bill due Dec 17?"
+              : s.id === "mail-preview-invite" ? "Add the winter studio open house to Calendar for Dec 12, 5–7 pm?"
+              : "Add the Dec 11 outbound and Dec 14 return flights to Calendar?"
+            const confirm: Confirm = { id: `mail-preview-${message.id}`, prompt, app: offered.kind === "calendar" ? "Calendar" : "Reminders", kind: "other", expires_at: at + 5 * MIN }
+            d.confirms.push(confirm)
+            this.emit({ type: "confirm", ...confirm }, 420)
+          } else {
+            const text = {
+              rsvp: "Would you like to accept, decline, or say maybe to the winter studio open house?",
+              tracking: "Parcel reference: EXAMPLE-814. Expected arrival: Dec 4 by 8 pm.",
+              availability: "You have 30 minutes free Monday at 2 pm or Thursday at 10:30 am Pacific.",
+              draft_reply: "Draft preview: Hi Avery, does Thursday at 10:30 am Pacific work for a 30-minute cover review?",
+              travel_profile: "Which country issued the passport you’ll travel on? Just the country.",
+            }[offered.kind]
+            this.emit({ type: "turn", turn: { id: `${message.id}:remy`, conversation: "c-live", at: at + 420, who: "remy", text } }, 420)
+          }
+          return this.emit({ type: "suggestions", id: message.id, suggestions: d.suggestions, used: this.used }, 160)
+        }
         d.suggestions = d.suggestions.filter((x) => x.id !== message.suggestion)
         if (s && message.action === "accept" && s.offer) this.answer(message.id, s.offer.request, "typed")
         if (s?.rule && message.action === "never") d.proactive = { ...d.proactive, muted: [...d.proactive.muted, s.rule] }
@@ -933,7 +970,7 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "apps", id: message.id, apps: d.apps }, 200)
       case "feed.get":
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Can't check your apps while Remy is offline." }, 400)
-        return this.emit({ type: "feed", id: message.id, items: this.feedItems(), partial: this.mode === "live" ? d.apps.filter((a) => a.status === "connected" && !d.feed.some((f) => f.app === a.slug)).slice(0, 1).map((a) => a.slug) : undefined }, 700)
+        return this.emit({ type: "feed", id: message.id, items: this.feedItems(), partial: this.mode === "live" && !this.mailScene ? d.apps.filter((a) => a.status === "connected" && !d.feed.some((f) => f.app === a.slug)).slice(0, 1).map((a) => a.slug) : undefined }, 700)
       case "feed.act": {
         const item = d.feed.find((f) => f.id === message.item)
         if (message.action === "done" || message.action === "snooze") this.hidden.add(message.item)
@@ -988,6 +1025,7 @@ export class MockBrain implements Bridge {
         const event = this.calendarDelete?.confirm === message.id ? this.calendarDelete.event : undefined
         if (event && (!confirm || confirm.expires_at <= clock())) return this.clearConfirm(message.id, "expired")
         this.clearConfirm(message.id, message.yes ? "yes" : "no")
+        if (message.id.startsWith("mail-preview-")) return
         if (event) {
           if (message.yes) {
             d.events = d.events.filter((e) => e.id !== event.id || e.calendar !== event.calendar)
@@ -1144,6 +1182,10 @@ export class MockBrain implements Bridge {
       reply = { ...reply, text: "Playing Focus on Spotify.", actions: [{ tool: "spotify.play", app: "Spotify", summary: "Played Focus" }] }
     } else if (lower.includes("brief me")) {
       reply = { ...reply, text: "Design review in a few minutes, lunch with Jordan, then dinner with Maya at Nopa. Priya needs the onboarding copy reviewed before 4, and rain starts mid-afternoon." }
+    } else if (lower.includes("attention in my inbox")) {
+      reply = { ...reply, text: this.mailScene
+        ? this.data.suggestions.slice(0, 3).map((s) => s.detail ?? s.title).join("\n") || "Nothing needs your attention."
+        : "Alex is waiting to hear if 3 pm Friday works. Dana needs the lease renewal signed by Monday." }
     } else if (lower.includes("draft replies")) {
       reply = { ...reply, text: "Drafting replies now. Each one waits for your yes under Needs you." }
     } else if (lower.includes("tidy")) {

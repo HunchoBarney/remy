@@ -40,7 +40,7 @@ export interface Message { from: Person; at: number; text: string; app: string; 
 export interface Related { kind: "thread" | "event" | "task" | "pr"; app: string; title: string; at?: number; meta?: string; url?: string }
 export interface Draft { app: string; to: Person[]; subject?: string; text: string }
 export type FeedKind = "reply" | "mention" | "review" | "assigned" | "due" | "invite" | "waiting" | "promised"
-export interface FeedItem { id: string; app: string; kind: FeedKind; from?: Person & { id?: string }; title: string; snippet?: string; at: number; due_at?: number; url?: string; why?: string; draft?: string; maybe_sent?: boolean; sent_at?: number; rank?: number; chip?: string; bundle?: boolean; thread?: Message[]; files?: FileRef[]; history?: Related[] }
+export interface FeedItem { id: string; app: string; kind: FeedKind; from?: Person & { id?: string }; title: string; snippet?: string; at: number; due_at?: number; url?: string; why?: string; draft?: string; reply_expected?: boolean | null; maybe_sent?: boolean; sent_at?: number; rank?: number; chip?: string; bundle?: boolean; thread?: Message[]; files?: FileRef[]; history?: Related[] }
 export interface Place { city: string; region?: string; country: string; lat: number; lon: number; tz?: string; source?: "mac" | "ip" | "set" }
 export interface Fact { id: string; kind: FactKind; text: string; at: number; source: "saved" | "learned" }
 export interface Confirm { id: string; prompt: string; app?: string; kind: ConfirmKind; expires_at: number }
@@ -49,7 +49,8 @@ export interface Run { id: string; title: string; label?: string; slot?: number;
 export interface AgendaItem { id: string; at: number; end?: number; title: string; kind: "event" | "reminder"; calendar?: string; place?: string; link?: string }
 export interface ActivityItem { id: string; at: number; app: string; text: string; undoable: boolean; undone?: boolean; afterYes?: boolean; proof?: { label: string; url: string }; verified?: boolean }
 export type SuggestionKind = "nudge" | "follow_up" | "offer" | "brief"
-export interface Suggestion { id: string; kind: SuggestionKind; title: string; detail?: string; detail_sources?: Source[]; why?: string; at: number; expires_at?: number; offer?: { label: string; request: string }; items?: { app: string; title: string; why: string; url?: string; due_at?: number }[]; rule?: { id: string; label: string }; source?: Message[]; files?: FileRef[]; draft?: Draft; related?: Related[]; event?: string; place?: { name: string; lat: number; lon: number }; catchup?: true }
+export type MailActionKind = "calendar" | "rsvp" | "reminder" | "tracking" | "availability" | "draft_reply" | "check_in_reminder" | "travel_profile"
+export interface Suggestion { id: string; kind: SuggestionKind; title: string; detail?: string; detail_sources?: Source[]; why?: string; at: number; expires_at?: number; offer?: { label: string; request: string }; mail_actions?: { kind: MailActionKind; label: string }[]; mail_checklist?: string[]; mail_facts?: { text: string; sources: Pick<Source, "url">[] }[]; items?: { app: string; title: string; why: string; url?: string; due_at?: number }[]; rule?: { id: string; label: string }; source?: Message[]; files?: FileRef[]; draft?: Draft; related?: Related[]; event?: string; place?: { name: string; lat: number; lon: number }; catchup?: true }
 /** One thing he owes from a catch-up, with what finishes it: a task by its deadline, a reply, or moving his own event to a free slot. */
 export interface CatchupRow { item: string; who: string; ask: string; due_at?: number; due_all_day?: boolean; move?: { event: CalEvent; slots: number[] }; message: Message }
 export interface Catchup { summary: string; rows: CatchupRow[] }
@@ -179,7 +180,7 @@ export type BrainOut =
   | { type: "feed.get"; id: string; kinds?: FeedKind[] }
   | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe" }
   | { type: "feed.send"; id: string; replies: { item: string; text: string }[] }
-  | { type: "feed.draft"; id: string; items: string[] }
+  | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.mutes"; id: string }
   | { type: "feed.unmute"; id: string; app: string; sender: string }
   | { type: "calendar.get"; id: string; from: number; to: number }
@@ -201,7 +202,7 @@ export type BrainOut =
   | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
   | { type: "weather.get"; id: string }
-  | { type: "suggestion.act"; id: string; suggestion: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number; draft?: string }
+  | { type: "suggestion.act"; id: string; suggestion: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number; draft?: string; mail_action?: MailActionKind }
   | { type: "suggestions.settings"; id: string; on?: boolean; brief_at?: string; kinds?: Partial<Record<SuggestionKind, boolean>>; unmute?: string }
   | { type: "memory.list"; id: string; query?: string; limit?: number }
   | { type: "memory.update"; id: string; fact: string; text: string }

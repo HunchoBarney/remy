@@ -222,7 +222,7 @@ function Starters({ go }: { go: (view: View) => void }) {
   if (paused || !loaded.node || turns.length) return null
   const has = (slug: string) => apps.some((a) => a.slug === slug && a.status === "connected")
   const asks = [
-    has("gmail") && "Draft replies to my unread email",
+    has("gmail") && "What needs my attention in my inbox?",
     has("slack") && "What did I miss in Slack today?",
     "What's due this week?",
     "Remind me to call Mom at 6 tonight",
@@ -264,7 +264,7 @@ export function Home({ go }: { go: (view: View) => void }) {
         <div className="mt-5 -mx-3 space-y-4">
           <Working live={d.live} />
           {d.needsConnect ? <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div> : <NeedsYou cards limit={5} onSeeAll={() => go("inbox")} />}
-          <Proactive cards limit={3} />
+          <Proactive cards limit={3} onChat={() => go("chat")} />
         </div>
       </div>
     </div>

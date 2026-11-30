@@ -4,15 +4,16 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Switch } from "@/components/ui/switch"
 import { Button } from "@/components/ui/button"
 import type { MockBrain, MockMode } from "@/bridge/mock"
+import { mailScenes } from "@/bridge/mock-mail"
 import { setDither, useDither } from "@/lib/dither"
 
-export function PreviewBar({ mock, mode, setMode, reduce, setReduce, hour, setHour }: { mock: MockBrain; mode: MockMode; setMode: (mode: MockMode) => void; reduce: boolean; setReduce: (on: boolean) => void; hour: string; setHour: (hour: string) => void }) {
+export function PreviewBar({ mock, mode, setMode, reduce, setReduce, hour, setHour, mail, setMail }: { mock: MockBrain; mode: MockMode; setMode: (mode: MockMode) => void; reduce: boolean; setReduce: (on: boolean) => void; hour: string; setHour: (hour: string) => void; mail: string; setMail: (scene: string) => void }) {
   const { resolvedTheme, setTheme } = useTheme()
   const [fail, setFail] = useState(false)
   const dither = useDither()
   return (
     <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-x-4 gap-y-2 rounded-2xl border bg-background/80 px-3 py-2 text-[12px] shadow-lg backdrop-blur-xl" role="toolbar" aria-label="Prototype controls">
-      <span className="font-medium text-muted-foreground">Prototype</span>
+      <span className="font-medium text-muted-foreground">{mail ? "Synthetic mail preview" : "Prototype"}</span>
       <ToggleGroup type="single" size="sm" variant="outline" spacing={0} value={resolvedTheme ?? "light"} onValueChange={(v) => v && setTheme(v)} aria-label="Appearance">
         <ToggleGroupItem value="light" className="px-2.5 text-[12px]">Light</ToggleGroupItem>
         <ToggleGroupItem value="dark" className="px-2.5 text-[12px]">Dark</ToggleGroupItem>
@@ -30,6 +31,13 @@ export function PreviewBar({ mock, mode, setMode, reduce, setReduce, hour, setHo
       <label className="flex items-center gap-1.5"><Switch size="sm" checked={fail} onCheckedChange={(on) => { setFail(on); mock.failWrites = on }} /> Write errors</label>
       <label className="flex items-center gap-1.5"><Switch size="sm" checked={dither} onCheckedChange={setDither} /> Dither</label>
       <label className="flex items-center gap-1.5"><Switch size="sm" checked={reduce} onCheckedChange={setReduce} /> Reduce motion</label>
+      <label className="flex items-center gap-1.5">
+        Mail scene
+        <select className="h-6 rounded-md border bg-background px-1.5" value={mail} onChange={(e) => setMail(e.target.value)}>
+          <option value="">Typical day</option>
+          {mailScenes.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select>
+      </label>
       <span className="flex gap-1">
         <Button size="xs" variant="secondary" className="rounded-full" onClick={() => mock.heyRemy()}>Say “Hey Remy”</Button>
         <Button size="xs" variant="secondary" className="rounded-full" onClick={() => mock.newConfirm()}>Ask for a yes</Button>

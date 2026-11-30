@@ -1,14 +1,16 @@
 import { useEffect, useState } from "react"
-import { ArrowUpRight, Car, Check, Circle, MoreHorizontal, PenLine, TriangleAlert, Video } from "lucide-react"
+import { ArrowUpRight, Car, Check, Circle, Mail, MoreHorizontal, PenLine, TriangleAlert, Video } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { CalEvent, Errand, FeedItem, Suggestion, Task, TaskRef } from "@/bridge/types"
+import { isNative } from "@/bridge/native"
 import { clock as timeOf, dayLabel, taskDeadline, until } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { href } from "@/lib/calendar-adapt"
 import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
+import { mailSourceLinks } from "@/lib/mail-sources"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
@@ -79,11 +81,12 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
   const { apps, errors, features, writing, replyEdits } = useRemyState()
   const app = apps.find((a) => a.slug === item.app)
   const replyable = item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised"
-  const text = replyEdits[item.id] ?? item.draft ?? ""
+  const replyExpected = item.reply_expected !== false
+  const text = replyEdits[item.id] ?? (replyExpected ? item.draft : undefined) ?? ""
   const target = `feed-${item.id}`
   const draftTarget = `draft-${item.id}`
   const sending = writing[target]
-  const drafting = writing[draftTarget]
+  const drafting = replyExpected && writing[draftTarget]
   useEffect(() => {
     if (open && features.includes("feed.detail") && !item.thread) client.send({ type: "feed.detail", item: item.id })
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -99,7 +102,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
   const send = async () => {
     await client.sendReplies([{ item: item.id, text: text.trim() }], target)
   }
-  const draft = () => client.write({ type: "feed.draft", items: [item.id] }, draftTarget, "feed")
+  const draft = () => client.write({ type: "feed.draft", items: [item.id], explicit: true }, draftTarget, "feed")
   const messages = item.thread ?? (item.from ? [{ from: item.from, at: item.at, text: item.snippet ?? item.title, app: item.app }] : [])
   const openApp = () => client.send({ type: "open", target: item.url ?? item.app })
   return (
@@ -165,24 +168,27 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
           ) : (
             <DraftBox draft={{ app: item.app, to: item.from ? [item.from] : [], text }} text={text} onText={(next) => client.setReplyDraft(item.id, next)} maybeSent={item.maybe_sent} placeholder="Reply" caret={caret} />
           )}
-          {!drafting && !item.draft && replyEdits[item.id] === undefined && !item.maybe_sent && (
+          {replyExpected && !drafting && !item.draft && replyEdits[item.id] === undefined && !item.maybe_sent && (
             <Button size="xs" variant="ghost" className="absolute top-1.5 right-1.5 rounded-full text-muted-foreground" disabled={sending} onClick={draft}>
               <PenLine /> Draft
             </Button>
           )}
         </div>
       )}
-      <InlineError message={errors[target] ?? errors[draftTarget]} onDismiss={() => { client.clearError(target); client.clearError(draftTarget) }} />
+      <InlineError message={errors[target] ?? (replyExpected ? errors[draftTarget] : undefined)} onDismiss={() => { client.clearError(target); client.clearError(draftTarget) }} />
     </DetailCard>
   )
 }
 
 function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view: View) => void } & CardProps) {
   const client = useClient()
-  const { apps, calendar } = useRemyState()
+  const detail = useDetail()
+  const { apps, calendar, errors, writing } = useRemyState()
   const k = suggestionKinds[s.kind]
   const [text, setText] = useState(s.draft?.text ?? "")
-  const act = (action: "accept" | "dismiss" | "snooze" | "never", until?: number) => { client.send({ type: "suggestion.act", suggestion: s.id, action, until, draft: action === "accept" && s.draft ? text.trim() : undefined }, `suggestion-${s.id}`); close() }
+  const target = `suggestion-${s.id}`
+  const mail = s.mail_actions !== undefined
+  const act = (action: "accept" | "dismiss" | "snooze" | "never", until?: number) => { client.send({ type: "suggestion.act", suggestion: s.id, action, until, draft: action === "accept" && s.draft ? text.trim() : undefined }, target); close() }
   const logo = new Map(apps.map((a) => [a.slug, a.logo]))
   const event = s.event ? calendar?.events.find((e) => e.id === s.event) : undefined
   const evidence = Boolean(s.source?.length || s.draft || event)
@@ -192,12 +198,21 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
       onOpenChange={onOpenChange}
       container={container}
       layoutId={morphId({ kind: "suggestion", id: s.id })}
-      eyebrow={<><span className={cn("size-1.5 rounded-full", k.dot)} />{k.label}{s.expires_at && <><span className="text-faint">·</span><span className="tabular">until {timeOf(s.expires_at)}</span></>}</>}
+      eyebrow={<>{mail ? <><Mail className="size-4 shrink-0" aria-hidden />{appName(s.source?.at(-1)?.app ?? "gmail")}</> : <><span className={cn("size-1.5 rounded-full", k.dot)} />{k.label}</>}{s.expires_at && <><span className="text-faint">·</span><span className="tabular">until {timeOf(s.expires_at)}</span></>}</>}
       title={s.title}
       info={s.why}
       footer={
         <>
-          {s.offer && <Button size="sm" className="rounded-full px-3.5" disabled={Boolean(s.draft) && !text.trim()} onClick={() => { act("accept"); toast(s.offer!.label === "Send" && s.draft ? `Sent to ${s.draft.to.map((p) => p.name).join(", ")}` : s.offer!.label) }}>{s.offer.label}</Button>}
+          {s.mail_actions?.map(({ kind, label }, i) => (
+            <Button key={kind} size="sm" variant={i === 0 ? "default" : "pill"} className="h-auto min-h-7 max-w-full rounded-full px-3.5 py-1 wrap-anywhere whitespace-normal aria-disabled:opacity-50" aria-disabled={Boolean(writing[target])} onClick={async () => {
+              if (writing[target]) return
+              if (await client.acceptMailAction(s.id, kind)) {
+                closeDetail(detail)
+                if (kind === "travel_profile") go("chat")
+              }
+            }}>{label}</Button>
+          ))}
+          {!mail && s.offer && <Button size="sm" className="rounded-full px-3.5" disabled={Boolean(s.draft) && !text.trim()} onClick={() => { act("accept"); toast(s.offer!.label === "Send" && s.draft ? `Sent to ${s.draft.to.map((p) => p.name).join(", ")}` : s.offer!.label) }}>{s.offer.label}</Button>}
           {event && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => openDetail({ kind: "event", id: event.id })}>{event.title} <ArrowUpRight /></Button>}
           {s.kind !== "brief" && !event && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => act("snooze", clock() + 3_600_000)}>In an hour</Button>}
           <More>
@@ -219,11 +234,48 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
       }
     >
       {s.catchup && <CatchUp s={s} />}
-      {!evidence && !s.catchup && s.detail && <p className="text-body text-muted-foreground">{s.detail}</p>}
+      {(mail || !evidence) && !s.catchup && s.detail && <p className={cn("text-body text-muted-foreground", mail && "mb-3 wrap-anywhere text-pretty")}>{s.detail}</p>}
       {!evidence && s.detail && <SourceChips sources={s.detail_sources} className="mt-2" />}
       {event && <EventFacts e={event} />}
-      {s.source?.length && !s.catchup ? <div className={cn(event && "mt-5")}><Conversation messages={s.source} /></div> : null}
-      {s.draft && <div className="mt-5"><DraftBox draft={s.draft} text={text} onText={setText} /></div>}
+      {mail && Boolean(s.mail_facts?.length) && (
+        <Group title="Next steps">
+          <ul className="divide-y overflow-hidden rounded-card border bg-card px-3">
+            {s.mail_facts?.map((fact, i) => {
+              const links = mailSourceLinks(fact.sources)
+              return (
+                <li key={i} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 py-2.5">
+                  <p className="min-w-[min(100%,14rem)] flex-1 wrap-anywhere text-body text-pretty">{fact.text}</p>
+                  {links.length ? (
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                      {links.map(({ href, hostname }) => (
+                        <a key={href} href={href} target={isNative() ? undefined : "_blank"} rel="noopener noreferrer" referrerPolicy="no-referrer" className="inline-flex min-h-6 min-w-0 max-w-full items-center gap-1 rounded-full border bg-muted/55 px-2 py-0.5 text-small font-medium text-foreground hover:bg-muted hover:underline focus-visible:outline-2 focus-visible:outline-ring">
+                          <span className="wrap-anywhere">{hostname}</span><ArrowUpRight className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+                        </a>
+                      ))}
+                    </div>
+                  ) : <span className="text-small text-muted-foreground">No source linked</span>}
+                </li>
+              )
+            })}
+          </ul>
+        </Group>
+      )}
+      {s.source?.length && !s.catchup ? (mail ? (
+        <div className={cn("wrap-anywhere", Boolean(s.mail_facts?.length) && "mt-4")}>
+          <Group title="Original email"><Conversation messages={s.source} /></Group>
+        </div>
+      ) : <div className={cn(event && "mt-5")}><Conversation messages={s.source} /></div>) : null}
+      {mail && s.mail_facts === undefined && Boolean(s.mail_checklist?.length) && (
+        <div className="mt-4">
+          <Group title="Travel checklist">
+            <ul className="list-disc space-y-1 pl-4 text-body text-pretty marker:text-faint">
+              {s.mail_checklist?.map((line, i) => <li key={i}>{line}</li>)}
+            </ul>
+          </Group>
+        </div>
+      )}
+      {mail && <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />}
+      {!mail && s.draft && <div className="mt-5"><DraftBox draft={s.draft} text={text} onText={setText} /></div>}
       {s.items && (
         <ul className="-mx-3 mt-1">
           {s.items.map((i) => (
