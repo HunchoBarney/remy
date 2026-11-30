@@ -172,7 +172,18 @@ final class NodeTools {
             case "switch_desktop": return await Desktops.go(to: args["to"]?.string ?? "next")
             case "mission_control": return args["open"]?.bool == false ? await MissionControl.closeReport() : await MissionControl.open()
             case "window":
-                if run != nil, case .success(let app) = Windows.application(named: args["app"]?.string) { try claim(app.processIdentifier) }
+                let wait = args["wait_for_window"]?.bool == true
+                if args["action"]?.string == "side_by_side" {
+                    return try Windows.sideBySide(left: args["app"]?.string, right: args["other_app"]?.string) { try claim($0) }
+                }
+                if wait, let name = args["app"]?.string, Self.isBrowser(name), let browser = Self.handler(for: "https://example.com") {
+                    args["app"] = .string(browser)
+                }
+                if (run != nil || wait), case .success(let app) = Windows.application(named: args["app"]?.string) {
+                    if wait { try await Windows.waitForWindow(app) }
+                    guard !finished else { throw RunEnded() }
+                    try claim(app.processIdentifier)
+                }
                 return Windows.run(args, onMinimized: onMinimized, confirm: confirm)
             case "system": return SystemControls.run(args, confirm: confirm)
             case _ where ShortcutsTool.names.contains(tool): return await ShortcutsTool.run(tool, args, confirm: confirm)
