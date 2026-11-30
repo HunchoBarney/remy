@@ -1,0 +1,18 @@
+one = Path.home()
+two = os.environ.get("LOCALAPPDATA")
+three = os.path.expanduser(".")
+four = Path(r"C:\Users\example\AppData")
+logs.setup()
+load_model()
+run_node("fixture", "fixture", voice=True)
+model.fetch(download=download)
+model.fetch(download=download, directory=None)
+model.fetch(None, download=download)
+load_model(directory=None)
+model.verify((None))
+interpolation = f"{Path.home()}"
+quoted_key = f"{os.environ["HOME"]}"
+nested_format = f"{price:{Path.home()}}"
+with_path_literal = f"{render('/Users/example/Library')}"
+logs.setup(directory=None)
+run_node("fixture", "fixture", voice=True, model_directory=None)
