@@ -69,6 +69,7 @@ const RESPONSES_FIELDS_ALLOWED = new Set([
  * interpreter, MCP, shell, image generation) are refused.
  */
 const RESPONSES_TOOL_TYPES = new Set(["function", "computer", "web_search"]);
+const RESPONSES_BLOCKED_INPUT_TYPES = new Set(["additional_tools", "tool_search_output", "compaction", "item_reference"]);
 const MAX_RESPONSES_TOOLS = 128;
 const RESPONSES_TOOL_CHOICES = new Set(["auto", "none", "required"]);
 /** With `store: false` forced, reasoning carries over between turns only encrypted. */
@@ -221,6 +222,10 @@ function refusedResponsesField(request: Record<string, unknown>): string | undef
   const field = Object.keys(request).find((name) => !RESPONSES_FIELDS_ALLOWED.has(name));
   if (field) return `\`${field}\` isn't allowed.`;
   if (request.stream !== undefined && request.stream !== false) return "`stream` isn't allowed.";
+  if (Array.isArray(request.input) && request.input.some((item) => RESPONSES_BLOCKED_INPUT_TYPES.has(item?.type)
+    || (typeof item?.id === "string" && item.type === undefined && item.role === undefined))) {
+    return "Declare tools in `tools`. Inline tools, compaction and stored item references aren't allowed.";
+  }
   const offered = (tool: unknown) => typeof (tool as { type?: unknown } | null)?.type === "string"
     && RESPONSES_TOOL_TYPES.has((tool as { type: string }).type);
   const { tools, tool_choice: choice, parallel_tool_calls: parallel, include } = request;

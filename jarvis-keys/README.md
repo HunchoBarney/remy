@@ -360,6 +360,13 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 
 ### Responses reserve
 
+Declare tools in the top-level `tools` list so the gateway can validate
+them and estimate search costs before admission. The gateway rejects
+inline declarations, tool-search outputs, stored item references, and
+[compaction items that can replay tool declarations](https://developers.openai.com/api/docs/guides/compaction#developer-added-tools).
+Clients can still replay encrypted reasoning and declare function tools
+at the top level.
+
 The hold estimates initial input from request bytes and framing, counts
 images by patches and treats files as taking up the entire input window.
 For hosted web search it reserves one initial pass plus one follow-up per

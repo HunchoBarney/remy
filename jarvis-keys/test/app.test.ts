@@ -869,6 +869,23 @@ describe("Responses proxy", () => {
     expect(h.calls[0].body).toEqual({ ...request, service_tier: "default", safety_identifier: hashed(installID) });
   });
 
+  it.each([
+    { type: "additional_tools", role: "developer", tools: [{ type: "function", name: "fixture", parameters: {} }] },
+    { type: "tool_search_output", tools: [{ type: "function", name: "fixture", parameters: {} }] },
+    { type: "compaction", encrypted_content: "opaque-fixture" },
+    { type: "item_reference", id: "item_fixture" },
+    { id: "item_fixture" },
+  ])("rejects input tool declarations and opaque replay before admission (%j)", async (item) => {
+    const h = harness();
+    const { token } = await h.signedIn();
+    const admit = vi.spyOn(h.ledger, "admit");
+    const response = await h.request("/v1/responses", { token, body: { ...sol, input: [item] } });
+    expect(response.status).toBe(400);
+    expect((await body(response)).error.code).toBe("field_not_allowed");
+    expect(admit).not.toHaveBeenCalled();
+    expect(h.calls).toHaveLength(0);
+  });
+
   it("forwards Sol with function and computer tools and encrypted reasoning", async () => {
     const h = harness();
     const { installID, token } = await h.signedIn();
@@ -876,6 +893,7 @@ describe("Responses proxy", () => {
     const request = {
       ...sol,
       input: [
+        { type: "reasoning", id: "rs_fixture", summary: [], encrypted_content: "opaque-fixture" },
         { type: "computer_call_output", call_id: "call_1", output: { type: "computer_screenshot", image_url: "data:image/png;base64,iVBORw0KGgo=" } },
       ],
       tools: [{ type: "computer" }, ...Array.from({ length: 31 }, (_, i) => ({ type: "function", name: `tool_${i}`, parameters: {} }))],
