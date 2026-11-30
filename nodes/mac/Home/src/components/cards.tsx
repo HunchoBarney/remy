@@ -44,15 +44,18 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
   const { resolvedTheme } = useTheme()
   const awake = useAwake()
   const [now, setNow] = useState(currentTime())
-  const [arrived] = useState(currentTime)
+  const [seen, setSeen] = useState<number>()
   useEffect(() => {
     const timer = setInterval(() => setNow(currentTime()), 1000)
     return () => clearInterval(timer)
   }, [])
+  useEffect(() => {
+    if (awake && seen === undefined) setSeen(currentTime())
+  }, [awake, seen])
   const target = `confirm-${confirm.id}`
   const answer = (yes: boolean) => client.send({ type: "confirm.answer", id: confirm.id, yes }, target)
   const late = confirm.expires_at - now < 60_000
-  const beam = awake && (late || now - arrived < LAPS * 3200)
+  const beam = awake && (late || seen === undefined || now - seen < LAPS * 3200)
   return (
     <BorderBeam size="md" colorVariant="sunset" theme={resolvedTheme === "dark" ? "dark" : "light"} strength={0.55} duration={3.2} borderRadius={14} className={beam ? undefined : "beam-rest"}>
       <div className="rounded-[14px] border bg-card p-3">
