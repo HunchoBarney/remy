@@ -421,15 +421,22 @@ export class Home extends DurableObject<Env> {
 
   /**
    * The home's allowance for its model calls, kept by the Directory (src/spend.ts). The owner's is never checked, only
-   * counted. A paid home's request (`task`) also needs a task left once it's about to become one: from its first call
-   * when it was handed to an agent, or at the step that makes it TASK_STEPS long. `task.steps` counts the tool steps
-   * its replies asked for and were let run.
+   * counted. A paid home's request (`task`) also needs a task left once it's about to become one: at its first call
+   * when it was handed to an agent, or at the step that makes it TASK_STEPS long. Once let through as a task it isn't
+   * asked again. `task.steps` counts the tool steps its replies asked for and were let run.
    */
   private budget(home: string | undefined, task?: { steps: number; handoff: boolean }): Budget | undefined {
     if (!home) return undefined;
     const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
+    let admitted = (task?.steps ?? 0) >= TASK_STEPS;
     return {
-      check: async (hold) => (home === OWNER ? undefined : (await directory.spendCheck(home, hold, task?.handoff ?? false)) as SpendRefusal | undefined),
+      check: async (hold) => {
+        if (home === OWNER) return undefined;
+        const asTask = !admitted && (task?.handoff ?? false);
+        const refused = (await directory.spendCheck(home, hold, asTask)) as SpendRefusal | undefined;
+        if (!refused && asTask) admitted = true;
+        return refused;
+      },
       charge: (cents, hold, checkedAt) => {
         const held = home === OWNER ? 0 : hold;
         if (cents || held) this.ctx.waitUntil(directory.spendCharge(home, cents, held, checkedAt));
@@ -437,9 +444,11 @@ export class Home extends DurableObject<Env> {
       ...(task ? {
         step: async (steps: number) => {
           const total = task.steps + steps;
-          const refused = total >= TASK_STEPS ? (await directory.taskCheck(home)) as SpendRefusal | undefined : undefined;
-          if (!refused) task.steps = total;
-          return refused;
+          const refused = !admitted && total >= TASK_STEPS ? (await directory.taskCheck(home)) as SpendRefusal | undefined : undefined;
+          if (refused) return refused;
+          task.steps = total;
+          admitted ||= total >= TASK_STEPS;
+          return undefined;
         },
       } : {}),
     };

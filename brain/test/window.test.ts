@@ -1844,6 +1844,31 @@ test("a paid home counts a request of two or more steps as one task, and stops t
   assert.equal(used(), PLANS.standard.tasks);
 });
 
+test("a paid home's request that became a task keeps running when another request takes the month's last task", async () => {
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  const task = (n: number) => ({ type: "function_call", id: `fc${n}`, call_id: `c${n}`, name: "add_task", arguments: JSON.stringify({ title: `Task ${n}` }), status: "completed" });
+  const said = { type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Added them.", annotations: [] }] };
+  const shared = directory();
+  shared.spend.setPlan(PAID_STANDARD, "standard");
+  for (let n = 1; n < PLANS.standard.tasks; n++) shared.spend.finished(PAID_STANDARD, true);
+  let script: unknown[][] = [];
+  let calls = 0;
+  const KEYS = { fetch: async () => {
+    if (++calls === 3) shared.spend.finished(PAID_STANDARD, true);
+    return Response.json({ id: `r${calls}`, object: "response", status: "completed", output: script.shift() ?? [said], usage });
+  } };
+  const { sent, say, ws } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "gpt-6.2-sol", DIRECTORY: shared });
+  ws.serializeAttachment({ home: PAID_STANDARD });
+  await say({ type: "hello", device: "mac", tools: [] });
+
+  script = [[task(1)], [task(2)], [task(3)], [said]];
+  await say({ type: "request", id: "three", text: "add three tasks", via: "voice" });
+  const reply = sent.find((message) => message.type === "reply" && message.id === "three");
+  assert.deepEqual([reply?.text, reply?.state], ["Added them.", "done"]);
+  assert.equal(calls, 4);
+  assert.equal(shared.spend.planUsage(PAID_STANDARD)!.tasks.used, PLANS.standard.tasks + 1);
+});
+
 test("a paid home's task count carries a run's steps and handoff across its consent question only when the answer approves it", async () => {
   const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
   const task = (n: number) => ({ type: "function_call", id: `fc${n}`, call_id: `c${n}`, name: "add_task", arguments: JSON.stringify({ title: `Task ${n}` }), status: "completed" });
