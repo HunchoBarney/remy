@@ -57,6 +57,8 @@ export async function errand(client: OpenAI, model: string, task: ErrandTask, no
       + "If it's an errand with an official process (a renewal, bill, appointment, application or cancellation), find the official page with web_search and give up to four facts, at most one per label: "
       + "Fee, What you need, Deadline (when it's due or what happens if it's late) and Where (where it's done). Each fact is at most 16 words and its url is the page that states it. "
       + "If it's something to buy, give at most three options, best first, each with its name, its price as the page shows it, why it's a good pick in at most 8 words from what the pages say (\"Cheapest; you crank it by hand\") and the url of that store's page. "
+      + "For each fact, option or form, copy the exact HTTPS URL from this search's results, an opened page, or a web-search citation. "
+      + "Do not use a URL from memory, replace it with a canonical or redirected address, or change its path, trailing slash or query. If the exact page that supports it is missing, open that page with web_search before citing it. Otherwise omit that item. "
       + "Otherwise give no facts and no options, and don't search. Use only what the pages say; never guess a fee, price or date. Keep private details out of searches. "
       + "next is what Remy can do for him now: fill_form when the official page has a form to fill in online (form names it in one or two words, such as \"renewal\", and url is that page), "
       + "save_note to keep options in a note, or none.",

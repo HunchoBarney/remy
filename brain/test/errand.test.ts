@@ -119,6 +119,28 @@ test("KAR-381: a lookup cut short or not in the asked shape throws, so nothing i
   assert.deepEqual((await errand(asked as any, "m", { title: "Call mom" }, NOW, TZ)).facts, [], "a task the web doesn't answer is still an answer");
   assert.equal(asked.last.max_output_tokens, 4000, "the whole output cap, since reasoning counts against it");
 });
+
+test("KAR-381: a passport renewal needs the exact page in the lookup, even when an older address redirects", async () => {
+  const previous = "https://travel.state.gov/content/travel/en/passports/have-passport/renew.html";
+  const returned = "https://travel.state.gov/en/passports/renew-replace/mail.html";
+  const task = { title: "Renew my U.S. passport" };
+  const facts = (url: string) => [
+    { label: "Fee", text: "Include the renewal fee.", url },
+    { label: "What you need", text: "Include your most recent passport.", url },
+    { label: "Where", text: "Mail the renewal application.", url },
+  ];
+  const stale = model({ facts: facts(previous), options: [], next: none }, [returned]);
+  assert.deepEqual((await errand(stale as any, "m", task, NOW, TZ)).facts, []);
+  assert.match(stale.last.instructions, /copy the exact HTTPS URL/);
+  const exact = model({ facts: facts(returned), options: [], next: none }, [returned]);
+  const found = await errand(exact as any, "m", task, NOW, TZ);
+  assert.deepEqual(found.facts.map((fact) => fact.source.url), [returned, returned, returned]);
+  for (const url of [returned + "?edition=another", returned + "/", "https://other.travel.state.gov/en/passports/renew-replace/mail.html"]) {
+    const different = model({ facts: facts(url), options: [], next: none }, [returned]);
+    assert.deepEqual((await errand(different as any, "m", task, NOW, TZ)).facts, []);
+  }
+});
+
 test("KAR-381: lookup logs contain counts but no task, search, URL or provider error text", async (t) => {
   const log = t.mock.method(console, "log", () => {});
   const marker = "private-account-123";
