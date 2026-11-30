@@ -315,8 +315,18 @@ function writesLongCache(request: Record<string, unknown>): boolean {
   return visit(request.input);
 }
 
-const searchesWeb = (request: Record<string, unknown>) =>
-  Array.isArray(request.tools) && request.tools.some((tool) => (tool as { type?: unknown } | null)?.type === "web_search");
+function webSearchContentAllowance(request: Record<string, unknown>): number {
+  if (!Array.isArray(request.tools)) return 0;
+  let allowance = 0;
+  for (const tool of request.tools) {
+    if (tool.type !== "web_search") continue;
+    if (tool.search_context_size === "high" || tool.return_token_budget === "unlimited") {
+      return RESPONSES_BOUNDS.webSearchWindowTokens;
+    }
+    allowance = RESPONSES_BOUNDS.webSearchContentTokens;
+  }
+  return allowance;
+}
 
 /**
  * The HTTP surface. Installs register for an opaque token, then open
@@ -686,6 +696,9 @@ export function createApp(deps: Deps) {
         await next();
       } finally {
         const spentCents = c.get("spentCents");
+        if (route === "responses" && spentCents > reserveCents) {
+          console.warn(JSON.stringify({ event: "responses_reserve_overshoot", reserveCents, spentCents }));
+        }
         const settlement = slot ? { slot: slot.id } : { reservationID: id, spentCents, returnedResponse: c.get("returnedResponse") };
         if (!(await retryBookkeeping(() => deps.settle ? deps.settle(settlement) : ledger.settle(settlement)))) {
           console.warn(JSON.stringify({ event: "reservation_settlement_unresolved", route, reservationID: id, spentCents }));
@@ -823,9 +836,10 @@ export function createApp(deps: Deps) {
    * token the body can be billed for (see `inputTokens`) as a cache write,
    * at the 12-hour rate when the request can write one and the 30-minute
    * rate otherwise (both above the plain input price), the capped
-   * `max_output_tokens`, and with web search, each search's fee, its content
-   * and another pass over the input. The total possible input determines the
-   * context price, then settlement uses OpenAI's reported input and tier.
+   * `max_output_tokens`, and with web search, each allowed search's fee and
+   * a follow-up pass carrying earlier results and up to the output budget.
+   * Each pass selects its own context rate; the shared output budget uses the
+   * highest of those rates. Settlement uses OpenAI's reported input and tier.
    * The hold is never less than RESPONSES_RESERVE_CENTS at its tier multiple.
    * The body and reserve multiplier are kept for the route.
    */
@@ -846,15 +860,25 @@ export function createApp(deps: Deps) {
       ? Math.max(...Object.keys(SERVICE_TIER_MULTIPLIERS).map((tier) => serviceTierMultiplier(tier, reservedAt) ?? 1))
       : serviceTierMultiplier(serviceTier, reservedAt) ?? 1;
     const floor = config.prices.responsesReserveCents * reservedMultiplier;
-    const searches = searchesWeb(request) ? RESPONSES_BOUNDS.webSearchCalls : 0;
+    const searchContent = webSearchContentAllowance(request);
+    const searches = searchContent ? (request.max_tool_calls as number | undefined) ?? RESPONSES_BOUNDS.webSearchCalls : 0;
     const bytes = (await c.req.arrayBuffer()).byteLength;
-    const pass = Math.min(inputTokens(request.input, bytes) + searches * RESPONSES_BOUNDS.webSearchContentTokens,
-      RESPONSES_BOUNDS.maxInputTokens);
-    const billableInput = (searches + 1) * pass;
-    const price = responsesContextPrice(model, config.prices.responses[model], billableInput);
+    const initialInput = inputTokens(request.input, bytes);
+    const output = outputTokens(request);
+    const base = config.prices.responses[model];
+    let inputCost = 0;
+    let outputRate = base.output;
+    for (let pass = 0; pass <= searches; pass++) {
+      const input = pass === 0 ? initialInput
+        : Math.min(initialInput + pass * searchContent + output, RESPONSES_BOUNDS.maxInputTokens);
+      const price = responsesContextPrice(model, base, input);
+      inputCost += input * price.input;
+      outputRate = price.output;
+    }
     const write = CACHE_WRITE_MULTIPLIERS[writesLongCache(request) ? "12h" : "30m"];
-    const worst = reservedMultiplier * (billableInput * price.input * write + outputTokens(request) * price.output) / 1e6
+    const worst = reservedMultiplier * (inputCost * write + output * outputRate) / 1e6
       + searches * config.prices.webSearchCallCents;
+    if (searches) request.max_tool_calls = searches;
     c.set("responses", { request: { ...request, model, service_tier: serviceTier }, reservedMultiplier });
     return { reserveCents: Math.max(floor, worst), comparisonHash: comparisonID === undefined ? undefined : await sha256Hex(comparisonID) };
   };
@@ -865,7 +889,6 @@ export function createApp(deps: Deps) {
     delete request.user;
     request.safety_identifier = await sha256Hex(c.get("installID"));
     request.max_output_tokens = outputTokens(request);
-    if (request.max_tool_calls === undefined && searchesWeb(request)) request.max_tool_calls = RESPONSES_BOUNDS.webSearchCalls;
 
     const reply = await upstream(`${config.openAIBaseURL}/v1/responses`, {
       method: "POST",

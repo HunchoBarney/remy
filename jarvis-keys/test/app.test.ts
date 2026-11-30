@@ -734,20 +734,88 @@ describe("Responses proxy", () => {
     expect(h.local.usage(h.now()).globalCents).toBeCloseTo(multiplier * charge / 1e6, 6);
   });
 
-  it("includes all possible search input in the Sol reservation band without multiplying the search fee", async () => {
-    const h = harness({ INSTALL_DAILY_CENTS: "500", WEB_SEARCH_CALL_CENTS: "2" });
+  it.each([
+    { limit: 1, forwarded: 1, expected: 35.5 },
+    { limit: 2, forwarded: 2, expected: 63.5 },
+    { limit: 3, forwarded: 3, expected: 99 },
+    { limit: undefined, forwarded: 3, expected: 99 },
+  ])("holds $expected cents for a 40 KB Sol search with max_tool_calls=$limit", async ({ limit, forwarded, expected }) => {
+    const h = harness({ INSTALL_DAILY_CENTS: "300" });
     const { token } = await h.signedIn();
-    const request = { ...sol, tools: [{ type: "web_search" }] };
-    const { overheadTokens, webSearchCalls, webSearchContentTokens } = RESPONSES_BOUNDS;
-    const perPass = Buffer.byteLength(JSON.stringify(request)) + overheadTokens + webSearchCalls * webSearchContentTokens;
+    const request = {
+      ...sol, instructions: "", max_output_tokens: 4_000, max_tool_calls: limit,
+      tools: [{ type: "web_search", search_context_size: "low" }],
+    };
+    request.instructions = "x".repeat(40_000 - Buffer.byteLength(JSON.stringify(request)));
     let held = 0;
     h.setReply(() => {
       held = h.local.usage(h.now()).globalCents;
       return Response.json({ output: [{ type: "web_search_call" }], usage: { input_tokens: 1_000, output_tokens: 0 } });
     });
     expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
-    expect(held).toBeCloseTo(((webSearchCalls + 1) * perPass * 500 + 1_000 * 1_500) / 1e6 + webSearchCalls * 2, 6);
-    expect(h.local.usage(h.now()).globalCents).toBeCloseTo(2.2, 6);
+    expect(h.calls[0].body.max_tool_calls).toBe(forwarded);
+    expect(held).toBeCloseTo(expected, 6);
+    expect(h.local.usage(h.now()).globalCents).toBeCloseTo(1.2, 6);
+  });
+
+  it.each([
+    { initial: 238_000, expected: 265 },
+    { initial: 238_001, expected: 405.0015 },
+  ])("prices each search pass with $initial initial input tokens and 34,000 follow-up tokens", async ({ initial, expected }) => {
+    const h = harness({ INSTALL_DAILY_CENTS: "500", WEB_SEARCH_CALL_CENTS: "2" });
+    const { token } = await h.signedIn();
+    const request = {
+      ...sol, instructions: "", max_output_tokens: 4_000, max_tool_calls: 1, service_tier: "fast",
+      tools: [{ type: "web_search" }],
+    };
+    request.instructions = "x".repeat(initial - RESPONSES_BOUNDS.overheadTokens - Buffer.byteLength(JSON.stringify(request)));
+    let held = 0;
+    h.setReply(() => {
+      held = h.local.usage(h.now()).globalCents;
+      return Response.json({ output: [{ type: "web_search_call" }], usage: { input_tokens: 275_000, output_tokens: 1_000 } });
+    });
+    expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
+    expect(held).toBeCloseTo(expected, 6);
+    expect(h.local.usage(h.now()).globalCents).toBe(225);
+  });
+
+  it.each([
+    { tools: [{ type: "web_search", search_context_size: "high" }], initial: 44_000, expected: 56.25 },
+    { tools: [{ type: "web_search", return_token_budget: "unlimited" }], initial: 900_000, expected: 913.5 },
+  ])("reserves wider search budgets without exceeding the model's input window ($initial initial tokens)", async ({ tools, initial, expected }) => {
+    const h = harness({ INSTALL_DAILY_CENTS: "1000", GLOBAL_DAILY_CENTS: "1000" });
+    const { token } = await h.signedIn();
+    const request = { ...sol, instructions: "", max_tool_calls: 1, tools };
+    request.instructions = "x".repeat(initial - RESPONSES_BOUNDS.overheadTokens - Buffer.byteLength(JSON.stringify(request)));
+    let held = 0;
+    h.setReply(() => {
+      held = h.local.usage(h.now()).globalCents;
+      return Response.json({ usage: { input_tokens: 1_000, output_tokens: 0 } });
+    });
+    expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
+    expect(held).toBeCloseTo(expected, 6);
+  });
+
+  it("logs and settles search overshoot in full and refuses the next call if the cap is crossed", async () => {
+    const h = harness({ INSTALL_DAILY_CENTS: "300" });
+    const { token } = await h.signedIn();
+    const request = { ...sol, instructions: "", max_output_tokens: 4_000, tools: [{ type: "web_search" }] };
+    request.instructions = "x".repeat(40_000 - Buffer.byteLength(JSON.stringify(request)));
+    h.setReply(() => Response.json({
+      output: [{ type: "web_search_call" }], usage: { input_tokens: 750_000, output_tokens: 1_000 },
+    }));
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
+      expect(h.local.usage(h.now()).globalCents).toBe(302.5);
+      expect(warning).toHaveBeenCalledWith(JSON.stringify({ event: "responses_reserve_overshoot", reserveCents: 99, spentCents: 302.5 }));
+      const next = await h.request("/v1/responses", { token, body: sol });
+      expect(next.status).toBe(429);
+      expect((await body(next)).error.code).toBe("daily_limit");
+      expect(h.calls).toHaveLength(1);
+    } finally {
+      warning.mockRestore();
+    }
   });
 
   it("forwards an allowed request with store off and output capped", async () => {
@@ -942,9 +1010,10 @@ describe("Responses proxy", () => {
       expect(held).toBe(141);
       expect(globalCents()).toBe(spent);
       expect(h.calls[0].body.service_tier).toBe("default");
-      expect(warning.mock.calls).toEqual(forceFast ? [[JSON.stringify({
-        event: "tier_mismatch", requested_tier: "default", served_tier: "fast", reserved_multiplier: 1, served_multiplier: 2,
-      })]] : []);
+      expect(warning.mock.calls).toEqual(forceFast ? [
+        [JSON.stringify({ event: "tier_mismatch", requested_tier: "default", served_tier: "fast", reserved_multiplier: 1, served_multiplier: 2 })],
+        [JSON.stringify({ event: "responses_reserve_overshoot", reserveCents: 141, spentCents: 261 })],
+      ] : []);
       const next = await h.request("/v1/jev", { token, body: jev });
       expect(next.status).toBe(nextStatus);
       if (forceFast) {
