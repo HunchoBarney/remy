@@ -550,8 +550,12 @@
     opacity: 0.26;
   }
 
-  /* A border beam at rest holds its last frame: it runs on arrival and while it matters, never as a constant loop. */
-  .beam-rest,
+  /* A border beam at rest holds its last frame: it runs on arrival and while it matters, never as a constant loop.
+     Its fade-in still finishes, so a beam that rests from the start (Reduce Motion, a hidden window) shows a still frame. */
+  .beam-rest {
+    animation-play-state: paused, running !important;
+  }
+
   .beam-rest::before,
   .beam-rest::after,
   .beam-rest [data-beam-bloom] {

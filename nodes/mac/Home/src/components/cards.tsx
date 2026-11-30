@@ -1,6 +1,6 @@
 import { clock as currentTime } from "@/lib/clock"
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react"
-import { motion } from "motion/react"
+import { motion, useReducedMotionConfig } from "motion/react"
 import { BorderBeam } from "border-beam"
 import { useTheme } from "next-themes"
 import { BadgeCheck, CircleAlert, Square, Undo2 } from "lucide-react"
@@ -43,6 +43,7 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
   const { errors } = useRemyState()
   const { resolvedTheme } = useTheme()
   const awake = useAwake()
+  const reduce = Boolean(useReducedMotionConfig())
   const [now, setNow] = useState(currentTime())
   const [seen, setSeen] = useState<number>()
   useEffect(() => {
@@ -55,7 +56,7 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
   const target = `confirm-${confirm.id}`
   const answer = (yes: boolean) => client.send({ type: "confirm.answer", id: confirm.id, yes }, target)
   const late = confirm.expires_at - now < 60_000
-  const beam = awake && (late || seen === undefined || now - seen < LAPS * 3200)
+  const beam = awake && !reduce && (late || seen === undefined || now - seen < LAPS * 3200)
   return (
     <BorderBeam size="md" colorVariant="sunset" theme={resolvedTheme === "dark" ? "dark" : "light"} strength={0.55} duration={3.2} borderRadius={14} className={beam ? undefined : "beam-rest"}>
       <div className="rounded-[14px] border bg-card p-3">
