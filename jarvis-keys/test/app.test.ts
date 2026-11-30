@@ -27,9 +27,9 @@ function harness(vars: Record<string, string> = {}, options: {
   const local = new Ledger(sql, config.metering);
   const ledger = Object.fromEntries(
     ([
-      "register", "registerSignedIn", "admit", "charge", "setPaused", "setRevoked", "usage", "lookup", "checkHostedAccess", "setTier", "installState", "addTopup", "addLiveUsage", "liveStatus",
+      "register", "registerSignedIn", "admit", "settle", "setPaused", "setRevoked", "usage", "lookup", "checkHostedAccess", "setTier", "installState", "addTopup", "addLiveUsage", "liveStatus",
       "linkAccount", "unlinkAccount", "account", "setAccountTier",
-      "countCrashReport", "countSpeaksFirst", "noteWebhookFailure", "dueAlerts", "pruneResponseComparisons",
+      "countCrashReport", "countSpeaksFirst", "noteWebhookFailure", "dueAlerts", "pruneResponseComparisons", "pruneReservations",
       "openLiveSession", "endLiveSession", "linkBillingInstall", "billingCustomer", "bindBillingCustomer",
       "seenBillingEvent", "billingState", "billingManaged", "billingSnapshot", "recordBillingEvent",
     ] as const).map((name) => [name, async (...args: any[]) => (local[name] as any)(...args)]),
@@ -1019,6 +1019,68 @@ describe("configuration", () => {
 });
 
 describe("reservations", () => {
+  it.each(["responses", "jev", "live"] as const)("settles a %s reservation only once, even after a slot expires", async (route) => {
+    const h = harness();
+    const { token } = await h.signedIn();
+    const reservationID = "reservation";
+    const start = h.now();
+    const admission = {
+      tokenHash: hashed(token), route, reserveCents: 10, limits: h.config.limits, now: start, reservationID,
+      inFlight: route === "responses" ? reservationID : undefined,
+    };
+    expect(h.local.admit(admission)).not.toHaveProperty("status");
+    h.advance(10 * 60_000 + 1);
+    if (route === "responses") {
+      h.local.admit({ ...admission, now: h.now(), reserveCents: 0, reservationID: "next", inFlight: "next" });
+      expect(h.db.prepare("SELECT id FROM in_flight").all()).toEqual([{ id: "next" }]);
+    }
+    expect(() => {
+      h.local.settle({ reservationID, spentCents: 2 });
+      throw new Error("settlement acknowledgement lost");
+    }).toThrow("settlement acknowledgement lost");
+    h.local.settle({ reservationID, spentCents: 0 });
+    h.local.settle({ reservationID: "unknown", spentCents: 10 });
+    expect(h.local.usage(h.now()).globalCents).toBe(2);
+  });
+
+  it("settles an identified legacy call once without crediting a new account", async () => {
+    const h = harness();
+    const { installID, token } = await h.register();
+    h.local.setTier({ installID, tier: "member", account: "old" });
+    h.local.admit({
+      tokenHash: hashed(token), route: "responses", reserveCents: 10,
+      limits: h.config.limits, now: h.now(), inFlight: "legacy",
+    });
+    h.local.setTier({ installID, tier: "member", account: "new" });
+    const settlement = { installID, cents: -8, now: h.now(), inFlight: "legacy" };
+    h.local.settleLegacy(settlement);
+    h.local.settleLegacy(settlement);
+    h.local.settleLegacy({ ...settlement, inFlight: undefined });
+    expect(h.db.prepare("SELECT scope, cents FROM spend ORDER BY scope").all()).toEqual([
+      { scope: installID, cents: 2 }, { scope: "brain:old", cents: 10 }, { scope: "global", cents: 2 },
+    ].sort((a, b) => a.scope < b.scope ? -1 : 1));
+  });
+
+  it.each(["responses", "live"] as const)("corrects the trial baseline when its holder settles a pre-trial %s hold", async (route) => {
+    const h = harness({ LIVE_METERING: "1" });
+    const { installID, token } = await h.register();
+    h.local.setTier({ installID, tier: "member", plan: "standard", account: "holder" });
+    const admission = { tokenHash: hashed(token), route, reserveCents: 10, limits: h.config.limits, now: h.now() };
+    if (route === "responses") {
+      h.local.admit({ ...admission, reservationID: "pretrial", inFlight: "pretrial" });
+    } else {
+      h.local.admit({ ...admission, live: true, slot: { id: "pretrial", global: 1, perInstall: 1 } });
+      h.local.openLiveSession({ slot: "pretrial", sessionID: "live_pretrial" });
+    }
+    h.advance(1);
+    h.local.setTier({ installID, tier: "member", plan: "trial", account: "holder", trial: { now: h.now() } });
+    const baseline = () => h.db.prepare("SELECT base_cents FROM install_trials WHERE install_id = 'brain:holder'").get();
+    expect(baseline()).toEqual({ base_cents: 10 });
+    if (route === "responses") h.local.settle({ reservationID: "pretrial", spentCents: 1 });
+    else h.local.endLiveSession({ sessionID: "live_pretrial" });
+    expect(baseline()).toEqual({ base_cents: route === "responses" ? 1 : 0 });
+  });
+
   it.each(["acct_destination", null])("settles without crediting a new scope after moving to %s", async (account) => {
     const h = harness({ RESPONSES_RESERVE_CENTS: "100" });
     const device = "c".repeat(32);
@@ -1926,6 +1988,50 @@ describe("Live session holds and concurrency (C-03)", () => {
       { scope: "global", cents }, { scope: "live:brain:acct_origin", cents }, { scope: `live:${installID}`, cents },
     ]));
     expect(ledger.liveStatus(installID, h.now())).toMatchObject({ liveSeconds: 0, capped: false });
+  });
+
+  it("refreshes the original holder's Live limits on upgrade and downgrade, even after relink", async () => {
+    const h = harness({ LIVE_METERING: "1", MEMBER_PLAN_LIVE_MINUTES: JSON.stringify({ trial: 1, standard: 200 }) });
+    const { installID, token } = await h.register();
+    const trialEnds = h.now() + 60_000;
+    h.local.setTier({ installID, tier: "member", plan: "trial", account: "original", trial: { now: h.now(), endsAt: trialEnds } });
+    expect((await h.request("/v1/live/sessions", { token, body: live })).status).toBe(201);
+    const report = (seconds: number) => h.local.addLiveUsage({
+      installID, sessionID: "live_fixture", weightedSeconds: seconds, cents: seconds / 12, now: h.now(),
+    });
+    h.local.setTier({ installID, tier: "member", plan: "standard", account: "original" });
+    h.setClock(trialEnds + 1);
+    expect(report(60)).toEqual({ used: 60, limit: 12_000, capped: false });
+    h.local.setRevoked({ installID, revoked: true, now: h.now() });
+    expect(report(60)).toMatchObject({ capped: true });
+    h.local.setRevoked({ installID, revoked: false, now: h.now() });
+    const { installID: originalDevice } = await h.register();
+    h.local.setTier({ installID, tier: "member", plan: "pro", account: "destination" });
+    h.local.setTier({ installID: originalDevice, tier: "none", account: "original" });
+    expect(report(72)).toEqual({ used: 72, limit: 0, capped: true });
+    expect(h.local.liveStatus(installID, h.now())).toMatchObject({ liveSeconds: 0, capped: false });
+    expect(h.db.prepare("SELECT scope, cents FROM spend WHERE scope LIKE 'live:brain:%'").all())
+      .toEqual([{ scope: "live:brain:original", cents: 6 }]);
+  });
+
+  it("does not infer the account for an old Live hold or credit the destination after relink", async () => {
+    const h = harness({ LIVE_METERING: "1" });
+    const { installID, token } = await h.register();
+    h.local.setTier({ installID, tier: "member", plan: "standard", account: "original" });
+    expect((await h.request("/v1/live/sessions", { token, body: live })).status).toBe(201);
+    h.db.exec("ALTER TABLE live_open DROP COLUMN budget");
+    h.local.setTier({ installID, tier: "member", plan: "standard", account: "destination" });
+    const sql: Sql = { all: (query, ...params) => h.db.prepare(query).all(...params) as any };
+    const ledger = new Ledger(sql, h.config.metering);
+    expect(ledger.addLiveUsage({
+      installID, sessionID: "live_fixture", weightedSeconds: 60, cents: 5, now: h.now(), legacy: true,
+    })).toMatchObject({ capped: true });
+    ledger.endLiveSession({ sessionID: "live_fixture" });
+    expect(h.db.prepare("SELECT scope, cents FROM spend WHERE scope LIKE 'live:brain:%'").all())
+      .toEqual([{ scope: "live:brain:original", cents: 10 }]);
+    expect(ledger.liveStatus(installID, h.now()).liveSeconds).toBe(0);
+    expect(ledger.usage(h.now()).globalCents).toBe(5);
+    expect(open(h)).toEqual([]);
   });
 
   it("refunds a metered session that fails to open and frees its slot", async () => {

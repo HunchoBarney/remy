@@ -385,7 +385,7 @@ scripts/admin.sh account-tier <his Google email>        # → {"accountID":"goog
 then shows no monthly limit in Settings → Usage.
 
 **3. Sign-in required and `DEFAULT_TIER = "none"` (KAR-213).** Both take
-effect at the next deploy from main, so deploy only after step 2 succeeds
+effect at the next approved deployment, so deploy only after step 2 succeeds
 and the brain has backfilled its installs' tiers ("Brain admin interface").
 From then on an install needs a signed-in account or a `member` or
 `developer` tier from the brain; any other install gets 401
@@ -397,7 +397,7 @@ Keep it in wrangler.toml, not `wrangler deploy --var`: a `--var` lasts only
 until the next deploy from the file.
 
 1. Note the current version for rollback: `corepack pnpm dlx wrangler@4.165.0 deployments list`.
-2. Deploy from main with `corepack pnpm run deploy`.
+2. Follow the owner's deploy runbook from the approved billing-free source tree.
 3. Confirm the deployed value: `corepack pnpm dlx wrangler@4.165.0 versions view <new version> --json` shows `DEFAULT_TIER` = `none`.
 4. `scripts/admin.sh probe-default` → `tier: "none"`, `liveSecondsLimit: 0`, `capped: true`. It registers one throwaway install with a fixed probe device id, so only its first run a day counts against the network, and revokes it.
 5. On the owner's Mac, Settings → Usage still shows no limit and a Live conversation still connects. An install without either grant gets `sign_in_required` on hosted calls.
@@ -406,7 +406,7 @@ until the next deploy from the file.
 
 Rollback: `corepack pnpm dlx wrangler@4.165.0 rollback <previous version>`.
 Sign-in is required in code, not by a variable, so undoing it for good needs a
-code change; a rollback alone lasts until the next deploy from main.
+code change; a rollback alone lasts until the next deployment.
 
 **4. Stripe test mode (KAR-334).** Verify the [staged Worker](#staged-billing-kar-338)
 end to end without touching production. A live cutover isn't part of v1.
@@ -417,6 +417,39 @@ screenshots) costs about $0.01–0.05, so `INSTALL_DAILY_CENTS = 100` allows
 roughly 20–100 tasks per Mac a day and `GLOBAL_DAILY_CENTS = 500` roughly
 100–500 across all installs. Both stay as they are until the owner raises them
 in wrangler.toml.
+
+## Production backport gate (KAR-380)
+
+Do not deploy from Remy `main`. Backport to the approved billing-free
+tree and get the owner's approval. Before an approved cutover, prove
+that the old Worker has no in-flight work whose budget attribution
+can't be recovered:
+
+1. Freeze admissions using the existing admin pause. Separately freeze
+   entitlement writes at their callers: HTTP admin tier/revoke/restore
+   and account changes, and the brain's install admin writes, including
+   queued jobs and retries. Pause alone does not block all of those writes.
+2. While both gates stay closed, use an approved **read-only inspection
+   of the old deployment** to verify zero rows in its ledger's
+   `live_open` and `in_flight` tables, zero active legacy Live meter
+   sessions or alarms, and zero active legacy proxy invocations, including
+   Jev and flat-priced Live, which have no entry in `in_flight`. The old
+   rows can expire before an invocation or meter ends. Neither a quiet
+   traffic log nor `/admin/usage` proves the drain.
+3. If any count is nonzero, unknown, or unavailable with approved
+   tooling, stop the cutover. Keep the gates closed while draining or
+   reconciling from trustworthy records; don't delete accounting rows or
+   credit a guessed account. If inspection is unavailable, review and
+   validate a read-only inspection path against the legacy tree separately
+   before scheduling the rollout. Recheck before switching versions and
+   reopen only after the approved verification steps pass.
+
+During a provider outage, the meter keeps close intent across reconnects
+up to a bounded retry deadline. With no final provider snapshot, it bills
+cumulative usage plus the interval to the last observed contact or drop
+at the active rate, or the existing unattached price if it never
+connected. It doesn't guess usage for the unobserved outage. It retries
+ledger settlement and hold cleanup independently of provider reconnects.
 
 ## Develop
 

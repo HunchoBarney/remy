@@ -48,7 +48,7 @@ const APP_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/;
 
 type Env = {
   Variables: {
-    installID: string; spentCents: number; liveSlot: string;
+    installID: string; spentCents: number; liveSlot: { id: string; budget: BudgetScope };
     responsesBody: Record<string, unknown> & { model: string };
     returnedResponse: { idHash: string; returnedAt: number };
   };
@@ -649,27 +649,25 @@ export function createApp(deps: Deps) {
     const { reserveCents, comparisonHash } = prepared;
     const admittedAt = now();
     const live = route === "live" && config.metering.enabled;
-    const inFlight = route === "responses" ? crypto.randomUUID() : undefined;
+    const id = crypto.randomUUID();
+    const inFlight = route === "responses" ? id : undefined;
     const slot = live
-      ? { id: crypto.randomUUID(), perInstall: config.metering.sessionsPerInstall, global: config.metering.sessionsGlobal }
+      ? { id, perInstall: config.metering.sessionsPerInstall, global: config.metering.sessionsGlobal }
       : undefined;
     const result = await ledger.admit({
       tokenHash, route, reserveCents, limits: config.limits, now: admittedAt, live, inFlight, slot, comparisonHash,
+      reservationID: slot ? undefined : id,
     });
     if ("status" in result) return fail(c, result);
     c.set("installID", result.installID);
     c.set("spentCents", 0);
-    if (slot) c.set("liveSlot", slot.id);
+    if (slot) c.set("liveSlot", { id: slot.id, budget: result.budget });
     const settled = (async () => {
       try {
         await next();
       } finally {
-        const returnedResponse = c.get("returnedResponse");
-        await ledger.charge({
-          installID: result.installID, cents: c.get("spentCents") - reserveCents, now: admittedAt, live, inFlight, slot: slot?.id,
-          budget: result.budget,
-          returnedResponse: returnedResponse && result.comparisonGeneration !== undefined
-            ? { ...returnedResponse, generation: result.comparisonGeneration } : undefined,
+        await ledger.settle(slot ? { slot: slot.id } : {
+          reservationID: id, spentCents: c.get("spentCents"), returnedResponse: c.get("returnedResponse"),
         });
       }
     })();
@@ -773,7 +771,8 @@ export function createApp(deps: Deps) {
       return fail(c, { status: 502, code: "upstream_error", message: "The model provider returned no SDP answer." });
     }
     if (config.metering.enabled) {
-      const budget = await ledger.openLiveSession({ slot: c.get("liveSlot"), sessionID });
+      const { id, budget } = c.get("liveSlot");
+      await ledger.openLiveSession({ slot: id, sessionID });
       deps.startMeter({
         sessionID, installID: c.get("installID"), budget, ...(speaksFirst ? { maxSeconds: config.metering.speaksFirstMaxSeconds } : {}),
       });

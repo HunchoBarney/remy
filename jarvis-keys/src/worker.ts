@@ -53,10 +53,14 @@ export class LedgerObject extends DurableObject<Env> {
   admit(input: Parameters<Ledger["admit"]>[0]) {
     return this.ctx.storage.transactionSync(() => this.ledger.admit(input));
   }
-  charge(input: Parameters<Ledger["charge"]>[0]) {
-    return this.ctx.storage.transactionSync(() => this.ledger.charge(input));
+  settle(input: Parameters<Ledger["settle"]>[0]) {
+    return this.ctx.storage.transactionSync(() => this.ledger.settle(input));
+  }
+  charge(input: Parameters<Ledger["settleLegacy"]>[0]) {
+    return this.ctx.storage.transactionSync(() => this.ledger.settleLegacy(input));
   }
   pruneResponseComparisons(now: number) { return this.ledger.pruneResponseComparisons(now); }
+  pruneReservations(now: number) { return this.ledger.pruneReservations(now); }
   setPaused(paused: boolean) { return this.ledger.setPaused(paused); }
   setRevoked(input: Parameters<Ledger["setRevoked"]>[0]) {
     return this.ctx.storage.transactionSync(() => this.ledger.setRevoked(input));
@@ -70,7 +74,7 @@ export class LedgerObject extends DurableObject<Env> {
   installState(input: Parameters<Ledger["installState"]>[0]) { return this.ledger.installState(input); }
   addTopup(input: Parameters<Ledger["addTopup"]>[0]) { return this.ledger.addTopup(input); }
   addLiveUsage(input: Parameters<Ledger["addLiveUsage"]>[0]) {
-    return this.ctx.storage.transactionSync(() => this.ledger.addLiveUsage(input));
+    return this.ctx.storage.transactionSync(() => this.ledger.addLiveUsage({ ...input, legacy: input.budget === undefined }));
   }
   liveStatus(installID: string, now: number) { return this.ledger.liveStatus(installID, now); }
   linkAccount(input: Parameters<Ledger["linkAccount"]>[0]) {
@@ -205,7 +209,8 @@ export class LiveMeter extends DurableObject<Env> {
       }),
       wakeAt: (at) => (at === null ? storage.deleteAlarm() : storage.setAlarm(at)),
       save: async (state) => {
-        if (!state.done) return storage.put("state", state);
+        await storage.put("state", state);
+        if (!state.done) return;
         await ledger.endLiveSession({ sessionID: session.sessionID });
         await storage.deleteAll();
       },
@@ -289,6 +294,9 @@ export default {
   async scheduled(_controller: unknown, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(ledgerOf(env).pruneResponseComparisons(Date.now()).catch(() => {
       console.log(JSON.stringify({ event: "response_comparisons_prune_failed" }));
+    }));
+    ctx.waitUntil(ledgerOf(env).pruneReservations(Date.now()).catch(() => {
+      console.log(JSON.stringify({ event: "reservations_prune_failed" }));
     }));
     let config;
     try {
