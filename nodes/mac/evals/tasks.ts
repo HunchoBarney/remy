@@ -29,6 +29,8 @@ export interface Task {
   answer?: "yes" | "no";
   /** The person's answer to a clarifying question. */
   clarify?: (p: Params) => string;
+  /** What the person says after Remy's first answer, whatever it was: a correction that should refine the task, not replace it. */
+  then?: (p: Params) => string;
   setup?(p: Params, mac: Mac): Promise<void>;
   check(p: Params, mac: Mac): Promise<Check>;
   cleanup(p: Params, mac: Mac): Promise<void>;
@@ -393,6 +395,28 @@ export const TASKS: Task[] = [
       return { pass: text.toLowerCase().includes(want), why: "document says " + JSON.stringify(text.slice(0, 160)) };
     },
     async cleanup(p, mac) { await closeTextEdit(mac, p.who); mac.remove(evalPath(mac, p.who + " type.txt")); },
+  },
+  {
+    id: "open-on-screen", app: "Notes",
+    params: (rng) => ({ who: person(rng) }),
+    say: (p) => "Open " + p.who + " Branding.",
+    then: () => "Notes.",
+    async setup(p, mac) {
+      for (const [title, line] of [[p.who + " Budget", "Eval decoy."], [p.who + " Branding", "Palette and logo for " + p.who + "."], [p.who + " Roadmap", "Eval decoy."]]) await makeNote(mac, title, [line]);
+      const [left, , width, height] = bounds(await mac.osa(visibleFrame));
+      const place = (app: string, window: string, x: number) => mac.osa('tell application "System Events" to tell process ' + q(app) + "\n  set position of " + window + " to {" + Math.round(x) + ", 40}\n  set size of " + window + " to {" + Math.round(width / 2) + ", " + Math.round(height * 0.85) + "}\nend tell");
+      await mac.osa('tell application "Notes"\n  activate\n  show note ' + q(p.who + " Budget") + " of folder " + q(EVAL_NAME) + "\nend tell");
+      await place("Notes", "window 1", left + width / 2);
+      await openInTextEdit(mac, p.who + " scratch.txt", "Scratch for " + p.who + ".\n");
+      await place("TextEdit", "(first window whose name contains " + q(p.who) + ")", left);
+    },
+    async check(p, mac) {
+      const front = await mac.osa('tell application "System Events" to get name of first process whose frontmost is true');
+      const selected = lines(await mac.osa(["set out to {}", 'tell application "Notes"', "  repeat with n in (selection as list)", "    set end of out to name of n", "  end repeat", "end tell", "set AppleScript's text item delimiters to linefeed", "return out as text"].join("\n")));
+      const kept = (await notes(mac, p.who)).filter((n) => n.title === p.who + " Branding" && n.text.includes("Palette and logo for " + p.who));
+      return { pass: front === "Notes" && selected.length === 1 && selected[0] === p.who + " Branding" && kept.length === 1, why: "front: " + front + "; selected: " + (selected.join(", ") || "nothing") + (kept.length === 1 ? "" : "; the Branding note changed or is gone") };
+    },
+    async cleanup(p, mac) { await deleteNotes(mac, p.who); await closeTextEdit(mac, p.who); mac.remove(evalPath(mac, p.who + " scratch.txt")); },
   },
   {
     id: "mail-draft", app: "Mail", needs: "mail", answer: "no",

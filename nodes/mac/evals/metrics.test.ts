@@ -55,7 +55,7 @@ test("tasks are seeded: the same seed gives the same request, a different one us
   }
   const ids = new Set(TASKS.map((t) => t.id));
   assert.equal(ids.size, TASKS.length);
-  assert.equal(TASKS.filter((t) => !t.needs).length, 13);
+  assert.equal(TASKS.filter((t) => !t.needs).length, 14);
 });
 
 test("AppleScript helpers quote and date safely", () => {
