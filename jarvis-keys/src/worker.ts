@@ -54,24 +54,40 @@ export class LedgerObject extends DurableObject<Env> {
   }
 
   register(input: Parameters<Ledger["register"]>[0]) { return this.ledger.register(input); }
-  registerSignedIn(input: Parameters<Ledger["registerSignedIn"]>[0]) { return this.ledger.registerSignedIn(input); }
+  registerSignedIn(input: Parameters<Ledger["registerSignedIn"]>[0]) {
+    return this.ctx.storage.transactionSync(() => this.ledger.registerSignedIn(input));
+  }
   admit(input: Parameters<Ledger["admit"]>[0]) { return this.ledger.admit(input); }
-  charge(input: Parameters<Ledger["charge"]>[0]) { return this.ledger.charge(input); }
+  charge(input: Parameters<Ledger["charge"]>[0]) {
+    if (input.returnedResponse) return this.ctx.storage.transactionSync(() => this.ledger.charge(input));
+    return this.ledger.charge(input);
+  }
+  pruneResponseComparisons(now: number) { return this.ledger.pruneResponseComparisons(now); }
   setPaused(paused: boolean) { return this.ledger.setPaused(paused); }
-  setRevoked(input: Parameters<Ledger["setRevoked"]>[0]) { return this.ledger.setRevoked(input); }
+  setRevoked(input: Parameters<Ledger["setRevoked"]>[0]) {
+    return this.ctx.storage.transactionSync(() => this.ledger.setRevoked(input));
+  }
   usage(now: number) { return this.ledger.usage(now); }
   lookup(input: Parameters<Ledger["lookup"]>[0]) { return this.ledger.lookup(input); }
   checkHostedAccess(input: Parameters<Ledger["checkHostedAccess"]>[0]) { return this.ledger.checkHostedAccess(input); }
-  setTier(input: Parameters<Ledger["setTier"]>[0]) { return this.ledger.setTier(input); }
+  setTier(input: Parameters<Ledger["setTier"]>[0]) {
+    return this.ctx.storage.transactionSync(() => this.ledger.setTier(input));
+  }
   installState(input: Parameters<Ledger["installState"]>[0]) { return this.ledger.installState(input); }
   addTopup(input: Parameters<Ledger["addTopup"]>[0]) { return this.ledger.addTopup(input); }
   addLiveUsage(input: Parameters<Ledger["addLiveUsage"]>[0]) { return this.ledger.addLiveUsage(input); }
   liveStatus(installID: string, now: number) { return this.ledger.liveStatus(installID, now); }
-  linkAccount(input: Parameters<Ledger["linkAccount"]>[0]) { return this.ledger.linkAccount(input); }
-  unlinkAccount(input: Parameters<Ledger["unlinkAccount"]>[0]) { return this.ledger.unlinkAccount(input); }
+  linkAccount(input: Parameters<Ledger["linkAccount"]>[0]) {
+    return this.ctx.storage.transactionSync(() => this.ledger.linkAccount(input));
+  }
+  unlinkAccount(input: Parameters<Ledger["unlinkAccount"]>[0]) {
+    return this.ctx.storage.transactionSync(() => this.ledger.unlinkAccount(input));
+  }
   account(installID: string) { return this.ledger.account(installID); }
   setAccountTier(input: Parameters<Ledger["setAccountTier"]>[0]) { return this.ledger.setAccountTier(input); }
-  linkBillingInstall(input: Parameters<Ledger["linkBillingInstall"]>[0]) { return this.ledger.linkBillingInstall(input); }
+  linkBillingInstall(input: Parameters<Ledger["linkBillingInstall"]>[0]) {
+    return this.ctx.storage.transactionSync(() => this.ledger.linkBillingInstall(input));
+  }
   billingCustomer(account: string) { return this.ledger.billingCustomer(account); }
   bindBillingCustomer(input: Parameters<Ledger["bindBillingCustomer"]>[0]) { return this.ledger.bindBillingCustomer(input); }
   seenBillingEvent(id: string) { return this.ledger.seenBillingEvent(id); }
@@ -273,6 +289,9 @@ export default {
   },
 
   async scheduled(_controller: unknown, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(ledgerOf(env).pruneResponseComparisons(Date.now()).catch(() => {
+      console.log(JSON.stringify({ event: "response_comparisons_prune_failed" }));
+    }));
     let config;
     try {
       config = loadConfig(env);
