@@ -135,6 +135,67 @@ test("a cleanup scan says how far it got when it stopped early", async () => {
   assert.match(cleanupPlan(scan).text, /^Your inbox has 1,200 emails, 1,200 unread\. I read 1,000 before I reached my limit, so this only covers those\. Of those, 1,000 are promotions from 1 sender\. They're all from Brand \(1,000\)\./);
 });
 
+test("a full cleanup aborts the pending page at its deadline and only offers completed pages", async (t) => {
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  const fake = gmail(Array.from({ length: 510 }, (_, i) => mail(`m${i}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS"])));
+  const pending = Promise.withResolvers<AbortSignal | undefined>();
+  const progress: string[] = [];
+  const reading = scanInbox(async (tool, args, signal) => {
+    if (args.query === "in:inbox" && args.page_token) {
+      pending.resolve(signal);
+      if (signal) await new Promise<never>((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    }
+    return fake.run(tool, args);
+  }, { now: NOW, scope: "full", progress: (step) => progress.push(step) });
+  const signal = await pending.promise;
+  deadline.abort(new DOMException("Fixture deadline", "TimeoutError"));
+  const scan = await reading;
+  assert.equal(signal?.aborted, true);
+  assert.deepEqual([scan.scanned, scan.inboxPages, scan.stopped], [500, 1, "time"]);
+  assert.deepEqual(progress, ["Scanning your full inbox: 500 of 510"]);
+  const plan = cleanupPlan(scan);
+  assert.match(plan.text, /I read 500 before I ran out of time, so this only covers those/);
+  assert.deepEqual(plan.bulk?.ids, Array.from({ length: 500 }, (_, i) => `m${i}`));
+});
+
+test("a full cleanup does not retry after its deadline or user cancellation during backoff", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const cancel of [false, true]) {
+    const deadline = new AbortController();
+    const user = new AbortController();
+    const mocked = t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+    const rejected = Promise.withResolvers<void>();
+    const fake = gmail(Array.from({ length: 510 }, (_, i) => mail(`m${i}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS"])));
+    let attempts = 0;
+    const reading = scanInbox(async (tool, args) => {
+      if (args.query === "in:inbox" && args.page_token && ++attempts === 1) {
+        rejected.resolve();
+        throw new ComposioError(429, "/execute", "fixture");
+      }
+      return fake.run(tool, args);
+    }, { now: NOW, scope: "full", signal: user.signal });
+    await rejected.promise;
+    await Promise.resolve();
+    let settled = false;
+    void reading.then(() => { settled = true; }, () => { settled = true; });
+    if (cancel) user.abort();
+    else deadline.abort(new DOMException("Fixture deadline", "TimeoutError"));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const settledBeforeTimer = settled;
+    t.mock.timers.tick(10_000);
+    if (cancel) await assert.rejects(reading, { name: "AbortError" });
+    else {
+      const scan = await reading;
+      assert.deepEqual([scan.scanned, scan.stopped], [500, "time"]);
+    }
+    assert.equal(settledBeforeTimer, true);
+    assert.equal(attempts, 1);
+    mocked.mock.restore();
+  }
+});
+
 test("one yes archives in batches of 1,000, and undo puts them back in the inbox, unread only where they were", async () => {
   const ids = Array.from({ length: 2500 }, (_, n) => `m${n}`);
   const unread = ids.filter((_, n) => n % 2 === 0);
