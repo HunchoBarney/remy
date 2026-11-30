@@ -2,3 +2,6 @@ const one = os.homedir();
 const two = process.env["HOME"];
 const three = "/Users/example/Library/Logs";
 const four = "~/Library/Application Support";
+const nested = `${{ input: `prefix ${os.homedir()}` }.input}`;
+const quotedKey = `${process.env["HOME"]}`;
+const withPathLiteral = `${render("/Users/example/Library")}`;

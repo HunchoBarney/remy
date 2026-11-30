@@ -1,12 +1,15 @@
 """Reject known ways tests can use a real user's paths or preferences."""
 
 import argparse
+import ast
 from bisect import bisect_right
 from collections import Counter
+from io import StringIO
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
+import tokenize
 from typing import NamedTuple
 
 
@@ -16,20 +19,16 @@ TEST_NAME = re.compile(r"(?:^|[._-])(?:tests?|spec|e2e)(?:[._-]|$)", re.IGNORECA
 PYTHON_TEST_NAME = re.compile(r"^(?:tests?|spec|e2e)(?:[._-]|$)|[._-](?:tests?|spec|e2e)$", re.IGNORECASE)
 JS_EXTENSIONS = {".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}
 
-QUOTED = r'(?:"""[\s\S]*?"""|"(?:\\[\s\S]|[^"\\\r\n])*")'
-SINGLE_QUOTED = r"(?:'''[\s\S]*?'''|'(?:\\[\s\S]|[^'\\\r\n])*')"
-TEMPLATE = r"\x60(?:\\[\s\S]|[^\x60\\])*\x60"
-COMMENTS = {"swift": r"//[^\n]*|/\*", "ts": r"//[^\n]*|/\*", "py": r"#[^\n]*"}
-LEXER = {
-    "swift": re.compile(rf"(?P<comment>{COMMENTS['swift']})|(?P<string>\#*{QUOTED}\#*)"),
-    "ts": re.compile(rf"(?P<comment>{COMMENTS['ts']})|(?P<string>{QUOTED}|{SINGLE_QUOTED}|{TEMPLATE})"),
-    "py": re.compile(rf"(?P<comment>{COMMENTS['py']})|(?P<string>{QUOTED}|{SINGLE_QUOTED})"),
+C_TOKENS = {
+    "swift": re.compile(r'//[^\n]*|/\*|#*(?:"""|")|[(){}\[\]]'),
+    "ts": re.compile(r"""//[^\n]*|/\*|["'\x60]|[(){}\[\]]"""),
 }
 PATH_LITERAL = re.compile(
     r"""~/|(?<![\w/])/(?:Users|home)/|\b[a-z]:[/\\]+Users[/\\]+(?=[^/\\>\r\n"'\x60]+(?:[/\\"'\x60]|$))""",
     re.IGNORECASE,
 )
 DELIMITER = re.compile(r"[(){}\[\]]")
+CLOSE = {"(": ")", "[": "]", "{": "}"}
 BLOCK_COMMENT = re.compile(r"/\*|\*/")
 
 SWIFT_DIRECT = {
@@ -50,11 +49,6 @@ SWIFT_CALL = re.compile(
 )
 SWIFT_LIBRARY = re.compile(r"\.\s*(?:libraryDirectory|applicationSupportDirectory)\b")
 SWIFT_USER_DOMAIN = re.compile(r"\.\s*userDomainMask\b")
-PYTHON_STORE = re.compile(
-    r"\blogs\s*\.\s*(?P<log>setup|log_dir)\s*\(|"
-    r"\bmodel\s*\.\s*(?P<model>verify|fetch|model_dir)\s*\(|"
-    r"\b(?P<function>load_model|run_node)\s*\("
-)
 PYTHON_HOME = re.compile(r"\b(?:Path\s*\.\s*home|(?:os\s*\.\s*path\s*\.\s*)?expanduser)\s*\(")
 TS_HOME = re.compile(r"\b(?:homedir|userInfo)\s*\(")
 HOME_ENV_NAME = r"(?:HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|LOCALAPPDATA|APPDATA|XDG_CONFIG_HOME|XDG_DATA_HOME)"
@@ -96,36 +90,97 @@ def blank(text):
     return re.sub(r"[^\n]", " ", text)
 
 
-def source_views(source, language):
-    code = []
-    uncommented = []
+def source_views(source, language, starts):
+    code = list(source)
+    uncommented = list(source)
     literals = []
-    offset = 0
-    while match := LEXER[language].search(source, offset):
-        start, end = match.span()
-        code.append(source[offset:start])
-        uncommented.append(source[offset:start])
-        if match.lastgroup == "comment":
-            if match[0] == "/*":
-                depth = 1
-                for marker in BLOCK_COMMENT.finditer(source, end):
+
+    def hide(start, end, *, literal=False, opening=False, comment=False):
+        if start == end:
+            return
+        text = source[start:end]
+        hidden = blank(text)
+        code[start:end] = hidden
+        if opening:
+            code[start] = "@"
+        if literal:
+            literals.append((start, text))
+        if comment:
+            uncommented[start:end] = hidden
+
+    def scan_code(offset, closing=None, depth=0):
+        if depth > 64:
+            raise ValueError("more than 64 nested string interpolations")
+        brackets = [closing] if closing else []
+        while match := C_TOKENS[language].search(source, offset):
+            token = match[0]
+            start, offset = match.span()
+            if token == "/*":
+                level = 1
+                for marker in BLOCK_COMMENT.finditer(source, offset):
                     if marker[0] == "*/":
-                        depth -= 1
+                        level -= 1
                     elif language == "swift":
-                        depth += 1
-                    if depth == 0:
-                        end = marker.end()
+                        level += 1
+                    if level == 0:
+                        offset = marker.end()
                         break
                 else:
-                    end = len(source)
-            uncommented.append(blank(source[start:end]))
-        else:
-            uncommented.append(source[start:end])
-            literals.append((start, source[start:end]))
-        code.append(blank(source[start:end]))
-        offset = end
-    code.append(source[offset:])
-    uncommented.append(source[offset:])
+                    offset = len(source)
+                hide(start, offset, comment=True)
+            elif token.startswith("//"):
+                hide(start, offset, comment=True)
+            elif token[-1] in "\"'\x60":
+                offset = scan_string(token, start, offset, depth)
+            elif closing:
+                if token in CLOSE:
+                    brackets.append(CLOSE[token])
+                elif token == brackets[-1]:
+                    brackets.pop()
+                    if not brackets:
+                        return offset
+        return len(source)
+
+    def scan_string(opener, start, offset, depth):
+        quote = opener.lstrip("#")
+        hashes = opener[:-len(quote)]
+        closer = quote + hashes
+        escape = "\\" + hashes
+        interpolation = escape + "(" if language == "swift" else "${" if quote == "\x60" else None
+        markers = [closer, escape]
+        if interpolation:
+            markers.insert(0, interpolation)
+        if quote not in {'"""', "\x60"}:
+            markers.append("\n")
+        pattern = re.compile("|".join(map(re.escape, markers)))
+        segment = start
+        while marker := pattern.search(source, offset):
+            offset = marker.end()
+            if marker[0] == closer or marker[0] == "\n":
+                hide(segment, offset, literal=True, opening=segment == start)
+                return offset
+            if marker[0] == escape:
+                offset += 1
+            else:
+                hide(segment, offset - 1, literal=True, opening=segment == start)
+                segment = offset = scan_code(offset, CLOSE[marker[0][-1]], depth + 1)
+        hide(segment, len(source), literal=True, opening=segment == start)
+        return len(source)
+
+    if language == "py":
+        for token in tokenize.generate_tokens(StringIO(source).readline):
+            kind = token.type
+            if kind in {tokenize.COMMENT, tokenize.STRING, tokenize.FSTRING_START, tokenize.FSTRING_MIDDLE, tokenize.FSTRING_END}:
+                row, column = token.start
+                end_row, end_column = token.end
+                hide(
+                    starts[row - 1] + column, starts[end_row - 1] + end_column,
+                    literal=kind in {tokenize.STRING, tokenize.FSTRING_MIDDLE},
+                    opening=kind in {tokenize.STRING, tokenize.FSTRING_START},
+                    comment=kind == tokenize.COMMENT,
+                )
+    else:
+        scan_code(0)
     return "".join(code), "".join(uncommented), literals
 
 
@@ -146,8 +201,43 @@ def call_arguments(code, start):
     return start, ""
 
 
+def python_stores(source, lines, starts):
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+        base = func.value if isinstance(func, ast.Attribute) else None
+        module = base.id if isinstance(base, ast.Name) else base.attr if isinstance(base, ast.Attribute) else ""
+        if module == "logs" and name in {"setup", "log_dir"}:
+            unsafe = name == "log_dir" or not any(
+                arg.arg == "to_file" and isinstance(arg.value, ast.Constant) and arg.value.value is False
+                for arg in node.keywords
+            )
+        elif name == "run_node":
+            unsafe = any(
+                arg.arg == "voice" and isinstance(arg.value, ast.Constant) and arg.value.value is True
+                for arg in node.keywords
+            )
+        elif (module == "model" and name in {"verify", "fetch", "model_dir"}) or name == "load_model":
+            directory = next((arg.value for arg in node.keywords if arg.arg == "directory"), None)
+            if directory is None and node.args and not isinstance(node.args[0], ast.Starred):
+                directory = node.args[0]
+            unsafe = name == "model_dir" or directory is None or (
+                isinstance(directory, ast.Constant) and not directory.value
+            )
+        else:
+            continue
+        if unsafe:
+            row = func.lineno - 1
+            column = len(lines[row].encode("utf-8")[:func.col_offset].decode("utf-8"))
+            yield starts[row] + column, "production-store"
+
+
 def find_violations(source, language):
-    code, uncommented, literals = source_views(source, language)
+    lines = source.split("\n")
+    starts = [0, *(m.end() for m in re.finditer("\n", source))]
+    code, uncommented, literals = source_views(source, language, starts)
     matches = []
     for start, literal in literals:
         matches.extend((start + match.start(), "literal-user-path") for match in PATH_LITERAL.finditer(literal))
@@ -163,29 +253,19 @@ def find_violations(source, language):
                 if SWIFT_LIBRARY.search(code, start, end) and SWIFT_USER_DOMAIN.search(code, start, end):
                     matches.append((match.start(), "user-library"))
             else:
-                label = {"RequestLog": "directory", "Eyes": "file"}.get(name, "defaults")
-                if not re.search(rf"(?:^|,)\s*{label}\s*:", top_level):
-                    rule = "production-store" if label != "defaults" else "standard-defaults"
-                    matches.append((match.start(), rule))
+                labels = {
+                    "RequestLog": (("directory", "production-store"),),
+                    "Eyes": (("file", "production-store"), ("defaults", "standard-defaults")),
+                }.get(name, (("defaults", "standard-defaults"),))
+                for label, rule in labels:
+                    if not re.search(rf"(?:^|,)\s*{label}\s*:", top_level):
+                        matches.append((match.start(), rule))
     elif language == "py":
         matches.extend((m.start(), "user-home") for m in PYTHON_HOME.finditer(code))
-        for match in PYTHON_STORE.finditer(code):
-            _, args = call_arguments(code, match.end())
-            if match["log"] == "setup":
-                unsafe = not re.search(r"(?:^|,)\s*to_file\s*=\s*False\s*(?:,|$)", args)
-            elif match["function"] == "run_node":
-                unsafe = bool(re.search(r"(?:^|,)\s*voice\s*=\s*True\s*(?:,|$)", args))
-            elif match["log"] == "log_dir" or match["model"] == "model_dir":
-                unsafe = True
-            else:
-                unsafe = not args.strip() or bool(re.match(r"\s*(?:directory\s*=\s*)?None\b|\s*download\s*=", args))
-            if unsafe:
-                matches.append((match.start(), "production-store"))
+        matches.extend(python_stores(source, lines, starts))
     else:
         matches.extend((m.start(), "user-home") for m in TS_HOME.finditer(code))
 
-    lines = source.splitlines()
-    starts = [0, *(m.end() for m in re.finditer("\n", source))]
     for offset, rule in sorted(matches):
         line = bisect_right(starts, offset)
         yield Finding(line, offset - starts[line - 1] + 1, rule, lines[line - 1].strip())
@@ -222,7 +302,11 @@ def check(root, show_allowed):
         except FileNotFoundError:
             continue
         files += 1
-        for line, column, rule, sample in find_violations(source, language):
+        try:
+            findings = list(find_violations(source, language))
+        except (SyntaxError, tokenize.TokenError, ValueError) as error:
+            raise ValueError(f"{name}: {error}") from error
+        for line, column, rule, sample in findings:
             key = rule, name, sample
             reasons = baseline.get(key, ())
             index = consumed[key]
@@ -244,6 +328,9 @@ def check(root, show_allowed):
 
 
 def main():
+    if sys.version_info < (3, 12):
+        print("Test isolation requires Python 3.12 or newer.", file=sys.stderr)
+        return 2
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--show-allowed", action="store_true", help="print each baselined occurrence and its reason")

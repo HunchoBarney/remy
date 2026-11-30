@@ -12,3 +12,6 @@ let eyes = Eyes(defaults: defaults, file: temporary)
 let onboarding = Onboarding(defaults: defaults)
 let message = "the code example UserDefaults.standard is not a call"
 link.handle(.object(["type": .string("reply"), "id": .string("a")]))
+let escaped = "literal \\(NSHomeDirectory())"
+let raw = ##"\(NSHomeDirectory()) \#(UserDefaults.standard)"##
+let harmless = "\(render("UserDefaults.standard") /* NSHomeDirectory() */)"

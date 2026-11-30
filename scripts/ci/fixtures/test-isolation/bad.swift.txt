@@ -20,3 +20,10 @@ let diagnostics = Diagnostics.directory
 let eyes = Eyes(defaults: privateDefaults)
 let onboarding = Onboarding(check: { Fake(defaults: privateDefaults).ready })
 let uploader = Diagnostics()
+let eyesWithOnlyFile = Eyes(file: temporary)
+let eyesWithNeither = Eyes()
+let interpolatedHome = "\(NSHomeDirectory())"
+let raw = ##"\##(render("prefix", UserDefaults.standard))"##
+let formatted = """
+\(ProcessInfo.processInfo.environment["HOME"] ?? "")
+"""

@@ -54,21 +54,27 @@ class IsolationGuardTests(unittest.TestCase):
         output = self.run_guard(1)
         expected = {
             swift: {
-                1: "standard-defaults", 3: "user-home", 4: "user-home", 5: "literal-user-path",
-                6: "literal-user-path", 7: "user-library", 12: "user-library", 16: "production-store",
-                17: "production-store", 18: "production-store", 19: "production-store",
-                20: "production-store", 21: "standard-defaults", 22: "production-store",
+                "standard-defaults": (1, 21, 23, 24, 26),
+                "user-home": (3, 4, 25, 28),
+                "literal-user-path": (5, 6),
+                "user-library": (7, 12),
+                "production-store": (16, 17, 18, 19, 20, 22, 24),
             },
-            ts: {1: "user-home", 2: "user-home", 3: "literal-user-path", 4: "literal-user-path"},
+            ts: {
+                "user-home": (1, 2, 5, 6),
+                "literal-user-path": (3, 4, 7),
+            },
             python: {
-                1: "user-home", 2: "user-home", 3: "user-home", 4: "literal-user-path",
-                5: "production-store", 6: "production-store", 7: "production-store",
+                "user-home": (1, 2, 3, 13, 14, 15),
+                "literal-user-path": (4, 16),
+                "production-store": (5, 6, 7, 8, 9, 10, 11, 12),
             },
         }
         for name, findings in expected.items():
-            for line, rule in findings.items():
-                self.assertRegex(output, rf"{name}:{line}:\d+: \[{rule}\]")
-        self.assertIn("3 files, 0 allowed, 25 new, 0 stale.", output)
+            for rule, lines in findings.items():
+                for line in lines:
+                    self.assertRegex(output, rf"{name}:{line}:\d+: \[{rule}\]")
+        self.assertIn("3 files, 0 allowed, 43 new, 0 stale.", output)
 
     def test_scans_tracked_tests_and_allows_injected_state(self):
         self.fixture("nodes/mac/Tests/RemyTests/FixtureHelpers.swift", "good.swift.txt")

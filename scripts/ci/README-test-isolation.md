@@ -1,6 +1,6 @@
 # Test isolation guard
 
-From the repository root, run:
+From the repository root with Python 3.12 or newer, run:
 
 ```sh
 python scripts/ci/check-test-isolation.py --show-allowed
@@ -22,8 +22,11 @@ file and trimmed source line, followed by `# issue=ID: reason` or
 number moves. Remove allowances that no longer match. No file-wide or inline
 exemptions are supported.
 
-The scanner knows common APIs and a few production stores. It does not resolve
-aliases, follow calls across files, or prove what a test can write at runtime.
+The scanner knows common APIs and a few production stores. Python uses its
+standard-library tokenizer and AST. Swift and JavaScript use a bounded scanner
+that reads code inside string interpolations but skips comments and inert
+text; it is not a full parser. The check does not resolve aliases, follow calls
+across files, or prove what a test can write at runtime.
 Mac PR #305 handles the indirect BrainLink request log at its sink by using a
 temporary folder in a test process. The static guard still flags direct
 references to `RequestLog.shared` and use of its implicit directory.
