@@ -208,6 +208,7 @@ struct ResumePrompt: View {
         .padding(.top, 30)
         .padding(.bottom, 20)
         .frame(width: Self.width, alignment: .leading)
+        .background(alignment: .top) { DitherBand(still: true).frame(height: 220).ignoresSafeArea() }
     }
 }
 
