@@ -8,7 +8,7 @@ import {
 } from "@animate-ui/react/primitives/radix-ui/accordion";
 import { ArrowRightIcon, PlusIcon } from "@phosphor-icons/react/dist/ssr";
 import { domAnimation, LazyMotion } from "motion/react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   HomeProductShot,
   landingShotPreloads,
@@ -36,7 +36,7 @@ import { siteConfig } from "@/site.config";
 import homeCss from "@/styles/home.css?url";
 const launchHeadline = "Three screens. Zero hands.";
 const launchSubhead =
-  "Say “Hey Remy” from across the room and ask it to work in the apps you already use. iPhone and Fire TV are coming soon.";
+  "Works on your Mac and PC today. iPhone and Fire TV are coming.";
 
 export const Route = createFileRoute("/")({
   head: () => {
@@ -76,32 +76,70 @@ function useIdleAfterLoad(enabled = true) {
   const [ready, setReady] = useState(false);
   useEffect(() => {
     if (!enabled) return;
-    const idle =
-      window.requestIdleCallback ?? ((cb: () => void) => setTimeout(cb, 200));
-    const start = () => idle(() => setReady(true), { timeout: 1500 });
+    let id: number | undefined;
+    const start = () => {
+      id = window.requestIdleCallback
+        ? window.requestIdleCallback(() => setReady(true), { timeout: 1500 })
+        : window.setTimeout(() => setReady(true), 200);
+    };
     if (document.readyState === "complete") start();
     else window.addEventListener("load", start, { once: true });
-    return () => window.removeEventListener("load", start);
+    return () => {
+      window.removeEventListener("load", start);
+      if (id === undefined) return;
+      if (window.cancelIdleCallback) window.cancelIdleCallback(id);
+      else window.clearTimeout(id);
+    };
   }, [enabled]);
-  return ready;
+  return enabled && ready;
 }
 
 /** The first paint is a still of the Dither's first frame, so the hero looks
  * finished at once. Once the page is idle the live Dither mounts under it and
  * the still fades away. Under Reduce Motion the still stays. */
 function HeroDither() {
-  const { reduce, paused } = useMotionPause();
-  const on = useIdleAfterLoad(!reduce);
+  const { reduce, paused, ready } = useMotionPause();
+  const on = useIdleAfterLoad(ready && !reduce);
   const [live, setLive] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!on) return;
-    let id = requestAnimationFrame(() => {
-      id = requestAnimationFrame(() => setLive(true));
+    setLive(false);
+    const root = ref.current;
+    if (!on || !root) return;
+    /* The still stays until the Dither has sized its canvas and drawn a
+       frame, however long its chunk takes. Without WebGL the canvas is never
+       sized, so the still stays. */
+    let id = 0;
+    const sized = () => {
+      const canvas = root.querySelector("canvas");
+      return !!canvas && (canvas.width !== 300 || canvas.height !== 150);
+    };
+    const reveal = () => {
+      seen.disconnect();
+      id = requestAnimationFrame(() => {
+        id = requestAnimationFrame(() => setLive(true));
+      });
+    };
+    const seen = new MutationObserver(() => sized() && reveal());
+    seen.observe(root, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["width", "height"],
     });
-    return () => cancelAnimationFrame(id);
+    if (sized()) reveal();
+    return () => {
+      seen.disconnect();
+      cancelAnimationFrame(id);
+    };
   }, [on]);
   return (
-    <div className="h-dither" data-live={live || undefined} aria-hidden="true">
+    <div
+      ref={ref}
+      className="h-dither"
+      data-live={(on && live) || undefined}
+      aria-hidden="true"
+    >
       {on && (
         <Suspense fallback={null}>
           <Dither
@@ -115,6 +153,7 @@ function HeroDither() {
             waveAmplitude={0.32}
             brightness={0.18}
             mouseRadius={0.6}
+            dpr={1}
             disableAnimation={reduce || paused}
             intro={false}
           />
@@ -289,9 +328,27 @@ const FAQ = [
   },
 ];
 
+/** CSS loops in a section that is off screen hold still until it is back. */
+function usePauseOffscreen() {
+  useEffect(() => {
+    const seen = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries)
+          e.target.toggleAttribute("data-offscreen", !e.isIntersecting);
+      },
+      { rootMargin: "200px 0px" },
+    );
+    document
+      .querySelectorAll("#main > section")
+      .forEach((s) => seen.observe(s));
+    return () => seen.disconnect();
+  }, []);
+}
+
 function Home() {
   const { paused } = useMotionPause();
   const crew = useIdleAfterLoad();
+  usePauseOffscreen();
   return (
     <div className={`home${paused ? " is-paused" : ""}`}>
       <a href="#main" className="h-skip">
@@ -306,10 +363,11 @@ function Home() {
               Invite beta on Mac and Windows
             </p>
             <h1 id="h-title">{launchHeadline}</h1>
-            <p className="h-sub">
-              <strong>Remy runs your computers for you.</strong>
-            </p>
             <p className="h-sub">{launchSubhead}</p>
+            <p className="h-sub">
+              Remy runs your computer for you. Say “Hey Remy” from across the
+              room and it works in the apps you already use.
+            </p>
             <div className="h-ctas">
               <a href={siteConfig.cta.href} className="h-btn">
                 {siteConfig.cta.label}

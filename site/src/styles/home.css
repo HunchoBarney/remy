@@ -24,11 +24,6 @@
   --ink: #141414;
   --muted: #4a5560;
   --hair: rgba(20, 20, 20, 0.09);
-  --wash:
-    radial-gradient(40% 50% at 8% 18%, #e8526266, transparent 70%),
-    radial-gradient(40% 55% at 94% 30%, #507eec66, transparent 70%),
-    radial-gradient(45% 45% at 82% 100%, #b8dc3666, transparent 70%),
-    radial-gradient(40% 45% at 14% 100%, #f784aa66, transparent 70%);
   color-scheme: light;
   overflow-x: clip;
   background: #fff;
@@ -110,14 +105,14 @@
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: var(--wash), #fff;
-  -webkit-mask-image: linear-gradient(#000 55%, transparent);
-  mask-image: linear-gradient(#000 55%, transparent);
+  background: #fff;
+  -webkit-mask-image: linear-gradient(#000 120px, transparent 460px);
+  mask-image: linear-gradient(#000 120px, transparent 460px);
 }
 .h-dither > * {
   width: 100%;
   height: 100%;
-  opacity: 0.55;
+  opacity: 0.2;
 }
 .h-dither > .h-dither-still {
   position: absolute;
@@ -125,10 +120,10 @@
   opacity: 1;
   background: url(/media/dither-still.webp) center top / cover no-repeat;
   image-rendering: pixelated;
-  transition: opacity 600ms ease;
 }
 .h-dither[data-live] > .h-dither-still {
   opacity: 0;
+  transition: opacity 300ms var(--ease-out);
 }
 @media (max-width: 760px) {
   .h-dither > .h-dither-still {
@@ -139,13 +134,6 @@
   max-width: 880px;
   margin: 0 auto;
   padding: 16px 32px 24px;
-  border-radius: 40px;
-  background: radial-gradient(
-    closest-side,
-    #fff 55%,
-    rgba(255, 255, 255, 0.8) 80%,
-    rgba(255, 255, 255, 0)
-  );
   text-align: center;
 }
 .home h1 {
@@ -163,7 +151,7 @@
   font-size: 19px;
   line-height: 28px;
   color: var(--muted);
-  text-wrap: pretty;
+  text-wrap: balance;
 }
 .h-ctas {
   display: flex;
@@ -297,6 +285,10 @@
 }
 .mq:focus-within .marquee-copy,
 .is-paused .marquee-copy {
+  animation-play-state: paused;
+}
+[data-offscreen] .marquee-copy,
+[data-offscreen] .ppres__bloom {
   animation-play-state: paused;
 }
 .h-chip {
