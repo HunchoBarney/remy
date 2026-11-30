@@ -245,6 +245,7 @@ test("KAR-381: a missing screen permission opens its exact Settings page, and th
   assert.equal(screenPane("Remy can't see the screen without Screen Recording."), "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
   assert.equal(screenPane(CUA_DOWN), undefined);
   assert.doesNotMatch(screenlessNote({ actions: [], node: { device: "mac" } } as any, CUA_DOWN), /open x-apple/);
+  assert.doesNotMatch(screenlessNote({ actions: [], node: { device: "windows" } } as any, "Remy needs Accessibility to click."), /open x-apple/);
 });
 
 test("KAR-381: a run that looks stuck is told once to change route, and again only when it gets stuck anew", () => {
