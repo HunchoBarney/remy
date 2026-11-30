@@ -40,6 +40,11 @@ function terminal(outcome: PCJoinOutcome | null): "expired" | "revoked" | null {
   return outcome === "expired" ? "expired" : outcome === "revoked" || outcome === "superseded" ? "revoked" : null;
 }
 
+async function confirmBinding(deps: PCJoinDeps, input: PCJoinActivation): Promise<void> {
+  const outcome = await gateway(deps, "confirm", input);
+  if (outcome === "applied" || terminal(outcome)) deps.joins.confirmBinding(input.join);
+}
+
 async function settle(deps: PCJoinDeps, input: PCJoinActivation, outcome: PCJoinOutcome | null): Promise<boolean> {
   let ticket = deps.joins.get(input.join);
   if (ticket?.state !== "committing") return true;
@@ -59,6 +64,7 @@ async function settle(deps: PCJoinDeps, input: PCJoinActivation, outcome: PCJoin
   }
   if (outcome !== "applied" || !deps.joins.finish(ticket)) return false;
   deps.added(ticket.home, input.applicant);
+  await confirmBinding(deps, input);
   return true;
 }
 
@@ -73,7 +79,11 @@ export async function sweepPCJoins(deps: PCJoinDeps): Promise<boolean> {
       } else if (ticket.expires <= Date.now()) deps.joins.change(ticket.id, "committing", "expired");
     });
   }
-  return deps.joins.pending().length > 0;
+  for (const ticket of deps.joins.unconfirmed()) {
+    const input = deps.joins.authorization(ticket);
+    if (input) await confirmBinding(deps, input);
+  }
+  return deps.joins.pending().length > 0 || deps.joins.unconfirmed().length > 0;
 }
 
 export async function fencePCJoins(deps: PCJoinDeps, matches: (ticket: PCJoinTicket) => boolean, command: "cancel" | "withdraw" = "cancel"): Promise<boolean> {

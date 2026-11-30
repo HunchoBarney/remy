@@ -24,9 +24,10 @@ async function fixture(enabled = true) {
   let alarm: number | null = null;
   const receipts = new Map<string, PCJoinOutcome>();
   const superseded = new Set<string>();
+  const confirmed = new Set<string>();
   let grants = 0;
   let revokes = 0;
-  const control = { alarmFails: false, grantFails: false, appliedHold: undefined as (() => Promise<void>) | undefined, revokeFails: false, cancelHold: undefined as (() => Promise<void>) | undefined, withdrawHold: undefined as (() => Promise<void>) | undefined, gatewayAt: undefined as number | undefined, revokeHold: undefined as (() => Promise<void>) | undefined, grantHold: undefined as (() => Promise<void>) | undefined };
+  const control = { alarmFails: false, grantFails: false, confirmFails: false, appliedHold: undefined as (() => Promise<void>) | undefined, revokeFails: false, cancelHold: undefined as (() => Promise<void>) | undefined, withdrawHold: undefined as (() => Promise<void>) | undefined, gatewayAt: undefined as number | undefined, revokeHold: undefined as (() => Promise<void>) | undefined, grantHold: undefined as (() => Promise<void>) | undefined };
   const ctx = { waitUntil: (task: Promise<unknown>) => { void task; }, storage: { sql, getAlarm: async () => alarm, setAlarm: async (at: number) => {
     if (control.alarmFails) throw new Error("alarm unavailable");
     alarm = at;
@@ -75,8 +76,13 @@ async function fixture(enabled = true) {
           receipts.set(input.join, "revoked");
           return "revoked";
         }
-        if (prior === "applied" && records.get(input.applicant)?.revoked) return "revoked";
         if (prior === "applied" && superseded.has(input.join)) return "superseded";
+        if (command === "confirm" && prior === "applied") {
+          if (control.confirmFails) throw new Error("confirmation reply lost");
+          confirmed.add(input.join);
+          return "applied";
+        }
+        if (prior === "applied" && records.get(input.applicant)?.revoked) return "revoked";
         if (prior) return prior;
         if (command === "cancel") {
           receipts.set(input.join, "revoked");
@@ -153,7 +159,7 @@ async function fixture(enabled = true) {
     await home.webSocketMessage(ws as never, JSON.stringify(message));
     while (work.length) await Promise.all(work.splice(0));
   }
-  return { sql, accounts, devices, directory, sockets, env, request, node, tell, control, superseded, grants: () => grants,
+  return { sql, accounts, devices, directory, sockets, env, request, node, tell, control, superseded, confirmed, grants: () => grants,
     revokes: () => revokes, alarm: () => alarm, forwarded: () => forwarded, resetAlarm: () => { alarm = null; },
     restartDirectory: () => (directory = new Directory(ctx as never, env as never)) };
 }
@@ -858,4 +864,28 @@ test("an unbound revoked grant remains in the cleanup journal until exact withdr
   assert.equal(b.devices.key(pc.hash), null);
   assert.equal((await http(b, pc, "complete", { join })).body.state, "revoked");
   assert.equal(restarted.home(pc.hash), null);
+});
+
+test("the alarm acknowledges a durably bound join after the gateway confirmation is lost", async () => {
+  const b = await fixture();
+  const mac = await b.node("a", "owner");
+  const pc = await b.node("b");
+  const issuer = await connect(b, mac, true);
+  const { join, fingerprint } = await pending(b, issuer, pc);
+  await b.tell(issuer, answer(join, fingerprint, "tap"));
+  b.control.confirmFails = true;
+  assert.equal((await http(b, pc, "complete", { join })).body.state, "bound");
+  assert.equal(b.directory.home(pc.hash), "owner");
+  assert.equal(b.confirmed.has(join), false);
+  assert.equal(b.sql.exec("SELECT confirmed FROM pc_join_tickets WHERE id = ?", join).toArray()[0].confirmed, 0);
+
+  pc.record.revoked = true;
+  b.control.confirmFails = false;
+  b.resetAlarm();
+  await b.restartDirectory().alarm();
+  assert.equal(b.confirmed.has(join), true, "a known prior binding can be acknowledged without restoring its credential");
+  assert.equal(b.sql.exec("SELECT confirmed FROM pc_join_tickets WHERE id = ?", join).toArray()[0].confirmed, 1);
+  assert.equal(b.grants(), 1);
+  assert.equal(pc.record.revoked, true);
+  assert.equal(b.alarm(), null);
 });

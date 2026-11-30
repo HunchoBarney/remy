@@ -557,10 +557,39 @@ describe("PC join activation", () => {
     await h.admin.revoke(applicant);
     expect(await h.admin.pcJoin("status", input)).toBe("revoked");
     expect(await h.admin.getInstall(applicant)).toMatchObject({ tier: "developer", revoked: true });
+    const restore = () => worker.fetch(h.request(`/admin/installs/${applicant.installID}/restore`, {
+      method: "POST", headers: { authorization: `Bearer ${h.env.ADMIN_TOKEN}` },
+    }), h.env, { waitUntil() {} });
+    const sql = h.ledgerStorage.storage.sql;
+    sql.exec(`CREATE TRIGGER failed_withdraw BEFORE UPDATE ON pc_join_receipts
+      BEGIN SELECT RAISE(ABORT, 'fixture withdraw unavailable'); END`).toArray();
+    await expect(h.admin.pcJoin("withdraw", input)).rejects.toThrow("fixture withdraw unavailable");
+    const blocked = await restore();
+    expect(blocked.status).toBe(409);
+    expect((await payload(blocked)).error.code).toBe("join_pending");
+    expect((await payload(await h.responses(applicant))).error.code).toBe("revoked");
+    sql.exec("DROP TRIGGER failed_withdraw").toArray();
     expect(await h.admin.pcJoin("withdraw", input)).toBe("revoked");
-    h.ledger.setRevoked({ installID: applicant.installID, revoked: false, now: time });
+    expect((await restore()).status).toBe(200);
     expect(await h.admin.getInstall(applicant)).toMatchObject({ tier: "none", revoked: false });
     expect((await payload(await h.responses(applicant))).error.code).toBe("sign_in_required");
+  });
+
+  it("permits restore after an exact acknowledgement of an already bound join", async () => {
+    const h = harness();
+    const issuer = await h.register();
+    const applicant = await h.register();
+    await h.admin.setTier(issuer, "developer");
+    const input = envelope(issuer, applicant);
+    expect(await h.admin.pcJoin("confirm", input)).toBe("refused");
+    expect(await h.admin.pcJoin("activate", input)).toBe("applied");
+    await h.admin.revoke(applicant);
+    expect(await h.admin.pcJoin("confirm", { ...input, expires: input.expires + 1 })).toBe("refused");
+    expect(await h.ledger.setRevoked({ installID: applicant.installID, revoked: false, now: time })).toBe("join_pending");
+    expect(await h.admin.pcJoin("confirm", input)).toBe("applied");
+    expect((await payload(await h.responses(applicant))).error.code).toBe("revoked");
+    expect(await h.ledger.setRevoked({ installID: applicant.installID, revoked: false, now: time })).toBe(true);
+    expect((await h.responses(applicant)).status).toBe(200);
   });
 
   it("withdraws a classic attachment after a same-account plan update without changing the home's plan", async () => {
