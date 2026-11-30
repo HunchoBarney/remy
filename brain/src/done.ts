@@ -91,6 +91,14 @@ export function claimsDone(reply: string): boolean {
  */
 export async function checkedRun(turn: Turn, run: (input: AgentInputItem[]) => Promise<Ran>, input: AgentInputItem[], check: Check): Promise<string> {
   let result = await run(input);
+  if (turn.finalText === undefined && !turn.consequential && !turn.screenless && handsBack(String(result.finalOutput ?? ""))) {
+    const acted = turn.actions.length;
+    try {
+      result = await run([...result.history, system(HOMEWORK)]);
+    } catch (error) {
+      if (turn.consent || turn.abort.signal.aborted || turn.screenFailed || turn.actions.length > acted) throw error;
+    }
+  }
   for (let retried = false; ; retried = true) {
     const reply = String(result.finalOutput ?? "");
     const write = turn.unverified;
@@ -104,6 +112,16 @@ export async function checkedRun(turn: Turn, run: (input: AgentInputItem[]) => P
       + "Otherwise do only what's missing, and check with get_window_state; if you can't, say plainly what you did and that it isn't done.")]);
   }
 }
+
+/** A reply that hands the person a step to do himself: try again, check it, go somewhere, turn something on in Settings. */
+const HANDS_BACK = /\b(try (it )?again|please check|check (it|that|this)\b|(you('ll)? (need|want|have) to|you (can|could|should|may|might)|please) (check|open|go|turn|sign|tap|click|try|restart|reopen|quit)|turn (it|this|that) (back )?on|quit and (re)?open|sign in again)|(^|[.!?;:]\s+)(go to|open|check|turn on|enable|restart)\b/i;
+
+export const handsBack = (reply: string) => HANDS_BACK.test(reply.replace(/\u2019/g, "'"));
+
+/** Sent back once when a reply hands him homework (KAR-381): do it with the tools, or keep only the step that's his. */
+const HOMEWORK = "Your reply hands the person a step to do himself. If one of your tools can do it, or another route can get there, do that now and report the result. "
+  + "Keep a step for him only when it's his alone (a permission prompt, a sign-in, a physical step, a choice that's his), and then say what you tried, the one step and why. "
+  + "If your reply didn't ask him to do anything, give the same answer.";
 
 /** What the check holds the window to: this turn's words, and the person's words just before when they say what "it" was. */
 export function goal(history: AgentInputItem[], text: string): string {

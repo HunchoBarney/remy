@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import OpenAI from "openai";
-import { buildAgent, Turn } from "../src/agent.ts";
+import { buildAgent, instructions, Turn } from "../src/agent.ts";
 import { SqlMemory } from "../src/memory.ts";
-import { spoken, webSearch } from "../src/tools/web-search.ts";
+import { spoken, WEB_SEARCH_GUIDE, webSearch } from "../src/tools/web-search.ts";
+import { MEMORY_GUIDE } from "../src/tools/memory.ts";
 import { memorySql } from "./sqlite.ts";
 
 test("spoken strips citations, links and markdown from a search answer", () => {
@@ -31,4 +32,13 @@ test("the agent offers web search and memory, and tells the model when to use th
   assert.ok(agent.tools.length <= 32, "jarvis-keys allows at most 32 tools");
   assert.match(String(agent.instructions), /web_search/);
   assert.match(String(agent.instructions), /remember/);
+});
+
+test("Remy is told to do the work, ask only what he alone knows, and name where web facts came from (KAR-381)", () => {
+  assert.match(instructions(true), /Do the work; don't hand it to him/);
+  assert.match(instructions(false), /what only he knows/);
+  assert.match(WEB_SEARCH_GUIDE, /according to <site>/);
+  assert.doesNotMatch(WEB_SEARCH_GUIDE, /no sources/);
+  assert.match(MEMORY_GUIDE, /ask once, and remember his answer/);
+  assert.equal(spoken("Renewal is $84 according to dmv.ca.gov ([dmv.ca.gov](https://www.dmv.ca.gov/x?utm_source=openai))."), "Renewal is $84 according to dmv.ca.gov.");
 });

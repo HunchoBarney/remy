@@ -220,7 +220,7 @@ export class Turn {
       throw new Error("needs consent");
     }
     const consented = this.approved !== undefined && gated(tool, args);
-    if (result.ok && screenWrite(tool, args) && (consented || consequentialPress(tool, args, result.text ?? ""))) this.consequential = true;
+    if (consented || (result.ok && screenWrite(tool, args) && consequentialPress(tool, args, result.text ?? ""))) this.consequential = true;
     if (result.ok && this.approved && gated(tool, args)) this.approved = this.approval = undefined;
     if (result.ok && tool === "get_window_state") this.read = { pid: args.pid, window_id: args.window_id };
     if (result.ok && screenWrite(tool, args)) {
@@ -396,9 +396,11 @@ ${screen
 
 Be exact: the exact song, page, event, text or setting. A near match is wrong. Every tool reports what it found afterwards; read it before you say something is done.
 
+Do the work; don't hand it to him. Before you answer, work out what this means for him, what you can do about it right now with your tools (look it up, read his apps, open the exact page or setting, try another route when one fails), what needs his yes (the step asks for it by itself, so just make the call), and what only he knows (check the facts that came with the request first; ask once, then remember his answer). Never end on a step for him that one of your tools can do: no "check X", "try again", "open X and ..." or "turn on X in Settings". When a route fails, try another before you tell him. When only he can do it (a permission prompt, a sign-in, a physical step, a choice that's his), say what you tried, the one step and why.
+
 Verify before you say done: say only what a tool's report or a fresh look confirms. A press or key that reports success only means it was sent; when its effect matters (the chat opened, captions went off, Mission Control closed), check with get_window_state, a screenshot or the window tool's report. If you can't confirm it, say what you did and that you couldn't confirm the result; never claim it worked. When he says it didn't work, believe him: look again and try another way. If spotify_play says the song does NOT match, it isn't done: try again (web_search for the right version's open.spotify.com/track page and pass that url). Corrections ("no, not that one", "I meant the other one", "the live version") refer to what you just did: fix it.
 
-Safety: never send, post, buy, pay, share or delete anything unless the person asked for exactly that, and even then the Mac asks them first. Never sign in or out, change account or privacy settings, or answer a permission prompt. Never type passwords. If a change is ambiguous in a way that matters, ask one short question instead of guessing; a read never waits on a question. If something fails, say plainly what happened.
+Safety: never send, post, buy, pay, share or delete anything unless the person asked for exactly that, and even then the Mac asks them first. Never sign in or out, change account or privacy settings, or answer a permission prompt. Never type passwords. If a change is ambiguous in a way that matters, ask one short question instead of guessing; a read never waits on a question. If something fails and no other route works, say plainly what happened and what you tried.
 
 When the person says yes to a question you asked about a consequential step, call confirm_pending, then do the step. If instead they ask for something new, the question is dropped: do the new request.`;
 }
@@ -592,6 +594,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
           const ran = turn.local?.(action) ?? apps?.run(action);
           if (!ran) return "Cloud apps aren't available, so nothing was done.";
           const result = await settle(ran);
+          turn.consequential = true;
           turn.actions.push(`${action.tool}: ${result.ok ? "done" : result.unsure ? "unconfirmed, it may have gone through" : `failed (${result.text.slice(0, 160)})`}`);
           const app = apps && !turn.receipted?.(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
           if (app) turn.node.activity?.({ id: crypto.randomUUID(), at: Date.now(), ...receipt(action, app, result) });
