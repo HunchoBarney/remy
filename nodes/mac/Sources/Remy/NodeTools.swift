@@ -427,8 +427,9 @@ final class NodeTools {
         if ["a payment or order", "a sign-in approval", "a delete"].contains(where: question.contains) { return .tap }
         if question.hasPrefix("Press Return to send") || question.hasPrefix("Tap what looks like Send") { return .spoken }
         if question.hasPrefix("Press Return on your iPhone"), question.hasSuffix("showing a post?") { return .spoken }
-        guard let open = question.firstIndex(of: "\u{201C}"), let close = question.range(of: "\u{201D} on your iPhone")?.lowerBound, open < close else { return .tap }
+        guard let open = question.firstIndex(of: "\u{201C}"), let close = question[open...].firstIndex(of: "\u{201D}") else { return .tap }
         let label = String(question[question.index(after: open)..<close])
+        if label.contains(PhoneSafety.protected) { return .tap }
         if Consequence.all(control: label).isEmpty, !Set(ContactsLookup.words(label)).isDisjoint(with: ["publish", "tweet", "upload"]) { return .spoken }
         return tier(of: label)
     }

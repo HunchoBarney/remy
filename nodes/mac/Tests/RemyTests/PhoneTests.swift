@@ -430,8 +430,15 @@ struct PhoneTests {
         #expect(NodeTools.phoneTier("Press Return on your iPhone in Instagram, on a screen showing a post?") == .spoken)
         #expect(NodeTools.phoneTier("Tap “Publish” on your iPhone in Medium?") == .spoken)
         #expect(NodeTools.phoneTier("Tap “Send” on your iPhone in Messages, on a screen showing a delete?") == .tap)
-        #expect(NodeTools.phoneTier("Tap “Post “Listing” and Pay $5” on your iPhone in Etsy?") == .tap, "a quote inside the label")
-        #expect(NodeTools.phoneTier("Tap “Post “Listing”” on your iPhone in Etsy?") == .spoken)
+        let tier = { (label: String) in
+            PhoneSafety.question(action: "tap", label: label, point: nil, size: FakePhone.size, screen: [], app: "Etsy").map(NodeTools.phoneTier)
+        }
+        #expect(tier("Post “Listing” and Pay $5") == .tap, "a quote inside the label")
+        #expect(tier("Post “Now” on your iPhone and Pay $5") == .tap, "the question's own words inside the label")
+        #expect(tier("Post “Listing”") == .spoken)
+        #expect(tier("Post and Clear All") == .tap, "a phone-only protected word")
+        #expect(tier("Publish and Withdraw") == .tap)
+        #expect(tier("Send Tip") == .tap)
         #expect(NodeTools.phoneTier("Tap “Delete” on your iPhone in Photos, on a screen showing a delete?") == .tap)
         #expect(NodeTools.phoneTier("Tap “Send” on your iPhone in Cash App, on a screen showing a payment or order?") == .tap)
         #expect(NodeTools.tier(of: "Remove Post") == .tap)

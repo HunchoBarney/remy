@@ -188,6 +188,8 @@ enum PhoneScreen {
 enum PhoneSafety {
     /// A tap target that sends, pays, buys, deletes, approves or posts.
     static let consequential = #/(?i)\b(send|pay|buy|purchase|checkout|check out|place order|order now|order again|reorder|confirm order|request|book|confirm|approve|accept|deny|post|publish|share|tweet|upload|delete|remove|erase|clear all|transfer|withdraw|tip|donate|subscribe|submit|sign out|log out|unlock|disarm|it'?s me|slide to|swipe to)\b/#
+    /// A tap target that pays, deletes or changes sign-in or security, so his yes to it takes a tap whatever else it says.
+    static let protected = #/(?i)\b(pay|buy|purchase|checkout|check out|place order|order now|order again|reorder|confirm order|request|book|transfer|withdraw|tip|donate|subscribe|delete|remove|erase|clear all|sign out|log out|unlock|disarm|approve|deny|it'?s me|slide to|swipe to)\b/#
     /// A button that only goes ahead with whatever the screen is about.
     static let proceed = #/(?i)^(continue|next|done|ok|okay|yes|go|agree|got it|→|›|>)$/#
     /// Screens where going ahead has consequences, and what they're about, for the question.
@@ -268,7 +270,7 @@ enum PhoneSafety {
         let composing = composing(body)
         let chat = (composing || (drafted && !draftedElsewhere)) && (context == "a delete" || context == "a post")
         let approval = context == "a sign-in approval"
-        let target = label.map { "“" + $0 + "”" } ?? "the unlabeled button"
+        let target = label.map { "“" + $0.replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"") + "”" } ?? "the unlabeled button"
         switch action {
         case "type":
             return approval ? "Type that on your iPhone\(place), on a sign-in approval?" : nil
