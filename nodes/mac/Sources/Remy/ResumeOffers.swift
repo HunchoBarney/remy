@@ -221,22 +221,26 @@ struct RemyButtonStyle: ButtonStyle {
         let dark = scheme == .dark
         configuration.label
             .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(primary ? (dark ? Color(white: 0.08) : .white) : Color.primary)
+            .foregroundStyle(primary ? (dark ? Color(red: 0x14 / 255, green: 0x14 / 255, blue: 0x16 / 255) : .white) : Color.primary)
             .padding(.horizontal, 14)
             .frame(height: 30)
-            .background(fill(dark: dark), in: Capsule())
-            .overlay(Capsule().strokeBorder(edge(dark: dark), lineWidth: 1))
-            .overlay(alignment: .top) {
-                if primary { Capsule().stroke(Color.white.opacity(dark ? 0.9 : 0.22), lineWidth: 1).mask(alignment: .top) { Rectangle().frame(height: 1.5) } }
+            .background {
+                ZStack {
+                    Capsule().fill(edge(dark: dark))
+                    Capsule().inset(by: 1).fill(fill(dark: dark))
+                    if primary {
+                        Capsule().inset(by: 1).fill(LinearGradient(colors: [.white.opacity(dark ? 0.9 : 0.22), .clear], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.12)))
+                    }
+                }
             }
-            .shadow(color: primary ? .black.opacity(dark ? 0.5 : 0.25) : Color(red: 30 / 255, green: 50 / 255, blue: 80 / 255).opacity(dark ? 0 : 0.15), radius: 5, y: 3)
+            .shadow(color: primary ? .black.opacity(dark ? 0.5 : 0.25) : (dark ? Color.black.opacity(0.35) : Color(red: 30 / 255, green: 50 / 255, blue: 80 / 255).opacity(0.15)), radius: 5, y: 3)
             .opacity(configuration.isPressed ? 0.85 : 1)
     }
 
     private func fill(dark: Bool) -> AnyShapeStyle {
         if primary {
             return dark
-                ? AnyShapeStyle(LinearGradient(colors: [.white, Color(red: 0xDC / 255, green: 0xDC / 255, blue: 0xE2 / 255)], startPoint: .top, endPoint: .bottom))
+                ? AnyShapeStyle(LinearGradient(stops: [.init(color: .white, location: 0), .init(color: Color(red: 0xDC / 255, green: 0xDC / 255, blue: 0xE2 / 255), location: 0.7)], startPoint: .top, endPoint: .bottom))
                 : AnyShapeStyle(LinearGradient(stops: [.init(color: Color(red: 0x3A / 255, green: 0x3A / 255, blue: 0x40 / 255), location: 0),
                                                        .init(color: Color(red: 0x14 / 255, green: 0x14 / 255, blue: 0x16 / 255), location: 0.6)], startPoint: .top, endPoint: .bottom))
         }
