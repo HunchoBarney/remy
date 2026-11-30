@@ -91,6 +91,7 @@ export function claimsDone(reply: string): boolean {
  */
 export async function checkedRun(turn: Turn, run: (input: AgentInputItem[]) => Promise<Ran>, input: AgentInputItem[], check: Check): Promise<string> {
   let result = await run(input);
+  if (turn.uncertain) return String(result.finalOutput ?? "");
   if (turn.finalText === undefined && !turn.consequential && !turn.screenless && handsBack(String(result.finalOutput ?? ""))) {
     const acted = turn.actions.length;
     try {

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { affirmative, buildAgent, type NodeLink, type NodeResult, REMY_MAC, Turn } from "../src/agent.ts";
-import { readBack } from "../src/tools/calendar.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -35,30 +34,21 @@ function yes(node: NodeLink, last: Turn): Turn {
   return turn;
 }
 
-test("an event he didn't dictate is read back for one yes, an hour long, and the yes adds exactly that", async () => {
+test("KAR-353: a requested calendar event uses its source and runs without approval, for an hour by default", async () => {
   const { calls, node } = mac(() => ({ ok: true, text: "Added Q4 deck review to the calendar, Thu Dec 3." }));
   const asked = new Turn(node, "put the meeting priya suggested on my calendar");
   await invoke(asked, "calendar", { action: "add", title: "Q4 deck review", start: "2026-12-03T14:00:00-08:00" });
-  assert.equal(asked.consent, "Add “Q4 deck review” Thu, Dec 3, 2–3 PM to your calendar?");
-  assert.equal(asked.consentAction?.tool, REMY_MAC);
-  assert.equal(asked.abort.signal.aborted, true);
-  assert.deepEqual(calls, []);
-
-  const approved = yes(node, asked);
-  const confirm = tools(approved)("confirm_pending");
-  assert.match(await confirm.invoke({}, "{}"), /^Approved and done: .*Added Q4 deck review/s);
-  assert.deepEqual(calls, [["new_event", { title: "Q4 deck review", start: "2026-12-03T14:00:00-08:00", end: "2026-12-03T23:00:00Z", approved: asked.consent }]]);
-  assert.equal(approved.approved, undefined);
-  assert.match(await confirm.invoke({}, "{}"), /^That yes already ran/);
-  assert.equal(calls.length, 1);
+  assert.equal(asked.consent, undefined);
+  assert.equal(asked.abort.signal.aborted, false);
+  assert.deepEqual(calls, [["new_event", { title: "Q4 deck review", start: "2026-12-03T14:00:00-08:00", end: "2026-12-03T23:00:00Z" }]]);
 });
 
-test("a source on add asks even when he said a time; an event he dictated is added at once", async () => {
+test("KAR-353: a sourced or dictated calendar event is added at once", async () => {
   const sourced = mac(() => ({ ok: true, text: "Added." }));
   const turn = new Turn(sourced.node, "add the 3pm sync from slack to my calendar");
   await invoke(turn, "calendar", { action: "add", title: "Sync", start: "2026-12-03T15:00:00-08:00", end: "2026-12-03T15:30:00-08:00", source: "the Slack thread" });
-  assert.equal(turn.consent, "Add “Sync” Thu, Dec 3, 3–3:30 PM to your calendar?");
-  assert.deepEqual(sourced.calls, []);
+  assert.equal(turn.consent, undefined);
+  assert.deepEqual(sourced.calls, [["new_event", { title: "Sync", start: "2026-12-03T15:00:00-08:00", end: "2026-12-03T15:30:00-08:00" }]]);
 
   const dictated = mac(() => ({ ok: true, text: "Added Lunch with Sam to the calendar." }));
   const own = new Turn(dictated.node, "add lunch with sam at noon tomorrow");
@@ -67,11 +57,14 @@ test("a source on add asks even when he said a time; an event he dictated is add
   assert.deepEqual(dictated.calls.map(([tool]) => tool), ["new_event"]);
 });
 
-test("the read-back says the times as he'd hear them", () => {
-  const zone = "America/Los_Angeles";
-  assert.equal(readBack({ title: "Standup", start: "2026-12-03T09:30:00-08:00", end: "2026-12-03T10:00:00-08:00" }, zone), "Add “Standup” Thu, Dec 3, 9:30–10 AM to your calendar?");
-  assert.equal(readBack({ title: "Lunch", start: "2026-12-03T11:30:00-08:00", end: "2026-12-03T13:00:00-08:00" }, zone), "Add “Lunch” Thu, Dec 3, 11:30 AM–1 PM to your calendar?");
-  assert.equal(readBack({ title: "Trip", start: "2026-12-03T18:00:00-08:00", end: "2026-12-04T09:00:00-08:00" }, zone), "Add “Trip” Thu, Dec 3 6 PM to Fri, Dec 4 9 AM to your calendar?");
+test("KAR-353: a calendar deletion still waits on the Mac's tap-only question", async () => {
+  const { calls, node } = mac(() => ({ ok: false, consent: "Delete Standup?", consent_token: "fixture", consent_tier: "tap" }));
+  const turn = new Turn(node, "Delete my standup");
+  await invoke(turn, "calendar", { action: "delete", id: "event-1" });
+  assert.deepEqual(calls, [["delete_event", { id: "event-1" }]]);
+  assert.equal(turn.consent, "Delete Standup?");
+  assert.equal(turn.consentTier, "tap");
+  assert.equal(turn.consentAction?.tool, REMY_MAC);
 });
 
 test("a reply is drafted, the Mac's question to send it is his one yes, and that yes sends that draft", async () => {

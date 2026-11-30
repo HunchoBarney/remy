@@ -682,7 +682,7 @@ test("the Directory rechecks remote home binding and both registered device keys
   assert.equal(await preparing, null, "a requester unbound during preparation gets no card");
 });
 
-test("cloud yes without explicit typed or final and quiet voice provenance leaves the card open", async () => {
+test("cloud send yes without explicit typed or final voice provenance leaves the card open", async () => {
   const { instance, tell, settled, connect, bodies } = home(() => [say("ok")]);
   const mac = await connect("mac-1", { device: MAC }, 1);
   Object.assign(instance as any, {
@@ -691,7 +691,7 @@ test("cloud yes without explicit typed or final and quiet voice provenance leave
     pendingConfirm: { id: "cloud-card", at: Date.now() },
   });
   for (const [id, provenance] of [
-    ["legacy", {}], ["ambient", { via: "voice", quiet: false, final: true }],
+    ["legacy", {}], ["ambient", { via: "voice", quiet: false, final: false }],
     ["partial", { via: "voice", quiet: true, final: false }],
   ] as const) {
     await tell(mac, { type: "request", id, text: "yes", ...provenance });
@@ -705,7 +705,7 @@ test("cloud yes without explicit typed or final and quiet voice provenance leave
   assert.equal(mac.sent.findLast((message) => message.type === "confirm.cleared")?.outcome, "yes");
 });
 
-test("a final quiet Mac-local voice yes keeps the existing cloud approval path", async () => {
+test("KAR-353: a final Mac-local voice yes can approve a cloud send without quiet", async () => {
   const { instance, tell, settled, connect, bodies } = home((body) => outputs(body).has("y1") ? [say("ok")] : [call("y1", "confirm_pending", {})]);
   const mac = await connect("mac-1", { device: MAC }, 1);
   Object.assign(instance as any, {
@@ -713,10 +713,28 @@ test("a final quiet Mac-local voice yes keeps the existing cloud approval path",
     pendingAction: { tool: "GMAIL_SEND_EMAIL", arguments: { to: "sam@example.com" } },
     pendingConfirm: { id: "cloud-card", at: Date.now() },
   });
-  await tell(mac, { type: "request", id: "yes", text: "yes", via: "voice", quiet: true, final: true });
+  await tell(mac, { type: "request", id: "yes", text: "I approve", via: "voice", quiet: false, final: true });
   await settled();
   assert.equal(mac.sent.findLast((message) => message.type === "confirm.cleared")?.outcome, "yes");
   assert.match(outputs(bodies.at(-1)).get("y1")!, /Cloud apps aren't available/);
+});
+
+test("KAR-353: cloud deletion and account change cards never release on a spoken yes", async () => {
+  const { instance, tell, settled, connect, bodies } = home(() => [say("No action.")]);
+  const mac = await connect("mac-1", { device: MAC }, 1);
+  for (const tool of ["GOOGLECALENDAR_DELETE_EVENT", "SLACK_UPDATE_ACCOUNT"]) {
+    const card = { id: tool, at: Date.now() };
+    Object.assign(instance as any, {
+      pending: "Approve this change?", pendingNode: mac.deserializeAttachment().node,
+      pendingAction: { tool, arguments: {} }, pendingConfirm: card,
+    });
+    await tell(mac, { type: "request", id: `yes-${tool}`, text: "I approve", via: "voice", quiet: false, final: true });
+    await settled();
+    await tell(mac, { type: "confirm.answer", id: card.id, yes: true, source: "spoken", quiet: true, final: true });
+    assert.equal(mac.sent.findLast((message) => message.type === "error")?.error, "tap_required");
+    assert.ok(!mac.sent.some((message) => message.type === "confirm.cleared" && message.id === card.id));
+  }
+  assert.equal(bodies.length, 0);
 });
 
 test("remote allowance counts approvals over a rolling hour", () => {

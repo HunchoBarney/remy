@@ -41,8 +41,8 @@ function setup(attachment: Record<string, unknown>, env: Record<string, unknown>
   const sent: any[] = [];
   const ws = { serializeAttachment() {}, deserializeAttachment: () => structuredClone({ home: "owner", device: "mac", timeZone: "UTC", screen: true, ...attachment }), send: (message: string) => { sent.push(JSON.parse(message)); } };
   /** Sends a request and waits until it is running or answered, so requests start in the order sent. */
-  const say = async (id: string, text: string, via?: "typed") => {
-    await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id, text, via }));
+  const say = async (id: string, text: string, via?: "typed" | "voice", fields: Record<string, unknown> = {}) => {
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id, text, via, ...fields }));
     const running = (home as unknown as { runs: Map<string, unknown> }).runs;
     for (let i = 0; i < 400 && !running.has(id) && !sent.some((message) => message.type === "reply" && message.id === id); i++) await new Promise((resolve) => setTimeout(resolve, 5));
   };
@@ -60,6 +60,274 @@ function setup(attachment: Record<string, unknown>, env: Record<string, unknown>
 }
 
 const replies = (sent: any[]) => sent.filter((message) => message.type === "reply");
+
+function scriptedMac(respond: (body: any, n: number) => Record<string, unknown>) {
+  let n = 0;
+  return setup({ node: "n1", cancels: true, kind: "mac" }, { KEYS: { fetch: async (request: Request) => {
+    const body = await request.json();
+    const output = respond(body, ++n);
+    return Response.json({
+      id: `response-${n}`, object: "response", status: "completed", output: [output],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
+    });
+  } } });
+}
+
+const messageArgs = { chat: "Amrit", text: "I'm running late." };
+const toolCall = (n: number, name: string, args: Record<string, unknown>) => ({
+  type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name, status: "completed", arguments: JSON.stringify(args),
+});
+const modelSays = (text: string) => ({ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text }] });
+
+test("KAR-353: a timed-out Messages write is unknown and can't dispatch again in a hands-free run", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let report: string | undefined;
+  const { home, ws, sent, done } = scriptedMac((body, n) => {
+    if (n === 2) report = body.input.findLast((item: any) => item.type === "function_call_output")?.output;
+    if (n <= 2) return toolCall(n, "messages", { action: "send", ...messageArgs });
+    return modelSays("Sent!");
+  });
+  const send = ws.send;
+  let dispatches = 0;
+  const replied = Promise.withResolvers<void>();
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "reply") replied.resolve();
+    if (frame.type !== "call" || frame.tool !== "messages_send") return;
+    if (++dispatches === 1) queueMicrotask(() => t.mock.timers.tick(30_000));
+    else queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ok: true, text: "Sent!" })));
+  };
+  try {
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "send", text: "Text Amrit I'm running late.", via: "voice" }));
+    await replied.promise;
+    assert.equal(dispatches, 1);
+    assert.match(report!, /messages_send didn't answer within 30 s.*unknown.*Don't run it again.*check Messages/i);
+    assert.equal(replies(sent).at(-1).state, "error");
+    assert.match(replies(sent).at(-1).text, /couldn't confirm.*check Messages/i);
+    assert.match(replies(sent).at(-1).actions[0], /unconfirmed/);
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: a timed-out Messages read is a plain failure and can be tried again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let report: string | undefined;
+  const { home, ws, sent, done } = scriptedMac((body, n) => {
+    if (n === 2) report = body.input.findLast((item: any) => item.type === "function_call_output")?.output;
+    return toolCall(n, "messages", { action: "read", chat: "Sam", final: true });
+  });
+  const send = ws.send;
+  let dispatches = 0;
+  const replied = Promise.withResolvers<void>();
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "reply") replied.resolve();
+    if (frame.type !== "call") return;
+    if (++dispatches === 1) queueMicrotask(() => t.mock.timers.tick(30_000));
+    else queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ok: true, text: "Sam said hi." })));
+  };
+  try {
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "read", text: "Read Sam's messages", via: "voice" }));
+    await replied.promise;
+    assert.equal(dispatches, 2);
+    assert.match(report!, /^Failed: .*messages_read took too long/s);
+    assert.equal(replies(sent).at(-1).text, "Sam said hi.");
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: an unaccepted spoken yes keeps one Messages confirm and says Tap Approve once", async () => {
+  const question = "Send “I'm running late.” to Amrit, one-on-one, in Messages?";
+  const reminder = "Text to Amrit: “I'm running late.”. Tap Approve on the Mac to send it.";
+  const request = "Text Amrit I'm running late.";
+  const { home, ws, sent, say, settle, done } = scriptedMac((body, n) => {
+    const said = body.input.findLast((item: any) => item.role === "user")?.content;
+    const output = body.input.at(-1);
+    if (JSON.stringify(said).includes(request) || (output?.type === "function_call_output" && output.output.startsWith("Approved: "))) {
+      return toolCall(n, "messages", { action: "send", ...messageArgs });
+    }
+    if (output?.type === "function_call_output") return modelSays("Sent to Amrit.");
+    if (JSON.stringify(said).includes("What day is it")) return modelSays("It's Monday.");
+    return toolCall(n, "confirm_pending", {});
+  });
+  const send = ws.send;
+  const calls: any[] = [];
+  let accepts = false;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call" || frame.tool !== "messages_send") return;
+    calls.push(frame);
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify(accepts && frame.args.approval === "same-mac-token"
+      ? { type: "result", id: frame.id, ok: true, text: "Sent to Amrit." }
+      : { type: "result", id: frame.id, ok: false, consent: question, consent_token: "same-mac-token", consent_tier: "spoken" })));
+  };
+  const ask = async (id: string, text: string, final = true) => {
+    await say(id, text, "voice", { final, quiet: false });
+    await settle(() => replies(sent).some((reply) => reply.id === id));
+    return replies(sent).find((reply) => reply.id === id);
+  };
+  try {
+    assert.equal((await ask("send", request)).text, question);
+    const first = sent.find((frame) => frame.type === "confirm");
+    assert.equal((await ask("yes1", "Yes, go ahead")).text, reminder);
+    await ask("yes2", "Yeah, I approve", false);
+    assert.deepEqual(sent.filter((frame) => frame.type === "confirm"), [first]);
+    assert.equal(sent.some((frame) => frame.type === "confirm.cleared"), false);
+    assert.equal(replies(sent).filter((reply) => reply.text === reminder).length, 1);
+    assert.equal(replies(sent).some((reply) => reply.text === CONTESTED_YES), false);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].args.approval, "same-mac-token");
+
+    assert.equal((await ask("repeat", request)).text, reminder);
+    assert.equal(calls.length, 2);
+    accepts = true;
+    assert.equal((await ask("final", "I approve")).state, "done");
+    assert.equal(calls.at(-1).args.approval, "same-mac-token");
+    assert.equal(sent.findLast((frame) => frame.type === "confirm.cleared")?.id, first.id);
+
+    accepts = false;
+    await ask("send2", request);
+    const second = sent.findLast((frame) => frame.type === "confirm");
+    await ask("different", "What day is it");
+    assert.equal(sent.findLast((frame) => frame.type === "confirm.cleared")?.id, second.id);
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: texting Sam sends once with no brain confirmation or model-side ask", async () => {
+  let modelCalls = 0;
+  const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => {
+    modelCalls++;
+    return toolCall(n, "messages", { action: "send", chat: "Sam", text: "I'm running late", derived: true, final: true });
+  });
+  const send = ws.send;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    assert.equal(frame.tool, "messages_send");
+    assert.deepEqual(frame.args, { chat: "Sam", text: "I'm running late" });
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ok: true, text: "Sent to Sam." })));
+  };
+  try {
+    await say("contact", "text Sam I'm running late", "voice", { final: true });
+    await settle(() => replies(sent).length > 0);
+    assert.equal(replies(sent).at(-1).text, "Sent to Sam.");
+    assert.equal(replies(sent).at(-1).state, "done");
+    assert.equal(modelCalls, 1);
+    assert.equal(sent.filter((frame) => frame.type === "call").length, 1);
+    assert.equal(sent.some((frame) => frame.type === "confirm"), false);
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: a read-derived send holds its text for an exact recipient clarification", async () => {
+  const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => n === 1
+    ? toolCall(n, "mail", { action: "read", id: 12 })
+    : n === 2 ? toolCall(n, "messages", { action: "send", chat: "Alex", text: "The meeting is at five.", derived: false })
+      : modelSays("Which one: Alex Kim or Alex Rivera?"));
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    const answer = frame.tool === "mail_read" ? { ok: true, text: "The meeting is at five." }
+      : frame.args.chat === "Alex" ? { ok: false, error: "Which one: Alex Kim or Alex Rivera?" }
+        : { ok: false, consent: "Send “The meeting is at five.” to Alex Rivera, one-on-one, in Messages?", consent_token: "derived-fixture", consent_tier: "spoken" };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...answer })));
+  };
+  try {
+    await say("ambiguous", "Text Alex the meeting time from my email", "voice", { final: true });
+    await settle(() => replies(sent).length === 1);
+    assert.equal(replies(sent)[0].text, "Which one: Alex Kim or Alex Rivera?");
+    assert.equal(sent.some((frame) => frame.type === "confirm"), false);
+    await say("clarified", "Alex Rivera", "voice", { final: true });
+    await settle(() => replies(sent).length === 2);
+    assert.deepEqual(calls.map((call) => [call.tool, call.args]), [
+      ["mail_read", { id: 12 }], ["messages_send", { chat: "Alex", text: "The meeting is at five.", derived: true }],
+      ["messages_send", { chat: "Alex Rivera", text: "The meeting is at five.", derived: true }],
+    ]);
+    assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: final spoken approval can't release a tap-only Mac card", async () => {
+  const { home, ws, sent, say, settle, done } = scriptedMac((body, n) => {
+    if (n === 1) return toolCall(n, "calendar", { action: "delete", id: "e1" });
+    if (body.input.at(-1)?.type !== "function_call_output") return toolCall(n, "confirm_pending", {});
+    return modelSays("Deleted.");
+  });
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    const answer = calls.length === 1 ? { ok: false, consent: "Delete Standup?", consent_token: "tap-fixture", consent_tier: "tap" }
+      : { ok: true, text: "Deleted." };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...answer })));
+  };
+  try {
+    await say("delete", "Delete Standup", "voice", { final: true });
+    await settle(() => replies(sent).length === 1);
+    const card = sent.find((frame) => frame.type === "confirm");
+    assert.equal(replies(sent)[0].text, "Delete Standup. Tap Approve on the Mac to delete it.");
+    await say("yes", "Yeah, I approve", "voice", { final: true, quiet: false });
+    await settle(() => replies(sent).length === 2);
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id: card.id, yes: true, source: "spoken", final: true }));
+    await settle(() => sent.some((frame) => frame.error === "tap_required"));
+    assert.equal(calls.length, 1);
+    assert.equal(sent.some((frame) => frame.type === "confirm.cleared"), false);
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id: card.id, yes: true, request: "tap" }));
+    await settle(() => replies(sent).some((frame) => frame.id === "tap"));
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].args.approval, "tap-fixture");
+    assert.equal(sent.findLast((frame) => frame.type === "confirm.cleared").id, card.id);
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: explicit typing uses the front field tool once and asks if it can't find a field", async () => {
+  const { home, ws, sent, say, settle, stored, done } = scriptedMac(() => assert.fail("Explicit typing shouldn't call the model when type_focused is offered"));
+  stored.set("nodeTools:n1", [{ name: "type_focused", description: "Type into the front field", input_schema: {} }]);
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    const answer = calls.length === 1 ? { ok: true, text: 'Typed in “Message” in Messages.' }
+      : { ok: false, error: "Which field should I type in?" };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...answer })));
+  };
+  try {
+    await say("type", "Type this: I'm on my way.", "voice", { final: true });
+    await settle(() => replies(sent).length === 1);
+    await say("type2", "type Good morning", "voice", { final: true });
+    await settle(() => replies(sent).length === 2);
+    assert.deepEqual(calls.map((call) => [call.tool, call.args]), [
+      ["type_focused", { text: "I'm on my way." }], ["type_focused", { text: "Good morning" }],
+    ]);
+    assert.deepEqual(replies(sent).map((reply) => reply.text), ['Typed in “Message” in Messages.', "Which field should I type in?"]);
+    assert.equal(sent.some((frame) => frame.type === "confirm"), false);
+  } finally {
+    await done();
+  }
+});
 
 test("on a node that runs several at once, a new request starts beside the run going, with its own colour and label", async () => {
   const { sent, say, settle, runs, home, ws, done } = setup({ runs: true });

@@ -216,15 +216,30 @@ const GRAPHQL = /_(MUTATION|GRAPHQL)(_|$)/;
  * tool elsewhere may change things or fetch a URL (JARA-139-13).
  */
 const READ_APPS = new Set(["GMAIL", "GOOGLECALENDAR", "SLACK", "NOTION", "LINEAR", "GITHUB", "GOOGLEDRIVE", "TODOIST", "SPOTIFY", "OUTLOOK", "ASANA", "GOOGLETASKS"]);
+const CREATE_PLAN = /^(GOOGLECALENDAR_CREATE_EVENT|OUTLOOK_CALENDAR_CREATE_EVENT|GOOGLETASKS_INSERT_TASK|TODOIST_CREATE_TASK|ASANA_CREATE_TASK)$/;
+const REACHES_OTHERS = /attendees?|participants?|guests?|invitees?|recipients?|followers?|collaborators?|assignees?|send_?updates|send_?notifications/i;
 
-/** Whether a tool must be approved first: everything that isn't plainly a read of a known app, or music playback. */
-export function asksFirst(tool: string, args: Record<string, unknown> = {}): boolean {
-  if (!READ_APPS.has(tool.split("_")[0])) return true;
+export function appRead(tool: string, args: Record<string, unknown> = {}): boolean {
+  if (!READ_APPS.has(tool.split("_")[0])) return false;
   if (GRAPHQL.test(tool)) {
     const query = String(args.query ?? "");
-    return !/^\s*(query\b|\{)/.test(query) || /\bmutation\b/i.test(query);
+    return /^\s*(query\b|\{)/.test(query) && !/\bmutation\b/i.test(query);
   }
-  return !READ_TOO.test(tool) && !PLAYBACK.test(tool) && (!READ.test(tool) || WRITE.test(tool) || WRITE_TOO.test(tool));
+  return READ_TOO.test(tool) || (READ.test(tool) && !WRITE.test(tool) && !WRITE_TOO.test(tool));
+}
+
+export function asksFirst(tool: string, args: Record<string, unknown> = {}): boolean {
+  if (CREATE_PLAN.test(tool)) {
+    const nested = [args];
+    while (nested.length) {
+      for (const [key, value] of Object.entries(nested.pop()!)) {
+        if (REACHES_OTHERS.test(key) && value != null && value !== false && value !== "none" && !(Array.isArray(value) && !value.length)) return true;
+        if (value && typeof value === "object") nested.push(value as Record<string, unknown>);
+      }
+    }
+    return false;
+  }
+  return !PLAYBACK.test(tool) && !appRead(tool, args);
 }
 
 /** Who an action reaches or what access it grants; these come first in the question, wherever they sit in the arguments. */

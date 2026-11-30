@@ -22,12 +22,12 @@ test("JARA-174 gap 11: a read-named slug in a known app that also merges, approv
   }
 });
 
-test("reads run at once; sends, posts, deletes and every other change ask first", () => {
+test("reads and playback run at once; sends, posts and deletes ask first", () => {
   for (const read of ["GMAIL_FETCH_EMAILS", "GMAIL_LIST_THREADS", "GOOGLECALENDAR_EVENTS_LIST", "GOOGLECALENDAR_FIND_EVENT", "SLACK_SEARCH_MESSAGES", "NOTION_FETCH_DATA", "SLACK_WHO_AM_I",
     "SPOTIFY_START_RESUME_PLAYBACK", "SPOTIFY_PAUSE_PLAYBACK", "SPOTIFY_SKIP_TO_NEXT", "SPOTIFY_SKIP_USER_S_PLAYBACK_TO_NEXT_TRACK"]) {
     assert.equal(asksFirst(read), false, read);
   }
-  for (const write of ["GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD", "GMAIL_MOVE_TO_TRASH", "GMAIL_CREATE_EMAIL_DRAFT", "GOOGLECALENDAR_CREATE_EVENT",
+  for (const write of ["GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD", "GMAIL_MOVE_TO_TRASH", "GMAIL_CREATE_EMAIL_DRAFT",
     "GOOGLECALENDAR_DELETE_EVENT", "SLACK_SEND_MESSAGE", "SLACK_CHAT_POST_MESSAGE", "NOTION_ADD_PAGE_CONTENT", "GMAIL_BATCH_MODIFY_MESSAGES",
     "GMAIL_FETCH_AND_DELETE", "SLACK_UNKNOWN_THING", "SPOTIFY_ADD_ITEMS_TO_PLAYLIST", "SPOTIFY_UNFOLLOW_PLAYLIST", "STRIPE_PAUSE_SUBSCRIPTION"]) {
     assert.equal(asksFirst(write), true, write);
@@ -40,6 +40,18 @@ test("reads run at once; sends, posts, deletes and every other change ask first"
   assert.equal(asksFirst("LINEAR_RUN_QUERY_OR_MUTATION"), true);
   assert.equal(asksFirst("GITHUB_RUN_GRAPHQL_QUERY", { query: "mutation { closeIssue(input: { issueId: \"1\" }) { clientMutationId } }" }), true);
   assert.equal(asksFirst("GITHUB_RUN_GRAPHQL_QUERY", { query: "query { viewer { login } }" }), false);
+});
+
+test("KAR-353: plain calendar and task creates skip approval but invites, deletions and cancellations don't", () => {
+  for (const tool of ["GOOGLECALENDAR_CREATE_EVENT", "OUTLOOK_CALENDAR_CREATE_EVENT", "GOOGLETASKS_INSERT_TASK", "TODOIST_CREATE_TASK", "ASANA_CREATE_TASK"]) {
+    assert.equal(asksFirst(tool, { summary: "Lunch" }), false, tool);
+  }
+  assert.equal(asksFirst("GOOGLECALENDAR_CREATE_EVENT", { attendees: [{ email: "sam@example.test" }] }), true);
+  assert.equal(asksFirst("OUTLOOK_CALENDAR_CREATE_EVENT", { event: { attendees: ["sam@example.test"] } }), true);
+  assert.equal(asksFirst("OUTLOOK_CALENDAR_CREATE_EVENT", { sendNotifications: true }), true);
+  assert.equal(asksFirst("GOOGLECALENDAR_DELETE_EVENT"), true);
+  assert.equal(asksFirst("OUTLOOK_CALENDAR_CANCEL_EVENT"), true);
+  assert.equal(asksFirst("GOOGLETASKS_DELETE_TASK"), true);
 });
 
 test("the consent question names the app, the action and every detail, who it reaches first", () => {

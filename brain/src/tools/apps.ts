@@ -1,6 +1,6 @@
 import { tool, type Tool } from "@openai/agents";
 import type { Direct, Turn } from "../agent.ts";
-import { type App, type Apps, asksFirst, ComposioError, longestList, pagingOf, question, tooLarge, unknownOutcome } from "../apps.ts";
+import { type App, type Apps, appRead, asksFirst, ComposioError, longestList, pagingOf, question, tooLarge, unknownOutcome } from "../apps.ts";
 import { askBulk, type Bulk, type Execute, fmt, type Id, inverseOf, scanAll } from "../bulk.ts";
 import { untrusted } from "../untrusted.ts";
 import type { UndoOffer } from "./inbox.ts";
@@ -165,7 +165,10 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
           throw new Error("needs consent");
         }
         turn.node.status({ state: "acting", device: "cloud", app: app.name, step: action.tool.toLowerCase().replaceAll("_", " ") });
-        const result = await attempted(apps.run(action, turn.abort.signal));
+        const read = appRead(action.tool, action.arguments);
+        const running = apps.run(action, turn.abort.signal);
+        const result = await (read ? running : attempted(running));
+        if (read && result.ok) turn.derived = true;
         turn.actions.push(`${app.name} ${action.tool}: ${result.ok ? "done" : `failed (${result.text.slice(0, 160)})`}`);
         return result.ok ? untrusted(app.name, result.text) : `Failed: ${untrusted(app.name, result.text)}`;
       }
@@ -180,7 +183,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
     const base = (args.arguments ?? {}) as Record<string, unknown>;
     const app = await apps.appOf(tool);
     if (!app) return "Scan takes a tool name from find.";
-    if (asksFirst(tool, base)) return "Scan only reads. Use bulk to change things.";
+    if (!appRead(tool, base)) return "Scan only reads. Use bulk to change things.";
     const pageArg = String(args.page_arg ?? "").trim();
     const where = (Array.isArray(args.where) ? args.where : []) as Where[];
     let sent: unknown = pageArg ? base[pageArg] : undefined;
@@ -220,6 +223,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
       },
     }, { signal: turn.abort.signal, limits: SCAN, key: (item) => { const id = idField ? idOf(item, idField) : undefined; return id === undefined ? JSON.stringify(item) : String(id); } });
     const matched = result.items.filter((item) => matches(item, where));
+    if (read) turn.derived = true;
     scans.push({ tool, app, items: matched, idField });
     const number = scans.length;
     turn.actions.push(`${app.name} ${tool}: read ${result.scanned}${result.stopped ? ` (stopped early: ${result.stopped})` : ""}, ${matched.length} matched`);
