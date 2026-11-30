@@ -182,6 +182,10 @@ test("KAR-353: published access, protection, and deletion operations require a t
   ]) assert.equal(tapEffect(tool, {}), true, tool);
 });
 
+test("KAR-353: GitHub organization settings require a tap even when only editing the description", () => {
+  assert.equal(tapEffect("GITHUB_UPDATE_AN_ORGANIZATION", { org: "fixture", description: "Fixture" }), true);
+});
+
 test("KAR-353: structured access and deletion effects tap without sweeping in routine edits and archives", () => {
   for (const [tool, args] of [
     ["GITHUB_UPDATE_AN_ORGANIZATION", { defaultRepositoryPermission: "write" }],
@@ -213,7 +217,6 @@ test("KAR-353: structured access and deletion effects tap without sweeping in ro
     ["SPOTIFY_CHANGE_PLAYLIST_DETAILS", { collaborative: true }],
   ] as const) assert.equal(tapEffect(tool, args), true, tool);
   for (const [tool, args] of [
-    ["GITHUB_UPDATE_AN_ORGANIZATION", { description: "Fixture" }],
     ["GITHUB_UPDATE_A_REFERENCE", { force: false }],
     ["GOOGLEDRIVE_UPDATE_FILE_METADATA_PATCH", { body: { trashed: false, description: "Fixture" } }],
     ["GOOGLECALENDAR_BATCH_EVENTS", { operations: [{ method: "POST", summary: "Fixture" }] }],

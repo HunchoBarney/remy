@@ -124,7 +124,6 @@ const CALENDAR_ACCESS_FIELD = /^guests?_can(?:_|$)|(?:^|_)(?:acls?|access_contro
 const OUTLOOK_EVENT_EDIT = /^OUTLOOK(?=.*_(?:PATCH|UPDATE)(?:_|$))(?=.*_EVENT(?:_|$))_/i;
 const GITHUB_REPO_WRITE = /^GITHUB(?=.*_(?:CREATE|UPDATE|PATCH|EDIT)(?:_|$))(?=.*_REPO(?:SITORY)?(?:_|$))_/i;
 const GITHUB_REPO_ACCESS_FIELD = /(^|_)(private|archived|secret_scanning|push_protection|advanced_security|dependabot|vulnerability_alerts|security_and_analysis)(_|$)/i;
-const GITHUB_ORG_ACCESS_FIELD = /^(?:members_(?:can|allowed)_|default_repository_permission$|two_factor_|dependency_graph_)/i;
 const DRIVE_FILE_WRITE = /^GOOGLEDRIVE_(?:COPY_FILE_ADVANCED|CREATE_SHORTCUT_TO_FILE|UPDATE_FILE_METADATA_PATCH|UPDATE_FILE_PUT|UPLOAD_UPDATE_FILE)$/;
 const DRIVE_ACCESS_FIELD = /^(?:add_parents|remove_parents|ignore_default_visibility|copy_requires_writer_permission|viewers_can_copy_content|content_restrictions|download_restrictions)$/i;
 const GMAIL_LABEL_WRITE = /^GMAIL_(?:ADD_LABEL_TO_EMAIL|BATCH_MODIFY_MESSAGES|MODIFY_THREAD_LABELS)$/;
@@ -148,6 +147,7 @@ const TAP_TOOLS = new Set([
   "GITHUB_SET_TEAM_ACCESS_RESTRICTIONS", "GITHUB_ADD_USER_ACCESS_RESTRICTIONS", "GITHUB_SET_USER_ACCESS_RESTRICTIONS",
   "GITHUB_ADD_OR_UPDATE_TEAM_MEMBERSHIP_FOR_USER", "GITHUB_ADD_SELECTED_REPOSITORY_TO_ORGANIZATION_VARIABLE",
   "GITHUB_ADD_USERS_TO_CODESPACES_ACCESS_FOR_ORGANIZATION", "GITHUB_MANAGE_ACCESS_CONTROL_FOR_ORGANIZATION_CODESPACES",
+  "GITHUB_UPDATE_AN_ORGANIZATION",
   "GITHUB_BLOCK_USER", "GITHUB_BLOCK_USER_FROM_ORGANIZATION", "GITHUB_UNBLOCK_A_USER", "GITHUB_UNBLOCK_USER_FROM_ORGANIZATION",
   "GITHUB_LOCK_AN_ISSUE", "GITHUB_UNLOCK_AN_ISSUE", "GITHUB_CLEAR_REPOSITORY_CACHE_BY_KEY",
   "GITHUB_ADD_STATUS_CHECK_CONTEXTS", "GITHUB_SET_STATUS_CHECK_CONTEXTS", "GITHUB_CREATE_COMMIT_SIGNATURE_PROTECTION",
@@ -177,7 +177,6 @@ export function tapEffect(tool: string, args: Record<string, unknown>): boolean 
   const calendarBatch = name === "GOOGLECALENDAR_BATCH_EVENTS";
   const calendarWrite = replacesGuests || calendarBatch || name === "GOOGLECALENDAR_EVENTS_IMPORT" || CALENDAR_CREATE.test(name);
   const repoWrite = GITHUB_REPO_WRITE.test(name);
-  const orgWrite = name === "GITHUB_UPDATE_AN_ORGANIZATION";
   const driveFileWrite = DRIVE_FILE_WRITE.test(name);
   const gmailLabelWrite = GMAIL_LABEL_WRITE.test(name);
   const notionTrash = NOTION_TRASH_FIELDS.get(name);
@@ -191,7 +190,6 @@ export function tapEffect(tool: string, args: Record<string, unknown>): boolean 
       if (calendarWrite && value !== undefined && CALENDAR_ACCESS_FIELD.test(field)) return true;
       if (repoWrite && (GITHUB_REPO_ACCESS_FIELD.test(field) || (/^delete_branch_on_merge$/i.test(field) && value === true)
         || (/^team_id$/i.test(field) && value != null))) return true;
-      if (orgWrite && (GITHUB_REPO_ACCESS_FIELD.test(field) || GITHUB_ORG_ACCESS_FIELD.test(field))) return true;
       if ((driveFileWrite && value !== undefined && (DRIVE_ACCESS_FIELD.test(field) || (value === true && /^trashed$/i.test(field))))
         || (calendarBatch && /^method$/i.test(field) && typeof value === "string" && protectedEffect(slug(value)))
         || (value === null && /^shared_link$/i.test(field))) return true;

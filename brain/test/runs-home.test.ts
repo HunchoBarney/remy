@@ -431,22 +431,29 @@ test("KAR-353: a legacy AX Send prompt accepts quiet final yes, but other effect
   }
 });
 
-for (const [label, prompt, trusted, tier, long] of [
-  ["Send", "Tap “Send” on your iPhone in Messages?", true, undefined],
-  ["Send Message", "Tap “Send Message” on your iPhone?", true, undefined],
-  ["Reply", "Tap “Reply” on your iPhone in Mail?", true, undefined],
-  ["Send", "Tap “Send” on your iPhone in Messages, on a screen showing a payment or order?", false, undefined],
-  ["Send Money", "Tap “Send Money” on your iPhone in Wallet?", false, undefined],
-  ["Delete", "Tap “Delete” on your iPhone in Photos?", false, undefined],
-  ["Send", "Tap “Send” on your iPhone in Messages, on a screen showing a sign-in approval?", false, undefined],
-  ["Send", "Before I do anything: Tap “Send” on your iPhone in Messages?", false, undefined],
-  ["Send", "Tap “Send” on your iPhone in Messages? This also deletes a draft.", false, undefined],
-  ["Send", "Tap “Send” on your iPhone in Messages?", false, "tap"],
-  ["Send", "Tap “Send” on your iPhone in Messages?", false, undefined, true],
-] as const) test(`KAR-353: iPhone confirmation ${prompt} ${tier ? "(explicit tap tier) " : long ? "(long press) " : ""}${trusted ? "takes quiet final yes" : "stays tap-only"}`, async () => {
-  const args = { text: label, ...(long ? { long } : {}) };
+for (const [action, args, prompt, trusted, tier] of [
+  ["tap", { text: "Send" }, "Tap “Send” on your iPhone in Messages?", true],
+  ["tap", { text: "Send Message" }, "Tap “Send Message” on your iPhone?", true],
+  ["tap", { text: "Reply" }, "Tap “Reply” on your iPhone in Mail?", true],
+  ["tap", { text: "Send" }, "Tap “Send” on your iPhone in Messages, on a screen showing a payment or order?", false],
+  ["tap", { text: "Send Money" }, "Tap “Send Money” on your iPhone in Wallet?", false],
+  ["tap", { text: "Delete" }, "Tap “Delete” on your iPhone in Photos?", false],
+  ["tap", { text: "Send" }, "Tap “Send” on your iPhone in Messages, on a screen showing a sign-in approval?", false],
+  ["tap", { text: "Send" }, "Before I do anything: Tap “Send” on your iPhone in Messages?", false],
+  ["tap", { text: "Send" }, "Tap “Send” on your iPhone in Messages? This also deletes a draft.", false],
+  ["tap", { text: "Send" }, "Tap “Send” on your iPhone in Messages?", false, "tap"],
+  ["tap", { text: "Send", long: true }, "Tap “Send” on your iPhone in Messages?", false],
+  ["tap", { x: 300, y: 640 }, "Tap what looks like Send on your iPhone in Messages?", false],
+  ["type", { text: "", submit: true }, "Press Return to send what's typed on your iPhone in Messages?", true],
+  ["type", { text: "Fixture", submit: true }, "Press Return to send what's typed on your iPhone?", true],
+  ["type", { text: "", submit: true }, "Press Return on your iPhone in Messages, on a screen showing a sign-in approval?", false],
+  ["type", { text: "", submit: true }, "Press Return on your iPhone in Wallet, on a screen showing a payment or order?", false],
+  ["type", { text: "", submit: true }, "Press Return on your iPhone in Photos, on a screen showing a delete?", false],
+  ["type", { text: "Fixture", submit: false }, "Press Return to send what's typed on your iPhone in Messages?", false],
+] as const) test(`KAR-353: iPhone confirmation ${prompt} ${tier ? "(explicit tap tier) " : "long" in args ? "(long press) " : "submit" in args && !args.submit ? "(without submit) " : ""}${trusted ? "takes quiet final yes" : "stays tap-only"}`, async () => {
+  const tool = `phone_${action}`;
   const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => n === 1
-    ? toolCall(n, "phone", { action: "tap", ...args }) : modelSays("Done."), { phone: true });
+    ? toolCall(n, "phone", { action, ...args }) : modelSays("Done."), { phone: true });
   const send = ws.send;
   const calls: any[] = [];
   ws.send = (raw) => {
@@ -459,12 +466,12 @@ for (const [label, prompt, trusted, tier, long] of [
     queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
   };
   try {
-    await say("phone-ask", `Tap ${label} on my iPhone`, "voice", { final: true });
+    await say("phone-ask", "Use my iPhone", "voice", { final: true });
     await settle(() => replies(sent).some((reply) => reply.id === "phone-ask"));
     const cards = sent.filter((frame) => frame.type === "confirm");
     assert.equal(cards.length, 1);
     assert.equal(cards[0].prompt, prompt);
-    assert.deepEqual(calls.map((frame) => [frame.tool, frame.args]), [["phone_tap", { ...args, private: true }]]);
+    assert.deepEqual(calls.map((frame) => [frame.tool, frame.args]), [[tool, { ...args, private: true }]]);
     if (trusted) {
       await say("phone-noisy", "Yes, go ahead", "voice", { final: true, quiet: false });
       await settle(() => replies(sent).some((reply) => reply.id === "phone-noisy"));
@@ -474,7 +481,7 @@ for (const [label, prompt, trusted, tier, long] of [
     await settle(() => replies(sent).some((reply) => reply.id === "phone-yes"));
     assert.equal(calls.length, trusted ? 2 : 1);
     if (trusted) {
-      assert.equal(calls[1].tool, "phone_tap");
+      assert.equal(calls[1].tool, tool);
       assert.deepEqual(calls[1].args, { ...args, private: true, approved: prompt, approval: "legacy-phone-token" });
       assert.equal(replies(sent).at(-1).text, "Done.");
     }

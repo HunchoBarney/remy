@@ -141,6 +141,7 @@ const trustedSpeech = (message: { quiet?: unknown; final?: unknown }) => message
 const LEGACY_SCREEN_SEND = /^(?:Pressing|Dropping that on) “[^”\r\n]+” sends this to other people\. Send it\? Say “yes, send it”, or “not yet”\.$/u;
 const LEGACY_KEY_SEND = /^That key in (?:“[^”\r\n]+”|this field) could submit it, and “(?:Send|Send message)” is right there\. Do you want me to press it\? Say “yes”, or “not yet”\.$/u;
 const LEGACY_PHONE_SEND = /^Tap “(?:Send(?: Message)?|Reply)” on your iPhone(?: in [^,“”?\r\n\u2028\u2029]+)?\?$/iu;
+const LEGACY_PHONE_RETURN = /^Press Return to send what's typed on your iPhone(?: in [^,“”?\r\n\u2028\u2029]+)?\?$/u;
 const isUndo = (action: AppAction | undefined) => action?.tool === REMY_UNDO || action?.tool === REMY_BULK_UNDO;
 const remoteText = (value: unknown, limit: number) => typeof value === "string"
   ? [...value.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim()].slice(0, limit).join("")
@@ -2864,6 +2865,7 @@ export class Home extends DurableObject<Env> {
       if (tier !== undefined) return tier;
       const { tool, args } = action.arguments as { tool: string; args: Record<string, unknown> };
       if (tool === "phone_tap" && args.long !== true && LEGACY_PHONE_SEND.test(question)) return "trusted";
+      if (tool === "phone_type" && args.submit === true && LEGACY_PHONE_RETURN.test(question)) return "trusted";
       return tool === "messages_send" || tool === "mail_send" || (screenWrite(tool, args)
         && (LEGACY_SCREEN_SEND.test(question) || (tool === "press_key" && /^(?:return|enter)$/i.test(String(args.key ?? "")) && LEGACY_KEY_SEND.test(question))))
         ? "trusted" : "tap";
