@@ -18,7 +18,7 @@ import { billingAccounts, billingAction, billingEnabled, BillingHandoffs, type B
 import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
 import { OwnerPasskeys } from "./passkeys.ts";
 import { retryWindow } from "./account-state.ts";
-import { admin, type AdminVia, api, type ApiDeps, finishSignOut, relinkOpen, revokeAll } from "./api.ts";
+import { admin, type AdminVia, api, type ApiDeps, finishSignOut, relinkOpen, repairInviteDemotions, revokeAll } from "./api.ts";
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
@@ -78,6 +78,7 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   /** "on" lets a Mac sign itself out (POST /v1/account/sign-out) and shows Sign Out in its Settings; off by default. */
   ACCOUNT_SIGN_OUT?: string;
   ACCOUNT_STATE?: string;
+  INVITE_REPLACEMENT_RECEIPTS?: string;
   /** "on" lets a locked owner's home with no passkey add one, for 30 minutes from the first add (src/approval-keys.ts). */
   APPROVAL_RECOVERY?: string;
   /** Eye tracking for testers: unset (owner only), "windows", or "buttons". */
@@ -444,6 +445,7 @@ export class Directory extends DurableObject<Env> {
   private readonly billingHandoffs = billingSite(this.env) ? new BillingHandoffs(this.sql) : undefined;
   private readonly billingReads = new Map<string, Promise<void>>();
   private readonly requests = new RequestStats(this.sql, (home) => this.accounts.revoked(home));
+  private alarmWrites = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -652,7 +654,17 @@ export class Directory extends DurableObject<Env> {
 
   async requestRecorded(home: string, row: TurnSummary): Promise<void> {
     this.requests.recorded(home, row);
-    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + PRUNE_EVERY_MS);
+    await this.scheduleDirectoryAlarm(PRUNE_EVERY_MS);
+  }
+
+  private scheduleDirectoryAlarm(delay: number): Promise<void> {
+    const writing = this.alarmWrites.then(async () => {
+      const at = await this.ctx.storage.getAlarm();
+      const now = Date.now();
+      if (at === null || at > now + delay) await this.ctx.storage.setAlarm(now + delay);
+    });
+    this.alarmWrites = writing.catch(() => {});
+    return writing;
   }
 
   /**
@@ -664,8 +676,9 @@ export class Directory extends DurableObject<Env> {
     let pending = false;
     for (const install of this.accounts.signOuts()) if (!(await finishSignOut(deps, install))) pending = true;
     if (this.accounts.signOuts().length) pending = true;
+    if (await this.accounts.repairInviteDemotions((home, installs) => repairInviteDemotions(deps, home, installs))) pending = true;
     const kept = this.requests.prune();
-    if (pending || kept) await this.ctx.storage.setAlarm(Date.now() + (pending ? SIGN_OUT_RETRY_MS : PRUNE_EVERY_MS));
+    if (pending || kept) await this.scheduleDirectoryAlarm(pending ? SIGN_OUT_RETRY_MS : PRUNE_EVERY_MS);
   }
 
   milestone(home: string, kind: Milestone): void {
@@ -695,6 +708,7 @@ export class Directory extends DurableObject<Env> {
       inbox: this.inbox,
       cliToken: this.env.CLI_TOKEN,
       ownerGrant: this.env.ADMIN_OWNER_GRANT === "on",
+      inviteReplacementReceipts: this.env.INVITE_REPLACEMENT_RECEIPTS === "on",
       signOutEnabled: this.env.ACCOUNT_SIGN_OUT === "on",
       approvalRecovery: this.env.APPROVAL_RECOVERY === "on",
       usage: () => this.spend.usage(caps(this.env)),
@@ -704,10 +718,7 @@ export class Directory extends DurableObject<Env> {
       added: (home, install, kind) => this.env.HOME.get(this.env.HOME.idFromName(home)).deviceAdded(install, kind),
       reverify: (home, install, retired) => this.env.HOME.get(this.env.HOME.idFromName(home)).reverify(install, retired),
       installSignedOut: (home, install) => this.env.HOME.get(this.env.HOME.idFromName(home)).installSignedOut(install),
-      retrySignOuts: async () => {
-        const at = await this.ctx.storage.getAlarm();
-        if (at === null || at > Date.now() + SIGN_OUT_RETRY_MS) await this.ctx.storage.setAlarm(Date.now() + SIGN_OUT_RETRY_MS);
-      },
+      retrySignOuts: () => this.scheduleDirectoryAlarm(SIGN_OUT_RETRY_MS),
       links: this.links,
       askJoin: (ask) => this.env.HOME.get(this.env.HOME.idFromName(ask.home)).joinAsk(this.offer(ask)),
       setPlan: (id, plan) => {

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { Accounts, normalizeCode } from "../src/accounts.ts";
 import { ApprovalKeys } from "../src/approval-keys.ts";
 import { DeviceKeys } from "../src/device-keys.ts";
-import { admin, api, type ApiDeps, CRASH_BYTES } from "../src/api.ts";
+import { admin, api, type ApiDeps, CRASH_BYTES, repairInviteDemotions } from "../src/api.ts";
 import { type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INVITE_REQUIRED, OWNER, route, sha256 } from "../src/homes.ts";
 import { Inbox, redact } from "../src/inbox.ts";
 import { isPlan, type Plan } from "../src/plans.ts";
@@ -1041,4 +1041,139 @@ test("JARA-139-08: the daily crash limit counts stored UTF-8 bytes, not characte
   let stored = 0;
   for (let n = 0; n < 100; n++) if ("id" in inbox.crash(`install-${n}`, wide)) stored++;
   assert.equal(stored, 50);
+});
+
+test("invite replacement retries return only the current receipt and never rotate the code again", async () => {
+  const { call, invite, deps, keys } = brain();
+  deps.inviteReplacementReceipts = true;
+  const { account, code } = await invite({ name: "Fixture home" });
+  await call("POST", "/v1/account/redeem", install(1), { code });
+  const path = `/admin/accounts/${account.id}/code/replacement`;
+  assert.deepEqual(await call("GET", path, ADMIN), { status: 200, body: { generation: 0, hash: null } });
+  const issued = await call("POST", path, ADMIN, { expected_generation: 0 });
+  assert.equal(issued.status, 201);
+  assert.equal(issued.body?.signedOut, 1);
+  const receipt = issued.body?.receipt;
+  assert.equal(receipt.generation, 1);
+  assert.match(receipt.hash, /^[0-9a-f]{64}$/);
+  assert.notEqual(receipt.hash, await sha256(normalizeCode(issued.body?.code)!));
+  assert.deepEqual(await call("GET", path, ADMIN), { status: 200, body: receipt });
+  const calls = [...keys.calls];
+  assert.deepEqual(await call("POST", path, ADMIN, { expected_generation: 0 }), {
+    status: 412, body: { error: "stale_generation", receipt },
+  });
+  assert.deepEqual(keys.calls, calls, "a stale generation does not even start tier changes");
+  assert.equal((await call("POST", "/v1/account/redeem", install(2), { code })).status, 400);
+  assert.equal((await call("POST", "/v1/account/redeem", install(2), { code: issued.body?.code })).status, 200);
+});
+
+test("generation-aware replacement is off by default and remains binding-only when enabled", async () => {
+  const { call, invite, deps } = brain();
+  const { account } = await invite();
+  const legacy = `/admin/accounts/${account.id}/code`;
+  const path = legacy + "/replacement";
+  assert.deepEqual(await call("GET", path, ADMIN), { status: 404, body: { error: "not_found" } });
+  assert.deepEqual(await call("POST", path, ADMIN, { expected_generation: 0 }), { status: 404, body: { error: "not_found" } });
+  const issued = await call("POST", legacy, ADMIN);
+  assert.deepEqual(Object.keys(issued.body!).sort(), ["account", "code", "signedOut"]);
+  deps.inviteReplacementReceipts = true;
+  assert.deepEqual(await call("GET", path, CLI), { status: 403, body: { error: "binding_only" } });
+  assert.deepEqual(await call("POST", path, CLI, { expected_generation: 0 }), { status: 403, body: { error: "binding_only" } });
+  assert.equal((await call("POST", path, ADMIN, {})).status, 400, "no unguarded rotation on the new route");
+  const receipt = (await call("GET", path, ADMIN)).body;
+  assert.equal(receipt?.generation, 1, "legacy replacement advances the same receipt");
+  assert.deepEqual(await call("POST", path, ADMIN, { expected_generation: 0 }), { status: 412, body: { error: "stale_generation", receipt } });
+});
+
+test("only one invite replacement can demote holders, and a failed demotion leaves the generation unchanged", async () => {
+  const { call, invite, deps, keys } = brain();
+  deps.inviteReplacementReceipts = true;
+  const { account, code } = await invite();
+  assert.equal((await call("POST", "/v1/account/redeem", install(1), { code })).status, 200);
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const original = keys.admin.setTier;
+  keys.admin.setTier = async (...args) => {
+    if (args[1] === "none") {
+      started.resolve();
+      await resume.promise;
+      return { ok: false, error: "unknown_tier" };
+    }
+    return original(...args);
+  };
+  const path = `/admin/accounts/${account.id}/code/replacement`;
+  const replace = () => call("POST", path, ADMIN, { expected_generation: 0 });
+  const first = replace();
+  await started.promise;
+  try {
+    assert.deepEqual(await replace(), { status: 409, body: { error: "replacement_pending" } });
+    assert.equal((await call("POST", path.replace(/\/replacement$/, ""), ADMIN)).status, 409);
+  } finally { resume.resolve(); }
+  assert.deepEqual(await first, { status: 502, body: { error: "keys_unavailable" } });
+  assert.deepEqual(await call("GET", path, ADMIN), { status: 200, body: { generation: 0, hash: null } });
+  keys.admin.setTier = original;
+  assert.equal((await replace()).status, 201);
+});
+
+test("a rejected invite replacement durably repairs a still-bound holder unless that credential is revoked", async () => {
+  for (const revoked of [false, true]) {
+    const { call, invite, deps, keys, tier, sql } = brain();
+    const { account, code } = await invite();
+    const incumbent = await sha256(install(1));
+    const newcomer = await sha256(install(2));
+    assert.equal((await call("POST", "/v1/account/redeem", install(1), { code })).status, 200);
+    let scheduled = false;
+    deps.retrySignOuts = async () => {
+      assert.equal(sql.exec("SELECT install FROM invite_demotions").toArray()[0]?.install, incumbent);
+      scheduled = true;
+    };
+    const originalTier = keys.admin.setTier;
+    const originalGet = keys.admin.getInstall;
+    keys.admin.setTier = async (...args) => {
+      assert.ok(scheduled, "recovery is scheduled before touching the gateway");
+      assert.equal(sql.exec("SELECT install FROM invite_demotions").toArray()[0]?.install, incumbent);
+      const result = await originalTier(...args);
+      if (args[1] === "none") deps.accounts.join(newcomer, account.id, "windows");
+      return result;
+    };
+    keys.admin.getInstall = async () => { throw new Error("temporary outage"); };
+    const path = `/admin/accounts/${account.id}/code`;
+    assert.deepEqual(await call("POST", path, ADMIN), { status: 409, body: { error: "membership_changed" } });
+    assert.equal(deps.accounts.home(incumbent), account.id);
+    assert.equal(deps.accounts.inviteReceipt(account.id)?.generation, 0);
+    assert.deepEqual(await tier(install(1)), { tier: "none", revoked: false });
+    assert.equal(sql.exec("SELECT install FROM invite_demotions").toArray()[0]?.install, incumbent);
+
+    keys.admin.setTier = originalTier;
+    keys.admin.getInstall = originalGet;
+    deps.accounts = new Accounts(sql);
+    if (revoked) await keys.admin.revoke({ tokenHash: incumbent });
+    const pending = await deps.accounts.repairInviteDemotions((home, installs) => repairInviteDemotions(deps, home, installs));
+    assert.equal(pending, false);
+    assert.deepEqual(await tier(install(1)), { tier: revoked ? "none" : "member", revoked });
+    assert.equal(deps.accounts.home(newcomer), account.id);
+  }
+});
+
+test("invite demotion repair keeps its journal when a newer billing grant overtakes the RPC", async () => {
+  const { call, invite, deps, keys, sql } = brain();
+  const { account, code } = await invite();
+  const incumbent = await sha256(install(1));
+  await call("POST", "/v1/account/redeem", install(1), { code });
+  sql.exec("INSERT INTO invite_demotions (home, install) VALUES (?, ?)", account.id, incumbent);
+  let latest: Plan = "standard";
+  deps.planOf = () => latest;
+  const original = keys.admin.setTier;
+  keys.admin.setTier = async (...args) => {
+    if (args[2] === "standard") {
+      latest = "max";
+      await original(args[0], "member", latest, args[3]);
+    }
+    return original(...args);
+  };
+  const repair = () => deps.accounts.repairInviteDemotions((home, installs) => repairInviteDemotions(deps, home, installs));
+  assert.equal(await repair(), true, "the obsolete plan must leave repair work");
+  assert.equal(keys.plans.get(incumbent), "standard");
+  assert.equal(await repair(), false);
+  assert.equal(keys.plans.get(incumbent), "max");
 });

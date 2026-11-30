@@ -27,6 +27,18 @@ const RELINK_MIN_AGE_MS = 24 * HOUR;
 export const SIGN_OUT_REARM_MS = 24 * HOUR;
 
 export interface Account { id: string; name?: string }
+interface InviteReceipt { generation: number; hash: string | null }
+interface InviteReplacementChecks {
+  expected?: number;
+  demote(installs: string[]): Promise<boolean>;
+  cleanup(installs: string[]): Promise<void>;
+  repair(installs: string[]): Promise<void>;
+  schedule?(): Promise<void>;
+}
+type InviteReplacement = {
+  code: string; account: Account; signedOut: number; receipt: InviteReceipt;
+} | { error: "not_found" | "replacement_pending" | "keys_unavailable" | "membership_changed" }
+  | { error: "stale_generation"; receipt: InviteReceipt };
 interface Relinking { hash: string; install: string; home: string; key: string; expires: number; movedTo: string | null; finished: boolean }
 export type RelinkRefusal = { status: 410; error: "used_up" } | { status: 503; error: "unavailable" };
 export type Redeemed = { account: Account } | RelinkRefusal | { status: 400 | 401 | 409 | 410 | 429; error: "invalid" | "device_proof_invalid" | "already_bound" | "used_up" | "rate_limited" };
@@ -55,6 +67,7 @@ const shown = (plain: string) => `REMY-${plain.slice(0, 4)}-${plain.slice(4)}`;
  */
 export class Accounts {
   private readonly ownerGrants = new Set<string>();
+  private readonly replacingInvites = new Set<string>();
 
   constructor(private readonly sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS homes (install TEXT PRIMARY KEY, home TEXT NOT NULL, at INTEGER NOT NULL)");
@@ -66,12 +79,20 @@ export class Accounts {
     sql.exec("CREATE TABLE IF NOT EXISTS relinks (install TEXT PRIMARY KEY, home TEXT NOT NULL, key TEXT NOT NULL, code TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, moved_to TEXT UNIQUE, at INTEGER, finished_at INTEGER)");
     sql.exec("CREATE TABLE IF NOT EXISTS sign_out_rearms (account TEXT PRIMARY KEY, code TEXT NOT NULL, key TEXT NOT NULL, expires INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS account_revoke_intents (install TEXT NOT NULL, home TEXT NOT NULL, generation INTEGER NOT NULL, pending INTEGER NOT NULL, PRIMARY KEY (install, home))");
+    sql.exec("CREATE TABLE IF NOT EXISTS invite_demotions (home TEXT NOT NULL, install TEXT NOT NULL, PRIMARY KEY (home, install))");
     sql.exec("CREATE TABLE IF NOT EXISTS sign_outs (install TEXT PRIMARY KEY, home TEXT NOT NULL, rearm_code TEXT, rearm_key TEXT, left_home INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, finished_at INTEGER)");
     try {
       sql.exec(`ALTER TABLE accounts ADD COLUMN code_install TEXT DEFAULT '${LEGACY}'`);
       sql.exec("UPDATE accounts SET code_install = (SELECT install FROM homes WHERE home = accounts.id) WHERE EXISTS (SELECT 1 FROM homes WHERE home = accounts.id)");
     } catch (error) {
       if (!/duplicate column/i.test(String(error))) throw error;
+    }
+    for (const definition of ["invite_generation INTEGER NOT NULL DEFAULT 0", "invite_receipt_hash TEXT"]) {
+      try {
+        sql.exec(`ALTER TABLE accounts ADD COLUMN ${definition}`);
+      } catch (error) {
+        if (!/duplicate column/i.test(String(error))) throw error;
+      }
     }
     for (const column of ["kind", "name"]) {
       try {
@@ -269,17 +290,87 @@ export class Accounts {
     return { code: shown(plain), account: { id, ...(name ? { name } : {}) } };
   }
 
-  /**
-   * A new single-use code for an account that isn't revoked, shown only now: the old code stops working, the account's
-   * home and data stay, and the install that redeems it becomes the account's Mac. Null when there's no such account.
-   */
-  async reissue(id: string): Promise<{ code: string; account: Account } | null> {
-    const row = this.sql.exec("SELECT id, name FROM accounts WHERE id = ? AND revoked_at IS NULL", id).toArray()[0];
-    if (!row) return null;
-    const plain = newCode();
-    this.sql.exec("UPDATE accounts SET code = ?, code_install = NULL WHERE id = ?", await sha256(plain), id);
-    this.sql.exec("DELETE FROM sign_out_rearms WHERE account = ?", id);
-    return { code: shown(plain), account: { id, ...(row.name ? { name: row.name as string } : {}) } };
+  inviteReceipt(id: string): InviteReceipt | null {
+    const row = this.sql.exec("SELECT invite_generation, invite_receipt_hash FROM accounts WHERE id = ? AND revoked_at IS NULL", id).toArray()[0];
+    return row ? { generation: Number(row.invite_generation), hash: (row.invite_receipt_hash as string | null) ?? null } : null;
+  }
+
+  private inviteDemotions(home: string): string[] {
+    return this.sql.exec("SELECT install FROM invite_demotions WHERE home = ?", home).toArray().map((row) => String(row.install));
+  }
+
+  finishInviteDemotion(home: string, install: string): void {
+    this.sql.exec("DELETE FROM invite_demotions WHERE home = ? AND install = ?", home, install);
+  }
+
+  async repairInviteDemotions(repair: (home: string, installs: string[]) => Promise<void>): Promise<boolean> {
+    const homes = this.sql.exec("SELECT DISTINCT home FROM invite_demotions").toArray();
+    for (const row of homes) {
+      const home = String(row.home);
+      if (this.replacingInvites.has(home)) continue;
+      this.replacingInvites.add(home);
+      try { await repair(home, this.inviteDemotions(home)); }
+      finally { this.replacingInvites.delete(home); }
+    }
+    return this.sql.exec("SELECT 1 FROM invite_demotions LIMIT 1").toArray().length > 0;
+  }
+
+  reissue(id: string): Promise<{ code: string; account: Account } | null>;
+  reissue(id: string, checks: InviteReplacementChecks): Promise<InviteReplacement>;
+  async reissue(id: string, checks?: InviteReplacementChecks): Promise<InviteReplacement | { code: string; account: Account } | null> {
+    const receipt = this.inviteReceipt(id);
+    if (!receipt) return checks ? { error: "not_found" } : null;
+    const expected = checks?.expected;
+    if (expected !== undefined && expected !== receipt.generation) return { error: "stale_generation", receipt };
+    if (this.replacingInvites.has(id)) return checks ? { error: "replacement_pending" } : null;
+    this.replacingInvites.add(id);
+    try {
+      if (checks) {
+        const earlier = this.inviteDemotions(id);
+        if (earlier.length) {
+          await checks.repair(earlier);
+          if (this.inviteDemotions(id).length) return { error: "keys_unavailable" };
+        }
+      }
+      const plain = newCode();
+      const [code, hash] = await Promise.all([sha256(plain), sha256(crypto.randomUUID() + crypto.randomUUID())]);
+      if (!this.inviteReceipt(id)) return checks ? { error: "not_found" } : null;
+      const holders = checks ? this.installs(id).map((row) => row.install) : [];
+      if (checks) {
+        for (const install of holders) this.sql.exec("INSERT INTO invite_demotions (home, install) VALUES (?, ?)", id, install);
+        if (holders.length) {
+          try { await checks.schedule?.(); }
+          catch {
+            for (const install of holders) this.finishInviteDemotion(id, install);
+            return { error: "keys_unavailable" };
+          }
+        }
+        if (!(await checks.demote(holders))) return { error: "keys_unavailable" };
+      }
+      if (checks) {
+        const current = this.installs(id);
+        const held = new Set(holders);
+        if (current.length !== holders.length || current.some((row) => !held.has(row.install))) return { error: "membership_changed" };
+      }
+      const row = this.sql.exec(`UPDATE accounts SET code = ?, code_install = NULL, invite_generation = invite_generation + 1,
+        invite_receipt_hash = ? WHERE id = ? AND revoked_at IS NULL AND invite_generation = ? RETURNING name`,
+        code, hash, id, receipt.generation).toArray()[0];
+      if (!row) return checks ? { error: "not_found" } : null;
+      this.sql.exec("DELETE FROM sign_out_rearms WHERE account = ?", id);
+      const issued = { code: shown(plain), account: { id, ...(row.name ? { name: row.name as string } : {}) } };
+      if (!checks) return issued;
+      for (const install of holders) {
+        this.unbind(install);
+        this.finishInviteDemotion(id, install);
+      }
+      await checks.cleanup(holders);
+      return { ...issued, signedOut: holders.length, receipt: { generation: receipt.generation + 1, hash } };
+    } finally {
+      try {
+        const pending = checks ? this.inviteDemotions(id) : [];
+        if (pending.length) await checks!.repair(pending);
+      } finally { this.replacingInvites.delete(id); }
+    }
   }
 
   /**

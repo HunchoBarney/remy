@@ -19,6 +19,7 @@ export interface ApiDeps {
   checkInstall(token: string): Promise<number>;
   accounts: Accounts;
   accountStateIP?: (request: Request) => Promise<string>;
+  inviteReplacementReceipts?: boolean;
   /** Each install's device key and challenge (src/device-keys.ts). */
   devices: DeviceKeys;
   /** Each install's approval key, and the nonces it signs (src/approval-keys.ts). */
@@ -251,6 +252,35 @@ function grantFor(deps: ApiDeps, home: string | null): Grant {
   const account = tier === "member" ? home : null;
   const plan = account ? deps.planOf?.(account) ?? null : null;
   return { tier, plan, trialEndsAt: plan && account ? deps.trialEndsOf?.(account) ?? null : null, account };
+}
+
+export async function repairInviteDemotions(deps: ApiDeps, home: string, installs: string[]): Promise<void> {
+  if (!deps.admission) return;
+  for (const install of installs) {
+    const tokenHash = { tokenHash: install };
+    const state = await deps.admission.getInstall(tokenHash).catch(() => null);
+    if (!state) continue;
+    if (state.ok ? state.revoked : state.error === "unknown_install") {
+      deps.accounts.finishInviteDemotion(home, install);
+      continue;
+    }
+    if (!state.ok || deps.accounts.signingOut(install) || deps.accounts.pendingRelink(install)) continue;
+    if (deps.accounts.retired(install)) {
+      deps.accounts.finishInviteDemotion(home, install);
+      continue;
+    }
+    const revoke = deps.accounts.accountRevocation(install);
+    if (revoke.pending) continue;
+    const bound = deps.accounts.account(install)?.id ?? null;
+    const wanted = grantFor(deps, bound);
+    if (!(await setTier(deps, install, wanted, tokenHash))) continue;
+    const current = deps.accounts.accountRevocation(install);
+    const currentHome = deps.accounts.account(install)?.id ?? null;
+    const desired = grantFor(deps, currentHome);
+    if (!current.pending && current.generation === revoke.generation && currentHome === bound
+        && desired.tier === wanted.tier && desired.plan === wanted.plan && desired.trialEndsAt === wanted.trialEndsAt
+        && !deps.accounts.signingOut(install) && !deps.accounts.pendingRelink(install)) deps.accounts.finishInviteDemotion(home, install);
+  }
 }
 
 const revoking = new WeakMap<Accounts, Map<string, Promise<"revoked" | "refused" | "unknown">>>();
@@ -620,19 +650,45 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     return json(await deps.accounts.invite({ name: name as string | undefined }), 201);
   }
   if (method === "GET" && pathname === "/admin/accounts") return json({ accounts: deps.accounts.list() });
-  const reissue = /^\/admin\/accounts\/([^/]+)\/code$/.exec(pathname);
-  if (method === "POST" && reissue) {
-    if (!reissue[1].startsWith("acct_")) return error(404, "not_found");
-    const holders = deps.accounts.installs(reissue[1]).map((row) => row.install);
-    const demoted = await Promise.all(holders.map((tokenHash) => setTier(deps, tokenHash, { tier: "none" })));
-    if (demoted.includes(false)) return error(502, "keys_unavailable");
-    const issued = await deps.accounts.reissue(reissue[1]);
-    if (!issued) return error(404, "not_found");
-    for (const install of holders) deps.accounts.unbind(install);
-    deps.devices.forget(holders);
-    await dropApprovals(deps, holders);
-    if (holders.length) await deps.signOut?.(issued.account.id);
-    return json({ ...issued, signedOut: holders.length }, 201);
+  const replacement = /^\/admin\/accounts\/([^/]+)\/code(\/replacement)?$/.exec(pathname);
+  if (replacement && (method === "POST" || (method === "GET" && replacement[2]))) {
+    const [, id, optedIn] = replacement;
+    if (!id.startsWith("acct_") || (optedIn && !deps.inviteReplacementReceipts)) return error(404, "not_found");
+    const respond = (body: unknown, status = 200) => optedIn
+      ? Response.json(body, { status, headers: { "Cache-Control": "no-store" } }) : json(body, status);
+    if (method === "GET") {
+      const receipt = deps.accounts.inviteReceipt(id);
+      return receipt ? respond(receipt) : respond({ error: "not_found" }, 404);
+    }
+    let expected: number | undefined;
+    if (optedIn) {
+      const body = await readJSON(request, JSON_BYTES);
+      if (body instanceof Response) return body;
+      const value = body.expected_generation;
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return respond({ error: "invalid_generation" }, 400);
+      expected = value;
+    }
+    const issued = await deps.accounts.reissue(id, {
+      expected,
+      repair: (holders) => repairInviteDemotions(deps, id, holders),
+      schedule: deps.retrySignOuts,
+      demote: async (holders) => {
+        if (optedIn && !deps.admission) return false;
+        const demoted = await Promise.all(holders.map((install) => setTier(deps, install, { tier: "none" })));
+        return demoted.every(Boolean);
+      },
+      cleanup: async (holders) => {
+        deps.devices.forget(holders);
+        await dropApprovals(deps, holders);
+        if (holders.length) await deps.signOut?.(id);
+      },
+    });
+    if ("error" in issued) {
+      if (issued.error === "stale_generation") return respond(issued, 412);
+      return respond(issued, issued.error === "not_found" ? 404 : issued.error === "keys_unavailable" ? 502 : 409);
+    }
+    const { receipt, ...details } = issued;
+    return respond({ ...details, ...(optedIn ? { receipt } : {}) }, 201);
   }
   if (method === "GET" && pathname === "/admin/usage" && deps.usage) return json(deps.usage());
   const revoke = /^\/admin\/accounts\/([^/]+)\/revoke$/.exec(pathname);

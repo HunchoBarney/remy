@@ -615,3 +615,80 @@ test("the disabled account state routes return legacy 404 before Worker Director
   assert.equal(await enabled.text(), "fixture");
   assert.equal(calls, 1);
 });
+
+test("an overlapping Directory prune cannot postpone an invite demotion repair", async (t) => {
+  const now = Date.parse("2026-11-30T04:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  const sql = memorySql();
+  const journaled = Promise.withResolvers<void>();
+  const exec = sql.exec;
+  sql.exec = (query, ...bindings) => {
+    const rows = exec(query, ...bindings);
+    if (query.startsWith("INSERT INTO invite_demotions")) journaled.resolve();
+    return rows;
+  };
+  const pruning = Promise.withResolvers<void>();
+  const releasePrune = Promise.withResolvers<void>();
+  let holdPrune = false;
+  let deadline: number | null = null;
+  const storage = {
+    sql,
+    getAlarm: async () => deadline,
+    setAlarm: async (at: number) => {
+      if (holdPrune && at === now + 86_400_000) {
+        pruning.resolve();
+        await releasePrune.promise;
+      }
+      deadline = at;
+    },
+  };
+  let demotionDeadline: number | null | undefined;
+  let restored = false;
+  let unavailable = true;
+  const live = { ok: true, installID: "fake", tier: null, plan: null, revoked: false, trialEndsAt: null };
+  const KEYS_ADMIN = {
+    getInstall: async () => {
+      if (unavailable) throw new Error("temporary outage");
+      return live;
+    },
+    setTier: async (_: unknown, tier: string) => {
+      if (tier === "none") {
+        demotionDeadline = deadline;
+        return { ok: false };
+      }
+      restored = true;
+      return live;
+    },
+  };
+  const dir = new Directory({ storage } as never, { KEYS_ADMIN } as never);
+  const accounts = new Accounts(sql);
+  const { account } = await accounts.invite({});
+  const holder = await sha256(install(1));
+  accounts.join(holder, account.id, "mac");
+  await dir.requestRecorded(account.id, { id: "request", at: now, app: "remy", outcome: "ok", steps: 0, ms: 10, cents: 0 });
+  deadline = null;
+  holdPrune = true;
+  const busy = dir.alarm();
+  await pruning.promise;
+  const response = dir.admin(new Request("https://brain/admin/accounts/" + account.id + "/code", { method: "POST" }), "binding");
+  try {
+    await journaled.promise;
+    assert.equal(demotionDeadline, undefined, "no gateway write before the repair wake");
+  } finally {
+    holdPrune = false;
+    releasePrune.resolve();
+  }
+  await busy;
+  assert.equal((await response).status, 502);
+  assert.equal(demotionDeadline, now + 60_000);
+  assert.equal(deadline, now + 60_000);
+  assert.equal(sql.exec("SELECT install FROM invite_demotions").toArray()[0]?.install, holder);
+  deadline = now - 1;
+  await dir.requestRecorded(account.id, { id: "request-2", at: now, app: "remy", outcome: "ok", steps: 0, ms: 10, cents: 0 });
+  assert.equal(deadline, now - 1, "daily pruning cannot replace a due repair wake");
+  unavailable = false;
+  deadline = null;
+  await dir.alarm();
+  assert.equal(restored, true);
+  assert.equal(sql.exec("SELECT install FROM invite_demotions").toArray().length, 0);
+});
