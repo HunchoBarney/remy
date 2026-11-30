@@ -16,7 +16,7 @@ const model = (answer: unknown, read: string[], cited: string[] = []) => {
   const fake = { last: undefined as any, responses: { create: async (body: any) => {
     fake.last = body;
     return { output_text: JSON.stringify(answer), output: [
-      { type: "web_search_call", action: { sources: read.map((url) => ({ type: "url", url: url + "?utm_source=openai" })) } },
+      { type: "web_search_call", status: "completed", action: { type: "search", sources: read.map((url) => ({ type: "url", url: url + "?utm_source=openai" })) } },
       { type: "message", role: "assistant", content: [{ type: "output_text", text: "", annotations: cited.map((url) => ({ type: "url_citation", url })) }] },
     ] };
   } } };
@@ -85,18 +85,24 @@ test("KAR-381: the task and its lookup reach a run only as data", () => {
 });
 
 test("KAR-381: a fact citing a #:~:text= fragment of a read page, or a page the search opened, keeps its source", async () => {
+  const routing = "https://agency.example/app";
+  const failed = "https://agency.example/unread";
   const fake = { responses: { create: async () => ({ status: "completed", output_text: JSON.stringify({
     facts: [
       { label: "Fee", text: "Adult renewal costs $130", url: FEES + "#:~:text=renewal%20fee" },
       { label: "What you need", text: "Your most recent passport and a photo", url: RENEW + "?utm_source=openai" },
-      { label: "Where", text: "Made up", url: "https://passport-help.example/" },
+      { label: "Where", text: "Made up", url: failed },
+      { label: "Where", text: "A different hash route", url: routing + "#/unread" },
+      { label: "Deadline", text: "Before expiry", url: routing + "#/read:~:text=expiry" },
     ], options: [], next: none }),
   output: [
-    { type: "web_search_call", action: { type: "search", query: "renew passport", sources: [{ type: "url", url: FEES }] } },
-    { type: "web_search_call", action: { type: "open_page", url: RENEW } },
+    { type: "web_search_call", status: "completed", action: { type: "search", query: "renew passport", sources: [{ type: "url", url: FEES }] } },
+    { type: "web_search_call", status: "completed", action: { type: "open_page", url: RENEW } },
+    { type: "web_search_call", status: "failed", action: { type: "open_page", url: failed } },
+    { type: "web_search_call", status: "completed", action: { type: "find_in_page", url: routing + "#/read", pattern: "expiry" } },
   ] }) } };
   const found = await errand(fake as any, "m", { title: "Renew passport" }, NOW, TZ);
-  assert.deepEqual(found.facts.map((fact) => [fact.label, fact.source.url]), [["Fee", FEES], ["What you need", RENEW]]);
+  assert.deepEqual(found.facts.map((fact) => [fact.label, fact.source.url]), [["Fee", FEES], ["What you need", RENEW], ["Deadline", routing + "#/read"]]);
 });
 
 test("KAR-381: a lookup cut short or not in the asked shape throws, so nothing is kept and the window offers a retry", async () => {

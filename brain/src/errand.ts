@@ -60,11 +60,11 @@ export async function errand(client: OpenAI, model: string, task: ErrandTask, no
     next?: { kind?: unknown; form?: unknown; url?: unknown } } | undefined;
   try { parsed = JSON.parse((reply as any).output_text); } catch {}
   const output = ((reply as any).output ?? []) as any[];
-  const { cited, searched } = pagesOf(output);
+  const { cited, searched } = pagesOf(output, true);
   const read = new Set([...cited, ...searched]);
   const unread = new Set<string>();
   const sourced = (url: unknown): Source | undefined => {
-    const found = page(url);
+    const found = page(url, true);
     if (found && !read.has(found)) unread.add(site(found));
     return found && read.has(found) ? { url: found, site: site(found), checked_at: now } : undefined;
   };
