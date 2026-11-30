@@ -88,6 +88,9 @@ export const REMY_DELETE_EVENT = "REMY_DELETE_EVENT";
 
 export const REMY = "remy";
 const REMY_COLOR = "#8E6CEF";
+const GOOGLE_VIEW = "googlecalendar-view:";
+
+export type GoogleCalendarView = { key: string; run: Execute };
 const DAY = 24 * 60 * 60 * 1000;
 /** The window can ask for at most this much calendar at once. */
 const MAX_RANGE = 93 * DAY;
@@ -362,33 +365,50 @@ export class Calendar {
   }
 
   /** Remy's own calendar and every calendar of `apps` (the connected ones), each with whether the window shows it. `strict` fails when an app can't be read instead of leaving it out. */
-  async calendars(apps: string[], run?: Execute, strict = false): Promise<(CalendarSource & { default?: boolean })[]> {
+  async calendars(apps: string[], run?: Execute, strict = false, googleView?: GoogleCalendarView): Promise<(CalendarSource & { default?: boolean })[]> {
     const read = run ? apps.filter((app) => CALENDAR_APPS[app]) : [];
-    const found = await Promise.all(read.map((app) => this.cache.read(`cal:${app}:calendars`, () => CALENDAR_APPS[app].calendars(run!)).catch((error) => {
-      if (strict || error instanceof Refusal) throw error;
-      console.error(JSON.stringify({ event: "calendars_failed", app, error: error instanceof Error ? error.name : "error" }));
-      return [] as Listed[];
-    })));
+    const found = await Promise.all(read.map((app) => {
+      const view = app === "googlecalendar" ? googleView : undefined;
+      const key = view ? `cal:${app}:view:${view.key}` : `cal:${app}`;
+      return this.cache.read(`${key}:calendars`, () => CALENDAR_APPS[app].calendars(view?.run ?? run!))
+        .then((calendars) => view ? calendars.map((calendar) => ({
+          ...calendar, id: `${GOOGLE_VIEW}${view.key}:${native(calendar.id)}`, writable: false,
+        })) : calendars)
+        .catch((error) => {
+          if (strict || error instanceof Refusal) throw error;
+          console.error(JSON.stringify({ event: "calendars_failed", app, error: error instanceof Error ? error.name : "error" }));
+          return [] as Listed[];
+        });
+    }));
     const shown = new Map(this.sql.exec("SELECT id, shown FROM calendar_shown").toArray().map((row) => [String(row.id), Number(row.shown) === 1]));
     const own: Listed = { id: REMY, name: "Remy", source: REMY, color: REMY_COLOR, writable: true };
     return [own, ...found.flat()].map((calendar) => ({ ...calendar, shown: shown.get(calendar.id) ?? true }));
   }
 
   /** The calendars, and the events between `from` and `to` on the shown ones. */
-  async get(apps: string[], run: Execute | undefined, from: number, to: number, timeZone: string, strict = false): Promise<{ calendars: CalendarSource[]; events: CalEvent[] }> {
+  async get(apps: string[], run: Execute | undefined, from: number, to: number, timeZone: string, strict = false, googleView?: GoogleCalendarView): Promise<{ calendars: CalendarSource[]; events: CalEvent[] }> {
     if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw new Refusal("Choose the days to show.");
     const end = Math.min(to, from + MAX_RANGE);
-    const calendars = await this.calendars(apps, run, strict);
+    const calendars = await this.calendars(apps, run, strict, googleView);
     const read = calendars.filter((calendar) => calendar.shown && calendar.source !== REMY)
       .filter((calendar, i, shown) => shown.slice(0, i).filter((other) => other.source === calendar.source).length < MAX_CALENDARS);
-    const events = await Promise.all(read.map((calendar) => this.cache.read(`cal:${calendar.source}:events:${native(calendar.id)}:${from}:${end}`,
-      () => CALENDAR_APPS[calendar.source].events(run!, native(calendar.id), from, end, timeZone))
-      .then((found) => found.map((event) => ({ ...event, calendar: calendar.id, ...(event.attendees ? { attendees: event.attendees.map((attendee) =>
-        (calendar.account && attendee.email?.toLowerCase() === calendar.account.toLowerCase() ? { ...attendee, you: true } : attendee)) } : {}) })), (error) => {
-        if (strict || error instanceof Refusal) throw error;
-        console.error(JSON.stringify({ event: "calendar_failed", app: calendar.source, error: error instanceof Error ? error.name : "error" }));
-        return [] as CalEvent[];
-      })));
+    const events = await Promise.all(read.map((calendar) => {
+      const view = calendar.id.startsWith(GOOGLE_VIEW) ? googleView! : undefined;
+      const scope = view ? `${GOOGLE_VIEW}${view.key}:` : "";
+      const id = view ? calendar.id.slice(scope.length) : native(calendar.id);
+      const key = view ? `cal:${calendar.source}:view:${view.key}` : `cal:${calendar.source}`;
+      return this.cache.read(`${key}:events:${id}:${from}:${end}`,
+        () => CALENDAR_APPS[calendar.source].events(view?.run ?? run!, id, from, end, timeZone))
+        .then((found) => found.map(({ attendees, ...event }) => ({
+          ...event, id: view ? scope + native(event.id) : event.id, calendar: calendar.id,
+          ...(!view && attendees ? { attendees: attendees.map((attendee) =>
+            calendar.account && attendee.email?.toLowerCase() === calendar.account.toLowerCase() ? { ...attendee, you: true } : attendee) } : {}),
+        })), (error) => {
+          if (strict || error instanceof Refusal) throw error;
+          console.error(JSON.stringify({ event: "calendar_failed", app: calendar.source, error: error instanceof Error ? error.name : "error" }));
+          return [] as CalEvent[];
+        });
+    }));
     const own = calendars.find((calendar) => calendar.id === REMY)?.shown ? this.own(from, end) : [];
     const all = [...own, ...events.flat()].filter((event) => Number.isFinite(event.start) && event.end > from && event.start < end).sort((a, b) => a.start - b.start);
     console.log(JSON.stringify({ event: "calendar_read", calendars: calendars.length, events: all.length, apps: [...new Set(read.map((calendar) => calendar.source))] }));
@@ -573,7 +593,7 @@ export class Calendar {
   }
 
   show(id: string, shown: boolean): void {
-    if (id !== REMY && !CALENDAR_APPS[id.slice(0, Math.max(id.indexOf(":"), 0))]) throw new Refusal("Remy can't show or hide that calendar.");
+    if (id !== REMY && !id.startsWith(GOOGLE_VIEW) && !CALENDAR_APPS[id.slice(0, Math.max(id.indexOf(":"), 0))]) throw new Refusal("Remy can't show or hide that calendar.");
     this.sql.exec("INSERT OR REPLACE INTO calendar_shown (id, shown) VALUES (?, ?)", id, shown ? 1 : 0);
   }
 

@@ -3243,8 +3243,9 @@ test("KAR-381: a task's buttons send a reference, so its synced title reaches th
 });
 
 
-function homeReadProvider(read: (tool: string, args: Record<string, unknown>, account?: string) => Response | Promise<Response>) {
+function homeReadProvider(read: (tool: string, args: Record<string, unknown>, account?: string) => Response | Promise<Response>, initialCalendar = "ca-cal", otherCalendar?: string) {
   const original = globalThis.fetch;
+  let defaultCalendar = initialCalendar;
   const calls: { tool: string; account?: string }[] = [];
   const account = (id: string, slug: string, status = "ACTIVE", user_id = "owner", is_disabled = false) =>
     ({ id, toolkit: { slug }, status, user_id, is_disabled });
@@ -3255,6 +3256,7 @@ function homeReadProvider(read: (tool: string, args: Record<string, unknown>, ac
       assert.equal(url.searchParams.get("user_ids"), "owner");
       return Response.json({ items: [
         account("ca-first", "gmail"), account("ca-second", "gmail"), account("ca-cal", "googlecalendar"),
+        ...(otherCalendar ? [account(otherCalendar, "googlecalendar")] : []),
         account("ca-expired", "slack", "EXPIRED"), account("ca-disabled", "todoist", "ACTIVE", "owner", true),
         account("ca-other", "gmail", "ACTIVE", "another-home"),
       ] });
@@ -3263,6 +3265,9 @@ function homeReadProvider(read: (tool: string, args: Record<string, unknown>, ac
       const body = JSON.parse(String(init?.body));
       const routes = Object.values(body.connected_accounts ?? {}) as string[][];
       return Response.json({ session_id: routes[0]?.[0] ?? "unscoped" });
+    }
+    if (path === "/tool_router/session/unscoped/toolkits") {
+      return Response.json({ items: [{ slug: "googlecalendar", name: "Google Calendar", connected_account: { id: defaultCalendar } }] });
     }
     const execution = /^\/tool_router\/session\/([^/]+)\/execute$/.exec(path);
     if (execution) {
@@ -3273,10 +3278,10 @@ function homeReadProvider(read: (tool: string, args: Record<string, unknown>, ac
     }
     throw new Error("Unexpected fixture request: " + path);
   }) as typeof fetch;
-  return { calls, restore: () => { globalThis.fetch = original; } };
+  return { calls, selectCalendar: (id: string) => { defaultCalendar = id; }, restore: () => { globalThis.fetch = original; } };
 }
 
-test("Home reads both active Gmail accounts and the active Calendar without relying on the default tool session", async () => {
+test("Home reads both active Gmail accounts independently of the default session and uses the verified default Calendar", async () => {
   const now = Date.now();
   const provider = homeReadProvider((tool, args, account) => {
     const done = (data: unknown) => Response.json({ result_type: "completed", data });
@@ -3327,8 +3332,81 @@ test("Home reads both active Gmail accounts and the active Calendar without rely
     assert.deepEqual([...new Set(provider.calls.filter(({ tool }) => tool === "GMAIL_FETCH_EMAILS").map(({ account }) => account))].sort(),
       ["ca-first", "ca-second"]);
     assert.deepEqual([...new Set(provider.calls.filter(({ tool }) => tool.startsWith("GOOGLECALENDAR_")).map(({ account }) => account))],
-      ["ca-cal"]);
+      [undefined]);
     assert.equal(provider.calls.some(({ tool }) => /^(SLACK|TODOIST)_/.test(tool)), false);
+  } finally {
+    provider.restore();
+  }
+});
+
+test("a non-default Calendar is read-only and its ids and cache cannot write through the default route", async () => {
+  const now = Date.now();
+  const provider = homeReadProvider((tool, args, account) => {
+    const done = (data: unknown) => Response.json({ result_type: "completed", data });
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "calendar", primary: true, accessRole: "owner" }] });
+    if (tool === "GOOGLECALENDAR_EVENTS_LIST") {
+      assert.equal(args.calendarId, "calendar");
+      return done({ items: [{ id: "shared-event", summary: account ? "Alternate meeting" : "Default meeting",
+        start: { dateTime: new Date(now + 3_600_000).toISOString() }, end: { dateTime: new Date(now + 7_200_000).toISOString() },
+        attendees: [{ email: "calendar@example.test", self: true, responseStatus: "needsAction" }, { email: "organizer@example.test", organizer: true }],
+      }] });
+    }
+    if (tool === "GMAIL_FETCH_EMAILS") return done({ messages: [] });
+    throw new Error("Unexpected fixture tool: " + tool);
+  }, "ca-inactive-default");
+  try {
+    const { say, sent, sql } = home({ COMPOSIO_API_KEY: "fixture" });
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    const get = (id: string) => say({ type: "calendar.get", id, from: now, to: now + 14_400_000 });
+    const frame = (id: string) => sent.find((entry) => entry.id === id);
+    await get("alternate");
+    const [alternate] = frame("alternate").events;
+    assert.equal(alternate.title, "Alternate meeting");
+    assert.equal(frame("alternate").calendars.find((cal: any) => cal.id === alternate.calendar)?.writable, false);
+    assert.doesNotMatch(JSON.stringify(frame("alternate")), /ca-cal|ca-inactive-default/);
+    assert.notEqual(alternate.id, "googlecalendar:shared-event");
+    assert.equal(alternate.attendees, undefined);
+    assert.deepEqual(sql.exec("SELECT key FROM plan_cache WHERE key LIKE 'cal:googlecalendar:%'").toArray().map(({ key }) => String(key).split(":")[2]), ["view", "view"]);
+    await say({ type: "calendar.show", id: "hide", calendar: alternate.calendar, shown: false });
+    assert.deepEqual(frame("hide")?.events, []);
+    await say({ type: "calendar.show", id: "show", calendar: alternate.calendar, shown: true });
+    assert.equal(frame("show")?.events[0].id, alternate.id);
+    await say({ type: "feed.get", id: "feed", kinds: ["invite"] });
+    assert.deepEqual(frame("feed")?.items, []);
+    await say({ type: "event.rsvp", id: "bare-rsvp", event: "googlecalendar:shared-event", answer: "yes" });
+    assert.match(frame("bare-rsvp")?.error, /refresh the calendar/i);
+    for (const type of ["calendar.create", "calendar.update", "calendar.delete", "event.rsvp"]) {
+      await say({ type, id: type, event: type === "event.rsvp" ? alternate.id : alternate, answer: "yes" });
+      assert.equal(frame(type)?.type, "error");
+    }
+    assert.equal(sent.some((entry) => entry.type === "ask"), false);
+    assert.deepEqual(provider.calls.filter(({ tool }) => tool.startsWith("GOOGLECALENDAR_")), [
+      { tool: "GOOGLECALENDAR_LIST_CALENDARS", account: "ca-cal" }, { tool: "GOOGLECALENDAR_EVENTS_LIST", account: "ca-cal" },
+    ]);
+
+    provider.selectCalendar("ca-cal");
+    await get("verified");
+    assert.deepEqual(frame("verified").events.map(({ id, title }: any) => ({ id, title })), [{ id: "googlecalendar:shared-event", title: "Default meeting" }]);
+    assert.equal(frame("verified").calendars.find((cal: any) => cal.id === "googlecalendar:calendar")?.writable, true);
+    await say({ type: "calendar.update", id: "mixed", event: { ...alternate, calendar: "googlecalendar:calendar" } });
+    assert.equal(frame("mixed")?.type, "error");
+    assert.deepEqual(provider.calls.filter(({ tool }) => tool.startsWith("GOOGLECALENDAR_")).slice(2), [
+      { tool: "GOOGLECALENDAR_LIST_CALENDARS", account: undefined }, { tool: "GOOGLECALENDAR_EVENTS_LIST", account: undefined },
+    ]);
+  } finally {
+    provider.restore();
+  }
+});
+
+test("Home does not guess which Google Calendar to read when no active account matches the default", async () => {
+  const provider = homeReadProvider(() => { throw new Error("No Calendar route was verified"); }, "ca-inactive-default", "ca-alternate");
+  try {
+    const { say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    const from = Date.now();
+    await say({ type: "calendar.get", id: "ambiguous", from, to: from + 86_400_000 });
+    assert.match(sent.find((frame) => frame.id === "ambiguous")?.error, /couldn't check Google Calendar/i);
+    assert.deepEqual(provider.calls, []);
   } finally {
     provider.restore();
   }

@@ -3,7 +3,7 @@ import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
 import { type ActivityItem, type AppAction, type AppStatus, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
-import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay, Undos } from "./calendar.ts";
+import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarView, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type GmailFeedAccount, type FeedItem, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES } from "./feed.ts";
 import { Quick } from "./quick.ts";
@@ -1474,19 +1474,19 @@ export class Home extends DurableObject<Env> {
     const due = briefDue(now, timeZone, settings);
     const day = due && settings.kinds.brief && !settings.muted.some((muted) => muted.id === "brief.morning") && !this.suggestions.briefed(due) ? due : undefined;
     if (!reads && !day) return;
-    const { apps: connected, run, gmail } = await this.cloudReads(home);
-    const feed = run && reads ? await this.feed.get(connected, run, undefined, timeZone, true, this.promiseReader(home), gmail) : undefined;
+    const { apps: connected, feedApps, run, gmail, googleView } = await this.cloudReads(home);
+    const feed = run && reads ? await this.feed.get(feedApps, run, undefined, timeZone, true, this.promiseReader(home), gmail) : undefined;
     const found = candidates(feed?.items ?? [], now, timeZone);
     let briefed: Candidate | undefined;
     if (day) {
-      const { calendars, events } = await this.calendar.get(connected, run, startOfDay(day, timeZone), startOfDay(nextDay(day), timeZone), timeZone);
+      const { calendars, events } = await this.calendar.get(connected, run, startOfDay(day, timeZone), startOfDay(nextDay(day), timeZone), timeZone, false, googleView);
       const { forecast } = await this.weather.get(await this.placeForWindow(this.ctx.getWebSockets().find((ws) => attached(ws).kind === "mac")), timeZone);
       const app = (calendar: string) => calendars.find((source) => source.id === calendar)?.source ?? "remy";
       const less = this.suggestions.less();
       const shown = found.filter(({ suggestion }) => allowed(settings, suggestion) && !this.suggestions.dealt(suggestion.id, now) && !this.suggestions.demoted(suggestion, less));
       briefed = brief(shown, events.map((event) => ({ ...event, app: app(event.calendar) })), forecast, now, timeZone);
     }
-    const read = feed ? connected.filter((slug) => !feed.partial.includes(slug)) : [];
+    const read = feed ? feedApps.filter((slug) => !feed.partial.includes(slug)) : [];
     const sockets = this.ctx.getWebSockets().filter((ws) => ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).suggestions);
     const today = new Date(now).toLocaleDateString("en-CA", { timeZone });
     const said = await this.ctx.storage.get<{ day: string; count: number }>("spokenAlerts");
@@ -2309,10 +2309,11 @@ export class Home extends DurableObject<Env> {
         if (message.on !== true) for (const run of this.runs.values()) run.turn.learning = false;
         return send({ type: "memory", id: message.id, ...(await this.memoryNow(home)) });
       case "calendar.get": {
-        const { apps, run } = await this.cloudReads(home);
+        const { apps, run, googleView, calendarUnavailable } = await this.cloudReads(home);
+        if (calendarUnavailable) throw new Refusal("Couldn't check Google Calendar on this connection. Try again.");
         const from = Number(message.from);
         const to = Number(message.to);
-        const calendar = await this.calendar.get(apps, run, from, to, timeZone, true);
+        const calendar = await this.calendar.get(apps, run, from, to, timeZone, true, googleView);
         await this.ctx.storage.put("calendarRange", { from, to });
         return send({ type: "calendar", id: message.id, from, to, ...calendar });
       }
@@ -2421,12 +2422,12 @@ export class Home extends DurableObject<Env> {
         for (const [id, { at }] of this.catchups) if (Date.now() - at >= CATCHUP_KEEP_MS) this.catchups.delete(id);
         const kept = this.catchups.get(suggestion.id);
         if (kept) return send({ type: "catchup", id: message.id, suggestion: suggestion.id, ...kept.value });
-        const { apps, run } = await this.cloudReads(home);
+        const { apps, run, googleView } = await this.cloudReads(home);
         if (!run) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
         const now = Date.now();
         const pings = (await this.feed.get(apps.filter((app) => app === "slack"), run, undefined, timeZone)).items
           .filter((item) => item.app === "slack" && item.kind === "mention").slice(0, CATCHUP_ITEMS);
-        const { calendars, events } = await this.calendar.get(apps, run, now, startOfDay(nextDay(localDay(now, timeZone), 15), timeZone), timeZone);
+        const { calendars, events } = await this.calendar.get(apps, run, now, startOfDay(nextDay(localDay(now, timeZone), 15), timeZone), timeZone, false, googleView);
         const { install } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
         const value = await catchup(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, pings, events, now, timeZone,
           new Set(calendars.filter((calendar) => calendar.writable).map((calendar) => calendar.id)));
@@ -2608,9 +2609,11 @@ export class Home extends DurableObject<Env> {
     return { apps: (await apps.connected()).map((app) => app.slug), run: (tool, args) => apps.execute(tool, args, signal) };
   }
 
-  private async cloudReads(home: string | undefined): Promise<{ apps: string[]; run?: Execute; gmail: GmailFeedAccount[] }> {
+  private async cloudReads(home: string | undefined, checkCalendar = true): Promise<{
+    apps: string[]; feedApps: string[]; run?: Execute; gmail: GmailFeedAccount[]; googleView?: GoogleCalendarView; calendarUnavailable?: boolean;
+  }> {
     const client = await this.apps(home);
-    if (!client) return { apps: [], gmail: [] };
+    if (!client) return { apps: [], feedApps: [], gmail: [] };
     const active = await client.activeAccounts();
     const calendars = active.filter(({ app }) => app === "googlecalendar");
     const mailboxes = active.filter(({ app }) => app === "gmail");
@@ -2618,10 +2621,19 @@ export class Home extends DurableObject<Env> {
       account: id, key: await sha256(id), multi: mailboxes.length > 1,
       run: (tool: string, args: Record<string, unknown>) => client.execute(tool, args, undefined, id),
     })));
+    const defaultId = checkCalendar && calendars.length ? await client.connectedAccount("googlecalendar").catch(() => undefined) : undefined;
+    const matchesDefault = calendars.some(({ id }) => id === defaultId);
+    const fallback = checkCalendar && !matchesDefault && calendars.length === 1 ? calendars[0] : undefined;
+    const calendarUnavailable = checkCalendar && calendars.length > 0 && !matchesDefault && !fallback;
+    const apps = [...new Set(active.map(({ app }) => app))].filter((app) => app !== "googlecalendar" || !calendarUnavailable);
     return {
-      apps: [...new Set(active.map(({ app }) => app))], gmail,
-      run: (tool, args) => client.execute(tool, args, undefined,
-        tool.startsWith("GOOGLECALENDAR_") && calendars.length === 1 ? calendars[0] : undefined),
+      apps, gmail, calendarUnavailable,
+      feedApps: matchesDefault ? apps : apps.filter((app) => app !== "googlecalendar"),
+      googleView: fallback ? {
+        key: await sha256(fallback.id),
+        run: (tool, args) => client.execute(tool, args, undefined, fallback),
+      } : undefined,
+      run: (tool, args) => client.execute(tool, args),
     };
   }
 
@@ -2629,12 +2641,12 @@ export class Home extends DurableObject<Env> {
   private async calendarNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>> {
     const today = startOfDay(localDay(Date.now(), timeZone), timeZone);
     const { from, to } = (await this.ctx.storage.get<{ from: number; to: number }>("calendarRange")) ?? { from: today, to: today + CALENDAR_DAYS * 24 * 60 * 60 * 1000 };
-    const { apps, run } = await this.cloudReads(home);
-    return { from, to, ...(await this.calendar.get(apps, run, from, to, timeZone)) };
+    const { apps, run, googleView } = await this.cloudReads(home);
+    return { from, to, ...(await this.calendar.get(apps, run, from, to, timeZone, false, googleView)) };
   }
 
   private async tasksNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>> {
-    const { apps, run } = await this.cloudReads(home);
+    const { apps, run } = await this.cloudReads(home, false);
     return this.tasks.get(apps, run, timeZone);
   }
 
@@ -2889,9 +2901,9 @@ export class Home extends DurableObject<Env> {
 
   /** The feed for this home's connected apps, from each app's cached read where it's fresh. */
   private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false): Promise<{ items: unknown[]; at: number; partial?: string[] }> {
-    const { apps, run, gmail } = await this.cloudReads(home);
+    const { feedApps, run, gmail } = await this.cloudReads(home);
     if (!run) return { items: [], at: Date.now() };
-    const { items, partial, failed } = await this.feed.get(apps, run, kinds, timeZone, false, this.promiseReader(home), gmail);
+    const { items, partial, failed } = await this.feed.get(feedApps, run, kinds, timeZone, false, this.promiseReader(home), gmail);
     if (reportFailure && !items.length && failed.length) {
       const names = failed.map((app) => APP_NAMES[app] ?? app).join(", ");
       throw new Refusal(`Couldn't check ${names}. Try again.`);
