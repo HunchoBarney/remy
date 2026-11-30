@@ -31,8 +31,6 @@ export interface Task {
   clarify?: (p: Params) => string;
   /** What the person says after Remy's first answer, whatever it was: a correction that should refine the task, not replace it. */
   then?: (p: Params) => string;
-  /** The task's words go through a text field, so the person's clipboard must be the same afterwards. */
-  keepsClipboard?: boolean;
   setup?(p: Params, mac: Mac): Promise<void>;
   check(p: Params, mac: Mac): Promise<Check>;
   cleanup(p: Params, mac: Mac): Promise<void>;

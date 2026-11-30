@@ -4,7 +4,6 @@
  *
  *   evals/run.sh [--label first-pass] [--trials 3] [--only id,id] [--with mail] [--timeout 300]
  *                [--attended] [--allow-battery] [--idle 120] [--wait-idle 0] [--fixtures-only]
- *   --with coverage           adds the typing and trackpad coverage tasks (coverage.ts); results also get table.md
  *   --fixtures-only           sets up, checks and cleans up each task without sending a request, to prove the fixtures
  *   evals/run.sh --grant      with the owner at the Mac: sign the eval install in (he types an invite code for the eval's
  *                             own account; it stays in this process's memory, sent once to the brain) and ask for every
@@ -21,7 +20,6 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { EVAL_DIR, TASKS, mulberry32, type Mac, type Task } from "./tasks.ts";
-import { COVERAGE } from "./coverage.ts";
 import { asks, coverageTable, markdown, retries, summarise, type ToolLine, type Trial } from "./metrics.ts";
 
 const argv = process.argv.slice(2);
@@ -37,7 +35,7 @@ const APP = flag("app") ?? join(process.env.REMY_EVAL_HOME ?? join(homedir(), "r
 const only = flag("only")?.split(",");
 const extras = (flag("with") ?? "").split(",").filter(Boolean);
 const FIXTURES = has("fixtures-only");
-const ALL = [...TASKS, ...COVERAGE];
+const ALL: Task[] = TASKS;
 const OUT = join(dirname(new URL(import.meta.url).pathname), "results", LABEL);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** The brain's and jarvis-keys' answers when a daily allowance is spent (brain/src/keys.ts, README "Beta spending caps"). */
@@ -151,8 +149,6 @@ async function runTrial(task: Task, n: number): Promise<Trial> {
   const started = Date.now();
   const trial: Trial = { task: task.id, trial: n, seed, said: [], replies: [], final: "none", outcome: "infra", why: "", falseDone: false,
     retries: 0, corrections: 0, stops: 0, confirms: 0, toolCalls: 0, toolFailures: 0, ms: 0 };
-  // The person's clipboard, held in memory only and put back after the trial.
-  const clipboard = task.needs === "coverage" ? execFileSync("/usr/bin/pbpaste") : undefined;
   try {
     await task.cleanup(p, mac).catch(() => undefined);
     await task.setup?.(p, mac);
@@ -160,7 +156,6 @@ async function runTrial(task: Task, n: number): Promise<Trial> {
     const message = (e as Error).message;
     trial.step = message.startsWith("skip: ") ? "skipped" : "setup";
     trial.why = trial.step === "skipped" ? message.slice(6) : "setup failed: " + message;
-    if (task.needs === "coverage") await task.cleanup(p, mac).catch(() => undefined);
     trial.ms = Date.now() - started;
     return trial;
   }
@@ -198,10 +193,6 @@ async function runTrial(task: Task, n: number): Promise<Trial> {
     trial.why += "check failed: " + (e as Error).message;
   }
   if (trial.outcome !== "pass") trial.step = trial.replies.length || FIXTURES ? "check" : "request";
-  if (clipboard && task.keepsClipboard && !FIXTURES && !execFileSync("/usr/bin/pbpaste").equals(clipboard)) {
-    trial.why += "; the clipboard changed";
-    if (trial.outcome === "pass") { trial.outcome = "fail"; trial.step = "clipboard"; }
-  }
   if (FIXTURES) { trial.why = "fixtures only; the check " + (trial.outcome === "pass" ? "already passes, so it proves nothing: " : "fails before any request, as it should: ") + trial.why; trial.outcome = "infra"; }
   const last = trial.replies.at(-1);
   trial.falseDone = trial.outcome === "fail" && trial.final === "done" && !asks(last?.text ?? "");
@@ -211,7 +202,6 @@ async function runTrial(task: Task, n: number): Promise<Trial> {
   trial.retries = retries(calls);
   trial.typing = calls.filter((c) => c.tool === "type_focused").map((c) => c.resultCode ?? (c.typingMethod ?? "none") + "/" + (c.typingVerification ?? "none"));
   await task.cleanup(p, mac).catch((e) => { trial.why += "; cleanup failed: " + (e as Error).message; trial.step ??= "cleanup"; });
-  if (clipboard && !execFileSync("/usr/bin/pbpaste").equals(clipboard)) execFileSync("/usr/bin/pbcopy", { input: clipboard });
   trial.ms = Date.now() - started;
   return trial;
 }
@@ -259,11 +249,6 @@ async function grant() {
     ["Finder", 'tell application "Finder" to count windows'],
   ];
   if (extras.includes("mail")) apps.push(["Mail", 'tell application "Mail" to count accounts']);
-  if (extras.includes("coverage")) {
-    for (const app of ["Safari", "Google Chrome", "Arc", "Firefox", "Messages", "Mail", "Pages", "Microsoft Word", "Microsoft Outlook", "Terminal", "Spotify"]) {
-      if (["/Applications", "/System/Applications", "/System/Applications/Utilities"].some((d) => existsSync(d + "/" + app + ".app")) && !apps.some(([a]) => a === app)) apps.push([app, "tell application " + JSON.stringify(app) + " to count windows"]);
-    }
-  }
   for (const [app, source] of apps) {
     try { await mac.osa(source); console.log("  " + app + ": allowed"); } catch (e) { console.log("  " + app + ": " + (e as Error).message); }
   }
