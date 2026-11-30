@@ -6,30 +6,45 @@ import Testing
 struct HandsFreeTouchTests {
     @Test func observesOnlyLiveOrTheConfirmedWakeWindow() {
         var state = HandsFreeTouchWindow()
-        #expect(!state.counts(.keyboard, at: 10, burst: false))
+        let beforeWake = state.counts(.keyboard, at: 10, burst: false)
+        #expect(!beforeWake)
         state.wakeUntil = 190
-        #expect(state.counts(.keyboard, at: 10, burst: false))
-        #expect(state.counts(.keyboard, at: 189.9, burst: false))
-        #expect(!state.counts(.keyboard, at: 190, burst: false))
+        let duringWake = state.counts(.keyboard, at: 10, burst: false)
+        #expect(duringWake)
+        let justBeforeExpiry = state.counts(.keyboard, at: 189.9, burst: false)
+        #expect(justBeforeExpiry)
+        let atExpiry = state.counts(.keyboard, at: 190, burst: false)
+        #expect(!atExpiry)
         state.live = true
-        #expect(state.counts(.keyboard, at: 200, burst: false))
+        let duringLive = state.counts(.keyboard, at: 200, burst: false)
+        #expect(duringLive)
         state.live = false
-        #expect(!state.counts(.keyboard, at: 201, burst: false))
+        let afterLive = state.counts(.keyboard, at: 201, burst: false)
+        #expect(!afterLive)
     }
 
     @Test func coalescesMovementAndWheelBurstsButNotDiscreteTouches() {
         var state = HandsFreeTouchWindow()
         state.live = true
-        #expect(state.counts(.pointer, at: 1, burst: true))
-        #expect(!state.counts(.pointer, at: 1.1, burst: true))
-        #expect(!state.counts(.pointer, at: 1.4, burst: true))
-        #expect(state.counts(.scroll, at: 1.5, burst: true))
-        #expect(state.counts(.click, at: 1.5, burst: false))
-        #expect(state.counts(.keyboard, at: 1.51, burst: false))
-        #expect(state.counts(.keyboard, at: 1.52, burst: false))
-        #expect(state.counts(.pointer, at: 1.8, burst: true))
+        let firstMove = state.counts(.pointer, at: 1, burst: true)
+        #expect(firstMove)
+        let secondMove = state.counts(.pointer, at: 1.1, burst: true)
+        #expect(!secondMove)
+        let thirdMove = state.counts(.pointer, at: 1.4, burst: true)
+        #expect(!thirdMove)
+        let scroll = state.counts(.scroll, at: 1.5, burst: true)
+        #expect(scroll)
+        let click = state.counts(.click, at: 1.5, burst: false)
+        #expect(click)
+        let firstKey = state.counts(.keyboard, at: 1.51, burst: false)
+        #expect(firstKey)
+        let secondKey = state.counts(.keyboard, at: 1.52, burst: false)
+        #expect(secondKey)
+        let nextBurst = state.counts(.pointer, at: 1.8, burst: true)
+        #expect(nextBurst)
         state.resetBursts()
-        #expect(state.counts(.pointer, at: 1.81, burst: true))
+        let afterReset = state.counts(.pointer, at: 1.81, burst: true)
+        #expect(afterReset)
     }
 
     @Test func recognizesHardwareMissingOriginAndTheTwoSyntheticMarkers() throws {
