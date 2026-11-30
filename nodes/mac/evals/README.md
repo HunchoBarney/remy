@@ -39,37 +39,34 @@ node --test evals/metrics.test.ts           # the unit tests
   the UTC day. The eval account's home is a tester home, which the brain refuses past BETA_HOME_DAILY_CENTS (200) a day;
   the run stops when Remy says the limit was reached and scores nothing after it.
 
-## Coverage: typing in every app, and everything a trackpad does
+## Coverage on the typed path: typing in every app, and everything a trackpad does
 
-coverage.ts adds the hands-free coverage tasks: typing into every app with a text field (KAR-423) and one case per
-trackpad action (KAR-434). They run only with `--with coverage`, against an eval node built from the exact commit of the
-Mac release under test (EvalHarness is debug-only, so the signed release can't host it), in a window arranged with the
-owner. Each trial is graded by the app's own state, the page's title, Accessibility or on-device OCR, and results add
-table.md: one row per app or action, its trials, the first step that failed (skipped, setup, request, check, clipboard
-or cleanup) with why, and the focused-typing route and verification from the node's tool log.
+typed.ts runs the hands-free coverage tasks in coverage.ts (KAR-423, KAR-434) against the installed, signed Remy, with
+no eval node, no new grants and no Apple Events. Each request is typed into Remy's own Chat window and starts with
+`[eval <label>]`; fixtures and checks run from outside Remy through host.ts and ax.js (Accessibility, synthesized
+input, the window list, on-device OCR and the active Space), using only the Accessibility, Screen Recording and Input
+Monitoring access of the process that runs the eval. Results add table.md, labelled "typed path": one row per app or
+action, its trials, the first failing step (skipped, setup, request, check, clipboard, cleanup or stopped) with why,
+and each focused-typing call's route and verification from Remy's request log.
 
 ```sh
-evals/run.sh --grant --with coverage                      # once per build, with the owner at the Mac: adds Automation for the browsers, Messages, Mail, Terminal and Spotify
-evals/run.sh --with coverage --only type-notes,pad-hover --fixtures-only --trials 1   # prove fixtures and checks, no requests
-evals/run.sh --with coverage --label cov-0.1.7 --trials 1
+evals/typed.sh --discover                                   # the shape of Remy's windows, to find its Chat field
+evals/typed.sh --fixtures-only --label cov-fixtures          # setup, check and cleanup for every row, no requests
+REMY_CHAT_FIELD='{"role":"AXTextArea"}' evals/typed.sh --label cov-0.1.7
+evals/typed.sh --cleanup cov-0.1.7                           # finish what a stopped run left, once the Mac is idle again
 ```
 
-- **Typing:** Notes, Messages, Mail, TextEdit (`type-here`), Reminders, Spotlight, a Finder rename, a local form in
-  Safari, Chrome, Arc and Firefox, Gmail and Google Docs in Chrome, Capy, Discord, Slack, WhatsApp, Notion, VS Code,
-  Spotify search, Pages, Word, Outlook, Terminal (paste only) and a password field that must be refused.
-- **Trackpad:** click a button by name (and `open-on-screen`), scroll down, page up, switch apps, windows, tabs and
-  Spaces, select and copy, open a link, fill a form, dismiss a dialog, pick from a menu, play, pause, move and resize a
-  window (and `window-arrange`), and a hover-only control.
-- **Scratch only.** Fixtures are seeded notes, reminders and files in ~/RemyEval, local file:// pages, and the targets
-  the owner names in `REMY_EVAL_CAPY_URL`, `REMY_EVAL_DISCORD_URL`, `REMY_EVAL_SLACK_URL`, `REMY_EVAL_WHATSAPP_URL`,
-  `REMY_EVAL_NOTION_URL`, `REMY_EVAL_GMAIL` (the remydemo address in Chrome) and `REMY_EVAL_DOC_URL` (an empty remydemo
-  doc). Nothing is sent or submitted, Return is never pressed, and cleanup empties only the scratch field it typed in.
-  Gmail leaves an empty `<name> typing` draft in remydemo's Drafts.
-- **Skips.** An app that isn't installed, or a target that isn't set, skips its task (⏭) rather than failing it.
-- **Clipboard.** The runner keeps the person's clipboard in memory, puts it back after every coverage trial, and fails a
-  typing trial that left it changed.
-- **Privacy.** Checks report only whether the trial's own words were found; screen text never reaches the logs, and the
-  OCR screenshot is deleted at once.
+- **Scratch only.** The eval's own Notes note, TextEdit documents, files and folders in ~/RemyEval, unsent compose
+  windows, blank local web forms and a Capy thread the eval owns (`REMY_EVAL_CAPY_URL`, `REMY_EVAL_CAPY_TITLE`).
+  Rows that would send, save to a connected service or need the owner's account (Reminders, Gmail, Docs, Spotify
+  search, Discord, Slack, WhatsApp, Notion) are listed and skipped, as are apps that aren't installed.
+- **Stops.** The run starts only on Remy 0.1.7 or later, on power, with 5 GB free and 15 minutes of idle, under the
+  desktop lock. watch.py stops it at the first keyboard, mouse or trackpad event from a person, before any further
+  input; `--cleanup` finishes the rest later. Any Remy tool outside the screen and keyboard set, Return pressed in
+  Messages, Mail or Capy, or a reply naming a connected service stops it too.
+- **Clipboard.** Each trial keeps the person's clipboard in memory and puts it back; a typing row that changed it fails.
+- **Afterwards.** requests.json lists the run's own requests (all tagged), for removing them from Remy's history and
+  memory.
 
 ## Where it runs
 

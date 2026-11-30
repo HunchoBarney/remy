@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { asks, coverageTable, passHatK, retries, summarise, wilson, type Trial } from "./metrics.ts";
 import { TASKS, asDate, day, isoLocal, mulberry32, q, spokenTime } from "./tasks.ts";
-import { COVERAGE } from "./coverage.ts";
+import { TYPED } from "./coverage.ts";
 
 const trial = (task: string, outcome: Trial["outcome"], final = "done", text = "Done.", falseDone = false): Trial => ({
   task, trial: 1, seed: 1, said: ["x"], replies: [{ id: "a", state: final, text, ms: 1 }], final, outcome, why: "", falseDone,
@@ -82,12 +82,9 @@ test("the coverage table shows each task's first failing step, skips and typing 
   assert.match(table, /\| c \| c \| ✅ \|  \| secure_field \|/);
 });
 
-test("coverage tasks are seeded, distinct from the default tasks and run only with --with coverage", () => {
-  for (const task of COVERAGE) {
-    assert.equal(task.needs, "coverage");
-    assert.equal(task.say(task.params(mulberry32(11))), task.say(task.params(mulberry32(11))));
-  }
-  const ids = new Set([...TASKS, ...COVERAGE].map((t) => t.id));
-  assert.equal(ids.size, TASKS.length + COVERAGE.length);
-  assert.ok(COVERAGE.filter((t) => t.keepsClipboard).every((t) => t.app.startsWith("Type: ")));
+test("typed-path tasks are seeded and distinct, and every typing row that runs keeps the clipboard", () => {
+  for (const task of TYPED) assert.equal(task.say(task.params(mulberry32(11))), task.say(task.params(mulberry32(11))));
+  assert.equal(new Set(TYPED.map((t) => t.id)).size, TYPED.length);
+  assert.ok(TYPED.filter((t) => t.label.startsWith("Type: ") && !t.ruled && t.id !== "secure-field").every((t) => t.keepsClipboard));
+  assert.ok(TYPED.filter((t) => t.ruled).every((t) => t.ruled!.length > 10));
 });
