@@ -18,6 +18,7 @@ interface Call { url: string; method: string; headers: Record<string, string>; b
 
 function harness(vars: Record<string, string> = {}, options: {
   crashStore?: boolean; ipLimit?: number; sendAlert?: Parameters<typeof createApp>[0]["sendAlert"];
+  startMeter?: Parameters<typeof createApp>[0]["startMeter"];
 } = {}) {
   const config = loadConfig({
     OPENAI_API_KEY: OPENAI_KEY, TYPESAFE_API_KEY: TYPESAFE_KEY, ADMIN_TOKEN: ADMIN, DEFAULT_TIER: "jarvis", ...vars,
@@ -27,7 +28,7 @@ function harness(vars: Record<string, string> = {}, options: {
   const local = new Ledger(sql, config.metering);
   const ledger = Object.fromEntries(
     ([
-      "register", "registerSignedIn", "admit", "settle", "setPaused", "setRevoked", "usage", "lookup", "checkHostedAccess", "setTier", "installState", "addTopup", "addLiveUsage", "liveStatus",
+      "register", "registerSignedIn", "admit", "settle", "noteUnresolvedSettlement", "setPaused", "setRevoked", "usage", "lookup", "checkHostedAccess", "setTier", "installState", "addTopup", "addLiveUsage", "liveStatus",
       "linkAccount", "unlinkAccount", "account", "setAccountTier",
       "countCrashReport", "countSpeaksFirst", "noteWebhookFailure", "dueAlerts", "pruneResponseComparisons", "pruneReservations",
       "openLiveSession", "endLiveSession", "linkBillingInstall", "billingCustomer", "bindBillingCustomer",
@@ -62,7 +63,7 @@ function harness(vars: Record<string, string> = {}, options: {
     now: () => clock,
     sendAlert: options.sendAlert,
     clientIP: () => ip,
-    startMeter: (session) => { meters.push(session); },
+    startMeter: async (session) => { await options.startMeter?.(session); meters.push(session); },
     waitUntil: (promise) => { background.push(promise); },
     crashReports: options.crashStore === false ? undefined : {
       put: async (key, value, putOptions) => { crashes.set(key, { body: new TextDecoder().decode(value), options: putOptions }); },
@@ -1019,6 +1020,38 @@ describe("configuration", () => {
 });
 
 describe("reservations", () => {
+  it.each(["before", "after", "exhausted"] as const)("retries reservation settlement through the app after failure %s commit", async (when) => {
+    const h = harness({ RESPONSES_RESERVE_CENTS: "5" });
+    const { token } = await h.signedIn();
+    h.setReply(() => Response.json({ output: [], usage: { input_tokens: 5_000, output_tokens: 1_000 } }));
+    const settle = h.ledger.settle;
+    const rpc = vi.spyOn(h.ledger, "settle");
+    if (when === "exhausted") rpc.mockRejectedValue(new Error("ledger unavailable"));
+    else rpc.mockImplementationOnce(async (input) => {
+      if (when === "after") await settle(input);
+      throw new Error("ledger call failed");
+    });
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect((await h.request("/v1/responses", { token, body: terra })).status).toBe(200);
+      expect(rpc).toHaveBeenCalledTimes(when === "exhausted" ? 3 : 2);
+      expect(rpc.mock.calls.every(([input]) => input === rpc.mock.calls[0][0])).toBe(true);
+      expect(h.local.usage(h.now()).globalCents).toBe(when === "exhausted" ? 5 : 1);
+      if (when === "exhausted") {
+        expect(warning).toHaveBeenCalledWith(expect.stringContaining("reservation_settlement_unresolved"));
+        const unsettled = h.db.prepare("SELECT id, spent_cents FROM reservation_reconciliation").get() as { id: string; spent_cents: number };
+        expect(unsettled.spent_cents).toBe(1);
+        h.local.pruneReservations(h.now() + 8 * 86_400_000);
+        expect(h.db.prepare("SELECT id FROM reservations").all()).toHaveLength(1);
+        await settle({ reservationID: unsettled.id, spentCents: unsettled.spent_cents });
+        expect(h.local.usage(h.now()).globalCents).toBe(1);
+        expect(h.db.prepare("SELECT id FROM reservation_reconciliation").all()).toEqual([]);
+      } else expect(warning).not.toHaveBeenCalled();
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
   it.each(["responses", "jev", "live"] as const)("settles a %s reservation only once, even after a slot expires", async (route) => {
     const h = harness();
     const { token } = await h.signedIn();
@@ -1887,6 +1920,42 @@ describe("Live session holds and concurrency (C-03)", () => {
     h.setReply(() => created(`live_${++next}`));
   };
 
+  it("waits for durable meter enrollment before exposing the SDP", async () => {
+    let started!: () => void;
+    const enrollmentStarted = new Promise<void>((resolve) => { started = resolve; });
+    let enrolled!: () => void;
+    const durable = new Promise<void>((resolve) => { enrolled = resolve; });
+    const h = harness({ LIVE_METERING: "1" }, { startMeter: async () => { started(); await durable; } });
+    const { token } = await h.signedIn();
+    let exposed = false;
+    const result = Promise.resolve(h.request("/v1/live/sessions", { token, body: live })).then((response) => {
+      exposed = true;
+      return response;
+    });
+    await enrollmentStarted;
+    expect(exposed).toBe(false);
+    expect(open(h)).toHaveLength(1);
+    enrolled();
+    expect((await result).status).toBe(201);
+  });
+
+  it("never exposes the SDP if enrollment is unavailable and keeps the unconfirmed session identifiable", async () => {
+    const startMeter = vi.fn().mockRejectedValue(new Error("meter unavailable"));
+    const h = harness({ LIVE_METERING: "1" }, { startMeter });
+    const { installID, token } = await h.signedIn();
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const response = await h.request("/v1/live/sessions", { token, body: live });
+      expect(response.status).toBe(503);
+      expect(await response.text()).not.toContain("v=0 answer");
+      expect(startMeter).toHaveBeenCalledTimes(3);
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining("live_meter_enrollment_unresolved"));
+      expect(open(h)).toEqual([{ install_id: installID, session_id: "live_fixture", cents: 10 }]);
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
   it("holds each open metered session's reserve, so spend plus open holds stops admission at GLOBAL_DAILY_CENTS", async () => {
     const h = harness({ LIVE_METERING: "1", LIVE_SESSIONS_GLOBAL: "1000" });
     numbered(h);
@@ -1937,6 +2006,10 @@ describe("Live session holds and concurrency (C-03)", () => {
     expect((await create(b.token)).status).toBe(201);
     expect(open(h)).toEqual([{ install_id: b.installID, session_id: "live_5", cents: 10 }]);
     expect(h.db.prepare("SELECT cents FROM spend WHERE scope = 'global' ORDER BY day").all()).toEqual([{ cents: 0 }, { cents: 10 }]);
+    const unresolved = () => h.db.prepare("SELECT session_id FROM unresolved_live ORDER BY session_id").all();
+    expect(unresolved()).toEqual([{ session_id: "live_2" }, { session_id: "live_3" }, { session_id: "live_4" }]);
+    h.local.endLiveSession({ sessionID: "live_2" });
+    expect(unresolved()).toEqual([{ session_id: "live_3" }, { session_id: "live_4" }]);
   });
 
   it("releases a session's hold at its first usage report, once, on the day it was booked", async () => {
@@ -1958,6 +2031,22 @@ describe("Live session holds and concurrency (C-03)", () => {
     h.local.endLiveSession({ sessionID: "live_fixture" });
     expect(open(h)).toEqual([]);
     expect(await spent(h)).toBe(7.5);
+  });
+
+  it("doesn't move the Live month-split anchor when replaying the same totals", async () => {
+    const h = harness({ LIVE_METERING: "1" });
+    const { installID } = await h.signedIn();
+    const before = Date.UTC(2026, 10, 30, 23, 59, 50);
+    const report = (now: number, seconds: number) => h.local.addLiveUsage({
+      installID, sessionID: "live_replay", weightedSeconds: seconds, cents: seconds / 12, now,
+    });
+    report(before, 20);
+    report(before + 15_000, 20);
+    expect(h.db.prepare("SELECT updated_at FROM live_sessions").get()).toEqual({ updated_at: before });
+    report(before + 20_000, 40);
+    expect(h.db.prepare("SELECT period, seconds FROM live_usage ORDER BY period").all()).toEqual([
+      { period: "2026-11", seconds: 30 }, { period: "2026-12", seconds: 10 },
+    ]);
   });
 
   it.each(["usage", "close", "failed open"] as const)("settles a Live hold in its original trial scope on %s", async (reason) => {

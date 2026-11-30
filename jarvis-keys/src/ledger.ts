@@ -118,6 +118,15 @@ interface LiveHold {
   budget: string | null;
 }
 
+interface UnresolvedLive {
+  installID: string;
+  budget?: BudgetScope;
+  observedAt: number;
+  recordedAt: number;
+  seconds?: number;
+  cents?: number;
+}
+
 interface Reservation {
   install_id: string;
   admitted_at: number;
@@ -186,6 +195,11 @@ export const SCHEMA = [
     generation INTEGER
   )`,
   "CREATE INDEX IF NOT EXISTS reservations_age ON reservations (admitted_at)",
+  `CREATE TABLE IF NOT EXISTS reservation_reconciliation (
+    id TEXT PRIMARY KEY,
+    spent_cents REAL NOT NULL,
+    recorded_at INTEGER NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -288,6 +302,15 @@ export const SCHEMA = [
     budget TEXT
   )`,
   "CREATE INDEX IF NOT EXISTS live_open_session ON live_open (session_id)",
+  `CREATE TABLE IF NOT EXISTS unresolved_live (
+    session_id TEXT PRIMARY KEY,
+    install_id TEXT NOT NULL,
+    budget TEXT,
+    observed_at INTEGER NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    seconds REAL NOT NULL,
+    cents REAL NOT NULL
+  )`,
 ];
 
 const DAY = 86_400_000;
@@ -485,9 +508,17 @@ export class Ledger {
       return { status: 400, code: "comparison_not_owned", message: "This install doesn't own a recent response with that ID." };
     }
     if (slot) {
-      for (const hold of this.sql.all<LiveHold>(
-        "SELECT slot, install_id, cents, opened_at, budget FROM live_open WHERE opened_at <= ? AND cents != 0", now - DAY)) {
-        this.refundLiveHold(hold);
+      for (const hold of this.sql.all<LiveHold & { session_id: string | null }>(
+        "SELECT slot, install_id, session_id, cents, opened_at, budget FROM live_open WHERE opened_at <= ?", now - DAY)) {
+        if (hold.session_id !== null) {
+          const last = this.sql.all<{ updated_at: number; seconds: number; cents: number }>(
+            "SELECT updated_at, seconds, cents FROM live_sessions WHERE session_id = ?", hold.session_id)[0];
+          this.recordUnresolvedLive(hold.session_id, {
+            installID: hold.install_id, budget: hold.budget ? JSON.parse(hold.budget) as BudgetScope : undefined,
+            observedAt: last?.updated_at ?? hold.opened_at, recordedAt: now, seconds: last?.seconds, cents: last?.cents,
+          });
+        }
+        if (hold.cents !== 0) this.refundLiveHold(hold);
       }
       this.sql.all("DELETE FROM live_open WHERE opened_at <= ?", now - DAY);
     }
@@ -599,9 +630,19 @@ export class Ledger {
   }
 
   /** Frees an ended Live session's slot, refunding any reserve it still holds. */
-  endLiveSession(input: { sessionID: string }): void {
+  endLiveSession(input: { sessionID: string; unresolved?: UnresolvedLive }): void {
+    if (input.unresolved) this.recordUnresolvedLive(input.sessionID, input.unresolved);
+    else this.sql.all("DELETE FROM unresolved_live WHERE session_id = ?", input.sessionID);
     this.releaseHold(input.sessionID);
     this.sql.all("DELETE FROM live_open WHERE session_id = ?", input.sessionID);
+  }
+
+  private recordUnresolvedLive(sessionID: string, record: UnresolvedLive): void {
+    this.sql.all(`INSERT INTO unresolved_live (session_id, install_id, budget, observed_at, recorded_at, seconds, cents)
+      VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (session_id) DO UPDATE SET
+      observed_at = MAX(observed_at, excluded.observed_at), seconds = MAX(seconds, excluded.seconds), cents = MAX(cents, excluded.cents)`,
+      sessionID, record.installID, record.budget ? JSON.stringify(record.budget) : null,
+      record.observedAt, record.recordedAt, record.seconds ?? 0, record.cents ?? 0);
   }
 
   /**
@@ -1087,10 +1128,12 @@ export class Ledger {
     const total = (value: number, before: number) => (Number.isFinite(value) ? Math.max(value, before) : before);
     const seconds = total(input.weightedSeconds, prior.seconds);
     const cents = total(input.cents, prior.cents);
-    this.sql.all("DELETE FROM live_sessions WHERE updated_at < ?", now - 7 * DAY);
-    this.sql.all(
-      "INSERT INTO live_sessions (session_id, seconds, cents, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (session_id) DO UPDATE SET seconds = excluded.seconds, cents = excluded.cents, updated_at = excluded.updated_at",
-      sessionID, seconds, cents, now);
+    if (seconds > prior.seconds || cents > prior.cents) {
+      this.sql.all("DELETE FROM live_sessions WHERE updated_at < ?", now - 7 * DAY);
+      this.sql.all(
+        "INSERT INTO live_sessions (session_id, seconds, cents, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (session_id) DO UPDATE SET seconds = excluded.seconds, cents = excluded.cents, updated_at = MAX(updated_at, excluded.updated_at)",
+        sessionID, seconds, cents, now);
+    }
     if (!unknownLegacy && seconds > prior.seconds) {
       const add = (period: string, amount: number) => {
         if (amount <= 0) return;
@@ -1165,12 +1208,19 @@ export class Ledger {
     const reservation = this.sql.all<Reservation>(`DELETE FROM reservations WHERE id = ?
       RETURNING install_id, admitted_at, cents, budget, generation`, input.reservationID)[0];
     if (!reservation) return;
+    this.sql.all("DELETE FROM reservation_reconciliation WHERE id = ?", input.reservationID);
     if (reservation.generation !== null) {
       this.sql.all("DELETE FROM in_flight WHERE id = ?", input.reservationID);
       this.recordReturnedResponse(reservation.install_id, input.returnedResponse, reservation.generation);
     }
     this.adjustReservation(JSON.parse(reservation.budget) as BudgetScope,
       input.spentCents - reservation.cents, reservation.admitted_at, false);
+  }
+
+  noteUnresolvedSettlement(input: { reservationID: string; spentCents: number; now: number }): void {
+    if (!Number.isFinite(input.spentCents) || input.spentCents < 0) return;
+    this.sql.all(`INSERT OR IGNORE INTO reservation_reconciliation (id, spent_cents, recorded_at)
+      SELECT id, ?, ? FROM reservations WHERE id = ?`, input.spentCents, input.now, input.reservationID);
   }
 
   /** Settles the provable part of a request from before reservations had their own identity. */
@@ -1228,7 +1278,8 @@ export class Ledger {
   }
 
   pruneReservations(now: number): void {
-    this.sql.all("DELETE FROM reservations WHERE admitted_at <= ?", now - RESERVATION_EXPIRY);
+    this.sql.all(`DELETE FROM reservations WHERE admitted_at <= ? AND NOT EXISTS
+      (SELECT 1 FROM reservation_reconciliation WHERE id = reservations.id)`, now - RESERVATION_EXPIRY);
   }
 
   private comparisonGeneration(installID: string): number {
@@ -1334,7 +1385,7 @@ export class Ledger {
 
 /** How the app reaches a Ledger: a Durable Object stub in production, a local one in tests. */
 export type LedgerClient = {
-  [K in "register" | "registerSignedIn" | "admit" | "settle" | "setPaused" | "setRevoked" | "usage" | "lookup" | "checkHostedAccess" | "setTier" | "installState" | "addTopup" | "addLiveUsage" | "liveStatus"
+  [K in "register" | "registerSignedIn" | "admit" | "settle" | "noteUnresolvedSettlement" | "setPaused" | "setRevoked" | "usage" | "lookup" | "checkHostedAccess" | "setTier" | "installState" | "addTopup" | "addLiveUsage" | "liveStatus"
     | "linkAccount" | "unlinkAccount" | "account" | "setAccountTier"
     | "countCrashReport" | "countSpeaksFirst" | "noteWebhookFailure" | "dueAlerts" | "pruneResponseComparisons" | "pruneReservations"
     | "openLiveSession" | "endLiveSession" | "linkBillingInstall" | "billingCustomer" | "bindBillingCustomer"

@@ -23,13 +23,13 @@ const fixtures: [string, Fixture][] = readdirSync(dir).filter((file) => file.end
   .map((file) => [file, JSON.parse(readFileSync(new URL(file, dir), "utf8"))]);
 
 /** A meter on a fake clock and fake sideband, reporting to a real ledger on Node's SQLite. */
-function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"], settings: Partial<MeterSettings> = {}) {
+function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"], settings: Partial<MeterSettings> = {}, start = START) {
   const config = loadConfig({ OPENAI_API_KEY: "a", TYPESAFE_API_KEY: "b", ADMIN_TOKEN: "c", DEFAULT_TIER: "jarvis", ...vars });
   const db = new DatabaseSync(":memory:");
   const sql: Sql = { all: (query, ...params) => db.prepare(query).all(...params) as any };
   const ledger = new Ledger(sql, config.metering);
-  ledger.register({ installID: INSTALL, tokenHash: "hash", ipKey: "ip", limits: config.limits, now: START });
-  let clock = START;
+  ledger.register({ installID: INSTALL, tokenHash: "hash", ipKey: "ip", limits: config.limits, now: start });
+  let clock = start;
   let wake: number | null = null;
   const pending = [...attaches];
   const attachedAt: number[] = [];
@@ -42,7 +42,7 @@ function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"], set
   const host: MeterHost = {
     now: () => clock,
     attach: async (handlers) => {
-      attachedAt.push(clock - START);
+      attachedAt.push(clock - start);
       const result = pending.shift() ?? "failed";
       if (result !== "ok") return result;
       socket = handlers;
@@ -70,18 +70,24 @@ function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"], set
       const failure = endFailure;
       endFailure = undefined;
       if (failure === "before") throw new Error("end failed before commit");
-      ledger.endLiveSession({ sessionID: "live_fixture" });
+      ledger.endLiveSession({
+        sessionID: "live_fixture",
+        unresolved: state.terminal?.unresolved ? {
+          installID: INSTALL, observedAt: state.terminal.observedAt ?? clock, recordedAt: clock,
+          seconds: state.billed.weighted, cents: state.billed.cents,
+        } : undefined,
+      });
       if (failure === "after") throw new Error("end acknowledgement lost");
     },
   };
   let meter = new Meter({ ...config.metering, ...settings }, host);
   const advanceTo = async (at: number) => {
-    for (let i = 0; i < 10_000 && wake !== null && wake <= START + at; i++) {
+    for (let i = 0; i < 10_000 && wake !== null && wake <= start + at; i++) {
       clock = Math.max(clock, wake);
       wake = null;
       await meter.alarm();
     }
-    clock = Math.max(clock, START + at);
+    clock = Math.max(clock, start + at);
   };
   const step = async ({ at, event, drop }: Step) => {
     await advanceTo(at);
@@ -106,6 +112,7 @@ function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"], set
     failReport: (when: "before" | "after") => { reportFailure = when; },
     failEnd: (when: "before" | "after") => { endFailure = when; },
     openSlots: () => db.prepare("SELECT slot FROM live_open").all().length,
+    unresolved: () => db.prepare("SELECT session_id, observed_at, seconds FROM unresolved_live").all(),
     openWithHold: () => {
       ledger.setTier({ installID: INSTALL, tier: "member" });
       expect(ledger.admit({
@@ -115,12 +122,12 @@ function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"], set
       ledger.openLiveSession({ slot: "slot", sessionID: "live_fixture" });
     },
     socket: () => socket,
-    wake: () => (wake === null ? null : wake - START),
+    wake: () => (wake === null ? null : wake - start),
     usage: (at: number, seconds: number, id = `u${seconds}`) =>
       step({ at, event: { type: "session.usage.updated", event_id: id, usage: { seconds } } }),
     event: (at: number, type: string, id: string) => step({ at, event: { type, event_id: id } }),
-    liveSeconds: () => ledger.liveStatus(INSTALL, START).liveSeconds,
-    cents: () => ledger.usage(START).globalCents,
+    liveSeconds: () => ledger.liveStatus(INSTALL, start).liveSeconds,
+    cents: () => ledger.usage(start).globalCents,
   };
 }
 
@@ -354,6 +361,7 @@ describe("reattaching", () => {
     expect(r.meter.state.done).toBe(true);
     expect(r.liveSeconds()).toBe(32);
     expect(r.cents()).toBeCloseTo(32 * 5 / 60);
+    expect(r.unresolved()).toEqual([]);
     expect(r.wake()).toBeNull();
   });
 
@@ -369,6 +377,7 @@ describe("reattaching", () => {
     expect(r.meter.state.done).toBe(true);
     expect(r.liveSeconds()).toBe(31);
     expect(r.openSlots()).toBe(0);
+    expect(r.unresolved()).toEqual([{ session_id: "live_fixture", observed_at: START + 31_000, seconds: 31 }]);
     expect(r.wake()).toBeNull();
   });
 
@@ -405,6 +414,22 @@ describe("reattaching", () => {
     expect(r.meter.state.done).toBe(true);
     expect(r.liveSeconds()).toBe(15);
     expect(r.openSlots()).toBe(0);
+    expect(r.unresolved()).toEqual([{ session_id: "live_fixture", observed_at: START + 15_000, seconds: 15 }]);
+  });
+
+  it.each(["before", "after"] as const)("books final usage at its cutoff with a UTC rollover after failure %s commit", async (when) => {
+    const start = Date.UTC(2026, 10, 30, 23, 59, 0);
+    const r = rig({}, ["ok"], {}, start);
+    r.openWithHold();
+    await r.meter.start();
+    await r.usage(30_000, 30);
+    r.failReport(when);
+    await r.step({ at: 59_000, event: { type: "session.closed", usage: { seconds: 59 } } });
+    await r.advanceTo(89_000);
+    expect(r.ledger.usage(start).globalCents).toBeCloseTo(59 * 5 / 60);
+    expect(r.ledger.usage(start + 89_000).globalCents).toBe(0);
+    expect(r.ledger.liveStatus(INSTALL, start).liveSeconds).toBe(59);
+    expect(r.ledger.liveStatus(INSTALL, start + 89_000).liveSeconds).toBe(0);
   });
 
   it.each(["before", "after"] as const)("retries persisted final usage after a ledger error %s report commit", async (when) => {

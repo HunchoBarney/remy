@@ -4,6 +4,7 @@ export interface MeterSettings {
   graceSeconds: number;
   /** What a session that ends before its sideband ever attaches costs: no minutes, only this. */
   unattachedCents?: number;
+  startedAt?: number;
   /**
    * The longest the session may run, by clock time from its start or by
    * billed seconds; then the meter closes it at once. Set for sessions that
@@ -48,7 +49,7 @@ export interface MeterState {
   closePending: boolean;
   closeRequestedAt?: number;
   done: boolean;
-  terminal?: { floorCents: number };
+  terminal?: { floorCents: number; observedAt?: number; unresolved?: true };
   wake: number | null;
   seen: string[];
 }
@@ -99,7 +100,7 @@ export class Meter {
 
   constructor(private readonly settings: MeterSettings, private readonly host: MeterHost, state?: StoredMeterState) {
     this.state = state ? { ...state, closePending: "closePending" in state ? state.closePending : state.closeSent } : {
-      startedAt: null, seconds: 0,
+      startedAt: settings.startedAt ?? null, seconds: 0,
       billed: { weighted: 0, cents: 0 },
       snapshotAt: null, droppedAt: null, attempts: 0, retryAt: null, standby: false,
       cap: null, closePending: false, done: false, wake: null, seen: [],
@@ -117,8 +118,9 @@ export class Meter {
   alarm(): Promise<void> {
     return this.enqueue(async () => {
       this.state.wake = null;
+      this.state.startedAt ??= this.host.now();
       const deadline = this.closeDeadline;
-      if (deadline !== null && this.host.now() >= deadline) return this.endedWhileDetached();
+      if (deadline !== null && this.host.now() >= deadline) return this.endedWhileDetached(true);
       this.closeSentOnSocket = false;
       if (!this.socket && (this.state.retryAt === null || this.host.now() >= this.state.retryAt)) await this.connect();
     });
@@ -153,7 +155,7 @@ export class Meter {
   private async connect(): Promise<void> {
     const since = this.state.retryStartedAt;
     if (this.state.retryAt !== null && since != null && this.host.now() >= since + DETACHED_LIMIT_MS) {
-      this.endedWhileDetached();
+      this.endedWhileDetached(true);
       return;
     }
     const generation = ++this.generation;
@@ -169,7 +171,7 @@ export class Meter {
     if (result === "gone") return this.endedWhileDetached();
     if (result === "failed") {
       this.state.retryStartedAt ??= this.state.droppedAt ?? this.state.startedAt ?? this.host.now();
-      if (this.host.now() >= this.state.retryStartedAt + DETACHED_LIMIT_MS) return this.endedWhileDetached();
+      if (this.host.now() >= this.state.retryStartedAt + DETACHED_LIMIT_MS) return this.endedWhileDetached(true);
       this.deferRetry();
       return;
     }
@@ -239,34 +241,34 @@ export class Meter {
     }
   }
 
-  private async bill(floorCents = 0): Promise<void> {
+  private async bill(floorCents = 0, now = this.host.now()): Promise<void> {
     const { state, settings } = this;
     const weighted = state.seconds;
     const cents = Math.max(floorCents, (state.seconds * settings.activeCentsPerMinute) / 60);
     if (weighted <= state.billed.weighted && cents <= state.billed.cents) return;
-    const now = this.host.now();
     const { capped } = await this.host.report({ weightedSeconds: weighted, cents, now, startedAt: state.startedAt ?? now });
     state.billed = { weighted: Math.max(weighted, state.billed.weighted), cents: Math.max(cents, state.billed.cents) };
     if (capped && !state.cap) state.cap = { at: now, seconds: state.seconds, paused: state.standby };
     if (!capped && !state.closePending) state.cap = null;
   }
 
-  private endedWhileDetached(): void {
+  private endedWhileDetached(unresolved = false): void {
     const { state } = this;
     const until = state.lastContactAt === undefined ? state.droppedAt
       : Math.max(state.lastContactAt, state.droppedAt ?? state.lastContactAt);
     if (until === null && state.snapshotAt === null) {
-      return this.beginFinish(this.settings.unattachedCents ?? 0);
+      return this.beginFinish(this.settings.unattachedCents ?? 0, state.startedAt ?? this.host.now(), unresolved);
     }
     const from = state.snapshotAt ?? state.startedAt;
+    const observedAt = until ?? state.snapshotAt ?? this.host.now();
     const extra = until !== null && from !== null ? Math.max(0, until - from) / 1000 : 0;
     state.seconds += extra;
     state.snapshotAt = until;
-    this.beginFinish();
+    this.beginFinish(0, observedAt, unresolved);
   }
 
-  private beginFinish(floorCents = 0): void {
-    this.state.terminal = { floorCents };
+  private beginFinish(floorCents = 0, observedAt = this.host.now(), unresolved = false): void {
+    this.state.terminal = { floorCents, observedAt, ...(unresolved ? { unresolved: true } : {}) };
     this.state.retryAt = null;
     const socket = this.socket;
     this.socket = null;
@@ -280,7 +282,7 @@ export class Meter {
     await this.host.wakeAt(state.wake);
     if (!state.done) {
       await this.host.save(state);
-      await this.bill(state.terminal?.floorCents);
+      await this.bill(state.terminal?.floorCents, state.terminal?.observedAt ?? state.snapshotAt ?? undefined);
       state.done = true;
       state.closePending = false;
     }

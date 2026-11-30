@@ -444,12 +444,32 @@ can't be recovered:
    before scheduling the rollout. Recheck before switching versions and
    reopen only after the approved verification steps pass.
 
-During a provider outage, the meter keeps close intent across reconnects
-up to a bounded retry deadline. With no final provider snapshot, it bills
-cumulative usage plus the interval to the last observed contact or drop
-at the active rate, or the existing unattached price if it never
-connected. It doesn't guess usage for the unobserved outage. It retries
-ledger settlement and hold cleanup independently of provider reconnects.
+During a provider outage, the meter retries closure within a bounded
+window. With no final provider snapshot, it accounts for usage through
+the last observed contact or drop, or uses the existing unattached price
+if it never connected. The meter keeps that timestamp when retrying a
+ledger call, even across midnight. Retry exhaustion isn't confirmation:
+the ledger retains an `unresolved_live` reconciliation record and releases
+the finite user hold without charging for the unobserved outage. The
+same record preserves a bound session if its slot ages out before the
+ledger sees its end. Monitor `live_close_unresolved` and
+`live_meter_enrollment_unresolved`; reconcile these records against
+verified provider data before treating the liability as cleared.
+
+[OpenAI's GPT-Live guide](https://developers.openai.com/api/docs/guides/live-conversations)
+treats a lost transport before `session.closed` as incomplete
+finalization. The documented
+[HTTP hangup](https://developers.openai.com/api/reference/resources/live/subresources/sessions/methods/hangup/index.md)
+is for SIP, not this WebRTC path. No verified WebRTC lifetime or
+out-of-band termination guarantee is assumed; include an approved
+reconciliation procedure for unknown provider spend in the backport
+review.
+
+Monitor `reservation_settlement_unresolved` for ordinary proxy calls. The
+ledger keeps any recorded reconciliation and its reservation past normal
+expiry. If ledger storage was unavailable even for the reconciliation
+write, use the logged reservation ID and known charge before the
+reservation ages out. Don't treat an unresolved warning as a second debit.
 
 ## Develop
 

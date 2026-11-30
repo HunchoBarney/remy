@@ -56,6 +56,9 @@ export class LedgerObject extends DurableObject<Env> {
   settle(input: Parameters<Ledger["settle"]>[0]) {
     return this.ctx.storage.transactionSync(() => this.ledger.settle(input));
   }
+  noteUnresolvedSettlement(input: Parameters<Ledger["noteUnresolvedSettlement"]>[0]) {
+    return this.ledger.noteUnresolvedSettlement(input);
+  }
   charge(input: Parameters<Ledger["settleLegacy"]>[0]) {
     return this.ctx.storage.transactionSync(() => this.ledger.settleLegacy(input));
   }
@@ -103,7 +106,8 @@ export class LedgerObject extends DurableObject<Env> {
   dueAlerts(input: Parameters<Ledger["dueAlerts"]>[0]) { return this.ledger.dueAlerts(input); }
   openLiveSession(input: Parameters<Ledger["openLiveSession"]>[0]) { return this.ledger.openLiveSession(input); }
   endLiveSession(input: Parameters<Ledger["endLiveSession"]>[0]) {
-    return this.ctx.storage.transactionSync(() => this.ledger.endLiveSession(input));
+    this.ctx.storage.transactionSync(() => this.ledger.endLiveSession(input));
+    if (input.unresolved) console.warn(JSON.stringify({ event: "live_close_unresolved" }));
   }
 }
 
@@ -161,6 +165,7 @@ async function attachSideband(config: Config, sessionID: string, handlers: Sideb
   try {
     response = await fetch(`${config.openAIBaseURL}/v1/live/sessions/${encodeURIComponent(sessionID)}/attach`, {
       headers: { Upgrade: "websocket", Authorization: `Bearer ${config.openAIKey}` },
+      signal: AbortSignal.timeout(5_000),
     });
   } catch {
     return "failed";
@@ -185,34 +190,50 @@ export class LiveMeter extends DurableObject<Env> {
   private meter?: Meter;
 
   async start(session: MeteredSession) {
-    if (!(await this.ctx.storage.get("session"))) await this.ctx.storage.put("session", session);
-    await (await this.load())?.start();
+    const storage = this.ctx.storage;
+    await storage.transaction(async () => {
+      if (await storage.get("session")) return;
+      const enrolledAt = Date.now();
+      await Promise.all([storage.put("session", { ...session, enrolledAt }), storage.setAlarm(enrolledAt)]);
+    });
   }
 
   async alarm() {
+    if (await this.ctx.storage.get("completed")) {
+      await this.ctx.storage.deleteAll();
+      this.meter = undefined;
+      return;
+    }
     await (await this.load())?.alarm();
   }
 
   private async load(): Promise<Meter | undefined> {
     if (this.meter) return this.meter;
     const storage = this.ctx.storage;
-    const session = (await storage.get("session")) as MeteredSession | undefined;
+    const session = (await storage.get("session")) as (MeteredSession & { enrolledAt?: number }) | undefined;
     if (!session) return undefined;
     const config = loadConfig(this.env);
-    const ledger = ledgerOf(this.env);
-    this.meter = new Meter({ ...config.metering, unattachedCents: config.prices.liveSessionCents, maxSeconds: session.maxSeconds }, {
+    this.meter = new Meter({
+      ...config.metering, unattachedCents: config.prices.liveSessionCents, maxSeconds: session.maxSeconds, startedAt: session.enrolledAt,
+    }, {
       now: Date.now,
       attach: (handlers) => attachSideband(config, session.sessionID, handlers),
-      report: (usage) => ledger.addLiveUsage({
+      report: (usage) => ledgerOf(this.env).addLiveUsage({
         installID: session.installID, sessionID: session.sessionID, budget: session.budget, globalDailyCents: config.limits.globalDailyCents,
         anonymousDailyCents: config.limits.anonymousDailyCents, memberCaps: config.limits.memberCaps, ...usage,
       }),
-      wakeAt: (at) => (at === null ? storage.deleteAlarm() : storage.setAlarm(at)),
+      wakeAt: (at) => storage.setAlarm(at ?? Date.now() + 60_000),
       save: async (state) => {
         await storage.put("state", state);
         if (!state.done) return;
-        await ledger.endLiveSession({ sessionID: session.sessionID });
-        await storage.deleteAll();
+        await ledgerOf(this.env).endLiveSession({
+          sessionID: session.sessionID,
+          unresolved: state.terminal?.unresolved ? {
+            installID: session.installID, budget: session.budget, observedAt: state.terminal.observedAt ?? Date.now(),
+            recordedAt: Date.now(), seconds: state.billed.weighted, cents: state.billed.cents,
+          } : undefined,
+        });
+        await storage.put("completed", true);
       },
     }, (await storage.get("state")) as MeterState | undefined);
     return this.meter;
@@ -277,6 +298,8 @@ export default {
     const app = createApp({
       config,
       ledger: ledgerOf(env),
+      settle: (settlement) => ledgerOf(env).settle(settlement),
+      noteUnresolvedSettlement: (record) => ledgerOf(env).noteUnresolvedSettlement(record),
       upstream: (url, init) => fetch(url, init),
       crashReports: env.CRASH_REPORTS,
       ipLimiter: env.IP_LIMITER,
@@ -285,7 +308,7 @@ export default {
       clientIP: (c) => c.req.header("cf-connecting-ip"),
       startMeter: (session) => {
         const meter = env.LIVE_METER.get(env.LIVE_METER.idFromName(session.sessionID)) as unknown as LiveMeter;
-        ctx.waitUntil(meter.start(session));
+        return meter.start(session);
       },
     });
     return app.fetch(request, env, ctx as never);
