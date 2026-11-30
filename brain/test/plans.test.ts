@@ -39,6 +39,7 @@ function composio(data: Record<string, unknown>, connected: string[]) {
   const send = (async (url: string, init: RequestInit) => {
     const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (path.startsWith("/connected_accounts?")) return Response.json({ items: connected.map((slug) => ({ id: "ca", toolkit: { slug }, status: "ACTIVE" })) });
     if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
     if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: connected.map((slug) => ({ slug, name: slug, connected_account: { id: "ca" } })) });
     if (path.endsWith("/execute")) {

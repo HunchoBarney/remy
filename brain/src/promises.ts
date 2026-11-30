@@ -95,16 +95,17 @@ export class Promises {
   }
 
   /** The feed's "promised" items in `app`; messages not read yet are read within the day's allowance, newest first. */
-  async items(app: string, run: Execute, extract: Extract, timeZone: string, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Kept[]> {
+  async items(app: string, run: Execute, extract: Extract, timeZone: string, cache: (key: string, find: () => Promise<string>) => Promise<string>, scope = ""): Promise<Kept[]> {
     const source = SAID[app];
     if (!source) return [];
     const now = this.now();
     const said = (await source(run, now, cache)).sort((a, b) => b.at - a.at);
-    const known = new Map(said.length ? this.sql.exec("SELECT message, found FROM feed_promises WHERE message IN (" + said.map(() => "?").join(",") + ")", ...said.map((one) => one.id)).toArray()
+    const keys = said.map((one) => scope + one.id);
+    const known = new Map(keys.length ? this.sql.exec("SELECT message, found FROM feed_promises WHERE message IN (" + keys.map(() => "?").join(",") + ")", ...keys).toArray()
       .map((row) => [String(row.message), String(row.found)]) : []);
     const day = new Date(now).toISOString().slice(0, 10);
     const read = Number(this.sql.exec("SELECT count FROM feed_promise_reads WHERE day = ?", day).toArray()[0]?.count ?? 0);
-    const fresh = said.filter((one) => !known.has(one.id)).slice(0, Math.max(0, PROMISE_READS_PER_DAY - read));
+    const fresh = said.filter((one) => !known.has(scope + one.id)).slice(0, Math.max(0, PROMISE_READS_PER_DAY - read));
     if (fresh.length) {
       this.sql.exec("DELETE FROM feed_promise_reads WHERE day < ?", day);
       this.sql.exec("INSERT INTO feed_promise_reads (day, count) VALUES (?, ?) ON CONFLICT (day) DO UPDATE SET count = count + excluded.count", day, fresh.length);
@@ -124,14 +125,14 @@ export class Promises {
       for (const [n, one] of batch.entries()) {
         const promise = found[n];
         const value = promise && promise.promise.trim() && real(promise.due) ? JSON.stringify({ promise: promise.promise.trim().slice(0, 120), due: promise.due }) : "";
-        this.sql.exec("INSERT OR REPLACE INTO feed_promises (message, at, found) VALUES (?, ?, ?)", one.id, one.at, value);
-        known.set(one.id, value);
+        this.sql.exec("INSERT OR REPLACE INTO feed_promises (message, at, found) VALUES (?, ?, ?)", scope + one.id, one.at, value);
+        known.set(scope + one.id, value);
       }
     }
     const today = localDay(now, timeZone);
     const oldest = new Date(Date.parse(today + "T00:00:00Z") - OVERDUE_DAYS * DAY).toISOString().slice(0, 10);
     return said.flatMap((one): Kept[] => {
-      const value = known.get(one.id);
+      const value = known.get(scope + one.id);
       if (!value) return [];
       const { promise, due } = JSON.parse(value) as { promise: string; due: string };
       const dueDay = due.slice(0, 10);

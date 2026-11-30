@@ -70,6 +70,9 @@ export interface Apps {
   execute?(tool: string, args: Record<string, unknown>): Promise<unknown>;
 }
 
+type AccountRoute = { app: string; id: string };
+type ConnectedRow = { id?: string; user_id?: string; toolkit?: { slug?: string }; status?: string; status_reason?: string | null; is_disabled?: boolean };
+
 const API = "https://backend.composio.dev/api/v3.1";
 
 /** Composio's own words for a refusal, from its error body. */
@@ -285,7 +288,7 @@ export function question(action: AppAction, app: App): string {
 export interface SessionStore { get(): Promise<string | undefined>; put(id: string | undefined): Promise<void> }
 
 export class ComposioApps implements Apps {
-  private readonly gmailSessions = new Map<string, Promise<string>>();
+  private readonly accountSessions = new Map<string, Promise<string>>();
 
   constructor(
     private readonly apiKey: string,
@@ -342,42 +345,43 @@ export class ComposioApps implements Apps {
     return id;
   }
 
-  private async createSession(signal?: AbortSignal, gmailAccount?: string): Promise<string> {
+  private async createSession(signal?: AbortSignal, account?: AccountRoute): Promise<string> {
     const reply = await this.request("POST", "/tool_router/session", {
       user_id: this.user,
       manage_connections: { enable: false },
       workbench: { enable: false },
       instant: false,
-      ...(gmailAccount ? { connected_accounts: { gmail: [gmailAccount] } } : {}),
+      ...(account ? { connected_accounts: { [account.app]: [account.id] } } : {}),
     }, signal);
     if (!reply.ok) throw new ComposioError(reply.status, "/tool_router/session", await failure(reply));
     const { session_id } = (await reply.json()) as { session_id: string };
     return session_id;
   }
 
-  private gmailSession(account: string, signal?: AbortSignal): Promise<string> {
-    let session = this.gmailSessions.get(account);
+  private accountSession(account: AccountRoute, signal?: AbortSignal): Promise<string> {
+    const key = JSON.stringify([account.app, account.id]);
+    let session = this.accountSessions.get(key);
     if (!session) {
       session = this.createSession(signal, account).catch((error) => {
-        this.gmailSessions.delete(account);
+        this.accountSessions.delete(key);
         throw error;
       });
-      this.gmailSessions.set(account, session);
+      this.accountSessions.set(key, session);
     }
     return session;
   }
 
   /** Calls the home's session, starting a new one once if Composio has dropped it. */
-  private async call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, gmailAccount?: string): Promise<T> {
+  private async call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, account?: AccountRoute): Promise<T> {
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw stoppedBeforeDispatch();
-      const session = await (gmailAccount ? this.gmailSession(gmailAccount, signal) : this.session(signal)).catch((error) => {
+      const session = await (account ? this.accountSession(account, signal) : this.session(signal)).catch((error) => {
         if (signal?.aborted) throw stoppedBeforeDispatch();
         throw error;
       });
       if (signal?.aborted) throw stoppedBeforeDispatch();
       const reply = await this.request(method, `/tool_router/session/${session}${path}`, body, signal);
-      if (!gmailAccount && (reply.status === 404 || reply.status === 410) && attempt === 0) {
+      if (!account && (reply.status === 404 || reply.status === 410) && attempt === 0) {
         await this.store.put(undefined);
         continue;
       }
@@ -422,11 +426,25 @@ export class ComposioApps implements Apps {
     return (await this.connectedToolkits()).find((item) => item.slug === slug)?.connected_account?.id;
   }
 
+  private async accountRows(): Promise<ConnectedRow[]> {
+    const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&limit=100`);
+    if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", "Couldn't read the home's app connections.");
+    const { items } = (await listed.json()) as { items?: ConnectedRow[] };
+    if (!Array.isArray(items)) throw new ComposioError(502, "/connected_accounts", "The app connections were unreadable.");
+    return items.filter((row) => row && (row.user_id === undefined || row.user_id === this.user));
+  }
+
+  async activeAccounts(): Promise<AccountRoute[]> {
+    const active = (await this.accountRows()).flatMap((row) => {
+      const app = row.toolkit?.slug;
+      return row.status === "ACTIVE" && !row.is_disabled && app && typeof row.id === "string" && row.id ? [{ app, id: row.id }] : [];
+    });
+    return [...new Map(active.map((account) => [JSON.stringify([account.app, account.id]), account])).values()];
+  }
+
   /** Every app this home has a Composio account for, with whether it works: connected, waiting for a sign-in, or failed. */
   async list(): Promise<AppStatus[]> {
-    const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&limit=100`);
-    if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", await failure(listed));
-    const { items = [] } = (await listed.json()) as { items?: { toolkit?: { slug?: string }; status?: string; status_reason?: string | null; is_disabled?: boolean }[] };
+    const items = await this.accountRows();
     const rank = { connected: 2, needs_auth: 1, error: 0 } as const;
     const best = new Map<string, { status: AppStatus["status"]; error?: string }>();
     for (const item of items) {
@@ -480,8 +498,9 @@ export class ComposioApps implements Apps {
   }
 
   /** Runs `tool` for the home's own reads (the Home feed) and returns its data; a failure throws without the app's words. */
-  async execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal, gmailAccount?: string): Promise<unknown> {
-    const done = await this.call<{ result_type: string; data?: unknown }>("POST", "/execute", { tool_slug: tool, arguments: args }, signal, gmailAccount);
+  async execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal, account?: string | AccountRoute): Promise<unknown> {
+    const route = typeof account === "string" ? { app: "gmail", id: account } : account;
+    const done = await this.call<{ result_type: string; data?: unknown }>("POST", "/execute", { tool_slug: tool, arguments: args }, signal, route);
     if (done.result_type !== "completed") throw Object.assign(new Error(`${tool} answered ${done.result_type}`), { name: "AppError" });
     const data = done.data as { data?: unknown; successful?: unknown } | undefined;
     if (data && typeof data === "object" && data.successful === false) throw Object.assign(new Error(`${tool} wasn't successful`), { name: "AppError" });

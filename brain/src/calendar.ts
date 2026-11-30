@@ -1,5 +1,5 @@
 import type { ActivityItem, AppAction } from "./apps.ts";
-import { endOfDay, type Execute, FEED_CACHE_MS, type Related, time } from "./feed.ts";
+import { endOfDay, type Execute, FEED_CACHE_MS, googleCalendarEvents, type Related, time } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 
 /**
@@ -209,7 +209,9 @@ export const CALENDAR_APPS: Record<string, {
     name: "Google Calendar",
     async calendars(run) {
       const data = await run("GOOGLECALENDAR_LIST_CALENDARS", { max_results: 50 }) as any;
-      const calendars = list(data?.items ?? data?.calendars);
+      const items = data?.items ?? data?.calendars ?? data?.response_data?.items;
+      if (!Array.isArray(items)) throw new Error("Google Calendar didn't return a calendar list.");
+      const calendars = list(items);
       const account = calendars.find((calendar) => calendar.primary)?.id;
       return calendars.map((calendar) => ({
         id: `googlecalendar:${calendar.id}`, name: String(calendar.summaryOverride || calendar.summary || calendar.id), source: "googlecalendar",
@@ -221,7 +223,7 @@ export const CALENDAR_APPS: Record<string, {
       const data = await run("GOOGLECALENDAR_EVENTS_LIST", {
         calendarId: calendar, timeMin: new Date(from).toISOString(), timeMax: new Date(to).toISOString(), singleEvents: true, orderBy: "startTime", maxResults: 250,
       });
-      return list((data as any)?.items).filter((event) => event.status !== "cancelled").map((event) => ({
+      return googleCalendarEvents(data).filter((event) => event.status !== "cancelled").map((event) => ({
         id: `googlecalendar:${event.id}`, title: text(event.summary, 200) ?? "(no title)",
         start: instant(event.start?.dateTime ?? event.start?.date, timeZone), end: instant(event.end?.dateTime ?? event.end?.date, timeZone),
         ...(event.start?.date && !event.start?.dateTime ? { all_day: true } : {}),
@@ -373,17 +375,17 @@ export class Calendar {
   }
 
   /** The calendars, and the events between `from` and `to` on the shown ones. */
-  async get(apps: string[], run: Execute | undefined, from: number, to: number, timeZone: string): Promise<{ calendars: CalendarSource[]; events: CalEvent[] }> {
+  async get(apps: string[], run: Execute | undefined, from: number, to: number, timeZone: string, strict = false): Promise<{ calendars: CalendarSource[]; events: CalEvent[] }> {
     if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw new Refusal("Choose the days to show.");
     const end = Math.min(to, from + MAX_RANGE);
-    const calendars = await this.calendars(apps, run);
+    const calendars = await this.calendars(apps, run, strict);
     const read = calendars.filter((calendar) => calendar.shown && calendar.source !== REMY)
       .filter((calendar, i, shown) => shown.slice(0, i).filter((other) => other.source === calendar.source).length < MAX_CALENDARS);
     const events = await Promise.all(read.map((calendar) => this.cache.read(`cal:${calendar.source}:events:${native(calendar.id)}:${from}:${end}`,
       () => CALENDAR_APPS[calendar.source].events(run!, native(calendar.id), from, end, timeZone))
       .then((found) => found.map((event) => ({ ...event, calendar: calendar.id, ...(event.attendees ? { attendees: event.attendees.map((attendee) =>
         (calendar.account && attendee.email?.toLowerCase() === calendar.account.toLowerCase() ? { ...attendee, you: true } : attendee)) } : {}) })), (error) => {
-        if (error instanceof Refusal) throw error;
+        if (strict || error instanceof Refusal) throw error;
         console.error(JSON.stringify({ event: "calendar_failed", app: calendar.source, error: error instanceof Error ? error.name : "error" }));
         return [] as CalEvent[];
       })));
