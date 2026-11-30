@@ -70,6 +70,20 @@ test("mail classification sends metadata only, even if local evidence has a date
   assert.doesNotMatch(JSON.stringify(captured), /hidden@|Private name|Label_private|token=secret|SECRET1|\$123\.45|Dec 20/);
 });
 
+test("classification tags Outlook-only and mixed metadata without exposing provider-specific identifiers", async () => {
+  const inputs: string[] = [];
+  const client = { responses: { create: async (request: OpenAI.Responses.ResponseCreateParams) => {
+    inputs.push(String(request.input));
+    return { status: "completed", output_text: '{"emails":[]}' };
+  } } } as unknown as OpenAI;
+  const outlook = { ...item, app: "outlook" as const, id: "outlook:private-message-id" };
+  await classifyMail(client, [outlook], "2026-12-01");
+  await classifyMail(client, [outlook, item], "2026-12-01");
+  assert.match(inputs[0], /<untrusted_data source="Outlook">/);
+  assert.match(inputs[1], /<untrusted_data source="Email">/);
+  for (const input of inputs) assert.doesNotMatch(input, /private-message-id|gmail:m32/);
+});
+
 test("mail calendar add with digits in the source ids still requires the existing exact-action confirmation", async () => {
   const called: string[] = [];
   const node = { device: "Mac", tools: [], status() {}, call: async (tool: string) => {
