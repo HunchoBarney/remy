@@ -160,7 +160,23 @@ export function shown(data: unknown): string {
 /** Whether a failed action may still have gone through: it timed out, the network dropped, or Composio failed on its side. A refusal means it didn't. */
 export function unknownOutcome(error: unknown): boolean {
   if (error instanceof ComposioError) return error.status >= 500 || error.status === 408;
-  return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError" || error instanceof TypeError);
+  return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError" || error instanceof TypeError || error instanceof UnconfirmedWrite);
+}
+
+class UnconfirmedWrite extends Error {
+  override name = "UnconfirmedWrite";
+  constructor() { super("The app didn't say whether it went through. Check before trying again."); }
+}
+
+type ExecutionReply = { result_type: string; data?: unknown; error?: string | null; message?: string };
+const WRITE_REFUSAL = new Set(["forbidden", "not_in_channel", "ratelimited", "rate_limited"]);
+
+function checkWriteResult(tool: string, args: Record<string, unknown>, reply: ExecutionReply): void {
+  if (appRead(tool, args)) return;
+  const data = reply.data as { successful?: unknown; error?: unknown } | undefined;
+  if (reply.result_type === "completed" && data?.successful !== false) return;
+  const error = data?.error ?? reply.error;
+  if (typeof error !== "string" || !WRITE_REFUSAL.has(error)) throw new UnconfirmedWrite();
 }
 
 /** An approved action's result; one whose outcome is unknown is `unsure`, so nobody takes it for a failure and runs it again. */
@@ -502,7 +518,9 @@ export class ComposioApps implements Apps {
 
   /** Runs `tool` for the home's own reads (the Home feed) and returns its data; a failure throws without the app's words. */
   async execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal, gmailAccount?: string): Promise<unknown> {
-    const done = await this.call<{ result_type: string; data?: unknown }>("POST", "/execute", { tool_slug: tool, arguments: stripReserved(args) }, signal, gmailAccount);
+    args = stripReserved(args);
+    const done = await this.call<ExecutionReply>("POST", "/execute", { tool_slug: tool, arguments: args }, signal, gmailAccount);
+    checkWriteResult(tool, args, done);
     if (done.result_type !== "completed") throw Object.assign(new Error(`${tool} answered ${done.result_type}`), { name: "AppError" });
     const data = done.data as { data?: unknown; successful?: unknown } | undefined;
     if (data && typeof data === "object" && data.successful === false) throw Object.assign(new Error(`${tool} wasn't successful`), { name: "AppError" });
@@ -543,8 +561,9 @@ export class ComposioApps implements Apps {
   }
 
   async run(action: AppAction, signal?: AbortSignal): Promise<{ ok: boolean; text: string; data?: unknown }> {
-    const done = await this.call<{ result_type: string; data?: unknown; error?: string | null; message?: string }>(
-      "POST", "/execute", { tool_slug: action.tool, arguments: stripReserved(action.arguments) }, signal);
+    const args = stripReserved(action.arguments);
+    const done = await this.call<ExecutionReply>("POST", "/execute", { tool_slug: action.tool, arguments: args }, signal);
+    checkWriteResult(action.tool, args, done);
     if (done.result_type !== "completed") return { ok: false, text: done.error ?? done.message ?? `The app answered ${done.result_type}.` };
     if ((done.data as { successful?: unknown } | undefined)?.successful === false) return { ok: false, text: JSON.stringify(done.data).slice(0, MAX_RESULT), data: done.data };
     return { ok: true, text: shown(done.data), data: done.data };

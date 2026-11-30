@@ -745,6 +745,30 @@ test("KAR-353: Slack edits, cloud deletion, account changes and grouped cancella
   assert.equal(bodies.length, 0);
 });
 
+test("KAR-353: bulk considers the effect injected by the final id argument", async () => {
+  const { instance, tell, settled, connect, bodies } = home(() => [say("No action.")]);
+  const mac = await connect("mac-1", { device: MAC }, 1);
+  for (const [name, batch, extra] of [
+    ["single", 1, {}],
+    ["grouped", 2, { groups: [{ ids: ["active", "cancelled"], args: { state_id: "active" } }] }],
+  ] as const) {
+    const card = { id: name, at: Date.now() };
+    Object.assign(instance as any, {
+      pending: "Approve this change?", pendingNode: mac.deserializeAttachment().node,
+      pendingAction: { tool: "REMY_BULK", arguments: { tool: "SLACK_SEND_MESSAGE", idsArg: "state_id", args: { state_id: "active" }, ids: ["active", "cancelled"], batch, ...extra } },
+      pendingConfirm: card,
+    });
+    for (const via of ["typed", "voice"]) {
+      await tell(mac, { type: "request", id: `yes-${name}-${via}`, text: "I approve", via, quiet: true, final: true });
+      await settled();
+    }
+    await tell(mac, { type: "confirm.answer", id: card.id, yes: true, source: "spoken", quiet: true, final: true });
+    assert.equal(mac.sent.findLast((message) => message.type === "error")?.error, "tap_required");
+    assert.ok(!mac.sent.some((message) => message.type === "confirm.cleared" && message.id === card.id));
+  }
+  assert.equal(bodies.length, 0);
+});
+
 test("KAR-353: remote final speech releases an ordinary post but not delete, account or security holds", async () => {
   const { instance, tell, settled, connect, directory } = home(() => [], { REMOTE_YES_HOMES: "owner@2099-04-20", REMOTE_YES_SPOKEN: "on" });
   const keys = new ApprovalKeys(memorySql());

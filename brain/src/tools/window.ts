@@ -1,11 +1,15 @@
 const APP_VERB = /(?<![\p{L}\p{N}])(open\s+up|reopen|open|launch|bring\s+up|pull\s+up|switch\s+to|go\s+back\s+to|go\s+to|minimi[sz]e|hide|close|quit)$/iu;
+const NEGATED_ASIDE = /\b(?:no|not|never|without|avoid|\p{L}+n['’]?t)\b[^.!?;]*$/iu;
 
 export function joinAppRequest(text: string, aside: string): { text: string; aside: string } {
   if (typeof text !== "string") return { text, aside };
   if (!/^[\p{L}\p{N}][\p{L}\p{N}.'’-]*(?:\s+[\p{L}\p{N}][\p{L}\p{N}.'’-]*)?$/u.test(text.trim())) return { text, aside };
   const tail = aside.trimEnd().replace(/[^\p{L}\p{N}]+$/u, "");
   const verb = APP_VERB.exec(tail);
-  return verb ? { text: `${verb[1].replace(/\s+/g, " ")} ${text.trim()}`, aside: tail.slice(0, verb.index).trimEnd() } : { text, aside };
+  if (!verb) return { text, aside };
+  const before = tail.slice(0, verb.index).trimEnd();
+  if (NEGATED_ASIDE.test(before)) return { text, aside };
+  return { text: `${verb[1].replace(/\s+/g, " ")} ${text.trim()}`, aside: before };
 }
 
 export function windowNote(text: string): string | undefined {

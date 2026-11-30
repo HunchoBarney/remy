@@ -48,7 +48,7 @@ import { checkedRun, goal, windowCheck } from "./done.ts";
 import { joinAppRequest, typingNote, typingText, windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
-import { type Bulk, builtUndo, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
+import { type Bulk, builtUndo, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
 import { archiveReply, archiveResult, type InboxScope, isCleanup, KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
@@ -142,16 +142,21 @@ const spokenApproval = (action: AppAction | undefined, tier?: NodeResult["consen
     return action.arguments.tool === "messages_send" || action.arguments.tool === "mail_send";
   }
   if (action.tool !== REMY_BULK) return spokenEffect(action.tool, action.arguments);
-  const { tool, args, groups, ids } = action.arguments as unknown as Bulk;
-  return groups?.length ? groups.every((group) => group.ids.length > 0 && spokenEffect(tool, { ...args, ...group.args }))
-    : ids.length > 0 && spokenEffect(tool, args ?? {});
+  const bulk = action.arguments as unknown as Bulk;
+  let any = false;
+  for (const args of bulkArguments(bulk)) {
+    if (!spokenEffect(bulk.tool, args)) return false;
+    any = true;
+  }
+  return any;
 };
 const tapOnly = (action: AppAction) => {
   if (action.tool === REMY_UNDO || action.tool === REMY_BULK_UNDO || isCleanup(action)) return false;
   if (action.tool !== REMY_BULK) return cloudLabel(action.tool) === "pay" || tapEffect(action.tool, action.arguments);
-  const { tool, args, groups } = action.arguments as unknown as Bulk;
-  return cloudLabel(tool) === "pay" || tapEffect(tool, args ?? {})
-    || !!groups?.some((group) => tapEffect(tool, { ...args, ...group.args }));
+  const bulk = action.arguments as unknown as Bulk;
+  if (cloudLabel(bulk.tool) === "pay") return true;
+  for (const args of bulkArguments(bulk)) if (tapEffect(bulk.tool, args)) return true;
+  return false;
 };
 const remoteText = (value: unknown, limit: number) => typeof value === "string"
   ? [...value.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim()].slice(0, limit).join("")
@@ -3476,7 +3481,7 @@ export class Home extends DurableObject<Env> {
       if (!read && going?.turn.uncertain) return resolve({ ok: false, unsure: true, error: "A previous change's outcome is unknown. Don't run any more changes; tell the person to check before trying again." });
       const unanswered = (error: string): NodeResult => {
         if (read) return { ok: false, error };
-        const app = tool.startsWith("messages_") ? "Messages" : appOf(tool, args, going?.turn.openApps);
+        const app = tool.startsWith("messages_") ? "Messages" : tool.startsWith("mail_") ? "Mail" : appOf(tool, args, going?.turn.openApps);
         const where = app ?? `the ${label}`;
         if (going) {
           going.turn.uncertain = true;
@@ -3521,7 +3526,9 @@ export class Home extends DurableObject<Env> {
         resolve: (result) => {
           finished = Date.now();
           if (relayStarted && (!confirm || this.remoteHolds.has(confirm))) return settle({ ok: false, error: "remote approval did not finish" });
-          if (!result.ok && !result.consent && (result.unsure === true || (tool === "messages_send" && /^(Messages didn't say whether|I pressed Return but can't see)/.test(result.error ?? "")))) {
+          const legacyUnknown = tool === "messages_send" && /^(Messages didn't say whether|I pressed Return but can't see)/.test(result.error ?? "")
+            || tool === "mail_send" && result.error === "Mail didn't send it; the draft is still open.";
+          if (!result.ok && !result.consent && (result.unsure === true || legacyUnknown)) {
             return settle(unanswered(`${tool} didn't confirm its outcome`));
           }
           const { unsure: _ignored, ...answered } = result;
@@ -3778,7 +3785,7 @@ export class Home extends DurableObject<Env> {
     if (isReceiptRun(id) && confirmId && !resuming) return;
     const tappedMac = confirmId && mine && this.pendingConfirm?.mac && this.pendingConfirm.id === confirmId ? this.pendingConfirm : undefined;
     const legacyMac = this.waiting(ws) && this.pendingConfirm?.mac?.tier === undefined && this.pendingToken !== undefined
-      && this.pendingAction?.tool === REMY_MAC && spokenApproval(this.pendingAction);
+      && this.pendingAction?.tool === REMY_MAC;
     const legacyRepeat = !confirmId && legacyMac && this.pendingConfirm?.mac?.request.trim() === text.trim();
     const macReply = () => {
       const pending = this.waiting(ws) ? this.pendingConfirm : undefined;
@@ -3827,10 +3834,6 @@ export class Home extends DurableObject<Env> {
     }
     const waitingOnMac = macReply();
     if (waitingOnMac) return void await this.say(ws, id, text, via, waitingOnMac);
-    const clarifying = this.pendingRecipient;
-    if (clarifying && clarifying.node === install && started - clarifying.at <= CONFIRM_TTL_MS && clarifying.request.trim() === text.trim()) {
-      return void await this.say(ws, id, text, via, clarifying.question);
-    }
     if (cardOnly()) {
       return void await this.say(ws, id, text, via, "Use the confirmation card to approve that action.");
     }
@@ -3859,6 +3862,17 @@ export class Home extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "confirm.cleared", id: this.pendingConfirm!.id, outcome: "expired" }));
       this.clearConfirm();
       return void await this.say(ws, id, text, undefined, CONTESTED_YES);
+    }
+    const pendingRecipient = this.pendingRecipient;
+    const recipient = pendingRecipient && pendingRecipient.node === install && started - pendingRecipient.at <= CONFIRM_TTL_MS ? pendingRecipient : undefined;
+    const options = recipient?.question.slice("Which one: ".length, -1).split(/,\s*(?:or\s+)?|\s+or\s+/i) ?? [];
+    const pickedName = text.trim().replace(/[.!?]+$/, "").toLowerCase();
+    const ordinal = /^(?:the )?(first|second|third|fourth|\d+(?:st|nd|rd|th)?)(?: (?:one|option))?$/.exec(pickedName)?.[1];
+    const choices = ["first", "second", "third", "fourth"];
+    const chosenRecipient = options.find((name) => name.toLowerCase() === pickedName)
+      ?? (ordinal ? options[choices.includes(ordinal) ? choices.indexOf(ordinal) : Number.parseInt(ordinal, 10) - 1] : undefined);
+    if (recipient && !chosenRecipient && (recipient.request.trim() === text.trim() || ordinal)) {
+      return void await this.say(ws, id, text, via, recipient.question);
     }
     let carried: { label: string; slot: number } | undefined;
     if (concurrent) {
@@ -3913,12 +3927,11 @@ export class Home extends DurableObject<Env> {
       await this.say(ws, id, text, via, `You've got ${others.length} agents working: ${listed(others.map(named))}. Stop one and I'll start this.`);
       return undefined;
     }
-    const recipient = this.pendingRecipient?.node === install && this.pendingRecipient && started - this.pendingRecipient.at <= CONFIRM_TTL_MS ? this.pendingRecipient : undefined;
-    const options = recipient?.question.slice("Which one: ".length, -1).split(/,\s*(?:or\s+)?|\s+or\s+/i) ?? [];
-    const pickedName = text.trim().replace(/[.!]+$/, "").toLowerCase();
-    const chosenRecipient = recipient && (options.find((name) => name.toLowerCase() === pickedName)
-      ?? (/^(?:the )?first(?: one)?$/.test(pickedName) ? options[0] : /^(?:the )?second(?: one)?$/.test(pickedName) ? options[1] : undefined));
-    if (this.pendingRecipient?.node === install) this.pendingRecipient = undefined;
+    if (recipient && this.pendingRecipient !== recipient && chosenRecipient) {
+      link.close();
+      return void await this.say(ws, id, text, via, "That recipient question is no longer current. I didn't send anything.");
+    }
+    if (pendingRecipient?.node === install && this.pendingRecipient === pendingRecipient) this.pendingRecipient = undefined;
     const taken = others.map((run) => run.slot);
     tag.slot = carried && carried.slot < limit && !taken.includes(carried.slot) ? carried.slot : freeSlot(taken, limit) ?? 0;
     const unkeyed = mine && this.pendingAction !== undefined && this.pendingAction.tool !== REMY_MAC && !this.mayApprove(ws);

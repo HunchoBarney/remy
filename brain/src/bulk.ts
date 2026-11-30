@@ -161,6 +161,20 @@ export const bulkAction = (bulk: Bulk): AppAction => ({ tool: REMY_BULK, argumen
 const idsOf = (value: unknown): Id[] => (Array.isArray(value)
   ? value.filter((id): id is Id => (typeof id === "string" && id.length > 0) || (typeof id === "number" && Number.isFinite(id))) : []);
 
+const bulkParts = (bulk: Bulk) => bulk.groups?.length
+  ? bulk.groups.map((group) => ({ args: { ...bulk.args, ...group.args }, ids: idsOf(group.ids) }))
+  : [{ args: bulk.args, ids: idsOf(bulk.ids) }];
+const batchSize = (step: BulkStep) => Math.max(1, Math.floor(step.batch ?? 1));
+const batchArgs = (idsArg: string, args: Record<string, unknown> | undefined, size: number, batch: Id[]) =>
+  ({ ...args, [idsArg]: size === 1 ? batch[0] : batch });
+
+export function* bulkArguments(bulk: Bulk): IterableIterator<Record<string, unknown>> {
+  const size = batchSize(bulk);
+  for (const { args, ids } of bulkParts(bulk)) {
+    for (let at = 0; at < ids.length; at += size) yield batchArgs(bulk.idsArg, args, size, ids.slice(at, at + size));
+  }
+}
+
 /** One-at-a-time changes stop after this many failures in a row, so a broken app isn't asked hundreds of times. */
 const STREAK = 3;
 
@@ -170,7 +184,7 @@ const STREAK = 3;
  * of STREAK in a row. `refused` and `unsure` count the items whose change the app refused or didn't confirm.
  */
 async function batches(run: Execute, step: BulkStep, ids: Id[], options: { signal?: AbortSignal; progress?: (done: number, of: number) => void; offset?: number; of?: number; retry429?: boolean }) {
-  const size = Math.max(1, Math.floor(step.batch ?? 1));
+  const size = batchSize(step);
   const sent: Id[] = [];
   let done = 0;
   let refused = 0;
@@ -183,7 +197,7 @@ async function batches(run: Execute, step: BulkStep, ids: Id[], options: { signa
     const batch = ids.slice(at, at + size);
     for (let attempt = 0; ; attempt++) {
       try {
-        await run(step.tool, { ...step.args, [step.idsArg]: size === 1 ? batch[0] : batch });
+        await run(step.tool, batchArgs(step.idsArg, step.args, size, batch));
         sent.push(...batch);
         done += batch.length;
         streak = 0;
@@ -218,7 +232,7 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: AbortSignal; progress?: (done: number, of: number) => void } = {}):
   Promise<{ ok: boolean; unsure?: boolean; done: number; text: string; receipt: string; restore?: AppAction }> {
   const ids = idsOf(bulk.ids);
-  const parts = bulk.groups?.length ? bulk.groups.map((group) => ({ args: { ...bulk.args, ...group.args }, ids: idsOf(group.ids) })) : [{ args: bulk.args, ids }];
+  const parts = bulkParts(bulk);
   const sent: Id[] = [];
   let [done, refused, unsure, offset, stopped] = [0, 0, 0, 0, false];
   let failure: unknown;

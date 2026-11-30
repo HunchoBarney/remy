@@ -129,7 +129,7 @@ export function tapEffect(tool: string, args: Record<string, unknown>): boolean 
     for (const [key, value] of Object.entries(nested.pop()!)) {
       if (value == null || value === false) continue;
       if (TAP_FIELD.test(slug(key)) || (EFFECT_FIELD.test(slug(key))
-        && typeof value === "string" && TAP_EFFECT.test(slug(value)))) return true;
+        && (Array.isArray(value) ? value : [value]).some((item) => typeof item === "string" && TAP_EFFECT.test(slug(item))))) return true;
       if (typeof value === "object") nested.push(value as Record<string, unknown>);
     }
   }

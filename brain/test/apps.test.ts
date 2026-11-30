@@ -457,6 +457,25 @@ test("KAR-353: a bulk write stops before the next member when the first outcome 
   assert.equal(result.done, 0);
 });
 
+test("KAR-353: an opaque provider response stops bulk dispatch before the next item", async () => {
+  for (const response of [{ result_type: "failed", error: "provider error" }, { result_type: "completed", data: { successful: false, error: "provider error" } }]) {
+    const sent: unknown[] = [];
+    const send = (async (_url: string, init: RequestInit) => {
+      sent.push(JSON.parse(String(init.body)).arguments.task_id);
+      return Response.json(response);
+    }) as unknown as typeof fetch;
+    const apps = new ComposioApps("key", "owner", { get: async () => "trs_1", put: async () => {} }, send);
+    const bulk: Bulk = { app: "todoist", tool: "TODOIST_CLOSE_TASK_V1", idsArg: "task_id", batch: 1,
+      ids: ["first", "second"], noun: "tasks", verb: "closed" };
+    const result = await runBulk((tool, args) => apps.execute(tool, args), bulk);
+    assert.deepEqual(sent, ["first"]);
+    assert.equal(result.unsure, true);
+    assert.match(result.text, /may have gone through.*weren't tried/);
+    const ran = await settle(apps.run({ tool: bulk.tool, arguments: { task_id: "direct" } }));
+    assert.equal(ran.unsure, true);
+  }
+});
+
 test("scan reads every page and filters it; bulk asks once with the count, and nothing changes before the yes", async () => {
   const { apps, calls } = todoist();
   const turn = new Turn(node([]), "mark all my overdue todoist tasks done");

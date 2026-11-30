@@ -450,6 +450,80 @@ test("KAR-353: an unaccepted spoken yes keeps one Messages confirm and says Tap 
   }
 });
 
+test("KAR-353: repeating a legacy tap-only request re-arms the same action without approval", async () => {
+  let modelCalls = 0;
+  const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => {
+    modelCalls++;
+    return toolCall(n, "calendar", { action: "delete", id: "e1" });
+  });
+  const send = ws.send;
+  const calls: any[] = [];
+  const openTokens = new Set<string>();
+  let tapped: string | undefined;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "confirm.cleared" && frame.outcome !== "yes") openTokens.clear();
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    let result: Record<string, unknown>;
+    if (tapped && frame.args.approval === tapped && openTokens.delete(tapped)) result = { ok: true, text: "Deleted." };
+    else {
+      const token = `legacy-delete-${calls.length}`;
+      openTokens.add(token);
+      result = { ok: false, consent: "Delete Standup?", consent_token: token };
+    }
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+  };
+  try {
+    await say("first", "Delete Standup", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "first"));
+    const first = sent.findLast((frame) => frame.type === "confirm");
+    openTokens.clear();
+    await say("repeat", "Delete Standup", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "repeat"));
+    const current = sent.findLast((frame) => frame.type === "confirm");
+    assert.notEqual(current.id, first.id);
+    assert.deepEqual(calls.map((frame) => frame.args), [{ id: "e1" }, { id: "e1" }]);
+    await say("voice-yes", "Yes", "voice", { final: true, quiet: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "voice-yes"));
+    assert.equal(calls.length, 2);
+    assert.deepEqual([...openTokens], ["legacy-delete-2"]);
+    tapped = "legacy-delete-2";
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id: current.id, request: "tap", source: "tap", yes: true }));
+    await settle(() => replies(sent).some((reply) => reply.id === "tap"));
+    assert.equal(replies(sent).at(-1).text, "Deleted.");
+    assert.equal(modelCalls, 1);
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: an ambiguous legacy Mail send fences the write instead of retrying it", async () => {
+  const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => n <= 2
+    ? toolCall(n, "mail", { action: "send", draft_id: 1 }) : modelSays("Sent."));
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({
+      type: "result", id: frame.id, ok: false, error: "Mail didn't send it; the draft is still open.",
+    })));
+  };
+  try {
+    await say("mail", "Send the draft", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "mail"));
+    assert.deepEqual(calls.map((frame) => frame.tool), ["mail_send"]);
+    assert.match(replies(sent).at(-1).text, /couldn't confirm.*check Mail/i);
+    assert.equal(replies(sent).at(-1).state, "error");
+  } finally {
+    await done();
+  }
+});
+
 test("KAR-353: texting a known contact still asks once and never sends a derived flag", async () => {
   let modelCalls = 0;
   const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => {
@@ -516,6 +590,44 @@ test("KAR-353: a read-derived send holds its text for an exact recipient clarifi
       ["messages_send", { chat: "Alex Rivera", text: "The meeting is at five." }],
     ]);
     assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: an unavailable ordinal keeps the draft and the third choice selects its recipient", async () => {
+  const question = "Which one: Alex Park, Alex Jones, or Alex Rivera?";
+  let modelCalls = 0;
+  const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => {
+    modelCalls++;
+    return n === 1 ? toolCall(n, "messages", { action: "send", chat: "Alex", text: "I'm on my way." }) : modelSays(question);
+  });
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    const result = frame.args.chat === "Alex" ? { ok: false, error: question }
+      : { ok: false, consent: "Send “I'm on my way.” to Alex Rivera?", consent_token: "third-contact", consent_tier: "spoken" };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+  };
+  try {
+    await say("initial", "Text Alex I'm on my way", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "initial"));
+    const before = modelCalls;
+    await say("invalid", "The fourth one", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "invalid"));
+    assert.equal(replies(sent).at(-1).text, question);
+    assert.equal(calls.length, 1);
+    await say("third", "The third one", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "third"));
+    assert.equal(replies(sent).at(-1).state, "confirm");
+    assert.equal(modelCalls, before);
+    assert.deepEqual(calls.map((frame) => frame.args), [
+      { chat: "Alex", text: "I'm on my way." }, { chat: "Alex Rivera", text: "I'm on my way." },
+    ]);
   } finally {
     await done();
   }

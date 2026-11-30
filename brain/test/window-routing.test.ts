@@ -26,6 +26,12 @@ test("KAR-353: minimize, hide and close route to the matching window action, nev
   assert.equal(windowNote("close it"), undefined);
 });
 
+test("KAR-353: a bare app name never turns a negated aside into a command", () => {
+  for (const aside of ["do not close", "Please don't quit", "You shouldn’t minimize", "Never open", "Not now, don't bring up"]) {
+    assert.deepEqual(joinAppRequest("Safari", aside), { text: "Safari", aside });
+  }
+});
+
 test("KAR-353: typing fallback uses an exact front field token and never submits", () => {
   assert.equal(typingText("Type this: Mixed case."), "Mixed case.");
   assert.equal(typingText("Type this hello there"), "hello there");
