@@ -266,6 +266,8 @@ final class LocalConsentTests: XCTestCase {
         let beside = tools.formSubmit("press_key", note, pid: 999_992)
         XCTAssertEqual(beside, "Pay Now", "so the Pay beside it sets the tier (#297 review)")
         XCTAssertFalse(Consequence.all(control: beside ?? "").isDisjoint(with: NodeTools.tapConsequences))
+        XCTAssertTrue(NodeTools.submits("Delete Firewall Rule"), "an account word can't hide the Delete beside it (#297 review)")
+        XCTAssertFalse(NodeTools.submits("Share"))
     }
 
     /// The question names the Send, Pay or Delete it saw, and the run that carries his yes must ask the same question to

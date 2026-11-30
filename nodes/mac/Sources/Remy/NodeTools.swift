@@ -944,7 +944,7 @@ final class NodeTools {
     /// button opens a sheet that asks for itself, and sits in most toolbars, so it doesn't count.
     private static let submitting: Set<Consequence> = [.pay, .send, .delete]
     static func submits(_ label: String) -> Bool {
-        guard let consequence = Consequence.of(control: label), submitting.contains(consequence) else { return false }
+        guard !Consequence.all(control: label).isDisjoint(with: submitting) else { return false }
         return !label.lowercased().contains("share")
     }
 
