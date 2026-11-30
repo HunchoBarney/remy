@@ -3,9 +3,9 @@ import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
 import { type ActivityItem, type AppAction, type AppStatus, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
-import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay, Undos } from "./calendar.ts";
+import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
-import { type Execute, Feed, type FeedItem, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES } from "./feed.ts";
+import { type Execute, Feed, type GmailFeedAccount, type FeedItem, googleEventId, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES } from "./feed.ts";
 import { Quick } from "./quick.ts";
 import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
@@ -1480,15 +1480,13 @@ export class Home extends DurableObject<Env> {
     const due = briefDue(now, timeZone, settings);
     const day = due && settings.kinds.brief && !settings.muted.some((muted) => muted.id === "brief.morning") && !this.suggestions.briefed(due) ? due : undefined;
     if (!reads && !day) return;
-    const apps = await this.apps(home);
-    const connected = apps ? (await apps.connected()).map((app) => app.slug) : [];
-    const run: Execute | undefined = apps ? (tool, args) => apps.execute(tool, args) : undefined;
-    const feed = run && reads ? (await this.feed.get(connected, run, undefined, timeZone, true, this.promiseReader(home))).items : [];
-    const found = candidates(feed, now, timeZone);
-    if (run && connected.includes("gmail")) found.push(...await this.checkMail(home, now, timeZone));
+    const { apps: connected, feedApps, run, gmail, google } = await this.cloudReads(home);
+    const feed = run && reads ? await this.feed.get(feedApps, run, undefined, timeZone, true, this.promiseReader(home), gmail, google?.writable ? google : undefined) : undefined;
+    const found = candidates(feed?.items ?? [], now, timeZone);
+    if (gmail.length) found.push(...await this.checkMail(home, now, timeZone, gmail, feed?.partial.includes("gmail")));
     let briefed: Candidate | undefined;
     if (day) {
-      const { calendars, events } = await this.calendar.get(connected, run, startOfDay(day, timeZone), startOfDay(nextDay(day), timeZone), timeZone);
+      const { calendars, events } = await this.calendar.get(connected, run, startOfDay(day, timeZone), startOfDay(nextDay(day), timeZone), timeZone, false, google);
       const { forecast } = await this.weather.get(await this.placeForWindow(this.ctx.getWebSockets().find((ws) => attached(ws).kind === "mac")), timeZone);
       const app = (calendar: string) => calendars.find((source) => source.id === calendar)?.source ?? "remy";
       const less = this.suggestions.less();
@@ -1497,7 +1495,7 @@ export class Home extends DurableObject<Env> {
         && allowed(settings, suggestion) && !this.suggestions.dealt(suggestion.id, now) && !this.suggestions.demoted(suggestion, less));
       briefed = brief(shown, events.map((event) => ({ ...event, app: app(event.calendar) })), forecast, now, timeZone);
     }
-    const read = reads ? connected.filter((slug) => !this.feed.readFailed(slug)) : [];
+    const read = feed ? feedApps.filter((slug) => !feed.partial.includes(slug)) : [];
     const sockets = this.ctx.getWebSockets().filter((ws) => ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).suggestions);
     const today = new Date(now).toLocaleDateString("en-CA", { timeZone });
     const said = await this.ctx.storage.get<{ day: string; count: number }>("spokenAlerts");
@@ -1519,7 +1517,7 @@ export class Home extends DurableObject<Env> {
       }
     }
     if (fresh.some((suggestion) => suggestion.mail_actions) && sockets.length) {
-      const snapshot = await this.feedNow(home, timeZone);
+      const snapshot = await this.feedNow(home, timeZone, undefined, false, true);
       for (const socket of sockets) if (attached(socket).mailActions) socket.send(JSON.stringify({ type: "feed", ...snapshot }));
     }
   }
@@ -1529,16 +1527,16 @@ export class Home extends DurableObject<Env> {
     return settings.on && settings.kinds.offer && !settings.muted.some((muted) => muted.id === MAIL_RULE.id);
   }
 
-  private async checkMail(home: string | undefined, now: number, timeZone: string): Promise<Candidate[]> {
+  private async checkMail(home: string | undefined, now: number, timeZone: string, gmail: readonly GmailFeedAccount[], partial = false): Promise<Candidate[]> {
     if (!this.mailEnabled()) return [];
-    const items = this.feed.newMail();
+    const items = this.feed.newMail(gmail);
     if (!items.length) return [];
     const link = this.ctx.getWebSockets().map(attached).find((node) => node.mailActions && node.install && node.home === home);
     const passport = (await this.facts.recall("passport country for travel", 40)).map((fact) => passportFromFact(fact.text)).find(Boolean);
     const place = await this.ctx.storage.get<Place>("placeSet");
     const fromCity = place?.city;
     const profile: TravelProfile = { ...(passport ? { passport } : {}), ...(fromCity ? { fromCity } : {}) };
-    if (link?.install && !this.feed.readFailed("gmail")) {
+    if (link?.install && !partial) {
       try {
         const client = (family: "mail" | "mail-research") => keysClient(this.env, link.install, undefined, undefined, this.budget(home), this.promptCache.for(link.node, family), { retry: false });
         return await this.mail.check(items, now, (fresh) => classifyMail(client("mail"), fresh, localDay(now, timeZone), AbortSignal.timeout(20_000)), {
@@ -1561,18 +1559,19 @@ export class Home extends DurableObject<Env> {
   private async refreshMail(home: string | undefined, timeZone: string, ws: WebSocket): Promise<void> {
     if (!attached(ws).install || !attached(ws).mailActions || !this.mailEnabled() || this.refreshingMail) return;
     this.refreshingMail = (async () => {
-      const { apps, run } = await this.cloud(home);
-      if (!run || !apps.includes("gmail")) return;
-      const { items } = await this.feed.get(["gmail"], run, undefined, timeZone, true, this.promiseReader(home));
+      const { run, gmail } = await this.cloudReads(home, false);
+      if (!run || !gmail.length) return;
+      const { items, partial } = await this.feed.get(["gmail"], run, undefined, timeZone, true, this.promiseReader(home), gmail);
       const now = Date.now();
+      const incomplete = partial.includes("gmail");
       const found = [...candidates(items, now, timeZone).filter(({ suggestion }) => suggestion.rule.id === "gmail.reply"),
-        ...await this.checkMail(home, now, timeZone)];
-      const read = this.feed.readFailed("gmail") ? [] : ["gmail"];
+        ...await this.checkMail(home, now, timeZone, gmail, incomplete)];
+      const read = incomplete ? [] : ["gmail"];
       const fresh = this.suggestions.found(found, now, read, undefined, (item) => this.feed.hidden(item));
       const sockets = this.ctx.getWebSockets().filter((socket) => attached(socket).suggestions);
       for (const socket of sockets) socket.send(JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(socket) }));
       if (fresh.length) {
-        const snapshot = await this.feedNow(home, timeZone);
+        const snapshot = await this.feedNow(home, timeZone, undefined, false, true);
         for (const socket of sockets) if (attached(socket).mailActions) socket.send(JSON.stringify({ type: "feed", ...snapshot }));
       }
     })().catch((error) => {
@@ -1983,6 +1982,8 @@ export class Home extends DurableObject<Env> {
   private async window(ws: WebSocket, message: Exclude<Inbound, ReceiptMessage | { type: "hello" | "request" | "result" | "stop" }>): Promise<void> {
     const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
     const { home, install, node, timeZone = "America/Los_Angeles" } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
+    const mailActions = attached(ws).mailActions === true;
+    const feedForWindow = (kinds?: string[], reportFailure = false) => this.feedNow(home, timeZone, kinds, reportFailure, mailActions);
     const open = OPEN_WINDOW.has(message.type)
       || (message.type === "feed.act" && message.action !== "done")
       || (message.type === "run.review" && message.keep !== false);
@@ -2040,53 +2041,69 @@ export class Home extends DurableObject<Env> {
         return send({ type: "apps", id: message.id, apps: apps ? await apps.list() : [] });
       }
       case "feed.get": {
-        const feed = await this.feedNow(home, timeZone, message.kinds);
+        const feed = await feedForWindow(message.kinds, true);
         send({ type: "feed", id: message.id, ...feed });
-        const waiting = (feed.items as FeedItem[]).filter((item) => (item.kind === "waiting" || item.kind === "promised") && !item.draft).map((item) => this.feed.item(item.id))
+        const waiting = (feed.items as FeedItem[]).filter((item) => (item.kind === "waiting" || item.kind === "promised") && !item.draft).map((item) => this.feed.item(item.id, true))
           .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply));
         if (!waiting.length) return;
         this.ctx.waitUntil(this.draftFeed(ws, waiting).then(async (drafted) => {
-          if (drafted) send({ type: "feed", ...(await this.feedNow(home, timeZone, message.kinds)) });
+          if (drafted) send({ type: "feed", ...(await feedForWindow(message.kinds)) });
         }).catch((error) => console.error(JSON.stringify({ event: "feed_drafts_failed", error: error instanceof Error ? error.name : "error" }))));
         return;
       }
       case "feed.act": {
-        const item = this.feed.item(String(message.item ?? ""));
+        const item = this.feed.item(String(message.item ?? ""), true);
         const apps = await this.apps(home);
         if (message.action === "done" || message.action === "snooze") {
+          if (!item && String(message.item).startsWith("gmail:")) throw new Refusal("That item has gone; refresh the feed.");
           this.feed.hide(String(message.item), message.action === "snooze" ? Number(message.until) || undefined : undefined);
           const done = item && item.kind !== "waiting" && item.kind !== "promised" && message.action === "done" && apps ? SOURCES[item.app]?.done : undefined;
           if (done && item && apps) {
-            this.ctx.waitUntil(done((tool, args) => apps.execute(tool, args), item)
+            this.ctx.waitUntil(done((tool, args) => apps.execute(tool, args, undefined, item.gmailAccount), item)
               .catch((error) => console.error(JSON.stringify({ event: "feed_done_failed", app: item.app, error: error instanceof Error ? error.name : "error" }))));
           }
-          return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
+          return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
         }
         if (message.action === "mute") {
           if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
           if (!this.feed.mute(item)) return send({ type: "error", id: message.id, error: "This one can't be muted." });
-          return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
+          return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
         }
         if (message.action !== "reply" && message.action !== "rsvp") return send({ type: "error", id: message.id, error: "Unknown action." });
         if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
+        if (item.app === "gmail") {
+          if (this.feed.unsent(item.id) || this.feed.legacyUnsent(item.id)) throw new Refusal("It may already have sent. Check Gmail before sending again.");
+          throw new Refusal("Use the reply box on this email so it comes from the right Gmail account.");
+        }
+        if (item.app === "googlecalendar") {
+          if (message.action !== "rsvp") throw new Refusal("That invitation can only be answered with an RSVP.");
+          if (!this.mayApprove(ws)) throw new Refusal("device_key_required");
+          if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
+          const { apps, run, google } = await this.inviteRoute(home, item.id, timeZone);
+          const ask = await this.calendar.rsvp(apps, run, item.id, message.answer ?? "yes", timeZone, google, true);
+          if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
+          this.ask(ws, ask);
+          return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
+        }
         const request = message.action === "rsvp" ? rsvpRequest(item, message.answer ?? "yes") : replyRequest(item);
         await this.answer(ws, message.id, request, [], "typed");
-        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
+        return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
       }
       case "feed.draft": {
         const ids = Array.isArray(message.items) ? message.items : [];
         if (ids.length > DRAFTS_AT_ONCE) throw new Refusal(`Draft up to ${DRAFTS_AT_ONCE} replies at a time.`);
-        const items = ids.map((id) => this.feed.item(String(id)))
+        const items = ids.map((id) => this.feed.item(String(id), true))
           .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply && (item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised")));
         await this.draftFeed(ws, items, message.explicit === true);
-        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
+        return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
       }
       case "feed.detail": {
-        const item = this.feed.item(String(message.item ?? ""));
+        const item = this.feed.item(String(message.item ?? ""), true);
         if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
         const apps = await this.apps(home);
         if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
-        return send({ type: "feed.detail", id: message.id, item: this.withMailReply(await this.feed.detail(item, (tool, args) => apps.execute(tool, args), timeZone)) });
+        const detail = await this.feed.detail(item, (tool, args) => apps.execute(tool, args, undefined, item.gmailAccount), timeZone);
+        return send({ type: "feed.detail", id: message.id, item: mailActions ? this.withMailReply(detail) : detail });
       }
       case "feed.send": {
         const batch = Array.isArray(message.replies) ? message.replies : [];
@@ -2099,16 +2116,21 @@ export class Home extends DurableObject<Env> {
         if (new Set(replies.map((reply) => reply.item)).size !== replies.length) throw new Refusal("Choose each reply only once.");
         const failed: { item: string; error: string; maybe_sent?: true }[] = [];
         const sent: string[] = [];
-        const run: Execute = (tool, args) => apps.execute(tool, args);
         for (const reply of replies) {
-          const item = this.feed.item(reply.item);
+          const item = this.feed.item(reply.item, true);
           const source = item ? SOURCES[item.app] : undefined;
           if (!item || !source?.reply || !reply.text || this.sending.has(item.id)) {
             failed.push({ item: reply.item, error: !reply.text ? "The reply is empty." : item && this.sending.has(item.id) ? "That reply is already being sent." : "That item can't be answered here." });
             continue;
           }
           const name = APP_NAMES[item.app] ?? item.app;
+          if (this.feed.legacyUnsent(item.id)) {
+            failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
+            continue;
+          }
+          const run: Execute = (tool, args) => apps.execute(tool, args, undefined, item.gmailAccount);
           const answered = (proof: Proof, text: string) => {
+            this.feed.sure(item.id);
             this.feed.hide(item.id);
             sent.push(item.id);
             const quoted = text.replace(/\s+/g, " ");
@@ -2162,14 +2184,14 @@ export class Home extends DurableObject<Env> {
         if (!sent.length && failed.length && !failed.some((failure) => failure.maybe_sent)) {
           return send({ type: "error", id: message.id, error: failed.length === 1 ? failed[0].error : "None of those replies were sent." });
         }
-        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone).catch(() => ({}))), sent, ...(failed.length ? { failed } : {}) });
+        return send({ type: "feed", id: message.id, ...(await feedForWindow().catch(() => ({}))), sent, ...(failed.length ? { failed } : {}) });
       }
       case "feed.mutes":
         return send({ type: "feed.mutes", id: message.id, senders: this.feed.mutes() });
       case "feed.unmute":
         this.feed.unmute(String(message.app ?? ""), String(message.sender ?? ""));
         send({ type: "feed.mutes", id: message.id, senders: this.feed.mutes() });
-        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
+        return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
       case "quick.pin":
         this.quick.pin(String(message.text ?? ""), message.pinned === true);
         return send({ type: "quick", id: message.id, items: this.quick.items() });
@@ -2381,37 +2403,37 @@ export class Home extends DurableObject<Env> {
         if (message.on !== true) for (const run of this.runs.values()) run.turn.learning = false;
         return send({ type: "memory", id: message.id, ...(await this.memoryNow(home)) });
       case "calendar.get": {
-        const { apps, run } = await this.cloud(home);
+        const { apps, run, google, calendarUnavailable } = await this.cloudReads(home);
+        if (calendarUnavailable) throw new Refusal("Couldn't check Google Calendar on this connection. Try again.");
         const from = Number(message.from);
         const to = Number(message.to);
-        const calendar = await this.calendar.get(apps, run, from, to, timeZone);
+        const calendar = await this.calendar.get(apps, run, from, to, timeZone, true, google);
         await this.ctx.storage.put("calendarRange", { from, to });
         return send({ type: "calendar", id: message.id, from, to, ...calendar });
       }
       case "calendar.create":
       case "calendar.update": {
-        const { apps, run } = await this.cloud(home);
+        const { apps, run, google } = await this.cloudReads(home);
         const item = message.type === "calendar.create"
-          ? await this.calendar.create(apps, run, message.event, timeZone) : await this.calendar.update(apps, run, message.event, timeZone);
+          ? await this.calendar.create(apps, run, message.event, timeZone, false, google) : await this.calendar.update(apps, run, message.event, timeZone, google);
         send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
         return send({ type: "activity", item });
       }
       case "calendar.delete": {
-        const done = this.calendar.remove(message.event, timeZone);
+        const googleTarget = String(message.event?.calendar ?? "").startsWith("googlecalendar:");
+        const google = googleTarget ? (await this.cloudReads(home)).google : undefined;
+        if (googleTarget && !google?.writable) throw new Refusal("Refresh the calendar first.");
+        const done = this.calendar.remove(message.event, timeZone, google);
         if ("prompt" in done) this.ask(ws, done);
         send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
         if (!("prompt" in done)) send({ type: "activity", item: done });
         return;
       }
       case "event.rsvp": {
-        const { apps, run } = await this.cloud(home);
-        const invite = this.feed.item(String(message.event ?? ""));
-        if (invite?.due_at !== undefined && !this.calendar.cached(String(message.event))) {
-          const day = localDay(invite.due_at, timeZone);
-          await this.calendar.get(apps, run, startOfDay(day, timeZone), startOfDay(nextDay(nextDay(day)), timeZone), timeZone);
-        }
-        const item = await this.calendar.rsvp(apps, run, message.event, message.answer, timeZone);
-        this.feed.hide(String(message.event));
+        const id = String(message.event ?? "");
+        const { apps, run, google } = await this.inviteRoute(home, id, timeZone);
+        const item = await this.calendar.rsvp(apps, run, id, message.answer, timeZone, google);
+        this.feed.hide(id);
         send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
         return send({ type: "activity", item });
       }
@@ -2439,10 +2461,15 @@ export class Home extends DurableObject<Env> {
         for (const change of changes) {
           const action = this.undos.take(change.activity);
           if (!action) continue;
+          const googleUndo = action.tool === REMY_DELETE_GOOGLE_EVENT;
+          if (action.tool === "GOOGLECALENDAR_DELETE_EVENT" || (googleUndo && action.account?.app !== "googlecalendar")) {
+            failed++;
+            continue;
+          }
           const result = action.tool === REMY_DELETE_EVENT ? { ok: this.calendar.deleteOwn(String(action.arguments.id)), unsure: false }
             : action.tool === REMY_DELETE_TASK ? { ok: this.tasks.deleteOwn(String(action.arguments.id)), unsure: false }
             : action.tool === REMY_BULK_UNDO ? await settle(this.local(action, { home })!)
-            : apps ? await settle(apps.run(action)).then((ran) => (ran.data as { successful?: unknown } | undefined)?.successful === false ? { ...ran, ok: false } : ran)
+            : apps ? await settle(apps.run(googleUndo ? { ...action, tool: "GOOGLECALENDAR_DELETE_EVENT" } : action)).then((ran) => (ran.data as { successful?: unknown } | undefined)?.successful === false ? { ...ran, ok: false } : ran)
             : { ok: false, unsure: false };
           console.log(JSON.stringify({ event: "run_undo", app: change.app, ok: result.ok, ...(result.unsure ? { unsure: true } : {}) }));
           if (!result.ok) {
@@ -2487,7 +2514,8 @@ export class Home extends DurableObject<Env> {
           this.suggestions.act(suggestion.id, "snooze", until);
         } else if (message.action === "accept" || message.action === "dismiss") {
           if (message.action === "accept" && suggestion.mail_actions) {
-            const item = this.feed.newMail().find((one) => suggestion.id === `${MAIL_RULE.id}:${one.id}`);
+            const { gmail } = await this.cloudReads(home, false);
+            const item = this.feed.newMail(gmail).find((one) => suggestion.id === `${MAIL_RULE.id}:${one.id}`);
             const live = this.openSuggestions(ws).some((one) => one.id === suggestion.id);
             const request = item && live ? mailActionRequest(item, message.mail_action, suggestion.mail_actions, this.mail.research(item.id, item.at)?.checkInAt) : undefined;
             if (!request) throw new Refusal("That email action is no longer available.");
@@ -2503,6 +2531,9 @@ export class Home extends DurableObject<Env> {
           if (message.action === "accept" && message.mail_action !== undefined) {
             throw new Refusal("That email action is no longer available.");
           }
+          if (message.action === "accept" && suggestion.rule.id === "gmail.reply" && suggestion.offer) {
+            throw new Refusal("Open the email in Inbox and use its reply box.");
+          }
           this.suggestions.act(suggestion.id, message.action);
           if (message.action === "accept" && suggestion.offer) await this.answer(ws, message.id, suggestion.offer.request, [], "typed");
         } else return send({ type: "error", id: message.id, error: "Unknown action." });
@@ -2514,12 +2545,12 @@ export class Home extends DurableObject<Env> {
         for (const [id, { at }] of this.catchups) if (Date.now() - at >= CATCHUP_KEEP_MS) this.catchups.delete(id);
         const kept = this.catchups.get(suggestion.id);
         if (kept) return send({ type: "catchup", id: message.id, suggestion: suggestion.id, ...kept.value });
-        const { apps, run } = await this.cloud(home);
+        const { apps, run, google } = await this.cloudReads(home);
         if (!run) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
         const now = Date.now();
-        const pings = (await this.feed.get(apps, run, undefined, timeZone, false, this.promiseReader(home))).items
+        const pings = (await this.feed.get(apps.filter((app) => app === "slack"), run, undefined, timeZone)).items
           .filter((item) => item.app === "slack" && item.kind === "mention").slice(0, CATCHUP_ITEMS);
-        const { calendars, events } = await this.calendar.get(apps, run, now, startOfDay(nextDay(localDay(now, timeZone), 15), timeZone), timeZone);
+        const { calendars, events } = await this.calendar.get(apps, run, now, startOfDay(nextDay(localDay(now, timeZone), 15), timeZone), timeZone, false, google);
         const { install } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
         const value = await catchup(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, pings, events, now, timeZone,
           new Set(calendars.filter((calendar) => calendar.writable).map((calendar) => calendar.id)));
@@ -2707,16 +2738,54 @@ export class Home extends DurableObject<Env> {
     return { apps: (await apps.connected()).map((app) => app.slug), run: (tool, args) => apps.execute(tool, args, signal) };
   }
 
+  private async cloudReads(home: string | undefined, checkCalendar = true, canDispatch?: () => boolean, signal?: AbortSignal): Promise<{
+    apps: string[]; feedApps: string[]; run?: Execute; gmail: GmailFeedAccount[]; google?: GoogleCalendarRoute; calendarUnavailable?: boolean;
+  }> {
+    const client = await this.apps(home, true, canDispatch);
+    if (!client) return { apps: [], feedApps: [], gmail: [] };
+    const active = await client.activeAccounts();
+    const calendars = active.filter(({ app }) => app === "googlecalendar");
+    const mailboxes = active.filter(({ app }) => app === "gmail");
+    const gmail = await Promise.all(mailboxes.map(async ({ id }) => ({
+      account: id, key: await sha256(id), multi: mailboxes.length > 1,
+      run: (tool: string, args: Record<string, unknown>) => client.execute(tool, args, signal, id),
+    })));
+    const defaultId = checkCalendar && calendars.length ? await client.connectedAccount("googlecalendar").catch(() => undefined) : undefined;
+    const selected = calendars.find(({ id }) => id === defaultId);
+    const route = selected ?? (checkCalendar && calendars.length === 1 ? calendars[0] : undefined);
+    const calendarUnavailable = checkCalendar && calendars.length > 0 && !route;
+    const apps = [...new Set(active.map(({ app }) => app))].filter((app) => app !== "googlecalendar" || route);
+    return {
+      apps, gmail, calendarUnavailable,
+      feedApps: selected ? apps : apps.filter((app) => app !== "googlecalendar"),
+      google: route ? {
+        account: route, key: await sha256(route.id), writable: selected !== undefined,
+        run: (tool, args) => client.execute(tool, args, signal, route),
+      } : undefined,
+      run: (tool, args) => client.execute(tool, args, signal),
+    };
+  }
+
   /** The brain's half of the calendar, for the range the window last asked for. */
   private async calendarNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>> {
     const today = startOfDay(localDay(Date.now(), timeZone), timeZone);
     const { from, to } = (await this.ctx.storage.get<{ from: number; to: number }>("calendarRange")) ?? { from: today, to: today + CALENDAR_DAYS * 24 * 60 * 60 * 1000 };
-    const { apps, run } = await this.cloud(home);
-    return { from, to, ...(await this.calendar.get(apps, run, from, to, timeZone)) };
+    const { apps, run, google } = await this.cloudReads(home);
+    return { from, to, ...(await this.calendar.get(apps, run, from, to, timeZone, false, google)) };
+  }
+
+  private async inviteRoute(home: string | undefined, id: string, timeZone: string) {
+    const { apps, run, google } = await this.cloudReads(home);
+    const invite = this.feed.item(id, true);
+    if (google && invite?.ref?.calendar === "primary" && invite.due_at !== undefined && !this.calendar.cached(id, google)) {
+      const day = localDay(invite.due_at, timeZone);
+      await this.calendar.cachePrimaryInvite(google, id, startOfDay(day, timeZone), startOfDay(nextDay(nextDay(day)), timeZone), timeZone);
+    }
+    return { apps, run, google };
   }
 
   private async tasksNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>> {
-    const { apps, run } = await this.cloud(home);
+    const { apps, run } = await this.cloudReads(home, false);
     return this.tasks.get(apps, run, timeZone);
   }
 
@@ -2786,7 +2855,7 @@ export class Home extends DurableObject<Env> {
     this.pendingAction = ask.action;
     this.receipts.set(ask.action, ask.receipt);
     this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
-    this.pendingConfirm.sent = { type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, app: ask.app, kind: "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS };
+    this.pendingConfirm.sent = { type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, app: ask.app, kind: ask.kind ?? "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS };
     ws.send(JSON.stringify(this.pendingConfirm.sent));
   }
 
@@ -2924,7 +2993,11 @@ export class Home extends DurableObject<Env> {
         what.add("tasks");
       }
     }
-    const receipt = asked && actions.some((line) => line.endsWith(`${asked.tool}: done`)) ? this.receipts.get(asked) : undefined;
+    const approved = asked && actions.some((line) => line.endsWith(`${asked.tool}: done`)) ? asked : undefined;
+    const receipt = approved && this.receipts.get(approved);
+    if (receipt && approved.account?.app === "googlecalendar" && approved.tool === "GOOGLECALENDAR_PATCH_EVENT") {
+      this.feed.hide(googleEventId(`googlecalendar:${await sha256(approved.account.id)}:`, String(approved.arguments.event_id)));
+    }
     if (what.size || receipt) await this.changed(ws, home, timeZone, receipt && activity(receipt), [...what]);
   }
 
@@ -2964,7 +3037,7 @@ export class Home extends DurableObject<Env> {
   private async draftFeed(ws: WebSocket, items: Kept[], explicit = false): Promise<number> {
     const { install, home } = attached(ws);
     const wanted = items.filter((item) => {
-      const expected = this.withMailReply(item).reply_expected;
+      const expected = attached(ws).mailActions ? this.withMailReply(item).reply_expected : undefined;
       return expected !== false && (expected !== null || explicit) && !this.feed.draft(item) && !this.drafting.has(item.id);
     }).slice(0, DRAFTS_AT_ONCE);
     if (!wanted.length) return 0;
@@ -2979,13 +3052,20 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The feed for this home's connected apps, from each app's cached read where it's fresh. */
-  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[]): Promise<{ items: unknown[]; at: number; partial?: string[] }> {
-    const apps = await this.apps(home);
-    if (!apps) return { items: [], at: Date.now() };
-    const connected = (await apps.connected()).map((app) => app.slug);
-    const { items, partial } = await this.feed.get(connected, (tool, args) => apps.execute(tool, args), kinds, timeZone, false, this.promiseReader(home));
-    return { items: items.filter((item) => item.app !== "gmail" || item.kind !== "reply" || this.mail.get(item.id, item.at)?.reply_expected !== false)
-      .map((item) => this.withMailReply(item)), at: Date.now(), ...(partial.length ? { partial } : {}) };
+  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false): Promise<{ items: unknown[]; at: number; partial?: string[] }> {
+    const { feedApps, run, gmail, google, calendarUnavailable } = await this.cloudReads(home, !kinds?.length || kinds.includes("invite"));
+    if (!run) return { items: [], at: Date.now() };
+    const { items, partial, failed } = await this.feed.get(feedApps, run, kinds, timeZone, false, this.promiseReader(home), gmail, google?.writable ? google : undefined);
+    if (calendarUnavailable) {
+      partial.push("googlecalendar");
+      failed.push("googlecalendar");
+    }
+    const shown = mailActions ? items.map((item) => this.withMailReply(item)).filter((item) => item.reply_expected !== false) : items;
+    if (reportFailure && !shown.length && failed.length) {
+      const names = failed.map((app) => APP_NAMES[app] ?? CALENDAR_APPS[app]?.name ?? app).join(", ");
+      throw new Refusal(`Couldn't check ${names}. Try again.`);
+    }
+    return { items: shown, at: Date.now(), ...(partial.length ? { partial } : {}) };
   }
 
   /** Turns deleted from the chat: what was learned from them goes, and so does the model's chat if they were in it. */
@@ -4193,7 +4273,8 @@ export class Home extends DurableObject<Env> {
         targets: (scan) => unsubscribeTargets((tool, args) => cloud.execute(tool, args), scan) } : undefined;
     const model: ModelStats = { calls: 0, ms: 0, tiered: 0, usage: [] };
     const plans = {
-      calendar: this.calendar, tasks: this.tasks, timeZone, cloud: () => this.cloud(attachment.home, canDispatch, work?.abort.signal),
+      calendar: this.calendar, tasks: this.tasks, timeZone, cloud: (calendar?: boolean) => calendar
+        ? this.cloudReads(attachment.home, true, canDispatch, work?.abort.signal) : this.cloud(attachment.home, canDispatch, work?.abort.signal),
       changed: (item: ActivityItem, what: "calendar" | "tasks") => {
         noted(item);
         this.ctx.waitUntil(this.changed(ws, attachment.home, timeZone, item, [what]));
