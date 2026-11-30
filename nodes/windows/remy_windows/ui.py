@@ -22,7 +22,7 @@ from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QFontMetric
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
                                QPushButton, QScrollArea, QSizePolicy, QSystemTrayIcon, QVBoxLayout, QWidget)
 
-from . import config, cursor as look, devicelink, theme
+from . import config, cursor as look, devicelink, preferences, theme
 from .surface import Rect, Surface
 
 if TYPE_CHECKING:
@@ -174,6 +174,28 @@ class PersonOnly(QWidget):
         return False, 0
 
 
+class DitherCard(QFrame):
+    def __init__(self, appearance: theme.Appearance, radius: float, **kwargs):
+        super().__init__(**kwargs)
+        self.appearance = appearance
+        self.radius = radius
+        self.dark_override: bool | None = None
+        appearance.changed.connect(self.update)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if not self.appearance.dither:
+            return
+        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        path = QPainterPath()
+        path.addRoundedRect(rect, self.radius - 1, self.radius - 1)
+        painter.setClipPath(path)
+        dark = theme.dark() if self.dark_override is None else self.dark_override
+        theme.paint_dither(painter, rect, dark, card=True)
+
+
 def _plain(text: str, name: str, font: QFont) -> QLabel:
     label = QLabel(text, objectName=name)
     label.setTextFormat(Qt.TextFormat.PlainText)
@@ -219,7 +241,8 @@ class PromptWindow(PersonOnly):
     ARM_S = 0.7
 
     def __init__(self, prompt: str, label: str, slot: int, answer: Callable[[bool], None], fingerprint: str = "",
-                 yes_text: str = "Yes", no_text: str = "Not now", tap_only: bool = False):
+                 yes_text: str = "Yes", no_text: str = "Not now", tap_only: bool = False,
+                 appearance: theme.Appearance | None = None):
         """fingerprint: a device-link Allow prompt's key fingerprint, shown large for comparing."""
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                          | Qt.WindowType.Tool)
@@ -230,19 +253,8 @@ class PromptWindow(PersonOnly):
         self._answered = False
         self._tap_only = tap_only
         self.shown_at: float | None = None
-        self.palette_ = palette = theme.current()
-        tag_fill, tag_text = theme.tag_colors(look.slot_color(slot))
-        self.setStyleSheet(
-            f"#card {{ background: {palette.raised}; border: 1px solid {palette.line}; border-radius: 18px; }}"
-            f"QLabel {{ color: {palette.fg}; background: transparent; border: none; }}"
-            f"#eyebrow {{ color: {palette.fg2}; }} #hint {{ color: {palette.fg3}; }}"
-            f"#tag {{ background: {tag_fill.name()}; color: {tag_text.name()}; border-radius: 9px; padding: 0 8px; }}"
-            f"#ntag {{ color: {palette.fg2}; border: 1px solid {palette.line2}; border-radius: 9px; padding: 0 7px; }}"
-            f"#fingerprint {{ background: {palette.sunken}; border-radius: 12px; padding: 10px; }}"
-            f"#yes, #no {{ padding: 8px 22px; border-radius: 16px; }}"
-            f"#yes {{ background: {palette.btn}; color: {palette.btn_fg}; }}"
-            f"#no {{ color: {palette.fg}; border: 1px solid {palette.line2}; }}")
-        self.card = card = QWidget(self, objectName="card")
+        self.slot = slot
+        self.card = card = DitherCard(appearance or theme.Appearance(), 18, parent=self, objectName="card")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(16, 12, 16, 20)
         outer.addWidget(card)
@@ -251,7 +263,8 @@ class PromptWindow(PersonOnly):
         layout.setSpacing(12)
         header = QHBoxLayout()
         header.setSpacing(8)
-        header.addWidget(_mark_label(18))
+        self.mark = _mark_label(18)
+        header.addWidget(self.mark)
         eyebrow = _plain("New device" if fingerprint else "Needs your yes", "eyebrow",
                          theme.ui_font(9.5, QFont.Weight.DemiBold))
         tag = _plain(look.short_label(label), "ntag" if tap_only else "tag", theme.ui_font(9, QFont.Weight.DemiBold))
@@ -289,7 +302,25 @@ class PromptWindow(PersonOnly):
         layout.addSpacing(4)
         layout.addLayout(row)
         self.setFixedWidth(552)
+        self._restyle()
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self._restyle)
         self.adjustSize()
+
+    def _restyle(self, *_scheme) -> None:
+        self.palette_ = palette = theme.current()
+        tag_fill, tag_text = theme.tag_colors(look.slot_color(self.slot))
+        self.mark.setPixmap(theme.mark_pixmap(18, palette.dark))
+        self.setStyleSheet(
+            f"#card {{ background: {palette.raised}; border: 1px solid {palette.line}; border-radius: 18px; }}"
+            f"QLabel {{ color: {palette.fg}; background: transparent; border: none; }}"
+            f"#eyebrow, #hint {{ color: {palette.fg2}; }}"
+            f"#tag {{ background: {tag_fill.name()}; color: {tag_text.name()}; border-radius: 9px; padding: 0 8px; }}"
+            f"#ntag {{ color: {palette.fg2}; border: 1px solid {palette.line2}; border-radius: 9px; padding: 0 7px; }}"
+            f"#fingerprint {{ background: {palette.sunken}; border-radius: 12px; padding: 10px; }}"
+            f"#yes, #no {{ padding: 8px 22px; border-radius: 16px; }}"
+            f"#yes {{ background: {palette.btn}; color: {palette.btn_fg}; }}"
+            f"#no {{ color: {palette.fg}; border: 1px solid {palette.line2}; }}")
+        self.update()
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
@@ -336,25 +367,21 @@ class RemoteBadge(PersonOnly):
     """"Remy is working from <device>" at the top of the screen while a run another device asked for
     acts on this PC, with a Stop that takes only the person's own click."""
 
-    def __init__(self, device: str, on_stop: Callable[[], None]):
+    def __init__(self, device: str, on_stop: Callable[[], None], appearance: theme.Appearance | None = None):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                          | Qt.WindowType.Tool)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.palette_ = palette = theme.current()
-        self.setStyleSheet(
-            f"#pill {{ background: {palette.raised}; border: 1px solid {palette.line2}; border-radius: 17px; }}"
-            f"QLabel {{ color: {palette.fg}; background: transparent; border: none; }}"
-            f"#stop {{ background: {palette.btn}; color: {palette.btn_fg}; padding: 5px 16px; border-radius: 12px; }}")
-        self.pill = pill = QWidget(self, objectName="pill")
+        self.pill = pill = DitherCard(appearance or theme.Appearance(), 17, parent=self, objectName="pill")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 8, 14, 16)
         outer.addWidget(pill)
         row = QHBoxLayout(pill)
         row.setContentsMargins(12, 7, 7, 7)
         row.setSpacing(10)
-        row.addWidget(_mark_label(20))
+        self.mark = _mark_label(20)
+        row.addWidget(self.mark)
         self.title = f"Remy is working from {device}"
         self.text = _plain(self.title, "text", theme.ui_font(10.5, QFont.Weight.DemiBold))
         row.addWidget(self.text)
@@ -362,7 +389,18 @@ class RemoteBadge(PersonOnly):
         stop = Choice("Stop", "stop", on_stop)
         stop.setFont(theme.ui_font(10, QFont.Weight.DemiBold))
         row.addWidget(stop)
+        self._restyle()
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self._restyle)
         self.adjustSize()
+
+    def _restyle(self, *_scheme) -> None:
+        self.palette_ = palette = theme.current()
+        self.mark.setPixmap(theme.mark_pixmap(20, palette.dark))
+        self.setStyleSheet(
+            f"#pill {{ background: {palette.raised}; border: 1px solid {palette.line2}; border-radius: 17px; }}"
+            f"QLabel {{ color: {palette.fg}; background: transparent; border: none; }}"
+            f"#stop {{ background: {palette.btn}; color: {palette.btn_fg}; padding: 5px 16px; border-radius: 12px; }}")
+        self.update()
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
@@ -438,12 +476,16 @@ class HomeWindow(QWidget):
     autostart_toggled = Signal(bool)
     brain_chosen = Signal(str)
 
-    def __init__(self, version: str, autostart: bool | None, brains: dict[str, str] | None):
+    def __init__(self, version: str, autostart: bool | None, brains: dict[str, str] | None, *,
+                 dither: bool = True, save_dither: Callable[[bool], None] | None = None):
         super().__init__(None, Qt.WindowType.Window)
         self.setWindowTitle("Remy")
         self.setWindowIcon(theme.app_icon())
         self.setFixedWidth(460)
         self.tone = "idle"
+        self.appearance = theme.Appearance(dither)
+        self.appearance.changed.connect(self.update)
+        self._save_dither = save_dither
         self._state = "connecting"
         self._redeem_action = ""
         layout = QVBoxLayout(self)
@@ -459,12 +501,12 @@ class HomeWindow(QWidget):
         title = QLabel("Remy", objectName="title")
         title.setFont(theme.heading_font(19))
         titles.addWidget(title)
-        titles.addWidget(QLabel(f"for Windows · {version}", objectName="faint"))
+        titles.addWidget(QLabel(f"for Windows · {version}", objectName="muted"))
         header.addLayout(titles, 1)
         layout.addLayout(header)
         layout.addSpacing(4)
 
-        card = QFrame(objectName="card")
+        card = QWidget()
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(18, 16, 18, 16)
         card_layout.setSpacing(6)
@@ -556,7 +598,7 @@ class HomeWindow(QWidget):
         self._ticker = QTimer(self, interval=1000)
         self._ticker.timeout.connect(self._tick)
 
-        self.update_banner = QFrame(objectName="updateBanner")
+        self.update_banner = DitherCard(self.appearance, 14, objectName="updateBanner")
         update_layout = QVBoxLayout(self.update_banner)
         update_layout.setContentsMargins(16, 12, 12, 12)
         update_layout.setSpacing(2)
@@ -602,7 +644,6 @@ class HomeWindow(QWidget):
         self.identity.hide()
         layout.addWidget(self.identity)
 
-        layout.addWidget(QFrame(objectName="rule", frameShape=QFrame.Shape.HLine))
         self.listen_for_wake = Switch(LISTEN_LABEL)
         self.listen_for_wake.setEnabled(False)
         layout.addWidget(self.listen_for_wake)
@@ -611,7 +652,7 @@ class HomeWindow(QWidget):
         self.talk_button.clicked.connect(lambda: self._talk() if self._talk else None)
         self.talk_button.hide()
         layout.addWidget(self.talk_button, 0, Qt.AlignmentFlag.AlignLeft)
-        self.voice_issue = QFrame(objectName="card")
+        self.voice_issue = DitherCard(self.appearance, 14, objectName="card")
         voice_layout = QVBoxLayout(self.voice_issue)
         self.voice_summary = QLabel("", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
         self.voice_detail = QLabel("", wordWrap=True, textFormat=Qt.TextFormat.PlainText, objectName="muted")
@@ -624,7 +665,7 @@ class HomeWindow(QWidget):
         self.voice_issue.hide()
         layout.addWidget(self.voice_issue)
 
-        self.voice_answer = QFrame(objectName="card")
+        self.voice_answer = DitherCard(self.appearance, 14, objectName="card")
         self._shown_answer: VoiceAnswer | None = None
         answer_layout = QVBoxLayout(self.voice_answer)
         answer_layout.addWidget(QLabel("Voice answer", objectName="label"))
@@ -661,7 +702,15 @@ class HomeWindow(QWidget):
             self.brains.currentIndexChanged.connect(lambda i: self.brain_chosen.emit(self.brains.itemData(i)))
             layout.addWidget(self.brains)
 
-        layout.addWidget(QFrame(objectName="rule", frameShape=QFrame.Shape.HLine))
+        layout.addSpacing(4)
+        layout.addWidget(QLabel("Appearance", objectName="label"))
+        self.dither_toggle = Switch("Dither background", checked=dither)
+        self.dither_toggle.toggled.connect(self._toggle_dither)
+        layout.addWidget(self.dither_toggle)
+        self.dither_message = QLabel("", wordWrap=True, objectName="muted")
+        self.dither_message.hide()
+        layout.addWidget(self.dither_message)
+        layout.addSpacing(4)
         footer = QHBoxLayout()
         footer.addWidget(QLabel("Remy stays in the tray when closed.", objectName="faint", wordWrap=True), 1)
         self.sign_out = QPushButton("Sign out / start over", objectName="small")
@@ -686,6 +735,7 @@ class HomeWindow(QWidget):
 
     def _restyle_update(self) -> None:
         dark = theme.taskbar_dark()
+        self.update_banner.dark_override = dark
         p = theme.DARK if dark else theme.LIGHT
         ink, paper = theme.DARK.bg, theme.PAPER
         self.update_mark.setPixmap(theme.mark_pixmap(18, dark))
@@ -703,7 +753,6 @@ class HomeWindow(QWidget):
             f"QLabel#muted, QLabel#label {{ color: {p.fg2}; }} QLabel#faint {{ color: {p.fg3}; }}"
             f"QLabel#warn {{ color: {p.danger}; }}"
             f"QFrame#card {{ background: {p.raised}; border: 1px solid {p.line}; border-radius: 14px; }}"
-            f"QFrame#rule {{ background: {p.line}; border: none; max-height: 1px; }}"
             f"QLabel#securityCode, QLabel#code {{ background: {p.sunken}; border-radius: 12px; padding: 10px; }}"
             f"QLineEdit {{ background: {p.raised}; color: {p.fg}; border: 1px solid {p.line2}; border-radius: 10px;"
             f" padding: 8px 12px; font-size: 13pt; letter-spacing: 2px; selection-background-color: {theme.BLUE}; }}"
@@ -726,7 +775,22 @@ class HomeWindow(QWidget):
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor(self.palette_.bg))
-        theme.paint_wash(painter, QRectF(self.rect()), self.palette_.dark)
+        if self.appearance.dither:
+            theme.paint_dither(painter, QRectF(self.rect()), self.palette_.dark)
+
+    def _toggle_dither(self, enabled: bool) -> None:
+        try:
+            if self._save_dither is not None:
+                self._save_dither(enabled)
+        except OSError:
+            with QSignalBlocker(self.dither_toggle):
+                self.dither_toggle.setChecked(self.appearance.dither)
+            self.dither_message.setText("Windows couldn't save this setting.")
+            self.dither_message.show()
+        else:
+            self.appearance.set_dither(enabled)
+            self.dither_message.hide()
+        self.adjustSize()
 
     def _redeem(self) -> None:
         if not self.signin_button.isEnabled():
@@ -1181,6 +1245,7 @@ class QtSurface(QObject, Surface):
         """on_stop(run=None): stop that run, or every run on this PC."""
         super().__init__()
         self.home = home
+        self.appearance = home.appearance if home is not None else theme.Appearance(preferences.dither_background())
         self._ask_join.connect(self._on_ask_join)
         if home is not None:
             self._fingerprint.connect(home.set_fingerprint, Qt.ConnectionType.QueuedConnection)
@@ -1337,7 +1402,8 @@ class QtSurface(QObject, Surface):
             self._next_prompt()
             answer(yes)
 
-        self.waiting.append((call_id, PromptWindow(prompt, label, slot, settled, **options)))
+        self.waiting.append((call_id, PromptWindow(prompt, label, slot, settled, appearance=self.appearance,
+                                                  **options)))
         self._next_prompt()
 
     @Slot(str, str, str, object)
@@ -1374,7 +1440,7 @@ class QtSurface(QObject, Surface):
     @Slot(str, str)
     def _on_remote(self, run, device):
         if run not in self.badges:
-            badge = self.badges[run] = RemoteBadge(device, lambda: self._on_stop(run))
+            badge = self.badges[run] = RemoteBadge(device, lambda: self._on_stop(run), self.appearance)
             badge.show_top()
 
     @Slot(str)

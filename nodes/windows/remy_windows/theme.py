@@ -14,9 +14,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import (QColor, QFont, QFontDatabase, QGuiApplication, QIcon, QImage, QPainter, QPainterPath,
-                           QPainterPathStroker, QPixmap, QRadialGradient)
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import (QColor, QFont, QFontDatabase, QGuiApplication, QIcon, QImage, QLinearGradient, QPainter,
+                           QPainterPath, QPainterPathStroker, QPixmap, QRadialGradient)
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 
@@ -24,6 +24,19 @@ INK, PAPER = "#1B1E26", "#F5F5F7"
 CORAL, LIME, BLUE, PINK = "#E85262", "#B8DC36", "#507EEC", "#F784AA"
 TAG_BLUE = "#3F6BDB"
 MIC_LIVE = "#FF3B30"
+
+
+class Appearance(QObject):
+    changed = Signal()
+
+    def __init__(self, dither: bool = True):
+        super().__init__()
+        self.dither = dither
+
+    def set_dither(self, enabled: bool) -> None:
+        if enabled != self.dither:
+            self.dither = enabled
+            self.changed.emit()
 
 
 @dataclass(frozen=True)
@@ -342,6 +355,46 @@ def paint_wash(painter: QPainter, rect: QRectF, dark_mode: bool) -> None:
             shade.setAlphaF(alpha * share)
             gradient.setColorAt(stop, shade)
         painter.fillRect(rect, gradient)
+
+
+@lru_cache(maxsize=2)
+def _dither_image(dark_mode: bool) -> QImage:
+    name = "dark" if dark_mode else "light"
+    try:
+        return QImage.fromData(asset(f"dither-still.{name}.png"), "PNG").convertToFormat(
+            QImage.Format.Format_ARGB32_Premultiplied)
+    except (OSError, ValueError):
+        return QImage()
+
+
+@lru_cache(maxsize=4)
+def _dither_band(dark_mode: bool, card: bool) -> QImage:
+    source = _dither_image(dark_mode)
+    if source.isNull():
+        return source
+    height, full, end = (220, 24, 200) if card else (340, 100, 320)
+    image = source.copy(0, 0, source.width(), height)
+    tint = QColor(0, 0, 0)
+    tint.setAlphaF(0.26 if dark_mode else 0.36)
+    mask = QLinearGradient(0, 0, 0, end)
+    mask.setColorAt(0, tint)
+    mask.setColorAt(full / end, tint)
+    mask.setColorAt(1, Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+    painter.fillRect(image.rect(), mask)
+    painter.end()
+    return image
+
+
+def paint_dither(painter: QPainter, rect: QRectF, dark_mode: bool, *, card: bool = False) -> None:
+    image = _dither_band(dark_mode, card)
+    width, height = min(rect.width(), image.width()), min(rect.height(), image.height())
+    if width <= 0 or height <= 0:
+        return
+    dest = QRectF(rect.x() + (rect.width() - width) / 2, rect.y(), width, height)
+    source = QRectF((image.width() - width) / 2, 0, width, height)
+    painter.drawImage(dest, image, source)
 
 
 def paint_shadow(painter: QPainter, rect: QRectF, radius: float, palette: Palette, spread: int = 10) -> None:

@@ -20,6 +20,8 @@ The first real run registers this PC's install token with jarvis-keys and keeps 
 
 The tray icon shows the connection (green connected, grey connecting or offline, amber waiting to be added, red removed) and has **Stop Remy on this PC**, which sends `stop` and ends every call here, and **Quit Remy**. Only one node runs per Windows session. Logs are in `%LOCALAPPDATA%\Remy\logs\node.log`.
 
+In **Appearance**, **Dither background** turns the effect on or off for this Windows user. It defaults to on. Home draws one stationary band through the inline pages, and detached dialogs and raised cards use a shorter crop. They reuse the Mac Home app's two pinned `dither-still` PNGs and fades. Windows uses stills instead of a live animation so a window in the tray has no dither timer or rendering work.
+
 ## Tools
 
 | Tool | Args | What it does |
