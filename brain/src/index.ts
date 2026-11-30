@@ -3930,10 +3930,14 @@ export class Home extends DurableObject<Env> {
       const asked = passportPending && !this.waiting(ws);
       const country = passportConsent(text, asked);
       if (country) {
-        this.passportAsked = undefined;
-        if (country === "declined") return void await this.say(ws, id, "Passport country", via, "Okay. I didn't save a passport country.", false);
+        if (country === "declined") {
+          this.passportAsked = undefined;
+          return void await this.say(ws, id, "Passport country", via, "Okay. I didn't save a passport country.", false);
+        }
         const { home, timeZone } = attached(ws);
         const old = (await this.facts.recall("passport country for travel", 40)).filter((fact) => passportFromFact(fact.text)).map((fact) => fact.id);
+        if (work?.abort.signal.aborted || !this.receiptDispatch(id)) return;
+        this.passportAsked = undefined;
         await this.facts.remember(passportNote(country), "person", old);
         this.ctx.waitUntil(this.refreshMail(home, timeZone ?? "America/Los_Angeles", ws));
         return void await this.say(ws, id, "Remember passport country", via, `I'll remember ${passportFromFact(passportNote(country))} as your passport country for travel.`, false);
