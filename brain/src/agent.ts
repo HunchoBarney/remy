@@ -167,6 +167,8 @@ export class Turn {
   asksForget?: ForgetTarget;
   /** A direct tool's report that answers the whole request; the run ends on it without another model call. */
   finalText?: string;
+  /** The app whose sign-in this turn opened so it could finish the request: the request runs again once that sign-in lands. */
+  resume?: string;
   /** He handed this request to an agent, so the Mac shows the agent cursor while it works. */
   agent = false;
   /** The run read his iPhone, whose screen can hold codes and messages: from then on its node calls stay out of the Mac's

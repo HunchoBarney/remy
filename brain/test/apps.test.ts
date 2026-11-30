@@ -234,6 +234,17 @@ test("connect opens the sign-in page on the Mac and that is the answer", async (
   assert.equal(refused.finalText, undefined);
 });
 
+test("KAR-381: a request that needed a signed-out app opens its sign-in, says why, and is kept to finish once he's in", async () => {
+  const turn = new Turn(node([]), "summarise my Notion pages from this week");
+  const run = appsTool(fakeComposio().apps, turn, async () => "opened") as any;
+  await run.invoke({}, JSON.stringify({ action: "connect", app: "Notion" }));
+  assert.equal(turn.resume, "notion");
+  assert.equal(turn.finalText, "I need you signed in to Notion for that, so I've opened its sign-in in your browser. Once you're in, I'll finish it.");
+  const asked = new Turn(node([]), "reconnect Notion");
+  await (appsTool(fakeComposio().apps, asked, async () => "opened") as any).invoke({}, JSON.stringify({ action: "connect", app: "Notion" }));
+  assert.equal(asked.resume, undefined);
+});
+
 test("a yes runs exactly the stored action once; anything else drops it", async () => {
   const ran: unknown[] = [];
   const apps = { connect: async () => ({ refused: "", reason: "unknown" as const }), connected: async () => [], find: async () => "", appOf: async () => undefined, run: async (action: unknown) => { ran.push(action); return { ok: true, text: "sent" }; } };

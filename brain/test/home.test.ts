@@ -242,3 +242,40 @@ test("a revoke whose Composio account outlives its delete answers 502 wipe_faile
     globalThis.fetch = realFetch;
   }
 });
+
+test("KAR-381: a sign-in Remy opened mid-request finishes that request once it lands, on the same connection, and only while it's fresh", async () => {
+  const stored = new Map<string, unknown>();
+  const sockets = [{ deserializeAttachment: () => ({ conn: "c1", home: "owner" }), send() {} }, { deserializeAttachment: () => ({ conn: "c2", home: "owner" }), send() {} }];
+  const later: Promise<unknown>[] = [];
+  const ctx = {
+    storage: {
+      sql: memorySql(),
+      get: async (key: string) => structuredClone(stored.get(key)),
+      put: async (key: string, value: unknown) => { stored.set(key, structuredClone(value)); },
+      delete: async (key: string) => stored.delete(key),
+    },
+    getWebSockets: () => sockets,
+    waitUntil: (work: Promise<unknown>) => { later.push(work); },
+  };
+  const home = new Home(ctx as never, {} as never) as any;
+  let status = "needs_auth";
+  home.apps = async () => ({ list: async () => [{ slug: "notion", name: "Notion", status }] });
+  const ran: unknown[][] = [];
+  home.answer = async (...args: unknown[]) => { ran.push(args); };
+  stored.set("appsKey", "k");
+  stored.set("appsResume", { slug: "notion", request: "summarise my Notion pages", conn: "c2", at: Date.now() });
+  await home.appsConnected("wrong");
+  await home.appsConnected("k");
+  assert.equal(ran.length, 0, "not signed in yet, so it waits");
+  assert.ok(stored.has("appsResume"));
+  status = "connected";
+  await home.appsConnected("k");
+  await Promise.all(later);
+  assert.deepEqual(ran.map(([ws, , text, apps, via]) => [ws, text, apps, via]), [[sockets[1], "summarise my Notion pages", [], "typed"]]);
+  assert.equal(stored.has("appsResume"), false, "it runs once");
+  stored.set("appsResume", { slug: "notion", request: "old", conn: "c2", at: Date.now() - 16 * 60 * 1000 });
+  await home.appsConnected("k");
+  assert.equal(ran.length, 1, "a sign-in that lands too late doesn't run it");
+  assert.equal(stored.has("appsResume"), false);
+});
+

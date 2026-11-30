@@ -2,7 +2,7 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
-import { type ActivityItem, type AppAction, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
+import { type ActivityItem, type AppAction, type AppStatus, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES } from "./feed.ts";
@@ -296,6 +296,11 @@ const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
 const DRAFTS_AT_ONCE = 10;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
+/** A request waiting on an app's sign-in, and the connection it came from. */
+interface Resume { slug: string; request: string; conn: string; at: number }
+const RESUME = "appsResume";
+/** A sign-in that lands later than this doesn't run the request again: he has likely moved on. */
+const RESUME_MS = 15 * 60 * 1000;
 const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -880,10 +885,18 @@ export class Home extends DurableObject<Env> {
     this.feed.invalidate();
     this.calendar.invalidate();
     this.tasks.invalidate(undefined, true);
+    let listed: AppStatus[] | undefined;
     for (const ws of this.ctx.getWebSockets()) {
       const apps = await this.apps(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home);
-      if (apps) ws.send(JSON.stringify({ type: "apps", apps: await apps.list() }));
+      if (apps) ws.send(JSON.stringify({ type: "apps", apps: (listed = await apps.list()) }));
     }
+    const resume = await this.ctx.storage.get<Resume>(RESUME);
+    if (!resume || !listed?.some((app) => app.slug === resume.slug && app.status === "connected")) return;
+    await this.ctx.storage.delete(RESUME);
+    const ws = this.socketOf(resume.conn);
+    if (!ws || Date.now() - resume.at > RESUME_MS) return;
+    console.log(JSON.stringify({ event: "apps_resumed", app: resume.slug }));
+    this.ctx.waitUntil(this.answer(ws, crypto.randomUUID(), resume.request, [], "typed"));
   }
 
   /** Only the Worker reaches a home, after it has checked the connection. */
@@ -3634,6 +3647,7 @@ export class Home extends DurableObject<Env> {
       reply = "Okay, I stopped.";
     }
     if (this.runs.get(id) === run) this.runs.delete(id);
+    if (turn.resume && state === "done" && !turn.private && from) await this.ctx.storage.put(RESUME, { slug: turn.resume, request: text, conn: from, at: Date.now() } satisfies Resume);
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}, with what its tools reported: ${untrusted(link.device, turn.actions.join("; "))}`));
     const kept = turn.private ? masked(reply) : reply;
