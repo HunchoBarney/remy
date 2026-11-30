@@ -844,7 +844,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if case .keepScrolling = command { return .retryInLive }
         let (result, said) = await runLane(command, id: id, text: text, window: beginWindowLane(), shown: false)
         guard !Task.isCancelled, !paused else { return .retryInLive }
-        if !result.ok, command == .restoreMinimized {
+        if !result.ok, command == .restoreMinimized || result.unsure {
             home.requested(id: id, text: text)
             home.replied(id: id, text: said, state: "error", onMac: true)
             return .failed(said)

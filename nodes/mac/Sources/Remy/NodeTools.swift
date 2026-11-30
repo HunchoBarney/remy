@@ -20,8 +20,11 @@ struct NodeResult: Sendable {
     var busy: (app: String, run: String)?
     /// cua-driver's own verdict on a write ("confirmed" when it read the change back), so the brain knows which "done" needs a check.
     var effect: String?
+    /// The write may have happened but couldn't be confirmed, so neither Live nor the brain runs it again.
+    var unsure = false
 
     static func failed(_ error: String) -> NodeResult { NodeResult(ok: false, error: error) }
+    static func unsure(_ error: String) -> NodeResult { NodeResult(ok: false, error: error, unsure: true) }
 
     var json: [String: Any] {
         var out: [String: Any] = ["ok": ok]
@@ -33,6 +36,7 @@ struct NodeResult: Sendable {
         if let error { out["error"] = error }
         if let busy { out["busy"] = ["app": busy.app, "run": busy.run] }
         if let effect { out["effect"] = effect }
+        if unsure { out["unsure"] = true }
         return out
     }
 }
@@ -1114,10 +1118,10 @@ final class NodeTools {
         let landed = { let now = Self.attribute(field, kAXValueAttribute) ?? ""; return now != before && now.contains(text) }
         let typed = AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFTypeRef)
         if typed == .success || landed() {
-            return landed() ? NodeResult(text: "Typed in \(place).") : .failed("I typed into \(place), but I can't see the words there; check it.")
+            return landed() ? NodeResult(text: "Typed in \(place).") : .unsure("I typed into \(place), but I can't see the words there; check it.")
         }
         guard [.attributeUnsupported, .notImplemented].contains(typed), (Self.attribute(field, kAXValueAttribute) ?? "") == before else {
-            return .failed("I may have typed into \(place); check it before I try again.")
+            return .unsure("I may have typed into \(place); check it before I try again.")
         }
         let windows = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? [])
             .filter { ($0[kCGWindowOwnerPID] as? Int32) == pid && ($0[kCGWindowLayer] as? Int) == 0 }
@@ -1126,7 +1130,7 @@ final class NodeTools {
             return .failed("I couldn't type into \(place) directly. Which field should I type in?")
         }
         _ = try await cuaCall("type_text", ["pid": .number(Double(pid)), "window_id": .number(Double(windowID)), "text": .string(text), "session": .string(session)])
-        return landed() ? NodeResult(text: "Typed in \(place).") : .failed("I typed into \(place), but I can't see the words there; check it.")
+        return landed() ? NodeResult(text: "Typed in \(place).") : .unsure("I typed into \(place), but I can't see the words there; check it.")
     }
 
     private static func descendants(of element: AXUIElement, depth: Int) -> [AXUIElement] {

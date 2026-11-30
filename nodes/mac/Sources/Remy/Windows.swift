@@ -52,7 +52,7 @@ enum Windows {
                 case .done:
                     onMinimized?(MinimizedWindow(element: window, app: name))
                     return NodeResult(text: "Minimized \(name).")
-                case .unverified: return .failed("I asked \(name) to minimize, but couldn't confirm it did, so I didn't try again.")
+                case .unverified: return .unsure("I asked \(name) to minimize, but couldn't confirm it did, so I didn't try again.")
                 case .refused: break
                 }
             }
@@ -245,16 +245,22 @@ enum Windows {
 
     /// Minimizes by AXMinimized, reading it back for up to `settle`, since Electron apps take it a beat after they
     /// accept it. Only a write the window refused outright moves on to its minimize button, and only a press it refused
-    /// moves on to hiding the app: a write it accepted but didn't show is never tried again (KAR-353).
+    /// outright moves on to hiding the app. A write it accepted, or one whose status can't say (a messaging error or
+    /// timeout may still have landed), is never tried again (KAR-353).
     private static func minimize(_ window: AXUIElement, live: () -> Bool) async -> Minimizing {
         guard live(), !Task.isCancelled else { return .refused }
         let set = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
         if await minimized(window) { return .done }
-        if set == .success { return .unverified }
+        guard refused(set) else { return .unverified }
         guard live(), !Task.isCancelled, let button = value(window, kAXMinimizeButtonAttribute), CFGetTypeID(button) == AXUIElementGetTypeID() else { return .refused }
         let pressed = AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
         if await minimized(window) { return .done }
-        return pressed == .success ? .unverified : .refused
+        return refused(pressed) ? .refused : .unverified
+    }
+
+    /// An accessibility status that means the write didn't happen: anything else, success included, may have landed.
+    nonisolated static func refused(_ status: AXError) -> Bool {
+        [.attributeUnsupported, .actionUnsupported, .notImplemented, .illegalArgument].contains(status)
     }
 
     private static func minimized(_ window: AXUIElement) async -> Bool {
