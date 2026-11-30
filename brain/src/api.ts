@@ -1,3 +1,4 @@
+import { accountState, rateLimited } from "./account-state.ts";
 import type { Accounts } from "./accounts.ts";
 import { type ApprovalKeys, fingerprint } from "./approval-keys.ts";
 import { type DeviceKeys, sentProof } from "./device-keys.ts";
@@ -17,6 +18,7 @@ export interface ApiDeps {
   /** jarvis-keys' answer for this install token: 200, or the status it refused it with. */
   checkInstall(token: string): Promise<number>;
   accounts: Accounts;
+  accountStateIP?: (request: Request) => Promise<string>;
   /** Each install's device key and challenge (src/device-keys.ts). */
   devices: DeviceKeys;
   /** Each install's approval key, and the nonces it signs (src/approval-keys.ts). */
@@ -318,6 +320,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   const { pathname } = new URL(request.url);
   const method = request.method;
   const route = `${method} ${pathname}`;
+  if (route === "GET /v1/account/state") return deps.accountStateIP ? accountState(request, deps, deps.accountStateIP) : null;
   if (!["GET /v1/account", "POST /v1/account/sign-out", "POST /v1/account/redeem", "POST /v1/device/challenge", "POST /v1/feedback", "POST /v1/crash-reports"].includes(route)) return null;
   const token = bearer(request);
   if (!INSTALL_TOKEN.test(token)) return error(401, "unknown_install");
@@ -384,7 +387,8 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
         const deviceKey = checked.keyed ? registeredBeforeProof
           : key && (fresh || deps.devices.key(install) === key) ? key : null;
         if (needsRegisteredProof && !deviceKey) return error(401, "device_key_required");
-        if (deps.accounts.limited(install)) return error(429, "rate_limited");
+        const now = Date.now();
+        if (deps.accounts.limited(install, now)) return rateLimited(deps.accountStateIP ? deps.accounts.redeemReset(install, now) : undefined);
         const claimed = await deps.links.claim(install, code, body.device, deviceKey);
         if (claimed) {
           if ("status" in claimed) return error(claimed.status, claimed.error);
@@ -409,7 +413,10 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       let claimed = false;
       const claim = () => !key || !fresh || (claimed = deps.devices.register(install, key));
       const redeemed = await deps.accounts.redeem(install, code, Date.now(), claim, key);
-      if (!("account" in redeemed)) return error(redeemed.status, redeemed.error);
+      if (!("account" in redeemed)) {
+        if (redeemed.status === 429) return rateLimited(deps.accountStateIP ? deps.accounts.redeemReset(install, Date.now()) : undefined);
+        return error(redeemed.status, redeemed.error);
+      }
       const moved = deps.accounts.relinkRefusal(install);
       if (moved) return error(moved.status, moved.error);
       const registered = claimed || (key !== undefined && deps.devices.key(install) === key);
@@ -434,7 +441,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
     }
     case "POST /v1/device/challenge": {
       const challenge = deps.devices.challenge(install);
-      return challenge ? json(challenge) : error(429, "rate_limited");
+      return challenge ? json(challenge) : rateLimited(deps.accountStateIP ? deps.devices.challengeReset(install) : undefined);
     }
     case "POST /v1/feedback": {
       const body = await readJSON(request, JSON_BYTES);

@@ -1,0 +1,44 @@
+import type { ApiDeps } from "./api.ts";
+import { sentProof } from "./device-keys.ts";
+import { bearer, INSTALL_TOKEN, sha256 } from "./homes.ts";
+
+export const retryWindow = (reset_at: number, now = Date.now()) =>
+  ({ reset_at, retry_after: Math.max(0, Math.ceil((reset_at - now) / 1000)) });
+
+export function rateLimited(reset?: number): Response {
+  if (reset === undefined) return Response.json({ error: "rate_limited" }, { status: 429 });
+  const window = retryWindow(reset);
+  return Response.json({ error: "rate_limited", ...window }, { status: 429, headers: { "Retry-After": String(window.retry_after) } });
+}
+
+type StateDeps = Pick<ApiDeps, "accounts" | "devices" | "admission">;
+
+export async function accountState(request: Request, deps: StateDeps, address: (request: Request) => Promise<string>): Promise<Response> {
+  const json = (body: object, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+  const token = bearer(request);
+  if (!INSTALL_TOKEN.test(token)) return json({ state: "unknown" }, 401);
+  const [install, ipHash] = await Promise.all([sha256(token), address(request)]);
+  const limited = deps.accounts.accountStateLimit(install, ipHash);
+  if (limited) {
+    const reply = rateLimited(limited.reset_at);
+    reply.headers.set("Cache-Control", "no-store");
+    return reply;
+  }
+  const key = deps.devices.key(install);
+  const checked = await deps.devices.check(install, "account_state", sentProof(request), false);
+  if ("refused" in checked) return json({ error: checked.refused }, 401);
+  const state = deps.admission ? await deps.admission.getInstall({ tokenHash: install }).catch(() => null) : null;
+  if (deps.devices.key(install) !== key) return json({ error: "device_proof_invalid" }, 401);
+  const at = deps.accounts.movedAt(install);
+  if (at !== null) return json({ state: "moved", at }, 410);
+  if ((state?.ok && state.revoked) || (deps.accounts.retired(install) && !deps.accounts.signingOut(install))) {
+    return json({ state: "revoked" }, 410);
+  }
+  if (!state || deps.accounts.signingOut(install) || deps.accounts.pendingRelink(install)) return json({ state: "unavailable" }, 503);
+  if (!state.ok) return state.error === "unknown_install" ? json({ state: "unknown" }, 401) : json({ state: "unavailable" }, 503);
+  const account = deps.accounts.account(install);
+  if (!account) return json({ state: "unbound" });
+  const name = checked.keyed && account.name?.normalize("NFC").replace(/[^\p{L}\p{M}\p{N} ._’'()-]/gu, "").trim();
+  const home_name = name ? [...name].slice(0, 40).join("").trim() : undefined;
+  return json({ state: "bound", ...(home_name ? { home_name } : {}) });
+}

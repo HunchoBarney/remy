@@ -14,7 +14,7 @@ export const CHALLENGE_MS = 60 * 1000;
 /** Live challenges an install may hold at once; past that it's refused a new one rather than losing an old one. */
 export const LIVE_CHALLENGES = 8;
 /** What a proof is for, signed into it so a proof for one never works for the other. */
-export type ProofPurpose = "node" | "redeem" | "sign_out";
+export type ProofPurpose = "node" | "redeem" | "sign_out" | "account_state";
 /** The two headers a proof travels in: the install's public key, and `<nonce>.<signature>`. */
 export const DEVICE_KEY = "x-remy-device-key";
 export const DEVICE_PROOF = "x-remy-device-proof";
@@ -63,6 +63,11 @@ export class DeviceKeys {
     const expires = now + CHALLENGE_MS;
     this.sql.exec("INSERT INTO device_nonces (nonce, install, expires) VALUES (?, ?, ?)", nonce, install, expires);
     return { nonce, expires };
+  }
+
+  challengeReset(install: string): number | undefined {
+    const expires = this.sql.exec("SELECT MIN(expires) AS first FROM device_nonces WHERE install = ?", install).toArray()[0]?.first;
+    return typeof expires === "number" ? expires + 1 : undefined;
   }
 
   /** The key an install registered, if it has. */

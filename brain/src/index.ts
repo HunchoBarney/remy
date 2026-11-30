@@ -17,6 +17,7 @@ import { ApprovalKeys, fingerprint } from "./approval-keys.ts";
 import { billingAccounts, billingAction, billingEnabled, BillingHandoffs, type BillingAction, type BillingResult, billingSession, billingSite, type BillingView, fetchBilling, type Offer } from "./billing.ts";
 import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
 import { OwnerPasskeys } from "./passkeys.ts";
+import { retryWindow } from "./account-state.ts";
 import { admin, type AdminVia, api, type ApiDeps, finishSignOut, relinkOpen, revokeAll } from "./api.ts";
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
@@ -76,6 +77,7 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   ADMIN_OWNER_GRANT?: string;
   /** "on" lets a Mac sign itself out (POST /v1/account/sign-out) and shows Sign Out in its Settings; off by default. */
   ACCOUNT_SIGN_OUT?: string;
+  ACCOUNT_STATE?: string;
   /** "on" lets a locked owner's home with no passkey add one, for 30 minutes from the first add (src/approval-keys.ts). */
   APPROVAL_RECOVERY?: string;
   /** Eye tracking for testers: unset (owner only), "windows", or "buttons". */
@@ -315,7 +317,7 @@ const RATES = { window: { burst: 60, perMinute: 60 }, request: { burst: 10, perM
 export const CONTESTED_YES = "Two questions were waiting, so I didn't guess which one that yes was for. Tell me again what you'd like me to do.";
 /** What a node hears when it sends faster than RATES. */
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
-const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/sign-out$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
+const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/state$|v1\/account\/sign-out$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
 /** The rate limiter's key for a caller: its IPv4 address, or the /64 its IPv6 address is in, since one client holds a whole /64. */
 export function limitKey(ip: string): string {
   const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
@@ -516,8 +518,8 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** A device link code for the signed-in install `by` to show (src/links.ts). */
-  linkMint(by: string): Promise<{ code: string; expires: number } | { error: "no_account" | "rate_limited" }> {
-    return this.links.mint(by);
+  linkMint(by: string) {
+    return this.links.mint(by, undefined, this.env.ACCOUNT_STATE === "on");
   }
 
   /**
@@ -681,6 +683,7 @@ export class Directory extends DurableObject<Env> {
   private deps(): ApiDeps {
     return {
       checkInstall: installStatus(this.env),
+      ...(this.env.ACCOUNT_STATE === "on" ? { accountStateIP: (request: Request) => sha256(limitKey(request.headers.get("cf-connecting-ip") ?? "")) } : {}),
       accounts: this.accounts,
       devices: this.devices,
       deviceKeysRequired: this.env.DEVICE_KEYS === "required",
@@ -2002,7 +2005,8 @@ export class Home extends DurableObject<Env> {
       }
       case "devices.link": {
         const minted = node && this.env.BRAIN_URL ? await this.directory().linkMint(node).catch(() => ({ error: "unavailable" as const })) : { error: "unavailable" as const };
-        if ("error" in minted) return send({ type: "devices.link", id: message.id, error: minted.error });
+        if ("error" in minted) return send({ type: "devices.link", id: message.id, error: minted.error,
+          ...("reset_at" in minted && minted.reset_at !== undefined ? retryWindow(minted.reset_at) : {}) });
         return send({ type: "devices.link", id: message.id, code: minted.code, url: `${this.env.BRAIN_URL}/link/${minted.code}`, app_url: `remy://link?code=${minted.code}`, expires_at: minted.expires });
       }
       case "devices.join.answer": {

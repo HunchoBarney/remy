@@ -15,6 +15,9 @@ const ALL = "*";
  */
 const LEGACY = "legacy";
 const HOUR = 60 * 60 * 1000;
+const STATE_WINDOW_MS = 60_000;
+const STATE_PER_INSTALL = 12;
+const STATE_PER_IP = 60;
 /** How long an owner code from the admin command stays good. */
 export const OWNER_CODE_MS = 15 * 60 * 1000;
 /** How long a re-link code stays good. */
@@ -58,6 +61,7 @@ export class Accounts {
     sql.exec("CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT, code TEXT NOT NULL UNIQUE, uses INTEGER NOT NULL, revoked_at INTEGER, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS sign_ins (account TEXT NOT NULL, install TEXT NOT NULL, PRIMARY KEY (account, install))");
     sql.exec("CREATE TABLE IF NOT EXISTS redeem_tries (install TEXT NOT NULL, hour INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (install, hour))");
+    sql.exec("CREATE TABLE IF NOT EXISTS account_state_limits (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, reset_at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS owner_codes (code TEXT PRIMARY KEY, expires INTEGER NOT NULL, install TEXT)");
     sql.exec("CREATE TABLE IF NOT EXISTS relinks (install TEXT PRIMARY KEY, home TEXT NOT NULL, key TEXT NOT NULL, code TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, moved_to TEXT UNIQUE, at INTEGER, finished_at INTEGER)");
     sql.exec("CREATE TABLE IF NOT EXISTS sign_out_rearms (account TEXT PRIMARY KEY, code TEXT NOT NULL, key TEXT NOT NULL, expires INTEGER NOT NULL)");
@@ -123,8 +127,29 @@ export class Accounts {
 
   /** Whether an install, or every install together, has tried as many wrong codes as an hour allows. */
   limited(install: string, now = Date.now()): boolean {
-    const tries = (key: string) => Number(this.sql.exec("SELECT count FROM redeem_tries WHERE install = ? AND hour = ?", key, Math.floor(now / HOUR)).toArray()[0]?.count ?? 0);
-    return tries(install) >= TRIES_PER_HOUR || tries(ALL) >= ALL_TRIES_PER_HOUR;
+    return this.redeemReset(install, now) !== undefined || this.redeemTries(ALL, now) >= ALL_TRIES_PER_HOUR;
+  }
+
+  private redeemTries(install: string, now: number): number {
+    return Number(this.sql.exec("SELECT count FROM redeem_tries WHERE install = ? AND hour = ?", install, Math.floor(now / HOUR)).toArray()[0]?.count ?? 0);
+  }
+
+  redeemReset(install: string, now: number): number | undefined {
+    return this.redeemTries(install, now) >= TRIES_PER_HOUR ? (Math.floor(now / HOUR) + 1) * HOUR : undefined;
+  }
+
+  accountStateLimit(install: string, ipHash: string, now = Date.now()): { reset_at?: number } | null {
+    const reset = (Math.floor(now / STATE_WINDOW_MS) + 1) * STATE_WINDOW_MS;
+    this.sql.exec("DELETE FROM account_state_limits WHERE reset_at <= ?", now);
+    const count = (key: string) => Number(this.sql.exec("SELECT count FROM account_state_limits WHERE bucket = ?", key).toArray()[0]?.count ?? 0);
+    const credential = "install:" + install;
+    const address = "ip:" + ipHash;
+    if (count(credential) >= STATE_PER_INSTALL) return { reset_at: reset };
+    if (count(address) >= STATE_PER_IP) return {};
+    for (const key of [credential, address]) {
+      this.sql.exec("INSERT INTO account_state_limits (bucket, count, reset_at) VALUES (?, 1, ?) ON CONFLICT (bucket) DO UPDATE SET count = count + 1", key, reset);
+    }
+    return null;
   }
 
   /** Every bound install, by its token's SHA-256, with its home: one home's, or all of them. */
@@ -270,8 +295,7 @@ export class Accounts {
     if (blocked) return blocked;
     if (this.retired(install)) return { status: 410, error: "used_up" };
     const hour = Math.floor(now / HOUR);
-    const tries = (key: string) => Number(this.sql.exec("SELECT count FROM redeem_tries WHERE install = ? AND hour = ?", key, hour).toArray()[0]?.count ?? 0);
-    if (tries(install) >= TRIES_PER_HOUR) return { status: 429, error: "rate_limited" };
+    if (this.redeemReset(install, now) !== undefined) return { status: 429, error: "rate_limited" };
     const owner = hash ? this.sql.exec("SELECT expires, install FROM owner_codes WHERE code = ?", hash).toArray()[0] : undefined;
     if (owner) {
       const bound = this.home(install);
@@ -290,7 +314,7 @@ export class Accounts {
       for (const key of [install, ALL]) {
         this.sql.exec("INSERT INTO redeem_tries (install, hour, count) VALUES (?, ?, 1) ON CONFLICT (install, hour) DO UPDATE SET count = count + 1", key, hour);
       }
-      return tries(ALL) > ALL_TRIES_PER_HOUR ? { status: 429, error: "rate_limited" } : { status: 400, error: "invalid" };
+      return this.redeemTries(ALL, now) > ALL_TRIES_PER_HOUR ? { status: 429, error: "rate_limited" } : { status: 400, error: "invalid" };
     }
     const account = { id: row.id as string, ...(row.name ? { name: row.name as string } : {}) };
     const rearmed = row.code_install !== null && row.code_install !== install && this.rearmed(account.id, hash!, key, now);

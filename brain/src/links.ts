@@ -38,22 +38,26 @@ export type Claimed =
   | RelinkRefusal
   | { status: 409 | 410; error: "already_bound" | "used_up" };
 
+export type MintedLink = { code: string; expires: number } | { error: "no_account" } | { error: "rate_limited"; reset_at?: number };
+
 export class Links {
   constructor(private readonly sql: Sql, private readonly accounts: Accounts, private readonly devices: DeviceKeys) {
     sql.exec("CREATE TABLE IF NOT EXISTS link_codes (code TEXT PRIMARY KEY, home TEXT NOT NULL, by_install TEXT NOT NULL, expires INTEGER NOT NULL, at INTEGER NOT NULL, claimed_by TEXT, kind TEXT, name TEXT, decided TEXT, device_key TEXT, key_sha TEXT)");
   }
 
   /** A new code for the device `by` to show, bound to its home; it replaces that device's unused code. */
-  async mint(by: string, now = Date.now()): Promise<{ code: string; expires: number } | { error: "no_account" | "rate_limited" }> {
+  async mint(by: string, now?: number, withReset = false): Promise<MintedLink> {
+    const plain = [...crypto.getRandomValues(new Uint8Array(LINK_CHARS))].map((byte) => LINK_ALPHABET[byte % LINK_ALPHABET.length]).join("");
+    const hash = await sha256(plain);
+    now ??= Date.now();
     const home = this.accounts.home(by);
     if (!home || !this.accounts.account(by) || this.accounts.retired(by)) return { error: "no_account" };
     this.sql.exec("DELETE FROM link_codes WHERE at < ? AND expires < ?", now - HOUR, now);
-    const minted = Number(this.sql.exec("SELECT COUNT(*) AS n FROM link_codes WHERE by_install = ? AND at > ?", by, now - HOUR).toArray()[0]?.n ?? 0);
-    if (minted >= LINKS_PER_HOUR) return { error: "rate_limited" };
+    const oldest = this.sql.exec("SELECT at FROM link_codes WHERE by_install = ? AND at > ? ORDER BY at DESC LIMIT 1 OFFSET ?", by, now - HOUR, LINKS_PER_HOUR - 1).toArray()[0];
+    if (oldest) return withReset ? { error: "rate_limited", reset_at: Number(oldest.at) + HOUR } : { error: "rate_limited" };
     this.sql.exec("UPDATE link_codes SET expires = ? WHERE by_install = ? AND claimed_by IS NULL AND expires >= ?", now - 1, by, now);
-    const plain = [...crypto.getRandomValues(new Uint8Array(LINK_CHARS))].map((byte) => LINK_ALPHABET[byte % LINK_ALPHABET.length]).join("");
     const expires = now + LINK_MS;
-    this.sql.exec("INSERT INTO link_codes (code, home, by_install, expires, at) VALUES (?, ?, ?, ?, ?)", await sha256(plain), home, by, expires, now);
+    this.sql.exec("INSERT INTO link_codes (code, home, by_install, expires, at) VALUES (?, ?, ?, ?, ?)", hash, home, by, expires, now);
     console.log(JSON.stringify({ event: "link_minted", by: by.slice(0, 12) }));
     return { code: plain, expires };
   }

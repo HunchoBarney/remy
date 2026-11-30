@@ -108,6 +108,13 @@ Per platform:
 - **Mac and iPhone:** `SecureEnclave.P256.Signing.PrivateKey(accessControl: .privateKeyUsage, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)`, with its `dataRepresentation` kept in the Keychain. The public key is `publicKey.x963Representation` and the signature is `signature(for:).rawRepresentation`.
 - **Windows:** `NCryptCreatePersistedKey(MS_PLATFORM_CRYPTO_PROVIDER, BCRYPT_ECDSA_P256_ALGORITHM)` with no export policy. The public key is `BCRYPT_ECCPUBLIC_BLOB` as `04‖X‖Y`. `NCryptSignHash` over the SHA-256 digest gives r‖s. There's no software fallback.
 
+## Account recovery state (KAR-389)
+
+`ACCOUNT_STATE=on` enables this additive read and limit metadata; off by default. Older clients can keep using `GET /v1/account` and the existing sign-in and link messages unchanged.
+
+- `GET /v1/account/state` takes the caller's install bearer only. If a device key is registered, fetch a new device challenge and sign it with purpose `account_state`; proof for a different purpose is not accepted. No state is returned for missing or bad proof. Valid calls return 200 `{state: "bound" | "unbound"}`; only a currently bound install with a valid registered-key proof can receive a sanitized `home_name`. 410 is `{state: "moved", at}` or `{state: "revoked"}` from a positive server record. 401 `{state: "unknown"}` is distinct from 503 `{state: "unavailable"}`. The response is never cacheable.
+- When a caller's own install limit blocks account state, invite/link redeem or device challenges, a 429 may include `{error: "rate_limited", retry_after, reset_at}` and the same `Retry-After` in the HTTP header. `devices.link` can include those optional fields when its issuer mint window is full. `retry_after` is seconds, rounded up; `reset_at` is UTC epoch milliseconds. A shared IP or global block does not expose its reset. If there is no reset, don’t invent one or silently replay an uncertain write.
+
 ## Approval key (KAR-221 remote consent)
 
 Approval keys are used only for the payment tier and the hourly step-up. Their use is off unless `APPROVAL_KEYS=on`; enrollment does not depend on this setting.
