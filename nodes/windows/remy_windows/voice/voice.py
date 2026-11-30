@@ -712,6 +712,9 @@ class Voice:
         if self.session is None:
             return
         log.info("barge_in %s", word)
+        if word == "stop":
+            self.stop_turn()
+            return
         self.engine.playback.cut()
         self.heard = ""
         self._last_spoken_answer = None
@@ -731,13 +734,9 @@ class Voice:
                 self._issue(recovery.LOST)
             else:
                 self._issue(recovery.BARGE_OFFLINE)
-        elif word != "stop":
+        else:
             self.working.add(request_id)
             self._submitted.add(request_id)
-        if word == "stop":
-            self._pending.clear()
-            self._answer = None
-            self._ended(self.session, silent=True)
         self._render()
 
     def ended(self, run: str) -> None:

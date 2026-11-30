@@ -348,18 +348,33 @@ def test_audio_stop_error_fails_closed_and_never_rearms(monkeypatch):
     run(body())
 
 
-def test_offline_barge_stop_cuts_playback_and_discards_the_unsent_turn(monkeypatch):
+def test_offline_barge_stop_scopes_pending_and_active_work_without_resubmitting(monkeypatch):
     async def body():
-        sent = []
-        async with local(monkeypatch, lambda *args: sent.append(args) or False) as instance:
+        sent, stopped = [], []
+        online = True
+
+        def request(run, text):
+            sent.append((run, text))
+            return online
+
+        async with local(monkeypatch, request, stop=stopped.append) as instance:
+            await talk(instance)
+            instance.heard = "find a forecast"
+            instance._receive(live.Delegation("pending"))
+            instance.last_activity -= voice.WORK_IDLE + 1
+            instance._close_if_idle()
             transport = await talk(instance)
             instance.heard = "open Notepad"
+            instance._receive(live.Delegation("active"))
+            online = False
+            instance.heard = "open Calculator"
             instance._receive(live.Delegation("unsent"))
             instance._barge("stop")
             assert not transport.relay.sending and instance.session is None
-            assert instance.view.issue is recovery.BARGE_OFFLINE and instance.in_flight is None
+            assert set(stopped) == {"active", "pending"} and len(stopped) == 2
+            assert not instance.view.can_stop and instance.in_flight is None
             instance.retry_request()
-            assert [text for _, text in sent] == ["open Notepad", "stop"]
+            assert sent == [("pending", "find a forecast"), ("active", "open Notepad"), ("unsent", "open Calculator")]
     run(body())
 
 
