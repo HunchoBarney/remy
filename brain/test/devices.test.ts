@@ -725,14 +725,14 @@ test("KAR-353: only allowlisted connector slugs qualify as named sends", () => {
   for (const tool of [
     "GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD", "GMAIL_FORWARD_MESSAGE", "GMAIL_SEND_DRAFT",
     "OUTLOOK_SEND_EMAIL", "OUTLOOK_REPLY_EMAIL", "OUTLOOK_REPLY_ALL", "OUTLOOK_FORWARD_MESSAGE", "OUTLOOK_SEND_DRAFT",
-    "SLACK_SEND_MESSAGE", "SLACK_POST_MESSAGE", "SLACK_CHAT_POST_MESSAGE", "DISCORDBOT_CREATE_MESSAGE",
+    "SLACK_SEND_MESSAGE", "SLACK_CHAT_POST_MESSAGE", "DISCORDBOT_CREATE_MESSAGE",
     "GITHUB_CREATE_AN_ISSUE_COMMENT", "GITHUB_CREATE_A_COMMIT_COMMENT", "GITHUB_CREATE_A_REVIEW_COMMENT_FOR_A_PULL_REQUEST",
     "GOOGLEDRIVE_CREATE_COMMENT", "LINEAR_CREATE_LINEAR_COMMENT", "NOTION_CREATE_COMMENT",
   ]) assert.equal(remoteSendEffect(tool), true, tool);
   for (const tool of [
     "GITHUB_CREATE_REACTION_FOR_AN_ISSUE_COMMENT", "GITHUB_UPDATE_AN_ISSUE_COMMENT", "GITHUB_UPDATE_A_REVIEW_COMMENT_FOR_A_PULL_REQUEST",
     "SLACK_UPDATES_A_SLACK_MESSAGE", "DISCORDBOT_EDIT_MESSAGE", "GMAIL_CREATE_EMAIL_DRAFT",
-    "CONVEYOR_POST_FOLDER", "FIXTURE_SEND_MESSAGE", "GMAIL_SEND_EMAIL_V2",
+    "CONVEYOR_POST_FOLDER", "FIXTURE_SEND_MESSAGE", "GMAIL_SEND_EMAIL_V2", "SLACK_POST_MESSAGE",
     "FIXTURE_CREATE_LABEL_FOR_A_MESSAGE", "FIXTURE_CREATE_WEBHOOK_POST", "FIXTURE_CREATE_REACTION_COMMENT",
   ]) assert.equal(remoteSendEffect(tool), false, tool);
 });
@@ -889,11 +889,20 @@ for (const tool of ["GOOGLECALENDAR_PATCH_EVENT", "GOOGLECALENDAR_UPDATE_EVENT",
   }
 }
 
-for (const access of [{ visibility: "public" }, { private: false }, { private: true }]) {
-  test(`KAR-353: GitHub repository access ${JSON.stringify(access)} requires a tap`, async () => {
-    const tool = "GITHUB_UPDATE_A_REPOSITORY";
-    const toolkit = { slug: "github", name: "GitHub" };
-    const args = { owner: "fixture-owner", repo: "fixture-repo", ...access };
+for (const [tool, access] of [
+  ["GITHUB_UPDATE_A_REPOSITORY", { visibility: "public" }],
+  ["GITHUB_UPDATE_A_REPOSITORY", { private: false }],
+  ["GITHUB_UPDATE_A_REPOSITORY", { private: true }],
+  ["GOOGLECALENDAR_PATCH_EVENT", { guests_can_modify: false }],
+  ["GOOGLECALENDAR_PATCH_EVENT", { guests_can_invite_others: false }],
+  ["GOOGLECALENDAR_PATCH_EVENT", { guests_can_see_other_guests: false }],
+  ["GOOGLECALENDAR_PATCH_EVENT", { guestsCanModify: false }],
+] as const) {
+  test(`KAR-353: ${tool} access change ${JSON.stringify(access)} requires a tap`, async () => {
+    const calendar = tool === "GOOGLECALENDAR_PATCH_EVENT";
+    const toolkit = calendar ? { slug: "googlecalendar", name: "Google Calendar" } : { slug: "github", name: "GitHub" };
+    const args = calendar ? { calendar_id: "primary", event_id: "fixture-event", ...access }
+      : { owner: "fixture-owner", repo: "fixture-repo", ...access };
     const original = globalThis.fetch;
     const executed: unknown[] = [];
     globalThis.fetch = async (input, init) => {
@@ -902,8 +911,11 @@ for (const access of [{ visibility: "public" }, { private: false }, { private: t
       if (path.includes("/toolkits")) return Response.json({ items: [{ ...toolkit, connected_account: { id: "fixture-connection" } }] });
       if (path.endsWith(`/tools/${tool}`)) return Response.json({ toolkit });
       if (path.endsWith("/execute")) {
-        executed.push(JSON.parse(String(init?.body)));
-        return Response.json({ result_type: "completed", data: { id: "fixture-repo" } });
+        const body = JSON.parse(String(init?.body));
+        if (body.tool_slug === "GOOGLECALENDAR_LIST_CALENDARS") return Response.json({ result_type: "completed", data: { items: [] } });
+        assert.equal(body.tool_slug, tool);
+        executed.push(body);
+        return Response.json({ result_type: "completed", data: { id: "fixture-result" } });
       }
       assert.fail(`unexpected test fetch: ${path}`);
     };
@@ -913,14 +925,18 @@ for (const access of [{ visibility: "public" }, { private: false }, { private: t
       directory.callsTake = async () => ({ granted: 30 });
       const mac = await connect("github-mac", { device: MAC }, 1);
       mac.serializeAttachment({ ...mac.deserializeAttachment(), keyed: true });
-      await tell(mac, { type: "request", id: "repo", text: "Change repository access", via: "typed" });
+      await tell(mac, { type: "request", id: "repo", text: "Change access", via: "typed" });
       await settled();
       const cards = mac.sent.filter((message) => message.type === "confirm");
       assert.equal(cards.length, 1);
       const [card] = cards;
+      assert.deepEqual(executed, []);
       await tell(mac, { type: "confirm.answer", id: card.id, yes: true, source: "spoken", quiet: false, final: true });
       await settled();
       assert.equal(mac.sent.findLast((message) => message.type === "error")?.error, "tap_required");
+      await tell(mac, { type: "confirm.answer", id: card.id, yes: true, source: "spoken", quiet: true, final: true });
+      await settled();
+      assert.equal(mac.sent.filter((message) => message.type === "error" && message.error === "tap_required").length, 2);
       assert.deepEqual(executed, []);
       await tell(mac, { type: "confirm.answer", id: card.id, yes: true, source: "tap" });
       await settled();

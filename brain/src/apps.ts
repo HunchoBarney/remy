@@ -8,7 +8,7 @@
  */
 
 import { safeSchema, stripReserved } from "./untrusted.ts";
-import { tapEffect } from "./remote-approval.ts";
+import { PERSONAL_CALENDAR, tapEffect } from "./remote-approval.ts";
 
 /** A toolkit in Composio's catalog. */
 export interface App { slug: string; name: string }
@@ -238,7 +238,6 @@ const GRAPHQL = /_(MUTATION|GRAPHQL)(_|$)/;
  * tool elsewhere may change things or fetch a URL (JARA-139-13).
  */
 const READ_APPS = new Set(["GMAIL", "GOOGLECALENDAR", "SLACK", "NOTION", "LINEAR", "GITHUB", "GOOGLEDRIVE", "TODOIST", "SPOTIFY", "OUTLOOK", "ASANA", "GOOGLETASKS"]);
-const PERSONAL_CALENDAR = /^(GOOGLECALENDAR_(CREATE_EVENT|PATCH_EVENT)|OUTLOOK_(CALENDAR_CREATE_EVENT|UPDATE_CALENDAR_EVENT))$/;
 const PERSONAL_TASK_CREATE = /^(GOOGLETASKS_INSERT_TASK|TODOIST_CREATE_TASK|ASANA_CREATE(?:_A)?_TASK)$/;
 const TASK_DESTINATION = /^(?:(?:project|section|workspace|team|task_?list|list|(?:task_?)?parent)(?:s|_?(?:ids?|gids?))?|memberships?)$/i;
 const REACHES_OTHERS = /attendees?|participants?|guests?|invitees?|recipients?|followers?|collaborators?|assignees?|send_?updates|send_?notifications/i;

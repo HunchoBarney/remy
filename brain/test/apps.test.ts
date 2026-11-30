@@ -79,6 +79,16 @@ test("KAR-353: named task destinations ask, but the default inbox and list don't
   assert.equal(asksFirst("GOOGLETASKS_INSERT_TASK", { tasklist_id: "@default", title: "Personal task" }), false);
 });
 
+test("KAR-353: calendar access fields ask even when a permission is false or cleared", () => {
+  for (const arguments_ of [
+    { guests_can_modify: false }, { guestsCanInviteOthers: false }, { guestsCanSeeOtherGuests: true },
+    { visibility: "private" }, { transparency: "transparent" },
+    { event: { guestPermissions: false } }, { calendarAcl: null }, { accessControl: [] },
+  ]) assert.equal(asksFirst("GOOGLECALENDAR_PATCH_EVENT", arguments_), true, JSON.stringify(arguments_));
+  assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT", { hideAttendees: false }), true);
+  assert.equal(asksFirst("GOOGLECALENDAR_CREATE_EVENT", { summary: "Personal lunch" }), false);
+});
+
 test("KAR-353: existing task writes ask even without a project in the arguments", () => {
   for (const tool of ["TODOIST_UPDATE_TASK", "TODOIST_CLOSE_TASK_V1", "TODOIST_REOPEN_TASK2", "ASANA_UPDATE_A_TASK", "GOOGLETASKS_PATCH_TASK"]) {
     assert.equal(asksFirst(tool, { task_id: "task" }), true, tool);

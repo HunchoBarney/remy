@@ -119,6 +119,8 @@ export function cloudLabel(name: string): "pay" | "send" | "delete" | "other" {
 const TAP_EFFECT = /(^|_)(PAY|BUY|PURCHASE|ACCOUNT|SECURITY|AUTH|PASSWORD|PASSKEY|PERMISSIONS?|ACCESS_TOKEN|API_KEY|MEMBERS?|ROLES?|INVITE|SHARE|SHARING|SHARED_LINK|PUBLIC_LINK|TRANSFER|DELETE|CANCEL|CANCELLED|CANCELED|TRASH|REMOVE|REVOKE|GRANT|ERASE|DESTROY|PURGE|WIPE|EMPTY|UNINSTALL|DEACTIVATE|DISABLE|TERMINATE|BAN|KICK|TOKEN|OAUTH|SECRET|COLLABORATORS?|COLLABORATIONS?|OWNER|ADMIN|VISIBILITY|WEBHOOK|DEPLOY_KEY|SSH_KEY|GPG_KEY|DELEGATES?|FORWARDING|FILTERS?)(_|$)/i;
 const TAP_FIELD = /^(account_status|security|password|passkey|api_key|access_token|permissions?|permission_overwrites|permission_type|permission_role|roles?|role_ids?|assigned_roles|members?|collaborators?|visibility|privacy|access_level|shared_with|share_link|shared_link|shared_link_access|sharing_link|link_access|link_scope|sharing_scope|cancel|canceled|cancelled|delete|deleted)$/i;
 const ACCESS_TOGGLE = /^(share|public|is_public|is_private|public_link|public_access|anyone_with_link|allow_file_discovery|writers_can_share)$/i;
+export const PERSONAL_CALENDAR = /^(GOOGLECALENDAR_(CREATE_EVENT|PATCH_EVENT)|OUTLOOK_(CALENDAR_CREATE_EVENT|UPDATE_CALENDAR_EVENT))$/i;
+const CALENDAR_ACCESS_FIELD = /^guests?_can(?:_|$)|(?:^|_)(?:acls?|access_control|permissions?|visibility|transparency|sensitivity|hide_attendees|allow_new_time_proposals)(?:_|$)/i;
 const OUTLOOK_EVENT_EDIT = /^OUTLOOK(?=.*_(?:PATCH|UPDATE)(?:_|$))(?=.*_EVENT(?:_|$))_/i;
 const GITHUB_REPO_WRITE = /^GITHUB(?=.*_(?:CREATE|UPDATE|PATCH|EDIT)(?:_|$))(?=.*_REPO(?:SITORY)?(?:_|$))_/i;
 const CREATE_SHARING_LINK = /^(?:ONE_DRIVE|EGNYTE)_CREATE_LINK$/i;
@@ -126,7 +128,7 @@ const EFFECT_FIELD = /^(action|effect|operation|state|state_id|status|status_id|
 const NAMED_SENDS = new Set([
   "GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD", "GMAIL_FORWARD_MESSAGE", "GMAIL_SEND_DRAFT",
   "OUTLOOK_SEND_EMAIL", "OUTLOOK_REPLY_EMAIL", "OUTLOOK_REPLY_ALL", "OUTLOOK_FORWARD_MESSAGE", "OUTLOOK_SEND_DRAFT",
-  "SLACK_SEND_MESSAGE", "SLACK_POST_MESSAGE", "SLACK_CHAT_POST_MESSAGE", "DISCORDBOT_CREATE_MESSAGE",
+  "SLACK_SEND_MESSAGE", "SLACK_CHAT_POST_MESSAGE", "DISCORDBOT_CREATE_MESSAGE",
   "GITHUB_CREATE_AN_ISSUE_COMMENT", "GITHUB_CREATE_A_COMMIT_COMMENT", "GITHUB_CREATE_A_REVIEW_COMMENT_FOR_A_PULL_REQUEST",
   "GOOGLEDRIVE_CREATE_COMMENT", "LINEAR_CREATE_LINEAR_COMMENT", "NOTION_CREATE_COMMENT",
 ]);
@@ -136,6 +138,7 @@ export function tapEffect(tool: string, args: Record<string, unknown>): boolean 
   const name = slug(tool);
   if (protectedEffect(name) || MONEY_TOOLKIT.test(name) || CLOUD_TOOLKIT.test(name) || CREATE_SHARING_LINK.test(name)) return true;
   const replacesGuests = /^GOOGLECALENDAR_(PATCH|UPDATE)_EVENT$/i.test(name) || OUTLOOK_EVENT_EDIT.test(name);
+  const calendarWrite = replacesGuests || PERSONAL_CALENDAR.test(name);
   const repoWrite = GITHUB_REPO_WRITE.test(name);
   const nested = [args];
   while (nested.length) {
@@ -143,6 +146,7 @@ export function tapEffect(tool: string, args: Record<string, unknown>): boolean 
     for (const [key, value] of Object.entries(fields)) {
       const field = slug(key);
       if (fields === args && name === "DISCORDBOT_CREATE_MESSAGE" && field.toLowerCase() === "allowed_mentions") continue;
+      if (calendarWrite && value !== undefined && CALENDAR_ACCESS_FIELD.test(field)) return true;
       if ((repoWrite && /^private$/i.test(field)) || (value === null && /^shared_link$/i.test(field))) return true;
       if (value == null) continue;
       if (ACCESS_TOGGLE.test(field)) return true;
