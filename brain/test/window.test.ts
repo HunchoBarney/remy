@@ -2424,6 +2424,35 @@ test("a paid home's reply doesn't wait for jarvis-keys' Live minutes", async () 
   assert.ok(sent.some((message) => message.type === "usage.notice"), "the notice still follows once Live answers");
 });
 
+test("the landing handoff classifier does not change the existing model speed tiers", async () => {
+  const requests: { model: string; service_tier: string }[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    requests.push(await request.json());
+    return Response.json({
+      id: "r" + requests.length, object: "response", status: "completed",
+      output: [{ type: "message", id: "m", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: "Answered.", annotations: [] }] }],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
+    });
+  } };
+  const shared = directory();
+  shared.spend.setPlan(PAID_PRO, "pro");
+  const { sent, say, ws } = home({ KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t", MODEL: "gpt-test", LIGHT_MODEL: "light-test", SERVICE_TIER: "ultrafast", DIRECTORY: shared });
+  ws.serializeAttachment({ home: PAID_PRO });
+  await say({ type: "hello", device: "mac", tools: [] });
+  const ask = (id: string, text: string) => say({ type: "request", id, text, via: "voice" });
+  await ask("foreground", "What day is it?");
+  await ask("agents", "What is an AI agent?");
+  await ask("background", "What runs in the background?");
+  await ask("delegate", "Have an agent check the calendar");
+  shared.spend.charge(PAID_PRO, PLANS.pro.monthCents);
+  await ask("landing", "What is an AI agent?");
+  assert.deepEqual(requests.map(({ model, service_tier }) => [model, service_tier]), [
+    ["gpt-test", "ultrafast"], ["gpt-test", "default"], ["gpt-test", "default"], ["gpt-test", "default"], ["light-test", "default"],
+  ]);
+  assert.equal(sent.find((message) => message.type === "reply" && message.id === "landing")?.state, "done");
+});
+
 test("once a paid home's budget is used its calls run on the light model at Standard: answers and single steps run, the step that makes a big job and a handoff are refused", async () => {
   const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
   const task = (n: number) => ({ type: "function_call", id: `fc${n}`, call_id: `c${n}`, name: "add_task", arguments: JSON.stringify({ title: `Task ${n}` }), status: "completed" });

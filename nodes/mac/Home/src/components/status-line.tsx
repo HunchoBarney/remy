@@ -53,6 +53,7 @@ export function StatusMark() {
 }
 
 export function StatusLine({ onApps }: { onApps: () => void }) {
+  const client = useClient()
   const { voice, paused, apps } = useRemyState()
   const state = useCharacterState()
   const connected = apps
@@ -84,7 +85,9 @@ export function StatusLine({ onApps }: { onApps: () => void }) {
                   <AppLogo src={a.logo} name={a.name} className="size-4 rounded" />
                   <span className="min-w-0 flex-1 truncate text-[12.5px]">{a.name}</span>
                   <StatusDot color={a.status === "connected" ? "green" : "yellow"} />
-                  <span className="text-[11px] text-muted-foreground">{a.status === "connected" ? "OK" : "Sign in again"}</span>
+                  {a.status === "connected"
+                    ? <span className="text-[11px] text-muted-foreground">OK</span>
+                    : <Button size="xs" variant="pill" className="h-6 rounded-full px-2.5" onClick={() => client.send({ type: "apps.connect", slug: a.slug }, `connect-${a.slug}`)}>Reconnect</Button>}
                 </li>
               ))}
             </ul>

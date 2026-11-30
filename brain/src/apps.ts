@@ -14,7 +14,7 @@ export interface App { slug: string; name: string }
 export type Connection = { app: App; url: string } | { refused: string; reason: "unknown" | "ambiguous" | "no_auth" | "no_managed_auth"; name?: string };
 
 /** One of the home's connected apps, as the Home window lists it. */
-export interface AppStatus extends App { logo?: string; status: "connected" | "needs_auth" | "error"; error?: string }
+export interface AppStatus extends App { logo?: string; status: "connected" | "needs_auth" | "error"; error?: string; account?: string }
 
 /** One app tool call, as the model asked for it. */
 export interface AppAction { tool: string; arguments: Record<string, unknown> }
@@ -71,7 +71,7 @@ export interface Apps {
 }
 
 type AccountRoute = { app: string; id: string };
-type ConnectedRow = { id?: string; user_id?: string; toolkit?: { slug?: string }; status?: string; status_reason?: string | null; is_disabled?: boolean };
+type ConnectedRow = { id?: string; user_id?: string; toolkit?: { slug?: string }; status?: string; status_reason?: string | null; is_disabled?: boolean; state?: { val?: { displayName?: unknown } } };
 
 const API = "https://backend.composio.dev/api/v3.1";
 
@@ -287,6 +287,14 @@ export function question(action: AppAction, app: App): string {
 
 export interface SessionStore { get(): Promise<string | undefined>; put(id: string | undefined): Promise<void> }
 
+/** A connected account's display name, only when it reads as a person's name, email or handle: never an id, a URL or anything long. */
+export const accountLabel = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const label = value.trim();
+  if (!label || label.length > 64 || /[\p{Cc}\p{Cf}]/u.test(label) || /^(?:ca_|ac_|[0-9a-f-]{16,}$)|:\/\//i.test(label)) return undefined;
+  return label;
+};
+
 export class ComposioApps implements Apps {
   private readonly accountSessions = new Map<string, Promise<string>>();
 
@@ -447,12 +455,14 @@ export class ComposioApps implements Apps {
     const items = await this.accountRows();
     const rank = { connected: 2, needs_auth: 1, error: 0 } as const;
     const best = new Map<string, { status: AppStatus["status"]; error?: string }>();
+    const names = new Map<string, (string | undefined)[]>();
     for (const item of items) {
       const slug = item.toolkit?.slug;
       if (!slug) continue;
       const status: AppStatus["status"] = item.status === "ACTIVE" && !item.is_disabled ? "connected" : item.status === "FAILED" ? "error" : "needs_auth";
       const seen = best.get(slug);
       if (!seen || rank[status] > rank[seen.status]) best.set(slug, { status, ...(status === "error" && item.status_reason ? { error: item.status_reason } : {}) });
+      if (status === "connected") (names.get(slug) ?? names.set(slug, []).get(slug)!).push(accountLabel(item.state?.val?.displayName));
     }
     if (!best.size) return [];
     const { items: kits = [] } = await this.call<{ items?: { slug: string; name: string; logo?: string; meta?: { logo?: string } }[] }>(
@@ -460,7 +470,8 @@ export class ComposioApps implements Apps {
     return [...best].map(([slug, state]) => {
       const kit = kits.find((item) => item.slug === slug);
       const logo = kit?.logo ?? kit?.meta?.logo;
-      return { slug, name: kit?.name ?? slug, ...(logo ? { logo } : {}), ...state };
+      const [account, ...more] = names.get(slug) ?? [];
+      return { slug, name: kit?.name ?? slug, ...(logo ? { logo } : {}), ...state, ...(account && !more.length && state.status === "connected" ? { account } : {}) };
     });
   }
 
