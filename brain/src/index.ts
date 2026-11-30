@@ -10,7 +10,7 @@ import { Quick } from "./quick.ts";
 import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { type Catchup, catchup } from "./catchup.ts";
-import { type Errand, type ErrandTask, errand, taskNote } from "./errand.ts";
+import { type Errand, type ErrandTask, errand, taskNote, taskRequest } from "./errand.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
 import { cloudLabel, pays, remoteConfirm, remoteYes, remoteYesHome, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
@@ -944,7 +944,8 @@ export class Home extends DurableObject<Env> {
   private deletions = 0;
   /** Opened catch-ups by suggestion id, kept in memory only: they quote Slack messages, which never go to storage. */
   private catchups = new Map<string, { at: number; value: Catchup }>();
-  private errands = new Map<string, { at: number; value: Errand }>();
+  /** Errand lookups still running, by task, so opening a task twice at once costs one lookup. */
+  private errandsLooking = new Map<string, Promise<Errand>>();
   /** The last read of the Gmail inbox, until a bulk change or an undo makes it stale. */
   private inboxScan?: { at: number; scope: InboxScope; scan: Scan };
   /** The paid-service calls this home holds from the Directory for today (`metered`). */
@@ -1291,7 +1292,7 @@ export class Home extends DurableObject<Env> {
     await (await this.apps(home, false))?.disconnectAll();
     this.memory = undefined;
     this.catchups.clear();
-    this.errands.clear();
+    this.errandsLooking.clear();
     while (this.memoryWrites.size) await Promise.allSettled([...this.memoryWrites]);
     if (this.env.SUPERMEMORY_API_KEY) await new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.deferMemory(work)).erase();
     await this.ctx.storage.deleteAlarm();
@@ -1795,6 +1796,12 @@ export class Home extends DurableObject<Env> {
         }));
         break;
     }
+  }
+
+  /** A task's lookup while it's fresh: kept in storage for ERRAND_KEEP_MS, so a restart doesn't pay for it again. */
+  private async errandFor(key: string): Promise<Errand | undefined> {
+    const found = (await this.ctx.storage.get<Record<string, Errand>>("errands"))?.[key];
+    return found && Date.now() - found.checked_at < ERRAND_KEEP_MS ? found : undefined;
   }
 
   /** The Home window's requests: the chat transcript, connected apps, the feed, confirms, the Memory page, the calendar and tasks. */
@@ -2326,22 +2333,30 @@ export class Home extends DurableObject<Env> {
         const task = windowTask(message.task);
         if (!task) return send({ type: "error", id: message.id, error: "That task has gone." });
         if (this.env.WEB_SEARCH_SOURCES !== "on") return send({ type: "error", id: message.id, error: "Remy can't look this up yet." });
-        for (const [key, { at }] of this.errands) if (Date.now() - at >= ERRAND_KEEP_MS) this.errands.delete(key);
-        const kept = this.errands.get(task.key);
-        if (kept) return send({ type: "errand", id: message.id, task: task.id, ...kept.value });
-        const { install, macPlace, ipPlace, locationTimeZone } = attached(ws);
-        const place = requestLocation(macPlace, ipPlace, macPlace || ipPlace ? undefined : await this.ctx.storage.get<Place>("placeSet"), locationTimeZone);
-        const value = await errand(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, task, Date.now(), timeZone, place);
-        this.errands.set(task.key, { at: value.checked_at, value });
-        return send({ type: "errand", id: message.id, task: task.id, ...value });
+        const kept = await this.errandFor(task.key);
+        if (kept) return send({ type: "errand", id: message.id, task: task.id, ...kept });
+        let looking = this.errandsLooking.get(task.key);
+        if (!looking) {
+          const { install, macPlace, ipPlace, locationTimeZone } = attached(ws);
+          looking = (async () => {
+            const place = requestLocation(macPlace, ipPlace, macPlace || ipPlace ? undefined : await this.ctx.storage.get<Place>("placeSet"), locationTimeZone);
+            const value = await errand(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, task, Date.now(), timeZone, place);
+            const kept = await this.ctx.storage.get<Record<string, Errand>>("errands") ?? {};
+            for (const [key, one] of Object.entries(kept)) if (Date.now() - one.checked_at >= ERRAND_KEEP_MS) delete kept[key];
+            await this.ctx.storage.put("errands", { ...kept, [task.key]: value });
+            return value;
+          })().finally(() => this.errandsLooking.delete(task.key));
+          this.errandsLooking.set(task.key, looking);
+        }
+        return send({ type: "errand", id: message.id, task: task.id, ...(await looking) });
       }
       case "task.help": {
         const task = windowTask(message.task);
         if (!task) return send({ type: "error", id: message.id, error: "That task has gone." });
-        const found = this.errands.get(task.key)?.value;
-        if (message.step === true && !found?.next) return send({ type: "error", id: message.id, error: "Open the task again so Remy can look it up." });
-        return void await this.answer(ws, message.id, message.step === true ? "Do the next step on this task." : "Help me with this task.", [], "typed",
-          undefined, "", false, undefined, undefined, undefined, taskNote(task, timeZone, found));
+        const found = await this.errandFor(task.key);
+        const request = taskRequest(message.step === true, found);
+        if (!request) return send({ type: "error", id: message.id, error: "That lookup has expired. Open the task again." });
+        return void await this.answer(ws, message.id, request, [], "typed", undefined, "", false, undefined, undefined, undefined, taskNote(task, timeZone, found));
       }
       case "suggestion.feedback":
         this.suggestions.feedback(String(message.suggestion ?? ""), message.less ?? null);

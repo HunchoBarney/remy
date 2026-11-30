@@ -41,6 +41,13 @@ export function page(url: unknown): string | undefined {
  * (`web_search_call.action.sources`, which the gateway returns only once it allows that include). Pass only this run's new items.
  */
 export function sourcesOf(items: AgentInputItem[], checkedAt: number): Source[] {
+  const { cited, searched } = pagesOf(items);
+  const urls = cited.length ? cited : searched;
+  return urls.slice(0, MAX_SOURCES).map((url) => ({ url, site: site(url), checked_at: checkedAt }));
+}
+
+/** Every https page a run's reply cited and every page its web searches read, each list without repeats. */
+export function pagesOf(items: AgentInputItem[]): { cited: string[]; searched: string[] } {
   const cited: unknown[] = [];
   const searched: unknown[] = [];
   for (const item of items as any[]) {
@@ -54,7 +61,5 @@ export function sourcesOf(items: AgentInputItem[], checkedAt: number): Source[] 
     if (call?.type === "web_search_call" && Array.isArray(call.action?.sources)) for (const found of call.action.sources) searched.push(found?.url);
   }
   const pages = (urls: unknown[]) => [...new Set(urls.map(page).filter((url): url is string => Boolean(url)))];
-  const citedPages = pages(cited);
-  const urls = citedPages.length ? citedPages : pages(searched);
-  return urls.slice(0, MAX_SOURCES).map((url) => ({ url, site: site(url), checked_at: checkedAt }));
+  return { cited: pages(cited), searched: pages(searched) };
 }

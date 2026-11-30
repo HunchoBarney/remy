@@ -255,7 +255,7 @@ final class HomeLink {
             return
         }
         if Self.toBrain.contains(type) || (brainSpeaks && type == "confirm.answer") {
-            if type == "feed.act" || type == "confirm.answer" { typed.insert(id) }
+            if type == "feed.act" || type == "confirm.answer" || type == "task.help" { typed.insert(id) }
             var message = message
             if type == "confirm.answer" {
                 message["action"] = nil

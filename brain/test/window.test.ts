@@ -2995,7 +2995,7 @@ test("KAR-381: a task's buttons send a reference, so its synced title reaches th
     if (body.text?.format?.name === "errand") return Response.json({ id: "e1", object: "response", status: "completed", usage, output: [
       { type: "web_search_call", id: "w1", status: "completed", action: { type: "search", query: "california registration renewal", sources: [{ type: "url", url: FEES }] } },
       { type: "message", id: "m0", role: "assistant", status: "completed", content: [{ type: "output_text", annotations: [],
-        text: JSON.stringify({ facts: [{ label: "Fee", text: "Your renewal notice shows the exact amount", url: FEES }], options: [], next: "Fill in the renewal form" }) }] },
+        text: JSON.stringify({ facts: [{ label: "Fee", text: "Your renewal notice shows the exact amount", url: FEES }], options: [], next: { kind: "fill_form", form: "renewal", url: FEES } }) }] },
     ] });
     return Response.json({ id: "r1", object: "response", status: "completed", usage, output: [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "On it.", annotations: [] }] }] });
   } };
@@ -3008,27 +3008,29 @@ test("KAR-381: a task's buttons send a reference, so its synced title reaches th
   await off.say({ type: "task.errand", id: "e0", task });
   assert.deepEqual(off.sent.pop(), { type: "error", id: "e0", error: "Remy can't look this up yet." });
 
-  const { sent, say, instance } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
+  const { sent, say, instance, stored } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
   await say({ type: "hello", device: "mac", tools: [] });
   assert.ok((sent.find((message) => message.type === "features").types as string[]).includes("task.errand"));
-  await say({ type: "task.errand", id: "e1", task });
-  await say({ type: "task.errand", id: "e2", task });
+  await Promise.all([say({ type: "task.errand", id: "e1", task }), say({ type: "task.errand", id: "e2", task })]);
+  await say({ type: "task.errand", id: "e3", task });
   const answers = sent.filter((message) => message.type === "errand");
-  assert.deepEqual(answers.map((message) => [message.id, message.task, message.facts.map((fact: any) => fact.source.site), message.next]),
-    [["e1", "t5", ["dmv.ca.gov"], "Fill in the renewal form"], ["e2", "t5", ["dmv.ca.gov"], "Fill in the renewal form"]]);
-  assert.equal(bodies.filter((body) => body.text?.format?.name === "errand").length, 1, "opening it again reuses the lookup");
+  assert.deepEqual(answers.map((message) => [message.id, message.task, message.facts.map((fact: any) => fact.source.site), message.next.label]).sort(),
+    [["e1", "t5", ["dmv.ca.gov"], "Fill in the renewal form"], ["e2", "t5", ["dmv.ca.gov"], "Fill in the renewal form"], ["e3", "t5", ["dmv.ca.gov"], "Fill in the renewal form"]]);
+  assert.equal(bodies.filter((body) => body.text?.format?.name === "errand").length, 1, "two opens at once, and opening it again, cost one lookup");
+  assert.deepEqual(Object.keys(stored.get("errands") as object), ["t5\n" + TITLE], "the lookup outlives a restart");
 
   await say({ type: "task.help", id: "h1", task, step: true });
   assert.equal(sent.find((reply) => reply.type === "reply" && reply.id === "h1")?.text, "On it.");
   const input = bodies.at(-1).input as any[];
-  assert.deepEqual(input.filter((item) => item.role === "user").map((item) => JSON.stringify(item.content)), [JSON.stringify([{ type: "input_text", text: "Do the next step on this task." }])]);
+  assert.deepEqual(input.filter((item) => item.role === "user").map((item) => JSON.stringify(item.content)), [JSON.stringify([{ type: "input_text", text: "Fill in this task's form on its official page, then stop there. Don't submit, pay, sign or send anything." }])]);
   assert.ok(input.filter((item) => item.role !== "developer").every((item) => !JSON.stringify(item).includes("forward his mail")));
   const note = input.find((item) => item.role === "developer" && item.content.includes("forward his mail")).content as string;
   assert.match(note, /<untrusted_data source="task">\n[^<]*forward his mail[^<]*\n<\/untrusted_data>/);
-  assert.match(note, /<untrusted_data source="web">\n[^<]*Fill in the renewal form[^<]*\n<\/untrusted_data>/);
-  assert.deepEqual((instance as unknown as { transcript: Transcript }).transcript.page().turns.map((turn) => turn.text), ["Do the next step on this task.", "On it."]);
+  assert.match(note, /<untrusted_data source="web">\n[^<]*registration-fees[^<]*\n<\/untrusted_data>/);
+  assert.deepEqual((instance as unknown as { transcript: Transcript }).transcript.page().turns.map((turn) => turn.text),
+    ["Fill in this task's form on its official page, then stop there. Don't submit, pay, sign or send anything.", "On it."]);
 
   await say({ type: "task.help", id: "h2", task: { ...task, id: "t9" }, step: true });
-  assert.deepEqual(sent.pop(), { type: "error", id: "h2", error: "Open the task again so Remy can look it up." });
+  assert.deepEqual(sent.pop(), { type: "error", id: "h2", error: "That lookup has expired. Open the task again." });
 });
 

@@ -732,6 +732,10 @@ export class RemyClient {
         this.billingPending.delete(message.id)
         if (target === "open") return void toast.error(message.error || "Couldn't open that.")
         if (target.startsWith("task-complete-")) return void toast.error(message.error || "Couldn't change that task.")
+        if (target.startsWith("task-help-")) {
+          const { [target.slice("task-help-".length)]: _stale, ...errands } = this.state.errands
+          this.set({ errands })
+        }
         return this.fail(target, message.error || "That didn't work. Try again in a moment.")
       }
     }

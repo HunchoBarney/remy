@@ -253,15 +253,20 @@ function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View
   const subtasks = task.subtasks ?? []
   const ref: TaskRef = { id: task.id, title: task.title, notes: task.notes, due: task.due, due_all_day: task.due_all_day }
   const target = `errand-${task.id}`
+  const helping = `task-help-${task.id}`
   const looks = !task.done && features.includes("task.errand")
-  const found = looks ? errands[task.id] : undefined
+  const kept = looks ? errands[task.id] : undefined
+  const found = kept && now - kept.checked_at < ERRAND_KEEP ? kept : undefined
   const answered = Boolean(found && (found.facts.length || found.options.length))
   const lookUp = () => client.send({ type: "task.errand", task: ref }, target)
   const [started, setStarted] = useState(false)
   useEffect(() => {
     if (looks && !found) lookUp()
-  }, [task.id, looks])
-  const next = answered ? found?.next : undefined
+  }, [task.id, looks, Boolean(found)])
+  useEffect(() => {
+    if (errors[helping]) setStarted(false)
+  }, [errors[helping]])
+  const next = answered ? found?.next?.label : undefined
   const more = Boolean(task.notes || subtasks.length || task.source)
   return (
     <DetailCard
@@ -273,7 +278,7 @@ function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View
       title={<span className={cn(task.done && "text-muted-foreground line-through decoration-faint")}>{task.title}</span>}
       footer={
         <>
-          {next && <Button size="sm" className="rounded-full px-3.5" disabled={started} onClick={() => { client.send({ type: "task.help", task: ref, step: true }); setStarted(true) }}>{started ? "On it" : next}</Button>}
+          {next && <Button size="sm" className="rounded-full px-3.5" disabled={started} onClick={() => { client.send({ type: "task.help", task: ref, step: true }, helping); setStarted(true) }}>{started ? "On it" : next}</Button>}
           <Button size="sm" variant={next ? "outline" : "default"} className="rounded-full px-3.5" onClick={() => { client.completeTask(task.id, !task.done); if (!task.done) close() }}><Check /> {task.done ? "Mark not done" : "Complete"}</Button>
           {!task.done && features.includes("task.help") && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => { client.send({ type: "task.help", task: ref }); close(); go("chat") }}>Ask Remy about this</Button>}
           {task.url && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => client.send({ type: "open", target: task.url! })}>Open in {app} <ArrowUpRight /></Button>}
@@ -293,6 +298,7 @@ function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View
         )
       }
     >
+      {errors[helping] && <div className="mb-4"><InlineError message={errors[helping]} onDismiss={() => client.clearError(helping)} /></div>}
       {looks && !found && (
         <div className={cn(more && "mb-5")}>
           {errors[target] ? <InlineError message={errors[target]} onRetry={lookUp} /> : <TextShimmer as="p" duration={1.6} className="text-body">Looking this up…</TextShimmer>}
@@ -319,6 +325,9 @@ function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View
   )
 }
 
+/** The brain keeps a lookup this long; after it, opening the task looks again. */
+const ERRAND_KEEP = 12 * 60 * 60 * 1000
+
 /** What one lookup found for an errand, in place: each fact beside the page that states it, or at most three options to open. */
 function ErrandAnswer({ found, started, className }: { found: Errand; started: boolean; className?: string }) {
   const client = useClient()
@@ -344,7 +353,8 @@ function ErrandAnswer({ found, started, className }: { found: Errand; started: b
             <li key={option.source.url + option.name} className="flex items-center gap-3 py-2.5 first:pt-0">
               <div className="min-w-0 flex-1">
                 <p className="truncate text-body font-medium" title={option.name}>{option.name}</p>
-                <SourceChips sources={[option.source]} checked={false} className="mt-1" />
+                {option.why && <p className="text-small text-muted-foreground text-pretty">{option.why}</p>}
+                <SourceChips sources={[option.source]} checked={false} className="mt-1.5" />
               </div>
               <span className="shrink-0 text-body tabular">{option.price}</span>
               <Button size="sm" variant="outline" className="shrink-0 rounded-full px-3" onClick={() => client.send({ type: "open", target: option.source.url })}>Open <ArrowUpRight /></Button>

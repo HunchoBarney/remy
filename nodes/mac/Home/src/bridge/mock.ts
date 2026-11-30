@@ -688,27 +688,26 @@ export class MockBrain implements Bridge {
       case "task.errand": {
         const checked = clock() - 2 * MIN_
         const dmv = (path: string) => ({ url: "https://www.dmv.ca.gov/portal/vehicle-registration/" + path, site: "dmv.ca.gov", checked_at: checked })
-        if (message.task.id === "t5") return this.emit({ type: "errand", id: message.id, task: "t5", checked_at: checked, next: "Fill in the renewal form", options: [], facts: [
+        if (message.task.id === "t5") return this.emit({ type: "errand", id: message.id, task: "t5", checked_at: checked, next: { kind: "fill_form", label: "Fill in the renewal form", url: "https://www.dmv.ca.gov/portal/vehicle-registration/vehicle-registration-renewal/" }, options: [], facts: [
           { label: "Fee", text: "Set by your car's value and county; your renewal notice shows the exact amount", source: dmv("registration-fees/") },
           { label: "What you need", text: "Plate number, last 5 digits of the VIN, insurance, and a smog check on file if due", source: dmv("vehicle-registration-renewal/") },
           { label: "Deadline", text: "No grace period: 1 to 10 days late adds $20 plus 10% of the vehicle license fee", source: dmv("registration-fees/penalties/") },
           { label: "Where", text: "Online at dmv.ca.gov, or pay cash at a DMV kiosk", source: dmv("vehicle-registration-renewal/") },
         ] }, 1400)
-        if (message.task.id === "t12") return this.emit({ type: "errand", id: message.id, task: "t12", checked_at: checked, next: "Save these to a note", facts: [], options: [
-          { name: "FlexiSpot E7 Pro", price: "$369.99", source: { url: "https://www.flexispot.com/category/best-e7-family-standing-desks", site: "flexispot.com", checked_at: checked } },
-          { name: "IKEA MITTZON, 47¼ × 23⅝ in", price: "$499.99", source: { url: "https://www.ikea.com/us/en/p/mittzon-desk-sit-stand-electric-white-s19526130/", site: "ikea.com", checked_at: checked } },
-          { name: "FlexiSpot E7 Plus", price: "$499.99", source: { url: "https://www.flexispot.com/", site: "flexispot.com", checked_at: checked } },
+        if (message.task.id === "t12") return this.emit({ type: "errand", id: message.id, task: "t12", checked_at: checked, next: { kind: "save_note", label: "Save these to a note" }, facts: [], options: [
+          { name: "IKEA MITTZON, 47¼ × 23⅝ in", price: "$499.99", why: "Electric, with dual motors", source: { url: "https://www.ikea.com/us/en/p/mittzon-desk-sit-stand-electric-white-s19526130/", site: "ikea.com", checked_at: checked } },
+          { name: "IKEA RELATERA, 46⅛ × 23⅝ in", price: "$169.99", why: "Cheapest; you raise it with a crank", source: { url: "https://www.ikea.com/us/en/p/relatera-desk-sit-stand-white-s99552865/", site: "ikea.com", checked_at: checked } },
         ] }, 1400)
         return this.emit({ type: "errand", id: message.id, task: message.task.id, facts: [], options: [], checked_at: clock() }, 600)
       }
       case "task.help": {
         const step = message.step === true
         const now = clock()
-        this.emit({ type: "turn", turn: { id: message.id, conversation: "c-live", at: now, who: "you", via: "typed", text: step ? "Do the next step on this task." : "Help me with this task." } }, 60)
+        this.emit({ type: "turn", turn: { id: message.id, conversation: "c-live", at: now, who: "you", via: "typed", text: !step ? "Help me with this task." : message.task.id === "t12" ? "Save what you looked up for this task to a new note." : "Fill in this task's form on its official page, then stop there. Don't submit, pay, sign or send anything." } }, 60)
         this.emit({ type: "voice", state: "thinking" }, 80)
         const text = message.task.id === "t5"
           ? step ? "Opening the renewal on dmv.ca.gov now. I'll fill in your plate and VIN, then stop at payment for you." : "Your car registration expired yesterday, and California has no grace period. Want me to fill in the renewal form on dmv.ca.gov? Paying stays with you."
-          : message.task.id === "t12" && step ? "Saving the three desks to a note now: the FlexiSpot E7 Pro at $369.99, the IKEA MITTZON at $499.99 and the FlexiSpot E7 Plus at $499.99." : "What would help most with it?"
+          : message.task.id === "t12" && step ? "Saving both desks to a note now: the electric IKEA MITTZON at $499.99 and the hand-crank IKEA RELATERA at $169.99." : "What would help most with it?"
         this.emit({ type: "turn", turn: { id: message.id + ":remy", conversation: "c-live", at: now + 1500, who: "remy", text } }, 1500)
         return this.emit({ type: "voice", state: "standby" }, 1520)
       }
@@ -1089,7 +1088,7 @@ export class MockBrain implements Bridge {
     const activity = `a-desk-${clock()}`
     this.updateRun("run-desk", { state: "done", step: "Saved to Notes", progress: 1, stage: { n: deskSteps.length, of: deskSteps.length }, changes: [{ app: "Notes", text: "Created “Standing desks under $600” with 3 picks", activity }, { app: "Safari", text: "Opened 4 tabs: Wirecutter, Uplift, Fully, Flexispot" }] })
     this.addActivity({ id: activity, at: clock(), app: "Notes", text: "Saved “Standing desks under $600” with 3 picks", undoable: false })
-    this.emit({ type: "turn", turn: { id: "r-305:remy:done", conversation: "c-live", at: clock(), who: "remy", text: "Your note is ready: the FlexiSpot E7 Pro ($369.99), the IKEA MITTZON ($499.99) and the FlexiSpot E7 Plus ($499.99), with each store's page.", actions: [{ tool: "notes.create", app: "Notes", summary: "Created “Standing desks under $600”" }] } }, 500)
+    this.emit({ type: "turn", turn: { id: "r-305:remy:done", conversation: "c-live", at: clock(), who: "remy", text: "Your note is ready: the electric IKEA MITTZON ($499.99) and the hand-crank IKEA RELATERA ($169.99), with each one's page on ikea.com.", actions: [{ tool: "notes.create", app: "Notes", summary: "Created “Standing desks under $600”" }] } }, 500)
   }
 
   /** Four more runs at once, so Working on shows six with their cursor colours. */
