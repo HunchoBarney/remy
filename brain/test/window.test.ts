@@ -3419,8 +3419,8 @@ test("KAR-381: a task's buttons send a reference, so its synced title reaches th
       { type: "web_search_call", id: "w2", status: "completed", action: { type: "search",
         sources: Array.from({ length: 18 }, (_, i) => ({ type: "url", url: `https://agency.example/evidence/${i}` })) } },
       { type: "message", id: "m2", role: "assistant", status: "completed", content: [{ type: "output_text", annotations: [],
-        text: JSON.stringify({ facts: ["Fee", "What you need", "Where"].map((label) => ({ label, text: "Unverified", url: FEES })),
-          options: [], next: { kind: "fill_form", form: "renewal", url: FEES } }) }] },
+        text: JSON.stringify({ facts: attempts === 1 ? ["Fee", "What you need", "Where"].map((label) => ({ label, text: "Unverified", url: FEES })) : [],
+          options: [], next: attempts === 1 ? { kind: "fill_form", form: "renewal", url: FEES } : { kind: "none", form: "", url: "" } }) }] },
     ] });
   } }, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
   await unsourced.say({ type: "hello", device: "mac", tools: [] });
@@ -3431,6 +3431,16 @@ test("KAR-381: a task's buttons send a reference, so its synced title reaches th
   }
   assert.equal(attempts, 2, "Retry starts a fresh lookup");
   assert.equal(unsourced.stored.get("errands"), undefined, "an unverified result isn't cached");
+
+  const noResearch = home({ KEYS: { fetch: async () => Response.json({ id: "e3", object: "response", status: "completed", usage, output: [
+    { type: "message", id: "m3", role: "assistant", status: "completed", content: [{ type: "output_text", annotations: [],
+      text: JSON.stringify({ facts: [], options: [], next: { kind: "none", form: "", url: "" } }) }] },
+  ] }) }, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
+  await noResearch.say({ type: "hello", device: "mac", tools: [] });
+  await noResearch.say({ type: "task.errand", id: "personal", task: { id: "personal-task", title: "Call mom" } });
+  const [personal] = noResearch.sent.filter((message) => message.id === "personal");
+  assert.deepEqual({ ...personal, checked_at: 0 }, { type: "errand", id: "personal", task: "personal-task", facts: [], options: [], checked_at: 0 });
+  assert.equal(noResearch.stored.get("errands"), undefined);
 });
 
 function homeReadProvider(read: (tool: string, args: Record<string, unknown>, account?: string) => Response | Promise<Response>, initialCalendar = "ca-cal", otherCalendar?: string) {

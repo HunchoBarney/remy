@@ -48,7 +48,7 @@ export const taskData = (task: ErrandTask, timeZone: string) => JSON.stringify({
  * One model call with web search; a fact, option or form page stays only when it's a page the search read or cited.
  * A reply cut short or not in the asked shape throws, so the window offers a retry and nothing is kept.
  */
-export async function errand(client: OpenAI, model: string, task: ErrandTask, now: number, timeZone: string, location?: { city?: string; region?: string; country?: string }): Promise<Errand> {
+export async function errand(client: OpenAI, model: string, task: ErrandTask, now: number, timeZone: string, location?: { city?: string; region?: string; country?: string }): Promise<Errand & { verificationFailed?: true }> {
   const reply = await client.responses.create({
     model, reasoning: { effort: "low" }, max_output_tokens: MAX_OUTPUT_TOKENS, max_tool_calls: MAX_SEARCHES, include: [SEARCH_SOURCES_INCLUDE],
     tools: [{ type: "web_search", search_context_size: "low", user_location: { type: "approximate", timezone: timeZone, ...(location?.city ? { city: location.city } : {}),
@@ -109,12 +109,15 @@ export async function errand(client: OpenAI, model: string, task: ErrandTask, no
   const status = reply.status && LOOKUP_STATUSES.includes(reply.status) ? reply.status : "unknown";
   const reason = reply.incomplete_details?.reason;
   const tokens = reply.usage?.output_tokens;
+  const searches = output.filter((item) => item?.type === "web_search_call").length;
   console.log(JSON.stringify({ event: "errand_looked", status, incomplete: reason === "max_output_tokens" || reason === "content_filter" ? reason : undefined,
     output_tokens: typeof tokens === "number" ? tokens : undefined,
-    searches: output.filter((item) => item?.type === "web_search_call").length, read: read.size, parsed: Boolean(parsed),
+    searches, read: read.size, parsed: Boolean(parsed),
     facts: [parsed?.facts.length ?? 0, facts.length], options: [parsed?.options.length ?? 0, options.length], unread: unread.size }));
   if (status !== "completed" || !parsed) throw new Error("errand_unanswered");
-  return { facts, options, ...(next ? { next } : {}), checked_at: now };
+  const verificationFailed = !facts.length && !options.length
+    && (searches > 0 || parsed.facts.length > 0 || parsed.options.length > 0 || parsed.next.kind !== "none");
+  return { facts, options, ...(next ? { next } : {}), checked_at: now, ...(verificationFailed ? { verificationFailed: true } : {}) };
 }
 
 /** The run a task's button starts: asked for by the button's kind, with the task and the lookup as data. */
