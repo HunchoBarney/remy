@@ -4,7 +4,8 @@ import {
 import type OpenAI from "openai";
 import { type ActivityItem, type AppAction, type Apps, receipt, settle } from "./apps.ts";
 import { MAX_OUTPUT_TOKENS } from "./keys.ts";
-import { safeSchema, saidWords, stripReserved, untrusted, UNTRUSTED_GUIDE } from "./untrusted.ts";
+import { safeSchema, stripReserved, untrusted, UNTRUSTED_GUIDE } from "./untrusted.ts";
+import { jcs } from "./approval-keys.ts";
 import type { Memory } from "./memory.ts";
 import { confirmedPlayback, findTrack, trackURI, type SpotifyEnv } from "./spotify.ts";
 import { MEMORY_GUIDE, memoryTools } from "./tools/memory.ts";
@@ -121,7 +122,8 @@ export function gated(tool: string, args: Record<string, unknown>): boolean {
 
 /** A step on the Mac that the person's one yes runs exactly as he heard it, so nothing can change between the question and the yes. */
 export const REMY_MAC = "REMY_MAC";
-export const macAction = (tool: string, args: Record<string, unknown>, step: string): AppAction => ({ tool: REMY_MAC, arguments: { tool, args, step } });
+export const macAction = (tool: string, args: Record<string, unknown>, step: string, final = false): AppAction =>
+  ({ tool: REMY_MAC, arguments: { tool, args, step, ...(final ? { final } : {}) } });
 
 /** Arguments only the brain sets on a node call. A model that writes them could approve its own consent question, act without the
  * agent cursor or keep its steps out of the Mac's request log, so they're dropped from whatever the model passes. */
@@ -162,9 +164,7 @@ export class Turn {
   forgotAll = false;
   uncertain = false;
   unconfirmed?: string;
-  derived = false;
-  ownWords: readonly string[][];
-  private replaying = false;
+  releasedMac?: { action: AppAction; result: NodeResult };
   recipient?: { args: Record<string, unknown>; question: string };
   canDispatch?: () => boolean;
   /** Remy asked the person, in the last few minutes, to confirm forgetting everything. */
@@ -219,9 +219,7 @@ export class Turn {
   screenless = false;
 
   /** @param request what the person said this turn. */
-  constructor(readonly node: NodeLink, readonly request: string, readonly abort = new AbortController()) {
-    this.ownWords = [saidWords(request)];
-  }
+  constructor(readonly node: NodeLink, readonly request: string, readonly abort = new AbortController()) {}
 
   /** Stops the run on `question`, his one yes for `action`. */
   ask(question: string, action: AppAction, app?: string): never {
@@ -234,32 +232,27 @@ export class Turn {
   }
 
   async replayMac(action: AppAction, question: string, token?: string): Promise<NodeResult> {
-    const { tool, args, step } = action.arguments as { tool: string; args: Record<string, unknown>; step: string };
+    const { tool, args, step, final } = action.arguments as { tool: string; args: Record<string, unknown>; step: string; final?: boolean };
     this.approved = question;
     this.approval = token;
-    this.replaying = true;
     try {
-      return await this.call(tool, args, step);
+      return await this.call(tool, args, step, this.node, final);
     } finally {
       if (this.consent === question) this.consentAction = action;
       this.approved = this.approval = undefined;
-      this.replaying = false;
     }
   }
 
-  async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node): Promise<NodeResult> {
+  async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node, final = false): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
     if (node !== this.node) return this.callOn(node, tool, args, step);
+    args = stripReserved(args);
+    const released = this.releasedMac;
+    if (released?.action.arguments.tool === tool && jcs(released.action.arguments.args) === jcs(args)) return released.result;
     this.node.status({ state: "acting", device: this.node.device, step });
     const started = Date.now();
     const phone = tool.startsWith("phone_");
     if (phone) this.private = true;
-    args = stripReserved(args);
-    if (tool === "messages_send" && !this.replaying) {
-      const words = typeof args.text === "string" ? saidWords(args.text) : [];
-      this.derived ||= !words.length || !this.ownWords.some((said) => said.some((word, at) =>
-        word === words[0] && words.every((part, n) => said[at + n] === part)));
-    }
     if (this.unverified?.observed && tool !== "list_windows") this.unverified.observed = undefined;
     const result = await this.node.call(tool, {
       ...args,
@@ -270,13 +263,11 @@ export class Turn {
     const app = appOf(tool, args, this.openApps);
     this.steps.push({ tool, ...(app ? { app } : {}), ms: Date.now() - started, ok: result.ok, ...(result.ok ? {} : { error: result.unsure ? "unconfirmed" : result.busy ? "app_busy" : errorClass(result.error, "tool_failed") }) });
     if (app) this.working?.(app);
-    if (result.ok && (["mail_inbox", "mail_read", "mail_search", "messages_read", "get_window_state", "clipboard_read", "calendar_events", "phone_read", "run_steps"].includes(tool)
-      || (tool === "computer" && (args.action as { type?: string } | undefined)?.type === "screenshot"))) this.derived = true;
     if (result.consent) {
       this.consent = result.consent;
       this.consentToken = result.consent_token;
       this.consentTier = result.consent_tier;
-      this.consentAction = macAction(tool, args, step);
+      this.consentAction = macAction(tool, args, step, final);
       if (tool === "messages_send") this.consentApp = "Messages";
       this.abort.abort();
       throw new Error("needs consent");
@@ -325,7 +316,6 @@ export class Turn {
     node.status({ state: "acting", device: node.device, step: where });
     const started = Date.now();
     const result = await node.call(tool, stripReserved(args));
-    if (result.ok && (result.text || result.image)) this.derived = true;
     this.toolMs += Date.now() - started;
     const answered: NodeResult = result.consent
       ? { ok: false, error: `The ${node.label ?? node.device} asks for a yes on the ${node.label ?? node.device} itself; it can't be approved from here, so ask the person to answer it there.` }
@@ -536,7 +526,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   const call = (name: string, args: Record<string, unknown>, step: string) => turn.call(name, args, step).then(report);
   const direct: Direct = async (name, args, step) => {
     const { final, ...rest } = args;
-    return directReport(await turn.call(name, rest, step), final);
+    return directReport(await turn.call(name, rest, step, turn.node, final === true), final);
   };
 
   let answered: string | undefined;
@@ -766,13 +756,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   return new Agent({
     name: "Remy",
     instructions: [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
-    model: new class extends OpenAIResponsesModel {
-      override async getResponse(request: Parameters<OpenAIResponsesModel["getResponse"]>[0]) {
-        const response = await super.getResponse(request);
-        if (response.output.some((item) => item.type === "hosted_tool_call" && item.providerData?.type === "web_search_call")) turn.derived = true;
-        return response;
-      }
-    }(client as any, model),
+    model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },
       maxTokens: MAX_OUTPUT_TOKENS,

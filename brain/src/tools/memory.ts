@@ -117,7 +117,6 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
       strict: false,
       execute: async (args: any) => {
         const facts = await memory.recall(String(args?.about ?? ""), 50);
-        if (facts.length) turn.derived = true;
         return facts.length ? untrusted("memory", facts.map(kinds).join("\n")) : "You don't remember anything about the person yet.";
       },
     }),

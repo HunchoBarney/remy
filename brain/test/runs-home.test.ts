@@ -313,7 +313,7 @@ test("KAR-353: clipboard text and a prior turn's read both require spoken approv
 test("KAR-353: a concurrent replacement with a different message body never inherits an earlier yes", async () => {
   const { home, ws, sent, say, settle, done } = scriptedMac((body, n) => {
     const said = JSON.stringify(body.input.findLast((item: any) => item.role === "user"));
-    return toolCall(n, "messages", { action: "send", chat: "Sam", text: said.includes("Different body") ? "Different body" : "Original body" });
+    return toolCall(n, "messages", { action: "send", chat: "Sam", text: said.includes("Different body") ? "Different body" : "Original body", final: true });
   });
   const waiting = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
@@ -361,7 +361,7 @@ test("KAR-353: a concurrent replacement with a different message body never inhe
 
 test("KAR-353: AX and keyboard Send each ask once and accept a final spoken yes", async () => {
   for (const [tool, args] of [["click", { element_token: "field-1" }], ["press_key", { key: "Return", pid: 1, window_id: 2 }]] as const) {
-    const { home, ws, sent, say, settle, stored, done } = scriptedMac((_body, n) => toolCall(n, tool, args));
+    const { home, ws, sent, say, settle, stored, done } = scriptedMac((_body, n) => n === 1 ? toolCall(n, tool, args) : modelSays("Sent."));
     stored.set("nodeTools:n1", [{ name: tool, description: "Send the composed draft", input_schema: { type: "object" } }]);
     const send = ws.send;
     const calls: any[] = [];
@@ -397,7 +397,7 @@ test("KAR-353: a legacy AX Send prompt accepts quiet final yes, but other effect
     ["Pressing “Send” spends money. Do you want me to press it? Say “yes”, or “not yet”.", false],
   ] as const;
   for (const [prompt, spoken] of prompts) {
-    const { home, ws, sent, say, settle, stored, done } = scriptedMac((_body, n) => toolCall(n, "click", { element_token: "snapshot:send" }));
+    const { home, ws, sent, say, settle, stored, done } = scriptedMac((_body, n) => n === 1 ? toolCall(n, "click", { element_token: "snapshot:send" }) : modelSays("Sent."));
     stored.set("nodeTools:n1", [{ name: "click", description: "Press a control", input_schema: { type: "object" } }]);
     const send = ws.send;
     const calls: any[] = [];
@@ -495,7 +495,7 @@ test("KAR-353: repeating a legacy tap-only request re-arms the same action witho
   let modelCalls = 0;
   const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => {
     modelCalls++;
-    return toolCall(n, "calendar", { action: "delete", id: "e1" });
+    return toolCall(n, "calendar", { action: "delete", id: "e1", final: true });
   });
   const send = ws.send;
   const calls: any[] = [];
@@ -541,9 +541,11 @@ test("KAR-353: repeating a legacy tap-only request re-arms the same action witho
 });
 
 test("KAR-353: a repeated legacy AX delete reads a fresh snapshot and leaves one usable card", async () => {
-  const { home, ws, sent, say, settle, stored, done } = scriptedMac((_body, n) => n % 2 === 1
-    ? toolCall(n, "get_window_state", { pid: 1, window_id: 2 })
-    : toolCall(n, "click", { element_token: `snapshot-${n / 2}:delete` }), { runs: true });
+  const { home, ws, sent, say, settle, stored, done } = scriptedMac((_body, n) => {
+    if (n > 4) return modelSays("Deleted.");
+    return n % 2 === 1 ? toolCall(n, "get_window_state", { pid: 1, window_id: 2 })
+      : toolCall(n, "click", { element_token: `snapshot-${n / 2}:delete` });
+  }, { runs: true });
   stored.set("nodeTools:n1", ["get_window_state", "click"].map((name) => ({ name, description: name, input_schema: { type: "object" } })));
   const send = ws.send;
   const calls: any[] = [];
@@ -740,6 +742,43 @@ test("KAR-353: a read-derived send holds its text for an exact recipient clarifi
       ["messages_send", { chat: "Alex Rivera", text: "The meeting is at five." }],
     ]);
     assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
+  } finally {
+    await done();
+  }
+});
+
+test("KAR-353: a spoken yes sends once and continues the rest of the original request", async () => {
+  const original = "Text Sam hello, then add milk to my reminders";
+  const { home, ws, sent, say, settle, done } = scriptedMac((body, n) => {
+    const input = JSON.stringify(body.input);
+    if (n === 1) return toolCall(n, "messages", { action: "send", chat: "Sam", text: "hello" });
+    assert.ok(input.includes(original));
+    assert.match(input, /approved messages_send step already completed/);
+    if (n === 2) return toolCall(n, "messages", { text: "hello", chat: "Sam", action: "send" });
+    return toolCall(n, "reminders", { action: "add", title: "milk", final: true });
+  });
+  const send = ws.send;
+  const calls: any[] = [];
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    calls.push(frame);
+    const result = frame.tool === "add_reminder" ? { ok: true, text: "Added milk." }
+      : frame.args.approval === "send-first" ? { ok: true, text: "Sent." }
+        : { ok: false, consent: "Send “hello” to Sam?", consent_token: "send-first", consent_tier: "spoken" };
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+  };
+  try {
+    await say("multi", original, "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "multi"));
+    await say("multi-yes", "Yes, go ahead", "voice", { final: true, quiet: false });
+    await settle(() => replies(sent).some((reply) => reply.id === "multi-yes"));
+    assert.deepEqual(calls.map((frame) => [frame.tool, frame.args.approval]), [
+      ["messages_send", undefined], ["messages_send", "send-first"], ["add_reminder", undefined],
+    ]);
+    assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
+    assert.equal(replies(sent).at(-1).text, "Added milk.");
   } finally {
     await done();
   }

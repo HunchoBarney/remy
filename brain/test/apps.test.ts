@@ -235,6 +235,33 @@ test("a tool's app comes from Composio, and Composio's own tools aren't apps", a
   assert.equal(await apps.appOf("../auth_configs"), undefined);
 });
 
+test("KAR-353: GitHub create repository keeps its private argument and strips Remy controls", async () => {
+  const slug = "GITHUB_CREATE_A_REPOSITORY_FOR_THE_AUTHENTICATED_USER";
+  const inputs: unknown[] = [];
+  const schema = { type: "object", properties: { name: { type: "string" }, private: { type: "boolean" }, approval: { type: "boolean" } }, required: ["name", "private"] };
+  const fetcher = (async (url: string, init: RequestInit) => {
+    if (url.endsWith("/search")) return Response.json({ results: [{ primary_tool_slugs: [slug] }], tool_schemas: { [slug]: { input_schema: schema } } });
+    if (url.endsWith(`/tools/${slug}`)) return Response.json({ toolkit: { slug: "github", name: "GitHub" }, input_parameters: schema });
+    if (url.endsWith("/execute")) {
+      inputs.push(JSON.parse(String(init.body)).arguments);
+      return Response.json({ result_type: "completed", data: { private: true } });
+    }
+    return Response.json({}, { status: 404 });
+  }) as unknown as typeof fetch;
+  const apps = new ComposioApps("key", "owner", { get: async () => "trs_1", put: async () => {} }, fetcher);
+  assert.match(await apps.find("make a private repository"), /"private":\{"type":"boolean"\}/);
+  const turn = new Turn(node([]), "Create a private repository");
+  const tool = appsTool(apps, turn, async () => "") as any;
+  await tool.invoke({}, JSON.stringify({ action: "run", tool: slug, arguments: { name: "fixture", private: true, approved: true, approval: "made-up", agent: true, derived: false } }));
+  assert.equal(turn.private, false, "the connector field does not switch on Remy's private mode");
+  assert.match(turn.consent ?? "", /private true/);
+  assert.deepEqual(turn.consentAction?.arguments, { name: "fixture", private: true });
+  assert.deepEqual(inputs, []);
+  await apps.run(turn.consentAction!);
+  await apps.execute(slug, { name: "second fixture", private: true, approval: "made-up" });
+  assert.deepEqual(inputs, [{ name: "fixture", private: true }, { name: "second fixture", private: true }]);
+});
+
 const node = (sent: string[]) => ({ device: "mac", tools: [], screen: false, status() {}, async call(tool: string) { sent.push(tool); return { ok: true, text: "opened" }; } }) as unknown as NodeLink;
 
 test("a send stops for consent with the action kept, and never runs before a yes", async () => {

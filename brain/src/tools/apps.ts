@@ -162,7 +162,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
         return offer;
       }
       case "run": {
-        const action = { tool: String(args.tool ?? ""), arguments: stripReserved((args.arguments ?? {}) as Record<string, unknown>) };
+        const action = { tool: String(args.tool ?? ""), arguments: stripReserved((args.arguments ?? {}) as Record<string, unknown>, "connector") };
         const app = await apps.appOf(action.tool);
         if (!app) return "Run takes a tool name from find.";
         if (asksFirst(action.tool, action.arguments)) {
@@ -177,7 +177,6 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
         if (!read && turn.canDispatch?.() === false) return "The previous change is unconfirmed. Don't run it again.";
         const running = apps.run(action, turn.abort.signal);
         const result = await (read ? running : attempted(running));
-        if (read && result.ok) turn.derived = true;
         turn.actions.push(`${app.name} ${action.tool}: ${result.ok ? "done" : `failed (${result.text.slice(0, 160)})`}`);
         return result.ok ? untrusted(app.name, result.text) : `Failed: ${untrusted(app.name, result.text)}`;
       }
@@ -189,7 +188,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
   /** Every page of a list tool, kept for bulk, and what the model needs to hear about it: how many, of what total, and the first few. */
   async function scan(args: any): Promise<string> {
     const tool = String(args.tool ?? "");
-    const base = stripReserved((args.arguments ?? {}) as Record<string, unknown>);
+    const base = stripReserved((args.arguments ?? {}) as Record<string, unknown>, "connector");
     const app = await apps.appOf(tool);
     if (!app) return "Scan takes a tool name from find.";
     if (!appRead(tool, base)) return "Scan only reads. Use bulk to change things.";
@@ -232,7 +231,6 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
       },
     }, { signal: turn.abort.signal, limits: SCAN, key: (item) => { const id = idField ? idOf(item, idField) : undefined; return id === undefined ? JSON.stringify(item) : String(id); } });
     const matched = result.items.filter((item) => matches(item, where));
-    if (read) turn.derived = true;
     scans.push({ tool, app, items: matched, idField });
     const number = scans.length;
     turn.actions.push(`${app.name} ${tool}: read ${result.scanned}${result.stopped ? ` (stopped early: ${result.stopped})` : ""}, ${matched.length} matched`);
@@ -249,7 +247,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
   /** One change to many items, put to the person as one question; his yes runs it through confirm_pending. */
   async function bulk(args: any): Promise<string> {
     const tool = String(args.tool ?? "");
-    const shared = stripReserved((args.arguments ?? {}) as Record<string, unknown>);
+    const shared = stripReserved((args.arguments ?? {}) as Record<string, unknown>, "connector");
     const app = await apps.appOf(tool);
     if (!app) return "Bulk takes a tool name from find.";
     if (tooLarge([shared, ...(Array.isArray(args.groups) ? args.groups.map((group: any) => group?.arguments) : [])])) return "That change has more in it than I can read out to him, so it can't run. Split it into smaller changes.";
@@ -271,7 +269,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
     if (grouped && args.groups.some((group: any) => !Array.isArray(group?.ids) && !Array.isArray(group?.where))) return "Each group needs its own where or ids.";
     const seen = new Set<Id>();
     const parts = (grouped ? args.groups : [{}]).map((group: any) => ({
-      args: stripReserved((group.arguments ?? {}) as Record<string, unknown>),
+      args: stripReserved((group.arguments ?? {}) as Record<string, unknown>, "connector"),
       label: typeof group.label === "string" ? group.label.trim().slice(0, 40) : "",
       ids: pick([...where, ...(Array.isArray(group.where) ? group.where : [])], grouped ? group.ids : args.ids).filter((id) => !seen.has(id) && Boolean(seen.add(id))),
     })).filter((part: { ids: Id[] }) => part.ids.length > 0) as { args: Record<string, unknown>; label: string; ids: Id[] }[];

@@ -529,7 +529,7 @@ export class ComposioApps implements Apps {
 
   /** Runs `tool` for the home's own reads (the Home feed) and returns its data; a failure throws without the app's words. */
   async execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal, gmailAccount?: string): Promise<unknown> {
-    args = stripReserved(args);
+    args = stripReserved(args, "connector");
     const done = await this.call<ExecutionReply>("POST", "/execute", { tool_slug: tool, arguments: args }, signal, gmailAccount);
     checkWriteResult(tool, args, done);
     if (done.result_type !== "completed") throw Object.assign(new Error(`${tool} answered ${done.result_type}`), { name: "AppError" });
@@ -548,7 +548,7 @@ export class ComposioApps implements Apps {
     const slugs = [...(result?.primary_tool_slugs ?? []), ...(result?.related_tool_slugs ?? [])].filter((slug) => !META.test(slug)).slice(0, 5);
     const lines = slugs.map((slug) => {
       const schema = found.tool_schemas?.[slug];
-      return `${slug}: ${(schema?.description ?? "").slice(0, 300)}${schema?.input_schema ? ` Arguments: ${JSON.stringify(safeSchema(schema.input_schema, false)).slice(0, 1500)}` : ""}`;
+      return `${slug}: ${(schema?.description ?? "").slice(0, 300)}${schema?.input_schema ? ` Arguments: ${JSON.stringify(safeSchema(schema.input_schema, "connector")).slice(0, 1500)}` : ""}`;
     });
     const missing = (found.toolkit_connection_statuses ?? []).filter((status) => !status.has_active_connection && status.toolkit !== "composio")
       .map((status) => status.toolkit);
@@ -572,7 +572,7 @@ export class ComposioApps implements Apps {
   }
 
   async run(action: AppAction, signal?: AbortSignal): Promise<{ ok: boolean; text: string; data?: unknown }> {
-    const args = stripReserved(action.arguments);
+    const args = stripReserved(action.arguments, "connector");
     const done = await this.call<ExecutionReply>("POST", "/execute", { tool_slug: action.tool, arguments: args }, signal);
     checkWriteResult(action.tool, args, done);
     if (done.result_type !== "completed") return { ok: false, text: done.error ?? done.message ?? `The app answered ${done.result_type}.` };

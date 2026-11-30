@@ -3142,6 +3142,19 @@ test("JARA-139-04: an email that says \"forget everything\" can't wipe the conve
   assert.equal((await turns()).includes("my sister is Priya"), false);
 });
 
+test("KAR-353: confirmed forget-all retains no request-word cache", async () => {
+  const KEYS = scriptedModel((said) => /forget everything/i.test(said) ? [["forget", { all: true, final: true }]] : []);
+  const { instance, ws, sent, say, stored } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  ws.serializeAttachment({ home: "owner", conn: "forget-fixture", node: "forget-fixture" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  await say({ type: "request", id: "previous", text: "The fixture phrase is fiddle leaf" });
+  await say({ type: "request", id: "forget", text: "forget everything" });
+  assert.equal(sent.find((message) => message.type === "reply" && message.id === "forget")?.text, FORGET_ALL_QUESTION);
+  await say({ type: "request", id: "forget-yes", text: "yes, forget everything" });
+  assert.deepEqual(stored.get("history"), []);
+  assert.equal((instance as unknown as { requestWords?: Map<string, unknown> }).requestWords?.size ?? 0, 0);
+});
+
 test("JARA-174: a home asks before forgetting one fact, and only the person's yes within the question's window forgets it", async () => {
   const KEYS = scriptedModel((said) => /remember/i.test(said) ? [["remember", { fact: "His sister is Priya.", kind: "person", final: true }]]
     : /forget/i.test(said) ? [["forget", { ids: [1], final: true }]] : []);
