@@ -1,5 +1,20 @@
 # Remy for Mac changelog
 
+## 0.1.6 — 2026-11-30
+
+### What's new
+
+- Adds diagnostics for when the wake word doesn't confirm. Remy logs what reached the wake checker without saving audio. This doesn't change when Remy wakes. (#325, KAR-395)
+
+### Known limits
+
+- “Hey Remy” can still fail to wake Remy. Open Home to type a request or use **Talk to Remy** for that turn. (KAR-395)
+- We haven't yet checked how often you'll be asked in normal use, whether minimize confirms the result in an Electron app, or a real Messages send from this signed build. (#297, KAR-417)
+- In a multi-step request, Remy doesn't yet recheck every button after earlier steps change the screen. Review sensitive actions in the app. (#297, KAR-397)
+- Unclear or delayed voice transcripts can still affect which confirmation is recognized. A Messages send can fail if the app refuses the selected chat and Remy can't read the message field. “Type this” can still miss if focus changes at the last moment. (#297, KAR-397)
+- Moving an existing calendar event or closing a Todoist or Asana task can still ask for approval. Some login fields and iPhone chats can also ask for an extra confirmation or a tap. Use the app's own controls for purchases and account changes on iPhone and TV. (#294, #297, KAR-397)
+- Review attachments before sending in Mail. Remy doesn't yet recheck the contents of attachments that keep the same name, and it can't always recheck the sender and attachments. (#297, KAR-397)
+
 ## 0.1.5 — 2026-11-30
 
 ### What's new
