@@ -120,7 +120,7 @@ const TAP_EFFECT = /(^|_)(PAY|BUY|PURCHASE|ACCOUNT|SECURITY|AUTH|PASSWORD|PASSKE
 const TAP_FIELD = /^(account_status|security|password|passkey|api_key|access_token|permissions?|permission_overwrites|permission_type|permission_role|roles?|role_ids?|assigned_roles|members?|collaborators?|visibility|privacy|access_level|shared_with|share_link|shared_link|shared_link_access|sharing_link|link_access|link_scope|sharing_scope|cancel|canceled|cancelled|delete|deleted)$/i;
 const ACCESS_TOGGLE = /^(share|public|is_public|is_private|public_link|public_access|anyone_with_link|allow_file_discovery|writers_can_share)$/i;
 export const PERSONAL_CALENDAR = /^(GOOGLECALENDAR_(CREATE_EVENT|PATCH_EVENT)|OUTLOOK_(CALENDAR_CREATE_EVENT|UPDATE_CALENDAR_EVENT))$/i;
-const CALENDAR_ACCESS_FIELD = /^guests?_can(?:_|$)|(?:^|_)(?:acls?|access_control|permissions?|visibility|transparency|sensitivity|hide_attendees|allow_new_time_proposals)(?:_|$)/i;
+const CALENDAR_ACCESS_FIELD = /^guests?_can(?:_|$)|(?:^|_)(?:acls?|access_control|permissions?|visibility|sensitivity|hide_attendees)(?:_|$)/i;
 const OUTLOOK_EVENT_EDIT = /^OUTLOOK(?=.*_(?:PATCH|UPDATE)(?:_|$))(?=.*_EVENT(?:_|$))_/i;
 const GITHUB_REPO_WRITE = /^GITHUB(?=.*_(?:CREATE|UPDATE|PATCH|EDIT)(?:_|$))(?=.*_REPO(?:SITORY)?(?:_|$))_/i;
 const CREATE_SHARING_LINK = /^(?:ONE_DRIVE|EGNYTE)_CREATE_LINK$/i;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { accountLabel, asksFirst, ComposioApps, ComposioError, question, settle, shown, tooLarge } from "../src/apps.ts";
+import { tapEffect } from "../src/remote-approval.ts";
 import { appsTool } from "../src/tools/apps.ts";
 import { remindersTool } from "../src/tools/reminders.ts";
 import { type Bulk, REMY_BULK, runBulk, undoBulk } from "../src/bulk.ts";
@@ -82,11 +83,22 @@ test("KAR-353: named task destinations ask, but the default inbox and list don't
 test("KAR-353: calendar access fields ask even when a permission is false or cleared", () => {
   for (const arguments_ of [
     { guests_can_modify: false }, { guestsCanInviteOthers: false }, { guestsCanSeeOtherGuests: true },
-    { visibility: "private" }, { transparency: "transparent" },
+    { visibility: "private" },
     { event: { guestPermissions: false } }, { calendarAcl: null }, { accessControl: [] },
   ]) assert.equal(asksFirst("GOOGLECALENDAR_PATCH_EVENT", arguments_), true, JSON.stringify(arguments_));
   assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT", { hideAttendees: false }), true);
   assert.equal(asksFirst("GOOGLECALENDAR_CREATE_EVENT", { summary: "Personal lunch" }), false);
+});
+
+test("KAR-353: ordinary calendar scheduling stays direct while guest permissions require a tap", () => {
+  for (const [tool, args] of [
+    ["GOOGLECALENDAR_CREATE_EVENT", { transparency: "opaque" }],
+    ["GOOGLECALENDAR_PATCH_EVENT", { allow_new_time_proposals: false }],
+  ] as const) {
+    assert.equal(tapEffect(tool, args), false);
+    assert.equal(asksFirst(tool, args), false);
+  }
+  assert.equal(tapEffect("GOOGLECALENDAR_PATCH_EVENT", { guests_can_modify: false }), true);
 });
 
 test("KAR-353: existing task writes ask even without a project in the arguments", () => {
