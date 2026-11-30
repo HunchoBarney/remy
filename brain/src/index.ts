@@ -2041,13 +2041,13 @@ export class Home extends DurableObject<Env> {
         return send({ type: "apps", id: message.id, apps: apps ? await apps.list() : [] });
       }
       case "feed.get": {
-        const feed = await this.feedNow(home, timeZone, message.kinds, attached(ws).mailActions === true);
+        const feed = await this.feedNow(home, timeZone, message.kinds);
         send({ type: "feed", id: message.id, ...feed });
         const waiting = (feed.items as FeedItem[]).filter((item) => (item.kind === "waiting" || item.kind === "promised") && !item.draft).map((item) => this.feed.item(item.id))
           .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply));
         if (!waiting.length) return;
         this.ctx.waitUntil(this.draftFeed(ws, waiting).then(async (drafted) => {
-          if (drafted) send({ type: "feed", ...(await this.feedNow(home, timeZone, message.kinds, attached(ws).mailActions === true)) });
+          if (drafted) send({ type: "feed", ...(await this.feedNow(home, timeZone, message.kinds)) });
         }).catch((error) => console.error(JSON.stringify({ event: "feed_drafts_failed", error: error instanceof Error ? error.name : "error" }))));
         return;
       }
@@ -2061,18 +2061,18 @@ export class Home extends DurableObject<Env> {
             this.ctx.waitUntil(done((tool, args) => apps.execute(tool, args), item)
               .catch((error) => console.error(JSON.stringify({ event: "feed_done_failed", app: item.app, error: error instanceof Error ? error.name : "error" }))));
           }
-          return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone, undefined, attached(ws).mailActions === true)) });
+          return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
         }
         if (message.action === "mute") {
           if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
           if (!this.feed.mute(item)) return send({ type: "error", id: message.id, error: "This one can't be muted." });
-          return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone, undefined, attached(ws).mailActions === true)) });
+          return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
         }
         if (message.action !== "reply" && message.action !== "rsvp") return send({ type: "error", id: message.id, error: "Unknown action." });
         if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
         const request = message.action === "rsvp" ? rsvpRequest(item, message.answer ?? "yes") : replyRequest(item);
         await this.answer(ws, message.id, request, [], "typed");
-        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone, undefined, attached(ws).mailActions === true)) });
+        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
       }
       case "feed.draft": {
         const ids = Array.isArray(message.items) ? message.items : [];
@@ -2080,14 +2080,14 @@ export class Home extends DurableObject<Env> {
         const items = ids.map((id) => this.feed.item(String(id)))
           .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply && (item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised")));
         await this.draftFeed(ws, items, message.explicit === true);
-        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone, undefined, attached(ws).mailActions === true)) });
+        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
       }
       case "feed.detail": {
         const item = this.feed.item(String(message.item ?? ""));
         if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
         const apps = await this.apps(home);
         if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
-        return send({ type: "feed.detail", id: message.id, item: this.withMailReply(await this.feed.detail(item, (tool, args) => apps.execute(tool, args), timeZone), attached(ws).mailActions === true) });
+        return send({ type: "feed.detail", id: message.id, item: this.withMailReply(await this.feed.detail(item, (tool, args) => apps.execute(tool, args), timeZone)) });
       }
       case "feed.send": {
         const batch = Array.isArray(message.replies) ? message.replies : [];
@@ -2163,14 +2163,14 @@ export class Home extends DurableObject<Env> {
         if (!sent.length && failed.length && !failed.some((failure) => failure.maybe_sent)) {
           return send({ type: "error", id: message.id, error: failed.length === 1 ? failed[0].error : "None of those replies were sent." });
         }
-        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone, undefined, attached(ws).mailActions === true).catch(() => ({}))), sent, ...(failed.length ? { failed } : {}) });
+        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone).catch(() => ({}))), sent, ...(failed.length ? { failed } : {}) });
       }
       case "feed.mutes":
         return send({ type: "feed.mutes", id: message.id, senders: this.feed.mutes() });
       case "feed.unmute":
         this.feed.unmute(String(message.app ?? ""), String(message.sender ?? ""));
         send({ type: "feed.mutes", id: message.id, senders: this.feed.mutes() });
-        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone, undefined, attached(ws).mailActions === true)) });
+        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
       case "quick.pin":
         this.quick.pin(String(message.text ?? ""), message.pinned === true);
         return send({ type: "quick", id: message.id, items: this.quick.items() });
@@ -2954,18 +2954,18 @@ export class Home extends DurableObject<Env> {
   /** Requests waiting on an app's sign-in, by connection and app; memory only, so they never outlive this object. */
   private readonly resumes = new Map<string, Resume>();
 
-  private withMailReply(item: FeedItem, mailActions = true): FeedItem {
-    if (!mailActions || item.app !== "gmail" || item.kind !== "reply") return item;
+  private withMailReply(item: FeedItem): FeedItem {
+    if (item.app !== "gmail" || item.kind !== "reply") return item;
     const reply_expected = this.mail.get(item.id, item.at)?.reply_expected ?? null;
     return { ...item, reply_expected, ...(reply_expected === false ? { draft: undefined } : {}) };
   }
 
   /** Drafts a reply or a nudge for each item that has none, in one model call, and keeps them; how many it drafted. */
   private async draftFeed(ws: WebSocket, items: Kept[], explicit = false): Promise<number> {
-    const { install, home, mailActions } = attached(ws);
+    const { install, home } = attached(ws);
     const wanted = items.filter((item) => {
       const expected = this.withMailReply(item).reply_expected;
-      return expected !== false && (expected !== null || explicit || !mailActions) && !this.feed.draft(item) && !this.drafting.has(item.id);
+      return expected !== false && (expected !== null || explicit) && !this.feed.draft(item) && !this.drafting.has(item.id);
     }).slice(0, DRAFTS_AT_ONCE);
     if (!wanted.length) return 0;
     for (const item of wanted) this.drafting.add(item.id);
@@ -2979,13 +2979,13 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The feed for this home's connected apps, from each app's cached read where it's fresh. */
-  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], mailActions = true): Promise<{ items: unknown[]; at: number; partial?: string[] }> {
+  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[]): Promise<{ items: unknown[]; at: number; partial?: string[] }> {
     const apps = await this.apps(home);
     if (!apps) return { items: [], at: Date.now() };
     const connected = (await apps.connected()).map((app) => app.slug);
     const { items, partial } = await this.feed.get(connected, (tool, args) => apps.execute(tool, args), kinds, timeZone, false, this.promiseReader(home));
-    return { items: mailActions ? items.filter((item) => item.app !== "gmail" || item.kind !== "reply" || this.mail.get(item.id, item.at)?.reply_expected !== false)
-      .map((item) => this.withMailReply(item)) : items, at: Date.now(), ...(partial.length ? { partial } : {}) };
+    return { items: items.filter((item) => item.app !== "gmail" || item.kind !== "reply" || this.mail.get(item.id, item.at)?.reply_expected !== false)
+      .map((item) => this.withMailReply(item)), at: Date.now(), ...(partial.length ? { partial } : {}) };
   }
 
   /** Turns deleted from the chat: what was learned from them goes, and so does the model's chat if they were in it. */
