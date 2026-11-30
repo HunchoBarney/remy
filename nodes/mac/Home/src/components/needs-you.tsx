@@ -320,7 +320,7 @@ const theirs = (f: FeedItem) => f.kind === "waiting" || f.kind === "promised"
 
 export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, full, cards }: { title?: string; limit?: number; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean }) {
   const client = useClient()
-  const { feed, apps, confirms, loaded, partial, connection, errors, writing, replyEdits } = useRemyState()
+  const { feed, apps, confirms, resumes, loaded, partial, connection, errors, writing, replyEdits } = useRemyState()
   const byApp = new Map(apps.map((a) => [a.slug, a]))
   const stale = apps.filter((a) => a.status !== "connected")
   const [tab, setTab] = useState<"you" | "waiting">("you")
@@ -331,8 +331,8 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
   const main = items.filter((f) => !f.bundle)
   const top = cards ? main.slice(0, 2) : []
   const rows = main.slice(top.length, limit)
-  const count = ranked.filter((f) => !theirs(f)).length + confirms.length
-  const empty = items.length === 0 && confirms.length === 0
+  const count = ranked.filter((f) => !theirs(f)).length + confirms.length + resumes.length
+  const empty = items.length === 0 && confirms.length === 0 && resumes.length === 0
   const checkingApps = Boolean(onConnect) && empty && !loaded.apps
   const drafts = ranked.filter((i) => (i.kind === "reply" || i.kind === "mention") && draftable(i) && !i.maybe_sent)
   const [review, setReview] = useState<string[] | null>(null)
@@ -380,8 +380,19 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
                 <ConfirmCard confirm={c} />
               </motion.div>
             ))}
+            {resumes.map((r) => (
+              <motion.div layout key={`resume-${r.app}`} className="px-3" initial={{ opacity: 0, y: 6, filter: "blur(2px)" }} animate={{ opacity: 1, y: 0, filter: "blur(0px)" }} exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.16 } }} transition={spring}>
+                <div className="flex items-center gap-2.5 rounded-[12px] border bg-card px-3 py-2.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
+                  <AppLogo src={byApp.get(r.app)?.logo} name={r.name} className="size-4 shrink-0" />
+                  <p className="line-clamp-2 min-w-0 flex-1 break-words text-small text-muted-foreground">You're signed in to {r.name}. Finish <span className="font-medium text-foreground">{r.request}</span>?</p>
+                  <Button size="xs" variant="ghost" className="rounded-full px-2 text-muted-foreground" onClick={() => client.dismissResume(r.app)}>Not now</Button>
+                  <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.finishResume(r.app)}>Finish it</Button>
+                </div>
+              </motion.div>
+            ))}
           </AnimatePresence>
         )}
+        {tab === "you" && <div className="px-3"><InlineError message={errors.resume} onDismiss={() => client.clearError("resume")} /></div>}
         {connection === "offline" && empty ? (
           <Empty>Offline</Empty>
         ) : !loaded.feed || checkingApps ? (

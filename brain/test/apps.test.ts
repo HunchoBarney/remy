@@ -234,15 +234,21 @@ test("connect opens the sign-in page on the Mac and that is the answer", async (
   assert.equal(refused.finalText, undefined);
 });
 
-test("KAR-381: a request that needed a signed-out app opens its sign-in, says why, and is kept to finish once he's in", async () => {
+test("KAR-381: a request that needed a signed-out app opens its sign-in, says why, and is kept for his tap once he's in", async () => {
   const turn = new Turn(node([]), "summarise my Notion pages from this week");
   const run = appsTool(fakeComposio().apps, turn, async () => "opened") as any;
   await run.invoke({}, JSON.stringify({ action: "connect", app: "Notion" }));
   assert.equal(turn.resume, "notion");
-  assert.equal(turn.finalText, "I need you signed in to Notion for that, so I've opened its sign-in in your browser. Once you're in, I'll finish it.");
-  const asked = new Turn(node([]), "reconnect Notion");
-  await (appsTool(fakeComposio().apps, asked, async () => "opened") as any).invoke({}, JSON.stringify({ action: "connect", app: "Notion" }));
-  assert.equal(asked.resume, undefined);
+  assert.equal(turn.finalText, "I need you signed in to Notion for that, so I've opened its sign-in in your browser. Once you're in, tap Finish it in Home and I'll do the rest.");
+  const kept = async (request: string) => {
+    const asked = new Turn(node([]), request);
+    await (appsTool(fakeComposio().apps, asked, async () => "opened") as any).invoke({}, JSON.stringify({ action: "connect", app: "Notion" }));
+    return asked.resume;
+  };
+  assert.equal(await kept("reconnect Notion"), undefined);
+  assert.equal(await kept("please sign back in to Notion"), undefined);
+  assert.equal(await kept("reconnect Notion and summarise this week's pages"), "notion");
+  assert.equal(await kept("search Notion for pages that say log in"), "notion");
 });
 
 test("a yes runs exactly the stored action once; anything else drops it", async () => {

@@ -243,39 +243,73 @@ test("a revoke whose Composio account outlives its delete answers 502 wipe_faile
   }
 });
 
-test("KAR-381: a sign-in Remy opened mid-request finishes that request once it lands, on the same connection, and only while it's fresh", async () => {
+test("KAR-381: a sign-in Remy opened mid-request offers that request back on the same device once it lands, and never runs it itself", async () => {
+  const sent: Record<string, unknown[]> = { c1: [], c2: [] };
+  const socket = (conn: string) => ({ readyState: 1, deserializeAttachment: () => ({ conn, home: "owner", node: `n-${conn}` }), send: (message: string) => sent[conn].push(JSON.parse(message)) });
+  const sockets = [socket("c1"), socket("c2")];
   const stored = new Map<string, unknown>();
-  const sockets = [{ deserializeAttachment: () => ({ conn: "c1", home: "owner" }), send() {} }, { deserializeAttachment: () => ({ conn: "c2", home: "owner" }), send() {} }];
-  const later: Promise<unknown>[] = [];
   const ctx = {
-    storage: {
-      sql: memorySql(),
-      get: async (key: string) => structuredClone(stored.get(key)),
-      put: async (key: string, value: unknown) => { stored.set(key, structuredClone(value)); },
-      delete: async (key: string) => stored.delete(key),
-    },
+    storage: { sql: memorySql(), get: async (key: string) => stored.get(key), put: async (key: string, value: unknown) => { stored.set(key, value); }, delete: async (key: string) => stored.delete(key) },
     getWebSockets: () => sockets,
-    waitUntil: (work: Promise<unknown>) => { later.push(work); },
+    waitUntil() {},
   };
   const home = new Home(ctx as never, {} as never) as any;
   let status = "needs_auth";
   home.apps = async () => ({ list: async () => [{ slug: "notion", name: "Notion", status }] });
   const ran: unknown[][] = [];
   home.answer = async (...args: unknown[]) => { ran.push(args); };
+  home.allow = async () => true;
+  let admitted = true;
+  home.admitted = async () => admitted;
   stored.set("appsKey", "k");
-  stored.set("appsResume", { slug: "notion", request: "summarise my Notion pages", conn: "c2", at: Date.now() });
+  const offers = (conn: string) => sent[conn].filter((message: any) => message.type === "resume");
+  await home.armResume({ slug: "notion", request: "summarise my Notion pages", conn: "c2", at: Date.now() }, "owner");
+  await home.armResume({ slug: "notion", request: "yes", conn: "c1", at: Date.now() }, "owner");
+  assert.equal(home.resumes.size, 1, "a yes is never kept to replay");
   await home.appsConnected("wrong");
   await home.appsConnected("k");
-  assert.equal(ran.length, 0, "not signed in yet, so it waits");
-  assert.ok(stored.has("appsResume"));
+  assert.deepEqual([offers("c1"), offers("c2")], [[], []], "not signed in yet, so it waits");
   status = "connected";
+  await home.appsConnected("wrong");
+  assert.deepEqual(offers("c2"), [], "the callback key is checked");
   await home.appsConnected("k");
-  await Promise.all(later);
-  assert.deepEqual(ran.map(([ws, , text, apps, via]) => [ws, text, apps, via]), [[sockets[1], "summarise my Notion pages", [], "typed"]]);
-  assert.equal(stored.has("appsResume"), false, "it runs once");
-  stored.set("appsResume", { slug: "notion", request: "old", conn: "c2", at: Date.now() - 16 * 60 * 1000 });
+  assert.deepEqual([offers("c1"), offers("c2")], [[], [{ type: "resume", app: "notion", name: "Notion", request: "summarise my Notion pages" }]]);
   await home.appsConnected("k");
-  assert.equal(ran.length, 1, "a sign-in that lands too late doesn't run it");
-  assert.equal(stored.has("appsResume"), false);
-});
+  assert.equal(offers("c2").length, 1, "offered once");
+  assert.equal(ran.length, 0, "nothing runs until he taps");
 
+  const errors = (conn: string) => sent[conn].filter((message: any) => message.type === "error");
+  await home.finishResume(sockets[0], "ui-1", "notion");
+  assert.deepEqual([ran.length, errors("c1").length], [0, 1], "another device can't finish it");
+  admitted = false;
+  await home.finishResume(sockets[1], "ui-2", "notion");
+  assert.equal(ran.length, 0, "a device that's no longer signed in can't finish it");
+  admitted = true;
+  home.pendingNode = "n-c2";
+  home.pending = "send the email?";
+  home.pendingConfirm = { id: "q1", at: Date.now() };
+  await home.finishResume(sockets[1], "ui-3", "notion");
+  assert.equal(ran.length, 0, "a question waiting for his answer comes first");
+  assert.equal(home.pendingConfirm?.id, "q1");
+  assert.equal(offers("c2").length, 2, "and the offer comes back for after");
+  home.pendingNode = home.pending = home.pendingConfirm = undefined;
+  await home.finishResume(sockets[1], "ui-4", "notion");
+  assert.deepEqual(ran.map((args) => args.slice(1, 5)), [["ui-4", "summarise my Notion pages", [], "typed"]]);
+  assert.deepEqual(sent.c2.filter((message: any) => message.type === "ok"), [{ type: "ok", id: "ui-4" }]);
+  await home.finishResume(sockets[1], "ui-5", "notion");
+  assert.equal(ran.length, 1, "one tap, one run");
+
+  await home.armResume({ slug: "notion", request: "read my Notion inbox", conn: "c2", at: Date.now() }, "owner");
+  assert.equal(offers("c2").length, 3, "a sign-in that landed before the turn ended is offered as soon as it's kept");
+  home.resumes.get("c2:notion").at -= 16 * 60 * 1000;
+  await home.alarm().catch(() => {});
+  assert.equal(home.resumes.size, 0, "an expired request goes without any callback");
+  status = "needs_auth";
+  await home.armResume({ slug: "notion", request: "old one", conn: "c2", at: Date.now() - 16 * 60 * 1000 }, "owner");
+  assert.equal(home.resumes.size, 0, "an expired request is dropped");
+  await home.armResume({ slug: "notion", request: "closed one", conn: "c1", at: Date.now() }, "owner");
+  await home.webSocketClose(sockets[0]);
+  await home.armResume({ slug: "notion", request: "deleted one", conn: "c2", at: Date.now() }, "owner");
+  await home.forgetTurns({ turns: [{ id: "t1", at: 0, who: "you", text: "deleted one" }], exchanges: [] }, "owner");
+  assert.equal(home.resumes.size, 0, "a closed connection or a deleted request leaves nothing kept");
+});

@@ -134,6 +134,7 @@ const remoteText = (value: unknown, limit: number) => typeof value === "string"
 /** Node → brain. */
 type Inbound =
   | { type: "hello"; device?: unknown; remote_requester?: unknown; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tv_paired?: boolean; onboarded?: boolean; screens?: unknown }
+  | { type: "resume.run"; id: string; app: string }
   | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed"; receipt?: true; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
@@ -295,12 +296,11 @@ const SIGN_OUT_RETRY_MS = 60 * 1000;
 const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
 const DRAFTS_AT_ONCE = 10;
-/** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
 /** A request waiting on an app's sign-in, and the connection it came from. */
-interface Resume { slug: string; request: string; conn: string; at: number }
-const RESUME = "appsResume";
-/** A sign-in that lands later than this doesn't run the request again: he has likely moved on. */
+interface Resume { slug: string; request: string; conn: string; at: number; offered?: string }
+/** A sign-in that lands later than this offers nothing: he has likely moved on. */
 const RESUME_MS = 15 * 60 * 1000;
+/** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
 const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -890,13 +890,66 @@ export class Home extends DurableObject<Env> {
       const apps = await this.apps(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home);
       if (apps) ws.send(JSON.stringify({ type: "apps", apps: (listed = await apps.list()) }));
     }
-    const resume = await this.ctx.storage.get<Resume>(RESUME);
-    if (!resume || !listed?.some((app) => app.slug === resume.slug && app.status === "connected")) return;
-    await this.ctx.storage.delete(RESUME);
-    const ws = this.socketOf(resume.conn);
-    if (!ws || Date.now() - resume.at > RESUME_MS) return;
-    console.log(JSON.stringify({ event: "apps_resumed", app: resume.slug }));
-    this.ctx.waitUntil(this.answer(ws, crypto.randomUUID(), resume.request, [], "typed"));
+    if (listed) this.offerResumes(listed);
+  }
+
+  /**
+   * Keeps a request that stopped for an app's sign-in, in memory only, then offers it at once if the app is already
+   * connected (a sign-in can land before the turn ends). Never a confirmation's answer: that belongs to its own question.
+   */
+  private async armResume(resume: Resume, home: string | undefined): Promise<void> {
+    if (affirmative(resume.request)) return;
+    this.resumes.set(`${resume.conn}:${resume.slug}`, resume);
+    const apps = await this.apps(home);
+    if (apps) this.offerResumes(await apps.list().catch(() => []));
+  }
+
+  /**
+   * Each kept request whose app now lists as connected goes back to the device it came from as a "resume" offer, once.
+   * Nothing runs here: his tap on that device sends it again as a new request, through the usual admission and consent.
+   */
+  private offerResumes(listed: AppStatus[]): void {
+    this.sweepResumes();
+    for (const [key, resume] of this.resumes) {
+      if (resume.offered) continue;
+      const app = listed.find((one) => one.slug === resume.slug && one.status === "connected");
+      if (!app) continue;
+      const ws = this.socketOf(resume.conn);
+      if (!ws || ws.readyState !== WebSocket.OPEN) { this.resumes.delete(key); continue; }
+      resume.offered = app.name;
+      console.log(JSON.stringify({ event: "apps_resume_offered", app: resume.slug }));
+      ws.send(JSON.stringify({ type: "resume", app: app.slug, name: app.name, request: resume.request }));
+    }
+  }
+
+  /** Kept requests last RESUME_MS from the turn that stopped for the sign-in, offered or not. */
+  private sweepResumes(): void {
+    for (const [key, resume] of this.resumes) if (Date.now() - resume.at > RESUME_MS) this.resumes.delete(key);
+  }
+
+  /**
+   * His tap on "Finish it": only the device it was offered to, once, while it's fresh and that device is still signed in.
+   * A question waiting for his answer or a run still going on that device comes first, so the request never answers it.
+   */
+  private async finishResume(ws: WebSocket, id: string, slug: string): Promise<void> {
+    const fail = (error: string) => ws.send(JSON.stringify({ type: "error", id, error }));
+    const { conn, node } = attached(ws);
+    const key = `${conn}:${slug}`;
+    this.sweepResumes();
+    const resume = this.resumes.get(key);
+    if (!resume?.offered || !isRequestId(id)) return fail("That request has expired. Ask Remy again.");
+    if (!(await this.allow("request"))) return fail(TOO_FAST);
+    if (!(await this.admitted(ws, true)) || this.resumes.get(key) !== resume) return;
+    const busy = [...this.runs.values()].some((run) => run.from === conn)
+      || (this.pendingNode === node && (this.pending !== undefined || this.pendingAction !== undefined || this.pendingConfirm !== undefined));
+    if (busy) {
+      fail("Answer what Remy's waiting on first, then tap Finish it.");
+      return void ws.send(JSON.stringify({ type: "resume", app: slug, name: resume.offered, request: resume.request }));
+    }
+    this.resumes.delete(key);
+    ws.send(JSON.stringify({ type: "ok", id }));
+    console.log(JSON.stringify({ event: "apps_resumed", app: slug }));
+    await this.answer(ws, id, resume.request, [], "typed");
   }
 
   /** Only the Worker reaches a home, after it has checked the connection. */
@@ -1172,6 +1225,7 @@ export class Home extends DurableObject<Env> {
    */
   async wipe(home: string): Promise<void> {
     this.wiped = true;
+    this.resumes.clear();
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
     for (const run of this.runs.values()) run.turn.abort.abort();
     await (await this.apps(home, false))?.disconnectAll();
@@ -1218,6 +1272,7 @@ export class Home extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    this.sweepResumes();
     if (this.savedCleanup && !this.cleanupLive()) this.clearConfirm();
     await this.screenSweep();
     const at = (await this.ctx.storage.get<number>("historyAt")) ?? 0;
@@ -1442,6 +1497,9 @@ export class Home extends DurableObject<Env> {
         }
         break;
       }
+      case "resume.run":
+        if (typeof message.app === "string" && typeof message.id === "string") this.ctx.waitUntil(this.finishResume(ws, message.id, message.app));
+        break;
       case "request": {
         const receipt = message.receipt === true && message.via === "typed";
         if (!(await this.allow("request"))) {
@@ -2364,6 +2422,8 @@ export class Home extends DurableObject<Env> {
 
   /** Items whose drafts are being written, so a feed.get and a feed.draft never pay twice for one. */
   private readonly drafting = new Set<string>();
+  /** Requests waiting on an app's sign-in, by connection and app; memory only, so they never outlive this object. */
+  private readonly resumes = new Map<string, Resume>();
 
   /** Drafts a reply or a nudge for each item that has none, in one model call, and keeps them; how many it drafted. */
   private async draftFeed(ws: WebSocket, items: Kept[]): Promise<number> {
@@ -2393,6 +2453,8 @@ export class Home extends DurableObject<Env> {
   private async forgetTurns(removed: { turns: { id: string; at: number; who: string; text: string }[]; exchanges: string[] }, home: string | undefined, ws?: WebSocket): Promise<void> {
     if (!removed.turns.length) return;
     this.deletions++;
+    const gone = new Set(removed.turns.filter((turn) => turn.who === "you").map((turn) => turn.text));
+    for (const [key, resume] of this.resumes) if (gone.has(resume.request)) this.resumes.delete(key);
     this.quick.drop(removed.turns.filter((turn) => turn.who === "you").map((turn) => turn.text));
     if (removed.exchanges.length) this.memoryFor(home).unlearn(removed.exchanges);
     await this.ctx.storage.delete(["history", "historyAt"]);
@@ -2401,6 +2463,7 @@ export class Home extends DurableObject<Env> {
 
   async webSocketClose(ws: WebSocket): Promise<void> {
     this.dropped(ws);
+    for (const [key, resume] of this.resumes) if (resume.conn === attached(ws).conn) this.resumes.delete(key);
     const { node, kind } = attached(ws);
     if (!node || !kind) return;
     const seen = await this.ctx.storage.get<Record<string, Seen>>(NODES_SEEN);
@@ -3647,7 +3710,7 @@ export class Home extends DurableObject<Env> {
       reply = "Okay, I stopped.";
     }
     if (this.runs.get(id) === run) this.runs.delete(id);
-    if (turn.resume && state === "done" && !turn.private && from) await this.ctx.storage.put(RESUME, { slug: turn.resume, request: text, conn: from, at: Date.now() } satisfies Resume);
+    if (turn.resume && state === "done" && !stopped && !turn.private && from) await this.armResume({ slug: turn.resume, request: text, conn: from, at: Date.now() }, attachment.home);
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}, with what its tools reported: ${untrusted(link.device, turn.actions.join("; "))}`));
     const kept = turn.private ? masked(reply) : reply;

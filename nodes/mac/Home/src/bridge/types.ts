@@ -106,6 +106,8 @@ export interface BillingStatus {
 /** A paid home's month so far, in cents, from the brain. percent is the budget's share; live (Live voice, in seconds) and a trial's ends_at (ms) arrive with later brain changes. */
 export interface PlanUsage { plan: PlanId; month: string; budget: { cents: number; limit: number }; today: { cents: number; guard: number }; speed: { cents: number; allowance: number }; tasks: number; percent: number; live?: { seconds: number; limit: number }; ends_at?: number; payment_due?: true }
 
+export interface Resume { app: string; name: string; request: string }
+
 export type BrainIn =
   | { type: "history"; id: string; turns: Turn[]; more: boolean }
   | { type: "turn"; turn: Turn }
@@ -116,6 +118,8 @@ export type BrainIn =
   | { type: "error"; id: string; error: string }
   | { type: "history.deleted"; id?: string; turns: string[] }
   | { type: "apps"; id?: string; apps: ConnectedApp[] }
+  /** A request that stopped for an app's sign-in, offered back to this device once he's signed in. Nothing runs until he taps. */
+  | ({ type: "resume" } & Resume)
   | { type: "devices"; id?: string; devices: Device[] }
   | { type: "device.state"; states: DeviceState[] }
   | { type: "devices.link"; id: string; code?: string; url?: string; app_url?: string; expires_at?: number; error?: DeviceLinkError }
@@ -156,6 +160,7 @@ export type Inbound = BrainIn | NodeIn
 
 export type BrainOut =
   | { type: "request"; id: string; text: string; via: Via; receipt?: true }
+  | { type: "resume.run"; id: string; app: string }
   | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
   | { type: "apps.list"; id: string }
