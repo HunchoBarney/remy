@@ -553,8 +553,10 @@ class HomeWindow(QWidget):
         self._ticker.timeout.connect(self._tick)
 
         self.update_banner = QFrame(objectName="updateBanner")
-        update_row = QHBoxLayout(self.update_banner)
-        update_row.setContentsMargins(16, 12, 12, 12)
+        update_layout = QVBoxLayout(self.update_banner)
+        update_layout.setContentsMargins(16, 12, 12, 12)
+        update_layout.setSpacing(2)
+        update_row = QHBoxLayout()
         update_row.setSpacing(12)
         self.update_mark = QLabel()
         self.update_mark.setFixedSize(18, 18)
@@ -562,9 +564,22 @@ class HomeWindow(QWidget):
         self._restart_update: Callable[[], None] | None = None
         self.update_action = QPushButton("Download")
         self.update_action.clicked.connect(self._on_update_action)
+        self.update_source = QPushButton("Official update feed", objectName="quiet")
+        self.update_source.setMinimumHeight(29)
+        self.update_source.setAccessibleName("Official Windows update feed")
+        self.update_source.clicked.connect(self._open_update_source)
+        self.update_detail = QLabel("", wordWrap=True, textFormat=Qt.TextFormat.PlainText, objectName="muted")
+        self.update_detail.hide()
+        self._retry_update: Callable[[], None] | None = None
         update_row.addWidget(self.update_mark)
         update_row.addWidget(self.update_text, 1)
-        update_row.addWidget(self.update_action)
+        update_layout.addLayout(update_row)
+        update_layout.addWidget(self.update_detail)
+        update_links = QHBoxLayout()
+        update_links.addWidget(self.update_action)
+        update_links.addWidget(self.update_source)
+        update_links.addStretch()
+        update_layout.addLayout(update_links)
         self.update_banner.hide()
         layout.addWidget(self.update_banner)
 
@@ -905,19 +920,33 @@ class HomeWindow(QWidget):
         self.adjustSize()
 
     def _on_update_action(self) -> None:
-        if self._restart_update is None:
+        if self._retry_update is not None:
+            self.update_action.setEnabled(False)
+            self.update_detail.setText("Checking for the update again. Remy won't restart.")
+            self._retry_update()
+        elif self._restart_update is None:
             QDesktopServices.openUrl(QUrl(config.UPDATE_PAGE))
         elif input_is_from_person():
             self.update_action.setEnabled(False)
             self._restart_update()
 
-    def set_update(self, version: str, notes: str, restart: Callable[[], None] | None = None) -> None:
+    def _open_update_source(self) -> None:
+        QDesktopServices.openUrl(QUrl(config.UPDATE_PAGE if self._retry_update else config.UPDATE_MANIFEST))
+
+    def set_update(self, version: str, notes: str, restart: Callable[[], None] | None = None,
+                   detail: str = "", retry: Callable[[], None] | None = None) -> None:
         self._restart_update = restart
-        self.update_action.setText("Restart to update" if restart else "Download")
+        self._retry_update = retry
+        self.update_detail.setText(detail)
+        self.update_detail.setMinimumHeight(self.update_detail.heightForWidth(372) if detail else 0)
+        self.update_detail.setVisible(bool(detail))
+        self.update_source.setText("Download from heyremy.net" if retry else "Official update feed")
+        self.update_source.setAccessibleName(self.update_source.text())
+        self.update_action.setText("Try again" if retry else "Restart to update" if restart else "Download")
         self.update_action.setEnabled(True)
         first_sentence = re.split(r"(?<=[.!?])\s+", " ".join(notes.split()), maxsplit=1)[0]
-        headline = f"Remy {version} is ready."
-        self.update_text.set_copy(f"{headline} {first_sentence}" if first_sentence else headline)
+        headline = f"Remy {version} is available." if detail else f"Remy {version} is ready."
+        self.update_text.set_copy(f"{headline} {first_sentence}" if first_sentence and not detail else headline)
         self.update_banner.show()
         self.adjustSize()
 
@@ -1057,7 +1086,7 @@ class QtSurface(QObject, Surface):
     _link_code = Signal(str, float)
     _link_failed = Signal(str, str, object)
     _waiting = Signal(str, float)
-    _update = Signal(str, str, object)
+    _update = Signal(str, str, object, str, object)
     _redeemed = Signal(bool, str, str)
     _remote_status = Signal(str, str)
 
@@ -1113,6 +1142,7 @@ class QtSurface(QObject, Surface):
             menu.addAction(show)
             self.tray.activated.connect(
                 lambda reason: reason == QSystemTrayIcon.ActivationReason.Trigger and self.show_home())
+            self.tray.messageClicked.connect(self.show_home)
         menu.addSeparator()
         menu.addAction(stop)
         menu.addAction(quit_)
@@ -1174,8 +1204,9 @@ class QtSurface(QObject, Surface):
     def show_join_wait(self, fingerprint: str, seconds: float) -> None:
         self._waiting.emit(fingerprint, float(seconds))
 
-    def set_update(self, version: str, notes: str, restart: Callable[[], None] | None = None) -> None:
-        self._update.emit(version, notes, restart)
+    def set_update(self, version: str, notes: str, restart: Callable[[], None] | None = None,
+                   detail: str = "", retry: Callable[[], None] | None = None) -> None:
+        self._update.emit(version, notes, restart, detail, retry)
 
     def redeemed(self, ok: bool, message: str, action: str = "") -> None:
         self._redeemed.emit(ok, message, action)
@@ -1187,12 +1218,11 @@ class QtSurface(QObject, Surface):
             self.home.raise_()
             self.home.activateWindow()
 
-    @Slot(str, str, object)
-    def _on_update(self, version, notes, restart):
+    @Slot(str, str, object, str, object)
+    def _on_update(self, version, notes, restart, detail, retry):
         if self.home is not None:
-            self.home.set_update(version, notes, restart)
-        action = "install" if restart else "download"
-        self.tray.showMessage("Remy", f"Remy {version} is available. Open Remy to {action} it.")
+            self.home.set_update(version, notes, restart, detail, retry)
+        self.tray.showMessage("Remy", f"Remy {version} is available. Select this notice to review the update.")
 
     # Qt thread.
     @Slot(str, int, str, float, float, str)

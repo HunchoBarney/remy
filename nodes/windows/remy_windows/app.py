@@ -56,7 +56,7 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
     node = Node(config.PRODUCTION_BRAIN, get_token, ToolBox(surface), surface, name, time_zone,
                 ssl_context=token.tls_context(), device_key=devicekey.DeviceKey(name=config.key_name(config.PRODUCTION_BRAIN)))
     stopping = threading.Event()
-    updating = threading.Event()
+    updating = threading.Lock()
     redeem_stop: threading.Event | None = None
     repair_code = ""
     continue_code = ""
@@ -241,32 +241,68 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
         log.warning("voice off: %s", type(error).__name__)
 
     def restart_update(update: updates.Update) -> None:
-        if updating.is_set() or update.prepared is None or exe is None:
+        if update.prepared is None or exe is None:
             return
-        updating.set()
+        if not updating.acquire(blocking=False):
+            surface.set_update(update.version, update.notes, lambda: restart_update(update),
+                               detail="Remy is already checking the installer. It won't restart without your approval.")
+            return
 
         def install() -> None:
-            if updates.install(update.prepared, exe):
-                app.quit()
-            else:
-                surface.set_update(update.version, update.notes)
-                updating.clear()
+            def failed(reason: str) -> None:
+                surface.set_update(update.version, update.notes,
+                                   detail=f"{reason} Your current version still works.",
+                                   retry=lambda: retry_update(update))
+
+            try:
+                if updates.install(update.prepared, exe, on_failure=failed):
+                    app.quit()
+            finally:
+                updating.release()
 
         threading.Thread(target=install, name="update-install", daemon=True).start()
+
+    def show_update(update: updates.Update, detail: str = "") -> None:
+        restart = (lambda: restart_update(update)) if update.prepared else None
+        if not detail and restart is None:
+            detail = "Remy couldn't get the update ready. Your current version still works."
+        retry = (lambda: retry_update(update)) if exe is not None and restart is None else None
+        surface.set_update(update.version, update.notes, restart, detail, retry)
+
+    def retry_update(previous: updates.Update) -> None:
+        if not updating.acquire(blocking=False):
+            show_update(previous, "Remy is already checking the installer. It won't restart without your approval.")
+            return
+
+        def prepare() -> None:
+            try:
+                update = updates.check(exe=exe)
+                if update is None:
+                    show_update(previous, "Remy couldn't find a newer update. Your current version still works.")
+                else:
+                    show_update(update)
+            finally:
+                updating.release()
+
+        threading.Thread(target=prepare, name="update-retry", daemon=True).start()
 
     def check_updates() -> None:
         stopping.wait(0 if update_failed else 30)
         last = None
         while not stopping.is_set():
-            if not updating.is_set():
-                update = updates.check(exe=None if update_failed else exe)
-                if not updating.is_set():
+            if updating.acquire(blocking=False):
+                try:
+                    update = updates.check(exe=None if update_failed else exe)
                     if update is not None:
-                        restart = (lambda candidate=update: restart_update(candidate)) if update.prepared else None
-                        surface.set_update(update.version, update.notes, restart)
+                        detail = ("The last update didn't finish. Your current version still works."
+                                  if update_failed else "")
+                        show_update(update, detail)
                     elif last is not None and last.prepared is not None:
-                        surface.set_update(last.version, last.notes)
+                        surface.set_update(last.version, last.notes,
+                                           detail="Remy couldn't confirm this update is still current.")
                     last = update
+                finally:
+                    updating.release()
             stopping.wait(UPDATE_EVERY_S)
 
     if update_failed:

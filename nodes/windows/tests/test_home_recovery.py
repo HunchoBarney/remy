@@ -109,6 +109,24 @@ def test_home_displays_unsaved_autostart_without_triggering_another_write(home):
     assert toggled == [False]
 
 
+def test_unset_pc_id_is_hidden_and_failed_updates_offer_exactly_two_actions(home, monkeypatch):
+    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtWidgets import QPushButton
+
+    assert not home.identity.isVisible()
+    home.set_fingerprint("a0b1c2d3e4f5")
+    assert home.identity.isVisible() and home.fingerprint.text() == "A0B1-C2D3-E4F5"
+    actions = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: actions.append(url.toString()))
+    home.set_update("0.2.0", "A note.", detail="The update didn't finish.", retry=lambda: actions.append("retry"))
+    assert [b.text() for b in home.update_banner.findChildren(QPushButton) if b.isVisible()] == [
+        "Try again", "Download from heyremy.net",
+    ]
+    home.update_action.click()
+    home.update_source.click()
+    assert actions == ["retry", config.UPDATE_PAGE]
+
+
 def test_link_copy_opts_out_of_history_and_never_clears_replacement_text(home, monkeypatch):
     import win32clipboard
     import win32con
