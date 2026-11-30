@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { createInstallAdmin, type InstallTier } from "../src/admin.ts";
-import { createApp, LIVE_CLIENT_EVENTS } from "../src/app.ts";
+import { createApp, LIVE_CLIENT_EVENTS, type MeteredSession } from "../src/app.ts";
 import { loadConfig, RESPONSES_BOUNDS } from "../src/config.ts";
 import { Ledger, type LedgerClient, type Sql } from "../src/ledger.ts";
 
@@ -34,7 +34,7 @@ function harness(vars: Record<string, string> = {}, options: {
       "seenBillingEvent", "billingState", "billingManaged", "billingSnapshot", "recordBillingEvent",
     ] as const).map((name) => [name, async (...args: any[]) => (local[name] as any)(...args)]),
   ) as LedgerClient;
-  const meters: { sessionID: string; installID: string }[] = [];
+  const meters: MeteredSession[] = [];
   const background: Promise<unknown>[] = [];
   const crashes = new Map<string, { body: string; options: unknown }>();
   const calls: Call[] = [];
@@ -122,11 +122,49 @@ function harness(vars: Record<string, string> = {}, options: {
 }
 
 const terra = { model: "gpt-6.1-terra", input: [], max_output_tokens: 1000 };
+const googleBudget = (installID: string) => ({
+  key: `account:google:${installID}`, holder: installID, own: installID, tier: "jarvis", anonymous: false,
+});
 const sol = { model: "gpt-6.2-sol", input: [], max_output_tokens: 1000 };
 const jev = { model: "jev-1.14.0", state: {}, questions: {} };
 const live = { sdp: "v=0 offer" };
 
 describe("registration", () => {
+  it("checks a declared body limit before reading the install registration stream", async () => {
+    const h = harness();
+    const request = new Request("http://localhost/v1/installs", {
+      method: "POST", headers: { "content-length": "1025" }, body: "{}",
+    });
+    const read = vi.spyOn(request.body!, "getReader");
+    const clone = vi.spyOn(request, "clone");
+    expect((await h.app.request(request)).status).toBe(413);
+    expect(read).not.toHaveBeenCalled();
+    expect(clone).not.toHaveBeenCalled();
+    expect((await body(await h.admin("/admin/usage", "GET"))).installs).toBe(0);
+  });
+
+  it("bounds a registration body without relying on the declared length", async () => {
+    const h = harness();
+    const cancelled = vi.fn();
+    const bytes = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.encode(" ".repeat(1024)));
+        controller.enqueue(bytes.encode(" "));
+      },
+      cancel: cancelled,
+    });
+    const request = new Request("http://localhost/v1/installs", {
+      method: "POST", body: stream, duplex: "half",
+    });
+    const clone = vi.spyOn(request, "clone");
+    expect((await h.app.request(request)).status).toBe(413);
+    expect(clone).not.toHaveBeenCalled();
+    expect(cancelled).toHaveBeenCalledOnce();
+    expect((await h.request("/v1/installs", { body: "" })).status).toBe(201);
+    expect((await h.request("/v1/installs", { body: "{}" + " ".repeat(1022) })).status).toBe(201);
+  });
+
   it("returns a token the service stores only as a hash", async () => {
     const h = harness();
     const { installID, token } = await h.register();
@@ -297,10 +335,11 @@ describe("Live sessions", () => {
     delete talking.idle_timeout_s;
     delete talking.wake_policy;
     expect(h.calls[0].body.session).toEqual(talking);
-    expect(h.meters).toEqual([{ sessionID: "live_fixture", installID, maxSeconds: 120 }]);
+    const budget = googleBudget(installID);
+    expect(h.meters).toEqual([{ sessionID: "live_fixture", installID, budget, maxSeconds: 120 }]);
     expect((await h.request("/v1/live/sessions", { token, body: { ...live, speaks_first: false } })).status).toBe(201);
     expect(h.calls[1].body.session).toEqual(fixed(await hash(installID)));
-    expect(h.meters[1]).toEqual({ sessionID: "live_fixture", installID });
+    expect(h.meters[1]).toEqual({ sessionID: "live_fixture", installID, budget });
   });
 
   it("bounds speaks_first: a boolean only, never with a wait for speech, only metered, and so many a day per Mac", async () => {
@@ -980,6 +1019,27 @@ describe("configuration", () => {
 });
 
 describe("reservations", () => {
+  it.each(["acct_destination", null])("settles without crediting a new scope after moving to %s", async (account) => {
+    const h = harness({ RESPONSES_RESERVE_CENTS: "100" });
+    const device = "c".repeat(32);
+    const { installID, token } = await body(await h.request("/v1/installs", { body: { device } }));
+    h.local.setTier({ installID, tier: "member", plan: "trial", account: "acct_origin", trial: { now: h.now() } });
+    const spend = () => h.db.prepare("SELECT scope, cents FROM spend ORDER BY scope").all();
+    let reserved: ReturnType<typeof spend> | undefined;
+    h.setReply(() => {
+      reserved = spend();
+      h.local.setTier({ installID, tier: "member", plan: "pro", account });
+      return Response.json({ output: [], usage: { input_tokens: 5_000, output_tokens: 1_000 } });
+    });
+    expect((await h.request("/v1/responses", { token, body: terra })).status).toBe(200);
+    expect(reserved).toContainEqual({ scope: "brain:acct_origin", cents: 100 });
+    expect(spend()).toEqual([
+      { scope: "brain:acct_origin", cents: 1 },
+      { scope: `device:${hashed(`device:${device}`)}`, cents: 1 },
+      { scope: "global", cents: 1 },
+    ]);
+  });
+
   it("holds a reservation while calls run, so concurrent calls can't pass the daily cap", async () => {
     const h = harness({ INSTALL_DAILY_CENTS: "10", RESPONSES_RESERVE_CENTS: "5" });
     const { installID, token } = await h.signedIn();
@@ -1168,11 +1228,12 @@ describe("reservations", () => {
       tokenHash: hashed(a.token), route: "responses", reserveCents: 0, limits: h.config.limits, now: h.now(),
       inFlight: crypto.randomUUID(),
     });
-    expect(admit()).toEqual({ installID: a.installID, comparisonGeneration: 1 });
-    expect(admit()).toEqual({ installID: a.installID, comparisonGeneration: 1 });
+    const admission = { installID: a.installID, budget: googleBudget(a.installID), comparisonGeneration: 1 };
+    expect(admit()).toEqual(admission);
+    expect(admit()).toEqual(admission);
     expect(admit()).toMatchObject({ code: "too_many_in_flight" });
     h.advance(10 * 60_000 + 1);
-    expect(admit()).toEqual({ installID: a.installID, comparisonGeneration: 1 });
+    expect(admit()).toEqual(admission);
   });
 
   it("settles a Responses call in waitUntil, so a client that hangs up can't skip settlement", async () => {
@@ -1237,7 +1298,7 @@ describe("Live metering and tiers", () => {
     const response = await h.request("/v1/live/sessions", { token, body: live });
     expect(response.status).toBe(201);
     expect(await body(response)).toEqual({ session: { id: "live_fixture" }, transport: { type: "webrtc", sdp: "v=0 answer" } });
-    expect(h.meters).toEqual([{ sessionID: "live_fixture", installID }]);
+    expect(h.meters).toEqual([{ sessionID: "live_fixture", installID, budget: googleBudget(installID) }]);
     expect(await spent(h)).toBe(10);
     h.setReply(() => new Response("down", { status: 500 }));
     expect((await h.request("/v1/live/sessions", { token, body: live })).status).toBe(502);
@@ -1813,6 +1874,7 @@ describe("Live session holds and concurrency (C-03)", () => {
     h.advance(86_400_000);
     expect((await create(b.token)).status).toBe(201);
     expect(open(h)).toEqual([{ install_id: b.installID, session_id: "live_5", cents: 10 }]);
+    expect(h.db.prepare("SELECT cents FROM spend WHERE scope = 'global' ORDER BY day").all()).toEqual([{ cents: 0 }, { cents: 10 }]);
   });
 
   it("releases a session's hold at its first usage report, once, on the day it was booked", async () => {
@@ -1834,6 +1896,36 @@ describe("Live session holds and concurrency (C-03)", () => {
     h.local.endLiveSession({ sessionID: "live_fixture" });
     expect(open(h)).toEqual([]);
     expect(await spent(h)).toBe(7.5);
+  });
+
+  it.each(["usage", "close", "failed open"] as const)("settles a Live hold in its original trial scope on %s", async (reason) => {
+    const h = harness({ LIVE_METERING: "1", MEMBER_PLAN_LIVE_MINUTES: JSON.stringify({ trial: 1, pro: 700 }) });
+    const { installID, token } = await h.register();
+    h.local.setTier({ installID, tier: "member", plan: "trial", account: "acct_origin", trial: { now: h.now() } });
+    const move = () => h.local.setTier({ installID, tier: "member", plan: "pro", account: "acct_destination" });
+    h.setReply(() => {
+      if (reason !== "failed open") return created("live_fixture");
+      move();
+      return new Response("down", { status: 500 });
+    });
+    expect((await h.request("/v1/live/sessions", { token, body: live })).status).toBe(reason === "failed open" ? 502 : 201);
+    move();
+    const sql: Sql = { all: (query, ...params) => h.db.prepare(query).all(...params) as any };
+    const ledger = new Ledger(sql, h.config.metering);
+    if (reason === "usage") {
+      const report = { installID, sessionID: "live_fixture", weightedSeconds: 60, cents: 5, now: h.now() };
+      expect(ledger.addLiveUsage(report)).toEqual({ used: 60, limit: 60, capped: true });
+      expect(ledger.addLiveUsage(report)).toEqual({ used: 60, limit: 60, capped: true });
+    }
+    ledger.endLiveSession({ sessionID: "live_fixture" });
+    expect(open(h)).toEqual([]);
+    const cents = reason === "usage" ? 5 : 0;
+    const spend = h.db.prepare("SELECT scope, cents FROM spend").all();
+    expect(spend).toHaveLength(3);
+    expect(spend).toEqual(expect.arrayContaining([
+      { scope: "global", cents }, { scope: "live:brain:acct_origin", cents }, { scope: `live:${installID}`, cents },
+    ]));
+    expect(ledger.liveStatus(installID, h.now())).toMatchObject({ liveSeconds: 0, capped: false });
   });
 
   it("refunds a metered session that fails to open and frees its slot", async () => {

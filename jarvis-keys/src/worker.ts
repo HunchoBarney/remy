@@ -1,6 +1,6 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { createInstallAdmin, type InstallRef, type InstallTier, type MemberPlan } from "./admin.ts";
-import { type AlertDelivery, createApp, type CrashStore, type RateLimiter } from "./app.ts";
+import { type AlertDelivery, createApp, type CrashStore, type MeteredSession, type RateLimiter } from "./app.ts";
 import { type BillingAccountClient, billingUnavailable, createBillingAccount, createBillingRoutes, stripeClient, stripeWebhook } from "./billing.ts";
 import { loadBetaFallbackUntil, loadStripeBilling } from "./billing-state.ts";
 import { type Config, loadConfig, loadPlans } from "./config.ts";
@@ -15,13 +15,6 @@ interface Env {
   IP_LIMITER?: RateLimiter;
   ALERTS?: { send(message: { to: string; from: string; subject: string; text: string }): Promise<unknown> };
   [name: string]: unknown;
-}
-
-interface MeteredSession {
-  sessionID: string;
-  installID: string;
-  /** Set for a session that starts talking: the meter closes it after this long. */
-  maxSeconds?: number;
 }
 
 const ledgerOf = (env: Env) => env.LEDGER.get(env.LEDGER.idFromName("ledger")) as unknown as LedgerClient;
@@ -57,10 +50,11 @@ export class LedgerObject extends DurableObject<Env> {
   registerSignedIn(input: Parameters<Ledger["registerSignedIn"]>[0]) {
     return this.ctx.storage.transactionSync(() => this.ledger.registerSignedIn(input));
   }
-  admit(input: Parameters<Ledger["admit"]>[0]) { return this.ledger.admit(input); }
+  admit(input: Parameters<Ledger["admit"]>[0]) {
+    return this.ctx.storage.transactionSync(() => this.ledger.admit(input));
+  }
   charge(input: Parameters<Ledger["charge"]>[0]) {
-    if (input.returnedResponse) return this.ctx.storage.transactionSync(() => this.ledger.charge(input));
-    return this.ledger.charge(input);
+    return this.ctx.storage.transactionSync(() => this.ledger.charge(input));
   }
   pruneResponseComparisons(now: number) { return this.ledger.pruneResponseComparisons(now); }
   setPaused(paused: boolean) { return this.ledger.setPaused(paused); }
@@ -75,7 +69,9 @@ export class LedgerObject extends DurableObject<Env> {
   }
   installState(input: Parameters<Ledger["installState"]>[0]) { return this.ledger.installState(input); }
   addTopup(input: Parameters<Ledger["addTopup"]>[0]) { return this.ledger.addTopup(input); }
-  addLiveUsage(input: Parameters<Ledger["addLiveUsage"]>[0]) { return this.ledger.addLiveUsage(input); }
+  addLiveUsage(input: Parameters<Ledger["addLiveUsage"]>[0]) {
+    return this.ctx.storage.transactionSync(() => this.ledger.addLiveUsage(input));
+  }
   liveStatus(installID: string, now: number) { return this.ledger.liveStatus(installID, now); }
   linkAccount(input: Parameters<Ledger["linkAccount"]>[0]) {
     return this.ctx.storage.transactionSync(() => this.ledger.linkAccount(input));
@@ -102,7 +98,9 @@ export class LedgerObject extends DurableObject<Env> {
   noteWebhookFailure(now: number) { return this.ledger.noteWebhookFailure(now); }
   dueAlerts(input: Parameters<Ledger["dueAlerts"]>[0]) { return this.ledger.dueAlerts(input); }
   openLiveSession(input: Parameters<Ledger["openLiveSession"]>[0]) { return this.ledger.openLiveSession(input); }
-  endLiveSession(input: Parameters<Ledger["endLiveSession"]>[0]) { return this.ledger.endLiveSession(input); }
+  endLiveSession(input: Parameters<Ledger["endLiveSession"]>[0]) {
+    return this.ctx.storage.transactionSync(() => this.ledger.endLiveSession(input));
+  }
 }
 
 const ALERT_TEXT: Record<Alert["kind"], (alert: Alert) => [string, string]> = {
@@ -202,7 +200,7 @@ export class LiveMeter extends DurableObject<Env> {
       now: Date.now,
       attach: (handlers) => attachSideband(config, session.sessionID, handlers),
       report: (usage) => ledger.addLiveUsage({
-        installID: session.installID, sessionID: session.sessionID, globalDailyCents: config.limits.globalDailyCents,
+        installID: session.installID, sessionID: session.sessionID, budget: session.budget, globalDailyCents: config.limits.globalDailyCents,
         anonymousDailyCents: config.limits.anonymousDailyCents, memberCaps: config.limits.memberCaps, ...usage,
       }),
       wakeAt: (at) => (at === null ? storage.deleteAlarm() : storage.setAlarm(at)),

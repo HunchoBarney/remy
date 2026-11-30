@@ -56,9 +56,11 @@ function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"], set
       });
     },
     wakeAt: (at) => { wake = at; },
-    save: () => {},
+    save: (state) => {
+      if (state.done) ledger.endLiveSession({ sessionID: "live_fixture" });
+    },
   };
-  const meter = new Meter({ ...config.metering, ...settings }, host);
+  let meter = new Meter({ ...config.metering, ...settings }, host);
   const advanceTo = async (at: number) => {
     for (let i = 0; i < 10_000 && wake !== null && wake <= START + at; i++) {
       clock = Math.max(clock, wake);
@@ -80,7 +82,21 @@ function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"], set
     await meter.idle();
   };
   return {
-    meter, ledger, sent, reports, attachedAt, pending, advanceTo, step,
+    get meter() { return meter; },
+    ledger, sent, reports, attachedAt, pending, advanceTo, step,
+    restart: () => {
+      socket = null;
+      meter = new Meter({ ...config.metering, ...settings }, host, structuredClone(meter.state));
+      return meter.start();
+    },
+    openWithHold: () => {
+      ledger.setTier({ installID: INSTALL, tier: "member" });
+      expect(ledger.admit({
+        tokenHash: "hash", route: "live", reserveCents: 10, limits: config.limits, now: clock, live: true,
+        slot: { id: "slot", perInstall: 1, global: 1 },
+      })).toMatchObject({ installID: INSTALL });
+      ledger.openLiveSession({ slot: "slot", sessionID: "live_fixture" });
+    },
     socket: () => socket,
     wake: () => (wake === null ? null : wake - START),
     usage: (at: number, seconds: number, id = `u${seconds}`) =>
@@ -285,6 +301,55 @@ describe("billing", () => {
 });
 
 describe("reattaching", () => {
+  it("keeps a capped close pending through a dropped socket and a restart, then bills the final usage", async () => {
+    const r = rig({ TIERS: TINY, DEFAULT_TIER: "tiny" }, ["ok", "failed", "ok", "ok"]);
+    await r.meter.start();
+    await r.event(59_000, "session.paused", "p1");
+    await r.usage(60_000, 60);
+    expect(r.sent).toHaveLength(1);
+    await r.step({ at: 61_000, drop: true });
+    expect(r.meter.state.done).toBe(false);
+    await r.advanceTo(62_000);
+    expect(r.sent).toHaveLength(2);
+    await r.usage(63_000, 63);
+    expect(r.sent).toHaveLength(2);
+    await r.restart();
+    expect(r.sent).toHaveLength(3);
+    await r.step({ at: 64_000, event: { type: "session.closed", usage: { seconds: 64 } } });
+    expect(r.meter.state.done).toBe(true);
+    expect(r.liveSeconds()).toBe(64);
+    expect(r.wake()).toBeNull();
+  });
+
+  it("keeps the hold after sending a duration close and settles it when a reattach confirms the session is gone", async () => {
+    const r = rig({}, ["ok", "ok", "gone"], { maxSeconds: 30 });
+    r.openWithHold();
+    await r.meter.start();
+    await r.advanceTo(30_000);
+    expect(r.sent).toHaveLength(1);
+    expect(r.cents()).toBe(10);
+    await r.step({ at: 31_000, drop: true });
+    expect(r.sent).toHaveLength(2);
+    expect(r.cents()).toBe(10);
+    await r.step({ at: 32_000, drop: true });
+    expect(r.meter.state.done).toBe(true);
+    expect(r.liveSeconds()).toBe(32);
+    expect(r.cents()).toBeCloseTo(32 * 5 / 60);
+    expect(r.wake()).toBeNull();
+  });
+
+  it("doesn't treat a failed reattach as confirmation that a pending close completed", async () => {
+    const r = rig({}, ["ok"], { maxSeconds: 30 });
+    await r.meter.start();
+    await r.step({ at: 31_000, drop: true });
+    await r.advanceTo(31_000 + 86_400_000 + 60_000);
+    expect(r.meter.state.done).toBe(false);
+    expect(r.meter.state.closePending).toBe(true);
+    r.pending.push("gone");
+    await r.advanceTo(r.wake()!);
+    expect(r.meter.state.done).toBe(true);
+  });
+
   it("backs off on the injected clock and keeps trying until OpenAI says the session is gone", async () => {
     const r = rig({}, ["ok", ...Array<Attach>(9).fill("failed"), "gone"]);
     await r.meter.start();

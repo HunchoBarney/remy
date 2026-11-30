@@ -1,8 +1,15 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { CACHE_WRITE_MULTIPLIERS, RESPONSES_BOUNDS, SERVICE_TIER_MULTIPLIERS, serviceTierMultiplier, type Config } from "./config.ts";
 import { billingUnavailable } from "./billing.ts";
-import type { Denial, LedgerClient, Route } from "./ledger.ts";
+import type { BudgetScope, Denial, LedgerClient, Route } from "./ledger.ts";
 import { PAUSED } from "./ledger.ts";
+
+export interface MeteredSession {
+  sessionID: string;
+  installID: string;
+  maxSeconds?: number;
+  budget?: BudgetScope;
+}
 
 export interface Deps {
   config: Config;
@@ -10,7 +17,7 @@ export interface Deps {
   upstream: (url: string, init: RequestInit) => Promise<Response>;
   clientIP: (c: Context) => string | undefined;
   /** Starts metering a created Live session, without delaying the reply. */
-  startMeter: (session: { sessionID: string; installID: string; maxSeconds?: number }) => void;
+  startMeter: (session: MeteredSession) => void;
   /** Where crash reports go: the R2 bucket, absent until it is bound. */
   crashReports?: CrashStore;
   /** Cloudflare's rate limiter, keyed by the caller's network; absent means no per-IP limit. */
@@ -157,13 +164,40 @@ function newToken(): string {
   return "jv1_" + btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-async function readJSON(c: Context, maxBytes: number): Promise<{ denial: Denial } | { value: Record<string, unknown> }> {
+async function readJSON(c: Context, maxBytes: number, optional = false): Promise<{ denial: Denial } | { value: Record<string, unknown> }> {
   const tooLarge = { denial: { status: 413, code: "too_large", message: "The request is too large." } };
   if (Number(c.req.header("content-length") ?? 0) > maxBytes) return tooLarge;
-  const bytes = await c.req.arrayBuffer();
-  if (bytes.byteLength > maxBytes) return tooLarge;
+  if (!optional) {
+    const bytes = await c.req.arrayBuffer();
+    return bytes.byteLength > maxBytes ? tooLarge : parseJSONObject(new TextDecoder().decode(bytes));
+  }
+  const reader = c.req.raw.body?.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let size = 0;
+  if (reader) {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) {
+          void reader.cancel().catch(() => {});
+          return tooLarge;
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  return size === 0 ? { value: {} } : parseJSONObject(text);
+}
+
+function parseJSONObject(text: string): { denial: Denial } | { value: Record<string, unknown> } {
   try {
-    const value = JSON.parse(new TextDecoder().decode(bytes));
+    const value = JSON.parse(text);
     if (value && typeof value === "object" && !Array.isArray(value)) return { value };
   } catch {}
   return { denial: { status: 400, code: "bad_request", message: "The request body must be a JSON object." } };
@@ -355,14 +389,10 @@ export function createApp(deps: Deps) {
 
   /** `{ device? }` → `{ installID, token }`. Apps before the device id send no body. */
   app.post("/v1/installs", async (c) => {
-    let device: string | undefined;
-    if ((await c.req.raw.clone().arrayBuffer()).byteLength > 0) {
-      const parsed = await readJSON(c, 1024);
-      if ("denial" in parsed) return fail(c, parsed.denial);
-      const key = await deviceKey(parsed.value.device);
-      if (typeof key === "object") return fail(c, key);
-      device = key;
-    }
+    const parsed = await readJSON(c, 1024, true);
+    if ("denial" in parsed) return fail(c, parsed.denial);
+    const device = await deviceKey(parsed.value.device);
+    if (typeof device === "object") return fail(c, device);
     const token = newToken();
     const installID = crypto.randomUUID();
     const denial = await ledger.register({
@@ -637,6 +667,7 @@ export function createApp(deps: Deps) {
         const returnedResponse = c.get("returnedResponse");
         await ledger.charge({
           installID: result.installID, cents: c.get("spentCents") - reserveCents, now: admittedAt, live, inFlight, slot: slot?.id,
+          budget: result.budget,
           returnedResponse: returnedResponse && result.comparisonGeneration !== undefined
             ? { ...returnedResponse, generation: result.comparisonGeneration } : undefined,
         });
@@ -742,9 +773,9 @@ export function createApp(deps: Deps) {
       return fail(c, { status: 502, code: "upstream_error", message: "The model provider returned no SDP answer." });
     }
     if (config.metering.enabled) {
-      await ledger.openLiveSession({ slot: c.get("liveSlot"), sessionID });
+      const budget = await ledger.openLiveSession({ slot: c.get("liveSlot"), sessionID });
       deps.startMeter({
-        sessionID, installID: c.get("installID"), ...(speaksFirst ? { maxSeconds: config.metering.speaksFirstMaxSeconds } : {}),
+        sessionID, installID: c.get("installID"), budget, ...(speaksFirst ? { maxSeconds: config.metering.speaksFirstMaxSeconds } : {}),
       });
     }
     c.set("spentCents", liveReserve);
