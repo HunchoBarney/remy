@@ -75,7 +75,7 @@ function PreviewApp() {
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
+    <ThemeProvider attribute="class" defaultTheme={isNative() ? "system" : "light"} enableSystem disableTransitionOnChange>
       <TooltipProvider delayDuration={500}>
         {isNative() ? <NativeApp /> : <PreviewApp />}
         <Toaster position="bottom-center" closeButton={false} />

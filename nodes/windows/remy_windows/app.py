@@ -49,7 +49,8 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
 
     exe = autostart.installed_exe()
     home = HomeWindow(build_info.VERSION, autostart.enabled() if exe else None,
-                      config.brain_choices() if config.developer_build() else None)
+                      config.brain_choices() if config.developer_build() else None,
+                      dither=preferences.dither_background(), save_dither=preferences.set_dither_background)
     loop = asyncio.new_event_loop()
     surface = QtSurface(on_stop=lambda run=None: node.stop_runs(run), on_quit=app.quit,
                         on_reconnect=lambda: node.reconnect_now(), home=home)

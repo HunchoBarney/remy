@@ -38,8 +38,42 @@ function Run($exe, [string[]]$arguments) {
 function Sha256($path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() }
 
 $Version = (Select-String -Path (Join-Path $Root "pyproject.toml") -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+)"').Matches[0].Groups[1].Value
-$Commit = (git -C $Root rev-parse --short=12 HEAD).Trim()
-Step "Remy $Version ($Channel, $Commit)"
+$Commit = (Run git @("-C", $Root, "rev-parse", "HEAD")).Trim()
+$Tag = "win-v$Version"
+$TagRef = "refs/tags/$Tag"
+
+if ($Channel -eq "beta") {
+    if (Run git @("-C", $Root, "status", "--porcelain", "--untracked-files=all")) {
+        throw "A Windows release build requires a clean Git worktree. Commit or remove the changes, or use -Channel dev for local testing."
+    }
+    $Changelog = Join-Path $Root "CHANGELOG.md"
+    $Heading = '^## ' + [regex]::Escape($Version) + ' - \d{4}-\d{2}-\d{2}$'
+    if (-not (Test-Path -LiteralPath $Changelog -PathType Leaf) -or
+        -not (Select-String -LiteralPath $Changelog -Pattern $Heading -Quiet)) {
+        throw "CHANGELOG.md needs a release entry for ${Version}: ## $Version - YYYY-MM-DD."
+    }
+
+    git -C $Root show-ref --verify --quiet $TagRef
+    if ($LASTEXITCODE -eq 0) {
+        $LocalCommit = Run git @("-C", $Root, "rev-parse", "$TagRef^{commit}")
+        if ($LocalCommit -ne $Commit) { throw "Local tag $Tag already points to $LocalCommit, not $Commit. Use a new Windows version." }
+    } elseif ($LASTEXITCODE -ne 1) {
+        throw "Couldn't check local tag $Tag."
+    }
+
+    $RemoteTags = @{}
+    foreach ($Line in (Run git @("-C", $Root, "ls-remote", "--tags", "origin", $TagRef, "$TagRef^{}"))) {
+        $Hash, $Ref = $Line -split "`t", 2
+        $RemoteTags[$Ref] = $Hash
+    }
+    if ($RemoteTags.ContainsKey($TagRef)) {
+        $RemoteCommit = $RemoteTags["$TagRef^{}"]
+        if (-not $RemoteCommit) { $RemoteCommit = $RemoteTags[$TagRef] }
+        if ($RemoteCommit -ne $Commit) { throw "Origin tag $Tag already points to $RemoteCommit, not $Commit. Use a new Windows version." }
+    }
+}
+
+Step "Remy for Windows $Version ($Channel, $Commit)"
 
 $Signing = -not [string]::IsNullOrWhiteSpace($env:REMY_SIGNING_PROFILE)
 if ($Signing) {
@@ -101,9 +135,15 @@ Run (Join-Path $env:SystemRoot "System32/tar.exe") @("-xzf", $srtArchive, "-C", 
 Copy-Item (Join-Path $srtDir "srt-$($srt.Groups[1].Value)\srt.py") (Join-Path $App "Lib\site-packages\srt.py")
 
 Step "remy_windows"
-robocopy (Join-Path $Root "remy_windows") (Join-Path $App "remy_windows") /E /XD __pycache__ /XF *.pyc /NFL /NDL /NJH /NJS /NP | Out-Null
-if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
-$global:LASTEXITCODE = 0
+if ($Channel -eq "beta") {
+    $Source = Join-Path $Build "source.zip"
+    Run git @("-C", $Root, "archive", "--format=zip", "--output=$Source", $Commit, "remy_windows")
+    Expand-Archive -LiteralPath $Source -DestinationPath $App
+} else {
+    robocopy (Join-Path $Root "remy_windows") (Join-Path $App "remy_windows") /E /XD __pycache__ /XF *.pyc /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
+    $global:LASTEXITCODE = 0
+}
 Set-Content -LiteralPath (Join-Path $App "remy_windows\build_info.py") -Encoding ascii -Value @(
     '"""Stamped by packaging/build.ps1."""', "", ('VERSION = "' + $Version + '"'), ('CHANNEL = "' + $Channel + '"'),
     ('COMMIT = "' + $Commit + '"'))
@@ -167,3 +207,9 @@ Write-Host "Installer: $setup"
 Write-Host "SHA-256:   $(Sha256 $setup)"
 Write-Host "Size:      $($item.Length) bytes"
 Write-Host "Minimum:   Windows 10 version 2004 (build 19041), 64-bit"
+if ($Channel -eq "beta") {
+    Write-Host ""
+    Write-Host "If not already tagged, run:"
+    Write-Host "  git tag -a $Tag $Commit -m `"Remy for Windows $Version`""
+    Write-Host "  git push origin $TagRef"
+}

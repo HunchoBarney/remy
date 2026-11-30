@@ -40,6 +40,18 @@ function Origin({ s, className }: { s: Suggestion; className?: string }) {
   )
 }
 
+/** A catch-up's header: who needs him, as faces, then the app and the newest message's time. */
+function People({ s }: { s: Suggestion }) {
+  const people = [...new Map((s.source ?? []).filter((m) => !m.from.you).map((m) => [m.from.name, m.from])).values()].slice(0, 3)
+  const newest = s.source?.at(-1)
+  return (
+    <p className="flex min-w-0 items-center gap-2 text-meta text-muted-foreground">
+      <span className="flex shrink-0 -space-x-1.5">{people.map((p) => <PersonAvatar key={p.name} person={p} size="sm" className="size-5 ring-2 ring-card" />)}</span>
+      <span className="truncate">{appName(newest?.app ?? "slack").replace(/^./, (c) => c.toUpperCase())}{newest && <span className="tabular text-faint">, {timeOf(newest.at)}</span>}</span>
+    </p>
+  )
+}
+
 const accept = (client: ReturnType<typeof useClient>, s: Suggestion) => {
   if (s.draft) return openDetail({ kind: "suggestion", id: s.id })
   client.send({ type: "suggestion.act", suggestion: s.id, action: "accept" }, `suggestion-${s.id}`)
@@ -79,10 +91,10 @@ function Card({ s }: { s: Suggestion }) {
     <PressRow label={`${k.label}: ${s.title}`} detail={{ kind: "suggestion", id: s.id }} className="h-full gap-3 border bg-card p-2.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
       <Feedback s={s} />
       <div className="flex min-w-0 flex-1 flex-col self-stretch">
-        {originOf(s) ? <Origin s={s} /> : <p className="flex items-center gap-1.5 text-meta text-muted-foreground">{face ? <PersonAvatar person={face.from} size="sm" className="-my-1 mr-0.5 size-5" /> : <span className={cn("size-1.5 rounded-full", k.dot)} aria-hidden />}{k.label}</p>}
+        {s.catchup ? <People s={s} /> : originOf(s) ? <Origin s={s} /> : <p className="flex items-center gap-1.5 text-meta text-muted-foreground">{face ? <PersonAvatar person={face.from} size="sm" className="-my-1 mr-0.5 size-5" /> : <span className={cn("size-1.5 rounded-full", k.dot)} aria-hidden />}{k.label}</p>}
         <p className="mt-1.5 line-clamp-2 text-body font-medium text-pretty">{s.title}</p>
         <div className="mt-auto flex items-center gap-2 pt-1.5">
-          {s.detail && !originOf(s) && <p className="min-w-0 flex-1 truncate text-small text-muted-foreground">{s.detail}</p>}
+          {s.detail && (s.catchup || !originOf(s)) && <p className="min-w-0 flex-1 truncate text-small text-muted-foreground">{s.detail}</p>}
           {s.offer && s.kind !== "brief" && (
             <RowActions className="ml-auto">
               <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => accept(client, s)}>{s.offer.label}</Button>

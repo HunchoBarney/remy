@@ -13,7 +13,7 @@ final class HomeLink {
         "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
         "apps.list", "apps.connect", "apps.disconnect", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
-        "suggestions.settings", "suggestion.feedback", "feed.detail", "event.rsvp", "run.review", "usage.get",
+        "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "event.rsvp", "run.review", "usage.get",
         "devices.link", "devices.list", "device.remove", "billing.open", "weather.get",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just
@@ -255,7 +255,7 @@ final class HomeLink {
             return
         }
         if Self.toBrain.contains(type) || (brainSpeaks && type == "confirm.answer") {
-            if type == "feed.act" || type == "confirm.answer" { typed.insert(id) }
+            if type == "feed.act" || type == "confirm.answer" || type == "task.help" { typed.insert(id) }
             var message = message
             if type == "confirm.answer" {
                 message["action"] = nil

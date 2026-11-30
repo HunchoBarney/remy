@@ -69,9 +69,8 @@ function seed(now: number) {
     { id: "r-305", at: now - 6 * MIN, who: "you", via: "voice", text: "Compare standing desks under 600 dollars and put the best three in a note" },
     { id: "r-305:remy", at: now - 6 * MIN + 3000, who: "remy", text: "On it. I'm reading reviews in Safari now and will drop the top three in Notes." },
     { id: "r-308", at: now - 2 * MIN, who: "you", via: "voice", text: "How much is it to renew my car registration?" },
-    { id: "r-308:remy", at: now - 2 * MIN + 4000, who: "remy", text: "For a sample sedan it's $84 plus a $25 smog fee, according to dmv.ca.gov. Want me to fill in the renewal form? Paying stays with you.", sources: [
+    { id: "r-308:remy", at: now - 2 * MIN + 4000, who: "remy", text: "It depends on your car's value and county, so your renewal notice shows the exact amount, according to dmv.ca.gov. Want me to fill in the renewal form? Paying stays with you.", sources: [
       { url: "https://www.dmv.ca.gov/portal/vehicle-registration/registration-fees/", site: "dmv.ca.gov", checked_at: now - 2 * MIN },
-      { url: "https://www.bar.ca.gov/consumer/smog-check-program", site: "bar.ca.gov", checked_at: now - 2 * MIN },
     ] },
   ])
 
@@ -126,6 +125,7 @@ function seed(now: number) {
       : { id: "s-join", kind: "nudge", title: "Design review in 9 min", detail: "Zoom · with Priya, Sam and 3 others", at: now, expires_at: now + 9 * MIN, offer: { label: "Join", request: "Join the Remy design review on Zoom" }, rule: { id: "calendar.join", label: "meeting reminders" } },
     { id: "s-deck", kind: "follow_up", title: "Send Sam the Q4 deck", detail: "You said you would today", at: now - 40 * MIN, offer: { label: "Draft it", request: "Draft a message to Sam with the Q4 deck attached" }, rule: { id: "followup.promises", label: "follow-ups you promised" } },
     { id: "s-replies", kind: "offer", title: "Draft replies to Priya and Alex", detail: "Both asked you something today", why: "You usually answer within a day", at: now - 10 * MIN, offer: { label: "Draft 2", request: "Draft replies to Priya and Alex" }, rule: { id: "offer.drafts", label: "draft offers" } },
+    { id: "s-slack", kind: "offer", title: "2 people need you on Slack", detail: "Sam and Priya", why: "3 mentions and direct messages since 7:52 am", at: now - 20 * MIN, catchup: true, rule: { id: "slack.catchup", label: "Slack catch-ups" } },
     { id: "s-lease", kind: "follow_up", title: "Sign Dana's lease renewal", detail: "Due Monday · PDF in Gmail", at: now - 26 * HOUR, offer: { label: "Open PDF", request: "Open the lease renewal from Dana" }, rule: { id: "followup.deadlines", label: "deadline reminders" } },
     { id: "s-planning", kind: "nudge", title: "Answer the planning invite", detail: "Quarterly planning · Thu 10:00", at: now - 5 * HOUR, offer: { label: "Accept", request: "Accept the Quarterly planning invite" }, rule: { id: "calendar.rsvp", label: "invite reminders" } },
     { id: "s-review", kind: "offer", title: "Summarise PR #41 before you review", detail: "maya-dev · 23 files changed", why: "You're the only reviewer and it touches billing", at: now - 2 * HOUR, offer: { label: "Summarise", request: "Summarise PR #41 Per-user homes and billing" }, rule: { id: "offer.summaries", label: "summary offers" } },
@@ -159,6 +159,7 @@ function seed(now: number) {
     { id: "t8", list: "asana:remy", title: "Write the launch FAQ", due: at(0, 0, 2), due_all_day: true, url: "https://app.asana.com" },
     { id: "t9", list: "mac:groceries", title: "Oat milk" },
     { id: "t10", list: "mac:groceries", title: "Coffee beans" },
+    { id: "t12", list: "remy", title: "Pick a standing desk under $600" },
     { id: "t11", list: "remy", title: "Passport photos", due: at(11, 0, 4), notes: "You said “remind me to get passport photos on Saturday”." },
     { id: "t12", list: "remy", title: "Send tax docs to Lena", due: at(0, 0, 9), due_all_day: true },
     { id: "t13", list: "linear:me", title: "REM-201 Fix wake word false positives", url: "https://linear.app", priority: "low" },
@@ -222,6 +223,8 @@ function seed(now: number) {
 
   const feed: FeedItem[] = [
     { id: "slack:C08:1732", app: "slack", kind: "mention", from: { name: "Priya Raman", handle: "#remy-launch" }, title: "Can you look at the onboarding copy before 4?", snippet: "I left comments on the second screen, mostly the permissions step.", at: now - 38 * MIN, url: "https://slack.com", draft: "Looking now. I'll have notes on the permissions step before 4." },
+    { id: "slack:D02:1801", app: "slack", kind: "mention", from: { name: "Sam Lee", handle: "DM" }, title: "Direct message", snippet: "Did the pricing page copy land? Legal wants a look by Wednesday.", at: now - 80 * MIN, url: "https://slack.com" },
+    { id: "slack:C08:1802", app: "slack", kind: "mention", from: { name: "Sam Lee", handle: "#remy-launch" }, title: "Can we move the launch review to Thursday?", at: now - 50 * MIN, url: "https://slack.com" },
     { id: "gmail:18f2a", app: "gmail", kind: "reply", from: { name: "Alex Chen" }, title: "Re: Friday design sync", snippet: "Does 3 pm work for you? I can book the big room.", at: now - 3 * HOUR, url: "https://mail.google.com", draft: "3 pm Friday works. Book the big room and I'll be there." },
     { id: "gmail:18f19", app: "gmail", kind: "reply", from: { name: "Dana Whitfield" }, title: "Lease renewal for 2026", snippet: "Attached is the renewal. Please sign by Monday so I can file it.", at: now - 26 * HOUR, due_at: now + 5 * 24 * HOUR, url: "https://mail.google.com", draft: "Thanks Dana, I'll sign it this weekend and send it back Sunday." },
     { id: "github:remy#41", app: "github", kind: "review", from: { name: "maya-dev" }, title: "Per-user homes and billing #41", snippet: "Review requested", at: now - 2 * HOUR, url: "https://github.com", why: "You're the only reviewer requested" },
@@ -261,6 +264,13 @@ function seed(now: number) {
     if (e.id.startsWith("brunch-")) Object.assign(e, { lat: 37.76545, lon: -122.44977 })
   }
   const evidence: Record<string, Partial<Suggestion>> = {
+    "s-slack": {
+      source: [
+        { from: sam, at: now - 80 * MIN, app: "slack", where: "DM", text: "Did the pricing page copy land? Legal wants a look by Wednesday.", url: "https://slack.com" },
+        { from: sam, at: now - 50 * MIN, app: "slack", where: "#remy-launch", text: "Can we move the launch review to Thursday?", url: "https://slack.com" },
+        { from: priya, at: now - 38 * MIN, app: "slack", where: "#remy-launch", text: "Can you look at the onboarding copy before 4? I left comments on the second screen, mostly the permissions step.", url: "https://slack.com" },
+      ],
+    },
     "s-deck": {
       source: [
         { from: sam, at: now - 3 * HOUR, app: "slack", where: "DM", text: "Can you send me the Q4 deck before board prep on Friday? Want to go through the revenue slides first.", url: "https://slack.com" },
@@ -597,7 +607,7 @@ export class MockBrain implements Bridge {
           return
         }
         this.emit({ type: "connection", state: "online" }, 220)
-        this.emit({ type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link"] }, 0)
+        this.emit({ type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link", "task.help", "task.errand"] }, 0)
         this.locate()
         this.emit({ type: "settings", settings: d.settings }, 60)
         this.emit({ type: "agenda", items: d.agenda }, 90)
@@ -674,6 +684,47 @@ export class MockBrain implements Bridge {
         if (s && message.action === "accept" && s.offer) this.answer(message.id, s.offer.request, "typed")
         if (s?.rule && message.action === "never") d.proactive = { ...d.proactive, muted: [...d.proactive.muted, s.rule] }
         return this.emit({ type: "suggestions", id: message.id, suggestions: d.suggestions, used: this.used }, 160)
+      }
+      case "task.errand": {
+        const checked = clock() - 2 * MIN_
+        const dmv = (path: string) => ({ url: "https://www.dmv.ca.gov/portal/vehicle-registration/" + path, site: "dmv.ca.gov", checked_at: checked })
+        if (message.task.id === "t5") return this.emit({ type: "errand", id: message.id, task: "t5", checked_at: checked, next: { kind: "fill_form", label: "Fill in the renewal form", url: "https://www.dmv.ca.gov/portal/vehicle-registration/vehicle-registration-renewal/" }, options: [], facts: [
+          { label: "Fee", text: "Set by your car's value and county; your renewal notice shows the exact amount", source: dmv("registration-fees/") },
+          { label: "What you need", text: "Plate number, last 5 digits of the VIN, insurance, and a smog check on file if due", source: dmv("vehicle-registration-renewal/") },
+          { label: "Deadline", text: "No grace period: 1 to 10 days late adds $20 plus 10% of the vehicle license fee", source: dmv("registration-fees/penalties/") },
+          { label: "Where", text: "Online at dmv.ca.gov, or pay cash at a DMV kiosk", source: dmv("vehicle-registration-renewal/") },
+        ] }, 1400)
+        if (message.task.id === "t12") return this.emit({ type: "errand", id: message.id, task: "t12", checked_at: checked, next: { kind: "save_note", label: "Save these to a note" }, facts: [], options: [
+          { name: "IKEA MITTZON, 47¼ × 23⅝ in", price: "$499.99", why: "Electric, with dual motors", source: { url: "https://www.ikea.com/us/en/p/mittzon-desk-sit-stand-electric-white-s19526130/", site: "ikea.com", checked_at: checked } },
+          { name: "IKEA RELATERA, 46⅛ × 23⅝ in", price: "$169.99", why: "Cheapest; you raise it with a crank", source: { url: "https://www.ikea.com/us/en/p/relatera-desk-sit-stand-white-s99552865/", site: "ikea.com", checked_at: checked } },
+        ] }, 1400)
+        return this.emit({ type: "errand", id: message.id, task: message.task.id, facts: [], options: [], checked_at: clock() }, 600)
+      }
+      case "task.help": {
+        const step = message.step === true
+        this.emit({ type: "ok", id: message.id }, 40)
+        const now = clock()
+        this.emit({ type: "turn", turn: { id: message.id, conversation: "c-live", at: now, who: "you", via: "typed", text: !step ? "Help me with this task." : message.task.id === "t12" ? "Save what you looked up for this task to a new note." : "Fill in this task's form on its official page, then stop there. Don't submit, pay, sign or send anything." } }, 60)
+        this.emit({ type: "voice", state: "thinking" }, 80)
+        const text = message.task.id === "t5"
+          ? step ? "Opening the renewal on dmv.ca.gov now. I'll fill in your plate and VIN, then stop at payment for you." : "Your car registration expired yesterday, and California has no grace period. Want me to fill in the renewal form on dmv.ca.gov? Paying stays with you."
+          : message.task.id === "t12" && step ? "Saving both desks to a note now: the electric IKEA MITTZON at $499.99 and the hand-crank IKEA RELATERA at $169.99." : "What would help most with it?"
+        this.emit({ type: "turn", turn: { id: message.id + ":remy", conversation: "c-live", at: now + 1500, who: "remy", text } }, 1500)
+        return this.emit({ type: "voice", state: "standby" }, 1520)
+      }
+      case "catchup.get": {
+        const day = (offset: number, h: number, m = 0) => { const t = new Date(clock()); return new Date(t.getFullYear(), t.getMonth(), t.getDate() + offset, h, m).getTime() }
+        const sam = { name: "Sam Lee", handle: "@sam" }
+        const priya = { name: "Priya Raman", handle: "@priya" }
+        const next = (weekday: number) => ((weekday - new Date(clock()).getDay() + 7) % 7) || 7
+        const wed = next(3)
+        const thu = next(4)
+        const review = { id: "googlecalendar:launch-review", calendar: "google:karan@hey.com", title: "Launch review", start: day(1, 10), end: day(1, 11), attendees: [{ name: "Karan Kang", you: true, organizer: true, status: "yes" as const }, { ...sam, status: "yes" as const }] }
+        return this.emit({ type: "catchup", id: message.id, suggestion: message.suggestion, summary: "2 deadlines, today and Wed. 1 meeting to move", rows: [
+          { item: "slack:D02:1801", who: "Sam Lee", ask: "Pricing page copy for legal", due_at: day(wed, 0), due_all_day: true, message: { from: sam, at: clock() - 80 * MIN_, app: "slack", where: "DM", text: "Did the pricing page copy land? Legal wants a look by Wednesday.", url: "https://slack.com" } },
+          { item: "slack:C08:1802", who: "Sam Lee", ask: "Move the launch review", move: { event: review, slots: [day(thu, 10, 30), day(thu, 14)] }, message: { from: sam, at: clock() - 50 * MIN_, app: "slack", where: "#remy-launch", text: "Can we move the launch review to Thursday?", url: "https://slack.com" } },
+          { item: "slack:C08:1732", who: "Priya Raman", ask: "Notes on the onboarding copy", due_at: day(0, 16), message: { from: priya, at: clock() - 38 * MIN_, app: "slack", where: "#remy-launch", text: "Can you look at the onboarding copy before 4? I left comments on the second screen, mostly the permissions step.", url: "https://slack.com" } },
+        ] }, 1100)
       }
       case "suggestion.feedback": {
         if (message.less === null) {
@@ -1038,7 +1089,7 @@ export class MockBrain implements Bridge {
     const activity = `a-desk-${clock()}`
     this.updateRun("run-desk", { state: "done", step: "Saved to Notes", progress: 1, stage: { n: deskSteps.length, of: deskSteps.length }, changes: [{ app: "Notes", text: "Created “Standing desks under $600” with 3 picks", activity }, { app: "Safari", text: "Opened 4 tabs: Wirecutter, Uplift, Fully, Flexispot" }] })
     this.addActivity({ id: activity, at: clock(), app: "Notes", text: "Saved “Standing desks under $600” with 3 picks", undoable: false })
-    this.emit({ type: "turn", turn: { id: "r-305:remy:done", conversation: "c-live", at: clock(), who: "remy", text: "Your note is ready: Uplift V2 ($599), Fully Jarvis ($579) and Flexispot E7 ($449). The Uplift wins on stability.", actions: [{ tool: "notes.create", app: "Notes", summary: "Created “Standing desks under $600”" }] } }, 500)
+    this.emit({ type: "turn", turn: { id: "r-305:remy:done", conversation: "c-live", at: clock(), who: "remy", text: "Your note is ready: the electric IKEA MITTZON ($499.99) and the hand-crank IKEA RELATERA ($169.99), with each one's page on ikea.com.", actions: [{ tool: "notes.create", app: "Notes", summary: "Created “Standing desks under $600”" }] } }, 500)
   }
 
   /** Four more runs at once, so Working on shows six with their cursor colours. */

@@ -30,12 +30,12 @@ function useAwake() {
 }
 
 /**
- * The website's dither as a band across the top of the whole window, sidebar included, fading out under the title.
- * The band's first paint is a still, and the
- * live effect fades in once the window is idle. It draws at most 12 frames a second, stops while the window is hidden
- * or in the background, and stays still under Reduce Motion.
+ * The website's dither as one band across the top of the whole window, behind every page and pane, fading out under
+ * the title. The band's first paint is a still, and the live effect fades in once the window is idle. It draws one
+ * canvas pixel per dither cell, at most 12 frames a second, stops while the window is hidden or in the background,
+ * and stays still under Reduce Motion.
  */
-export function HomeDither({ still, calm, theme: forced, scale = 3.2 }: { still?: boolean; calm?: boolean; theme?: "light" | "dark"; scale?: number }) {
+export function HomeDither({ still, theme: forced, scale = 3.2 }: { still?: boolean; theme?: "light" | "dark"; scale?: number }) {
   const reduce = Boolean(useReducedMotionConfig())
   const awake = useAwake()
   const { resolvedTheme } = useTheme()
@@ -55,7 +55,7 @@ export function HomeDither({ still, calm, theme: forced, scale = 3.2 }: { still?
     return () => cancelAnimationFrame(id)
   }, [on])
   return (
-    <div aria-hidden className="home-dither" data-live={(live && !reduce) || undefined} data-calm={calm || undefined} data-theme={theme}>
+    <div aria-hidden className="home-dither" data-live={(live && !reduce) || undefined} data-theme={theme}>
       <div className={cn("home-dither-band", still && "home-dither-raw")}>
       {((on && !reduce) || still) && (
         <Suspense fallback={null}>
@@ -73,7 +73,7 @@ export function HomeDither({ still, calm, theme: forced, scale = 3.2 }: { still?
             enableMouseInteraction={false}
             clickRipple={false}
             intro={false}
-            dpr={1}
+            dpr={still ? 1 : 1 / 3}
             fps={12}
             disableAnimation={Boolean(still) || !awake}
           />

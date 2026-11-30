@@ -42,7 +42,7 @@ function Today({ rail, onPick }: { rail: ReactNode; onPick?: () => void }) {
 
 function Sidebar({ rail }: { rail: ReactNode }) {
   return (
-    <aside className="flex w-[232px] shrink-0 flex-col gap-3 overflow-y-auto border-r px-2 max-[900px]:hidden" aria-label="Today">
+    <aside className="flex w-[232px] shrink-0 flex-col gap-3 overflow-y-auto px-2 max-[900px]:hidden" aria-label="Today">
       <Today rail={rail} />
     </aside>
   )
@@ -126,7 +126,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
       >
         <HomeEventDetails.Provider value={{ requestDelete }}>
           <CalendarShortcuts enabled viewOnly />
-          <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border bg-background focus-visible:outline-ring">
+          <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border focus-visible:outline-ring">
             <Sidebar rail={rail} />
             <Body filter={filter} rail={rail} />
           </div>

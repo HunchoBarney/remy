@@ -75,8 +75,9 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
                   transition={morph}
                   style={{ borderRadius: 18, transformOrigin: "0 0" }}
                   tabIndex={-1}
+                  data-detail-card
                   className={cn(
-                    "pointer-events-auto flex max-h-full w-full flex-col overflow-hidden border bg-popover text-popover-foreground shadow-[0_24px_80px_-20px_rgb(0_0_0/0.35),0_2px_8px_-2px_rgb(0_0_0/0.08)] outline-none",
+                    "pointer-events-auto relative flex max-h-full w-full flex-col overflow-hidden border bg-popover text-popover-foreground shadow-[0_24px_80px_-20px_rgb(0_0_0/0.35),0_2px_8px_-2px_rgb(0_0_0/0.08)] outline-none",
                     aside ? "max-w-[820px]" : size === "sm" ? "max-w-[480px]" : "max-w-[600px]"
                   )}
                 >

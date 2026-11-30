@@ -4,10 +4,12 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Switch } from "@/components/ui/switch"
 import { Button } from "@/components/ui/button"
 import type { MockBrain, MockMode } from "@/bridge/mock"
+import { setDither, useDither } from "@/lib/dither"
 
 export function PreviewBar({ mock, mode, setMode, reduce, setReduce, hour, setHour }: { mock: MockBrain; mode: MockMode; setMode: (mode: MockMode) => void; reduce: boolean; setReduce: (on: boolean) => void; hour: string; setHour: (hour: string) => void }) {
   const { resolvedTheme, setTheme } = useTheme()
   const [fail, setFail] = useState(false)
+  const dither = useDither()
   return (
     <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-x-4 gap-y-2 rounded-2xl border bg-background/80 px-3 py-2 text-[12px] shadow-lg backdrop-blur-xl" role="toolbar" aria-label="Prototype controls">
       <span className="font-medium text-muted-foreground">Prototype</span>
@@ -26,6 +28,7 @@ export function PreviewBar({ mock, mode, setMode, reduce, setReduce, hour, setHo
         ))}
       </ToggleGroup>
       <label className="flex items-center gap-1.5"><Switch size="sm" checked={fail} onCheckedChange={(on) => { setFail(on); mock.failWrites = on }} /> Write errors</label>
+      <label className="flex items-center gap-1.5"><Switch size="sm" checked={dither} onCheckedChange={setDither} /> Dither</label>
       <label className="flex items-center gap-1.5"><Switch size="sm" checked={reduce} onCheckedChange={setReduce} /> Reduce motion</label>
       <span className="flex gap-1">
         <Button size="xs" variant="secondary" className="rounded-full" onClick={() => mock.heyRemy()}>Say “Hey Remy”</Button>

@@ -33,6 +33,8 @@ export interface Suggestion {
   source?: Message[];
   /** For an unanswered invite, the calendar event's id, which event.rsvp takes. */
   event?: string;
+  /** Opening it runs catchup.get, which says what each message wants and offers the actions that finish it. */
+  catchup?: true;
   /** What it's about, such as the pull request a review nudge is for. */
   related?: Related[];
 }
@@ -54,6 +56,8 @@ const BRIEF_LATE_MS = 4 * HOUR;
 const BRIEF = "brief.morning";
 /** At most this many messages behind one suggestion. */
 const SOURCE_MAX = 5;
+/** Slack mentions and direct messages it takes before a catch-up is offered, at most once a day. */
+const CATCHUP_MIN = 3;
 
 /** A feed item as the message behind a suggestion, saying `text`. */
 const said = (item: FeedItem, text = item.snippet ?? item.title): Message[] => (item.from ? [{
@@ -68,6 +72,7 @@ export const RULES: Record<string, { label: string; kind: Kind }> = {
   "linear.due": { label: "Issues due today", kind: "nudge" },
   "github.review": { label: "Reviews waiting on you", kind: "nudge" },
   "gmail.reply": { label: "People waiting on a reply", kind: "offer" },
+  "slack.catchup": { label: "Slack catch-ups", kind: "offer" },
   [BRIEF]: { label: "Morning brief", kind: "brief" },
 };
 
@@ -119,6 +124,18 @@ export function candidates(items: FeedItem[], now: number, timeZone: string): Ca
       ...(/^[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+$/.test(sender)
         ? { offer: { label: "Draft replies", request: `Draft replies to the ${mail.length} unread emails from ${sender}, and show me before sending anything.` } } : {}),
       ...filled({ source: [...mail].sort((a, b) => a.at - b.at).slice(-SOURCE_MAX).flatMap((item) => said(item)) }),
+    });
+  }
+  const pings = items.filter((item) => item.app === "slack" && item.kind === "mention").sort((a, b) => a.at - b.at);
+  if (pings.length >= CATCHUP_MIN) {
+    const people = [...new Set(pings.map((item) => item.from?.name?.split(" ")[0]).filter((name): name is string => Boolean(name)))];
+    const names = people.length > 3 ? `${people.slice(0, 2).join(", ")} and ${people.length - 2} more` : people.length > 1 ? `${people.slice(0, -1).join(", ")} and ${people.at(-1)}` : people[0];
+    add("slack.catchup", "slack", today, {
+      title: people.length > 1 ? `${people.length} people need you on Slack` : `${people[0] ?? "Someone"} needs you on Slack`,
+      ...(names ? { detail: names } : {}),
+      why: `${pings.length} mentions and direct messages since ${localDay(pings[0].at, timeZone) === today ? clock(pings[0].at, timeZone) : weekday(pings[0].at, timeZone)}`,
+      catchup: true,
+      ...filled({ source: pings.slice(-SOURCE_MAX).flatMap((item) => said(item)) }),
     });
   }
   return found;
