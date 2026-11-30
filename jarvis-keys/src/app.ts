@@ -350,6 +350,7 @@ export function createApp(deps: Deps) {
   for (const [action, revoked] of [["revoke", true], ["restore", false]] as const) {
     app.post(`/admin/installs/:id/${action}`, async (c) => {
       const found = await ledger.setRevoked({ installID: c.req.param("id"), revoked, now: now() });
+      if (found === "join_pending") return fail(c, { status: 409, code: "join_pending", message: "This PC join is still being reconciled." });
       return found ? c.json({ installID: c.req.param("id"), revoked })
         : fail(c, { status: 404, code: "not_found", message: "No such install." });
     });

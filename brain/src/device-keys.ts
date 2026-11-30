@@ -14,7 +14,7 @@ export const CHALLENGE_MS = 60 * 1000;
 /** Live challenges an install may hold at once; past that it's refused a new one rather than losing an old one. */
 export const LIVE_CHALLENGES = 8;
 /** What a proof is for, signed into it so a proof for one never works for the other. */
-export type ProofPurpose = "node" | "redeem" | "sign_out" | "account_state";
+export type ProofPurpose = "node" | "redeem" | "sign_out" | "account_state" | "pc_join_start" | "pc_join_status" | "pc_join_cancel" | "pc_join_complete";
 /** The two headers a proof travels in: the install's public key, and `<nonce>.<signature>`. */
 export const DEVICE_KEY = "x-remy-device-key";
 export const DEVICE_PROOF = "x-remy-device-proof";
