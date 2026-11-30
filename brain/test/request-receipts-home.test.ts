@@ -544,3 +544,71 @@ test("legacy work cannot take a receipt-owned run by supplying its server ID", a
   ready.resolve();
   await drain();
 });
+
+const tvCases = {
+  stopped: "a TV joining after durable Stop never starts screen capture",
+  expired: "a TV joining after the receipt expires never starts screen capture",
+  normal: "a receipt stays live until the TV handoff succeeds",
+} as const;
+for (const [mode, title] of Object.entries(tvCases)) test(title, async (t) => {
+  const { connect, frame, drain, hooks, stored, access, sql } = fixture(t);
+  access().env.SCREENS = "on";
+  const output = (id: string, message: unknown) => Response.json({
+    id, object: "response", status: "completed", output: [message],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
+  });
+  hooks.model = async (request) => {
+    const { input } = await request.json();
+    return input.some((item: { type?: string }) => item.type === "function_call_output")
+      ? output("r2", { type: "message", id: "m1", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: "It's showing.", annotations: [] }] })
+      : output("r1", { type: "function_call", id: "fc1", call_id: "c1", name: "screens", status: "completed",
+        arguments: JSON.stringify({ action: "show", on: "tv" }) });
+  };
+  const mac = await connect("mac", { kind: "mac" });
+  mac.attachment.share = { send: true };
+  mac.attachment.tv = true;
+  const macNode = await sha256("mac");
+  const tvNode = await sha256("tv");
+  stored.set("screenPairs", { [macNode]: { [tvNode]: { kind: "tv", name: "TV", key: KEY, at: Date.now() } } });
+  const launched = Promise.withResolvers<string>();
+  const send = mac.send.bind(mac);
+  mac.send = (value) => {
+    send(value);
+    const message = JSON.parse(value);
+    if (message.type === "screen.ask") queueMicrotask(() => frame(mac, "screen.answer", { session: message.session, yes: true }));
+    if (message.type === "call" && message.tool === "tv_screen" && message.args.action === "launch") {
+      queueMicrotask(async () => {
+        await frame(mac, "result", { id: message.id, ok: true, text: "Opened" });
+        launched.resolve(message.args.session);
+      });
+    }
+  };
+  const request = crypto.randomUUID();
+  await frame(mac, "request.reserve", { request });
+  await frame(mac, "request", { id: request, text: "Pull up my Mac on my TV" });
+  const session = await launched.promise;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const tv = await connect("tv", { kind: "tv", offered: false });
+  tv.attachment.share = { view: true };
+  try {
+    if (mode === "stopped") {
+      await frame(mac, "request.stop", { request });
+      assert.equal(receipt(mac).stop_requested, true);
+      assert.equal(receipt(mac).state, "unknown");
+    } else {
+      await frame(mac, "request.status", { request });
+      assert.equal(receipt(mac).state, "accepted");
+      if (mode === "expired") sql.exec("UPDATE request_receipts SET expires = ? WHERE id = ?", Date.now() - 1, request);
+    }
+    await frame(tv, "screen.join", { session });
+    await drain();
+    assert.equal(mac.last("screen.start")?.session, mode === "normal" ? session : undefined);
+    assert.equal(tv.last("screen.view")?.session, mode === "normal" ? session : undefined);
+    await frame(mac, "request.status", { request });
+    assert.equal(receipt(mac).state, mode === "normal" ? "completed" : "unknown");
+  } finally {
+    await frame(mac, "screen.stop", { session });
+    await drain();
+  }
+});

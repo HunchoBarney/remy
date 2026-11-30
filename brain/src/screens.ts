@@ -48,6 +48,7 @@ export interface Session {
   state: "asking" | "joining" | "live";
   /** Settles the sending device's yes or no while the session is asking. */
   answer?: (yes: boolean) => void;
+  receiptJoin?: { dispatch: () => boolean; finish: (started: boolean) => void };
   started: number;
   expires: number;
   signals: number;

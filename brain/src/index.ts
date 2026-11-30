@@ -2805,15 +2805,19 @@ export class Home extends DurableObject<Env> {
             return this.screenSessions.has(session.id) ? `Showing ${where}.` : `Couldn't show ${where}.`;
           }
           session.launcher = mine.conn;
+          const dispatch = turn.canDispatch;
+          const joined = dispatch && new Promise<boolean>((finish) => { session.receiptJoin = { dispatch, finish }; });
           session.timers.push(setTimeout(() => { if (session.state === "joining") this.screenEnd(session, "viewer_missing"); }, JOIN_MS));
           const launched = await turn.call("tv_screen", { action: "launch", session: session.id }, "Opening Remy Screens on the TV");
           if (!launched.ok) {
             this.screenEnd(session, "launch_failed");
             return `Couldn't open it on the TV: ${untrusted(turn.node.device, launched.error ?? "unknown error")}`;
           }
+          if (joined) return await joined ? `Showing ${where}.` : `Couldn't show ${where}.`;
           return `Opening ${where}.`;
         } finally {
           turn.abort.signal.removeEventListener("abort", cancel);
+          if (session.receiptJoin) this.screenEnd(session, "cancelled");
         }
       },
       layout: async ({ size, corner, session: named }) => {
@@ -2879,11 +2883,17 @@ export class Home extends DurableObject<Env> {
     for (const { username } of [forSource, forViewer]) if (username) session.turn.push(username);
     await this.screenKeep(session);
     if (!this.screenSessions.has(session.id)) return this.screenReleasing(session.id, session.turn);
-    if (canDispatch?.() === false) return this.screenEnd(session, "cancelled");
-    session.state = "live";
+    if ((canDispatch ?? session.receiptJoin?.dispatch)?.() === false) return this.screenEnd(session, "cancelled");
     const peer = (party: Session["source"]) => ({ id: deviceId(party.node), kind: party.kind, name: party.name, key: party.key });
-    source.send(JSON.stringify({ type: "screen.start", session: session.id, viewer: peer(session.viewer), ice_servers: forSource.servers, size: session.size, expires: session.expires }));
-    viewer.send(JSON.stringify({ type: "screen.view", session: session.id, sender: peer(session.source), ice_servers: forViewer.servers, size: session.size, expires: session.expires }));
+    try {
+      source.send(JSON.stringify({ type: "screen.start", session: session.id, viewer: peer(session.viewer), ice_servers: forSource.servers, size: session.size, expires: session.expires }));
+      viewer.send(JSON.stringify({ type: "screen.view", session: session.id, sender: peer(session.source), ice_servers: forViewer.servers, size: session.size, expires: session.expires }));
+    } catch {
+      return this.screenEnd(session, "disconnected");
+    }
+    session.state = "live";
+    session.receiptJoin?.finish(true);
+    session.receiptJoin = undefined;
     const showing = { type: "screen.live", session: session.id, source: { kind: session.source.kind, name: session.source.name }, viewer: { kind: session.viewer.kind, name: session.viewer.name } };
     for (const other of this.ctx.getWebSockets()) if (attached(other).kind) other.send(JSON.stringify(showing));
   }
@@ -2891,6 +2901,8 @@ export class Home extends DurableObject<Env> {
   /** A session ends: its timers stop, its TURN credentials are revoked, its time is counted, and every device hears it. */
   private screenEnd(session: Session, reason: string): void {
     if (!this.screenSessions.delete(session.id)) return;
+    session.receiptJoin?.finish(false);
+    session.receiptJoin = undefined;
     session.answer?.(false);
     for (const timer of session.timers) clearTimeout(timer);
     const minutes = (Date.now() - session.started) / 60_000;
