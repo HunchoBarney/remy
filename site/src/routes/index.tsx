@@ -36,7 +36,7 @@ import { siteConfig } from "@/site.config";
 import homeCss from "@/styles/home.css?url";
 const launchHeadline = "Three screens. Zero hands.";
 const launchSubhead =
-  "Say “Hey Remy” from across the room and ask it to work in the apps you already use. iPhone and Fire TV are coming soon.";
+  "Works on your Mac and PC today. iPhone and Fire TV are coming.";
 
 export const Route = createFileRoute("/")({
   head: () => {
@@ -114,6 +114,7 @@ function HeroDither() {
             waveAmplitude={0.32}
             brightness={0.18}
             mouseRadius={0.6}
+            dpr={1}
             disableAnimation={reduce || paused}
             intro={false}
           />
@@ -288,9 +289,27 @@ const FAQ = [
   },
 ];
 
+/** CSS loops in a section that is off screen hold still until it is back. */
+function usePauseOffscreen() {
+  useEffect(() => {
+    const seen = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries)
+          e.target.toggleAttribute("data-offscreen", !e.isIntersecting);
+      },
+      { rootMargin: "200px 0px" },
+    );
+    document
+      .querySelectorAll("#main > section")
+      .forEach((s) => seen.observe(s));
+    return () => seen.disconnect();
+  }, []);
+}
+
 function Home() {
   const { paused } = useMotionPause();
   const crew = useIdleAfterLoad();
+  usePauseOffscreen();
   return (
     <div className={`home${paused ? " is-paused" : ""}`}>
       <a href="#main" className="h-skip">
@@ -305,10 +324,11 @@ function Home() {
               Invite beta on Mac and Windows
             </p>
             <h1 id="h-title">{launchHeadline}</h1>
-            <p className="h-sub">
-              <strong>Remy runs your computers for you.</strong>
-            </p>
             <p className="h-sub">{launchSubhead}</p>
+            <p className="h-sub">
+              Remy runs your computer for you. Say “Hey Remy” from across the
+              room and it works in the apps you already use.
+            </p>
             <div className="h-ctas">
               <a href={siteConfig.cta.href} className="h-btn">
                 {siteConfig.cta.label}

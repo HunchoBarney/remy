@@ -247,6 +247,19 @@ export function RemyCharacter({
   const shake = useMotionValue(0);
   const shown = useRef(0);
   const target = useRef(0);
+  /* Blinks and glances wait while the character is off screen: each one
+     rewrites the SVG and costs the page a layout. */
+  const root = useRef<SVGSVGElement>(null);
+  const seen = useRef(true);
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    const watch = new IntersectionObserver(([e]) => {
+      seen.current = e.isIntersecting;
+    });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
   target.current = level;
   const d = useTransform(
     [
@@ -299,6 +312,7 @@ export function RemyCharacter({
     if (state === "idle" && !reduce) {
       const look = () =>
         later(9000 + Math.random() * 7000, () => {
+          if (!seen.current) return look();
           to({ ...rest, dx: Math.random() < 0.5 ? -2.6 : 2.6 }, glance);
           later(600 + Math.random() * 500, () => {
             to(rest, glance);
@@ -350,6 +364,7 @@ export function RemyCharacter({
     const blink = () => {
       timer = setTimeout(
         () => {
+          if (!seen.current) return blink();
           animate(
             open,
             0.1,
@@ -411,6 +426,7 @@ export function RemyCharacter({
 
   return (
     <svg
+      ref={root}
       x={x}
       y={y}
       width={size}

@@ -145,6 +145,12 @@ export default function AgentCursors() {
     let vw = window.innerWidth;
     let vh = window.innerHeight;
     let sy = window.scrollY;
+    /* Read from scroll events, not each frame: reading window.scrollY in the
+     * loop forces a style and layout pass on every frame. */
+    let scrollY = sy;
+    const onScroll = () => {
+      scrollY = window.scrollY;
+    };
     const phone = vw < 761;
     const VMAX = phone ? 1700 : 2300;
     const AMAX = phone ? 16000 : 24000;
@@ -454,6 +460,7 @@ export default function AgentCursors() {
         a.v = { x: a.v.x * 0.3, y: 0 };
       }
       a.el.toggleAttribute("data-away", !!aim.hide);
+      if (a.mode === "hero") a.tag.removeAttribute("data-hide");
       if (a.lit !== step.lift) unlift(a);
       a.aim = aim;
       a.step = step;
@@ -480,6 +487,9 @@ export default function AgentCursors() {
       let busy = 0;
       if (s.lift) lift(a, s.lift);
       if (s.spot !== undefined) {
+        /* In the Home window the tag fades while the cursor works, so it
+           never rests over the window's text. */
+        if (a.mode === "hero") a.tag.setAttribute("data-hide", "");
         ringOn(a, s.spot);
         if (s.click !== undefined) s.press = a.hit;
       }
@@ -513,6 +523,8 @@ export default function AgentCursors() {
       unlift(a);
       ringOff(a);
       if (a.mode === "invite" && mode !== "invite") fanTag(a, undefined);
+      if (a.mode === "hero" && mode !== "hero")
+        a.tag.removeAttribute("data-hide");
       a.spot = -1;
       a.cue = null;
       a.mode = mode;
@@ -1082,7 +1094,7 @@ export default function AgentCursors() {
       raf = requestAnimationFrame(frame);
       const dt = last ? Math.min(50, now - last) / 1000 : 1 / 60;
       last = now;
-      sy = window.scrollY;
+      sy = scrollY;
       liveRects = new Map();
       tick++;
       for (const a of crew) {
@@ -1206,6 +1218,7 @@ export default function AgentCursors() {
       }
     };
     window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, { passive: true });
     /* The form grows when its question opens; the four refit around it. */
     const grew = new ResizeObserver(() => onResize());
     const signup = document.querySelector(".h-final-form");
@@ -1217,6 +1230,7 @@ export default function AgentCursors() {
       timers.forEach((t) => clearTimeout(t));
       watch.disconnect();
       window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll);
       grew.disconnect();
       document.removeEventListener("visibilitychange", visibility);
       for (const a of crew) {
