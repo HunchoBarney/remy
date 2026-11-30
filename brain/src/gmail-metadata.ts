@@ -41,9 +41,11 @@ export function bulkHeaders(headers: Map<string, string>): boolean {
     || /^(bulk|list)(?:\s|;|$)/i.test(headers.get("precedence")?.trim() ?? "");
 }
 
+const NO_REPLY = /^(?:no[._-]?reply|do[._-]?not[._-]?reply)(?:$|[+._-])/;
+
 export function marketingAddress(address: string, promotions = false): boolean {
   const [local, domain = ""] = address.toLowerCase().split("@");
-  return /^(?:no[._-]?reply|do[._-]?not[._-]?reply|offers?|news(?:letters?)?|marketing|promo(?:tions)?|deals|digests?)(?:$|[+._-])/.test(local)
+  return NO_REPLY.test(local) || /^(?:offers?|news(?:letters?)?|marketing|promo(?:tions)?|deals|digests?)(?:$|[+._-])/.test(local)
     || (/^hello(?:$|[+._-])/.test(local) && (promotions || /^(?:email|newsletters?|news|offers?|marketing|promos?|promotions)\./.test(domain)));
 }
 
@@ -62,7 +64,7 @@ export function mailHint(subject: string): "travel" | "bill" | "invite" | "deliv
 
 export function gmailHomeNoise(message: Record<string, any>, address: string): boolean {
   const subject = String(message.subject ?? "");
-  const body = String(message.preview?.body ?? message.messageText ?? "");
+  const body = String(message.messageText || message.preview?.body || "");
   const [local, domain = ""] = address.toLowerCase().split("@");
   if (BOT_DOMAIN.test(domain) && (/^(?:no[-_.]?reply|notifications?|bot|updates?)\b/.test(local) || /^re:\s*\[[^\]]+\/[^\]]+\]/i.test(subject))) return true;
   if (/\b(?:security alert|new sign[- ]?in|third.party access)\b/i.test(subject)
@@ -71,7 +73,7 @@ export function gmailHomeNoise(message: Record<string, any>, address: string): b
   const headers = gmailHeaders(message);
   const mailingList = headers.has("list-unsubscribe") || headers.has("list-id") || /^(?:bulk|list)(?:\s|;|$)/i.test(headers.get("precedence")?.trim() ?? "");
   if (/\b(?:newsletter|weekly digest|unsubscribe|last chance|flash sale|sale ends)\b/i.test(subject)) return true;
-  if (mailHint(subject)) return false;
+  if (mailHint(subject) || (NO_REPLY.test(local) && (mailHint(body) || /\b(?:booking|confirmation)\b/i.test(subject)))) return false;
   return labels.has("CATEGORY_PROMOTIONS") || labels.has("CATEGORY_SOCIAL") || labels.has("CATEGORY_FORUMS")
     || mailingList || marketingAddress(address, false) || /^(?:notifications?|alerts?|mailer-daemon|bounces?|automated|bot)\b/.test(local);
 }

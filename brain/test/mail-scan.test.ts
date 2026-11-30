@@ -41,7 +41,7 @@ test("Home keeps the older future booking and a read reply, ranks Gmail, and lea
   const mail = new MailActions(sql);
   const suggestions = new Suggestions(sql);
   const recent = [
-    message("update-flight", "Flight confirmed", 8, "no-reply@airline.test", ["CATEGORY_UPDATES"]),
+    { ...message("update-flight", "You're all set", 8, "no-reply@airline.test", ["CATEGORY_UPDATES"]), messageText: "Flight departs Dec 20." },
     message("question", "Which version should we use?", 10, "pat@example.test"),
     message("bill", "Internet bill due", 3, "billing@isp.test"),
     message("delivery", "Delivery on Friday", 2, "no-reply@shipper.test"),
@@ -66,7 +66,7 @@ test("Home keeps the older future booking and a read reply, ranks Gmail, and lea
   assert.equal(pages, 2);
   const items = feed.newMail(gmail);
   assert.deepEqual(items.map((row) => row.id.split(":").at(-1)).sort(), ["bill", "delivery", "future", "past", "question", "receipt", "update-flight"]);
-  assert.equal(items.find((row) => row.subject === "Flight confirmed")?.canReply, false);
+  assert.equal(items.find((row) => row.subject === "You're all set")?.canReply, false);
   assert.equal(items.find((row) => row.subject === "Which version should we use?")?.canReply, true);
   const found = await mail.check(items, now, async (batch) => batch.map(({ subject }) => {
     if (subject === "Which version should we use?") return { intent: "request", actions: [], reply_expected: true, summary: "Pat asked which version to use." };

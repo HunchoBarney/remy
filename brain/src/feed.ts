@@ -227,7 +227,7 @@ async function gmailReplies(run: Execute, now: number, cache: (key: string, find
   const candidates = new Map<string, { message: Record<string, any>; from: NonNullable<FeedItem["from"]> }>();
   for (const message of [...list((inbox as any)?.messages), ...knownPromotions]) {
     const author = mailbox(message.sender);
-    if (!author || gmailHomeNoise(message, author.handle)) continue;
+    if (!author) continue;
     const from = { ...author, id: author.handle.toLowerCase() };
     const labels = gmailLabels(message);
     const kinds = clutterCategories(labels);
