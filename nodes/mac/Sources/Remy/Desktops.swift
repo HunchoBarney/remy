@@ -83,6 +83,7 @@ enum Desktops {
         for down in [true, false] {
             guard let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down) else { continue }
             event.flags = [.maskControl, .maskSecondaryFn, .maskNumericPad]
+            HandsFreeTouchOrigin.stamp(event)
             event.post(tap: .cghidEventTap)
         }
     }

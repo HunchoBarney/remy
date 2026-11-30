@@ -54,6 +54,8 @@ final class Voice {
     var onSettledRequest: ((_ id: String, _ text: String?, _ quiet: Bool) -> Void)?
     var onState: ((RemyState) -> Void)?
     var onConfirmedWake: (() -> Void)?
+    var onLiveListening: ((Bool) -> Void)?
+    var onDisarmed: (() -> Void)?
     var onLevel: ((Double) -> Void)?
     /// True while something on the Mac still needs the person's voice, like a
     /// running scroll they'll say "stop" to: the session keeps hearing the room.
@@ -222,6 +224,7 @@ final class Voice {
 
     func disarm() {
         armLifetime.stop()
+        onDisarmed?()
         hearsOnMac = false
         watchdog?.cancel()
         meter?.cancel()
@@ -505,6 +508,7 @@ final class Voice {
     /// Plays the capture since the wake phrase into the session.
     private func startListening() {
         microphone.relay.startSending()
+        onLiveListening?(true)
         turns.listening(at: ProcessInfo.processInfo.systemUptime)
         if let wokeAt { Self.log.notice("live_started after=\(self.since(wokeAt), privacy: .public)s") }
     }
@@ -619,6 +623,7 @@ final class Voice {
             gated = true
             captureStart = nil
             microphone.relay.stop()
+            onLiveListening?(false)
             onState?(.idle)
             do { try listenForWake() } catch {
                 Self.log.error("wake_restart_failed \(error.localizedDescription, privacy: .public)")
@@ -652,6 +657,7 @@ final class Voice {
         working.removeAll()
         wokeAt = nil
         microphone.relay.stop()
+        onLiveListening?(false)
         onState?(state)
         let generation = armLifetime.generation
         Task { [weak self] in

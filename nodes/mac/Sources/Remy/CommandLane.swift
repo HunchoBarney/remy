@@ -20,6 +20,24 @@ enum LaneCommand: Equatable {
     case restoreMinimized
     case timer(seconds: Int)
 
+    var touchAction: String {
+        switch self {
+        case .scroll: "scroll"
+        case .keepScrolling: "keep_scrolling"
+        case .faster, .slower: "scroll_rate"
+        case .stopScrolling: "stop_scrolling"
+        case .back: "back"
+        case .sleep: "sleep"
+        case .media: "media"
+        case .system: "system"
+        case .desktop: "desktop"
+        case .open: "open_app"
+        case .window: "window"
+        case .restoreMinimized: "restore_window"
+        case .timer: "timer"
+        }
+    }
+
     /// The words these commands open with, for the Mac's transcriber.
     static let openers = openVerbs + windowVerbs.map(\.0) + ["scroll", "set a timer", "pause", "play", "skip", "volume", "mute", "desktop"]
 

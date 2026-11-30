@@ -30,6 +30,7 @@ final class BrainLink {
     }
 
     var onStatus: ((RemyState) -> Void)?
+    var onActionDispatched: ((_ request: String?, _ action: String) -> Void)?
     /// `quiet`: a spoken stop already answered for this run, so its own reply isn't spoken.
     /// `brain`: the reply's per-call timing, token counts and reported service tier.
     var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int, _ quiet: Bool, _ brain: [BrainCallTiming]) -> Void)?
@@ -553,12 +554,15 @@ final class BrainLink {
             guard let id = message["id"]?.string, let tool = message["tool"]?.string, calls[id] == nil else { return }
             let args = message["args"]?.object ?? [:]
             let run = message["run"]?.string
+            let localRequest = run.map { localOf[$0] ?? $0 }
+                ?? (message["from"] == nil && sentAt.count == 1 ? sentAt.keys.first : nil)
             let callSocket = socket
             calls[id] = Task {
                 defer { if self.socket === callSocket, !Task.isCancelled { self.calls[id] = nil } }
                 guard self.socket === callSocket, !Task.isCancelled else { return }
                 let started = ContinuousClock.now
-                let result = await dispatchCall(tool, args, run: run, slot: message["slot"]?.integer ?? 0, label: message["label"]?.string ?? "Agent")
+                let result = await dispatchCall(tool, args, run: run, slot: message["slot"]?.integer ?? 0,
+                                                label: message["label"]?.string ?? "Agent", localRequest: localRequest)
                 guard self.socket === callSocket, !Task.isCancelled else { return }
                 let quiet = Self.isPrivate(tool, args)
                 let personal = MessagesTool.names.contains(tool) || MailTool.names.contains(tool)
@@ -630,7 +634,7 @@ final class BrainLink {
         }
     }
 
-    func dispatchCall(_ tool: String, _ args: [String: JSONValue], run: String?, slot: Int, label: String,
+    func dispatchCall(_ tool: String, _ args: [String: JSONValue], run: String?, slot: Int, label: String, localRequest: String? = nil,
                       execute: (NodeTools, String, [String: JSONValue]) async -> NodeResult = { await $0.run($1, $2) }) async -> NodeResult {
         if let run, ended.contains(run) { return .failed("This request was stopped or ended.") }
         let callSocket = socket
@@ -639,6 +643,7 @@ final class BrainLink {
         await ending?.value
         guard socket === callSocket, !Task.isCancelled else { return .failed("The brain disconnected.") }
         if let run, runs[run] !== target { return .failed("This request was stopped or ended.") }
+        onActionDispatched?(localRequest, tool)
         return await execute(target, tool, args)
     }
 
