@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
-import { mock, test } from "node:test";
+import { mock, test, type TestContext } from "node:test";
+import { REMY_MAC } from "../src/agent.ts";
 import { ComposioApps } from "../src/apps.ts";
+import type { OutlookGrantRequest } from "../src/outlook-grants.ts";
 import { holdCents, keysClient, type ModelStats, replyCents } from "../src/keys.ts";
 import { type Admit, type Caps, DEFAULT_CAPS, type Service, Spend } from "../src/spend.ts";
 import { CEILING_PERCENT, LIGHT_MODEL, NOTICE_PERCENT, PLANS, SPOKEN_ALERTS_PER_DAY, TOPUP, ULTRAFAST_SHARE } from "../src/plans.ts";
@@ -4431,113 +4433,440 @@ test("KAR-381: an incomplete lookup sends a retryable window error and does not 
   assert.deepEqual(sent.filter((message) => message.type === "errand").map((message) => [message.id, message.facts[0]?.source.url]), [["again", url], ["cached", url]]);
 });
 
-test("Outlook mail advertises its hello capability only when routing and the kill switch are configured", async () => {
-  for (const [flag, config, allowed] of [[undefined, "ac_fixture", false], ["off", "ac_fixture", false], ["on", undefined, false], ["on", "ac_fixture", true]] as const) {
-    const { sent, say } = home({ OUTLOOK_MAIL: flag, OUTLOOK_MAIL_AUTH_CONFIG_ID: config, COMPOSIO_API_KEY: "fixture", BRAIN_URL: "https://remy.example" });
+const isolatedOutlookUser = "remy-outlook-mail:" + accountKey("owner");
+const outlookAudience = "11111111-1111-4111-8111-111111111111";
+const outlookTenant = "9188040d-6c67-4c5b-b112-36a304b66dad";
+const outlookPrincipal = "33333333-3333-4333-8333-333333333333";
+const outlookScopes = ["Mail.Read", "openid", "profile", "offline_access"];
+
+function outlookHome(t: TestContext) {
+  const fixture = {
+    attempt: "", check: 0, genericConfigStatus: 404, hasMail: true,
+    hasGeneric: true, link: async () => {},
+    config: {} as Record<string, unknown>, proof: {} as Record<string, unknown>, row: {} as Record<string, unknown>,
+    attest: async () => {}, lookup: async () => {},
+    execute: (_tool: string, _args: Record<string, unknown>): unknown => ({ value: [] }),
+    calls: [] as string[], removed: [] as string[], replacementLookups: 0,
+  };
+  const env = {
+    OUTLOOK_MAIL: "on", OUTLOOK_MAIL_AUTH_CONFIG_ID: "ac_fixture", OUTLOOK_MAIL_COMPOSIO_API_KEY: "mail-fixture",
+    COMPOSIO_API_KEY: "generic-fixture", BRAIN_URL: "https://remy.example",
+    OUTLOOK_MAIL_BROKER: {
+      outlookMailConfig: async (config: string, keys: Record<string, string>) => {
+        assert.equal(config, "ac_fixture");
+        assert.deepEqual(keys, { genericFingerprint: accountKey("generic-fixture"), mailFingerprint: accountKey("mail-fixture") });
+        return { config, ...keys, genericProject: "generic", mailProject: "mail", audience: outlookAudience, requestedScopes: outlookScopes, ...fixture.config };
+      },
+      outlookMailGrant: async (request: OutlookGrantRequest) => {
+        fixture.check++;
+        assert.deepEqual(request, { user: isolatedOutlookUser, project: "mail", config: "ac_fixture", account: "ca_fixture", attempt: fixture.attempt });
+        await fixture.attest();
+        return { ...request, audience: outlookAudience, issuer: "https://login.microsoftonline.com/" + outlookTenant + "/v2.0",
+          tenant: outlookTenant, principal: outlookPrincipal, generation: "oauth-generation", requestedScopes: outlookScopes,
+          grantedScopes: ["Mail.Read"], ...fixture.proof };
+      },
+    },
+  };
+  t.mock.method(globalThis, "fetch", async (input: URL | Request | string, init?: RequestInit) => {
+    const url = new URL(String(input));
+    assert.equal(url.origin, "https://backend.composio.dev");
+    const path = url.pathname.replace(/^\/api\/v3\.1/, "");
+    const key = new Headers(init?.headers).get("x-api-key");
+    if (key === "replacement-fixture") {
+      assert.equal(path, "/connected_accounts");
+      fixture.replacementLookups++;
+      return Response.json({ items: [] });
+    }
+    assert.ok(key === "generic-fixture" || key === "mail-fixture");
+    const mail = key === "mail-fixture";
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (path === "/auth_configs/ac_fixture") {
+      assert.equal(mail, false);
+      return new Response(null, { status: fixture.genericConfigStatus });
+    }
+    if (path === "/connected_accounts/link") {
+      assert.equal(mail, true);
+      assert.equal(body.user_id, isolatedOutlookUser);
+      assert.equal(body.auth_config_id, "ac_fixture");
+      const callback = new URL(body.callback_url);
+      assert.equal(callback.searchParams.get("home"), "owner");
+      assert.equal(callback.searchParams.get("app"), "outlook");
+      fixture.attempt = callback.searchParams.get("attempt")!;
+      assert.ok(fixture.attempt);
+      await fixture.link();
+      fixture.hasMail = true;
+      return Response.json({ connected_account_id: "ca_fixture", redirect_url: "https://outlook.example/oauth" });
+    }
+    if (path === "/connected_accounts") {
+      assert.equal(url.searchParams.get("user_ids"), mail ? isolatedOutlookUser : "owner");
+      if (!mail) return Response.json({ items: fixture.hasGeneric && !url.searchParams.has("toolkit_slugs")
+        ? [{ id: "ca_gmail", toolkit: { slug: "gmail" }, status: "ACTIVE", user_id: "owner" }] : [] });
+      const scoped = url.searchParams.has("connected_account_ids");
+      if (scoped) {
+        assert.equal(url.searchParams.get("connected_account_ids"), "ca_fixture");
+        assert.equal(url.searchParams.get("toolkit_slugs"), "outlook");
+        await fixture.lookup();
+      }
+      return Response.json({ items: fixture.hasMail ? [{ id: "ca_fixture", toolkit: { slug: "outlook" }, status: "ACTIVE",
+        user_id: isolatedOutlookUser, auth_config: { id: "ac_fixture", auth_scheme: "OAUTH2", is_composio_managed: true, is_disabled: false }, ...fixture.row }] : [] });
+    }
+    if (path === "/connected_accounts/ca_fixture" && init?.method === "DELETE") {
+      assert.equal(mail, true);
+      fixture.removed.push("ca_fixture");
+      fixture.hasMail = false;
+      return new Response(null, { status: 204 });
+    }
+    if (path === "/connected_accounts/ca_gmail" && init?.method === "DELETE") {
+      assert.equal(mail, false);
+      fixture.removed.push("ca_gmail");
+      fixture.hasGeneric = false;
+      return new Response(null, { status: 204 });
+    }
+    if (path === "/tool_router/session") {
+      assert.equal(body.user_id, mail ? isolatedOutlookUser : "owner");
+      if (mail) assert.deepEqual(body.connected_accounts, { outlook: ["ca_fixture"] });
+      else if (body.connected_accounts) assert.deepEqual(body.connected_accounts, { outlook: ["ca_legacy"] });
+      return Response.json({ session_id: mail ? "mail-session" : "generic-session" });
+    }
+    if (path === "/tool_router/session/generic-session/toolkits") {
+      assert.equal(mail, false);
+      return Response.json({ items: [{ slug: "gmail", name: "Gmail" }] });
+    }
+    if (path === "/tool_router/session/generic-session/execute") {
+      assert.equal(mail, false);
+      assert.equal(body.tool_slug, "OUTLOOK_LIST_CALENDARS");
+      return Response.json({ result_type: "completed", data: { value: [{ id: "legacy-calendar" }] } });
+    }
+    if (path === "/tool_router/session/mail-session/execute") {
+      assert.equal(mail, true);
+      assert.equal(body.arguments.user_id, "me");
+      assert.ok(["OUTLOOK_LIST_MESSAGES", "OUTLOOK_GET_MESSAGE"].includes(body.tool_slug));
+      fixture.calls.push(body.tool_slug);
+      return Response.json({ result_type: "completed", data: await fixture.execute(body.tool_slug, body.arguments) });
+    }
+    assert.fail(`Unmocked Outlook fixture request: ${init?.method} ${path}`);
+  });
+  const h = home(env);
+  h.ws.serializeAttachment({ home: "owner", scanProgress: true, mailActions: true, suggestions: true, timeZone: "UTC" });
+  h.stored.set("homeName", "owner");
+  h.stored.set("appsKey", "fixture-return");
+  h.stored.set("timeZone", "UTC");
+  const connectMail = () => h.say({ type: "apps.connect", id: "connect", slug: "outlook" });
+  const finishMail = async (status = "success", attempt = fixture.attempt, account: string | null = "ca_fixture") => {
+    await h.instance.appsConnected("fixture-return", "outlook", { attempt, account, status });
+    while (h.work.length) await h.work.shift();
+  };
+  return { ...h, env: (h.instance as any).env as Partial<typeof env>, fixture, connectMail, finishMail };
+}
+
+test("Outlook mail advertises its hello capability only with flag, isolated credentials, config and broker", async (t) => {
+  const { env, sent, say } = outlookHome(t);
+  const ready = { ...env };
+  for (const [override, allowed] of [
+    [{ OUTLOOK_MAIL: "off" }, false], [{ OUTLOOK_MAIL_AUTH_CONFIG_ID: undefined }, false],
+    [{ OUTLOOK_MAIL_COMPOSIO_API_KEY: undefined }, false], [{ OUTLOOK_MAIL_COMPOSIO_API_KEY: ready.COMPOSIO_API_KEY }, false],
+    [{ OUTLOOK_MAIL_BROKER: undefined }, false], [{}, true],
+  ] as const) {
+    Object.assign(env, ready, override);
     await say({ type: "hello", device: "mac", tools: [], capabilities: ["scan.progress"] });
-    assert.equal(sent.find((frame) => frame.type === "features").types.includes("mail.outlook.v1"), allowed);
+    assert.equal(sent.findLast((frame) => frame.type === "features").types.includes("mail.outlook.v1"), allowed);
   }
 });
 
-test("a failed Outlook OAuth return pushes a retryable app error without opening any mailbox", async () => {
-  const { instance, sent, say, stored } = home({
-    OUTLOOK_MAIL: "on", OUTLOOK_MAIL_AUTH_CONFIG_ID: "ac_fixture", COMPOSIO_API_KEY: "fixture", BRAIN_URL: "https://remy.example",
-  });
-  stored.set("homeName", "owner");
-  stored.set("appsKey", "fixture-return");
-  let attempt = "";
-  let reads = 0;
-  (instance as any).apps = async () => ({
-    connectOutlookMail: async (config: string, nonce: string) => {
-      assert.equal(config, "ac_fixture");
-      attempt = nonce;
-      return { account: "ca_fixture", url: "https://outlook.example/oauth" };
-    },
-    activeAccount: async () => { reads++; return true; },
-    list: async () => [{ slug: "gmail", name: "Gmail", status: "connected" }],
-  });
-  await say({ type: "apps.connect", id: "connect", slug: "outlook" });
-  assert.equal(sent.find((frame) => frame.id === "connect")?.url, "https://outlook.example/oauth");
-  assert.ok(attempt);
-  await instance.appsConnected("fixture-return", "outlook", { attempt: "wrong", status: "success", account: "ca_fixture" });
-  await instance.appsConnected("fixture-return", "outlook", { attempt, status: "success", account: "ca_wrong" });
-  await instance.appsConnected("fixture-return", "outlook", { attempt, status: "failed", account: null });
-  await instance.appsConnected("fixture-return", "outlook", { attempt, status: "success", account: "ca_fixture" });
-  assert.equal(reads, 0);
+test("Outlook linking requires verified key-to-project separation even when the generic project returns 404", async (t) => {
+  const { fixture, sent, connectMail } = outlookHome(t);
+  for (const [patch, status] of [
+    [{ mailProject: "generic" }, 404], [{ genericProject: undefined }, 404], [{ mailFingerprint: "wrong" }, 404],
+    [{}, 200], [{}, 502], [{ requestedScopes: [...outlookScopes, "Calendars.ReadWrite"] }, 404],
+  ] as const) {
+    fixture.config = patch;
+    fixture.genericConfigStatus = status;
+    await connectMail();
+    assert.equal(sent.at(-1)?.error, "outlook_connect_failed");
+    assert.equal(fixture.attempt, "");
+  }
+});
+
+test("a failed Outlook OAuth return pushes a retryable app error without opening any mailbox", async (t) => {
+  const { fixture, sent, connectMail, finishMail } = outlookHome(t);
+  await connectMail();
+  assert.equal(sent.at(-1)?.url, "https://outlook.example/oauth");
+  await finishMail("success", "wrong");
+  await finishMail("success", fixture.attempt, "ca_wrong");
+  await finishMail("failed", fixture.attempt, null);
+  await finishMail();
+  assert.equal(fixture.check, 0);
   assert.deepEqual(sent.filter((frame) => frame.type === "apps").map((frame) => frame.apps), [[
     { slug: "gmail", name: "Gmail", status: "connected" }, { slug: "outlook", name: "Outlook", status: "error", error: "outlook_connect_failed" },
   ]]);
   assert.ok(!sent.some((frame) => frame.type === "scan"));
 });
 
+test("Outlook callbacks refuse unverified Microsoft identities, excess scopes, and unowned or unmanaged account rows", async (t) => {
+  const { fixture, sent, connectMail, finishMail } = outlookHome(t);
+  for (const [proof, row] of [
+    [{ issuer: undefined }, {}], [{ issuer: "https://login.microsoftonline.com/common/v2.0" }, {}],
+    [{ tenant: "common" }, {}], [{ principal: undefined }, {}], [{ audience: outlookTenant }, {}],
+    [{ attempt: "stale" }, {}], [{ project: "generic" }, {}], [{ config: "wrong" }, {}], [{ generation: undefined }, {}],
+    [{ grantedScopes: ["Mail.Read", "Calendars.ReadWrite"] }, {}], [{ grantedScopes: ["profile"] }, {}],
+    [{}, { user_id: undefined }], [{}, { user_id: "somebody-else" }], [{}, { toolkit: { slug: "gmail" } }],
+    [{}, { auth_config: { id: "ac_fixture", auth_scheme: "OAUTH2", is_composio_managed: false, is_disabled: false } }],
+  ] as const) {
+    fixture.proof = proof;
+    fixture.row = row;
+    await connectMail();
+    await finishMail();
+    assert.equal(sent.at(-1)?.apps.at(-1).error, "outlook_connect_failed");
+  }
+  assert.ok(!sent.some((frame) => frame.type === "scan"));
+  assert.deepEqual(fixture.calls, []);
+});
+
 test("an exact Outlook OAuth success starts a scoped scan; a failed read can be retried into a sourced Home offer", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T17:00:00Z") });
-  const { instance, ws, connect, sent, say, stored, work } = home({
-    OUTLOOK_MAIL: "on", OUTLOOK_MAIL_AUTH_CONFIG_ID: "ac_fixture", COMPOSIO_API_KEY: "fixture", BRAIN_URL: "https://remy.example",
-  });
+  const { fixture, connect, sent, say, sql, connectMail, finishMail } = outlookHome(t);
   const legacy = connect();
-  ws.serializeAttachment({ home: "owner", scanProgress: true, mailActions: true, suggestions: true, timeZone: "UTC" });
-  stored.set("homeName", "owner");
-  stored.set("appsKey", "fixture-return");
-  stored.set("timeZone", "UTC");
-  let attempt = "";
   let fail = true;
-  let open = true;
   const msg = { id: "A+fixture/=", conversationId: "thread-fixture", from: { emailAddress: { name: "Air Canada", address: "tickets@example.test" } },
     receivedDateTime: new Date(Date.now() - 8 * DAY).toISOString(), isRead: true, subject: "Confirmed flight",
     bodyPreview: "Air Canada confirmed your outbound flight on Dec 4, 2026: 6:30 pm PST from Vancouver International (YVR), arriving in London Heathrow (LHR) at noon GMT on Dec 5.",
     webLink: "https://outlook.office.com/mail/inbox/id/fixture" };
-  const calls: string[] = [];
-  (instance as any).apps = async () => ({
-    connectOutlookMail: async (_config: string, nonce: string) => {
-      attempt = nonce;
-      return { account: "ca_fixture", url: "https://outlook.example/oauth" };
-    },
-    activeAccount: async (account: unknown, config: string) => {
-      assert.deepEqual(account, { app: "outlook", id: "ca_fixture" });
-      assert.equal(config, "ac_fixture");
-      return open;
-    },
-    activeAccounts: async (config: string) => {
-      assert.equal(config, "ac_fixture");
-      return [{ app: "outlook", id: "ca_fixture", outlookMail: true }, { app: "outlook", id: "ca_calendar" }];
-    },
-    list: async () => [{ slug: "outlook", name: "Outlook", status: "connected" }],
-    execute: async (tool: string, args: Record<string, unknown>, _signal: AbortSignal, route: unknown) => {
-      assert.deepEqual(route, { app: "outlook", id: "ca_fixture" });
-      calls.push(tool);
-      if (fail) return {};
-      if (tool === "OUTLOOK_LIST_MESSAGES") return { value: args.folder === "inbox" && !String(args.filter).includes("flag/flagStatus") ? [msg] : [] };
-      assert.equal(tool, "OUTLOOK_GET_MESSAGE");
-      assert.equal(args.message_id, msg.id);
-      return msg;
-    },
-  });
-  await say({ type: "apps.connect", id: "connect", slug: "outlook" });
-  await instance.appsConnected("fixture-return", "outlook", { attempt, account: "ca_fixture", status: "success" });
-  while (work.length) await work.shift();
+  fixture.execute = (tool, args) => {
+    if (fail) return {};
+    if (tool === "OUTLOOK_LIST_MESSAGES") return { value: args.folder === "inbox" && !String(args.filter).includes("flag/flagStatus") ? [msg] : [] };
+    assert.equal(args.message_id, msg.id);
+    return msg;
+  };
+  await connectMail();
+  await finishMail();
   assert.deepEqual(sent.filter((frame) => frame.type === "scan").map(({ state }) => state), ["running", "failed"]);
   await say({ type: "scan.status", id: "status" });
   const failed = sent.find((frame) => frame.id === "status");
-  assert.equal(failed.state, "failed");
-  assert.equal(failed.retry, true);
-  assert.equal(failed.read, 0);
+  assert.deepEqual([failed.state, failed.retry, failed.read], ["failed", true, 0]);
 
   fail = false;
   await say({ type: "scan.retry", id: "retry", scan: failed.scan });
   const settled = sent.filter((frame) => frame.type === "scan").at(-1);
   assert.deepEqual([settled.state, settled.source, settled.read, settled.found], ["done", "outlook", 1, 1]);
   assert.ok(!legacy.sent.some((frame) => frame.type === "scan"));
-  const item = `outlook:${accountKey("ca_fixture")}:${msg.id}`;
-  const offers = sent.filter((frame) => frame.type === "suggestions").at(-1).suggestions;
+  const offers = sent.findLast((frame) => frame.type === "suggestions").suggestions;
+  const [{ id: link }] = sql.exec("SELECT id FROM outlook_mail_links").toArray();
+  const item = `outlook:${accountKey(String(link))}:${msg.id}`;
   assert.equal(offers[0].id, `gmail.next:${item}`);
-  assert.deepEqual(offers[0].mail_actions.map(({ kind }: { kind: string }) => kind), ["calendar"]);
+  assert.deepEqual(offers[0].mail_actions, [{ kind: "calendar", label: "Preview calendar event" }]);
   await say({ type: "feed.detail", id: "open", item });
   const detail = sent.find((frame) => frame.id === "open");
   assert.equal(detail.item.thread[0].text, msg.bodyPreview);
   assert.ok(!("outlookAccount" in detail.item));
-  open = false;
-  await say({ type: "feed.detail", id: "disconnected", item });
-  assert.match(sent.find((frame) => frame.id === "disconnected")?.error, /isn't connected/);
-  assert.equal(calls.filter((tool) => tool === "OUTLOOK_GET_MESSAGE").length, 1);
+  fixture.proof = { generation: "reauthorized" };
+  await say({ type: "feed.detail", id: "stale", item });
+  assert.match(sent.find((frame) => frame.id === "stale")?.error, /isn't connected/);
+  assert.equal(fixture.calls.filter((tool) => tool === "OUTLOOK_GET_MESSAGE").length, 1);
+});
+
+test("Outlook dispatch rechecks the kill switch and exact link while the broker is still attesting", async (t) => {
+  const { env, fixture, instance, sql, connectMail, finishMail } = outlookHome(t);
+  await connectMail();
+  await finishMail();
+  const [{ id }] = sql.exec("SELECT id FROM outlook_mail_links").toArray();
+  const reader = await (instance as any).outlookReader("owner", id);
+  const before = fixture.calls.length;
+  for (const [phase, stop] of [
+    ["attest", () => { env.OUTLOOK_MAIL = "off"; }],
+    ["lookup", () => { sql.exec("DELETE FROM outlook_mail_links"); }],
+  ] as const) {
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    fixture[phase] = async () => { entered.resolve(); await resume.promise; };
+    const pending = reader.run("OUTLOOK_GET_MESSAGE", { message_id: "fixture", user_id: "me" });
+    await entered.promise;
+    stop();
+    resume.resolve();
+    await assert.rejects(pending, /connection has changed/);
+    assert.equal(fixture.calls.length, before);
+    env.OUTLOOK_MAIL = "on";
+    fixture[phase] = async () => {};
+  }
+});
+
+test("Outlook disconnect drops details already in flight and prevents them from being cached", async (t) => {
+  const { fixture, sent, say, sql, connectMail, finishMail } = outlookHome(t);
+  const msg = { id: "message-fixture", conversationId: "thread-fixture", isRead: false, subject: "Fixture",
+    from: { emailAddress: { name: "Fixture Person", address: "person@example.test" } },
+    receivedDateTime: new Date(Date.now() - 1000).toISOString(), bodyPreview: "Private Outlook detail" };
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  fixture.execute = async (tool, args) => {
+    if (tool === "OUTLOOK_LIST_MESSAGES") return { value: args.folder === "inbox" ? [msg] : [] };
+    entered.resolve();
+    await resume.promise;
+    return msg;
+  };
+  await connectMail();
+  await finishMail();
+  const [{ id: link }] = sql.exec("SELECT id FROM outlook_mail_links").toArray();
+  const item = `outlook:${accountKey(String(link))}:${msg.id}`;
+  const opening = say({ type: "feed.detail", id: "open", item });
+  await Promise.race([entered.promise, opening.then(() => assert.fail("Detail did not request the message"))]);
+  try {
+    await say({ type: "apps.disconnect", id: "disconnect", slug: "outlook" });
+  } finally {
+    resume.resolve();
+  }
+  await opening;
+  assert.equal(sent.find((frame) => frame.id === "open")?.type, "error");
+  assert.equal(sql.exec("SELECT 1 FROM feed_cache WHERE key LIKE ?", `${item}:detail:%`).toArray().length, 0);
+});
+
+test("an Outlook approval replay refuses changed identity, link generation, message or contents before any native call", async (t) => {
+  const { env, fixture, instance, sql, say, sent, ws, connectMail, finishMail } = outlookHome(t);
+  let modelCalls = 0;
+  Object.assign(env, { KEYS_URL: "https://keys.example", KEYS_TOKEN: "fixture", MODEL: "fixture",
+    KEYS: { fetch: async () => { modelCalls++; throw new Error("refusal must not reach a model"); } } });
+  await say({ type: "hello", device: "mac", tools: [{ name: "add_reminder", description: "Create a reminder", input_schema: {} }], capabilities: ["scan.progress"] });
+  ws.serializeAttachment({ ...ws.deserializeAttachment() as object, home: "owner", kind: "mac", keyed: true });
+  const send = ws.send;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "call") queueMicrotask(() => void instance.webSocketMessage(ws as never, JSON.stringify({
+      type: "result", id: frame.id, ok: true, text: "Created a reminder.",
+    })));
+  };
+  await connectMail();
+  await finishMail();
+  const [{ id: account }] = sql.exec("SELECT id FROM outlook_mail_links").toArray();
+  const message = { id: "message-fixture", conversationId: "thread-fixture", subject: "A note", bodyPreview: "The original source." };
+  const tap = async (name: string) => {
+    Object.assign(instance, { pending: "Save this reminder?", pendingToken: "reminder-token",
+      pendingAction: { tool: REMY_MAC, arguments: { tool: "add_reminder", args: { title: "Fixture", due: "2026-12-08T13:00:00Z" }, step: "Adding the reminder", final: true } },
+      pendingConfirm: { id: name, at: Date.now(), mac: { request: "Save this reminder", reminder: "Save this reminder?", reminded: false,
+        outlookSource: accountKey(JSON.stringify({ subject: message.subject, text: message.bodyPreview })),
+        mailScope: { app: "outlook", kind: "reminder", label: "Set a reminder", account, message: message.id, thread: message.conversationId } } },
+    });
+    await say({ type: "confirm.answer", id: name, yes: true, source: "tap", request: "run-" + name });
+    assert.deepEqual(sent.findLast((frame) => frame.type === "confirm.cleared"), { type: "confirm.cleared", id: name, outcome: "refused" });
+    assert.equal((instance as any).pendingConfirm, undefined);
+  };
+  for (const [name, identity, data] of [
+    ["wrong-message", {}, { ...message, id: "other" }],
+    ["wrong-thread", {}, { ...message, conversationId: "other" }],
+    ["changed-principal", { principal: outlookAudience }, message],
+    ["changed-tenant", { tenant: outlookAudience, issuer: `https://login.microsoftonline.com/${outlookAudience}/v2.0` }, message],
+    ["changed-generation", { generation: "different-grant" }, message],
+    ["changed-content", {}, { ...message, bodyPreview: "The due date moved." }],
+  ] as const) {
+    fixture.execute = () => data;
+    fixture.proof = identity;
+    await tap(name);
+  }
+  fixture.proof = {};
+  fixture.execute = () => ({ value: [] });
+  await connectMail();
+  await finishMail();
+  assert.notEqual(sql.exec("SELECT id FROM outlook_mail_links").toArray()[0].id, account);
+  await tap("old-link");
+  assert.equal(fixture.calls.filter((tool) => tool === "OUTLOOK_GET_MESSAGE").length, 3);
+  assert.ok(!sent.some((frame) => frame.type === "call"));
+  assert.equal(modelCalls, 0);
+});
+
+test("an Outlook reminder approval created from an unchanged message reaches the node exactly once", async (t) => {
+  const { env, fixture, instance, sql, say, sent, ws, connectMail, finishMail } = outlookHome(t);
+  const due = "2026-12-08T13:00:00Z";
+  const reminder = { title: "Pay the fixture bill", due };
+  Object.assign(env, { KEYS_URL: "https://keys.example", KEYS_TOKEN: "fixture", MODEL: "fixture",
+    KEYS: scriptedModel(() => [["reminders", { action: "add", ...reminder }]]) });
+  await say({ type: "hello", device: "mac", tools: [{ name: "add_reminder", description: "Create a reminder", input_schema: {} }],
+    capabilities: ["scan.progress", "mail.actions.v1"] });
+  ws.serializeAttachment({ ...ws.deserializeAttachment() as object, home: "owner", kind: "mac", keyed: true, suggestions: true });
+  const send = ws.send;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "call") queueMicrotask(() => void instance.webSocketMessage(ws as never, JSON.stringify({
+      type: "result", id: frame.id, ok: true, text: "Created a reminder.",
+    })));
+  };
+  await connectMail();
+  await finishMail();
+  const [{ id: account }] = sql.exec("SELECT id FROM outlook_mail_links").toArray();
+  const message = { id: "fixture-reminder", conversationId: "fixture-thread", subject: "Fixture reminder", bodyPreview: `Pay the fixture bill by ${due}.` };
+  fixture.execute = () => message;
+  const request = { kind: "reminder", label: "Set a reminder", app: "outlook", account, message: message.id, thread: message.conversationId };
+  await (instance as any).answer(ws, "prepare", "Make a reminder from Outlook", [], "typed", undefined, "", false,
+    undefined, undefined, undefined, false, undefined, undefined, request);
+  const confirm = sent.find((frame) => frame.type === "confirm");
+  assert.match(confirm?.prompt, /Pay the fixture bill/);
+  assert.ok(!sent.some((frame) => frame.type === "call"));
+  await say({ type: "confirm.answer", id: confirm.id, yes: true, source: "tap", request: "approved-reminder" });
+  assert.deepEqual(sent.findLast((frame) => frame.type === "confirm.cleared"), { type: "confirm.cleared", id: confirm.id, outcome: "yes" });
+  assert.equal(sent.filter((frame) => frame.type === "call" && frame.tool === "add_reminder").length, 1);
+  assert.equal(fixture.calls.filter((tool) => tool === "OUTLOOK_GET_MESSAGE").length, 2);
+  assert.equal((instance as any).pendingConfirm, undefined);
+});
+
+test("Outlook disconnect and wipe revoke managed links with flag and config gone without using the generic route", async (t) => {
+  const { env, fixture, instance, ws, sql, say, stored, connectMail, finishMail } = outlookHome(t);
+  await connectMail();
+  await finishMail();
+  const generic = await (instance as any).apps("owner");
+  assert.deepEqual(await generic.execute("OUTLOOK_LIST_CALENDARS", { user_id: "me" }, undefined, { app: "outlook", id: "ca_legacy" }),
+    { value: [{ id: "legacy-calendar" }] });
+  env.OUTLOOK_MAIL = "off";
+  env.OUTLOOK_MAIL_AUTH_CONFIG_ID = undefined;
+  env.OUTLOOK_MAIL_BROKER = undefined;
+  fixture.row = { user_id: undefined };
+  await say({ type: "apps.disconnect", id: "unknown-owner", slug: "outlook" });
+  assert.deepEqual(fixture.removed, []);
+  const enrolled = stored.get("outlookMailNamespaceTouched");
+  assert.ok(enrolled);
+  assert.equal(sql.exec("SELECT id FROM outlook_mail_links").toArray().length, 0);
+  fixture.row = {};
+  await say({ type: "apps.disconnect", id: "disconnect", slug: "outlook" });
+  assert.deepEqual(fixture.removed, ["ca_fixture"]);
+  assert.equal(stored.has("outlookMailNamespaceTouched"), false);
+  fixture.hasMail = true;
+  stored.set("outlookMailNamespaceTouched", enrolled);
+  Object.assign(ws, { close: () => {} });
+  Object.assign((instance as any).ctx.storage, { deleteAlarm: async () => {}, deleteAll: async () => {} });
+  await instance.wipe("owner");
+  assert.deepEqual(fixture.removed, ["ca_fixture", "ca_gmail", "ca_fixture"]);
+});
+
+test("Outlook disconnect cannot report revocation with a different project key", async (t) => {
+  const { env, fixture, say, sent, stored, connectMail, finishMail } = outlookHome(t);
+  await connectMail();
+  await finishMail();
+  const enrolled = stored.get("outlookMailNamespaceTouched");
+  env.OUTLOOK_MAIL_COMPOSIO_API_KEY = "replacement-fixture";
+  await say({ type: "apps.disconnect", id: "wrong-key", slug: "outlook" });
+  assert.equal(sent.find((frame) => frame.id === "wrong-key")?.type, "error");
+  assert.equal(fixture.replacementLookups, 0);
+  assert.equal(stored.get("outlookMailNamespaceTouched"), enrolled);
+  env.OUTLOOK_MAIL_COMPOSIO_API_KEY = "mail-fixture";
+  await say({ type: "apps.disconnect", id: "right-key", slug: "outlook" });
+  assert.deepEqual(fixture.removed, ["ca_fixture"]);
+  assert.equal(stored.has("outlookMailNamespaceTouched"), false);
+});
+
+test("Outlook disconnect drains a pending link request before removing the isolated grant", async (t) => {
+  const { fixture, say, sent, connect, connectMail, finishMail } = outlookHome(t);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  fixture.hasMail = false;
+  fixture.link = async () => { entered.resolve(); await resume.promise; };
+  const connecting = connectMail();
+  await entered.promise;
+  const revoking = say({ type: "apps.disconnect", id: "disconnect", slug: "outlook" });
+  const second = connect();
+  second.ws.serializeAttachment({ home: "owner", scanProgress: true });
+  await second.say({ type: "apps.connect", id: "reconnect", slug: "outlook" });
+  assert.equal(second.sent.at(-1)?.error, "outlook_connect_failed");
+  resume.resolve();
+  await Promise.all([connecting, revoking]);
+  await finishMail();
+  assert.deepEqual(fixture.removed, ["ca_fixture"]);
+  assert.equal(sent.find((frame) => frame.id === "connect")?.error, "outlook_connect_failed");
+  assert.ok(!sent.some((frame) => frame.type === "scan"));
 });

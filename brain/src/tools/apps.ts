@@ -167,19 +167,20 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
         const action: AppAction = { tool: String(args.tool ?? ""), arguments: stripReserved((args.arguments ?? {}) as Record<string, unknown>, "connector") };
         if (mail) {
           const outlook = mail.app === "outlook";
+          if (outlook && action.tool === "OUTLOOK_GET_MESSAGE" && action.arguments.message_id === mail.message) {
+            return turn.outlookSource?.stillLinked() && turn.canDispatch?.() !== false
+              ? untrusted("Outlook", JSON.stringify(turn.outlookSource.content))
+              : "That Outlook message is no longer available.";
+          }
+          if (outlook && !turn.outlookSource?.stillLinked()) return "That Outlook message is no longer available.";
           const reply = !outlook && action.tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && mail.kind === "draft_reply" && action.arguments.thread_id === mail.thread;
           const read = !outlook && action.tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && action.arguments.message_id === mail.message;
-          const readOutlook = outlook && mail.account && action.tool === "OUTLOOK_GET_MESSAGE" && action.arguments.message_id === mail.message;
           const calendar = (mail.kind === "calendar" || mail.kind === "availability" || mail.kind === "rsvp")
             && ["GOOGLECALENDAR_EVENTS_LIST", "GOOGLECALENDAR_FIND_EVENT", "GOOGLECALENDAR_FIND_FREE_SLOTS", "GOOGLECALENDAR_GET_EVENT"].includes(action.tool)
             && !asksFirst(action.tool, action.arguments);
-          const entry = mail.kind === "calendar" && action.tool === "GOOGLECALENDAR_CREATE_EVENT";
-          if (!reply && !read && !readOutlook && !calendar && !entry) return "That operation isn't available from this email offer.";
+          const entry = !outlook && mail.kind === "calendar" && action.tool === "GOOGLECALENDAR_CREATE_EVENT";
+          if (!reply && !read && !calendar && !entry) return "That operation isn't available from this email offer.";
           if (read) action.arguments = { message_id: mail.message, format: "full" };
-          if (readOutlook && mail.account) {
-            action.arguments = { user_id: "me", message_id: mail.message };
-            action.account = { app: "outlook", id: mail.account };
-          }
           if (reply) action.arguments = { thread_id: mail.thread };
           if (entry) {
             const { calendar_id, summary, start_datetime, end_datetime, start_date, end_date, timezone, location } = action.arguments;

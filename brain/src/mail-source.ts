@@ -8,6 +8,7 @@ export interface MailSource {
   key: string;
   run: ScanRead;
   multi: boolean;
+  allowed?: () => boolean;
 }
 
 export interface IncomingMail {
