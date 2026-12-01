@@ -52,12 +52,14 @@ struct MacPlaceTests {
         let said = "What's the weather tomorrow?"
         let fragment = LiveTranscriptDelta(text: "Hey Remy, " + said, startMs: 0, endMs: 1300)
         let now = ContinuousClock.now
-        queue.append(VoiceRequest(id: delegation.id, offsetMs: delegation.offsetMs, fragments: [fragment], spokenThrough: [], readyAt: now))
+        let readyAt = now + .milliseconds(600)
+        queue.append(VoiceRequest(id: delegation.id, offsetMs: delegation.offsetMs, fragments: [fragment], spokenThrough: [], readyAt: readyAt))
         var requests: [String] = []
-        queue.dispatchEarly(delegation.id) { text, _ in requests.append(text) }
-        queue.dispatch(delegation.id, at: now) { _, text, _, alreadySent in
-            if !alreadySent { requests.append(text) }
-        }
+        let send: (VoiceRequest, String, String) -> Void = { _, text, _ in requests.append(text) }
+        queue.dispatch(delegation.id, at: now, send)
+        #expect(requests.isEmpty)
+        queue.dispatch(delegation.id, at: readyAt, send)
+        queue.dispatch(delegation.id, at: readyAt, send)
         #expect(requests == [said])
         #expect(MacPlace.usesLocation(said))
     }

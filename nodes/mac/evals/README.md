@@ -39,6 +39,35 @@ node --test evals/metrics.test.ts           # the unit tests
   the UTC day. The eval account's home is a tester home, which the brain refuses past BETA_HOME_DAILY_CENTS (200) a day;
   the run stops when Remy says the limit was reached and scores nothing after it.
 
+## Coverage on the typed path: typing in every app, and everything a trackpad does
+
+typed.ts runs the hands-free coverage tasks in coverage.ts (KAR-423, KAR-434) against the installed, signed Remy, with
+no eval node, no new grants and no Apple Events. Each request is typed into Remy's own Chat window and starts with
+`[eval <label>]`; fixtures and checks run from outside Remy through host.ts and ax.js (Accessibility, synthesized
+input, the window list, on-device OCR and the active Space), using only the Accessibility, Screen Recording and Input
+Monitoring access of the process that runs the eval. Results add table.md, labelled "typed path": one row per app or
+action, its trials, the first failing step (skipped, setup, request, check, clipboard, cleanup or stopped) with why,
+and each focused-typing call's route and verification from Remy's request log.
+
+```sh
+evals/typed.sh --discover                                   # the shape of Remy's windows, to find its Chat field
+evals/typed.sh --fixtures-only --label cov-fixtures          # setup, check and cleanup for every row, no requests
+REMY_CHAT_FIELD='{"role":"AXTextArea"}' evals/typed.sh --label cov-0.1.7
+evals/typed.sh --cleanup cov-0.1.7                           # finish what a stopped run left, once the Mac is idle again
+```
+
+- **Scratch only.** The eval's own Notes note, TextEdit documents, files and folders in ~/RemyEval, unsent compose
+  windows, blank local web forms and a Capy thread the eval owns (`REMY_EVAL_CAPY_URL`, `REMY_EVAL_CAPY_TITLE`).
+  Rows that would send, save to a connected service or need the owner's account (Reminders, Gmail, Docs, Spotify
+  search, Discord, Slack, WhatsApp, Notion) are listed and skipped, as are apps that aren't installed.
+- **Stops.** The run starts only on Remy 0.1.7 or later, on power, with 5 GB free and 15 minutes of idle, under the
+  desktop lock. watch.py stops it at the first keyboard, mouse or trackpad event from a person, before any further
+  input; `--cleanup` finishes the rest later. Any Remy tool outside the screen and keyboard set, Return pressed in
+  Messages, Mail or Capy, or a reply naming a connected service stops it too.
+- **Clipboard.** Each trial keeps the person's clipboard in memory and puts it back; a typing row that changed it fails.
+- **Afterwards.** requests.json lists the run's own requests (all tagged), for removing them from Remy's history and
+  memory.
+
 ## Where it runs
 
 On the host, run.sh holds the desktop lock (the file scripts/with-desktop-lock.py takes in macos_gaze_voice_cua_v1) for

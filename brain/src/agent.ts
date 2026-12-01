@@ -4,7 +4,8 @@ import {
 import type OpenAI from "openai";
 import { type ActivityItem, type AppAction, type Apps, receipt, settle } from "./apps.ts";
 import { MAX_OUTPUT_TOKENS } from "./keys.ts";
-import { untrusted, UNTRUSTED_GUIDE } from "./untrusted.ts";
+import { safeSchema, stripReserved, untrusted, UNTRUSTED_GUIDE } from "./untrusted.ts";
+import { jcs } from "./approval-keys.ts";
 import type { Memory } from "./memory.ts";
 import type { MailScope } from "./mail-actions.ts";
 import { confirmedPlayback, findTrack, trackURI, type SpotifyEnv } from "./spotify.ts";
@@ -21,20 +22,24 @@ import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { appOf, errorClass, type Step } from "./requests.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
-import { batchObservation, consequentialPress, screenWrite, type Write } from "./done.ts";
+import { batchObservation, consequentialPress, MacScreenProof, screenWrite, type Write } from "./done.ts";
 import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
 import type { Location } from "./location.ts";
 import { MAX_SEARCHES, SEARCH_SOURCES_INCLUDE, type Source } from "./sources.ts";
+import { isRemyViewAlias, REMY_SHOW_VIEW, REMY_VIEW_FALLBACK } from "./remy-views.ts";
+import { type OpenItem, openItemNote, type OpenRequest, sameOpenName } from "./open-item.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step, and `consent_token` the
  * node's one-time key for that step, which the brain sends back as `approval` only after the person's yes; `busy` names the app
  * another run is working in, and that run, when the call didn't start because of it. */
 export interface NodeResult {
   ok: boolean;
+  unsure?: boolean;
   text?: string;
   image?: string;
   consent?: string;
   consent_token?: string;
+  consent_tier?: "spoken" | "tap";
   error?: string;
   busy?: { app: string; run: string };
   /** cua-driver's own verdict on a write: "confirmed" when it read the change back. */
@@ -70,6 +75,7 @@ export interface NodeLink {
   /** Whether the node can take screenshots (Screen Recording is allowed). */
   screen: boolean;
   windowLayout?: boolean;
+  remyViews?: boolean;
   /** Whether the node drives the owner's iPhone through iPhone Mirroring (his flag on, and his home only). */
   phone?: boolean;
   /** Whether the node drives the owner's Fire TV over adb (his flag on, and his home only). */
@@ -120,11 +126,12 @@ export function gated(tool: string, args: Record<string, unknown>): boolean {
 
 /** A step on the Mac that the person's one yes runs exactly as he heard it, so nothing can change between the question and the yes. */
 export const REMY_MAC = "REMY_MAC";
-export const macAction = (tool: string, args: Record<string, unknown>, step: string): AppAction => ({ tool: REMY_MAC, arguments: { tool, args, step } });
+export const macAction = (tool: string, args: Record<string, unknown>, step: string, final = false): AppAction =>
+  ({ tool: REMY_MAC, arguments: { tool, args, step, ...(final ? { final } : {}) } });
 
 /** Arguments only the brain sets on a node call. A model that writes them could approve its own consent question, act without the
  * agent cursor or keep its steps out of the Mac's request log, so they're dropped from whatever the model passes. */
-export const RESERVED_ARGS = ["approved", "approval", "agent", "private"] as const;
+export { RESERVED_ARGS } from "./untrusted.ts";
 
 /** Facts and a topic the person is asked to confirm forgetting. */
 export interface ForgetTarget { ids: number[]; about?: string }
@@ -135,6 +142,7 @@ export class Turn {
   consent?: string;
   /** The node's key for the step `consent` asks about. It never reaches the model. */
   consentToken?: string;
+  consentTier?: NodeResult["consent_tier"];
   /** A cloud app action the consent question is about; the brain runs it itself once approved. */
   consentAction?: AppAction;
   /** The app the consent question is about, when it can't be read off the question's start. */
@@ -159,7 +167,11 @@ export class Turn {
   /** The person asked to forget everything, so the conversation history goes too. */
   forgotAll = false;
   uncertain = false;
+  unconfirmed?: string;
+  releasedMac?: { action: AppAction; result: NodeResult };
+  recipient?: { args: Record<string, unknown>; question: string; final?: boolean };
   canDispatch?: () => boolean;
+  outlookSource?: { content: { subject: string; from?: string; text: string }; fingerprint: string; stillLinked: () => boolean };
   /** Remy asked the person, in the last few minutes, to confirm forgetting everything. */
   forgetAllAsked = false;
   /** This turn asked the person to confirm forgetting everything. */
@@ -181,6 +193,10 @@ export class Turn {
   private = false;
   /** The last screen write nothing has confirmed, which a reply saying done is checked against (done.ts). */
   unverified?: Write;
+  readonly macProof = new MacScreenProof();
+  private openItemProof?: MacScreenProof;
+  private openItemBatch?: Write;
+  private openItemCalls = 0;
   /** This turn ran a step he said yes to, or pressed a send, pay or delete control, so a failed done check never retries. */
   consequential = false;
   /** The window the run last read, where a write by element_token alone went (its tokens come from the run's own reads). */
@@ -193,6 +209,8 @@ export class Turn {
   steps: Step[] = [];
   /** The apps the Mac reported open for this request, the only free-form app names a step may be stored with. */
   openApps: string[] = [];
+  opening?: OpenRequest;
+  openItem?: OpenItem;
   /** Told the app of each step that names one, for the dashboard's runs going now. */
   working?: (app: string) => void;
   /** Whether the home learns from conversations; while it doesn't, remember saves only what the person asked to keep. */
@@ -216,52 +234,124 @@ export class Turn {
   constructor(readonly node: NodeLink, readonly request: string, readonly abort = new AbortController(), readonly mailScope?: MailScope) {}
 
   /** Stops the run on `question`, his one yes for `action`. */
-  ask(question: string, action: AppAction, app?: string): never {
+  ask(question: string, action: AppAction, app?: string, tier?: NodeResult["consent_tier"]): never {
     this.consent = question;
     this.consentToken = undefined;
+    this.consentTier = tier;
     this.consentAction = action;
     if (app) this.consentApp = app;
     this.abort.abort();
     throw new Error("needs consent");
   }
 
-  async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node): Promise<NodeResult> {
+  async replayMac(action: AppAction, question: string, token?: string): Promise<NodeResult> {
+    const { tool, args, step, final } = action.arguments as { tool: string; args: Record<string, unknown>; step: string; final?: boolean };
+    this.approved = question;
+    this.approval = token;
+    try {
+      return await this.call(tool, args, step, this.node, final);
+    } finally {
+      if (this.consent === question) this.consentAction = action;
+      this.approved = this.approval = undefined;
+    }
+  }
+
+  openItemObservation(write: Write): string | undefined {
+    const proof = this.openItemProof?.write;
+    if (this.openItemBatch !== write || this.openItem?.write !== write || this.screenFailed || this.abort.signal.aborted
+      || !proof?.observed || proof.args !== write.args) return;
+    if ((proof.args.observe as Record<string, unknown>).query == null) return proof.observed;
+  }
+
+  async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node, final = false): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
-    if (node !== this.node) return this.callOn(node, tool, args, step);
+    if (this.mailScope?.app === "outlook" && (!this.outlookSource?.stillLinked() || this.canDispatch?.() === false || tool === "new_event")) {
+      return { ok: false, error: "That Outlook action is no longer available. Nothing was changed." };
+    }
+    this.openItemBatch = undefined;
+    if (node !== this.node) {
+      this.openItemCalls++;
+      try {
+        return await this.callOn(node, tool, args, step);
+      } finally {
+        this.openItemCalls--;
+      }
+    }
+    args = stripReserved(args);
+    const released = this.releasedMac;
+    if (released?.action.arguments.tool === tool && jcs(released.action.arguments.args) === jcs(args)) return released.result;
     this.node.status({ state: "acting", device: this.node.device, step });
     const started = Date.now();
     const phone = tool.startsWith("phone_");
     if (phone) this.private = true;
-    args = Object.fromEntries(Object.entries(args).filter(([key]) => !(RESERVED_ARGS as readonly string[]).includes(key)));
+    const item = this.openItem;
+    const writesScreen = screenWrite(tool, args);
+    if (item && (writesScreen || tool === "open_app" || tool === "open_url" || tool === "window")) {
+      item.read = undefined;
+      if (writesScreen) {
+        item.write = { tool, args: tool !== "computer" && args.pid === undefined ? { ...this.read, ...args } : args };
+        if (tool === "run_steps" && this.openItemCalls === 0) this.openItemBatch = item.write;
+      } else {
+        this.read = undefined;
+        item.windows = undefined;
+        item.inspected = false;
+      }
+    }
     if (this.unverified?.observed && tool !== "list_windows") this.unverified.observed = undefined;
-    const result = await this.node.call(tool, {
-      ...args,
-      ...(this.approved ? { approved: this.approved, ...(this.approval ? { approval: this.approval } : {}) } : {}),
-      ...(this.agent ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
-    });
+    const proof = item ? (this.openItemProof ??= new MacScreenProof()) : this.macProof;
+    const finishProof = proof.begin(node, tool, args);
+    let result: NodeResult;
+    this.openItemCalls++;
+    try {
+      result = await this.node.call(tool, {
+        ...args,
+        ...(this.approved ? { approved: this.approved, ...(this.approval ? { approval: this.approval } : {}) } : {}),
+        ...(this.agent && tool !== REMY_SHOW_VIEW ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
+      });
+    } catch (error) {
+      finishProof?.();
+      throw error;
+    } finally {
+      this.openItemCalls--;
+    }
+    finishProof?.(result);
+    if (item && result.ok && (result.text || result.image)) {
+      if (tool === "list_windows") item.windows = result.text;
+      if (tool === "get_window_state" || (tool === "computer" && (args.action as { type?: string } | undefined)?.type === "screenshot")) {
+        item.inspected = true;
+        item.read = { tool, args, looked: { text: result.text, image: result.image } };
+      }
+    }
     this.toolMs += Date.now() - started;
     const app = appOf(tool, args, this.openApps);
-    this.steps.push({ tool, ...(app ? { app } : {}), ms: Date.now() - started, ok: result.ok, ...(result.ok ? {} : { error: result.busy ? "app_busy" : errorClass(result.error, "tool_failed") }) });
+    this.steps.push({ tool, ...(app ? { app } : {}), ms: Date.now() - started, ok: result.ok, ...(result.ok ? {} : { error: result.unsure ? "unconfirmed" : result.busy ? "app_busy" : errorClass(result.error, "tool_failed") }) });
     if (app) this.working?.(app);
     if (result.consent) {
       this.consent = result.consent;
       this.consentToken = result.consent_token;
+      this.consentTier = result.consent_tier;
+      this.consentAction = macAction(tool, args, step, final);
+      if (tool === "messages_send") this.consentApp = "Messages";
       this.abort.abort();
       throw new Error("needs consent");
     }
+    if (tool === "messages_send" && !result.ok && !result.unsure && /^Which one: .+\?$/s.test(result.error ?? "")) {
+      this.recipient = { args, question: result.error!, ...(final ? { final } : {}) };
+      this.finalText = result.error;
+    }
     const consented = this.approved !== undefined && gated(tool, args);
-    if (consented || (result.ok && screenWrite(tool, args) && consequentialPress(tool, args, result.text ?? ""))) this.consequential = true;
+    if (consented || (result.ok && writesScreen && consequentialPress(tool, args, result.text ?? ""))) this.consequential = true;
     if (result.ok && this.approved && gated(tool, args)) this.approved = this.approval = undefined;
     if (result.ok && tool === "get_window_state") this.read = { pid: args.pid, window_id: args.window_id };
-    if (result.ok && screenWrite(tool, args)) {
+    if ((node.kind ?? "mac") !== "mac" && result.ok && writesScreen) {
       this.unverified = result.effect === "confirmed" ? undefined : {
         tool, args: tool !== "computer" && args.pid === undefined ? { ...this.read, ...args } : args,
         ...(tool === "run_steps" ? { observed: batchObservation(args, result.text) } : {}),
       };
     } else if (result.ok && tool === "get_window_state" && (this.unverified?.args.pid === undefined
       || (this.unverified.args.pid === args.pid && this.unverified.args.window_id === args.window_id))) this.unverified = undefined;
-    const said = result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`;
-    this.did(`${step}: ${phone ? (result.ok ? "done" : "failed") : this.private ? masked(said) : said}`, this.node);
+    const said = result.unsure ? "unconfirmed, it may have gone through" : result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`;
+    this.did(`${step}: ${phone && !result.unsure ? (result.ok ? "done" : "failed") : this.private ? masked(said) : said}`, this.node);
     return result;
   }
 
@@ -288,12 +378,21 @@ export class Turn {
     }
     node.status({ state: "acting", device: node.device, step: where });
     const started = Date.now();
-    const result = await node.call(tool, Object.fromEntries(Object.entries(args).filter(([key]) => !(RESERVED_ARGS as readonly string[]).includes(key))));
+    args = stripReserved(args);
+    const finishProof = !this.openItem ? this.macProof.begin(node, tool, args) : undefined;
+    let result: NodeResult;
+    try {
+      result = await node.call(tool, args);
+    } catch (error) {
+      finishProof?.();
+      throw error;
+    }
+    finishProof?.(result);
     this.toolMs += Date.now() - started;
     const answered: NodeResult = result.consent
       ? { ok: false, error: `The ${node.label ?? node.device} asks for a yes on the ${node.label ?? node.device} itself; it can't be approved from here, so ask the person to answer it there.` }
       : result;
-    const said = answered.ok ? (answered.text ?? "done").slice(0, 160) : `failed (${answered.error})`;
+    const said = answered.unsure ? "unconfirmed, it may have gone through" : answered.ok ? (answered.text ?? "done").slice(0, 160) : `failed (${answered.error})`;
     this.did(`${where}: ${this.private ? masked(said) : said}`, node);
     return answered;
   }
@@ -345,7 +444,7 @@ class RemoteComputer implements Computer {
     if (result.ok) return;
     const error = result.error ?? "computer action failed";
     if (!result.busy && SCREEN_BROKEN.test(error)) this.turn.screenFailed = error;
-    throw new Error(untrusted(this.turn.node.device, error));
+    throw new Error(result.unsure ? error : untrusted(this.turn.node.device, error));
   }
 
   /** A screenshot is only a read, so a failed one is tried once more before the run is told the screen failed. */
@@ -381,7 +480,7 @@ class RemoteComputer implements Computer {
 
 /** The cua-driver tools the brain may call directly, besides the computer tool. */
 const CUA_TOOLS = new Set([
-  "list_windows", "get_window_state", "click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "run_steps",
+  "list_windows", "get_window_state", "click", "type_focused", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "run_steps",
 ]);
 
 export const object = (properties: Record<string, unknown>, required: string[] = []): any =>
@@ -389,7 +488,7 @@ export const object = (properties: Record<string, unknown>, required: string[] =
 
 /** Words a yes may carry besides the yes itself: politeness, and the step it approves ("yes, send it please"). */
 const WITH_YES = new Set(["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go", "ahead", "do", "it", "that", "them", "all", "one", "please", "thanks",
-  "thank", "you", "remy", "confirm", "approve", "approved", "absolutely", "of", "course", "sounds", "good", "fine", "that's", "now", "away", "and",
+  "thank", "you", "remy", "i", "confirm", "approve", "approved", "absolutely", "of", "course", "sounds", "good", "fine", "that's", "now", "away", "and",
   "for", "send", "delete", "pay", "archive", "add", "move", "post", "close", "merge", "accept", "book", "run", "call", "allow"]);
 
 /**
@@ -402,7 +501,7 @@ export function affirmative(text: string): boolean {
   if (/ (no|not|don't|dont|wait|stop|cancel|never|nope) /.test(words)) return false;
   const said = words.trim().split(" ");
   return said.length <= 6 && said.every((word, i) => WITH_YES.has(word) || (word === "right" && said[i - 1] === "that's"))
-    && ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "do it", "confirm", "approve", "send it", "pay", "delete it", "please do", "absolutely", "sounds good", "run it", "call", "allow"]
+    && ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "do it", "confirm", "approve", "i approve", "send it", "pay", "delete it", "please do", "absolutely", "sounds good", "run it", "call", "allow"]
       .some((yes) => words.startsWith(` ${yes} `));
 }
 
@@ -414,13 +513,14 @@ export function clock(now: Date, timeZone: string): string {
 export function instructions(screen: boolean, windowLayout = false): string {
   return `You are Remy, a hands-free personal agent. Reply aloud in one short, natural sentence (two for a plan), without markdown, lists or URLs.
 
-Direct tools first. When a direct action completes the request, use final: true, including on the last action of a sequence. Its successful report is the reply; don't look again or add another reply. Leave final off on earlier steps. If a direct action fails or is unconfirmed, use its report to recover.
-- Use open for an app or URL. For a browser search, use the named site's search URL (or https://www.google.com/search?q=...). Open in front when showing it to him; use background: true when it's only a means to the task. Pass the app's exact name from the open-app list ("Cappie" can mean Capy); ask once if there are multiple plausible names.
+Direct tools first. When a direct action completes the request, use final: true, including on the last action of a sequence. Its successful report is the reply; don't look again or add another reply. Leave final off on earlier steps. If a direct action fails, use its report to recover. Never retry a write whose outcome is unknown.
+- Use open for an app or URL. Look at the screen for an item that might be inside an app, or when a launch doesn't find the requested item; look before asking where it is. For a browser search, use the named site's search URL (or https://www.google.com/search?q=...). Open in front when showing it to him; use background: true when it's only a means to the task. Pass the app's exact name from the open-app list ("Cappie" can mean Capy); ask once if there are multiple plausible names.
+- Remy's own Home, Settings, Chat, and Activity are not separate apps. For a request explicitly about opening a Remy view that reaches you, don't use app/window or screen tools to open it, and don't say it opened. Tell him to use ⌃⌥Space on his Mac and choose the view. Apple Home, System Settings, and other apps are separate and use the normal tools.
 - Use window for supported layout actions, not list_windows, get_window_state, run_steps or the green button. "Open Safari and put it on the left half" is one window call: app: Safari, action: left, open_first: true, final: true. Tile and fill a window, go full screen, move to display 2 (second monitor), or show_app (bring to front).${windowLayout ? " Use side_by_side to place two named apps together." : ""} Omit app for the front window. For quit use the exact app name; ask if the tool gives alternatives. Use desktop to switch Spaces, not to move windows between them.
 - "Show my desktops/all windows" is window's mission_control; use close_mission_control, never Escape or an app click, to leave it. App screenshots don't show Mission Control, and an app isn't visible while it covers the screen.
 - Use spotify_play directly for an exact song; it starts Spotify if needed. For "open Spotify and play X" explicitly in front, open first without final, then spotify_play with final. Use web_search for an exact Spotify track URL only for a specific version or if direct playback fails to confirm. media controls Spotify or Music, not browser videos.
 - Use the direct tools for scrolling (scroll_page with until to find text), settings, notes, clipboard (read only when asked), calendar, reminders, mail, messages and named shortcuts. Don't use the screen for what they cover.
-- Texting: "text", "message" or "tell" someone, or "send him a text", is the messages tool's send, never web_search, the browser or the screen. "Him", "her" or "this person" is whoever you were just talking about; when they point at the chat on screen or nobody was named, leave chat out and the Mac uses the chat open in Messages. The Mac asks before sending, naming who it goes to, so ask nothing yourself first. Pass the name as you heard it, whole, even when it sounds garbled or like two names ("Jascar and Lolly" can be one person): the Mac matches it to Contacts and his recent chats by sound. Never ask him to spell a name or say what it's saved as. If the Mac offers names to pick from, ask which one in one short question; only when it finds nobody for "A and B" are they two people to text one at a time.
+- Texting: "text", "message" or "tell" someone, or "send him a text", is the messages tool's send, never web_search, the browser or the screen. "Him", "her" or "this person" is whoever you were just talking about; when they point at the chat on screen or nobody was named, leave chat out and the Mac uses the chat open in Messages. Call it without asking first: the Mac asks once with the recipient and exact text. Pass the name as you heard it, whole, even when it sounds garbled or like two names ("Jascar and Lolly" can be one person): the Mac matches it to Contacts and his recent chats by sound. Never ask him to spell a name or say what it's saved as. If the Mac offers names to pick from, ask which one in one short question; only when it finds nobody for "A and B" are they two people to text one at a time.
 - Reminders and events: ask at most one follow-up, and only when you can't act without it. When the time is vague, choose and say it so they can correct you: "tomorrow" with no time is 9 AM; a bare hour ("at 11") is the next time that hour comes round between 7 AM and 11 PM. Never ask the time and then AM or PM separately.
 
 For screen work not covered by a direct tool:
@@ -430,12 +530,13 @@ ${screen
 - If a link, video, result or control is already on screen, find it in that window (query its words or look) and press it there. Don't open another tab or window and never guess a URL for a specific page. Don't relist a known window; use run_steps' end observation.
 - Prefer app shortcuts over hunting for controls. press_key with pid and window_id works in the background. YouTube: k play/pause, c captions on or off, f video full screen, m mute, j/l 10s back/forward, arrows 5s, shift+n next, t theater. Netflix: space, f, m. Labels can be stale; believe what he sees.
 - Use invoke_menu for menu commands and run_steps for known steps in one app (role/name targets don't need a prior read). In web-based apps or browser fields use type_text by element_token in its own call, not set_value. For "what's on my screen", look and describe what matters.
+- For a typing request, type only the dictated text, not "type this" or directions naming the destination. If they name an app or draft, find that field first and use type_text with its exact element_token. Use type_focused, when offered, only if they mean the focused field in front. Otherwise use list_windows and get_window_state to find an exact writable element_token. Ask if the field is unclear. Use spaces instead of line breaks; don't send, submit, or press Return.
 
 Do the work; don't hand it to him. Try another route when one fails. For a step only he can do, say what you tried and why. Check known facts before asking what only he knows, then remember his answer.
 
-Verify before you say done: a direct report is enough if it confirms the exact result. A click or key only says it was sent, so check its effect with a fresh observation when it matters. If you can't verify, say what you did and that you couldn't confirm it. If he says it didn't work or corrects the target, believe him and fix the last action.
+Verify before you say done: a direct report is enough if it confirms the exact result. A click or key only says it was sent. To verify it, read the exact pid and window_id with get_window_state after it returns, without since. If you can't verify, say what you tried and that you couldn't confirm it. Never retry a write whose outcome is unknown. If he says it didn't work or corrects the target, believe him and fix the last action.
 
-Safety: never send, post, buy, pay, share or delete anything unless the person asked for exactly that, and even then the Mac asks them first. Never sign in or out, change account or privacy settings, or answer a permission prompt. Never type passwords. If a change is ambiguous in a way that matters, ask one short question instead of guessing; a read never waits on a question. If something fails and no other route works, say plainly what happened and what you tried.
+Safety: never send, post, buy, pay, share or delete anything unless the person asked for exactly that. Opening and arranging apps, playing media, adding calendar events, reminders or tasks, and typing into a clear field need no approval. Email, texts and posts can take a spoken yes. Paying, deleting or cancelling events or tasks, and account or security changes need a tap, never a spoken yes. Never sign in or out, change account or privacy settings, or answer a permission prompt. Never type passwords. If a change is ambiguous in a way that matters, ask one short question instead of guessing; a read never waits on a question. If something fails and no other route works, say plainly what happened and what you tried.
 
 When the person says yes to a question you asked about a consequential step, call confirm_pending, then do the step. If instead they ask for something new, the question is dropped: do the new request.`;
 }
@@ -450,7 +551,7 @@ export const DATA_GUIDE = `Working with his data, in any app:
 - "Spam", "junk" or "all these emails" means inbox clutter, not Gmail's Spam folder unless he names the folder. "Clear my unreads" means mark them read with app tools. For "clean up" or "it's a mess", find empty, duplicate, stale or automated clutter and offer to remove it. "My" issues, tasks and PRs are assigned to him. Use the likeliest meaning and say which, unless a different choice would matter.
 - Count before summarising. Prefer the app's exact total to counting a page; resultSizeEstimate is only an estimate, so say "about". When the answer depends on all the results, request the largest page and keep paging (up to about 10), or use apps scan. For [cut at ...], request fewer items. Always say exactly what you covered; a page isn't the whole list.
 - Many items, one yes. Find them first, then use one apps bulk call with the ids or scan. Include what's changing, how many and what stays in one yes-or-no question. Never ask first or run the item tool one at a time. If a Mac tool only changes one item, find the same items in its cloud app for bulk. Use plain run for a tool that already changes all items, and inbox_cleanup for Gmail clutter. Offer a plan for vague cleanup after reading. Look for an app tool before handing him a shortcut or menu.
-- Changes: anything that isn't a read (sending, posting, replying, creating, changing or deleting) stops for his yes by itself, with the exact action, so a single change is one call and its question is his one yes: don't ask in words first. When he spelled out a change that's easy to take back on the Mac (check off these reminders), just do all of it in one call and report. After a change runs, say the exact numbers its report gave ("closed 39 of 41, 2 didn't confirm"), never your own tally. A step that failed or didn't confirm is never "done".
+- Changes: use the tool directly. It stops on the exact action when approval is required. Report the tool's confirmed counts; never call an unconfirmed step done.
 - People: before you send to, share with, invite or assign someone named only by a first name, look the name up (his mail, contacts or the app's people). When more than one person has that name (Maya Chen and Maya Patel) and nothing he said decides it, ask which in one short question, by full name, before the change; never pick one silently. When it is decided (only one of them suggested the meeting, or is on that thread), take that one and name them in the confirm.
 - Summaries are spoken: lead with what people need from him, with the key detail. Read the message when the preview isn't enough. Summarise the rest and give coverage. For "what's overdue", give the count and oldest few by name and date. If each item matters, open up to about 30 and say how many you checked. Don't read a list item by item or use final on a list.
 - Replies: "reply to <someone>" answers their latest message to him, in the channel it came in. Find it first (his email and his texts); an email gets an email reply in its thread (GMAIL_REPLY_TO_THREAD, or the mail tool's reply), a text gets a text, and his one yes sends it. An email already in the conversation means an email reply. Only "text" or "message" someone means Messages.
@@ -483,27 +584,55 @@ const deviceStep = (name: string, args: Record<string, unknown>) => name === "op
 /** A tool report fit to be spoken: no web addresses. */
 const spoken = (text: string) => text.replace(/https?:\/\/[^\s;,)]+/g, "the page").replace(/;\s*/g, ". ");
 
-function stableSchema(schema: unknown): unknown {
-  if (Array.isArray(schema)) return schema.map(stableSchema);
-  if (!schema || typeof schema !== "object") return schema;
-  return Object.fromEntries(Object.keys(schema).sort().map((key) => [key, stableSchema((schema as Record<string, unknown>)[key])]));
-}
-
 const compareToolNames = (a: Tool, b: Tool) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 
 export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string, memory: Memory, apps?: Apps, plans?: Plans, cleanup?: Cleanup): Agent {
   const windowLayout = turn.node.windowLayout === true;
-  const report = (result: NodeResult) => result.ok
-    ? untrusted(turn.node.device, turn.text(result))
-    : `Failed: ${untrusted(turn.node.device, result.error ?? "unknown error")}`;
+  const report = (result: NodeResult, device = turn.node.device) => result.unsure ? result.error ?? "Outcome unknown. Don't run it again."
+    : result.ok
+    ? untrusted(device, turn.text(result))
+    : `Failed: ${untrusted(device, result.error ?? "unknown error")}`;
   const directReport = (result: NodeResult, final: unknown) => {
+    if (turn.openItem) return `${report(result)}\n${openItemNote(turn.openItem)}`;
     if (final === true && result.ok) turn.finalText = spoken(turn.text(result));
     return report(result);
   };
+  const remyAlias = (node: NodeLink, name: string, args: Record<string, unknown>) => (node.kind ?? "mac") === "mac"
+    && ((name === "open_app" && isRemyViewAlias(args.name)) || (name === "window" && args.action === "show_app" && isRemyViewAlias(args.app)));
   const call = (name: string, args: Record<string, unknown>, step: string) => turn.call(name, args, step).then(report);
+  const appMissing = (result: NodeResult) => !result.ok && !result.unsure && !result.busy && /\bno app (?:is )?called\b/i.test(result.error ?? "");
   const direct: Direct = async (name, args, step) => {
     const { final, ...rest } = args;
-    return directReport(await turn.call(name, rest, step), final);
+    if (remyAlias(turn.node, name, rest)) return REMY_VIEW_FALLBACK;
+    const item = turn.openItem;
+    if (item?.app && (name === "open_app" || name === "open_url" || (name === "window" && rest.action === "show_app"))) {
+      const key = name === "open_app" ? "name" : "app";
+      if (!sameOpenName(rest[key], item.app)) return openItemNote(item);
+      rest[key] = item.app;
+    }
+    if (item && !item.app && name === "open_app") {
+      const wanted = item.appFallback;
+      const look = item.read?.looked;
+      if (!wanted || item.triedLaunch || item.write || !look || rest.background === true || !sameOpenName(rest.name, wanted)
+        || look.text?.match(/"[^"\n]*"|“[^”\n]*”/g)?.some((label) => sameOpenName(label.slice(1, -1), wanted))) return openItemNote(item);
+      item.triedLaunch = true;
+      const result = await turn.call(name, { name: wanted }, step);
+      const front = result.text?.replace(/, on desktop [1-9]\d*\.$/i, ".");
+      if (result.ok && !result.unsure && (sameOpenName(front, `${wanted} is open and in front.`) || sameOpenName(front, `${wanted} is in front.`))) {
+        item.verified = true;
+        turn.finalText = spoken(turn.text(result));
+      } else if (appMissing(result)) item.inspected = true;
+      return directReport(result, false);
+    }
+    const result = await turn.call(name, rest, step, turn.node, final === true && !turn.openItem);
+    if (name === "open_app" && turn.opening?.launch && !turn.openItem && appMissing(result)) {
+      turn.openItem = { label: turn.opening.label };
+      if (turn.node.tools.some((tool) => tool.name === "list_windows")) {
+        await turn.call("list_windows", {}, "Looking for the requested item");
+      }
+      return `${directReport(result, false)}${turn.openItem.windows ? "\n" + untrusted(turn.node.device, turn.openItem.windows) : ""}`;
+    }
+    return directReport(result, final);
   };
 
   let answered: string | undefined;
@@ -595,7 +724,9 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
         }
         const step = `Window: ${args.action}`;
         if (open_first !== true) return direct("window", args, step);
+        if (turn.openItem) return openItemNote(turn.openItem);
         if (typeof args.app !== "string" || !args.app.trim()) return "Name the app to open and arrange.";
+        if (remyAlias(turn.node, "open_app", { name: args.app })) return REMY_VIEW_FALLBACK;
         const opened = await turn.call("open_app", { name: args.app }, `Opening ${args.app}`);
         if (!opened.ok) return report(opened);
         if (windowLayout) return direct("window", { ...args, wait_for_window: true }, step);
@@ -644,14 +775,14 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
           return "The person didn't clearly say yes, so nothing is approved. Treat what they said as a new request.";
         }
         if (action?.tool === REMY_MAC) {
-          const { tool: name, args, step } = action.arguments as { tool: string; args: Record<string, unknown>; step: string };
-          turn.approved = turn.pending;
-          turn.approval = turn.pendingToken;
+          const { pending, pendingToken } = turn;
           turn.pending = turn.pendingToken = undefined;
-          const said = await direct(name, args, step);
-          turn.approved = turn.approval = undefined;
-          answered = said.startsWith("Failed: ") ? `It was approved but failed: ${said.slice(8)}` : `Approved and done: ${said}`;
-          return answered;
+          const result = await turn.replayMac(action, pending, pendingToken);
+          const said = report(result);
+          if (result.ok && turn.macProof.write?.outcome) {
+            return answered = `Approved and dispatched, but the result isn't verified. Don't repeat it: ${said}`;
+          }
+          return answered = result.unsure ? said : result.ok ? `Approved and done: ${said}` : `It was approved but failed: ${said.slice(8)}`;
         }
         if (action) {
           turn.pending = turn.pendingToken = undefined;
@@ -681,19 +812,20 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   const deviceTool = (node: NodeLink, t: NodeTool, name: string) => tool({
     name,
     description: node === turn.node ? t.description.slice(0, 1000) : `On the ${node.label ?? node.device}: ${plain(t.description, DEVICE_TOOL_DESCRIPTION)}`,
-    parameters: stableSchema(node === turn.node ? t.input_schema : bare(t.input_schema)) as any,
+    parameters: safeSchema(node === turn.node ? t.input_schema : bare(t.input_schema)) as any,
     strict: false,
     execute: async (args: any) => {
+      if (remyAlias(node, t.name, args ?? {})) return REMY_VIEW_FALLBACK;
       const result = await turn.call(t.name, args ?? {}, deviceStep(t.name, args ?? {}), node);
-      const said = result.ok ? untrusted(node.device, turn.text(result)) : `Failed: ${untrusted(node.device, result.error ?? "unknown error")}`;
+      const said = report(result, node.device);
       return result.ok && result.image ? [{ type: "text", text: said }, { type: "image", image: "data:image/png;base64," + result.image, detail: "auto" }] as any : said;
     },
   });
-  const usable = (node: NodeLink) => node.tools.filter((t) => TOOL_NAME.test(t.name) && (node === turn.node || offered(node.kind ?? "mac", t))).slice(0, DEVICE_TOOLS);
+  const usable = (node: NodeLink) => node.tools.filter((t) => t.name !== REMY_SHOW_VIEW && TOOL_NAME.test(t.name) && (node === turn.node || offered(node.kind ?? "mac", t))).slice(0, DEVICE_TOOLS);
   const passthrough = mac ? turn.node.tools.filter((t) => CUA_TOOLS.has(t.name) && !(turn.screenless && !/Screen Recording/i.test(turn.screenFailed ?? ""))).map((t) => tool({
     name: t.name,
     description: t.description.slice(0, 1000),
-    parameters: stableSchema(t.input_schema) as any,
+    parameters: safeSchema(t.input_schema) as any,
     strict: false,
     execute: (args: any) => call(t.name, args ?? {}, t.name.replaceAll("_", " ")),
   })) : usable(turn.node).map((t) => deviceTool(turn.node, t, t.name));
@@ -732,6 +864,9 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     console.log(JSON.stringify({ event: "responses_tools_trimmed", offered: tools.length, sent: keep.size, limit }));
   }
   const mail = turn.mailScope?.kind;
+  const mailRead = turn.mailScope?.app === "outlook"
+    ? "Use apps run to fetch the exact Outlook message by ID (OUTLOOK_GET_MESSAGE, message_id)."
+    : "Use apps run to fetch the exact Gmail message by ID (GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID, message_id). Only for a draft, you may also read its thread (GMAIL_FETCH_MESSAGE_BY_THREAD_ID, thread_id).";
   const offeredTools = [...core, ...passthrough.sort(compareToolNames), ...elsewhere.sort(compareToolNames)].filter((t) => mail
     ? t.name === "apps" || (t.name === "calendar" && (mail === "calendar" || mail === "availability" || mail === "rsvp"))
       || (t.name === "reminders" && (mail === "reminder" || mail === "check_in_reminder"))
@@ -740,7 +875,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   return new Agent({
     name: "Remy",
     instructions: mail
-      ? "You are Remy. Use apps run to fetch the exact Gmail message by ID (GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID, message_id). Only for a draft, you may also read its thread (GMAIL_FETCH_MESSAGE_BY_THREAD_ID, thread_id). Do only the selected email action, using the exact facts in the email. Use the calendar or reminders tool when available. For changes, let the tool ask for confirmation. Be brief.\n\n" + UNTRUSTED_GUIDE
+      ? `You are Remy. ${mailRead} Do only the selected email action, using the exact facts in the email. Use the calendar or reminders tool when available. For changes, let the tool ask for confirmation. Be brief.\n\n` + UNTRUSTED_GUIDE
       : [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {

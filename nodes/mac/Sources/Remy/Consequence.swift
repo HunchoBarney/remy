@@ -29,8 +29,9 @@ enum Consequence: String, CaseIterable, Sendable {
 
     private static let phrases: [(Consequence, [String])] = [
         (.pay, ["send payment", "send money", "transfer", "pay now", "buy now", "purchase now", "place order", "place your order",
-                "confirm purchase", "checkout", "check out", "purchase", "subscribe", "donate", "pay"]),
-        (.account, ["sign out", "log out", "sign in", "log in", "change password", "remove device"]),
+                "confirm purchase", "checkout", "check out", "purchase", "subscribe", "donate", "send tip", "tip", "pay", "buy"]),
+        (.account, ["sign out", "log out", "sign in", "log in", "change password", "remove device", "firewall", "filevault", "two-factor",
+                    "two factor", "lockdown mode", "turn off passcode", "change passcode"]),
         (.restart, ["update now", "upgrade now", "restart now", "install and restart", "restart", "shut down"]),
         (.send, ["reply all", "send", "reply", "post", "share", "forward", "submit"]),
         (.delete, ["move to trash", "delete", "remove", "erase", "reset"]),
@@ -42,14 +43,24 @@ enum Consequence: String, CaseIterable, Sendable {
     /// phrase in the label that names it, or nil. A browser ref's `href=`
     /// is where the link goes, not what it says, so it's left out.
     static func match(control label: String) -> (consequence: Consequence, phrase: String)? {
-        let text = label.replacingOccurrences(of: #"(?i)\bhref=\S+"#, with: " ", options: .regularExpression)
-        let words = " " + CuaPolicy.normalize(text.lowercased()) + " "
+        let words = words(of: label)
         for (consequence, list) in phrases {
             for phrase in list where words.contains(" " + CuaPolicy.normalize(phrase) + " ") {
                 return (consequence, phrase)
             }
         }
         return nil
+    }
+
+    /// Every consequence the label names, so a protected one isn't hidden behind a send that comes first ("Remove Post").
+    static func all(control label: String) -> Set<Consequence> {
+        let words = words(of: label)
+        return Set(phrases.filter { $0.1.contains { words.contains(" " + CuaPolicy.normalize($0) + " ") } }.map(\.0))
+    }
+
+    private static func words(of label: String) -> String {
+        let text = label.replacingOccurrences(of: #"(?i)\bhref=\S+"#, with: " ", options: .regularExpression)
+        return " " + CuaPolicy.normalize(text.lowercased()) + " "
     }
 
     static func of(control label: String) -> Consequence? { match(control: label)?.consequence }

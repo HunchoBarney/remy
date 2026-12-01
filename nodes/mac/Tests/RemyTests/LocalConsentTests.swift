@@ -89,6 +89,19 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertTrue(consent.approves(again, question: send, step: step, run: "yes-run"), "asked again alone, his yes counts")
     }
 
+    /// KAR-353 (06:42Z): a spoken yes the Mac couldn't trust made the brain replay the send, the Mac asked again with a
+    /// second key, and with two questions open his next yes approved neither.
+    func testAReplayOfTheSameQuestionKeepsOneQuestion() {
+        let consent = LocalConsent()
+        let first = consent.ask(send, step: "messages_send", by: "ask-run")
+        consent.heard("Yes, go ahead", run: "noisy-run", spoken: true, quiet: false)
+        XCTAssertEqual(consent.ask(send, step: "messages_send", by: "replay-run"), first)
+        XCTAssertNotEqual(consent.ask(send, step: "mail_send", by: "replay-run"), first, "another step is another question")
+        consent.drop(consent.ask(send, step: "mail_send"))
+        consent.tapped(run: "tap-run")
+        XCTAssertTrue(consent.approves(first, question: send, step: "messages_send", run: "tap-run"))
+    }
+
     func testAFullerTranscriptOfTheSameYesKeepsIt() {
         let consent = LocalConsent()
         let key = consent.ask(send, step: step)
@@ -129,6 +142,19 @@ final class LocalConsentTests: XCTestCase {
     }
 
     /// JARA-164 R3: a batch refused for asking two things leaves no question open, so his next yes still counts.
+    /// #297 review: his yes replays the send, the send changes route and asks its own question; that question is the only
+    /// one open, so his next yes counts.
+    func testAReplayThatAsksSomethingElseLeavesOneQuestion() throws {
+        let consent = LocalConsent()
+        let tools = NodeTools(consent: consent)
+        let first = try XCTUnwrap(tools.confirm(send, step: "script|+15035550142|hi", approval: nil)?.consentToken)
+        let window = "Send “hi” to Sam, one-on-one, in Messages?"
+        let second = try XCTUnwrap(tools.confirm(window, step: "window|Sam|false|false|hi", approval: first)?.consentToken)
+        XCTAssertNotEqual(first, second)
+        consent.heard("yes", run: "yes-run")
+        XCTAssertTrue(consent.approves(second, question: window, step: "window|Sam|false|false|hi", run: "yes-run"))
+    }
+
     func testADroppedQuestionLeavesTheOtherApprovable() {
         let consent = LocalConsent()
         consent.drop(consent.ask(send, step: "click|42|Send again"))
@@ -230,6 +256,21 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertEqual(tools.formSubmit("hotkey", ["keys": .array([.string("ctrl"), .string("return")]), "element_token": .string("k1:1"), "window_id": .number(31)], pid: 999_992), "Place order")
         XCTAssertEqual(tools.formSubmit("press_key", ["key": .string("return")], pid: 999_992), NodeTools.unchecked, "focus nobody can read asks")
         XCTAssertNil(tools.formSubmit("press_key", ["key": .string("space")], pid: 999_992))
+        tools.remember(.object(["snapshot_id": .string("k2"), "elements": .array([
+            .object(["element_token": .string("k2:1"), "title": .string("Message to seller"), "frame": at(100, 300)]),
+            .object(["element_token": .string("k2:2"), "title": .string("Pay Now"), "frame": at(100, 380)]),
+        ])]), pid: 999_992, window: 32)
+        let note: [String: JSONValue] = ["key": .string("return"), "element_token": .string("k2:1"), "window_id": .number(32)]
+        XCTAssertEqual(CuaPolicy.decide(tool: "press_key", args: note, elementText: "Message to seller", standingGrant: true), .askFirst(.send),
+                       "a checkout note reads as a compose field")
+        let beside = tools.formSubmit("press_key", note, pid: 999_992)
+        XCTAssertEqual(beside, "Pay Now", "so the Pay beside it sets the tier (#297 review)")
+        XCTAssertFalse(Consequence.all(control: beside ?? "").isDisjoint(with: NodeTools.tapConsequences))
+        XCTAssertTrue(NodeTools.submits("Delete Firewall Rule"), "an account word can't hide the Delete beside it (#297 review)")
+        XCTAssertFalse(NodeTools.submits("Share"))
+        XCTAssertTrue(NodeTools.submits("Change Passcode"), "a sole account change beside the field asks, at a tap")
+        XCTAssertEqual(NodeTools.tier(of: "Change Passcode"), .tap)
+        XCTAssertFalse(NodeTools.submits("Sign In"), "a plain sign-in form's Return doesn't add a question")
     }
 
     /// The question names the Send, Pay or Delete it saw, and the run that carries his yes must ask the same question to
@@ -365,32 +406,139 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertTrue(consent.approves(key, question: send, step: one, run: "yes-run"))
     }
 
-    /// KAR-308 voice rule: words spoken over another app's sound or over Remy could be the room, so they name nothing and
-    /// their yes approves nothing, while typed words keep today's rule.
+    /// KAR-308 voice rule: words spoken over another app's sound or over Remy could be the room, so they name no command,
+    /// while typed words keep today's rule. Owner, KAR-353 (11-30): his spoken yes is enough for a send wherever he is,
+    /// and paying, deleting and account or security changes wait for his tap.
     func testSpokenWordsCountOnlyInAQuietRoom() {
         let consent = LocalConsent()
         let key = consent.ask(send, step: step)
-        consent.heard("yes, send it", run: "tv-run", spoken: true, quiet: false)
-        XCTAssertFalse(consent.approves(key, question: send, step: step, run: "tv-run"), "a yes over a video")
-        XCTAssertNil(consent.said("tv-run"), "and it names no command")
-        consent.heard("yes, send it", run: "yes-run", spoken: true, quiet: true)
-        XCTAssertTrue(consent.approves(key, question: send, step: step, run: "yes-run"), "the question stayed open for his own yes")
+        consent.heard("yes, send it", run: "live-run", spoken: true, quiet: false)
+        XCTAssertTrue(consent.approves(key, question: send, step: step, run: "live-run"), "his yes while Remy or the room was talking")
+        XCTAssertNil(consent.said("live-run"), "and it names no command")
+        let pay = consent.ask("Pay $40?", step: "click|42|Pay", tier: .tap)
+        consent.heard("yes, pay it", run: "yes-run", spoken: true, quiet: true)
+        XCTAssertFalse(consent.approves(pay, question: "Pay $40?", step: "click|42|Pay", run: "yes-run"), "a payment waits for his tap")
+        consent.tapped(run: "tap-run")
+        XCTAssertTrue(consent.approves(pay, question: "Pay $40?", step: "click|42|Pay", run: "tap-run", tier: .tap))
         XCTAssertTrue(consent.spoke("yes-run"))
         consent.heard("run ls", run: "typed-run")
         XCTAssertEqual(consent.said("typed-run"), "run ls")
         XCTAssertFalse(consent.spoke("typed-run"))
     }
 
-    /// KAR-308 voice rule: a fuller transcript of the same request that turns out not to be quiet takes back the yes its
-    /// first part gave, and the question stays open for his own yes.
-    func testANoisyFullerTranscriptTakesBackItsYes() {
+    /// #297 review: a question found by reading a screen or guessing a key's effect keeps main's quiet-room rule, so a yes
+    /// heard over the room leaves it open; a quiet yes, a typed yes or a tap releases it, and a named send is unchanged.
+    func testAQuestionFromAGuessNeedsAQuietYes() {
+        let consent = LocalConsent()
+        let guess = consent.ask("Press Return to send what's typed on your iPhone?", step: "phone_type", quiet: true)
+        consent.heard("yes, send it", run: "noisy-run", spoken: true, quiet: false)
+        XCTAssertFalse(consent.approves(guess, question: "Press Return to send what's typed on your iPhone?", step: "phone_type", run: "noisy-run"))
+        consent.heard("Yeah, I approve", run: "quiet-run", spoken: true, quiet: true)
+        XCTAssertTrue(consent.approves(guess, question: "Press Return to send what's typed on your iPhone?", step: "phone_type", run: "quiet-run"))
+        let again = consent.ask("Press Return to send what's typed on your iPhone?", step: "phone_type", quiet: true)
+        consent.heard("yes", run: "typed-run")
+        XCTAssertTrue(consent.approves(again, question: "Press Return to send what's typed on your iPhone?", step: "phone_type", run: "typed-run"))
+        let named = consent.ask(send, step: step)
+        consent.heard("yes, send it", run: "room-run", spoken: true, quiet: false)
+        XCTAssertTrue(consent.approves(named, question: send, step: step, run: "room-run"), "a send Remy can name still takes his yes anywhere")
+    }
+
+    /// #297 review: only a label that plainly sends takes his yes from anywhere; Submit says what the control is, not what it sends.
+    func testOnlyAPlainSendLabelSkipsTheQuietRule() {
+        for label in ["Send", "Reply all", "Post", " Send message "] { XCTAssertTrue(label.contains(NodeTools.plainSend), label) }
+        for label in ["Submit", "Share", "Send Tip", "Send and Pay", "Submit order", "Call", "FaceTime"] { XCTAssertFalse(label.contains(NodeTools.plainSend), label) }
+    }
+
+    /// #297 review: a yes whose words began before the send card opened answers nothing, though Live delegated it after.
+    func testAYesThatBeganBeforeTheCardAnswersNothing() {
+        let consent = LocalConsent()
+        let before = consent.openTokens
+        let key = consent.ask(send, step: step)
+        consent.speechBegan(run: "early-run", openAtStart: before)
+        consent.heard("yes", run: "early-run", spoken: true, quiet: false)
+        XCTAssertFalse(consent.approves(key, question: send, step: step, run: "early-run"))
+        consent.speechBegan(run: "late-run", openAtStart: consent.openTokens)
+        consent.heard("yes", run: "late-run", spoken: true, quiet: false)
+        XCTAssertTrue(consent.approves(key, question: send, step: step, run: "late-run"))
+    }
+
+    /// #297 review: the settled request's binding replaces the one made at delegation, either way.
+    func testTheSettledRequestDecidesWhatItsYesAnswers() {
+        let consent = LocalConsent()
+        let key = consent.ask(send, step: step)
+        consent.speechBegan(run: "late-words", openAtStart: [])
+        consent.speechBegan(run: "late-words", openAtStart: [key])
+        consent.heard("yes", run: "late-words", spoken: true, quiet: false)
+        XCTAssertTrue(consent.approves(key, question: send, step: step, run: "late-words"), "a yes after the card whose words arrived late")
+        let again = consent.ask(send, step: step)
+        consent.speechBegan(run: "early-words", openAtStart: [again])
+        consent.speechBegan(run: "early-words", openAtStart: [])
+        consent.heard("yes", run: "early-words", spoken: true, quiet: false)
+        XCTAssertFalse(consent.approves(again, question: send, step: step, run: "early-words"), "a yes begun before the card")
+        consent.speechBegan(run: "early-words")
+        consent.heard("yes", run: "early-words", spoken: true, quiet: false)
+        XCTAssertFalse(consent.approves(again, question: send, step: step, run: "early-words"), "staging never widens a binding")
+    }
+
+    /// Owner, KAR-353: a fuller transcript of the same yes keeps it, quiet room or not, and "Yeah, I approve" is a yes.
+    func testAFullerOrNoisyYesKeepsItsApproval() {
         let consent = LocalConsent()
         let key = consent.ask(send, step: step)
         consent.heard("yes", run: "yes-run", spoken: true, quiet: true)
         consent.heard("yes, send it", run: "yes-run", spoken: true, quiet: false)
-        XCTAssertFalse(consent.approves(key, question: send, step: step, run: "yes-run"), "the trailing words were heard over sound")
-        consent.heard("yes, send it", run: "again-run", spoken: true, quiet: true)
-        XCTAssertTrue(consent.approves(key, question: send, step: step, run: "again-run"), "the question stayed open")
+        XCTAssertTrue(consent.approves(key, question: send, step: step, run: "yes-run"))
+        for said in ["Yeah, I approve", "I approve", "Yes, go ahead", "approve it"] { XCTAssertTrue(LocalConsent.isYes(said), said) }
+        XCTAssertTrue(LocalConsent.couldBeYes("Yeah, I"))
+    }
+
+    /// JARA-229: only a tap releases a tap question; a typed or spoken yes leaves it open, and a re-ask at another tier is
+    /// another question.
+    func testOnlyATapReleasesATapQuestion() {
+        let consent = LocalConsent()
+        let key = consent.ask("Delete “Lunch”?", step: "delete_event", tier: .tap)
+        consent.heard("yes", run: "typed-run")
+        XCTAssertFalse(consent.approves(key, question: "Delete “Lunch”?", step: "delete_event", run: "typed-run", tier: .tap))
+        consent.heard("yes", run: "spoken-run", spoken: true)
+        XCTAssertFalse(consent.approves(key, question: "Delete “Lunch”?", step: "delete_event", run: "spoken-run", tier: .tap))
+        consent.tapped(run: "tap-run")
+        XCTAssertFalse(consent.approves(key, question: "Delete “Lunch”?", step: "delete_event", run: "tap-run"), "the tier it was asked at is part of it")
+        XCTAssertTrue(consent.approves(key, question: "Delete “Lunch”?", step: "delete_event", run: "tap-run", tier: .tap))
+        let spoken = consent.ask(send, step: step)
+        XCTAssertNotEqual(consent.ask(send, step: step, tier: .tap), spoken)
+    }
+
+    /// JARA-229: a spoken yes that began before the open question was asked answers nothing.
+    func testALateYesDoesNotAnswerANewerQuestion() {
+        let consent = LocalConsent()
+        let old = consent.ask(send, step: step)
+        consent.stageSpeech("yes", run: "late-run")
+        consent.drop(old)
+        let newer = consent.ask("Send “ok” to Alex in Messages?", step: "messages_send|other")
+        consent.heard("yes", run: "late-run", spoken: true)
+        XCTAssertFalse(consent.approves(newer, question: "Send “ok” to Alex in Messages?", step: "messages_send|other", run: "late-run"))
+        consent.speechBegan(run: "live-run")
+        consent.drop(newer)
+        let third = consent.ask("Send “sure” to Alex in Messages?", step: "messages_send|third")
+        consent.heard("yes", run: "live-run", spoken: true, quiet: true)
+        XCTAssertFalse(consent.approves(third, question: "Send “sure” to Alex in Messages?", step: "messages_send|third", run: "live-run"),
+                       "Live's final-only yes is bound to the question open when it was handed over")
+        consent.speechBegan(run: "fresh-run")
+        consent.heard("yes", run: "fresh-run", spoken: true)
+        XCTAssertTrue(consent.approves(third, question: "Send “sure” to Alex in Messages?", step: "messages_send|third", run: "fresh-run"))
+    }
+
+    /// KAR-353 (06:42Z): the same request said again while its question is open keeps the question for his yes or tap.
+    func testTheSameRequestAgainKeepsItsQuestion() {
+        let consent = LocalConsent()
+        consent.heard("Text Amrit I'm outside", run: "ask-run", spoken: true, quiet: true)
+        let key = consent.ask(send, step: "messages_send", by: "ask-run")
+        consent.heard("text amrit, I'm outside", run: "again-run", spoken: true, quiet: true)
+        consent.heard("Yeah, I approve", run: "yes-run", spoken: true, quiet: false)
+        XCTAssertTrue(consent.approves(key, question: send, step: "messages_send", run: "yes-run"))
+        let other = consent.ask(send, step: "messages_send", by: "ask-run")
+        consent.heard("what's the weather", run: "weather-run", spoken: true, quiet: true)
+        consent.tapped(run: "tap-run")
+        XCTAssertFalse(consent.approves(other, question: send, step: "messages_send", run: "tap-run"), "a new request drops it")
     }
 
     /// KAR-308 voice rule: a spoken command never names one that fetches or installs code, and a question names nothing.

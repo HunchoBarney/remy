@@ -107,7 +107,9 @@ enum MissionControl {
     private static func pressEscape() {
         let source = CGEventSource(stateID: .hidSystemState)
         for down in [true, false] {
-            CGEvent(keyboardEventSource: source, virtualKey: 53, keyDown: down)?.post(tap: .cghidEventTap)
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: 53, keyDown: down) else { continue }
+            HandsFreeTouchOrigin.stamp(event)
+            event.post(tap: .cghidEventTap)
         }
     }
 

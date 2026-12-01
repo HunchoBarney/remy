@@ -55,36 +55,59 @@ export interface Scanned<T> {
 /** Whether a failed read is worth trying again: a rate limit, a server error or a timeout. */
 const transient = (error: unknown) => (error instanceof ComposioError ? error.status === 429 || error.status >= 500 : unknownOutcome(error));
 
+export type ScanRead = (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
+
+function retryDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
 /**
  * Every page `source` gives, following its cursor until there's none, without repeating an item `key` has seen.
  * A page that hits a rate limit or server error is tried twice more; any other failure ends the scan with what it
- * read. `progress` hears the count after each page; an abort stops it between pages and throws.
+ * read. A deadline keeps only completed pages; user cancellation throws instead.
  */
-export async function scanAll<T>(run: Execute, source: Source<T>, options: {
+export async function scanAll<T>(run: ScanRead, source: Source<T>, options: {
   signal?: AbortSignal; progress?: (scanned: number, total?: number) => void; limits?: { items: number; ms: number };
-  maxPages?: number; clock?: () => number; key?: (item: T) => string | undefined; sleep?: (ms: number) => Promise<void>;
+  deadline?: AbortSignal; maxPages?: number; clock?: () => number; key?: (item: T) => string | undefined; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 } = {}): Promise<Scanned<T>> {
   const clock = options.clock ?? Date.now;
   const limits = options.limits ?? SCAN_LIMITS;
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep = options.sleep ?? retryDelay;
+  const { signal: cancel, deadline } = options;
+  const signal = cancel && deadline ? AbortSignal.any([cancel, deadline]) : cancel ?? deadline;
   const started = clock();
   const seen = new Set<string>();
   const result: Scanned<T> = { items: [], scanned: 0, pages: 0, ms: 0 };
+  const expired = () => {
+    cancel?.throwIfAborted();
+    if (!deadline || (!deadline.aborted && clock() - started < limits.ms)) return false;
+    result.stopped = "time";
+    return true;
+  };
   let cursor: string | number | undefined;
   do {
-    options.signal?.throwIfAborted();
+    if (expired()) break;
     if (result.items.length >= limits.items || result.pages >= (options.maxPages ?? Infinity)) { result.stopped = "limit"; break; }
-    if (clock() - started >= limits.ms) { result.stopped = "time"; break; }
+    if (!deadline && clock() - started >= limits.ms) { result.stopped = "time"; break; }
     let page: unknown;
     for (let attempt = 0; ; attempt++) {
-      options.signal?.throwIfAborted();
+      if (expired()) break;
       try {
-        page = await run(source.tool, { ...source.args, ...(cursor !== undefined ? { [source.cursor]: cursor } : {}) });
+        page = await run(source.tool, { ...source.args, ...(cursor !== undefined ? { [source.cursor]: cursor } : {}) }, signal);
         break;
       } catch (error) {
-        options.signal?.throwIfAborted();
+        if (expired()) break;
         if (transient(error) && attempt < RETRY_MS.length) {
-          await sleep(RETRY_MS[attempt]);
+          await sleep(RETRY_MS[attempt], signal);
           continue;
         }
         result.stopped = "error";
@@ -92,8 +115,7 @@ export async function scanAll<T>(run: Execute, source: Source<T>, options: {
         break;
       }
     }
-    if (result.stopped) break;
-    options.signal?.throwIfAborted();
+    if (expired() || result.stopped) break;
     result.pages++;
     result.total ??= source.total?.(page);
     for (const item of source.items(page)) {
@@ -161,6 +183,20 @@ export const bulkAction = (bulk: Bulk): AppAction => ({ tool: REMY_BULK, argumen
 const idsOf = (value: unknown): Id[] => (Array.isArray(value)
   ? value.filter((id): id is Id => (typeof id === "string" && id.length > 0) || (typeof id === "number" && Number.isFinite(id))) : []);
 
+const bulkParts = (bulk: BulkStep & Pick<Bulk, "groups">) => bulk.groups?.length
+  ? bulk.groups.map((group) => ({ args: { ...bulk.args, ...group.args }, ids: idsOf(group.ids) }))
+  : [{ args: bulk.args, ids: idsOf(bulk.ids) }];
+const batchSize = (step: BulkStep) => Math.max(1, Math.floor(step.batch ?? 1));
+const batchArgs = (idsArg: string, args: Record<string, unknown> | undefined, size: number, batch: Id[]) =>
+  ({ ...args, [idsArg]: size === 1 ? batch[0] : batch });
+
+export function* bulkArguments(bulk: BulkStep & Pick<Bulk, "groups">): IterableIterator<Record<string, unknown>> {
+  const size = batchSize(bulk);
+  for (const { args, ids } of bulkParts(bulk)) {
+    for (let at = 0; at < ids.length; at += size) yield batchArgs(bulk.idsArg, args, size, ids.slice(at, at + size));
+  }
+}
+
 /** One-at-a-time changes stop after this many failures in a row, so a broken app isn't asked hundreds of times. */
 const STREAK = 3;
 
@@ -170,7 +206,7 @@ const STREAK = 3;
  * of STREAK in a row. `refused` and `unsure` count the items whose change the app refused or didn't confirm.
  */
 async function batches(run: Execute, step: BulkStep, ids: Id[], options: { signal?: AbortSignal; progress?: (done: number, of: number) => void; offset?: number; of?: number; retry429?: boolean }) {
-  const size = Math.max(1, Math.floor(step.batch ?? 1));
+  const size = batchSize(step);
   const sent: Id[] = [];
   let done = 0;
   let refused = 0;
@@ -183,7 +219,7 @@ async function batches(run: Execute, step: BulkStep, ids: Id[], options: { signa
     const batch = ids.slice(at, at + size);
     for (let attempt = 0; ; attempt++) {
       try {
-        await run(step.tool, { ...step.args, [step.idsArg]: size === 1 ? batch[0] : batch });
+        await run(step.tool, batchArgs(step.idsArg, step.args, size, batch));
         sent.push(...batch);
         done += batch.length;
         streak = 0;
@@ -198,7 +234,9 @@ async function batches(run: Execute, step: BulkStep, ids: Id[], options: { signa
         if (unknownOutcome(error)) {
           unsure += batch.length;
           sent.push(...batch);
-        } else refused += batch.length;
+          return { done, sent, refused, unsure, failure: error, stopped: true };
+        }
+        refused += batch.length;
         if (size > 1 || ++streak >= STREAK) return { done, sent, refused, unsure, failure, stopped: true };
         break;
       }
@@ -216,7 +254,7 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: AbortSignal; progress?: (done: number, of: number) => void } = {}):
   Promise<{ ok: boolean; unsure?: boolean; done: number; text: string; receipt: string; restore?: AppAction }> {
   const ids = idsOf(bulk.ids);
-  const parts = bulk.groups?.length ? bulk.groups.map((group) => ({ args: { ...bulk.args, ...group.args }, ids: idsOf(group.ids) })) : [{ args: bulk.args, ids }];
+  const parts = bulkParts(bulk);
   const sent: Id[] = [];
   let [done, refused, unsure, offset, stopped] = [0, 0, 0, 0, false];
   let failure: unknown;
@@ -248,7 +286,7 @@ export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: Abor
     const missed = [
       refused ? `the app refused ${fmt(refused)}` : "",
       unsure ? `${fmt(unsure)} didn't confirm, so ${unsure === 1 ? "it" : "they"} may have gone through` : "",
-      untried ? `${stopped && bulk.batch === 1 ? `I stopped after ${STREAK} failures in a row, so ` : ""}${fmt(untried)} weren't tried` : "",
+      untried ? `${stopped && !unsure && bulk.batch === 1 ? `I stopped after ${STREAK} failures in a row, so ` : ""}${fmt(untried)} weren't tried` : "",
     ].filter(Boolean);
     return { ok: done > 0, ...flag, done, text: `I ${bulk.verb} ${fmt(done)} of ${fmt(ids.length)} ${bulk.noun}: ${missed.join("; ")}.${back}`, receipt, restore };
   }

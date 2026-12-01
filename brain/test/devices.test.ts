@@ -3,8 +3,10 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
 import { ApprovalKeys, actionHash } from "../src/approval-keys.ts";
+import { REMY_UNDO, runBulk } from "../src/bulk.ts";
+import { Undos } from "../src/calendar.ts";
 import { DeviceKeys } from "../src/device-keys.ts";
-import { pays, remoteConfirm, remoteYes, type RemoteFields, type RemoteStep } from "../src/remote-approval.ts";
+import { pays, remoteConfirm, remoteSendEffect, remoteYes, tapEffect, type RemoteFields, type RemoteStep } from "../src/remote-approval.ts";
 import { RemoteUsage } from "../src/remote-usage.ts";
 import { bare, deviceNote, deviceOf, named, prefixed } from "../src/devices.ts";
 import { sha256 } from "../src/homes.ts";
@@ -682,7 +684,7 @@ test("the Directory rechecks remote home binding and both registered device keys
   assert.equal(await preparing, null, "a requester unbound during preparation gets no card");
 });
 
-test("cloud yes without explicit typed or final and quiet voice provenance leaves the card open", async () => {
+test("cloud send yes without explicit typed or final voice provenance leaves the card open", async () => {
   const { instance, tell, settled, connect, bodies } = home(() => [say("ok")]);
   const mac = await connect("mac-1", { device: MAC }, 1);
   Object.assign(instance as any, {
@@ -691,7 +693,7 @@ test("cloud yes without explicit typed or final and quiet voice provenance leave
     pendingConfirm: { id: "cloud-card", at: Date.now() },
   });
   for (const [id, provenance] of [
-    ["legacy", {}], ["ambient", { via: "voice", quiet: false, final: true }],
+    ["legacy", {}], ["ambient", { via: "voice", quiet: false, final: false }],
     ["partial", { via: "voice", quiet: true, final: false }],
   ] as const) {
     await tell(mac, { type: "request", id, text: "yes", ...provenance });
@@ -705,7 +707,7 @@ test("cloud yes without explicit typed or final and quiet voice provenance leave
   assert.equal(mac.sent.findLast((message) => message.type === "confirm.cleared")?.outcome, "yes");
 });
 
-test("a final quiet Mac-local voice yes keeps the existing cloud approval path", async () => {
+test("KAR-353: a final Mac-local voice yes can approve a cloud send without quiet", async () => {
   const { instance, tell, settled, connect, bodies } = home((body) => outputs(body).has("y1") ? [say("ok")] : [call("y1", "confirm_pending", {})]);
   const mac = await connect("mac-1", { device: MAC }, 1);
   Object.assign(instance as any, {
@@ -713,10 +715,408 @@ test("a final quiet Mac-local voice yes keeps the existing cloud approval path",
     pendingAction: { tool: "GMAIL_SEND_EMAIL", arguments: { to: "sam@example.com" } },
     pendingConfirm: { id: "cloud-card", at: Date.now() },
   });
-  await tell(mac, { type: "request", id: "yes", text: "yes", via: "voice", quiet: true, final: true });
+  await tell(mac, { type: "request", id: "yes", text: "I approve", via: "voice", quiet: false, final: true });
   await settled();
   assert.equal(mac.sent.findLast((message) => message.type === "confirm.cleared")?.outcome, "yes");
   assert.match(outputs(bodies.at(-1)).get("y1")!, /Cloud apps aren't available/);
+});
+
+test("KAR-353: only allowlisted connector slugs qualify as named sends", () => {
+  for (const tool of [
+    "GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD", "GMAIL_FORWARD_MESSAGE", "GMAIL_SEND_DRAFT",
+    "OUTLOOK_SEND_EMAIL", "OUTLOOK_REPLY_EMAIL", "OUTLOOK_REPLY_ALL", "OUTLOOK_FORWARD_MESSAGE", "OUTLOOK_SEND_DRAFT",
+    "SLACK_SEND_MESSAGE", "SLACK_CHAT_POST_MESSAGE", "DISCORDBOT_CREATE_MESSAGE",
+    "GITHUB_CREATE_AN_ISSUE_COMMENT", "GITHUB_CREATE_A_COMMIT_COMMENT", "GITHUB_CREATE_A_REVIEW_COMMENT_FOR_A_PULL_REQUEST",
+    "GOOGLEDRIVE_CREATE_COMMENT", "LINEAR_CREATE_LINEAR_COMMENT", "NOTION_CREATE_COMMENT",
+  ]) assert.equal(remoteSendEffect(tool), true, tool);
+  for (const tool of [
+    "GITHUB_CREATE_REACTION_FOR_AN_ISSUE_COMMENT", "GITHUB_UPDATE_AN_ISSUE_COMMENT", "GITHUB_UPDATE_A_REVIEW_COMMENT_FOR_A_PULL_REQUEST",
+    "SLACK_UPDATES_A_SLACK_MESSAGE", "DISCORDBOT_EDIT_MESSAGE", "GMAIL_CREATE_EMAIL_DRAFT",
+    "CONVEYOR_POST_FOLDER", "FIXTURE_SEND_MESSAGE", "GMAIL_SEND_EMAIL_V2", "SLACK_POST_MESSAGE",
+    "FIXTURE_CREATE_LABEL_FOR_A_MESSAGE", "FIXTURE_CREATE_WEBHOOK_POST", "FIXTURE_CREATE_REACTION_COMMENT",
+  ]) assert.equal(remoteSendEffect(tool), false, tool);
+});
+
+for (const [tool, roleMention, needsQuiet, route, grouped] of [
+  ["GMAIL_SEND_EMAIL", false, false, "request", false],
+  ["GMAIL_SEND_EMAIL", false, false, "confirm.answer", false],
+  ["SLACK_SEND_MESSAGE", false, false, "request", false],
+  ["DISCORDBOT_CREATE_MESSAGE", false, false, "request", false],
+  ["DISCORDBOT_CREATE_MESSAGE", true, false, "request", false],
+  ["SLACK_UPDATES_A_SLACK_MESSAGE", false, true, "request", false],
+  ["SLACK_UNARCHIVE_CONVERSATION", false, true, "request", false],
+  ["GITHUB_UPDATE_AN_ISSUE", false, true, "request", false],
+  ["GITHUB_UPDATE_AN_ISSUE", false, true, "confirm.answer", false],
+  ["GITHUB_UPDATE_A_REPOSITORY", false, true, "request", false],
+  ["SLACK_SEND_MESSAGE", false, false, "request", true],
+  ["GITHUB_UPDATE_AN_ISSUE", false, true, "confirm.answer", true],
+  ["GITHUB_CREATE_REACTION_FOR_AN_ISSUE_COMMENT", false, true, "request", false],
+  ["GITHUB_CREATE_REACTION_FOR_AN_ISSUE_COMMENT", false, true, "confirm.answer", false],
+  ["GITHUB_CREATE_AN_ISSUE_COMMENT", false, false, "request", false],
+  ["CONVEYOR_POST_FOLDER", false, true, "confirm.answer", false],
+  ["ASANA_CREATE_A_TASK", false, true, "confirm.answer", false],
+  ["TODOIST_CREATE_TASK", false, true, "request", false],
+  ["TODOIST_CREATE_TASK", false, false, "direct", false],
+  ["TODOIST_CLOSE_TASK_V1", false, true, "request", false],
+  ["GOOGLECALENDAR_PATCH_EVENT", false, true, "request", false],
+  ["GOOGLECALENDAR_CREATE_EVENT", false, true, "confirm.answer", false],
+  ["GOOGLECALENDAR_CREATE_EVENT", false, false, "direct", false],
+  ["NOTION_ARCHIVE_NOTION_PAGE", false, true, "request", false],
+] as const) test(`KAR-353: ${tool}${roleMention ? " with allowed role mentions" : ""}${grouped ? " bulk" : ""} runs ${route === "direct"
+  ? "without a question and refreshes its list" : `after ${needsQuiet ? "a quiet" : "a non-quiet"} final yes via ${route}`}`, async () => {
+  const slug = tool.split("_")[0].toLowerCase();
+  const toolkit = { slug, name: slug };
+  const repo = { owner: "fixture-owner", repo: "fixture-repo" };
+  const args = {
+    GMAIL_SEND_EMAIL: { recipient_email: "fixture@example.com", subject: "Fixture", body: "Hello" },
+    SLACK_SEND_MESSAGE: { channel: "fixture-channel", markdown_text: "Hello" },
+    SLACK_UPDATES_A_SLACK_MESSAGE: { channel: "fixture-channel", ts: "1.0", text: "edited" },
+    SLACK_UNARCHIVE_CONVERSATION: { channel: "fixture-channel" },
+    DISCORDBOT_CREATE_MESSAGE: { channel_id: "fixture-channel", content: "hello", ...(roleMention ? { allowed_mentions: { roles: ["fixture-role"] } } : {}) },
+    GITHUB_UPDATE_AN_ISSUE: { ...repo, issue_number: 1, title: "Updated fixture title" },
+    GITHUB_UPDATE_A_REPOSITORY: { ...repo, description: "Updated fixture description" },
+    GITHUB_CREATE_REACTION_FOR_AN_ISSUE_COMMENT: { ...repo, comment_id: 2, content: "+1" },
+    GITHUB_CREATE_AN_ISSUE_COMMENT: { ...repo, issue_number: 1, body: "Fixture comment" },
+    CONVEYOR_POST_FOLDER: { name: "Fixture folder" },
+    ASANA_CREATE_A_TASK: { data: { name: "Fixture task", projects: ["project-fixture"] } },
+    TODOIST_CREATE_TASK: { content: "Fixture task", ...(route === "direct" ? {} : { project_id: "project-fixture" }) },
+    TODOIST_CLOSE_TASK_V1: { task_id: "task-fixture" },
+    GOOGLECALENDAR_PATCH_EVENT: { calendar_id: "primary", event_id: "fixture-event", start_time: "2026-12-01T14:00:00Z" },
+    GOOGLECALENDAR_CREATE_EVENT: { summary: "Focus time", focusTimeProperties: { autoDeclineMode: route === "direct" ? "declineNone" : "declineAllConflictingInvitations" } },
+    NOTION_ARCHIVE_NOTION_PAGE: { page_id: "fixture-page", archive: false },
+  }[tool];
+  const github = slug === "github";
+  const idArg = github ? "issue_number" : "channel";
+  const ids = github ? [1, 2] : ["fixture-channel", "another-fixture-channel"];
+  const original = globalThis.fetch;
+  const executed: unknown[] = [];
+  globalThis.fetch = (async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/tool_router/session")) return Response.json({ session_id: "fixture-session" }, { status: 201 });
+    if (path.endsWith("/connected_accounts")) return Response.json({ items: [] });
+    if (path.includes("/toolkits")) return Response.json({ items: [{ ...toolkit, connected_account: { id: "fixture-connection" } }] });
+    if (path.endsWith(`/tools/${tool}`)) return Response.json({ toolkit });
+    if (path.endsWith("/execute")) {
+      executed.push(JSON.parse(String(init?.body)));
+      return Response.json({ result_type: "completed", data: { id: "fixture-message" } });
+    }
+    assert.fail(`unexpected test fetch: ${path}`);
+  }) as typeof fetch;
+  try {
+    const { tell, settled, connect, directory } = home((body) => {
+      if (outputs(body).has("approved") || outputs(body).has("post")) return [say("Done.")];
+      if (JSON.stringify(body.input.at(-1)).includes("Yes, go ahead")) return [call("approved", "confirm_pending", {})];
+      return [call("post", "apps", { tool, arguments: args, ...(grouped
+        ? { action: "bulk", id_arg: idArg, ids, noun: "items", verb: "updated" } : { action: "run" }) })];
+    }, { COMPOSIO_API_KEY: "test-composio" });
+    directory.callsTake = async () => ({ granted: 30 });
+    const mac = await connect("connector-mac", { device: MAC }, 1);
+    mac.serializeAttachment({ ...mac.deserializeAttachment(), keyed: true });
+    await tell(mac, { type: "request", id: "connector-run", text: `Run the fixture action in ${toolkit.name}`, via: "voice", quiet: true, final: true });
+    await settled();
+    const cards = mac.sent.filter((message) => message.type === "confirm");
+    if (route === "direct") {
+      assert.deepEqual(cards, []);
+      assert.deepEqual(executed, [{ tool_slug: tool, arguments: args }]);
+      assert.ok(mac.sent.some((message) => message.type === (slug === "googlecalendar" ? "calendar" : "tasks")));
+      return;
+    }
+    assert.equal(cards.length, 1);
+    const [card] = cards;
+    assert.deepEqual(executed, []);
+    const answer = (quiet: boolean) => tell(mac, route === "request"
+      ? { type: route, id: quiet ? "quiet-yes" : "non-quiet-yes", text: "Yes, go ahead", via: "voice", quiet, final: true }
+      : { type: route, id: card.id, yes: true, source: "spoken", quiet, final: true });
+    await answer(false);
+    await settled();
+    if (needsQuiet) {
+      assert.deepEqual(executed, []);
+      assert.ok(!mac.sent.some((message) => message.type === "confirm.cleared" && message.id === card.id));
+      await answer(true);
+      await settled();
+    }
+    assert.deepEqual(executed, grouped ? ids.map((id) => ({ tool_slug: tool, arguments: { ...args, [idArg]: id } }))
+      : [{ tool_slug: tool, arguments: args }]);
+    if (route === "request") assert.equal(replies(mac).at(-1).text, "Done.");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+for (const tool of ["GOOGLECALENDAR_PATCH_EVENT", "GOOGLECALENDAR_UPDATE_EVENT", "OUTLOOK_UPDATE_CALENDAR_EVENT", "OUTLOOK_UPDATE_CALENDAR_EVENT_IN_CALENDAR"]) {
+  for (const attendees of [[], ["kept@example.test"]]) {
+    test(`KAR-353: ${tool} with a ${attendees.length ? "shorter" : "blank"} guest list writes only after a tap`, async () => {
+      const outlook = tool.startsWith("OUTLOOK_");
+      const toolkit = outlook ? { slug: "outlook", name: "Outlook" } : { slug: "googlecalendar", name: "Google Calendar" };
+      const args = { event_id: "fixture-event", ...(outlook
+        ? { user_id: "me", ...(tool.endsWith("_IN_CALENDAR") ? { calendar_id: "fixture-calendar" } : {}), attendees: attendees.map((address) => ({ emailAddress: { address } })) }
+        : { calendar_id: "primary", send_updates: "none", attendees }) };
+      const originalGuests = ["kept@example.test", "removed@example.test"];
+      let guests: unknown = originalGuests;
+      const executed: unknown[] = [];
+      const original = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith("/tool_router/session")) return Response.json({ session_id: "fixture-session" }, { status: 201 });
+        if (path.includes("/toolkits")) return Response.json({ items: [{ ...toolkit, connected_account: { id: "fixture-connection" } }] });
+        if (path.endsWith(`/tools/${tool}`)) return Response.json({ toolkit });
+        if (path.endsWith("/execute")) {
+          const body = JSON.parse(String(init?.body));
+          if (body.tool_slug === "GOOGLECALENDAR_LIST_CALENDARS") return Response.json({ result_type: "completed", data: { items: [] } });
+          assert.equal(body.tool_slug, tool);
+          executed.push(body);
+          guests = body.arguments.attendees;
+          return Response.json({ result_type: "completed", data: { id: args.event_id } });
+        }
+        assert.fail(`unexpected test fetch: ${path}`);
+      };
+      try {
+        const { tell, settled, connect, directory } = home((body) => outputs(body).has("calendar") ? [say("Updated.")]
+          : [call("calendar", "apps", { action: "run", tool, arguments: args })], { COMPOSIO_API_KEY: "test-composio" });
+        directory.callsTake = async () => ({ granted: 30 });
+        const mac = await connect("calendar-mac", { device: MAC }, 1);
+        mac.serializeAttachment({ ...mac.deserializeAttachment(), keyed: true });
+        await tell(mac, { type: "request", id: "calendar", text: "Remove guests from the fixture event", via: "typed" });
+        await settled();
+        assert.deepEqual(executed, []);
+        const cards = mac.sent.filter((message) => message.type === "confirm");
+        assert.equal(cards.length, 1);
+        const [card] = cards;
+        await tell(mac, { type: "request", id: "calendar-yes", text: "yes", via: "voice", quiet: true, final: true });
+        await settled();
+        await tell(mac, { type: "request", id: "calendar-typed-yes", text: "yes", via: "typed" });
+        await settled();
+        await tell(mac, { type: "confirm.answer", id: card.id, yes: true, source: "spoken", quiet: true, final: true });
+        await settled();
+        assert.equal(mac.sent.findLast((message) => message.type === "error")?.error, "tap_required");
+        assert.deepEqual(executed, []);
+        assert.deepEqual(guests, originalGuests);
+        await tell(mac, { type: "confirm.answer", id: card.id, yes: true, source: "tap" });
+        await settled();
+        assert.deepEqual(executed, [{ tool_slug: tool, arguments: args }]);
+        assert.deepEqual(guests, args.attendees);
+      } finally {
+        globalThis.fetch = original;
+      }
+    });
+  }
+}
+
+for (const [tool, access] of [
+  ["GITHUB_UPDATE_A_REPOSITORY", { visibility: "public" }],
+  ["GITHUB_UPDATE_A_REPOSITORY", { private: false }],
+  ["GITHUB_UPDATE_A_REPOSITORY", { private: true }],
+  ["GITHUB_UPDATE_A_REPOSITORY", { archived: false }],
+  ["GOOGLECALENDAR_PATCH_EVENT", { guests_can_modify: false }],
+  ["GOOGLECALENDAR_PATCH_EVENT", { guests_can_invite_others: false }],
+  ["GOOGLECALENDAR_PATCH_EVENT", { guests_can_see_other_guests: false }],
+  ["GOOGLECALENDAR_PATCH_EVENT", { guestsCanModify: false }],
+  ["GOOGLECALENDAR_PATCH_EVENT", { anyone_can_add_self: false }],
+  ["GOOGLECALENDAR_PATCH_EVENT", { anyone_can_add_self: true }],
+  ["GOOGLECALENDAR_PATCH_EVENT", { anyoneCanAddSelf: false }],
+  ["GOOGLECALENDAR_PATCH_EVENT", { anyoneCanAddSelf: true }],
+  ["NOTION_ARCHIVE_NOTION_PAGE", {}],
+  ["SLACK_ARCHIVE_CONVERSATION", {}],
+] as const) {
+  test(`KAR-353: ${tool} access change ${JSON.stringify(access)} requires a tap`, async () => {
+    const calendar = tool === "GOOGLECALENDAR_PATCH_EVENT";
+    const notion = tool === "NOTION_ARCHIVE_NOTION_PAGE";
+    const slack = tool === "SLACK_ARCHIVE_CONVERSATION";
+    const toolkit = calendar ? { slug: "googlecalendar", name: "Google Calendar" }
+      : notion ? { slug: "notion", name: "Notion" }
+        : slack ? { slug: "slack", name: "Slack" } : { slug: "github", name: "GitHub" };
+    const args = calendar ? { calendar_id: "primary", event_id: "fixture-event", ...access }
+      : notion ? { page_id: "fixture-page", ...access }
+        : slack ? { channel: "fixture-channel" } : { owner: "fixture-owner", repo: "fixture-repo", ...access };
+    const original = globalThis.fetch;
+    const executed: unknown[] = [];
+    globalThis.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/tool_router/session")) return Response.json({ session_id: "fixture-session" }, { status: 201 });
+      if (path.endsWith("/connected_accounts")) return Response.json({ items: [] });
+      if (path.includes("/toolkits")) return Response.json({ items: [{ ...toolkit, connected_account: { id: "fixture-connection" } }] });
+      if (path.endsWith(`/tools/${tool}`)) return Response.json({ toolkit });
+      if (path.endsWith("/execute")) {
+        const body = JSON.parse(String(init?.body));
+        if (body.tool_slug === "GOOGLECALENDAR_LIST_CALENDARS") return Response.json({ result_type: "completed", data: { items: [] } });
+        assert.equal(body.tool_slug, tool);
+        executed.push(body);
+        return Response.json({ result_type: "completed", data: { id: "fixture-result" } });
+      }
+      assert.fail(`unexpected test fetch: ${path}`);
+    };
+    try {
+      const { tell, settled, connect, directory } = home((body) => outputs(body).has("repo") ? [say("Updated.")]
+        : [call("repo", "apps", { action: "run", tool, arguments: args })], { COMPOSIO_API_KEY: "test-composio" });
+      directory.callsTake = async () => ({ granted: 30 });
+      const mac = await connect("github-mac", { device: MAC }, 1);
+      mac.serializeAttachment({ ...mac.deserializeAttachment(), keyed: true });
+      await tell(mac, { type: "request", id: "repo", text: "Change access", via: "typed" });
+      await settled();
+      const cards = mac.sent.filter((message) => message.type === "confirm");
+      assert.equal(cards.length, 1);
+      const [card] = cards;
+      assert.deepEqual(executed, []);
+      await tell(mac, { type: "confirm.answer", id: card.id, yes: true, source: "spoken", quiet: false, final: true });
+      await settled();
+      assert.equal(mac.sent.findLast((message) => message.type === "error")?.error, "tap_required");
+      await tell(mac, { type: "confirm.answer", id: card.id, yes: true, source: "spoken", quiet: true, final: true });
+      await settled();
+      assert.equal(mac.sent.filter((message) => message.type === "error" && message.error === "tap_required").length, 2);
+      assert.deepEqual(executed, []);
+      await tell(mac, { type: "confirm.answer", id: card.id, yes: true, source: "tap" });
+      await settled();
+      assert.deepEqual(executed, [{ tool_slug: tool, arguments: args }]);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+}
+
+test("KAR-353: named link tools and structured access changes require a tap", () => {
+  for (const tool of [
+    "BOX_ADD_SHARED_LINK_TO_FILE", "BOX_CREATE_COLLABORATION", "DROPBOX_CREATE_SHARED_LINK_WITH_SETTINGS",
+    "GOOGLEDRIVE_ADD_FILE_SHARING_PREFERENCE", "FIXTURE_CREATE_PUBLIC_LINK", "ONE_DRIVE_CREATE_LINK", "EGNYTE_CREATE_LINK",
+  ]) assert.equal(tapEffect(tool, {}), true, tool);
+  for (const [key, value] of Object.entries({
+    visibility: "private", privacy: "secret", collaborators: [], collaborator: "fixture", permission_type: "anyone", permission_role: "reader",
+    access_level: "public", share_link: { scope: "anonymous" }, shared_link: { access: "open" }, shared_link_access: "open", shared__link__access: "open",
+    link_access: "open", sharing_link: { scope: "anonymous" }, link_scope: "anonymous", sharing_scope: "organization",
+    share: false, public: false, is_public: false, is_private: false, public_link: false, public_access: false,
+    anyone_with_link: false, allowFileDiscovery: false, writersCanShare: false,
+  })) assert.equal(tapEffect("FIXTURE_UPDATE_ITEM", { settings: { [key]: value } }), true, key);
+  assert.equal(tapEffect("GITHUB_CREATE_A_REPOSITORY_FOR_THE_AUTHENTICATED_USER", { private: false }), true);
+  assert.equal(tapEffect("GITHUB_CREATE_AN_ORGANIZATION_REPOSITORY", { private: true }), true);
+  assert.equal(tapEffect("GITHUB_UPDATE_A_REPOSITORY", { description: "A private note" }), false);
+  assert.equal(tapEffect("BOX_UPDATE_FILE", { shared_link: null }), true);
+  assert.equal(tapEffect("FIXTURE_UPDATE_ITEM", { private: false, delete: false, cancel: false }), false);
+  assert.equal(tapEffect("OUTLOOK_UPDATE_USER_CALENDAR_EVENT", { event: { attendees_info: [] } }), true);
+  assert.equal(tapEffect("OUTLOOK_CALENDAR_EVENT_PATCH", { attendees: [] }), true);
+  assert.equal(tapEffect("OUTLOOK_CALENDAR_CREATE_EVENT", { attendees: [] }), false);
+});
+
+test("KAR-353: protected effect names require a tap at whole underscore boundaries", () => {
+  const protectedEffects = [
+    "REVOKE", "GRANT", "ERASE", "DESTROY", "PURGE", "WIPE", "EMPTY", "UNINSTALL", "DEACTIVATE", "DISABLE", "TERMINATE",
+    "BAN", "KICK", "TOKEN", "OAUTH", "SECRET", "COLLABORATOR", "COLLABORATORS", "OWNER", "ADMIN", "VISIBILITY", "WEBHOOK",
+    "DEPLOY_KEY", "SSH_KEY", "GPG_KEY", "DELEGATE", "DELEGATES", "FORWARDING", "FILTER", "FILTERS",
+  ];
+  for (const effect of protectedEffects) {
+    assert.equal(tapEffect(`FIXTURE_${effect}_ITEM`, {}), true, effect);
+    assert.equal(tapEffect("FIXTURE_UPDATE_ITEM", { effect: effect.toLowerCase() }), true, `structured ${effect}`);
+  }
+  for (const ordinary of ["BANANA", "REGRANT", "DEPLOY", "KEY", "SSH_HOST_KEY", "FILTERING", "DELEGATED"]) {
+    assert.equal(tapEffect(`FIXTURE_${ordinary}_ITEM`, {}), false, ordinary);
+  }
+});
+
+test("KAR-353: pay, cloud deletion, role assignment, account changes and grouped cancellation don't take a spoken yes", async () => {
+  const { instance, tell, settled, connect, bodies, ctx } = home(() => [say("No action.")]);
+  const mac = await connect("mac-1", { device: MAC }, 1);
+  const { restore } = await runBulk(async () => ({}), {
+    app: "linear", tool: "LINEAR_UPDATE_ISSUE", idsArg: "issue_id", batch: 1, ids: ["one"], noun: "issues", verb: "updated",
+    undo: [
+      { tool: "LINEAR_UPDATE_ISSUE", idsArg: "issue_id", args: { state_id: "active" } },
+      { tool: "LINEAR_UPDATE_ISSUE", idsArg: "issue_id", args: { operation: "revoke" } },
+    ],
+  });
+  assert.ok(restore);
+  new Undos(ctx.storage.sql).keep("protected-undo", restore);
+  for (const action of [
+    { tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: {} },
+    { tool: "STRIPE_CREATE_PAYMENT_INTENT", arguments: {} },
+    { tool: "FIXTURE_UPDATE", arguments: { effect: "charge_card" } },
+    { tool: "SLACK_UPDATE_ACCOUNT", arguments: {} },
+    { tool: "DISCORDBOT_MODIFY_GUILD_MEMBER", arguments: { member: { roles: ["fixture-admin-role"] } } },
+    { tool: REMY_UNDO, arguments: { receipt: "protected-undo" } },
+    { tool: "REMY_BULK", arguments: { tool: "LINEAR_UPDATE_ISSUE", ids: ["one", "two"], groups: [
+      { ids: ["one"], args: { state_id: "active" } }, { ids: ["two"], args: { state_id: "team_canceled" } },
+    ] } },
+  ]) {
+    const { tool } = action;
+    const card = { id: tool, at: Date.now() };
+    Object.assign(instance as any, {
+      pending: "Approve this change?", pendingNode: mac.deserializeAttachment().node,
+      pendingAction: action, pendingConfirm: card,
+    });
+    await tell(mac, { type: "request", id: `yes-${tool}`, text: "I approve", via: "voice", quiet: true, final: true });
+    await settled();
+    await tell(mac, { type: "confirm.answer", id: card.id, yes: true, source: "spoken", quiet: true, final: true });
+    assert.equal(mac.sent.findLast((message) => message.type === "error")?.error, "tap_required");
+    assert.ok(!mac.sent.some((message) => message.type === "confirm.cleared" && message.id === card.id));
+  }
+  assert.equal(bodies.length, 0);
+});
+
+test("KAR-353: bulk considers the effect injected by the final id argument", async () => {
+  const { instance, tell, settled, connect, bodies } = home(() => [say("No action.")]);
+  const mac = await connect("mac-1", { device: MAC }, 1);
+  for (const [name, batch, extra] of [
+    ["single", 1, {}],
+    ["grouped", 2, { groups: [{ ids: ["active", "cancelled"], args: { state_id: "active" } }] }],
+  ] as const) {
+    const card = { id: name, at: Date.now() };
+    Object.assign(instance as any, {
+      pending: "Approve this change?", pendingNode: mac.deserializeAttachment().node,
+      pendingAction: { tool: "REMY_BULK", arguments: { tool: "SLACK_SEND_MESSAGE", idsArg: "state_id", args: { state_id: "active" }, ids: ["active", "cancelled"], batch, ...extra } },
+      pendingConfirm: card,
+    });
+    for (const via of ["typed", "voice"]) {
+      await tell(mac, { type: "request", id: `yes-${name}-${via}`, text: "I approve", via, quiet: true, final: true });
+      await settled();
+    }
+    await tell(mac, { type: "confirm.answer", id: card.id, yes: true, source: "spoken", quiet: true, final: true });
+    assert.equal(mac.sent.findLast((message) => message.type === "error")?.error, "tap_required");
+    assert.ok(!mac.sent.some((message) => message.type === "confirm.cleared" && message.id === card.id));
+  }
+  assert.equal(bodies.length, 0);
+});
+
+test("KAR-353: remote final speech releases an ordinary post but not delete, account or security holds", async () => {
+  const { instance, tell, settled, connect, directory } = home(() => [], { REMOTE_YES_HOMES: "owner@2099-04-20", REMOTE_YES_SPOKEN: "on" });
+  const keys = new ApprovalKeys(memorySql());
+  directory.prepareRemote = (step: RemoteStep) => remoteConfirm(keys, step);
+  directory.verifyRemote = (step: RemoteStep & RemoteFields, signature: unknown) => remoteYes(keys, step, signature, false);
+  const mac = await connect("mac-1", { device: "mac", remote_requester: true }, 1);
+  const pc = await connect("pc-1", { device: { kind: "windows", name: "PC", remote: true } }, 2);
+  mac.serializeAttachment({ ...mac.deserializeAttachment(), keyed: true });
+  pc.serializeAttachment({ ...pc.deserializeAttachment(), keyed: true });
+  const run = { turn: { abort: new AbortController() }, on: new Set(), from: "mac-1" };
+  (instance as any).runs.set("spoken-remote", run);
+  const link = await (instance as any).link(pc, "spoken-remote", Date.now(), undefined, mac);
+  try {
+    for (const [kind, prompt, operation, allowed] of [
+      ["delete", "Delete the message", "delete", false],
+      ["other", "Change account settings", "account", false],
+      ["send", "Send the security change", "change_security", false],
+      ["send", "Post the message", "click", true],
+    ] as const) {
+      const count = mac.sent.filter((message) => message.type === "confirm").length;
+      const result = link.call("computer", { action: { type: "click", x: 1, y: 2, operation, element_token: "fixture-element", key: "Return" } });
+      const call = calls(pc).at(-1);
+      await tell(pc, { type: "asking", id: call.id, kind, prompt, app: "mail.exe" });
+      for (let i = 0; i < 100 && mac.sent.filter((message) => message.type === "confirm").length === count; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      const card = mac.sent.findLast((message) => message.type === "confirm");
+      assert.equal(mac.sent.filter((message) => message.type === "confirm").length, count + 1);
+      await tell(mac, { type: "confirm.answer", id: card.id, action: card.action, yes: true, source: "spoken", final: true, quiet: true, speaker_verified: true });
+      await settled();
+      if (allowed) {
+        assert.ok(pc.sent.some((message) => message.type === "approval" && message.id === call.id && message.yes), JSON.stringify(mac.sent.at(-1)));
+        await tell(pc, { type: "result", id: call.id, ok: true });
+        assert.equal((await result).ok, true);
+      } else {
+        assert.equal(mac.sent.findLast((message) => message.type === "error")?.error, "tap_required");
+        assert.ok(!pc.sent.some((message) => message.type === "approval" && message.id === call.id && message.yes));
+        await tell(mac, { type: "confirm.answer", id: card.id, yes: false, source: "tap" });
+        assert.equal((await result).ok, false);
+      }
+    }
+  } finally {
+    run.turn.abort.abort();
+    link.close();
+  }
 });
 
 test("remote allowance counts approvals over a rolling hour", () => {

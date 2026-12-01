@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { accountLabel, asksFirst, ComposioApps, ComposioError, question, settle, shown, tooLarge } from "../src/apps.ts";
+import { tapEffect } from "../src/remote-approval.ts";
 import { appsTool } from "../src/tools/apps.ts";
 import { remindersTool } from "../src/tools/reminders.ts";
 import { type Bulk, REMY_BULK, runBulk, undoBulk } from "../src/bulk.ts";
@@ -22,12 +23,12 @@ test("JARA-174 gap 11: a read-named slug in a known app that also merges, approv
   }
 });
 
-test("reads run at once; sends, posts, deletes and every other change ask first", () => {
+test("reads and playback run at once; sends, posts and deletes ask first", () => {
   for (const read of ["GMAIL_FETCH_EMAILS", "GMAIL_LIST_THREADS", "GOOGLECALENDAR_EVENTS_LIST", "GOOGLECALENDAR_FIND_EVENT", "SLACK_SEARCH_MESSAGES", "NOTION_FETCH_DATA", "SLACK_WHO_AM_I",
     "SPOTIFY_START_RESUME_PLAYBACK", "SPOTIFY_PAUSE_PLAYBACK", "SPOTIFY_SKIP_TO_NEXT", "SPOTIFY_SKIP_USER_S_PLAYBACK_TO_NEXT_TRACK"]) {
     assert.equal(asksFirst(read), false, read);
   }
-  for (const write of ["GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD", "GMAIL_MOVE_TO_TRASH", "GMAIL_CREATE_EMAIL_DRAFT", "GOOGLECALENDAR_CREATE_EVENT",
+  for (const write of ["GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD", "GMAIL_MOVE_TO_TRASH", "GMAIL_CREATE_EMAIL_DRAFT",
     "GOOGLECALENDAR_DELETE_EVENT", "SLACK_SEND_MESSAGE", "SLACK_CHAT_POST_MESSAGE", "NOTION_ADD_PAGE_CONTENT", "GMAIL_BATCH_MODIFY_MESSAGES",
     "GMAIL_FETCH_AND_DELETE", "SLACK_UNKNOWN_THING", "SPOTIFY_ADD_ITEMS_TO_PLAYLIST", "SPOTIFY_UNFOLLOW_PLAYLIST", "STRIPE_PAUSE_SUBSCRIPTION"]) {
     assert.equal(asksFirst(write), true, write);
@@ -40,6 +41,195 @@ test("reads run at once; sends, posts, deletes and every other change ask first"
   assert.equal(asksFirst("LINEAR_RUN_QUERY_OR_MUTATION"), true);
   assert.equal(asksFirst("GITHUB_RUN_GRAPHQL_QUERY", { query: "mutation { closeIssue(input: { issueId: \"1\" }) { clientMutationId } }" }), true);
   assert.equal(asksFirst("GITHUB_RUN_GRAPHQL_QUERY", { query: "query { viewer { login } }" }), false);
+});
+
+test("KAR-353: plain calendar and task creates skip approval but invites, deletions and cancellations don't", () => {
+  for (const tool of ["GOOGLECALENDAR_CREATE_EVENT", "OUTLOOK_CALENDAR_CREATE_EVENT", "GOOGLETASKS_INSERT_TASK", "TODOIST_CREATE_TASK", "ASANA_CREATE_TASK"]) {
+    assert.equal(asksFirst(tool, { summary: "Lunch" }), false, tool);
+  }
+  assert.equal(asksFirst("GOOGLECALENDAR_CREATE_EVENT", { attendees: [{ email: "sam@example.test" }] }), true);
+  assert.equal(asksFirst("GOOGLECALENDAR_CREATE_EVENT", { summary: "Lunch", attendees: [] }), false);
+  assert.equal(asksFirst("OUTLOOK_CALENDAR_CREATE_EVENT", { event: { attendees: ["sam@example.test"] } }), true);
+  assert.equal(asksFirst("OUTLOOK_CALENDAR_CREATE_EVENT", { sendNotifications: true }), true);
+  assert.equal(asksFirst("GOOGLECALENDAR_DELETE_EVENT"), true);
+  assert.equal(asksFirst("OUTLOOK_CALENDAR_CANCEL_EVENT"), true);
+  assert.equal(asksFirst("GOOGLETASKS_DELETE_TASK"), true);
+});
+
+test("KAR-353: calendar edits ask even without attendees, but personal task creates can skip approval", () => {
+  assert.equal(asksFirst("ASANA_CREATE_A_TASK", { data: { name: "Buy milk", assignee: "me" } }), false);
+  assert.equal(asksFirst("ASANA_CREATE_A_TASK", { data: { name: "Buy milk", assignee: "other" } }), true);
+  assert.equal(asksFirst("GOOGLECALENDAR_PATCH_EVENT", { calendar_id: "primary", event_id: "event", start_time: "2026-12-01T14:00:00Z" }), true);
+  assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT", { user_id: "me", event_id: "event", subject: "New title" }), true);
+  assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT", { user_id: "me", event_id: "event", attendees: [] }), true);
+  assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT_IN_CALENDAR", { user_id: "me", calendar_id: "calendar", event_id: "event", attendees: [] }), true);
+  assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT", { user_id: "other", event_id: "event" }), true);
+  assert.equal(asksFirst("GOOGLETASKS_PATCH_TASK", { task_id: "task", status: "cancelled" }), true);
+});
+
+test("KAR-353: named task destinations ask, but the default inbox and list don't", () => {
+  assert.equal(asksFirst("ASANA_CREATE_A_TASK", { data: { name: "Plan", projects: ["project"] } }), true);
+  assert.equal(asksFirst("ASANA_CREATE_A_TASK", { data: { name: "Plan", workspace: "workspace" } }), true);
+  assert.equal(asksFirst("ASANA_UPDATE_A_TASK", { data: { memberships: [{ section: "section" }] } }), true);
+  assert.equal(asksFirst("TODOIST_CREATE_TASK", { content: "Plan", project_id: "project" }), true);
+  assert.equal(asksFirst("TODOIST_UPDATE_TASK", { task_id: "task", sectionId: "section" }), true);
+  assert.equal(asksFirst("TODOIST_CREATE_TASK", { content: "Plan", parent_id: "parent" }), true);
+  assert.equal(asksFirst("TODOIST_CREATE_TASK", { content: "Personal task" }), false);
+  assert.equal(asksFirst("GOOGLETASKS_INSERT_TASK", { tasklist_id: "named-list", title: "Plan" }), true);
+  assert.equal(asksFirst("GOOGLETASKS_INSERT_TASK", { tasklist_id: "@default", task_parent: "parent", title: "Plan" }), true);
+  assert.equal(asksFirst("GOOGLETASKS_INSERT_TASK", { tasklist_id: "@default", title: "Personal task" }), false);
+});
+
+test("KAR-353: calendar access fields ask even when a permission is false or cleared", () => {
+  for (const arguments_ of [
+    { guests_can_modify: false }, { guestsCanInviteOthers: false }, { guestsCanSeeOtherGuests: true },
+    { visibility: "private" },
+    { event: { guestPermissions: false } }, { calendarAcl: null }, { accessControl: [] },
+  ]) assert.equal(asksFirst("GOOGLECALENDAR_PATCH_EVENT", arguments_), true, JSON.stringify(arguments_));
+  assert.equal(asksFirst("OUTLOOK_UPDATE_CALENDAR_EVENT", { hideAttendees: false }), true);
+  assert.equal(asksFirst("GOOGLECALENDAR_CREATE_EVENT", { summary: "Personal lunch" }), false);
+});
+
+test("KAR-353: ordinary calendar scheduling does not take a tap, but guest permissions do", () => {
+  for (const [tool, args] of [
+    ["GOOGLECALENDAR_CREATE_EVENT", { transparency: "opaque" }],
+    ["GOOGLECALENDAR_PATCH_EVENT", { allow_new_time_proposals: false }],
+  ] as const) {
+    assert.equal(tapEffect(tool, args), false);
+    assert.equal(asksFirst(tool, args), tool === "GOOGLECALENDAR_PATCH_EVENT");
+  }
+  assert.equal(tapEffect("GOOGLECALENDAR_PATCH_EVENT", { guests_can_modify: false }), true);
+});
+
+test("KAR-353: automatic declines ask on calendar creates without raising the tap tier", () => {
+  for (const [field, key] of [
+    ["focusTimeProperties", "autoDeclineMode"],
+    ["out_of_office_properties", "auto_decline_mode"],
+  ]) {
+    const create = "GOOGLECALENDAR_CREATE_EVENT";
+    const args = { [field]: { [key]: "declineAllConflictingInvitations" } };
+    assert.equal(asksFirst(create, args), true);
+    assert.equal(tapEffect(create, args), false);
+    assert.equal(asksFirst(create, { [field]: { [key]: "declineNone" } }), false);
+  }
+});
+
+test("KAR-353: Notion trash takes a tap, while restoring or archiving Gmail does not", () => {
+  assert.equal(tapEffect("NOTION_ARCHIVE_NOTION_PAGE", {}), true);
+  assert.equal(tapEffect("NOTION_ARCHIVE_NOTION_PAGE", { archive: true }), true);
+  assert.equal(tapEffect("NOTION_ARCHIVE_NOTION_PAGE", { archive: false }), false);
+  assert.equal(tapEffect("GMAIL_ARCHIVE_EMAIL", {}), false);
+});
+
+test("KAR-353: Slack channel archives require a tap, but reopening and Gmail archives do not", () => {
+  assert.equal(tapEffect("SLACK_ARCHIVE_CONVERSATION", { channel: "fixture" }), true);
+  assert.equal(tapEffect("SLACK_CONVERSATIONS_ARCHIVE", { channel: "fixture" }), true);
+  assert.equal(tapEffect("SLACK_UNARCHIVE_CONVERSATION", { channel: "fixture" }), false);
+  assert.equal(tapEffect("SLACK_LIST_ARCHIVED_CONVERSATIONS", {}), false);
+  assert.equal(tapEffect("GMAIL_ARCHIVE_EMAIL", {}), false);
+});
+
+test("KAR-353: each explicit Notion trash flag requires a tap only when true", () => {
+  for (const [tool, ...fields] of [
+    ["NOTION_UPDATE_PAGE", "archived", "in_trash", "inTrash"],
+    ["NOTION_UPDATE_ROW_DATABASE", "delete_row", "deleteRow"],
+    ["NOTION_REPLACE_PAGE_CONTENT", "archive_existing_children", "archiveExistingChildren"],
+  ]) for (const field of fields) {
+    assert.equal(tapEffect(tool, { [field]: true }), true, field);
+    assert.equal(tapEffect(tool, { [field]: false }), false, field);
+  }
+  assert.equal(tapEffect("NOTION_UPDATE_PAGE", { properties: { archived: true } }), false);
+});
+
+test("KAR-353: GitHub repository access and security settings tap, but ordinary metadata stays trusted", () => {
+  const repo = "GITHUB_UPDATE_A_REPOSITORY";
+  for (const args of [
+    { archived: true }, { archived: false }, { secretScanning: { status: "disabled" } },
+    { security_and_analysis_secret_scanning_status: "disabled" }, { pushProtection: false },
+    { security__and__analysis__advanced__security__status: "disabled" },
+    { advanced_security: { status: "disabled" } }, { dependabotSecurityUpdates: false },
+    { vulnerability_alerts: false }, { securityAndAnalysis: { secretScanningPushProtection: { status: "disabled" } } },
+  ]) assert.equal(tapEffect(repo, args), true, JSON.stringify(args));
+  assert.equal(asksFirst(repo, { description: "Fixture", homepage: "https://example.test", topics: ["demo"] }), true);
+  assert.equal(tapEffect(repo, { description: "Fixture", homepage: "https://example.test", topics: ["demo"] }), false);
+  assert.equal(tapEffect("GITHUB_COMMIT_MULTIPLE_FILES", { deletes: ["fixture.txt"] }), true);
+  assert.equal(tapEffect("GITHUB_COMMIT_MULTIPLE_FILES", { deletes: [] }), false);
+  assert.equal(tapEffect("ASANA_APPROVE_ACCESS_REQUEST", {}), true);
+});
+
+test("KAR-353: published access, protection, and deletion operations require a tap", () => {
+  for (const tool of [
+    "ASANA_ADD_USER_TO_WORKSPACE", "ASANA_CREATE_MEMBERSHIP", "ASANA_UPDATE_MEMBERSHIP",
+    "GMAIL_UPDATE_IMAP_SETTINGS", "GMAIL_UPDATE_POP_SETTINGS",
+    "GOOGLECALENDAR_ACL_INSERT", "GOOGLECALENDAR_ACL_PATCH", "GOOGLECALENDAR_ACL_UPDATE", "GOOGLECALENDAR_CLEAR_CALENDAR",
+    "GOOGLEDRIVE_ADD_PARENT", "GOOGLEDRIVE_INSERT_CHILD", "GOOGLEDRIVE_MOVE_FILE", "GOOGLEDRIVE_CLEAR_SPREADSHEET_VALUES",
+    "GOOGLETASKS_CLEAR_TASKS",
+    "OUTLOOK_CREATE_EMAIL_RULE", "OUTLOOK_UPDATE_EMAIL_RULE", "OUTLOOK_CREATE_MAIL_FOLDER_MESSAGE_RULE", "OUTLOOK_UPDATE_USER_MAIL_FOLDER_MESSAGE_RULE",
+    "SLACK_ADD_ENTERPRISE_USER_TO_WORKSPACE", "SLACK_SET_WORKSPACES_FOR_CHANNEL", "SLACK_DELETES_A_MESSAGE_FROM_A_CHAT",
+    "GITHUB_ADD_APP_ACCESS_RESTRICTIONS", "GITHUB_SET_APP_ACCESS_RESTRICTIONS", "GITHUB_ADD_TEAM_ACCESS_RESTRICTIONS",
+    "GITHUB_SET_TEAM_ACCESS_RESTRICTIONS", "GITHUB_ADD_USER_ACCESS_RESTRICTIONS", "GITHUB_SET_USER_ACCESS_RESTRICTIONS",
+    "GITHUB_ADD_OR_UPDATE_TEAM_MEMBERSHIP_FOR_USER", "GITHUB_ADD_SELECTED_REPOSITORY_TO_ORGANIZATION_VARIABLE",
+    "GITHUB_ADD_USERS_TO_CODESPACES_ACCESS_FOR_ORGANIZATION", "GITHUB_MANAGE_ACCESS_CONTROL_FOR_ORGANIZATION_CODESPACES",
+    "GITHUB_BLOCK_USER", "GITHUB_BLOCK_USER_FROM_ORGANIZATION", "GITHUB_UNBLOCK_A_USER", "GITHUB_UNBLOCK_USER_FROM_ORGANIZATION",
+    "GITHUB_LOCK_AN_ISSUE", "GITHUB_UNLOCK_AN_ISSUE", "GITHUB_CLEAR_REPOSITORY_CACHE_BY_KEY",
+    "GITHUB_ADD_STATUS_CHECK_CONTEXTS", "GITHUB_SET_STATUS_CHECK_CONTEXTS", "GITHUB_CREATE_COMMIT_SIGNATURE_PROTECTION",
+    "GITHUB_SET_ADMIN_BRANCH_PROTECTION", "GITHUB_UPDATE_BRANCH_PROTECTION", "GITHUB_UPDATE_PULL_REQUEST_REVIEW_PROTECTION",
+    "GITHUB_CREATE_A_REPOSITORY_RULESET", "GITHUB_UPDATE_A_REPOSITORY_RULESET", "GITHUB_ENABLE_PRIVATE_VULN_REPORTING_FOR_REPO",
+    "GITHUB_SET_INTERACTION_RESTRICTIONS_FOR_AN_ORGANIZATION", "GITHUB_SET_INTERACTION_RESTRICTIONS_FOR_A_REPOSITORY",
+    "GITHUB_SET_INTERACTION_RESTRICTIONS_FOR_YOUR_PUBLIC_REPOS", "GITHUB_CREATE_OR_UPDATE_AN_ENVIRONMENT",
+    "GITHUB_CREATE_DEPLOYMENT_PROTECTION_RULE", "GITHUB_CREATE_A_DEPLOYMENT_BRANCH_POLICY", "GITHUB_UPDATE_A_DEPLOYMENT_BRANCH_POLICY",
+    "GITHUB_CREATE_A_GITHUB_PAGES_SITE", "GITHUB_CREATE_OR_UPDATE_GITHUB_PAGES_SITE", "GITHUB_UPDATE_RESOURCE_ACCESS_WITH_TOKENS",
+  ]) assert.equal(tapEffect(tool, {}), true, tool);
+});
+
+test("KAR-353: GitHub organization settings require a tap even when only editing the description", () => {
+  assert.equal(tapEffect("GITHUB_UPDATE_AN_ORGANIZATION", { org: "fixture", description: "Fixture" }), true);
+});
+
+test("KAR-353: structured access and deletion effects tap without sweeping in routine edits and archives", () => {
+  for (const [tool, args] of [
+    ["GITHUB_UPDATE_AN_ORGANIZATION", { defaultRepositoryPermission: "write" }],
+    ["GITHUB_UPDATE_AN_ORGANIZATION", { members_can_create_public_repositories: false }],
+    ["GITHUB_UPDATE_A_REPOSITORY", { deleteBranchOnMerge: true }],
+    ["GITHUB_CREATE_AN_ORGANIZATION_REPOSITORY", { team_id: 123 }],
+    ["GITHUB_CREATE_A_DISCUSSION", { private: false }],
+    ["GITHUB_CREATE_A_CODESPACE_FROM_A_PULL_REQUEST", { multi_repo_permissions_opt_out: false }],
+    ["GITHUB_CREATE_A_CODESPACE_IN_A_REPOSITORY", { multiRepoPermissionsOptOut: false }],
+    ["GITHUB_UPDATE_A_REFERENCE", { force: true }],
+    ["GITHUB_COMMIT_MULTIPLE_FILES", { force: true }],
+    ["GOOGLEDRIVE_UPDATE_FILE_METADATA_PATCH", { body: { trashed: true } }],
+    ["GOOGLEDRIVE_UPDATE_FILE_PUT", { remove_parents: "fixture-folder" }],
+    ["GOOGLEDRIVE_UPLOAD_UPDATE_FILE", { addParents: "fixture-folder" }],
+    ["GOOGLEDRIVE_COPY_FILE_ADVANCED", { copyRequiresWriterPermission: false }],
+    ["GOOGLEDRIVE_CREATE_SHORTCUT_TO_FILE", { ignoreDefaultVisibility: false }],
+    ["GOOGLEDRIVE_UPDATE_DRIVE", { restrictions: { domainUsersOnly: false } }],
+    ["GOOGLEDRIVE_UPDATE_TEAM_DRIVE", { restrictions: { driveMembersOnly: false } }],
+    ["GOOGLEDRIVE_UPDATE_FILE_PROPERTY", { property_visibility: "PUBLIC" }],
+    ["GOOGLECALENDAR_BATCH_EVENTS", { operations: [{ method: "DELETE", event_id: "fixture" }] }],
+    ["GOOGLECALENDAR_EVENTS_IMPORT", { guestsCanModify: false }],
+    ["GMAIL_ADD_LABEL_TO_EMAIL", { add_label_ids: ["TRASH"] }],
+    ["GMAIL_BATCH_MODIFY_MESSAGES", { addLabelIds: ["TRASH"] }],
+    ["GMAIL_MODIFY_THREAD_LABELS", { add_label_ids: ["TRASH"] }],
+    ["ASANA_UPDATE_PROJECT", { owner: null }],
+    ["LINEAR_CREATE_TEAM", { private: false }],
+    ["LINEAR_UPDATE_TEAM", { private: true }],
+    ["SPOTIFY_CREATE_PLAYLIST", { collaborative: false }],
+    ["SPOTIFY_CHANGE_PLAYLIST_DETAILS", { collaborative: true }],
+  ] as const) assert.equal(tapEffect(tool, args), true, tool);
+  for (const [tool, args] of [
+    ["GITHUB_UPDATE_A_REFERENCE", { force: false }],
+    ["GOOGLEDRIVE_UPDATE_FILE_METADATA_PATCH", { body: { trashed: false, description: "Fixture" } }],
+    ["GOOGLECALENDAR_BATCH_EVENTS", { operations: [{ method: "POST", summary: "Fixture" }] }],
+    ["GMAIL_BATCH_MODIFY_MESSAGES", { removeLabelIds: ["INBOX"] }],
+    ["LINEAR_ARCHIVE_ISSUE", {}], ["TODOIST_ARCHIVE_PROJECT2", {}],
+    ["SPOTIFY_CHANGE_PLAYLIST_DETAILS", { description: "Fixture" }],
+  ] as const) assert.equal(tapEffect(tool, args), false, tool);
+});
+
+test("KAR-353: existing task writes ask even without a project in the arguments", () => {
+  for (const tool of ["TODOIST_UPDATE_TASK", "TODOIST_CLOSE_TASK_V1", "TODOIST_REOPEN_TASK2", "ASANA_UPDATE_A_TASK", "GOOGLETASKS_PATCH_TASK"]) {
+    assert.equal(asksFirst(tool, { task_id: "task" }), true, tool);
+  }
 });
 
 test("the consent question names the app, the action and every detail, who it reaches first", () => {
@@ -107,7 +297,10 @@ function fakeComposio() {
     if (path.endsWith("/search")) return Response.json({
       results: [{ primary_tool_slugs: ["LINEAR_LIST_LINEAR_ISSUES", "COMPOSIO_REMOTE_WORKBENCH"], related_tool_slugs: ["GMAIL_FETCH_EMAILS"], execution_guidance: "List, then read." }],
       tool_schemas: {
-        LINEAR_LIST_LINEAR_ISSUES: { description: "List issues.", input_schema: { type: "object", properties: { assignee_id: { type: "string" } } } },
+        LINEAR_LIST_LINEAR_ISSUES: { description: "List issues.", input_schema: { type: "object", properties: {
+          assignee_id: { type: "string" }, derived: { type: "boolean" },
+          filters: { type: "object", properties: { approval: { type: "string" } }, required: ["approval"] },
+        }, required: ["derived", "assignee_id"] } },
         GMAIL_FETCH_EMAILS: { description: "Fetch emails." },
       },
       toolkit_connection_statuses: [{ toolkit: "linear", has_active_connection: false }, { toolkit: "gmail", has_active_connection: true }],
@@ -196,6 +389,8 @@ test("find lists any app's tools with their arguments, never Composio's own, and
   assert.match(text, /^Tools:\nLINEAR_LIST_LINEAR_ISSUES: List issues\. Arguments: \{"type":"object"/);
   assert.match(text, /\nGMAIL_FETCH_EMAILS: Fetch emails\./);
   assert.doesNotMatch(text, /WORKBENCH/);
+  assert.doesNotMatch(text, /"derived"|"approval"/);
+  assert.match(text, /"required":\["assignee_id"\]/);
   assert.match(text, /Not connected yet: linear\. Use connect first\./);
 });
 
@@ -205,6 +400,33 @@ test("a tool's app comes from Composio, and Composio's own tools aren't apps", a
   assert.equal(await apps.appOf("COMPOSIO_REMOTE_WORKBENCH"), undefined);
   assert.equal(await apps.appOf("NOPE_DO_THING"), undefined);
   assert.equal(await apps.appOf("../auth_configs"), undefined);
+});
+
+test("KAR-353: GitHub create repository keeps its private argument and strips Remy controls", async () => {
+  const slug = "GITHUB_CREATE_A_REPOSITORY_FOR_THE_AUTHENTICATED_USER";
+  const inputs: unknown[] = [];
+  const schema = { type: "object", properties: { name: { type: "string" }, private: { type: "boolean" }, approval: { type: "boolean" } }, required: ["name", "private"] };
+  const fetcher = (async (url: string, init: RequestInit) => {
+    if (url.endsWith("/search")) return Response.json({ results: [{ primary_tool_slugs: [slug] }], tool_schemas: { [slug]: { input_schema: schema } } });
+    if (url.endsWith(`/tools/${slug}`)) return Response.json({ toolkit: { slug: "github", name: "GitHub" }, input_parameters: schema });
+    if (url.endsWith("/execute")) {
+      inputs.push(JSON.parse(String(init.body)).arguments);
+      return Response.json({ result_type: "completed", data: { private: true } });
+    }
+    return Response.json({}, { status: 404 });
+  }) as unknown as typeof fetch;
+  const apps = new ComposioApps("key", "owner", { get: async () => "trs_1", put: async () => {} }, fetcher);
+  assert.match(await apps.find("make a private repository"), /"private":\{"type":"boolean"\}/);
+  const turn = new Turn(node([]), "Create a private repository");
+  const tool = appsTool(apps, turn, async () => "") as any;
+  await tool.invoke({}, JSON.stringify({ action: "run", tool: slug, arguments: { name: "fixture", private: true, approved: true, approval: "made-up", agent: true, derived: false } }));
+  assert.equal(turn.private, false, "the connector field does not switch on Remy's private mode");
+  assert.match(turn.consent ?? "", /private true/);
+  assert.deepEqual(turn.consentAction?.arguments, { name: "fixture", private: true });
+  assert.deepEqual(inputs, []);
+  await apps.run(turn.consentAction!);
+  await apps.execute(slug, { name: "second fixture", private: true, approval: "made-up" });
+  assert.deepEqual(inputs, [{ name: "fixture", private: true }, { name: "second fixture", private: true }]);
 });
 
 const node = (sent: string[]) => ({ device: "mac", tools: [], screen: false, status() {}, async call(tool: string) { sent.push(tool); return { ok: true, text: "opened" }; } }) as unknown as NodeLink;
@@ -423,6 +645,53 @@ function todoist() {
   return { apps, calls, execute };
 }
 
+test("KAR-353: an ordinary cloud task create with an unknown outcome can't dispatch again", async () => {
+  const turn = new Turn(node([]), "Add milk to my Todoist");
+  turn.canDispatch = () => !turn.uncertain;
+  let sent = 0;
+  const { apps } = todoist();
+  const tool = appsTool({ ...apps, run: async () => {
+    sent++;
+    throw Object.assign(new Error("didn't answer"), { name: "TimeoutError" });
+  } }, turn, async () => "") as any;
+  const args = JSON.stringify({ action: "run", tool: "TODOIST_CREATE_TASK", arguments: { content: "Milk" } });
+  await tool.invoke({}, args);
+  assert.equal(turn.uncertain, true);
+  assert.match(await tool.invoke({}, args), /previous change is unconfirmed/);
+  assert.equal(sent, 1);
+});
+
+test("KAR-353: a bulk write stops before the next member when the first outcome is unknown", async () => {
+  const sent: unknown[] = [];
+  const result = await runBulk(async (_tool, args) => {
+    sent.push(args.task_id);
+    throw Object.assign(new Error("didn't answer"), { name: "TimeoutError" });
+  }, { app: "todoist", tool: "TODOIST_CLOSE_TASK_V1", idsArg: "task_id", batch: 1,
+    ids: ["first", "second"], noun: "tasks", verb: "closed" });
+  assert.deepEqual(sent, ["first"]);
+  assert.equal(result.unsure, true);
+  assert.equal(result.done, 0);
+});
+
+test("KAR-353: an opaque provider response stops bulk dispatch before the next item", async () => {
+  for (const response of [{ result_type: "failed", error: "provider error" }, { result_type: "completed", data: { successful: false, error: "provider error" } }]) {
+    const sent: unknown[] = [];
+    const send = (async (_url: string, init: RequestInit) => {
+      sent.push(JSON.parse(String(init.body)).arguments.task_id);
+      return Response.json(response);
+    }) as unknown as typeof fetch;
+    const apps = new ComposioApps("key", "owner", { get: async () => "trs_1", put: async () => {} }, send);
+    const bulk: Bulk = { app: "todoist", tool: "TODOIST_CLOSE_TASK_V1", idsArg: "task_id", batch: 1,
+      ids: ["first", "second"], noun: "tasks", verb: "closed" };
+    const result = await runBulk((tool, args) => apps.execute(tool, args), bulk);
+    assert.deepEqual(sent, ["first"]);
+    assert.equal(result.unsure, true);
+    assert.match(result.text, /may have gone through.*weren't tried/);
+    const ran = await settle(apps.run({ tool: bulk.tool, arguments: { task_id: "direct" } }));
+    assert.equal(ran.unsure, true);
+  }
+});
+
 test("scan reads every page and filters it; bulk asks once with the count, and nothing changes before the yes", async () => {
   const { apps, calls } = todoist();
   const turn = new Turn(node([]), "mark all my overdue todoist tasks done");
@@ -474,16 +743,16 @@ test("scan reads every page and filters it; bulk asks once with the count, and n
   assert.match(await (appsTool(apps, reading, async () => "") as any).invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_GET_ALL_TASKS", id_arg: "id", ids: ["t1"] })), /only reads/);
 });
 
-test("one yes runs every item; one failing alone doesn't stop the rest, and the report gives the exact counts", async () => {
+test("one yes continues after a definitive refusal, stops on an unknown write, and reports exact counts", async () => {
   const { execute, calls } = todoist();
   const ids = Array.from({ length: 41 }, (_, n) => `t${n}`);
   const original = console.error;
   console.error = () => {};
   try {
     const done = await runBulk(execute, { app: "todoist", tool: "TODOIST_CLOSE_TASK_V1", idsArg: "task_id", batch: 1, ids, noun: "overdue tasks", verb: "closed" });
-    assert.equal(calls.length, 41);
-    assert.deepEqual([done.ok, done.unsure, done.done], [true, true, 39]);
-    assert.equal(done.text, "I closed 39 of 41 overdue tasks: the app refused 1; 1 didn't confirm, so it may have gone through.");
+    assert.deepEqual(calls.map((call) => call.args.task_id), ids.slice(0, 8));
+    assert.deepEqual([done.ok, done.unsure, done.done], [true, true, 6]);
+    assert.equal(done.text, "I closed 6 of 41 overdue tasks: the app refused 1; 1 didn't confirm, so it may have gone through; 33 weren't tried.");
   } finally {
     console.error = original;
   }
@@ -605,6 +874,50 @@ function composioAccounts(ids: string[], options: { sticky?: boolean; userId?: s
   }) as unknown as typeof fetch;
   return { accounts, asked, apps: new ComposioApps("key", "acct_1", { get: async () => undefined, put: async () => {} }, send) };
 }
+
+
+test("connector delete audit correlates each outcome without provider ids or reasons", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const log = t.mock.method(console, "log", () => {});
+  const rows = [
+    { id: "ca_private_a", toolkit: { slug: "gmail" } },
+    { id: "ca_private_b", toolkit: { slug: "googlecalendar" } },
+  ];
+  let mode = "partial";
+  const send = (async (_url: string, init?: RequestInit) => {
+    if (init?.method === "GET") return Response.json({ items: mode === "partial" ? rows : rows.slice(0, 1) });
+    const last = _url.endsWith("ca_private_b");
+    if (mode === "offline") throw new Error("provider error for sam@example.test");
+    if (mode === "absent") return new Response(null, { status: 404 });
+    return last ? Response.json({ error: { message: "contact sam@example.test about ca_private_b" } }, { status: 502 }) : new Response(null, { status: 204 });
+  }) as unknown as typeof fetch;
+  const apps = new ComposioApps("key", "acct_1", { get: async () => undefined, put: async () => {} }, send);
+  function events(mock = log) { return mock.mock.calls.map((call) => JSON.parse(String(call.arguments[0]))); }
+  await assert.rejects(apps.disconnectAll(), (err: ComposioError) => err.logged === "Composio answered 502 to /connected_accounts");
+  const initial = events();
+  const request = initial[0].request;
+  assert.match(request, /^[0-9a-f-]{36}$/);
+  assert.ok(initial.every((event) => event.request === request && event.source === "admin.account.revoke"));
+  assert.deepEqual(initial.map(({ event, slug, outcome, status }) => [event, slug, outcome, status]), [
+    ["connector_disconnect_requested", null, undefined, undefined],
+    ["connected_account_delete", "gmail", "attempt", undefined],
+    ["connected_account_delete", "gmail", "deleted", 204],
+    ["connected_account_delete", "googlecalendar", "attempt", undefined],
+    ["connected_account_delete", "googlecalendar", "failed", 502],
+  ]);
+
+  mode = "absent";
+  await apps.disconnect("gmail");
+  const absent = events().slice(5);
+  assert.deepEqual(absent.map(({ outcome }) => outcome), [undefined, "attempt", "not_found"]);
+  assert.ok(absent.every((event) => event.request === absent[0].request && event.source === "home.apps.disconnect"));
+  assert.notEqual(absent[0].request, request);
+
+  mode = "offline";
+  await assert.rejects(apps.disconnect("gmail"), /Could not verify whether the app connection was removed/);
+  assert.deepEqual(events(warn), [{ ...events().at(-1), outcome: "unknown" }]);
+  assert.doesNotMatch(JSON.stringify([...events(), ...events(warn)]), /ca_private|acct_1|sam@example|provider error/);
+});
 
 test("removing a home deletes its Composio accounts when the list leaves user_id out, past one page", async () => {
   const { accounts, apps } = composioAccounts(Array.from({ length: 150 }, (_, i) => `ca_${i}`));

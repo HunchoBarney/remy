@@ -64,7 +64,7 @@ test("KAR-381: the next step is one of a few kinds with its own label, so the mo
     { kind: "save_note", label: "Save these to a note" });
   assert.equal(await next({ kind: "save_note", form: "", url: "" }, []), undefined, "nothing to save");
   assert.deepEqual(await errand(model({ facts: [fact], options: [], next: { kind: "fill_form", form: "renewal", url: RENEW } }, []) as any, "m", { title: "Renew" }, NOW, TZ),
-    { facts: [], options: [], checked_at: NOW }, "nothing sourced means nothing shown");
+    { facts: [], options: [], checked_at: NOW, verificationFailed: true }, "unverified claims are withheld and marked for retry");
   await assert.rejects(errand({ responses: { create: async () => ({ output_text: "not json", output: [] }) } } as any, "m", { title: "Call mom" }, NOW, TZ), /errand_unanswered/, "a reply not in the asked shape is no answer");
 
   assert.equal(taskRequest(false), "Help me with this task.");
@@ -116,9 +116,33 @@ test("KAR-381: a lookup cut short or not in the asked shape throws, so nothing i
   await assert.rejects(errand(reply({ status: "incomplete", output_text: JSON.stringify({ facts: [], options: [], next: none }), output: [] }) as any,
     "m", { title: "Renew passport" }, NOW, TZ), /errand_unanswered/, "even valid JSON is not an answer when the response is cut short");
   const asked = { last: undefined as any, responses: { create: async (body: any) => (asked.last = body, { status: "completed", output_text: JSON.stringify({ facts: [], options: [], next: none }), output: [] }) } };
-  assert.deepEqual((await errand(asked as any, "m", { title: "Call mom" }, NOW, TZ)).facts, [], "a task the web doesn't answer is still an answer");
+  assert.deepEqual(await errand(asked as any, "m", { title: "Call mom" }, NOW, TZ),
+    { facts: [], options: [], checked_at: NOW }, "a task that doesn't need research stays quiet");
   assert.equal(asked.last.max_output_tokens, 4000, "the whole output cap, since reasoning counts against it");
 });
+
+test("KAR-381: a passport renewal needs the exact page in the lookup, even when an older address redirects", async () => {
+  const previous = "https://travel.state.gov/content/travel/en/passports/have-passport/renew.html";
+  const returned = "https://travel.state.gov/en/passports/renew-replace/mail.html";
+  const task = { title: "Renew my U.S. passport" };
+  const facts = (url: string) => [
+    { label: "Fee", text: "Include the renewal fee.", url },
+    { label: "What you need", text: "Include your most recent passport.", url },
+    { label: "Where", text: "Mail the renewal application.", url },
+  ];
+  const stale = model({ facts: facts(previous), options: [], next: none }, [returned]);
+  assert.deepEqual((await errand(stale as any, "m", task, NOW, TZ)).facts, []);
+  assert.match(stale.last.instructions, /copy the exact HTTPS URL/);
+  assert.match(stale.last.instructions, /If you still can't get the exact supporting URL from this lookup, omit the item/);
+  const exact = model({ facts: facts(returned), options: [], next: none }, [returned]);
+  const found = await errand(exact as any, "m", task, NOW, TZ);
+  assert.deepEqual(found.facts.map((fact) => fact.source.url), [returned, returned, returned]);
+  for (const url of [returned + "?edition=another", returned + "/", "https://other.travel.state.gov/en/passports/renew-replace/mail.html"]) {
+    const different = model({ facts: facts(url), options: [], next: none }, [returned]);
+    assert.deepEqual((await errand(different as any, "m", task, NOW, TZ)).facts, []);
+  }
+});
+
 test("KAR-381: lookup logs contain counts but no task, search, URL or provider error text", async (t) => {
   const log = t.mock.method(console, "log", () => {});
   const marker = "private-account-123";

@@ -4,6 +4,13 @@ import XCTest
 
 @MainActor
 final class DeviceLinksTests: XCTestCase {
+    private func isolatedDefaults() throws -> UserDefaults {
+        let suite = "remy.device-links.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        return defaults
+    }
+
     private func links(answer: (([String: Any]) -> [String: Any]?)? = nil) -> (DeviceLinks, () -> [[String: Any]]) {
         let links = DeviceLinks()
         var sent: [[String: Any]] = []
@@ -325,17 +332,24 @@ final class DeviceLinksTests: XCTestCase {
         XCTAssertEqual(sent.count, 1, "closing an empty prompt does not deny again")
     }
 
-    func testSuccessfulRedeemThatNeedsRelinkContinuesOnboarding() async {
-        let onboarding = Onboarding()
+    func testSuccessfulRedeemThatNeedsRelinkContinuesOnboarding() async throws {
+        let defaults = try isolatedDefaults()
+        defaults.set(true, forKey: "tv.enabled")
+        let onboarding = Onboarding(defaults: defaults)
+        XCTAssertTrue(onboarding.tvEnabled)
         onboarding.steps = [.signIn, .hello]
         onboarding.code = "REMY-7K2D-QX9P"
         await onboarding.redeem(using: { _ in .relink })
         XCTAssertEqual(onboarding.step, .hello)
+        XCTAssertEqual(defaults.string(forKey: Onboarding.stepKey), Onboarding.Step.hello.key)
         XCTAssertNil(onboarding.codeError)
     }
 
-    func testCancelDiscardsAnInFlightSuccessfulRedeem() async {
-        let onboarding = Onboarding()
+    func testCancelDiscardsAnInFlightSuccessfulRedeem() async throws {
+        let defaults = try isolatedDefaults()
+        defaults.set(false, forKey: "tv.enabled")
+        let onboarding = Onboarding(defaults: defaults)
+        XCTAssertFalse(onboarding.tvEnabled)
         onboarding.steps = [.signIn, .hello]
         onboarding.code = "K7Q-2XP"
         var codes: [String] = []
@@ -354,13 +368,15 @@ final class DeviceLinksTests: XCTestCase {
         reply?.resume(returning: .signedIn)
         await redeem.value
         XCTAssertEqual(onboarding.step, .signIn)
+        XCTAssertNil(defaults.object(forKey: Onboarding.stepKey))
         XCTAssertFalse(onboarding.waitingForAllow)
         XCTAssertFalse(onboarding.redeeming)
         XCTAssertNil(onboarding.codeError)
     }
 
-    func testAnExpiredRedeemDoesNotPollAgainOrAdvance() async {
-        let onboarding = Onboarding()
+    func testAnExpiredRedeemDoesNotPollAgainOrAdvance() async throws {
+        let defaults = try isolatedDefaults()
+        let onboarding = Onboarding(defaults: defaults)
         onboarding.steps = [.signIn, .hello]
         onboarding.code = "K7Q-2XP"
         var tries = 0
@@ -370,11 +386,12 @@ final class DeviceLinksTests: XCTestCase {
         }, pollEvery: .zero)
         XCTAssertEqual(tries, 1)
         XCTAssertEqual(onboarding.step, .signIn)
+        XCTAssertNil(defaults.object(forKey: Onboarding.stepKey))
         XCTAssertEqual(onboarding.codeError, Account.RedeemError.usedUp.message(link: true))
     }
 
-    func testFinalRedeemPicksUpAnAllowJustBeforeExpiry() async {
-        let onboarding = Onboarding(defaults: UserDefaults(suiteName: "remy.devices.final-redeem.\(UUID().uuidString)")!)
+    func testFinalRedeemPicksUpAnAllowJustBeforeExpiry() async throws {
+        let onboarding = Onboarding(defaults: try isolatedDefaults())
         onboarding.steps = [.signIn, .hello]
         onboarding.code = "K7Q-2XP"
         var tries = 0
@@ -387,8 +404,8 @@ final class DeviceLinksTests: XCTestCase {
         XCTAssertNil(onboarding.codeError)
     }
 
-    func testTheDevicesStepShowsOnlyWhenTheBrainCanLinkDevices() {
-        let onboarding = Onboarding(check: { _ in true }, prompts: { _ in false }, defaults: UserDefaults(suiteName: "remy.devices.gate.\(UUID().uuidString)")!)
+    func testTheDevicesStepShowsOnlyWhenTheBrainCanLinkDevices() throws {
+        let onboarding = Onboarding(check: { _ in true }, prompts: { _ in false }, defaults: try isolatedDefaults())
         onboarding.steps = [.apps, .devices, .hello]
         XCTAssertEqual(onboarding.shown, [.apps, .hello])
         onboarding.advance()

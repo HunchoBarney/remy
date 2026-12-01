@@ -20,6 +20,24 @@ enum LaneCommand: Equatable {
     case restoreMinimized
     case timer(seconds: Int)
 
+    var touchAction: String {
+        switch self {
+        case .scroll: "scroll"
+        case .keepScrolling: "keep_scrolling"
+        case .faster, .slower: "scroll_rate"
+        case .stopScrolling: "stop_scrolling"
+        case .back: "back"
+        case .sleep: "sleep"
+        case .media: "media"
+        case .system: "system"
+        case .desktop: "desktop"
+        case .open: "open_app"
+        case .window: "window"
+        case .restoreMinimized: "restore_window"
+        case .timer: "timer"
+        }
+    }
+
     /// The words these commands open with, for the Mac's transcriber.
     static let openers = openVerbs + windowVerbs.map(\.0) + ["scroll", "set a timer", "pause", "play", "skip", "volume", "mute", "desktop"]
 
@@ -61,8 +79,11 @@ enum LaneCommand: Equatable {
     }
 
     private static let openVerbs = ["open up", "open", "launch", "reopen", "bring up", "pull up", "switch to", "go back to", "go to"]
+    private static let remySections: Set<String> = ["home", "settings", "chat", "activity"]
     private static let restores = ["pull it back up", "bring it back up", "restore it", "unminimize it"]
     private static let windowVerbs = [("minimize", "minimize"), ("minimise", "minimize"), ("hide", "hide_app"), ("close", "close")]
+    /// The verbs that act on an app by name, longest first.
+    static let appVerbs = (openVerbs + windowVerbs.map(\.0)).sorted { $0.count > $1.count }
 
     /// How each command can begin, "*" for any word and "#" for a number.
     private static let beginnings: [[String]] = (Array(phrases.keys) + Array(whileScrolling.keys)
@@ -95,12 +116,14 @@ enum LaneCommand: Equatable {
 
     /// Lowercase words only, with the wake name and fillers gone.
     private static func normalized(_ said: String) -> String {
-        var text = " " + said.lowercased().replacingOccurrences(of: "[^a-z0-9' ]", with: " ", options: .regularExpression)
+        var text = " " + said.lowercased().replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "[^a-z0-9' ]", with: " ", options: .regularExpression)
             .split(separator: " ").joined(separator: " ") + " "
-        for filler in [" hey remy ", " remy ", " please ", " can you ", " could you ", " now ", " just ",
+        for filler in [" please ", " can you ", " could you ", " now ", " just ",
                        " okay ", " ok ", " alright ", " all right ", " so ", " mm ", " hmm ", " uh ", " um ", " for me "] {
             while text.contains(filler) { text = text.replacingOccurrences(of: filler, with: " ") }
         }
+        if text.hasPrefix(" hey remy ") { text.removeFirst(" hey remy".count) }
+        else if text.hasPrefix(" remy ") { text.removeFirst(" remy".count) }
         return text.split(separator: " ").joined(separator: " ")
     }
 
@@ -164,18 +187,23 @@ enum LaneCommand: Equatable {
     /// Spotify", "hide Mail", "close Safari", "make Safari full screen".
     private static func appCommand(_ parts: [String], app: (String) -> String?) -> LaneCommand? {
         let phrase = parts.joined(separator: " ")
-        func named(_ said: Substring) -> String? {
+        func named(_ said: Substring, remyViews: Bool = false) -> String? {
             var name = said.split(separator: " ").map(String.init)
-            if let first = name.first, ["my", "the"].contains(first) { name.removeFirst() }
+            let possessive = name.first == "my" || name.first == "your"
+            if possessive || name.first == "the" { name.removeFirst() }
             if name.last == "window" || name.last == "app" { name.removeLast() }
             let spoken = name.joined(separator: " ")
             guard !spoken.isEmpty, !["it", "this", "that", "them", "everything", "all"].contains(spoken) else { return nil }
-            return app(spoken)
+            if spoken == "remy" || spoken == "remy's"
+                || (name.count == 2 && ["remy", "remy's"].contains(name[0]) && remySections.contains(name[1]))
+                || (remyViews && remySections.contains(spoken) && (possessive || spoken != "home")) { return nil }
+            guard let found = app(spoken), found.caseInsensitiveCompare("Remy") != .orderedSame else { return nil }
+            return found
         }
         for verb in openVerbs where phrase.hasPrefix(verb + " ") {
             let said = phrase.dropFirst(verb.count + 1)
             if ["browser", "my browser", "the browser", "web browser"].contains(said) { return .open("browser") }
-            return named(said).map(LaneCommand.open)
+            return named(said, remyViews: verb == "open" || verb == "open up").map(LaneCommand.open)
         }
         for (verb, action) in windowVerbs where phrase.hasPrefix(verb + " ") {
             return named(phrase.dropFirst(verb.count + 1)).map { .window(action: action, app: $0) }

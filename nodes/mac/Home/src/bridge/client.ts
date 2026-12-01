@@ -5,6 +5,14 @@ import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAc
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 export const DRAFT_BATCH = 10
+const FEED_DETAIL_PREFIX = "feed-detail-"
+export const feedDetailTarget = (itemId: string) => FEED_DETAIL_PREFIX + itemId
+type UnavailableFeedDetail = { item: FeedItem; reason: "missing" | "outdated" | "disconnected" }
+const unavailableFeedDetailReasons = new Map<string, UnavailableFeedDetail["reason"]>([
+  ["That item has gone; refresh the feed.", "missing"],
+  ["That Gmail card is out of date. Refresh Inbox and choose an email again.", "outdated"],
+  ["That Gmail mailbox isn't connected. Refresh Inbox to see mail from connected accounts.", "disconnected"],
+])
 
 export interface RemyState {
   loaded: { history: boolean; memory: boolean; node: boolean; apps: boolean; feed: boolean; place: boolean; activity: boolean; tasks: boolean }
@@ -16,6 +24,7 @@ export interface RemyState {
   /** The newest code for adding a device, or why there isn't one. */
   deviceCode: { code: string; url: string; expires_at: number } | { error: DeviceLinkError } | null
   feed: FeedItem[]
+  unavailableFeedDetails: Record<string, UnavailableFeedDetail>
   partial: string[]
   place: Place | null
   weather: Weather | null
@@ -70,6 +79,7 @@ const initial: RemyState = {
   deviceStates: {},
   deviceCode: null,
   feed: [],
+  unavailableFeedDetails: {},
   partial: [],
   place: null,
   weather: null,
@@ -134,6 +144,7 @@ export class RemyClient {
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
+  private feedDetailPreviews = new Map<string, FeedItem>()
   private writes = new Map<string, (message?: Inbound) => void>()
   private sending = new Set<string>()
   private sentReplies = new Set<string>()
@@ -183,6 +194,15 @@ export class RemyClient {
   refreshFeed() {
     if (this.state.connection !== "online" || [...this.pending.values()].includes("load-feed")) return
     this.send({ type: "feed.get" }, "load-feed")
+  }
+
+  loadFeedDetail(itemId: string) {
+    const target = feedDetailTarget(itemId)
+    const item = this.state.feed.find((item) => item.id === itemId)
+    if (!item || item.thread || this.state.unavailableFeedDetails[itemId] || [...this.pending.values()].includes(target)) return
+    const id = FEED_DETAIL_PREFIX + nextId()
+    if (item.app === "gmail") this.feedDetailPreviews.set(id, item)
+    this.send({ type: "feed.detail", id, item: itemId }, target)
   }
 
   loadHistory() {
@@ -328,6 +348,7 @@ export class RemyClient {
       if (target !== "composer") {
         setTimeout(() => {
           this.billingPending.delete(id)
+          this.feedDetailPreviews.delete(id)
           if (!this.pending.delete(id)) return
           if (target === "open") return
           if (target.startsWith("task-complete-")) return void toast.error("Couldn't confirm the task change.")
@@ -604,8 +625,9 @@ export class RemyClient {
         if (this.state.features.includes("billing.test")) this.loadUsage()
         return
       case "feed.detail":
-        if (message.id) this.pending.delete(message.id)
-        if (!message.item) return
+        if (!message.id || !message.item || this.pending.get(message.id) !== feedDetailTarget(message.item.id)) return
+        this.pending.delete(message.id)
+        this.feedDetailPreviews.delete(message.id)
         return this.set({ feed: s.feed.map((f) => (f.id === message.item.id ? { ...f, ...message.item } : f)) })
       case "catchup": {
         if (message.id) this.pending.delete(message.id)
@@ -705,8 +727,18 @@ export class RemyClient {
         for (const failure of message.failed ?? []) {
           if (failure.maybe_sent && !this.sentReplies.has(failure.item)) this.unsureReplies.add(failure.item)
         }
+        const feed = this.feedWithReceipts(list(message.items, s.feed))
+        const unavailableFeedDetails = { ...s.unavailableFeedDetails }
+        if (Array.isArray(message.items)) {
+          for (const { id, at } of feed) {
+            const unavailable = unavailableFeedDetails[id]
+            if (unavailable?.reason === "outdated" && unavailable.item.at === at && s.feed.some((item) => item.id === id)) continue
+            delete unavailableFeedDetails[id]
+          }
+        }
         return this.set({
-          feed: this.feedWithReceipts(list(message.items, s.feed)),
+          feed,
+          unavailableFeedDetails,
           replyEdits,
           partial: list(message.partial, message.items ? [] : s.partial),
           loaded: { ...s.loaded, feed: s.loaded.feed || Array.isArray(message.items) },
@@ -729,13 +761,22 @@ export class RemyClient {
         return
       }
       case "error": {
+        if (message.id?.startsWith(FEED_DETAIL_PREFIX) && !this.pending.has(message.id)) return
         if (message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
         if (message.id?.startsWith("catalog-") && (message.id !== this.browsing || !this.pending.has(message.id))) return
         const target = this.pending.get(message.id) ?? "global"
+        const detailPreview = this.feedDetailPreviews.get(message.id)
         this.pending.delete(message.id)
         this.billingPending.delete(message.id)
+        this.feedDetailPreviews.delete(message.id)
         if (target === "open") return void toast.error(message.error || "Couldn't open that.")
         if (target.startsWith("task-complete-")) return void toast.error(message.error || "Couldn't change that task.")
+        const reason = detailPreview && unavailableFeedDetailReasons.get(message.error)
+        if (detailPreview && reason) {
+          const item = s.feed.find((item) => item.id === detailPreview.id) ?? detailPreview
+          this.set({ unavailableFeedDetails: { ...s.unavailableFeedDetails, [item.id]: { item, reason } } })
+          return this.refreshFeed()
+        }
         if (target.startsWith("task-help-")) {
           const { [target.slice("task-help-".length)]: _stale, ...errands } = this.state.errands
           this.set({ errands })

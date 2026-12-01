@@ -5,6 +5,8 @@ export const REQUEST_RECEIPTS_CAPABILITY = "request.receipts.v1";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const RETAIN = 24 * 60 * 60_000;
 const MAX_LIVE = 500;
+const MAX_LEGACY_UNKNOWN = 128;
+const LEGACY_ID = /^[\w-]{1,80}$/;
 
 export function validReceiptID(id: unknown): id is string {
   return typeof id === "string" && id.length === 36 && UUID.test(id);
@@ -48,6 +50,9 @@ export class RequestReceipts {
       PRIMARY KEY (install, id)
     )`);
     sql.exec("CREATE INDEX IF NOT EXISTS request_receipts_expiry ON request_receipts (expires)");
+    sql.exec(`CREATE TABLE IF NOT EXISTS request_legacy_unknown (
+      install TEXT NOT NULL, id TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY (install, id)
+    )`);
   }
 
   open(install: string): number {
@@ -70,6 +75,20 @@ export class RequestReceipts {
 
   has(install: string, id: string, now = Date.now()): boolean {
     return validInstall(install) && validReceiptID(id) && validTime(now) && !!this.find(install, id.toLowerCase(), now);
+  }
+
+  legacyUnknown(install: string, id: string, now = Date.now()): boolean {
+    return LEGACY_ID.test(id) && this.sql.exec("SELECT 1 FROM request_legacy_unknown WHERE install = ? AND id = ? AND expires > ?",
+      install, id.toLowerCase(), now).toArray().length > 0;
+  }
+
+  markLegacyUnknown(install: string, id: string, now = Date.now()): void {
+    if (!LEGACY_ID.test(id)) return;
+    this.sql.exec("DELETE FROM request_legacy_unknown WHERE expires <= ?", now);
+    this.sql.exec("INSERT OR REPLACE INTO request_legacy_unknown (install, id, expires) VALUES (?, ?, ?)", install, id.toLowerCase(), now + RETAIN);
+    this.sql.exec(`DELETE FROM request_legacy_unknown WHERE install = ? AND id IN (
+      SELECT id FROM request_legacy_unknown WHERE install = ? ORDER BY expires DESC, rowid DESC LIMIT -1 OFFSET ?
+    )`, install, install, MAX_LEGACY_UNKNOWN);
   }
 
   reserve(install: string, generation: number, id: string, now = Date.now()): ReceiptView {

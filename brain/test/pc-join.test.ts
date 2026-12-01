@@ -301,6 +301,20 @@ test("only the opted-in, registered issuer sees and approves a Windows join; the
   assert.equal(start.body.expires_at <= Date.now() + 600_000, true);
 });
 
+test("a stale PC join issuer socket cannot block the live issuer's acknowledgement", async () => {
+  const b = await fixture();
+  const mac = await b.node("a", "owner");
+  const pc = await b.node("b");
+  const stale = await connect(b, mac, true);
+  const live = await connect(b, mac, true);
+  const { join, fingerprint } = await pending(b, live, pc);
+  stale.send = () => { throw new Error("closed"); };
+
+  await b.tell(live, answer(join, fingerprint, "tap"));
+  assert.equal(stale.closed, true);
+  assert.deepEqual(live.sent.find((message) => message.id === "answer"), { type: "devices.join.cleared", id: "answer", join, outcome: "allowed" });
+});
+
 test("fresh proof, same token and same key are required on every PC join route", async () => {
   const b = await fixture();
   const mac = await b.node("a", "owner");

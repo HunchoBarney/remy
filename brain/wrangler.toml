@@ -86,3 +86,4 @@ BETA_HOME_DAILY_CENTS = "200"
 BETA_DAILY_CENTS = "2500"
 # Where the browser lands after connecting an app (/v1/apps/connected), so the Home window updates.
 BRAIN_URL = "https://remy-brain.gokayakusa.workers.dev"
+# Outlook mail is off. No broker is bound. See README.md ("Outlook mail grant") for the pre-provisioning requirements.

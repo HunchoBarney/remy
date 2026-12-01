@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { screenlessNote, screenPane, screenTrouble, steering, stuckNote } from "../src/agent.ts";
+import { MAC_UNCONFIRMED } from "../src/done.ts";
 import { failedReply, transient } from "../src/keys.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -123,7 +124,7 @@ test("KAR-320: a click that misses, or an app another run holds, isn't a broken 
       (_tool, args) => (args.action?.type === "screenshot" ? { ok: true, image: SHOT } : failed), skipBusyWait);
     assert.equal(bodies.length, 2, "no fallback run");
     assert.equal(screenOffered(bodies[1]), true);
-    assert.deepEqual([reply.text, reply.state], ["I couldn't click it.", "done"]);
+    assert.deepEqual([reply.text, reply.state], [MAC_UNCONFIRMED, "error"]);
   }
 });
 
@@ -141,10 +142,10 @@ for (const mode of ["valid", "action failed", "screenshot missing"]) {
     let captures = 0;
     const { reply, bodies, calls } = await request("click the button in the window", (n, body) => {
       if (body.input.some((item: any) => item.type === "computer_call_output" && !URL.canParse(item.output.image_url))) return 400;
-      return [ax, look, batch][n - 1] ?? said(mode === "screenshot missing" && n === 5 ? "I couldn't use the screen just now. Try again in a moment." : "I couldn't confirm it.");
+      return [ax, look, batch][n - 1] ?? said("I couldn't confirm it.");
     }, (tool, args) => {
       if (tool === "click" || (args.action?.type === "click" && mode === "action failed")) {
-        return { ok: false, error: "Cua could not complete click. Inspect the target before retrying." };
+        return { ok: false, error: "Nothing to click at that point." };
       }
       if (args.action?.type === "screenshot") {
         return ++captures > 1 && mode === "screenshot missing"
@@ -175,12 +176,8 @@ for (const mode of ["valid", "action failed", "screenshot missing"]) {
       "click", "screenshot", "move", "scroll", "click",
       ...(mode === "action failed" ? [] : mode === "screenshot missing" ? ["screenshot", "screenshot"] : ["screenshot"]),
     ]);
-    assert.equal(reply.state, "done");
-    assert.equal(bodies.length, mode === "screenshot missing" ? 5 : 4);
-    if (mode === "screenshot missing") {
-      assert.equal(screenOffered(bodies[4]), false);
-      assert.ok(bodies[4].input.every((item: any) => !/^(computer|function)_call/.test(item.type)));
-    }
+    assert.deepEqual([reply.text, reply.state], [MAC_UNCONFIRMED, "error"]);
+    assert.equal(bodies.length, 4, "a failed screenshot cannot restart the request after a write");
   });
 }
 

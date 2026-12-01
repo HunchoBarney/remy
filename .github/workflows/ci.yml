@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       source-pins:
-        description: Also verify the pinned cua-driver source build
+        description: Verify the pinned cua-driver source build instead of running Swift QA
         type: boolean
         default: false
 
@@ -24,8 +24,8 @@ env:
 jobs:
   changes:
     name: changes
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, remy-pc]
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -35,6 +35,7 @@ jobs:
       brain: ${{ steps.filter.outputs.brain }}
       admin: ${{ steps.filter.outputs.admin }}
       home: ${{ steps.filter.outputs.home }}
+      swift: ${{ steps.filter.outputs.swift }}
       jarvis-keys: ${{ steps.filter.outputs.jarvis-keys }}
       release-version: ${{ steps.filter.outputs.release-version }}
       windows: ${{ steps.filter.outputs.windows }}
@@ -53,6 +54,7 @@ jobs:
               - '**/*{[Tt]est,[Ss]pec,e2e}*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,py}'
               - '**/conftest.py'
               - 'scripts/ci/*test-isolation*'
+              - 'scripts/ci/install-guard-python.ps1'
               - 'scripts/ci/fixtures/test-isolation/**'
               - '.github/workflows/ci.yml'
             brain:
@@ -63,6 +65,17 @@ jobs:
               - '.github/workflows/ci.yml'
             home:
               - 'nodes/mac/Home/**'
+              - '.github/workflows/ci.yml'
+            swift:
+              - 'nodes/mac/Sources/**'
+              - 'nodes/mac/Tests/**'
+              - 'nodes/mac/Resources/**'
+              - 'nodes/mac/ThirdParty/**'
+              - 'nodes/mac/Package.swift'
+              - 'nodes/mac/Package.resolved'
+              - 'nodes/mac/Info.plist'
+              - 'nodes/mac/Makefile'
+              - 'nodes/mac/scripts/tree-sha256.sh'
               - '.github/workflows/ci.yml'
             jarvis-keys:
               - 'jarvis-keys/**'
@@ -79,24 +92,31 @@ jobs:
               - 'nodes/windows/packaging/build.ps1'
               - 'nodes/windows/tests/test_release_build.py'
               - 'scripts/ci/*release-version.py'
+              - 'scripts/ci/install-guard-python.ps1'
               - '.github/workflows/ci.yml'
 
   release-version:
     name: release-version
     needs: changes
     if: needs.changes.outputs.release-version == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, remy-pc]
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     defaults:
       run:
-        shell: powershell
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - run: py -3.13 -I -B scripts/ci/test-release-version.py -v
-      - run: py -3.13 -I -B scripts/ci/check-release-version.py pr "$env:PR_BASE"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+        env:
+          AGENT_TOOLSDIRECTORY: ${{ runner.temp }}/guard-tool-cache
+      - run: python -I -B scripts/ci/test-release-version.py -v
+      - run: python -I -B scripts/ci/check-release-version.py pr "$PR_BASE"
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
 
@@ -104,11 +124,11 @@ jobs:
     name: brain
     needs: changes
     if: needs.changes.outputs.brain == 'true'
-    runs-on: [self-hosted, remy-pc]
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
       run:
-        shell: powershell
+        shell: bash
         working-directory: brain
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -117,20 +137,22 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - run: corepack enable
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm test
+          package-manager-cache: false
+      - run: |
+          printf 'COREPACK_HOME=%s/corepack\nnpm_config_store_dir=%s/pnpm-store\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - run: corepack pnpm install --frozen-lockfile
+      - run: corepack pnpm typecheck
+      - run: corepack pnpm test
 
   admin:
     name: admin
     needs: changes
     if: needs.changes.outputs.admin == 'true'
-    runs-on: [self-hosted, remy-pc]
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
       run:
-        shell: powershell
+        shell: bash
         working-directory: admin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -139,6 +161,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+          package-manager-cache: false
+      - run: printf 'npm_config_cache=%s/npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm run build
       - run: npm test
@@ -147,11 +171,11 @@ jobs:
     name: home
     needs: changes
     if: needs.changes.outputs.home == 'true'
-    runs-on: [self-hosted, remy-pc]
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
       run:
-        shell: powershell
+        shell: bash
         working-directory: nodes/mac/Home
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -160,6 +184,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+          package-manager-cache: false
+      - run: printf 'npm_config_cache=%s/npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm run build
       - run: npx vitest run
@@ -168,13 +194,13 @@ jobs:
     name: jarvis-keys
     needs: changes
     if: needs.changes.outputs.jarvis-keys == 'true'
-    runs-on: [self-hosted, remy-pc]
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
     defaults:
       run:
-        shell: powershell
+        shell: bash
         working-directory: jarvis-keys
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -183,6 +209,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+          package-manager-cache: false
+      - run: |
+          printf 'COREPACK_HOME=%s/corepack\nnpm_config_store_dir=%s/pnpm-store\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Install
         run: corepack pnpm install --frozen-lockfile
       - name: Typecheck
@@ -193,8 +222,12 @@ jobs:
   windows:
     name: windows
     needs: changes
-    if: ${{ needs.changes.outputs.windows == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: [self-hosted, remy-pc, remy-ci]
+    if: >-
+      needs.changes.outputs.windows == 'true' && (
+        (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+      )
+    runs-on: windows-2025
     timeout-minutes: 20
     permissions:
       contents: read
@@ -209,17 +242,25 @@ jobs:
       REMY_TPM_TESTS: '0'
       UV_NO_CACHE: '1'
     steps:
-      - name: Verify the runner account
-        working-directory: .
-        run: |
-          if ([Security.Principal.WindowsIdentity]::GetCurrent().Name -ne "$env:COMPUTERNAME\remy-ci") {
-            throw 'Windows tests require the dedicated remy-ci service account.'
-          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check Windows speech fixture prerequisites
+        run: |
+          Add-Type -AssemblyName System.Speech
+          $speech = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          try {
+            $speech.SetOutputToNull()
+            $voices = $speech.GetInstalledVoices() | Where-Object Enabled | ForEach-Object { $_.VoiceInfo.Name }
+            foreach ($required in 'Microsoft David Desktop', 'Microsoft Zira Desktop') {
+              if ($voices -notcontains $required) { throw "The Windows test image is missing the required speech fixture voice: $required." }
+            }
+          } finally {
+            $speech.Dispose()
+          }
       - name: Install pinned uv
         run: |
+          $ProgressPreference = 'SilentlyContinue'
           $zip = Join-Path $env:RUNNER_TEMP 'uv-0.12.9.zip'
           $dest = Join-Path $env:RUNNER_TEMP 'uv-0.12.9'
           Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/astral-sh/uv/releases/download/0.12.9/uv-x86_64-pc-windows-msvc.zip' -OutFile $zip
@@ -230,14 +271,20 @@ jobs:
           $bin = (Get-ChildItem -Path $dest -Recurse -Filter 'uv.exe' | Select-Object -First 1).DirectoryName
           if (-not $bin) { throw 'The verified archive did not contain uv.exe.' }
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin -Encoding utf8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Value @(
+            "UV_PYTHON_INSTALL_DIR=$(Join-Path $env:RUNNER_TEMP 'remy-windows-python')",
+            "UV_PROJECT_ENVIRONMENT=$(Join-Path $env:RUNNER_TEMP 'remy-windows-venv')"
+          )
       - name: Install locked dependencies
-        run: uv sync --locked --python 3.12 --managed-python
+        run: uv sync --locked --python 3.12.13 --managed-python
       - name: Run isolated Windows tests
         run: |
           $sandbox = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "remy-windows-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT")
           try {
             $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path (Join-Path $sandbox.FullName 'local')).FullName
             $env:APPDATA = (New-Item -ItemType Directory -Path (Join-Path $sandbox.FullName 'roaming')).FullName
+            $env:TEMP = (New-Item -ItemType Directory -Path (Join-Path $sandbox.FullName 'temp')).FullName
+            $env:TMP = $env:TEMP
             $env:REMY_VOSK_MODEL = Join-Path $sandbox.FullName 'vosk'
             $env:REMY_TEST_VOSK_MODEL = $env:REMY_VOSK_MODEL
             uv run --locked --offline python -m remy_windows voice-fetch
@@ -250,7 +297,12 @@ jobs:
 
   swift:
     name: swift
-    if: github.event_name == 'workflow_dispatch'
+    needs: changes
+    if: >-
+      !cancelled() && (
+        (github.event_name == 'workflow_dispatch' && !inputs.source-pins) ||
+        (needs.changes.result == 'success' && needs.changes.outputs.swift == 'true')
+      )
     runs-on: macos-26
     timeout-minutes: 45
     defaults:
@@ -258,29 +310,33 @@ jobs:
         working-directory: nodes/mac
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: nodes/mac/build/vendor
-          key: mac-vendor-${{ hashFiles('nodes/mac/ThirdParty/**', 'nodes/mac/Makefile') }}
+          persist-credentials: false
       - run: swift --version
       - run: make vendor
-      - run: swift test
+      - run: swift test --force-resolved-versions
 
   test-isolation:
     name: test-isolation
     needs: changes
     if: needs.changes.outputs.test-isolation == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: [self-hosted, remy-pc]
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     defaults:
       run:
-        shell: powershell
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: py -3.13 -I -B scripts/ci/test-test-isolation.py -v
-      - run: py -3.13 -I -B scripts/ci/check-test-isolation.py
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+        env:
+          AGENT_TOOLSDIRECTORY: ${{ runner.temp }}/guard-tool-cache
+      - run: python -I -B scripts/ci/test-test-isolation.py -v
+      - run: python -I -B scripts/ci/check-test-isolation.py
 
   source-pins:
     name: source-pins

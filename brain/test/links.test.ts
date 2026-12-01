@@ -554,6 +554,25 @@ test("devices.link mints a code with its page and app link; the minting device a
   assert.deepEqual(last(pc, "devices.join.cleared"), { type: "devices.join.cleared", id: "a2", join: "j1", outcome: "expired" }, "nothing to decide for another device");
 });
 
+test("a stale device socket cannot block a new hello or acknowledgement of an accepted join", async () => {
+  const { instance, tell, connect, settled } = home();
+  const mac = await connect(MAC, { kind: "mac", name: "Mac" });
+  const stale = await connect(MAC, { kind: "mac", name: "Mac" });
+  stale.send = () => { throw new Error("closed"); };
+  const pc = await connect(PC, { kind: "windows", name: "PC" });
+  assert.ok(last(pc, "ready"), "the new device gets ready even if an activity recipient closed");
+  assert.deepEqual(stale.closed, [1011]);
+
+  const staleAgain = await connect(MAC, { kind: "mac", name: "Mac" });
+  const ask: JoinAsk = { link: "j1", by: MAC, home: "owner", install: "c".repeat(64), kind: "ios", name: "Sam's iPhone", fingerprint: "ABCD-EFGH-JKLM-NPQR", expires: 2_000 };
+  await instance.joinAsk(ask);
+  staleAgain.send = () => { throw new Error("closed"); };
+  await tell(mac, { type: "devices.join.answer", id: "a1", join: ask.link, fingerprint: ask.fingerprint, allow: true });
+  await settled();
+  assert.deepEqual(last(mac, "devices.join.cleared"), { type: "devices.join.cleared", id: "a1", join: "j1", outcome: "allowed" });
+  assert.ok(pc.sent.some((message) => message.type === "activity" && /added to your home/.test(JSON.stringify(message))));
+});
+
 test("device.remove takes another device out and closes it, and its push registration goes; a device can't remove itself", async () => {
   const { tell, connect, calls, stored } = home();
   stored.set(`push:${PC}`, { token: "t", env: "sandbox" });

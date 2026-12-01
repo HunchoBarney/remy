@@ -6,6 +6,7 @@ import { TextShimmer } from "@/components/ui/text-shimmer"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { CalEvent, Errand, FeedItem, Suggestion, Task, TaskRef } from "@/bridge/types"
 import { isNative } from "@/bridge/native"
+import { feedDetailTarget } from "@/bridge/client"
 import { clock as timeOf, dayLabel, taskDeadline, until } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { href } from "@/lib/calendar-adapt"
@@ -33,6 +34,11 @@ export const suggestionKinds = {
 } as const
 
 const taskApps: Record<string, string> = { mac: "Reminders", remy: "Remy", linear: "Linear", todoist: "Todoist", asana: "Asana", notion: "Notion", googletasks: "Google Tasks", microsoft_todo: "Microsoft To Do", ticktick: "TickTick" }
+const unavailableFeedCopy = {
+  missing: "This email is no longer available",
+  outdated: "This Gmail card is out of date",
+  disconnected: "This Gmail mailbox is no longer connected",
+}
 const close = () => openDetail(null)
 const onOpenChange = (o: boolean) => !o && close()
 type CardProps = { container: HTMLElement | null; open: boolean }
@@ -78,19 +84,21 @@ function EventFacts({ e, compact }: { e: CalEvent; compact?: boolean }) {
 function Thread({ item, container, open, caret }: { item: FeedItem; caret?: number } & CardProps) {
   const client = useClient()
   const detail = useDetail()
-  const { apps, errors, features, writing, replyEdits } = useRemyState()
+  const { apps, errors, features, writing, replyEdits, unavailableFeedDetails } = useRemyState()
   const app = apps.find((a) => a.slug === item.app)
   const replyable = item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised"
   const replyExpected = item.reply_expected !== false
   const text = replyEdits[item.id] ?? (replyExpected ? item.draft : undefined) ?? ""
   const target = `feed-${item.id}`
   const draftTarget = `draft-${item.id}`
+  const detailError = errors[feedDetailTarget(item.id)]
+  const unavailable = unavailableFeedDetails[item.id]?.reason
+  const canLoadDetail = features.includes("feed.detail")
   const sending = writing[target]
   const drafting = replyExpected && writing[draftTarget]
   useEffect(() => {
-    if (open && features.includes("feed.detail") && !item.thread) client.send({ type: "feed.detail", item: item.id })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open])
+    if (open && canLoadDetail && !unavailable) client.loadFeedDetail(item.id)
+  }, [client, open, canLoadDetail, unavailable, item.id])
   const act = async (action: "done" | "snooze" | "mute" | "rsvp", extra: { until?: number; answer?: "yes" | "no" | "maybe" } = {}) => {
     const result = await client.write({ type: "feed.act", item: item.id, action, ...extra }, target, "feed")
     if (result) closeDetail(detail)
@@ -114,7 +122,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
       eyebrow={<><AppLogo src={app?.logo ?? logoOf(item.app)} name={name} className="size-4" /><span className="truncate">{name}{item.from?.handle ? ` · ${item.from.handle}` : ""}</span>{item.due_at && <><span className="text-faint">·</span><span className="shrink-0 text-coral tabular">due {dayLabel(item.due_at, clock())}</span></>}</>}
       title={item.title}
       info={item.why}
-      footer={
+      footer={!unavailable && (
         <>
           {replyable && item.maybe_sent ? (
             <>
@@ -141,7 +149,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
             )}
           </More>
         </>
-      }
+      )}
       aside={
         (item.files?.length || item.history?.length || item.from) && (
           <>
@@ -160,6 +168,10 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
         )
       }
     >
+      <InlineError
+        message={unavailable ? unavailableFeedCopy[unavailable] : detailError ? (item.app === "gmail" ? "Gmail couldn’t load this email" : "Couldn’t load these details") : undefined}
+        onRetry={!unavailable && canLoadDetail && detailError ? () => client.loadFeedDetail(item.id) : undefined}
+      />
       <Conversation messages={messages} />
       {replyable && (
         <div className="relative mt-5">
@@ -168,7 +180,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
           ) : (
             <DraftBox draft={{ app: item.app, to: item.from ? [item.from] : [], text }} text={text} onText={(next) => client.setReplyDraft(item.id, next)} maybeSent={item.maybe_sent} placeholder="Reply" caret={caret} />
           )}
-          {replyExpected && !drafting && !item.draft && replyEdits[item.id] === undefined && !item.maybe_sent && (
+          {!unavailable && replyExpected && !drafting && !item.draft && replyEdits[item.id] === undefined && !item.maybe_sent && (
             <Button size="xs" variant="ghost" className="absolute top-1.5 right-1.5 rounded-full text-muted-foreground" disabled={sending} onClick={draft}>
               <PenLine /> Draft
             </Button>
@@ -487,7 +499,7 @@ function TvCard({ container, open }: CardProps) {
 
 export function DetailHost({ container, go }: { container: HTMLElement | null; go: (view: View) => void }) {
   const current = useDetail()
-  const { feed, suggestions, tasks } = useRemyState()
+  const { feed, suggestions, tasks, unavailableFeedDetails } = useRemyState()
   const [last, setLast] = useState(current)
   useEffect(() => { if (current) setLast(current) }, [current])
   const detail = current ?? last
@@ -495,7 +507,7 @@ export function DetailHost({ container, go }: { container: HTMLElement | null; g
   if (!detail) return null
   if (detail.kind === "tv") return <TvCard container={container} open={open} />
   if (detail.kind === "feed") {
-    const item = feed.find((f) => f.id === detail.id)
+    const item = feed.find((f) => f.id === detail.id) ?? unavailableFeedDetails[detail.id]?.item
     return item ? <Thread key={item.id} item={item} container={container} open={open} caret={detail.caret} /> : null
   }
   if (detail.kind === "suggestion") {

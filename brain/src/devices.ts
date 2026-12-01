@@ -24,6 +24,17 @@ export const TOOL_NAME = /^[A-Za-z0-9_-]{1,48}$/;
 /** The largest input schema another device may give one tool, as JSON. */
 export const DEVICE_SCHEMA_CHARS = 4_000;
 
+const READS = new Set([
+  "list_apps", "list_windows", "get_window_state", "screenshot", "list_shortcuts",
+  "messages_read", "mail_inbox", "mail_search", "mail_read", "calendar_events", "reminders", "timers",
+  "clipboard_read", "now_playing", "phone_read", "tv_status", "tv_look",
+]);
+
+export function nodeRead(tool: string, args: Record<string, unknown>): boolean {
+  if (tool === "computer") return (args.action as { type?: string } | undefined)?.type === "screenshot";
+  return (tool === "system" && args.action === "status") || READS.has(tool);
+}
+
 /** The tools each kind may offer the agent when it isn't the requester's device; a kind with none offers nothing yet. */
 const ALLOWED: Record<Kind, Set<string>> = {
   mac: new Set(["computer", "open_app", "open_url", "media", "list_windows", "get_window_state", "click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu"]),

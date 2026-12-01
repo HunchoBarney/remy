@@ -12,7 +12,109 @@ registerHooks({
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
     : next(specifier, context),
 });
-const { Home } = await import("../src/index.ts");
+const { default: worker, Home } = await import("../src/index.ts");
+test("a device push drops stale sockets without skipping a healthy device", async (t) => {
+  const sent: Record<string, unknown[]> = { closed: [], rejected: [], live: [] };
+  const closes: number[] = [];
+  const socket = (conn: string) => ({
+    readyState: 1,
+    deserializeAttachment: () => ({ conn, home: "owner", node: conn, kind: "mac" }),
+    close: (code: number) => { closes.push(code); },
+    send(message: string) {
+      if (this.readyState >= 2 || conn === "rejected") throw new TypeError("Can't call WebSocket send() after close().");
+      sent[conn].push(JSON.parse(message));
+    },
+  });
+  const closed = socket("closed"), rejected = socket("rejected"), live = socket("live");
+  const pushes: Promise<unknown>[] = [];
+  const ctx = { storage: { sql: memorySql(), get: async () => { closed.readyState = 3; return undefined; } }, getWebSockets: () => [closed, rejected, live], waitUntil: (p: Promise<unknown>) => pushes.push(p) };
+  const directory = { homeInstalls: async () => Object.keys(sent).map((install) => ({ install, at: 1, kind: "mac" })) };
+  const home = new Home(ctx as never, { DIRECTORY: { idFromName: () => "directory", get: () => directory } } as never) as any;
+  const dropped: unknown[] = [];
+  home.dropped = (ws: unknown) => { dropped.push(ws); if (ws === rejected) throw new Error("fixture cleanup failure"); };
+  const warnings = t.mock.method(console, "warn", () => {});
+  const logs = t.mock.method(console, "log", () => {});
+
+  await home.pushDevices();
+  while (pushes.length) await Promise.all(pushes.splice(0));
+  assert.deepEqual(sent.closed, []);
+  assert.deepEqual(sent.rejected, []);
+  assert.deepEqual(sent.live.at(-1), { type: "devices", devices: [
+    { id: "closed", kind: "mac", name: "Mac", linked_at: 1, online: false },
+    { id: "rejected", kind: "mac", name: "Mac", linked_at: 1, online: false },
+    { id: "live", kind: "mac", name: "Mac", linked_at: 1, online: true, this: true },
+  ] });
+  await home.webSocketClose(rejected, 1011, "fixture reason that must not be logged", true);
+  assert.deepEqual(dropped, [closed, rejected]);
+  assert.deepEqual(closes, [1011]);
+  assert.deepEqual(warnings.mock.calls.map(({ arguments: [message] }) => JSON.parse(message)).filter((event) => event.event === "socket_push_pruned")
+    .map(({ close_code }) => close_code), [null, 1011]);
+  assert.ok(logs.mock.calls.some(({ arguments: [message] }) => {
+    const event = JSON.parse(message);
+    return event.event === "socket_closed" && event.code === 1011 && !("reason" in event);
+  }));
+});
+
+test("pruning a dead socket ends all its screen sessions and notifies the live peer", async () => {
+  const dead = { readyState: 1, deserializeAttachment: () => ({ conn: "dead", kind: "mac" }), send() { throw new Error("closed"); }, close() {} };
+  const frames: unknown[] = [];
+  const live = { readyState: 1, deserializeAttachment: () => ({ conn: "live", kind: "ios" }), send: (frame: string) => frames.push(JSON.parse(frame)) };
+  const stalePeer = { readyState: 1, deserializeAttachment: () => ({ conn: "stale", kind: "mac" }), send() { throw new Error("closed"); } };
+  const ctx = { storage: { sql: memorySql(), get: async () => undefined }, getWebSockets: () => [dead, stalePeer, live], waitUntil() {} };
+  const home = new Home(ctx as never, {} as never) as any;
+  const releases: string[] = [];
+  home.screenReleasing = (id: string) => releases.push(id);
+  for (const id of ["one", "two"]) home.screenSessions.set(id, { id, source: { conn: "dead" }, viewer: { conn: "live" }, timers: [], started: Date.now(), turn: [] });
+
+  assert.equal(home.pushToSocket(dead, "{}"), false);
+  await home.webSocketClose(dead as never);
+  assert.equal(home.screenSessions.size, 0);
+  assert.deepEqual(releases, ["one", "two"]);
+  assert.deepEqual(frames, ["one", "two"].map((session) => ({ type: "screen.ended", session, reason: "disconnected" })));
+});
+
+test("the app sign-in callback returns its page and updates healthy sockets when one closes", async (t) => {
+  const listed = [{ slug: "gmail", name: "Gmail", status: "connected" }];
+  const sent: unknown[] = [];
+  const attachment = { home: "owner", kind: "mac" };
+  const dead = { readyState: 1, deserializeAttachment: () => ({ ...attachment, conn: "old" }), send() { throw new TypeError("Can't call WebSocket send() after close()."); } };
+  const live = { readyState: 1, deserializeAttachment: () => ({ ...attachment, conn: "new" }), send: (message: string) => sent.push(JSON.parse(message)) };
+  const ctx = { storage: { sql: memorySql(), get: async () => "fixture-key" }, getWebSockets: () => [dead, live], waitUntil() {} };
+  const home = new Home(ctx as never, {} as never) as any;
+  const requestToResume = { slug: "gmail", conn: "new", request: "Check the inbox", at: Date.now(), offer: undefined as string | undefined };
+  home.resumes.set("new:gmail", requestToResume);
+  let refreshes = 0;
+  home.apps = async () => ({ list: async () => {
+    dead.readyState = 3;
+    if (++refreshes > 1) throw new Error("fixture refresh budget exhausted");
+    return listed;
+  } });
+  const logs = t.mock.method(console, "log", () => {});
+  t.mock.method(console, "warn", () => {});
+  const request = new Request("https://brain.test/v1/apps/connected?home=owner&key=fixture-key");
+  const response = await worker.fetch(request, { HOME: { idFromName: () => "owner", get: () => home } } as never);
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /close this tab/i);
+  assert.ok(requestToResume.offer);
+  assert.deepEqual(sent, [
+    { type: "apps", apps: listed },
+    { type: "resume", offer: requestToResume.offer, app: "gmail", name: "Gmail", request: "Check the inbox", expires_at: requestToResume.at + 15 * 60_000 },
+  ]);
+  assert.equal(refreshes, 1);
+  const invalid = await worker.fetch(new Request("https://brain.test/v1/apps/connected?home=owner&key=wrong"), {
+    HOME: { idFromName: () => "owner", get: () => home },
+  } as never);
+  assert.equal(invalid.status, 200);
+  assert.equal(refreshes, 1, "a mismatched key cannot refresh or fan out app status");
+  assert.ok(logs.mock.calls.some(({ arguments: [message] }) => JSON.parse(message).event === "apps_connected"));
+
+  const unavailable = await worker.fetch(request, { HOME: { idFromName: () => "owner", get: () => ({
+    appsConnected: async () => { throw new Error("fixture callback unavailable"); },
+  }) } } as never);
+  assert.equal(unavailable.status, 200);
+  assert.match(await unavailable.text(), /close this tab/i);
+});
+
 
 test("a hello bigger than a WebSocket attachment keeps its tools and readies the node", async () => {
   const stored = new Map<string, unknown>();
@@ -42,7 +144,7 @@ test("a hello bigger than a WebSocket attachment keeps its tools and readies the
   const home = new Home(ctx as never, {} as never);
   await home.webSocketMessage(ws as never, JSON.stringify({ type: "hello", device: "mac", tools, time_zone: "America/Los_Angeles", screen: true }));
 
-  assert.deepEqual(sent, [JSON.stringify({ type: "ready" }), JSON.stringify({ type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "eyes", "eyes.buttons", "tv"] }), JSON.stringify({ type: "quick", items: [] })]);
+  assert.deepEqual(sent, [JSON.stringify({ type: "ready", reads_unsure: true }), JSON.stringify({ type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "eyes", "eyes.buttons", "tv"] }), JSON.stringify({ type: "quick", items: [] })]);
   const link = await (home as unknown as { link(ws: unknown, id: string, started: number): Promise<{ device: string; tools: unknown[]; screen: boolean; close(): void }> }).link(ws, "r1", Date.now());
   link.close();
   assert.equal(link.device, "mac");

@@ -51,9 +51,10 @@ final class Voice {
 
     /// `aside`: what was said in the room before the request, background for it only (`Addressed`).
     var onRequest: ((_ id: String, _ text: String, _ aside: String, _ trust: SpeechTrust) -> Void)?
-    var onSettledRequest: ((_ id: String, _ text: String?, _ quiet: Bool) -> Void)?
     var onState: ((RemyState) -> Void)?
     var onConfirmedWake: (() -> Void)?
+    var onLiveListening: ((Bool) -> Void)?
+    var onDisarmed: (() -> Void)?
     var onLevel: ((Double) -> Void)?
     /// True while something on the Mac still needs the person's voice, like a
     /// running scroll they'll say "stop" to: the session keeps hearing the room.
@@ -82,6 +83,9 @@ final class Voice {
     private var wakeRevision = 0
     /// What Live heard since the last delegation, and where each of Live's own words ended.
     private var heard: [LiveTranscriptDelta] = []
+    /// The consent questions open when each fragment in `heard` arrived, by its start.
+    private var openWhenHeard: [Int: Set<String>] = [:]
+    private var openAtDelegation: [String: Set<String>] = [:]
     private var spoke: [Int] = []
     private var speech: [Range<Int>] = []
     private var captureStart: TimeInterval?
@@ -103,7 +107,7 @@ final class Voice {
     private var starting = false
     /// Connected in Standby but not hearing the room: only the wake word listens.
     private var gated = false
-    private let requests = VoiceRequestQueue()
+    private var requests = VoiceRequestQueue()
     private var watchdog: Task<Void, Never>?
     private var meter: Task<Void, Never>?
     private var wakeCheck: Task<Void, Never>?
@@ -219,6 +223,7 @@ final class Voice {
 
     func disarm() {
         armLifetime.stop()
+        onDisarmed?()
         hearsOnMac = false
         watchdog?.cancel()
         meter?.cancel()
@@ -265,10 +270,7 @@ final class Voice {
 
     func cancelRequest(_ id: String) {
         cancelTurnTiming(id)
-        if requests.cancel(id) {
-            working.remove(id)
-            onSettledRequest?(id, nil, false)
-        }
+        if requests.cancel(id) { openAtDelegation.removeValue(forKey: id) }
     }
 
     func cancelTurnTiming(_ id: String? = nil) {
@@ -278,7 +280,7 @@ final class Voice {
 
     private func resetRequests() {
         for row in turns.cancelUnsent() { record(row) }
-        for id in requests.reset() { onSettledRequest?(id, nil, false) }
+        requests.reset()
     }
 
     // MARK: wake and session
@@ -365,6 +367,8 @@ final class Voice {
         wokeAt = moment
         retriedStart = false
         heard = []
+        openWhenHeard = [:]
+        openAtDelegation = [:]
         spoke = []
         speech = []
         resetRequests()
@@ -455,6 +459,7 @@ final class Voice {
         let session = LiveSession(transport: WebRTCLiveTransport(), broker: broker,
                                   config: LiveSessionConfig(instructions: Self.instructions, idleTimeoutS: 5))
         self.session = session
+        requests = VoiceRequestQueue()
         sessionReady = false
         starting = false
         lastActivity = ProcessInfo.processInfo.systemUptime
@@ -500,6 +505,7 @@ final class Voice {
     /// Plays the capture since the wake phrase into the session.
     private func startListening() {
         microphone.relay.startSending()
+        onLiveListening?(true)
         turns.listening(at: ProcessInfo.processInfo.systemUptime)
         if let wokeAt { Self.log.notice("live_started after=\(self.since(wokeAt), privacy: .public)s") }
     }
@@ -509,13 +515,8 @@ final class Voice {
         switch event {
         case .inputTranscript(let delta):
             record(turns.heard(delta))
-            let consumed = requests.consume(delta) { id, fragments in
-                Task { [weak self] in
-                    do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-                    self?.dispatchEarly(id, fragments: fragments)
-                }
-            }
-            if !consumed {
+            openWhenHeard[delta.startMs] = LocalConsent.shared.openTokens
+            if !requests.consume(delta) {
                 heard.append(delta)
                 ambient = true
                 if let session, Self.dismisses(heard.map(\.text).joined()) {
@@ -535,21 +536,25 @@ final class Voice {
                 self.wokeAt = nil
             }
         case .delegation(let delegation):
+            guard let session else { return }
+            let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
+            let readyAt = ContinuousClock.now + .milliseconds(Int(Self.trailing * 1000))
+            guard requests.append(VoiceRequest(id: delegation.id, offsetMs: delegation.offsetMs, fragments: mine,
+                                               spokenThrough: spoke, readyAt: readyAt)) else { return }
             lastActivity = now
-            working.insert(delegation.id)
+            let start = Addressed.request(mine, offsetMs: delegation.offsetMs, liveSpoke: spoke).startMs
+            LocalConsent.shared.speechBegan(run: delegation.id, openAtStart: start.flatMap { openWhenHeard[$0] } ?? [])
+            openAtDelegation[delegation.id] = LocalConsent.shared.openTokens
             let relayed = microphone.relay.stats
             record(turns.delegated(delegation, at: now, speechEnded: relayed.spoken > 0 ? now - relayed.quiet : nil))
             onState?(.thinking)
             if let wokeAt { Self.log.notice("live_delegated after=\(self.since(wokeAt), privacy: .public)s") }
-            let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
-            let readyAt = ContinuousClock.now + .milliseconds(Int(Self.trailing * 1000))
-            requests.append(VoiceRequest(id: delegation.id, offsetMs: delegation.offsetMs, fragments: mine, spokenThrough: spoke, readyAt: readyAt))
             heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
             spoke.removeAll { $0 <= delegation.offsetMs }
-            dispatchEarly(delegation.id)
-            Task { [weak self] in
+            Task { [weak self, weak session] in
                 do { try await Task.sleep(until: readyAt, clock: .continuous) } catch { return }
-                self?.finishRequest(delegation.id)
+                guard let self, let session, self.session === session else { return }
+                self.finishRequest(delegation.id)
             }
         case .resumed:
             onState?(.listening)
@@ -564,22 +569,12 @@ final class Voice {
         }
     }
 
-    private func dispatchEarly(_ id: String, fragments: Int? = nil) {
-        requests.dispatchEarly(id, fragments: fragments, deferIf: { text in
-            canRestoreMinimizedWindow?() == true && LaneCommand.couldRestoreMinimized(text)
-        }) { text, aside in
-            turns.requested(id, at: ProcessInfo.processInfo.systemUptime)
-            onRequest?(id, text, aside, .provisional)
-        }
-    }
-
     private func finishRequest(_ id: String) {
-        requests.dispatch(id, at: .now) { request, text, aside, alreadySent in
+        requests.dispatch(id, at: .now) { request, text, aside in
+            LocalConsent.shared.speechBegan(run: id, openAtStart: request.openAtStart(openWhenHeard, delegated: openAtDelegation.removeValue(forKey: id) ?? []))
+            openWhenHeard = openWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
             let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.fragments, speech)
-            if alreadySent {
-                onSettledRequest?(id, text, quiet)
-                return
-            }
+            working.insert(id)
             guard !text.isEmpty else {
                 reply(to: id, text: "I didn't catch that. Say it again?")
                 return
@@ -608,6 +603,7 @@ final class Voice {
             gated = true
             captureStart = nil
             microphone.relay.stop()
+            onLiveListening?(false)
             onState?(.idle)
             do { try listenForWake() } catch {
                 Self.log.error("wake_restart_failed \(error.localizedDescription, privacy: .public)")
@@ -633,12 +629,15 @@ final class Voice {
         gated = false
         resetRequests()
         heard = []
+        openWhenHeard = [:]
+        openAtDelegation = [:]
         spoke = []
         speech = []
         captureStart = nil
         working.removeAll()
         wokeAt = nil
         microphone.relay.stop()
+        onLiveListening?(false)
         onState?(state)
         let generation = armLifetime.generation
         Task { [weak self] in

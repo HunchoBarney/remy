@@ -1,5 +1,5 @@
-import { type CalEvent, instant, localDay, nextDay, Refusal, startOfDay } from "./calendar.ts";
-import type { FeedItem, Message, Related } from "./feed.ts";
+import { type CalEvent, type CalendarInviteEvidence, instant, localDay, nextDay, Refusal, startOfDay } from "./calendar.ts";
+import { type FeedItem, googleEventId, type Message, type Related } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 import { forecastSource, type Source } from "./sources.ts";
 import type { Forecast } from "./weather.ts";
@@ -30,6 +30,8 @@ export interface Suggestion {
   /** Accepting runs `request` as a typed turn, so a send still asks first. */
   offer?: { label: string; request: string };
   mail_actions?: MailOffer[];
+  mail_rank?: number;
+  mail_local?: true;
   mail_facts?: MailFact[];
   /** Only a brief has items. */
   items?: { app: string; title: string; why?: string; url?: string; due_at?: number }[];
@@ -47,6 +49,10 @@ export interface Settings { on: boolean; brief_at: string; kinds: Record<Kind, b
 
 /** A suggestion a rule found, its app, the feed item behind it if any, and the deadline it's ranked by. */
 export interface Candidate { suggestion: Suggestion; app: string; item?: string; deadline?: number }
+export const CALENDAR_CONNECT_RULE = { id: "calendar.connect", label: "Upcoming Calendar invitations" };
+export const calendarConnectScope = (key: string) => CALENDAR_CONNECT_RULE.id + ":" + key;
+export const isHomeBriefingOffer = (suggestion: Suggestion) =>
+  suggestion.rule.id === MAIL_RULE.id || suggestion.rule.id === CALENDAR_CONNECT_RULE.id;
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -77,6 +83,7 @@ export const RULES: Record<string, { label: string; kind: Kind }> = {
   "github.review": { label: "Reviews waiting on you", kind: "nudge" },
   "gmail.reply": { label: "People waiting on a reply", kind: "offer" },
   "slack.catchup": { label: "Slack catch-ups", kind: "offer" },
+  [CALENDAR_CONNECT_RULE.id]: { label: CALENDAR_CONNECT_RULE.label, kind: "offer" },
   [MAIL_RULE.id]: { label: MAIL_RULE.label, kind: "offer" },
   [BRIEF]: { label: "Morning brief", kind: "brief" },
 };
@@ -169,7 +176,16 @@ export function brief(found: Candidate[], events: (CalEvent & { app: string })[]
 
 /** Closest deadline first, then the rest oldest first. */
 function ranked(found: Candidate[]): Candidate[] {
-  return [...found].sort((a, b) => (a.deadline ?? Infinity) - (b.deadline ?? Infinity) || a.suggestion.at - b.suggestion.at);
+  const byTime = [...found].sort((a, b) => (a.deadline ?? Infinity) - (b.deadline ?? Infinity) || a.suggestion.at - b.suggestion.at);
+  return rankMail(byTime, ({ suggestion }) => suggestion);
+}
+
+function rankMail<T>(items: T[], suggestion: (item: T) => Suggestion, demoted: (item: Suggestion) => boolean = () => false): T[] {
+  const positions = items.map((item, index) => isHomeBriefingOffer(suggestion(item)) ? index : -1).filter((index) => index >= 0);
+  const mail = positions.map((index) => items[index]).sort((a, b) => Number(demoted(suggestion(a))) - Number(demoted(suggestion(b)))
+    || (suggestion(a).mail_rank ?? 5) - (suggestion(b).mail_rank ?? 5));
+  for (const [i, index] of positions.entries()) items[index] = mail[i];
+  return items;
 }
 
 /** The next check in `timeZone`: every 2 hours from 8 am to 10 pm, and at the brief's time; undefined while suggestions are off. */
@@ -191,7 +207,8 @@ export function briefDue(now: number, timeZone: string, settings: Settings): str
 
 /** Whether any rule that reads the feed can still suggest something, so a check is worth its Composio reads. */
 export const readsFeed = (settings: Settings) =>
-  Object.entries(RULES).some(([id, { kind }]) => kind !== "brief" && settings.kinds[kind] && !settings.muted.some((muted) => muted.id === id));
+  Object.entries(RULES).some(([id, { kind }]) => kind !== "brief" && id !== CALENDAR_CONNECT_RULE.id
+    && settings.kinds[kind] && !settings.muted.some((muted) => muted.id === id));
 
 /** The home's suggestions and their settings, in its SQLite. */
 export class Suggestions {
@@ -264,11 +281,16 @@ export class Suggestions {
    * in `read` that the check no longer finds are gone: the invite was answered, the review done. One whose feed item he
    * hid is kept, so it returns when a feed snooze ends. A brief is kept the same way. Nothing is made while suggestions are off.
    */
-  found(found: Candidate[], now: number, read: string[], briefed?: Candidate, hidden: (item: string) => boolean = () => false): Suggestion[] {
+  found(found: Candidate[], now: number, read: string[], briefed?: Candidate, hidden: (item: string) => boolean = () => false,
+    mail?: { complete: boolean; completeApps?: ReadonlySet<string>; answered: ReadonlySet<string> }): Suggestion[] {
     const settings = this.settings();
     const ids = new Set(found.map((candidate) => candidate.suggestion.id));
-    for (const row of this.sql.exec("SELECT id, app, item FROM suggestions WHERE state IN ('open', 'snoozed') AND rule != ?", BRIEF).toArray()) {
-      if (read.includes(String(row.app)) && !ids.has(String(row.id)) && !(row.item && hidden(String(row.item)))) this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE id = ?", String(row.id));
+    for (const row of this.sql.exec("SELECT id, app, item, rule, value FROM suggestions WHERE state IN ('open', 'snoozed') AND rule != ?", BRIEF).toArray()) {
+      if (ids.has(String(row.id)) || (row.item && hidden(String(row.item)))) continue;
+      const localGone = mail && (mail.answered.has(String(row.item))
+        || ((mail.completeApps ? mail.completeApps.has(String(row.app)) : row.app === "gmail" && mail.complete)
+          && row.rule === MAIL_RULE.id && (JSON.parse(String(row.value)) as Suggestion).mail_local));
+      if (read.includes(String(row.app)) || localGone) this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE id = ?", String(row.id));
     }
     for (const row of this.sql.exec("SELECT id, app, rule FROM suggestions WHERE expires < ?", now - 7 * DAY).toArray()) {
       if (!ids.has(String(row.id)) && (row.rule === BRIEF || read.includes(String(row.app)))) this.sql.exec("DELETE FROM suggestions WHERE id = ?", String(row.id));
@@ -280,9 +302,11 @@ export class Suggestions {
       const held = this.sql.exec("SELECT state, value FROM suggestions WHERE id = ?", suggestion.id).toArray()[0];
       if (held) {
         const value = JSON.stringify(suggestion);
-        if (suggestion.mail_actions && (held.state === "open" || held.state === "snoozed") && held.value !== value) {
-          this.sql.exec("UPDATE suggestions SET value = ? WHERE id = ?", value, suggestion.id);
-          if (held.state === "open") fresh.push(suggestion);
+        if (isHomeBriefingOffer(suggestion) && (held.state === "gone" || ((held.state === "open" || held.state === "snoozed") && held.value !== value))) {
+          const state = held.state === "snoozed" ? "snoozed" : "open";
+          this.sql.exec("UPDATE suggestions SET state = ?, value = ?, deadline = ?, expires = ? WHERE id = ?", state, value,
+            deadline ?? null, suggestion.expires_at ?? Number.MAX_SAFE_INTEGER, suggestion.id);
+          if (state === "open") fresh.push(suggestion);
         }
         continue;
       }
@@ -293,22 +317,44 @@ export class Suggestions {
     return fresh;
   }
 
+  reconcileCalendarConnect(key: string, from: number, to: number, events: ReadonlyMap<string, CalendarInviteEvidence>, complete: boolean): boolean {
+    const observed = new Map([...events].map(([id, evidence]) => [googleEventId("googlecalendar:" + key + ":", id), evidence]));
+    let changed = false;
+    for (const { id, item, deadline } of this.sql.exec(
+      "SELECT id, item, deadline FROM suggestions WHERE app = ? AND state IN ('open', 'snoozed') AND deadline >= ? AND deadline < ?",
+      calendarConnectScope(key), from, to).toArray()) {
+      const evidence = observed.get(String(item));
+      const gone = evidence ? evidence.response === "closed" || (evidence.time && evidence.time.start !== Number(deadline)) : complete;
+      if (!gone) continue;
+      this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE id = ?", String(id));
+      changed = true;
+    }
+    return changed;
+  }
+
+  clearCalendarConnect(): void {
+    this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE rule = ? AND state IN ('open', 'snoozed')", CALENDAR_CONNECT_RULE.id);
+  }
+
   /** Whether `day`'s brief has been made. */
   briefed(day: string): boolean {
     return this.sql.exec("SELECT 1 FROM suggestions WHERE id = ?", `${BRIEF}:${day}`).toArray().length > 0;
   }
 
   /** Every live suggestion, the brief first, then closest deadline first, with what he wants less of last; `hidden` drops any whose feed item he has dealt with. */
-  open(now: number, hidden: (item: string) => boolean): Suggestion[] {
+  open(now: number, hidden: (item: string) => boolean, visible: (suggestion: Suggestion) => boolean = () => true): Suggestion[] {
     const settings = this.settings();
     if (!settings.on) return [];
     const less = this.less();
-    return this.sql.exec(`SELECT item, value FROM suggestions WHERE expires > ? AND (state = 'open' OR (state = 'snoozed' AND until <= ?))
+    const items = this.sql.exec(`SELECT item, value FROM suggestions WHERE expires > ? AND (state = 'open' OR (state = 'snoozed' AND until <= ?))
       ORDER BY rule = ? DESC, deadline IS NULL, deadline, at`, now, now, BRIEF).toArray()
       .filter((row) => !(row.item && hidden(String(row.item))))
       .map((row) => JSON.parse(String(row.value)) as Suggestion)
-      .filter((suggestion) => allowed(settings, suggestion))
+      .filter((suggestion) => allowed(settings, suggestion) && visible(suggestion))
       .sort((a, b) => Number(this.demoted(a, less)) - Number(this.demoted(b, less)));
+    let shownMail = 0;
+    return rankMail(items, (suggestion) => suggestion, (suggestion) => this.demoted(suggestion, less))
+      .filter((suggestion) => !isHomeBriefingOffer(suggestion) || ++shownMail <= BRIEF_ITEMS);
   }
 
   get(id: string): Suggestion | undefined {
