@@ -194,6 +194,9 @@ export class Turn {
   /** The last screen write nothing has confirmed, which a reply saying done is checked against (done.ts). */
   unverified?: Write;
   readonly macProof = new MacScreenProof();
+  private openItemProof?: MacScreenProof;
+  private openItemBatch?: Write;
+  private openItemCalls = 0;
   /** This turn ran a step he said yes to, or pressed a send, pay or delete control, so a failed done check never retries. */
   consequential = false;
   /** The window the run last read, where a write by element_token alone went (its tokens come from the run's own reads). */
@@ -253,12 +256,27 @@ export class Turn {
     }
   }
 
+  openItemObservation(write: Write): string | undefined {
+    const proof = this.openItemProof?.write;
+    if (this.openItemBatch !== write || this.openItem?.write !== write || this.screenFailed || this.abort.signal.aborted
+      || !proof?.observed || proof.args !== write.args) return;
+    if ((proof.args.observe as Record<string, unknown>).query == null) return proof.observed;
+  }
+
   async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node, final = false): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
     if (this.mailScope?.app === "outlook" && (!this.outlookSource?.stillLinked() || this.canDispatch?.() === false || tool === "new_event")) {
       return { ok: false, error: "That Outlook action is no longer available. Nothing was changed." };
     }
-    if (node !== this.node) return this.callOn(node, tool, args, step);
+    this.openItemBatch = undefined;
+    if (node !== this.node) {
+      this.openItemCalls++;
+      try {
+        return await this.callOn(node, tool, args, step);
+      } finally {
+        this.openItemCalls--;
+      }
+    }
     args = stripReserved(args);
     const released = this.releasedMac;
     if (released?.action.arguments.tool === tool && jcs(released.action.arguments.args) === jcs(args)) return released.result;
@@ -270,16 +288,20 @@ export class Turn {
     const writesScreen = screenWrite(tool, args);
     if (item && (writesScreen || tool === "open_app" || tool === "open_url" || tool === "window")) {
       item.read = undefined;
-      if (writesScreen) item.write = { tool, args: tool !== "computer" && args.pid === undefined ? { ...this.read, ...args } : args };
-      else {
+      if (writesScreen) {
+        item.write = { tool, args: tool !== "computer" && args.pid === undefined ? { ...this.read, ...args } : args };
+        if (tool === "run_steps" && this.openItemCalls === 0) this.openItemBatch = item.write;
+      } else {
         this.read = undefined;
         item.windows = undefined;
         item.inspected = false;
       }
     }
     if (this.unverified?.observed && tool !== "list_windows") this.unverified.observed = undefined;
-    const finishProof = !item ? this.macProof.begin(node, tool, args) : undefined;
+    const proof = item ? (this.openItemProof ??= new MacScreenProof()) : this.macProof;
+    const finishProof = proof.begin(node, tool, args);
     let result: NodeResult;
+    this.openItemCalls++;
     try {
       result = await this.node.call(tool, {
         ...args,
@@ -289,6 +311,8 @@ export class Turn {
     } catch (error) {
       finishProof?.();
       throw error;
+    } finally {
+      this.openItemCalls--;
     }
     finishProof?.(result);
     if (item && result.ok && (result.text || result.image)) {
