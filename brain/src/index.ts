@@ -4589,7 +4589,7 @@ export class Home extends DurableObject<Env> {
         this.clearConfirm();
         ws.send(JSON.stringify({ type: "confirm.cleared", id: prior.id, outcome: "no" }));
       }
-      return void await this.say(ws, id, text, via, "Which item do you want me to delete? Tell me its exact name.", false);
+      return void await this.say(ws, id, text, via, "Which item should I delete? Say “delete” followed by its exact name.", false);
     }
     const tappedMac = confirmId && mine && this.pendingConfirm?.mac && this.pendingConfirm.id === confirmId ? this.pendingConfirm : undefined;
     const waiting = () => fresh === undefined && this.waiting(ws);

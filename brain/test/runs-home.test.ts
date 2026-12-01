@@ -1949,7 +1949,7 @@ for (const [name, text] of [
     try {
       await say("ambiguous", text, "voice", { final: true });
       await settle(() => replies(sent).some((frame) => frame.id === "ambiguous"));
-      assert.equal(replies(sent).at(-1)?.text, "Which item do you want me to delete? Tell me its exact name.");
+      assert.equal(replies(sent).at(-1)?.text, "Which item should I delete? Say “delete” followed by its exact name.");
       assert.equal(modelCalls, 0);
       assert.equal(sent.some((frame) => frame.type === "call" || frame.type === "confirm"), false);
     } finally {
@@ -1981,7 +1981,7 @@ test("KAR-449: an ambiguous delete cannot inherit an older target or confirmatio
     await say("ambiguous", "Delete it.", "typed");
     await settle(() => replies(sent).some((frame) => frame.id === "ambiguous"));
     const answer = replies(sent).find((frame) => frame.id === "ambiguous");
-    assert.equal(answer?.text, "Which item do you want me to delete? Tell me its exact name.");
+    assert.equal(answer?.text, "Which item should I delete? Say “delete” followed by its exact name.");
     assert.equal(sent.findLast((frame) => frame.type === "confirm.cleared")?.id, older.id);
     await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id: older.id, yes: true, source: "tap", request: "stale-tap" }));
     assert.equal(modelCalls, 1);
@@ -2032,7 +2032,7 @@ for (const observed of [true, false]) {
       queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
     };
     try {
-      await say("exact", `Delete the draft named ${label}`, "voice", { final: true });
+      await say("exact", `Delete the ${observed ? "selected " : ""}draft named ${label}`, "voice", { final: true });
       await settle(() => replies(sent).some((frame) => frame.id === "exact"));
       const card = sent.find((frame) => frame.type === "confirm");
       assert.equal(card?.prompt, question);

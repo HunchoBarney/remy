@@ -724,7 +724,7 @@ test("KAR-449: a receipt-backed Mac request with no delete target finishes with 
   assert.equal(models(), 0);
   assert.equal(ws.last("confirm"), undefined);
   assert.equal(ws.last("call"), undefined);
-  assert.equal(ws.last("reply")?.text, "Which item do you want me to delete? Tell me its exact name.");
+  assert.equal(ws.last("reply")?.text, "Which item should I delete? Say “delete” followed by its exact name.");
   await frame(ws, "request.status", { request });
   assert.equal(receipt(ws).state, "completed");
   assert.equal(receipt(ws).outcome, "done");
