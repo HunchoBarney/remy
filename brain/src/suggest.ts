@@ -50,6 +50,7 @@ export interface Settings { on: boolean; brief_at: string; kinds: Record<Kind, b
 /** A suggestion a rule found, its app, the feed item behind it if any, and the deadline it's ranked by. */
 export interface Candidate { suggestion: Suggestion; app: string; item?: string; deadline?: number }
 export const CALENDAR_CONNECT_RULE = { id: "calendar.connect", label: "Upcoming Calendar invitations" };
+export const calendarConnectScope = (key: string) => CALENDAR_CONNECT_RULE.id + ":" + key;
 export const isHomeBriefingOffer = (suggestion: Suggestion) =>
   suggestion.rule.id === MAIL_RULE.id || suggestion.rule.id === CALENDAR_CONNECT_RULE.id;
 
@@ -314,6 +315,24 @@ export class Suggestions {
       fresh.push(suggestion);
     }
     return fresh;
+  }
+
+  reconcileCalendarConnect(key: string, from: number, to: number, events: readonly CalEvent[]): boolean {
+    const pending = new Map(events.filter(({ attendees }) => attendees?.some(({ you, status }) => you && status === "pending")
+      && !attendees.some(({ you, organizer }) => you && organizer)).map(({ id, start }) => [id, start]));
+    let changed = false;
+    for (const { id, item, deadline } of this.sql.exec(
+      "SELECT id, item, deadline FROM suggestions WHERE app = ? AND state IN ('open', 'snoozed') AND deadline >= ? AND deadline < ?",
+      calendarConnectScope(key), from, to).toArray()) {
+      if (pending.get(String(item)) === Number(deadline)) continue;
+      this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE id = ?", String(id));
+      changed = true;
+    }
+    return changed;
+  }
+
+  clearCalendarConnect(): void {
+    this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE rule = ? AND state IN ('open', 'snoozed')", CALENDAR_CONNECT_RULE.id);
   }
 
   /** Whether `day`'s brief has been made. */

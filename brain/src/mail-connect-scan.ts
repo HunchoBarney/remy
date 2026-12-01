@@ -44,8 +44,8 @@ export class MailConnectScan {
     await Promise.all((source ? [source] : SOURCES).map((one) => this.storage.delete(key(one))));
   }
 
-  async status(id?: string): Promise<MailScanFrame | undefined> {
-    const scans = await Promise.all(SOURCES.map(async (source) => {
+  async status(id?: string, visible: (source: ConnectScanSource) => boolean = () => true): Promise<MailScanFrame | undefined> {
+    const scans = await Promise.all(SOURCES.filter(visible).map(async (source) => {
       const stored = await this.storage.get<MailScanFrame>(key(source));
       return this.running.get(source)?.frame ?? (stored?.state === "running" ? { ...stored, state: "failed" as const, retry: true as const } : stored);
     }));

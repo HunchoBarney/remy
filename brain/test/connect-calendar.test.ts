@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readConnectedCalendar } from "../src/connect-calendar.ts";
+import { calendarConnectOffers, readConnectedCalendar } from "../src/connect-calendar.ts";
+import { calendarConnectScope, Suggestions } from "../src/suggest.ts";
+import { memorySql } from "./sqlite.ts";
 
 const NOW = Date.parse("2026-12-01T18:00:00Z");
 const event = (id: string, summary: string, status = "needsAction") => ({
@@ -47,4 +49,21 @@ test("connect retains Calendar evidence but reports repeated, malformed and inte
     assert.equal(result.incomplete, true);
     assert.equal(result.read, 1);
   }
+  const malformed = await readConnectedCalendar(async () =>
+    ({ items: [{ ...event("missing", "A broken row"), id: null }] }), NOW, "UTC", new AbortController().signal);
+  assert.deepEqual(malformed, { read: 0, incomplete: true, events: [] });
+});
+
+test("Calendar connection offers retire only on the matching account and event evidence", async () => {
+  const rows = await readConnectedCalendar(async () => ({ items: [event("invite", "Studio invite")] }),
+    NOW, "UTC", new AbortController().signal);
+  const first = calendarConnectOffers(rows.events, "account-one", NOW, "UTC")[0];
+  const second = calendarConnectOffers(rows.events, "account-two", NOW, "UTC")[0];
+  const suggestions = new Suggestions(memorySql());
+  suggestions.found([first, second], NOW, []);
+  suggestions.found([second], NOW, [calendarConnectScope("account-two")]);
+  assert.deepEqual(new Set(suggestions.open(NOW, () => false).map(({ id }) => id)), new Set([first.suggestion.id, second.suggestion.id]));
+  assert.equal(suggestions.reconcileCalendarConnect("account-one", NOW, NOW + 7 * 86_400_000, []), true);
+  assert.deepEqual(suggestions.open(NOW, () => false).map(({ id }) => id), [second.suggestion.id]);
+  assert.deepEqual(suggestions.open(NOW, (id) => id === second.item), [], "an answered event hides its connect card");
 });

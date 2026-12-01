@@ -1,7 +1,7 @@
 import { scanAll, type ScanRead } from "./bulk.ts";
 import { instant, localDay, nextDay, startOfDay } from "./calendar.ts";
-import { googleCalendarEvents, googleEventId, line, list } from "./feed.ts";
-import { CALENDAR_CONNECT_RULE, type Candidate } from "./suggest.ts";
+import { googleCalendarEvents, googleEventId, HOME_MAIL_REFRESH_MS, line, list } from "./feed.ts";
+import { CALENDAR_CONNECT_RULE, calendarConnectScope, type Candidate } from "./suggest.ts";
 
 export const CONNECT_CALENDAR_DAYS = 30;
 const PAGE_SIZE = 100;
@@ -32,8 +32,11 @@ export async function readConnectedCalendar(run: ScanRead, now: number, timeZone
   const cursors = new Set<string>();
   let invalid = false;
   const rows = await scanAll(async (tool, args, signal) => {
-    const body = await run(tool, args, signal) as { nextPageToken?: unknown; response_data?: { nextPageToken?: unknown } } | null;
-    const items = googleCalendarEvents(body);
+    type Page = { items?: unknown; nextPageToken?: unknown };
+    const body = await run(tool, args, signal) as (Page & { response_data?: Page }) | null;
+    const raw = body?.items ?? body?.response_data?.items;
+    const items = googleCalendarEvents(body).filter(({ id }) => typeof id === "string" && id.length > 0);
+    if (Array.isArray(raw) && raw.length !== items.length) invalid = true;
     const cursor = body?.response_data?.nextPageToken ?? body?.nextPageToken;
     if (cursor != null && typeof cursor !== "string") invalid = true;
     return { items, cursor };
@@ -74,10 +77,11 @@ export function calendarConnectOffers(events: readonly ConnectedEvent[], account
   return events.flatMap((event) => {
     if (!event.needsReply || event.start <= now || !event.url) return [];
     const { title, url, start } = event;
-    const id = CALENDAR_CONNECT_RULE.id + ":" + googleEventId("googlecalendar:" + account + ":", event.id);
+    const item = googleEventId("googlecalendar:" + account + ":", event.id);
+    const id = CALENDAR_CONNECT_RULE.id + ":" + item;
     const why = `Invitation for ${format.format(start)}.`;
-    return [{ app: CALENDAR_CONNECT_RULE.id, deadline: start, suggestion: {
-      id, kind: "offer", rule: CALENDAR_CONNECT_RULE, title, detail: why, why, at: now, expires_at: start, mail_rank: 3,
+    return [{ app: calendarConnectScope(account), item, deadline: start, suggestion: {
+      id, kind: "offer", rule: CALENDAR_CONNECT_RULE, title, detail: why, why, at: now, expires_at: Math.min(start, now + HOME_MAIL_REFRESH_MS), mail_rank: 3,
       source: [{ from: { name: "Google Calendar" }, text: title, at: now, app: "googlecalendar", url }],
     } }];
   });

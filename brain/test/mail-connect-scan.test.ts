@@ -90,6 +90,7 @@ test("Gmail and Calendar keep independent progress, retry IDs, and deadlines", a
   await calendar.work;
   assert.equal(calendar.frame.window_days, 30);
   assert.equal((await scan.status())?.scan, calendar.frame.scan);
+  assert.equal((await scan.status(undefined, (source) => source === "gmail"))?.scan, never.frame.scan);
   assert.equal((await scan.status(never.frame.scan))?.state, "running");
   assert.equal(never.frame.deadline_at - never.frame.started_at, 60_000);
   t.mock.timers.tick(59_999);

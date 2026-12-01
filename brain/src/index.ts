@@ -29,7 +29,7 @@ import { type Extract, promiseReader } from "./promises.ts";
 import { classifyMail, MailActions, mailActionRequest, MAIL_RULE, type MailScope } from "./mail-actions.ts";
 import { MailConnectScan, type ConnectScanSource, type MailScanFrame } from "./mail-connect-scan.ts";
 import { calendarConnectOffers, readConnectedCalendar } from "./connect-calendar.ts";
-import { homeBriefing, homeBriefingRequest, LOCAL_SPEECH_CAPABILITY, type BriefingSpeech } from "./home-briefing.ts";
+import { homeBriefing, homeBriefingRequest, LOCAL_SPEECH_CAPABILITY } from "./home-briefing.ts";
 import { MAIL_SCAN_MS, type MailSource, OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";
 import { composeMailFacts, passportConsent, passportFromFact, passportInput, passportNote, passportNumberInput, researchMail, type TravelProfile } from "./mail-research.ts";
 import { type Budget, failedReply, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats, transient } from "./keys.ts";
@@ -54,7 +54,7 @@ import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequ
 import { checkedRun, goal, screenWrite, windowCheck } from "./done.ts";
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
 import { windowNote } from "./tools/window.ts";
-import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
+import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, calendarConnectScope, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, isHandoff, listed, runLabel, runLimit, type Tier } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
@@ -395,7 +395,7 @@ const CONNECT_SCAN_GMAIL_ACCOUNTS = 3;
 const CONNECT_SCAN_EXPIRY = 10 * 60_000;
 type GoogleConnectSource = Exclude<ConnectScanSource, "outlook">;
 type ConnectCallback = { attempt: string; account: string | null; status: string | null };
-type ConnectAttempt = { nonce: string; account: string; started: number; install: string };
+type ConnectAttempt = { nonce: string; account: string; started: number; node: string; conn: string };
 const googleConnectSource = (app: string | undefined): app is GoogleConnectSource => app === "gmail" || app === "googlecalendar";
 const connectPending = (source: GoogleConnectSource) => "connectPending:" + source;
 const connectOwner = (source: GoogleConnectSource) => "connectOwner:" + source;
@@ -999,6 +999,7 @@ export class Home extends DurableObject<Env> {
   /** The receipt each delete the window asked about gets once it's approved. */
   private readonly receipts = new WeakMap<AppAction, Ask["receipt"]>();
   private readonly prunedPushSockets = new WeakSet<WebSocket>();
+  private readonly revokedScanSockets = new WeakSet<WebSocket>();
   private readonly weather = new Weather(this.ctx.storage);
   private readonly quick = new Quick(this.ctx.storage.sql);
   private readonly suggestions = new Suggestions(this.ctx.storage.sql);
@@ -1118,6 +1119,35 @@ export class Home extends DurableObject<Env> {
     return !!(node.install && node.scanProgress && node.mailActions && this.env.COMPOSIO_API_KEY && this.env.BRAIN_URL);
   }
 
+  private connectSocket(home: string, owner: Pick<ConnectAttempt, "node" | "conn" | "started">): WebSocket | undefined {
+    if (this.wiped || Date.now() - owner.started >= CONNECT_SCAN_EXPIRY) return;
+    return this.ctx.getWebSockets().find((ws) => {
+      const link = attached(ws);
+      return link.home === home && link.node === owner.node && link.conn === owner.conn && this.connectScanCapable(link)
+        && !this.revokedScanSockets.has(ws) && !this.prunedPushSockets.has(ws) && !(ws.readyState >= 2);
+    });
+  }
+
+  private async verifyConnectSocket(home: string, owner: Pick<ConnectAttempt, "node" | "conn" | "started">): Promise<WebSocket | undefined> {
+    const ws = this.connectSocket(home, owner);
+    if (!ws || await this.ctx.storage.get<boolean>("retiredNode:" + owner.node) || !await this.admitted(ws, true)) return;
+    return this.connectSocket(home, owner) === ws ? ws : undefined;
+  }
+
+  private async invalidateGoogleScans(node?: string, conn?: string): Promise<void> {
+    const same = (owner: ConnectAttempt | undefined) => owner !== undefined
+      && (node === undefined || owner.node === node && (conn === undefined || owner.conn === conn));
+    await Promise.all((["gmail", "googlecalendar"] as const).map(async (source) => {
+      const pending = connectPending(source);
+      const owner = connectOwner(source);
+      if (same(await this.ctx.storage.get<ConnectAttempt>(pending))) await this.ctx.storage.delete(pending);
+      if (same(await this.ctx.storage.get<ConnectAttempt>(owner))) {
+        await this.ctx.storage.delete(owner);
+        await this.mailConnectScan.clear(source);
+      }
+    }));
+  }
+
   private async googleConnectCallback(source: GoogleConnectSource, callback: ConnectCallback): Promise<void> {
     const connectedAt = Date.now();
     const slot = connectPending(source);
@@ -1126,18 +1156,21 @@ export class Home extends DurableObject<Env> {
       || connectedAt - pending.started >= CONNECT_SCAN_EXPIRY) return;
     if (callback.status === "failed") { await this.ctx.storage.delete(slot); return; }
     const home = await this.ctx.storage.get<string>("homeName");
-    if (!home || this.wiped) return;
-    const apps = await this.apps(home, true, () => !this.wiped);
-    if (!apps || !await apps.activeAccount({ app: source, id: pending.account }).catch(() => false) || this.wiped) return;
-    if (this.wiped || (await this.ctx.storage.get<ConnectAttempt>(slot))?.nonce !== pending.nonce
+    const ws = home && await this.verifyConnectSocket(home, pending);
+    if (!home || !ws) return;
+    const live = () => this.connectSocket(home, pending) === ws;
+    const apps = await this.apps(home, true, live);
+    if (!apps || !live() || !await apps.activeAccount({ app: source, id: pending.account }).catch(() => false)) return;
+    if (await this.verifyConnectSocket(home, pending) !== ws || (await this.ctx.storage.get<ConnectAttempt>(slot))?.nonce !== pending.nonce || !live()
       || !(await this.ctx.storage.delete(slot))) return;
     const ownerKey = connectOwner(source);
+    const cancelOlder = this.mailConnectScan.cancel(source);
     await this.ctx.storage.put(ownerKey, pending);
-    await this.mailConnectScan.cancel(source);
-    if (this.wiped || (await this.ctx.storage.get<ConnectAttempt>(ownerKey))?.nonce !== pending.nonce) return;
+    await cancelOlder;
+    if ((await this.ctx.storage.get<ConnectAttempt>(ownerKey))?.nonce !== pending.nonce || !live()) return;
     this.startGoogleConnectScan(home, source, connectedAt, pending);
     const listed = await apps.list().catch(() => undefined);
-    if (this.wiped) return;
+    if (!live()) return;
     if (listed) {
       for (const ws of this.ctx.getWebSockets()) if (attached(ws).home === home) this.pushToSocket(ws, JSON.stringify({ type: "apps", apps: listed }));
       this.offerResumes(listed);
@@ -1145,13 +1178,18 @@ export class Home extends DurableObject<Env> {
   }
 
   private startGoogleConnectScan(home: string, source: GoogleConnectSource, connectedAt: number,
-    owner: Pick<ConnectAttempt, "account" | "install">): MailScanFrame {
+    owner: ConnectAttempt): MailScanFrame {
     let foundIds = new Set<string>();
-    const scan = this.mailConnectScan.start(source, connectedAt, async (signal) => {
-      const reads = await this.cloudReads(home, true, () => !this.wiped && !signal.aborted, signal,
-        source === "googlecalendar" ? owner.account : undefined);
+    const scan = this.mailConnectScan.start(source, connectedAt, async (stop) => {
+      const ws = await this.verifyConnectSocket(home, owner);
+      if (!ws || (await this.ctx.storage.get<ConnectAttempt>(connectOwner(source)))?.nonce !== owner.nonce || stop.aborted) {
+        return { read: 0, found: 0, incomplete: true };
+      }
+      const signal = AbortSignal.any([stop, AbortSignal.timeout(Math.max(0, owner.started + CONNECT_SCAN_EXPIRY - Date.now()))]);
+      const live = () => !signal.aborted && this.connectSocket(home, owner) === ws;
+      const reads = await this.cloudReads(home, true, live, signal, source === "googlecalendar" ? owner.account : undefined, true);
       signal.throwIfAborted();
-      if (this.wiped || (source === "gmail" ? !reads.gmail.some(({ account }) => account === owner.account)
+      if (!live() || (source === "gmail" ? !reads.gmail.some(({ account }) => account === owner.account)
         : reads.google?.account.id !== owner.account)) return { read: 0, found: 0, incomplete: true };
       const now = Date.now();
       const timeZone = timeZoneOf(await this.ctx.storage.get<string>("timeZone")) ?? "America/Los_Angeles";
@@ -1171,8 +1209,8 @@ export class Home extends DurableObject<Env> {
       const found = this.mail.candidates(this.feed.newMail(gmail), now, {}, { timeZone, localOnly: true })
         .filter(({ item }) => !item || !mail.answered.has(item));
       if (reads.google && calendar) found.push(...calendarConnectOffers(calendar.events, reads.google.key, now, timeZone));
-      if (this.wiped) return { read: 0, found: 0, incomplete: true };
-      this.suggestions.found(found, now, calendar && !calendar.incomplete ? [CALENDAR_CONNECT_RULE.id] : [], undefined,
+      if (!live()) return { read: 0, found: 0, incomplete: true };
+      this.suggestions.found(found, now, reads.google && calendar && !calendar.incomplete ? [calendarConnectScope(reads.google.key)] : [], undefined,
         (item) => this.feed.hidden(item), mail);
       foundIds = new Set(found.map(({ suggestion }) => suggestion.id));
       if (gmail.length) {
@@ -1185,15 +1223,16 @@ export class Home extends DurableObject<Env> {
       return { read: source === "gmail" ? mail.read : calendar?.read ?? 0,
         found: this.openSuggestions().filter(({ id }) => foundIds.has(id)).length, incomplete };
     }, (frame) => {
-      if (this.wiped) return;
+      const origin = this.connectSocket(home, owner);
+      if (!origin) return;
       if (frame.state !== "running") console.log(JSON.stringify({ event: "home_connect_scan", source, state: frame.state,
         read: frame.read, found: frame.found, since_connect_ms: Date.now() - frame.connected_at }));
       for (const ws of this.ctx.getWebSockets()) {
         const link = attached(ws);
         if (link.home !== home || !this.connectScanCapable(link)) continue;
-        const speech = frame.found && link.install === owner.install
-          ? homeBriefing(this.openSuggestions(ws).filter(({ id }) => foundIds.has(id)), frame.state === "done", link.localSpeech === true).speak : undefined;
-        this.pushToSocket(ws, JSON.stringify({ ...frame, ...(speech ? { speak: speech } : {}) }));
+        const speak = frame.found && ws === origin && link.localSpeech === true
+          ? { mode: "count", text: homeBriefing(this.openSuggestions(ws), frame.state === "done", true).text } : undefined;
+        this.pushToSocket(ws, JSON.stringify({ ...frame, ...(speak ? { speak } : {}) }));
       }
     });
     this.ctx.waitUntil(scan.work.catch(() => console.warn(JSON.stringify({ event: "home_connect_scan", source, state: "failed" }))));
@@ -1543,6 +1582,8 @@ export class Home extends DurableObject<Env> {
    * be revoked yet, which the alarm retries.
    */
   async signOut(): Promise<boolean> {
+    for (const ws of this.ctx.getWebSockets()) this.revokedScanSockets.add(ws);
+    await this.invalidateGoogleScans();
     for (const session of [...this.screenSessions.values()]) this.screenEnd(session, "signed_out");
     await this.screenLost();
     for (const ws of this.ctx.getWebSockets()) await this.signedOut(ws);
@@ -1557,6 +1598,8 @@ export class Home extends DurableObject<Env> {
    */
   async installSignedOut(node: string): Promise<void> {
     await this.ctx.storage.put(`retiredNode:${node}`, true);
+    for (const ws of this.ctx.getWebSockets()) if (attached(ws).node === node) this.revokedScanSockets.add(ws);
+    await this.invalidateGoogleScans(node);
     for (const ws of this.ctx.getWebSockets()) {
       if (attached(ws).node !== node) continue;
       this.dropped(ws);
@@ -1573,6 +1616,8 @@ export class Home extends DurableObject<Env> {
   /** Signs one connection out (4003): its install's push token goes, every run its install asked for stops (an iPhone's from a socket already gone too), and its screens end. */
   private async signedOut(ws: WebSocket): Promise<void> {
     const { conn, node, receiptGeneration } = attached(ws);
+    this.revokedScanSockets.add(ws);
+    if (node) await this.invalidateGoogleScans(node, conn);
     for (const [key, resume] of this.resumes) if (resume.conn === conn) this.resumes.delete(key);
     if (node && node === this.pendingNode && (isCleanup(this.pendingAction) || (this.pendingRun && isReceiptRun(this.pendingRun.id)))) this.clearConfirm();
     if (node) for (const [run, work] of this.receiptWork) if (work.node === node) this.cancelReceipt(run);
@@ -1589,7 +1634,9 @@ export class Home extends DurableObject<Env> {
    * credentials comes after, so a slow TURN provider never holds the old socket open.
    */
   async reverify(node: string, retired = false): Promise<void> {
+    for (const ws of this.ctx.getWebSockets()) if (attached(ws).node === node) this.revokedScanSockets.add(ws);
     if (retired) await this.ctx.storage.put(`retiredNode:${node}`, true);
+    await this.invalidateGoogleScans(node);
     if (node === this.pendingNode && (isCleanup(this.pendingAction) || (this.pendingRun && isReceiptRun(this.pendingRun.id)))) this.clearConfirm();
     for (const [run, work] of this.receiptWork) if (work.node === node) this.cancelReceipt(run);
     for (const session of [...this.screenSessions.values()]) if (session.source.node === node || session.viewer.node === node) this.screenEnd(session, "reverified");
@@ -2335,11 +2382,15 @@ export class Home extends DurableObject<Env> {
         }
         const slug = String(message.slug ?? "");
         const link = attached(ws);
-        const nonce = googleConnectSource(slug) && this.connectScanCapable(link) ? crypto.randomUUID() : undefined;
-        const connection = await apps.connect(slug, undefined, nonce);
-        if (nonce && googleConnectSource(slug) && !("refused" in connection)) {
-          if (!connection.account || connection.app.slug !== slug || this.wiped) return send({ type: "apps.connect", id: message.id, error: "unavailable" });
-          await this.ctx.storage.put(connectPending(slug), { nonce, account: connection.account, started: Date.now(), install: link.install! } satisfies ConnectAttempt);
+        const attempt = googleConnectSource(slug) && this.connectScanCapable(link) && link.node && link.conn
+          ? { nonce: crypto.randomUUID(), started: Date.now(), node: link.node, conn: link.conn } : undefined;
+        if (attempt && (!home || await this.verifyConnectSocket(home, attempt) !== ws)) return send({ type: "apps.connect", id: message.id, error: "unavailable" });
+        const connection = await apps.connect(slug, undefined, attempt?.nonce);
+        if (attempt && googleConnectSource(slug) && !("refused" in connection)) {
+          if (!home || !connection.account || connection.app.slug !== slug || this.connectSocket(home, attempt) !== ws) {
+            return send({ type: "apps.connect", id: message.id, error: "unavailable" });
+          }
+          await this.ctx.storage.put(connectPending(slug), { ...attempt, account: connection.account } satisfies ConnectAttempt);
         }
         return send("refused" in connection
           ? { type: "apps.connect", id: message.id, error: connection.reason, ...(connection.name ? { name: connection.name } : {}) }
@@ -2349,15 +2400,16 @@ export class Home extends DurableObject<Env> {
       case "scan.retry": {
         const link = attached(ws);
         if (!home || !link.scanProgress || (!this.outlookMailEnabled() && !this.connectScanCapable(link))) return send({ type: "ok", id: message.id });
-        const current = await this.mailConnectScan.status(message.type === "scan.retry" ? message.scan : undefined);
-        if (this.wiped || (current && !(current.source === "outlook" ? this.outlookMailEnabled() : this.connectScanCapable(link)))) {
-          return send({ type: "ok", id: message.id });
-        }
+        const current = await this.mailConnectScan.status(message.type === "scan.retry" ? message.scan : undefined,
+          (source) => source === "outlook" ? this.outlookMailEnabled() : this.connectScanCapable(link));
+        if (this.wiped) return send({ type: "ok", id: message.id });
         if (message.type === "scan.status") return send(current ? { ...current, id: message.id } : { type: "ok", id: message.id });
         if (!current?.retry || current.scan !== message.scan) throw new Refusal("That scan is no longer available. Reconnect the app to try again.");
         if (current.source === "outlook") return send({ ...this.startOutlookScan(home, current.connected_at), id: message.id });
-        const owner = await this.ctx.storage.get<Pick<ConnectAttempt, "account" | "install">>(connectOwner(current.source));
-        if (!owner || owner.install !== install || this.wiped) throw new Refusal("Try again from the device that connected the app.");
+        const owner = await this.ctx.storage.get<ConnectAttempt>(connectOwner(current.source));
+        if (!owner || owner.node !== node || owner.conn !== link.conn || await this.verifyConnectSocket(home, owner) !== ws) {
+          throw new Refusal("Reconnect the app from this device to try again.");
+        }
         return send({ ...this.startGoogleConnectScan(home, current.source, current.connected_at, owner), id: message.id });
       }
       case "apps.disconnect": {
@@ -2371,9 +2423,8 @@ export class Home extends DurableObject<Env> {
           await Promise.all([this.mailConnectScan.clear("gmail"), this.mailConnectScan.clear("googlecalendar")]);
         }
         if (apps && disconnectAudit) await apps.disconnect(String(message.slug ?? ""), disconnectAudit);
-        if (googleConnectSource(message.slug)) {
-          this.suggestions.found([], Date.now(), [message.slug === "gmail" ? "gmail" : CALENDAR_CONNECT_RULE.id]);
-        }
+        if (message.slug === "gmail") this.suggestions.found([], Date.now(), ["gmail"]);
+        if (message.slug === "googlecalendar") this.suggestions.clearCalendarConnect();
         if (message.slug === "outlook") {
           await this.mailConnectScan.clear("outlook");
           await this.ctx.storage.delete(OUTLOOK_PENDING);
@@ -2869,7 +2920,7 @@ export class Home extends DurableObject<Env> {
       case "suggestions.get":
         if (message.shape === 2) {
           ws.serializeAttachment({ ...(ws.deserializeAttachment() as Partial<Attachment> | null), suggestions: true });
-          if (!this.connectScanCapable(attached(ws))) this.ctx.waitUntil(this.refreshMail(home, timeZone, ws));
+          this.ctx.waitUntil(this.refreshMail(home, timeZone, ws, false, this.connectScanCapable(attached(ws))));
         }
         return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions(ws) });
       case "suggestion.act": {
@@ -3026,9 +3077,11 @@ export class Home extends DurableObject<Env> {
         if (removed !== "removed") return send({ type: "error", id: message.id, error: removed });
         for (const other of this.ctx.getWebSockets()) {
           if (attached(other).node !== message.device) continue;
+          this.revokedScanSockets.add(other);
           this.dropped(other);
           other.close(4003, "removed");
         }
+        await this.invalidateGoogleScans(message.device);
         for (const run of this.runs.values()) if (run.node === message.device) run.turn.abort.abort();
         const { [message.device]: _removed, ...kept } = (await this.ctx.storage.get<Record<string, Seen>>(NODES_SEEN)) ?? {};
         await this.ctx.storage.put(NODES_SEEN, kept);
@@ -3131,12 +3184,13 @@ export class Home extends DurableObject<Env> {
     return { apps: (await apps.connected()).map((app) => app.slug), run: (tool, args) => apps.execute(tool, args, signal) };
   }
 
-  private async cloudReads(home: string | undefined, checkCalendar = true, canDispatch?: () => boolean, signal?: AbortSignal, preferredCalendar?: string): Promise<{
+  private async cloudReads(home: string | undefined, checkCalendar = true, canDispatch?: () => boolean, signal?: AbortSignal,
+    preferredCalendar?: string, requireSelectedCalendar = false): Promise<{
     apps: string[]; feedApps: string[]; run?: Execute; gmail: MailSource[]; outlook?: MailSource[]; google?: GoogleCalendarRoute; calendarUnavailable?: boolean;
   }> {
     const client = await this.apps(home, true, canDispatch);
     if (!client) return { apps: [], feedApps: [], gmail: [] };
-    const active = await client.activeAccounts(this.outlookMailEnabled() ? this.env.OUTLOOK_MAIL_AUTH_CONFIG_ID : undefined);
+    const active = await client.activeAccounts(this.outlookMailEnabled() ? this.env.OUTLOOK_MAIL_AUTH_CONFIG_ID : undefined, signal);
     const calendars = active.filter(({ app }) => app === "googlecalendar");
     const mailboxes = active.filter(({ app, outlookMail }) => app === "gmail" || outlookMail);
     const mail = await Promise.all(mailboxes.map(async ({ app, id }): Promise<MailSource> => ({
@@ -3147,11 +3201,11 @@ export class Home extends DurableObject<Env> {
     })));
     const gmail = mail.filter(({ app }) => app === "gmail");
     const outlook = mail.filter(({ app }) => app === "outlook");
-    const defaultId = checkCalendar && preferredCalendar === undefined && calendars.length
-      ? await client.connectedAccount("googlecalendar").catch(() => undefined) : undefined;
+    const defaultId = checkCalendar && calendars.length
+      ? await client.connectedAccount("googlecalendar", signal).catch(() => undefined) : undefined;
     const selected = calendars.find(({ id }) => id === defaultId);
-    const route = preferredCalendar === undefined ? selected ?? (checkCalendar && calendars.length === 1 ? calendars[0] : undefined)
-      : calendars.find(({ id }) => id === preferredCalendar);
+    const route = preferredCalendar !== undefined && preferredCalendar !== selected?.id ? undefined
+      : selected ?? (!requireSelectedCalendar && checkCalendar && calendars.length === 1 ? calendars[0] : undefined);
     const calendarUnavailable = checkCalendar && calendars.length > 0 && !route;
     const apps = [...new Set(active.map(({ app }) => app))].filter((app) => app !== "googlecalendar" || route);
     return {
@@ -3159,7 +3213,7 @@ export class Home extends DurableObject<Env> {
       feedApps: apps.filter((app) => (app !== "googlecalendar" || selected) && (app !== "outlook" || outlook.length)),
       google: route ? {
         account: route, key: await sha256(route.id), writable: route.id === selected?.id,
-        run: (tool, args) => client.execute(tool, args, signal, route),
+        run: (tool, args, deadline) => client.execute(tool, args, signal && deadline ? AbortSignal.any([signal, deadline]) : deadline ?? signal, route),
       } : undefined,
       run: (tool, args) => client.execute(tool, args, signal),
     };
@@ -3170,7 +3224,12 @@ export class Home extends DurableObject<Env> {
     const today = startOfDay(localDay(Date.now(), timeZone), timeZone);
     const { from, to } = (await this.ctx.storage.get<{ from: number; to: number }>("calendarRange")) ?? { from: today, to: today + CALENDAR_DAYS * 24 * 60 * 60 * 1000 };
     const { apps, run, google } = await this.cloudReads(home);
-    return { from, to, ...(await this.calendar.get(apps, run, from, to, timeZone, false, google)) };
+    return { from, to, ...(await this.calendar.get(apps, run, from, to, timeZone, false, google, (events, start, end) => {
+      if (!google || this.wiped || !this.suggestions.reconcileCalendarConnect(google.key, start, end, events)) return;
+      for (const ws of this.ctx.getWebSockets()) if (attached(ws).home === home && this.connectScanCapable(attached(ws))) {
+        this.pushToSocket(ws, JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(ws) }));
+      }
+    })) };
   }
 
   private async inviteRoute(home: string | undefined, id: string, timeZone: string) {
@@ -4468,14 +4527,13 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Answers a request without starting a run: what was said and the reply go to the chat and the conversation. */
-  private async say(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, reply: string, modelHistory = true, speech?: BriefingSpeech): Promise<void> {
+  private async say(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, reply: string, modelHistory = true): Promise<void> {
     ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "you", via, text }) }));
     ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "remy", text: reply }) }));
     if (modelHistory) await this.appendHistory([user(text), assistant(reply)]);
     await this.schedule();
     this.receiptDone(id, "done");
-    ws.send(JSON.stringify({ type: "reply", id, text: reply, state: "done", ms: 0, actions: [],
-      ...(speech?.mode === "item" ? { quiet: true, speak: speech } : {}) }));
+    ws.send(JSON.stringify({ type: "reply", id, text: reply, state: "done", ms: 0, actions: [] }));
   }
 
   /** A spoken stop or progress question about the runs going now, answered from their state. */
@@ -4528,7 +4586,7 @@ export class Home extends DurableObject<Env> {
       if (this.wiped || work?.abort.signal.aborted || !this.receiptDispatch(id) || ws.readyState >= 2) return;
       const local = via === "voice" && speechTrusted && this.connectScanCapable(origin) && origin.localSpeech === true;
       const briefing = homeBriefing(this.openSuggestions(ws), status?.state === "done", local);
-      return void await this.say(ws, id, text, via, briefing.text, false, briefing.speak);
+      return void await this.say(ws, id, text, via, briefing.text, false);
     }
     const requester = ws;
     if (attached(ws).registered === "ios") ws = this.outliving(ws);

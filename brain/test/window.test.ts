@@ -3851,7 +3851,7 @@ test("KAR-432 sends only the legacy cohort to the model; a periodic refresh reco
   assert.equal(inside.withMailReply({ id: `gmail:${accountKey("fixture")}:${pending.messageId}`, app: "gmail", kind: "reply" }).reply_expected, false);
 });
 
-test("KAR-432: verified Gmail and Calendar connect share the Home rank and keep item speech off the generic reply", async (t) => {
+test("KAR-432: verified Gmail and Calendar connect share the Home rank without item speech", async (t) => {
   const now = Date.parse("2026-12-01T18:00:00Z");
   t.mock.timers.enable({ apis: ["Date"], now });
   const log = t.mock.method(console, "log", () => {});
@@ -3864,9 +3864,11 @@ test("KAR-432: verified Gmail and Calendar connect share the Home rank and keep 
   const legacy = connect();
   const other = connect();
   const flags = { home: "owner", mailActions: true, scanProgress: true, localSpeech: true, suggestions: true, timeZone: "UTC" };
-  ws.serializeAttachment({ home: "owner", install: "connect-device", suggestions: true });
+  const bearer = "synthetic-bearer-not-for-storage";
+  const node = accountKey(bearer);
+  ws.serializeAttachment({ home: "owner", install: bearer, suggestions: true });
   legacy.ws.serializeAttachment({ home: "owner", mailActions: true, install: "old-device", suggestions: true, timeZone: "UTC" });
-  other.ws.serializeAttachment({ ...flags, install: "other-device" });
+  other.ws.serializeAttachment({ ...flags, install: "other-device", node: accountKey("other-device"), conn: "other-conn" });
   inside.admitted = async () => true;
   inside.mayApprove = () => true;
   const accounts = { gmail: "fixture-gmail", googlecalendar: "fixture-calendar" };
@@ -3915,6 +3917,7 @@ test("KAR-432: verified Gmail and Calendar connect share the Home rank and keep 
   stored.set("appsKey", "fixture-callback-key");
   stored.set("homeName", "owner");
   await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC", capabilities: ["mail.actions.v1", "scan.progress", "speech.local"] });
+  ws.serializeAttachment({ ...ws.deserializeAttachment() as object, node, conn: "first-authorization" });
   assert.ok(sent.find(({ type }) => type === "features")?.types.includes("scan.connect"));
 
   const callback = async (app: keyof typeof accounts, status: string, account = accounts[app]) => {
@@ -3922,9 +3925,18 @@ test("KAR-432: verified Gmail and Calendar connect share the Home rank and keep 
     while (work.length) await Promise.all(work.splice(0));
   };
   await say({ type: "apps.connect", id: "connect-gmail", slug: "gmail" });
+  assert.equal((stored.get("connectPending:gmail") as { node?: string })?.node, node);
+  assert.doesNotMatch(JSON.stringify([...stored]), new RegExp(bearer));
   await callback("gmail", "success", "wrong-account");
+  ws.serializeAttachment({ ...ws.deserializeAttachment() as object, conn: "new-authorization" });
+  await callback("gmail", "success");
   assert.deepEqual(verified, []);
   assert.equal(mailReads + calendarReads, 0);
+  await say({ type: "apps.connect", id: "connect-gmail-again", slug: "gmail" });
+  stored.set("connectPending:gmail", { ...stored.get("connectPending:gmail") as object, started: now - 600_000 });
+  await callback("gmail", "success");
+  assert.deepEqual(verified, [], "an expired OAuth attempt cannot dispatch");
+  await say({ type: "apps.connect", id: "connect-gmail-fresh", slug: "gmail" });
   await callback("gmail", "success");
   await callback("gmail", "success");
   assert.deepEqual(verified, ["gmail"]);
@@ -3939,7 +3951,8 @@ test("KAR-432: verified Gmail and Calendar connect share the Home rank and keep 
   const cards = sent.findLast(({ type }) => type === "suggestions")?.suggestions;
   assert.deepEqual(cards.map(({ title }: { title: string }) => title), ["Fixture private flight subject", "Fixture private invite"]);
   assert.equal(cards[1].event, undefined, "a connect invitation is read-only");
-  assert.deepEqual(scan.speak, { mode: "item", text: "Confirmed flight on Dec 20.", top: cards[0].id });
+  assert.deepEqual(scan.speak, { mode: "count", text: "I found 2 things for you to check in Home." });
+  assert.doesNotMatch(JSON.stringify(scan), /Dec 20|Fixture private|synthetic-bearer/i);
   assert.ok(other.sent.filter(({ type }) => type === "scan").every((frame) => !frame.speak));
   assert.ok(legacy.sent.every(({ type }) => type !== "scan"));
   assert.ok(legacy.sent.findLast(({ type }) => type === "suggestions")?.suggestions.every(({ id }: { id: string }) => !id.startsWith("calendar.connect")));
@@ -3950,8 +3963,8 @@ test("KAR-432: verified Gmail and Calendar connect share the Home rank and keep 
   const brief = { type: "request", via: "voice", final: true, quiet: true, text: "What should I know?" };
   await say({ ...brief, id: "brief" });
   const reply = sent.findLast(({ type, id }) => type === "reply" && id === "brief");
-  assert.deepEqual(reply?.speak, scan.speak);
-  assert.equal(reply.quiet, true);
+  assert.equal(reply?.speak, undefined);
+  assert.equal(reply.text, scan.speak.text);
   assert.doesNotMatch(reply.text, /flight|Dec 20|Fixture private/i);
   assert.equal(stored.has("history"), false);
   await legacy.say({ ...brief, id: "legacy-brief" });
@@ -3979,14 +3992,75 @@ test("KAR-432: verified Gmail and Calendar connect share the Home rank and keep 
   assert.equal(calendarReads, beforeRetry);
   t.mock.timers.setTime(now + 2000);
   partial = false;
+  ws.serializeAttachment({ ...ws.deserializeAttachment() as object, localSpeech: false });
   await say({ type: "scan.retry", id: "try", scan: incomplete.scan });
   const retried = sent.findLast(({ type }) => type === "scan");
   assert.equal(retried.state, "done");
   assert.notEqual(retried.scan, incomplete.scan);
   assert.equal(calendarReads, beforeRetry + 1);
+  assert.equal(retried.speak, undefined, "progress without speech.local gets no envelope");
+  assert.doesNotMatch(JSON.stringify([...stored]), new RegExp(bearer));
+
+  await say({ type: "apps.connect", id: "pending-before-relink", slug: "googlecalendar" });
+  await say({ type: "apps.connect", id: "running-before-relink", slug: "gmail" });
+  const reading = Promise.withResolvers<AbortSignal>();
+  gmail.run = async (_tool: string, _args: Record<string, unknown>, signal?: AbortSignal) => {
+    assert.ok(signal);
+    reading.resolve(signal);
+    return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ messages: [] }), { once: true }));
+  };
+  Object.assign(ws, { close: () => Object.assign(ws, { readyState: 3 }) });
+  const workBeforeRelink = instance.appsConnected("fixture-callback-key", "gmail",
+    { attempt: attempts.get("gmail")!, account: accounts.gmail, status: "success" });
+  const inFlight = await reading.promise;
+  await instance.reverify(node);
+  await workBeforeRelink;
+  while (work.length) await Promise.all(work.splice(0));
+  assert.equal(inFlight.aborted, true);
+  assert.equal(stored.has("connectPending:googlecalendar"), false);
+  assert.equal(stored.has("connectOwner:gmail"), false);
+  assert.equal(stored.has("mailConnectScan:gmail"), false);
+  assert.equal(sent.findLast(({ type, source }) => type === "scan" && source === "gmail").state, "running",
+    "an invalidated scan cannot publish a terminal frame");
+
   const logs = JSON.stringify([...log.mock.calls, ...warn.mock.calls].map(({ arguments: args }) => args));
   assert.match(logs, /home_connect_scan/);
   assert.doesNotMatch(logs, /Confirmed flight|Dec 20|Fixture private|trips@airline|speech\.local|"speak"/i);
+});
+
+test("KAR-432: a connect read rejects unproven Calendar routes and forwards its inner abort signal", async () => {
+  const { instance } = home();
+  const inside = instance as any;
+  const rows = [
+    { slug: "googlecalendar", name: "Calendar", connected_account: { id: "fixture-a" } },
+    { slug: "googlecalendar", name: "Calendar", connected_account: { id: "fixture-b" } },
+  ];
+  const routeClient = new ComposioApps("fixture", "owner", { get: async () => "fixture-session", put: async () => {} },
+    async () => Response.json({ items: rows }));
+  assert.equal(await routeClient.connectedAccount("googlecalendar"), undefined);
+  let selected: string | undefined;
+  let sentSignal: AbortSignal | undefined;
+  inside.apps = async () => ({
+    activeAccounts: async () => [{ app: "googlecalendar", id: "fixture-a" }],
+    connectedAccount: async () => selected,
+    execute: async (_tool: string, _args: unknown, signal: AbortSignal, account: { id: string }) => {
+      assert.equal(account.id, "fixture-a");
+      sentSignal = signal;
+      return { items: [] };
+    },
+  });
+  const outer = new AbortController();
+  assert.equal((await inside.cloudReads("owner", true, undefined, outer.signal, undefined, true)).google, undefined,
+    "a lone active account isn't a verified default");
+  selected = "fixture-a";
+  assert.equal((await inside.cloudReads("owner", true, undefined, outer.signal, "wrong-account", true)).google, undefined);
+  const verified = await inside.cloudReads("owner", true, undefined, outer.signal, "fixture-a", true);
+  const inner = new AbortController();
+  await verified.google.run("GOOGLECALENDAR_EVENTS_LIST", {}, inner.signal);
+  assert.equal(sentSignal?.aborted, false);
+  inner.abort();
+  assert.equal(sentSignal?.aborted, true);
+  assert.equal(outer.signal.aborted, false);
 });
 
 test("Home reads both active Gmail accounts independently of the default session and uses the verified default Calendar", async () => {

@@ -496,8 +496,8 @@ export class ComposioApps implements Apps {
     return { url: redirect_url, account: connected_account_id };
   }
 
-  private async connectedToolkits(): Promise<{ slug: string; name: string; connected_account?: { id?: string } }[]> {
-    const { items } = await this.call<{ items: { slug: string; name: string; connected_account?: { id?: string } }[] }>("GET", "/toolkits?is_connected=true&limit=50");
+  private async connectedToolkits(signal?: AbortSignal): Promise<{ slug: string; name: string; connected_account?: { id?: string } }[]> {
+    const { items } = await this.call<{ items: { slug: string; name: string; connected_account?: { id?: string } }[] }>("GET", "/toolkits?is_connected=true&limit=50", undefined, signal);
     return items;
   }
 
@@ -506,20 +506,22 @@ export class ComposioApps implements Apps {
     return items.filter((item) => item.connected_account).map(({ slug, name }) => ({ slug, name }));
   }
 
-  async connectedAccount(slug: string): Promise<string | undefined> {
-    return (await this.connectedToolkits()).find((item) => item.slug === slug)?.connected_account?.id;
+  async connectedAccount(slug: string, signal?: AbortSignal): Promise<string | undefined> {
+    const matches = (await this.connectedToolkits(signal)).filter((item) => item.slug === slug);
+    const ids = new Set(matches.map(({ connected_account }) => connected_account?.id));
+    if (ids.size === 1) return matches[0]?.connected_account?.id;
   }
 
-  private async accountRows(): Promise<ConnectedRow[]> {
-    const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&limit=100`);
+  private async accountRows(signal?: AbortSignal): Promise<ConnectedRow[]> {
+    const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&limit=100`, undefined, signal);
     if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", "Couldn't read the home's app connections.");
     const { items } = (await listed.json()) as { items?: ConnectedRow[] };
     if (!Array.isArray(items)) throw new ComposioError(502, "/connected_accounts", "The app connections were unreadable.");
     return items.filter((row) => row && (row.user_id === undefined || row.user_id === this.user));
   }
 
-  async activeAccounts(outlookMailConfig?: string): Promise<(AccountRoute & { outlookMail?: true })[]> {
-    const active = (await this.accountRows()).flatMap((row) => {
+  async activeAccounts(outlookMailConfig?: string, signal?: AbortSignal): Promise<(AccountRoute & { outlookMail?: true })[]> {
+    const active = (await this.accountRows(signal)).flatMap((row) => {
       const app = row.toolkit?.slug;
       return row.status === "ACTIVE" && !row.is_disabled && app && typeof row.id === "string" && row.id ? [{ app, id: row.id,
         ...(app === "outlook" && outlookMailConfig && row.auth_config?.id === outlookMailConfig && !row.auth_config.is_disabled ? { outlookMail: true as const } : {}) }] : [];
