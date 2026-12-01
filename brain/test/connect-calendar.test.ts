@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { calendarConnectOffers, readConnectedCalendar } from "../src/connect-calendar.ts";
+import { Calendar } from "../src/calendar.ts";
 import { calendarConnectScope, Suggestions } from "../src/suggest.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -63,7 +64,33 @@ test("Calendar connection offers retire only on the matching account and event e
   suggestions.found([first, second], NOW, []);
   suggestions.found([second], NOW, [calendarConnectScope("account-two")]);
   assert.deepEqual(new Set(suggestions.open(NOW, () => false).map(({ id }) => id)), new Set([first.suggestion.id, second.suggestion.id]));
-  assert.equal(suggestions.reconcileCalendarConnect("account-one", NOW, NOW + 7 * 86_400_000, []), true);
+  assert.equal(suggestions.reconcileCalendarConnect("account-one", NOW, NOW + 7 * 86_400_000, [], true), true);
   assert.deepEqual(suggestions.open(NOW, () => false).map(({ id }) => id), [second.suggestion.id]);
   assert.deepEqual(suggestions.open(NOW, (id) => id === second.item), [], "an answered event hides its connect card");
+});
+
+test("a fresh ordinary Calendar page cannot retract an invitation on an unread page", async () => {
+  const sql = memorySql();
+  const suggestions = new Suggestions(sql);
+  const calendar = new Calendar(sql, () => NOW);
+  const end = NOW + 7 * 86_400_000;
+  const rows = await readConnectedCalendar(async () => ({ items: [event("invite", "Studio invite")] }),
+    NOW, "UTC", new AbortController().signal);
+  const offers = calendarConnectOffers(rows.events, "account", NOW, "UTC");
+  suggestions.found(offers, NOW, []);
+  let more = true;
+  const run = async (tool: string) => {
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: "primary-key", summary: "Calendar", primary: true, accessRole: "owner" }] };
+    assert.equal(tool, "GOOGLECALENDAR_EVENTS_LIST");
+    return { response_data: { items: [], ...(more ? { nextPageToken: "page-two" } : {}) } };
+  };
+  const route = { account: { id: "account", app: "googlecalendar" }, key: "account", writable: true, run };
+  const reconcile = (events: Parameters<Suggestions["reconcileCalendarConnect"]>[3], from: number, to: number, complete: boolean) =>
+    suggestions.reconcileCalendarConnect("account", from, to, events, complete);
+  await calendar.get(["googlecalendar"], run, NOW, end, "UTC", true, route, reconcile);
+  assert.equal(suggestions.open(NOW, () => false).length, 1);
+  more = false;
+  calendar.invalidate("googlecalendar");
+  await calendar.get(["googlecalendar"], run, NOW, end, "UTC", true, route, reconcile);
+  assert.equal(suggestions.open(NOW, () => false).length, 0);
 });

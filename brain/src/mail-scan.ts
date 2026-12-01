@@ -30,7 +30,7 @@ const rows = (page: GmailPage) =>
   Array.isArray(page.messages) ? page.messages.filter((value): value is GmailRow => !!value && typeof value === "object") : [];
 
 export async function scanHomeMail(run: ScanRead, now: number,
-  options: { deadline?: AbortSignal; progress?: (read: number) => void; recentOnly?: boolean } = {}): Promise<MailScan> {
+  options: { deadline?: AbortSignal; cancel?: AbortSignal; progress?: (read: number) => void; recentOnly?: boolean } = {}): Promise<MailScan> {
   const started = Date.now();
   const cutoff = Math.floor((now - MAIL_WINDOW_DAYS * DAY) / 1000) * 1000;
   const deadline = options.deadline ?? AbortSignal.timeout(MAIL_SCAN_MS);
@@ -58,7 +58,7 @@ export async function scanHomeMail(run: ScanRead, now: number,
         if (next) seen.add(next);
         return next;
       },
-    }, { deadline, maxPages, limits: { items: PAGE * maxPages, ms: MAIL_SCAN_MS }, key: id, progress });
+    }, { deadline, signal: options.cancel, maxPages, limits: { items: PAGE * maxPages, ms: MAIL_SCAN_MS }, key: id, progress });
     return { ...found, partial: invalid || found.stopped !== undefined };
   };
 

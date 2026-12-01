@@ -27,15 +27,21 @@ interface ScanResult {
   found: number;
   incomplete: boolean;
 }
+type ScanRecord = MailScanFrame & { generation?: string };
 
 export class MailConnectScan {
   private readonly running = new Map<ConnectScanSource, { frame: MailScanFrame; work: Promise<void>; stop: AbortController }>();
+  private readonly versions = new Map<ConnectScanSource, number>();
 
   constructor(private readonly storage: Pick<DurableObjectStorage, "get" | "put" | "delete">, private readonly now = Date.now) {}
 
   async cancel(source?: ConnectScanSource): Promise<void> {
-    const scans = source ? [this.running.get(source)] : [...this.running.values()];
-    for (const scan of scans) scan?.stop.abort();
+    const scans = (source ? [source] : SOURCES).map((one) => {
+      this.advance(one);
+      const scan = this.running.get(one);
+      scan?.stop.abort();
+      return scan;
+    });
     await Promise.allSettled(scans.map((scan) => scan?.work));
   }
 
@@ -46,41 +52,63 @@ export class MailConnectScan {
 
   async status(id?: string, visible: (source: ConnectScanSource) => boolean = () => true): Promise<MailScanFrame | undefined> {
     const scans = await Promise.all(SOURCES.filter(visible).map(async (source) => {
-      const stored = await this.storage.get<MailScanFrame>(key(source));
-      return this.running.get(source)?.frame ?? (stored?.state === "running" ? { ...stored, state: "failed" as const, retry: true as const } : stored);
+      const stored = await this.record(source);
+      if (!stored) return this.running.get(source)?.frame;
+      const { generation: _, ...frame } = stored;
+      return this.running.get(source)?.frame ?? frame;
     }));
     return scans.filter((frame): frame is MailScanFrame => frame !== undefined && (id === undefined || frame.scan === id))
       .sort((a, b) => b.started_at - a.started_at)[0];
   }
 
-  start(source: ConnectScanSource, connectedAt: number, scan: (signal: AbortSignal) => Promise<ScanResult>, emit: (frame: MailScanFrame) => void) {
+  private async record(source: ConnectScanSource): Promise<ScanRecord | undefined> {
+    const stored = await this.storage.get<ScanRecord>(key(source));
+    return stored?.state === "running" ? { ...stored, state: "failed", retry: true } : stored;
+  }
+
+  private advance(source: ConnectScanSource): number {
+    const version = (this.versions.get(source) ?? 0) + 1;
+    this.versions.set(source, version);
+    return version;
+  }
+
+  async retry(source: ConnectScanSource, id: string, generation: string | undefined,
+    start: () => MailScanFrame | undefined): Promise<MailScanFrame | undefined> {
+    const version = this.versions.get(source);
+    const stored = await this.record(source);
+    if (!stored?.retry || stored.scan !== id || stored.generation !== generation
+      || this.running.has(source) || this.versions.get(source) !== version) return;
+    return start();
+  }
+
+  start(source: ConnectScanSource, connectedAt: number, scan: (signal: AbortSignal, cancel: AbortSignal) => Promise<ScanResult>,
+    emit: (frame: MailScanFrame) => void, generation?: string) {
     const running = this.running.get(source);
     if (running) return running;
+    this.advance(source);
     const started = this.now();
     const frame = { type: "scan", scan: crypto.randomUUID(), source, state: "running", read: 0, found: 0,
       window_days: source === "googlecalendar" ? CONNECT_CALENDAR_DAYS : MAIL_WINDOW_DAYS,
       started_at: started, connected_at: connectedAt, deadline_at: started + DEADLINE_MS } satisfies MailScanFrame;
     const stop = new AbortController();
+    const deadline = new AbortController();
+    const signal = AbortSignal.any([stop.signal, deadline.signal]);
     const work = (async () => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await this.storage.put(key(source), frame);
+        await this.storage.put(key(source), generation === undefined ? frame : { ...frame, generation } satisfies ScanRecord);
         if (stop.signal.aborted) return;
         emit(frame);
-        let timedOut = false;
-        const result = await Promise.race([Promise.resolve().then(() => scan(stop.signal)), new Promise<ScanResult>((_, reject) => {
-          stop.signal.addEventListener("abort", () => reject(stop.signal.reason), { once: true });
-          timer = setTimeout(() => {
-            timedOut = true;
-            stop.abort();
-          }, Math.max(0, frame.deadline_at - this.now()));
+        const result = await Promise.race([Promise.resolve().then(() => scan(signal, stop.signal)), new Promise<ScanResult>((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          timer = setTimeout(() => deadline.abort(), Math.max(0, frame.deadline_at - this.now()));
         })]).catch((): ScanResult => ({ read: 0, found: 0, incomplete: true }));
-        if (stop.signal.aborted && !timedOut) return;
+        if (stop.signal.aborted) return;
         const { read, found, incomplete } = result;
         const settled: MailScanFrame = { ...frame, state: !incomplete ? "done" : read || found ? "partial" : "failed",
           read, found, ...(found ? { first_offer_at: this.now() } : {}), ...(incomplete ? { retry: true } : {}) };
-        await this.storage.put(key(source), settled);
-        if (stop.signal.aborted && !timedOut) return;
+        await this.storage.put(key(source), generation === undefined ? settled : { ...settled, generation } satisfies ScanRecord);
+        if (stop.signal.aborted) return;
         const active = this.running.get(source);
         if (active?.frame.scan === frame.scan) active.frame = settled;
         emit(settled);

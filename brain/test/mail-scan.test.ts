@@ -118,6 +118,22 @@ test("the connect window preserves older evidence without opening the hosted pat
   assert.ok(feed.newMail([account]).some(({ id }) => id.endsWith(":future")));
 });
 
+test("revocation blocks every cache commit; a deadline can preserve authorized earlier pages", async () => {
+  for (const mode of ["cancel", "replaced", "deadline"] as const) {
+    const feed = new Feed(memorySql(), () => {}, () => NOW);
+    const cancel = new AbortController();
+    const deadline = new AbortController();
+    const account = { key: "e".repeat(64), account: "fixture", multi: false, run: async (_tool: string, args: Record<string, unknown>) => {
+      if (!args.page_token) return { messages: [message("answer", "Prior page", 1, "sender@example.test")], nextPageToken: "more" };
+      if (mode === "cancel") cancel.abort();
+      if (mode === "deadline") deadline.abort();
+      return { messages: [] };
+    } };
+    assert.equal(await feed.scanMail([account], deadline.signal, true, { cancel: cancel.signal, current: async () => mode !== "replaced" }), true);
+    assert.equal(feed.newMail([account]).length, mode === "deadline" ? 1 : 0, mode);
+  }
+});
+
 test("Home keeps the older future booking and a read reply, ranks Gmail, and leaves noise unoffered", async () => {
   let now = NOW;
   const sql = memorySql();

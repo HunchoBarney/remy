@@ -317,13 +317,15 @@ export class Suggestions {
     return fresh;
   }
 
-  reconcileCalendarConnect(key: string, from: number, to: number, events: readonly CalEvent[]): boolean {
+  reconcileCalendarConnect(key: string, from: number, to: number, events: readonly CalEvent[], complete: boolean): boolean {
+    const observed = new Set(events.map(({ id }) => id));
     const pending = new Map(events.filter(({ attendees }) => attendees?.some(({ you, status }) => you && status === "pending")
       && !attendees.some(({ you, organizer }) => you && organizer)).map(({ id, start }) => [id, start]));
     let changed = false;
     for (const { id, item, deadline } of this.sql.exec(
       "SELECT id, item, deadline FROM suggestions WHERE app = ? AND state IN ('open', 'snoozed') AND deadline >= ? AND deadline < ?",
       calendarConnectScope(key), from, to).toArray()) {
+      if (!complete && !observed.has(String(item))) continue;
       if (pending.get(String(item)) === Number(deadline)) continue;
       this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE id = ?", String(id));
       changed = true;

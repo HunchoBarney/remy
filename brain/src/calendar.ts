@@ -209,7 +209,7 @@ type Listed = Omit<CalendarSource, "shown"> & { default?: boolean };
 export const CALENDAR_APPS: Record<string, {
   name: string;
   calendars(run: Execute): Promise<Listed[]>;
-  events(run: Execute, calendar: string, from: number, to: number, timeZone: string): Promise<Omit<CalEvent, "calendar">[]>;
+  events(run: Execute, calendar: string, from: number, to: number, timeZone: string, coverage?: (complete: boolean) => void): Promise<Omit<CalEvent, "calendar">[]>;
   create(run: Execute, calendar: string, event: CalEvent, timeZone: string): Promise<{ url?: string; id?: string }>;
   update(run: Execute, calendar: string, id: string, event: CalEvent, timeZone: string, before?: CalEvent): Promise<{ url?: string }>;
   remove(calendar: string, id: string): AppAction;
@@ -228,11 +228,18 @@ export const CALENDAR_APPS: Record<string, {
         writable: calendar.accessRole === "owner" || calendar.accessRole === "writer", ...(calendar.primary ? { default: true } : {}),
       }));
     },
-    async events(run, calendar, from, to, timeZone) {
+    async events(run, calendar, from, to, timeZone, coverage) {
       const data = await run("GOOGLECALENDAR_EVENTS_LIST", {
         calendarId: calendar, timeMin: new Date(from).toISOString(), timeMax: new Date(to).toISOString(), singleEvents: true, orderBy: "startTime", maxResults: 250,
       });
-      return googleCalendarEvents(data).filter((event) => event.status !== "cancelled").map((event) => ({
+      const rows = googleCalendarEvents(data);
+      type Page = { items?: unknown; nextPageToken?: unknown; next_page_token?: unknown };
+      const page = data as Page & { response_data?: Page };
+      const raw = page.items ?? page.response_data?.items;
+      const cursors = [page.nextPageToken, page.next_page_token, page.response_data?.nextPageToken, page.response_data?.next_page_token];
+      coverage?.(cursors.every((token) => token == null || token === "") && Array.isArray(raw) && raw.length === rows.length
+        && rows.every(({ id }) => typeof id === "string" && id.length !== 0));
+      return rows.filter((event) => event.status !== "cancelled").map((event) => ({
         id: `googlecalendar:${event.id}`, title: text(event.summary, 200) ?? "(no title)",
         start: instant(event.start?.dateTime ?? event.start?.date, timeZone), end: instant(event.end?.dateTime ?? event.end?.date, timeZone),
         ...(event.start?.date && !event.start?.dateTime ? { all_day: true } : {}),
@@ -401,7 +408,7 @@ export class Calendar {
 
   /** The calendars, and the events between `from` and `to` on the shown ones. */
   async get(apps: string[], run: Execute | undefined, from: number, to: number, timeZone: string, strict = false, google?: GoogleCalendarRoute,
-    primaryRead?: (events: readonly CalEvent[], from: number, to: number) => void): Promise<{ calendars: CalendarSource[]; events: CalEvent[] }> {
+    primaryRead?: (events: readonly CalEvent[], from: number, to: number, complete: boolean) => void): Promise<{ calendars: CalendarSource[]; events: CalEvent[] }> {
     if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw new Refusal("Choose the days to show.");
     const end = Math.min(to, from + MAX_RANGE);
     const calendars = await this.calendars(apps, run, strict, google);
@@ -409,15 +416,15 @@ export class Calendar {
       .filter((calendar, i, shown) => shown.slice(0, i).filter((other) => other.source === calendar.source).length < MAX_CALENDARS);
     const events = await Promise.all(read.map((calendar) => {
       const route = calendar.source === "googlecalendar" ? google : undefined;
-      let fresh = false;
-      return this.readEvents(calendar, run!, from, end, timeZone, route, () => { fresh = true; })
+      let fresh: boolean | undefined;
+      return this.readEvents(calendar, run!, from, end, timeZone, route, (complete) => { fresh = complete; })
         .then((found) => {
           const events = found.map(({ attendees, ...event }) => ({
             ...event, calendar: calendar.id,
             ...(route?.writable !== false && attendees ? { attendees: attendees.map((attendee) =>
               calendar.account && attendee.email?.toLowerCase() === calendar.account.toLowerCase() ? { ...attendee, you: true } : attendee) } : {}),
           }));
-          if (fresh && route?.writable && calendar.default) primaryRead?.(events, from, end);
+          if (fresh !== undefined && route?.writable && calendar.default) primaryRead?.(events, from, end, fresh);
           return events;
         }, (error) => {
           if (strict || error instanceof Refusal) throw error;
@@ -434,12 +441,13 @@ export class Calendar {
   }
 
   private async readEvents(calendar: CalendarSource & { default?: boolean }, run: Execute, from: number, to: number,
-    timeZone: string, google?: GoogleCalendarRoute, onFresh?: () => void) {
+    timeZone: string, google?: GoogleCalendarRoute, onFresh?: (complete: boolean) => void) {
     const scope = google ? googleScope(google) : "";
     const id = google ? calendar.id.slice(scope.length) : native(calendar.id);
     return this.cache.read(`${eventKey(calendar.source, google)}${id}:${from}:${to}`, async () => {
-      const events = await CALENDAR_APPS[calendar.source].events(google?.run ?? run, id, from, to, timeZone);
-      onFresh?.();
+      let complete = false;
+      const events = await CALENDAR_APPS[calendar.source].events(google?.run ?? run, id, from, to, timeZone, (coverage) => { complete = coverage; });
+      onFresh?.(complete);
       return google ? events.map((event) => ({ ...event, id: googleEventId(scope, native(event.id), calendar.default ? undefined : id) })) : events;
     });
   }

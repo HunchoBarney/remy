@@ -3873,6 +3873,8 @@ test("KAR-432: verified Gmail and Calendar connect share the Home rank without i
   other.ws.serializeAttachment({ ...flags, install: "other-device", node: accountKey("other-device"), conn: "other-conn" });
   inside.admitted = async () => true;
   inside.mayApprove = () => true;
+  inside.outlookMailEnabled = () => true;
+  inside.outlookSources = async () => [];
   const accounts = { gmail: "fixture-gmail", googlecalendar: "fixture-calendar" };
   const attempts = new Map<string, string>();
   const verified: string[] = [];
@@ -3886,7 +3888,8 @@ test("KAR-432: verified Gmail and Calendar connect share the Home rank without i
       verified.push(app);
       return true;
     },
-    list: async () => Object.keys(accounts).map((slug) => ({ slug, name: "Fixture app", status: "connected" })),
+    list: async () => [...Object.keys(accounts).map((slug) => ({ slug, name: "Fixture app", status: "connected" })),
+      { slug: "outlook", name: "Generic Outlook", account: "Synthetic unrelated account label", status: "connected" }],
   });
   let partial = false;
   let mailReads = 0;
@@ -3949,6 +3952,12 @@ test("KAR-432: verified Gmail and Calendar connect share the Home rank without i
   assert.equal(scan.found, 2);
   assert.equal(scan.read, 1);
   assert.equal(scan.window_days, 14);
+  assert.equal(scan.generation, undefined);
+  assert.ok((stored.get("connectOwner:gmail") as { generation?: string })?.generation);
+  assert.equal((stored.get("mailConnectScan:gmail") as { generation?: string })?.generation,
+    (stored.get("connectOwner:gmail") as { generation?: string })?.generation);
+  assert.ok(!sent.findLast(({ type }) => type === "apps")?.apps.some(({ slug }: { slug: string }) => slug === "outlook"));
+  assert.ok(legacy.sent.findLast(({ type }) => type === "apps")?.apps.some(({ slug }: { slug: string }) => slug === "outlook"));
   assert.ok(scan.first_offer_at - scan.connected_at <= 60_000);
   const cards = sent.findLast(({ type }) => type === "suggestions")?.suggestions;
   assert.deepEqual(cards.map(({ title }: { title: string }) => title), ["Fixture private flight subject", "Fixture private invite"]);
@@ -4006,7 +4015,12 @@ test("KAR-432: verified Gmail and Calendar connect share the Home rank without i
   await say({ type: "apps.connect", id: "pending-before-relink", slug: "googlecalendar" });
   await say({ type: "apps.connect", id: "running-before-relink", slug: "gmail" });
   const reading = Promise.withResolvers<AbortSignal>();
-  gmail.run = async (_tool: string, _args: Record<string, unknown>, signal?: AbortSignal) => {
+  gmail.run = async (_tool: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+    if (!args.page_token) return { nextPageToken: "page-two", messages: [{
+      messageId: "never-persist", threadId: "discard", subject: "Synthetic revoked item", sender: "Airline <trips@airline.test>",
+      messageText: "Airline confirmed your outbound flight on Dec 20, 2026: 6:30 pm UTC.",
+      messageTimestamp: new Date(now - DAY).toISOString(), labelIds: ["INBOX"],
+    }] };
     assert.ok(signal);
     reading.resolve(signal);
     return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ messages: [] }), { once: true }));
@@ -4022,6 +4036,7 @@ test("KAR-432: verified Gmail and Calendar connect share the Home rank without i
   assert.equal(stored.has("connectPending:googlecalendar"), false);
   assert.equal(stored.has("connectOwner:gmail"), false);
   assert.equal(stored.has("mailConnectScan:gmail"), false);
+  assert.ok(inside.feed.newMail([gmail]).every(({ id }: { id: string }) => !id.endsWith(":never-persist")));
   assert.equal(sent.findLast(({ type, source }) => type === "scan" && source === "gmail").state, "running",
     "an invalidated scan cannot publish a terminal frame");
 
@@ -4040,6 +4055,16 @@ test("KAR-432: a connect read rejects unproven Calendar routes and forwards its 
   const routeClient = new ComposioApps("fixture", "owner", { get: async () => "fixture-session", put: async () => {} },
     async () => Response.json({ items: rows }));
   assert.equal(await routeClient.connectedAccount("googlecalendar"), undefined);
+  const activeRow = { id: "fixture-a", user_id: "owner", status: "ACTIVE", toolkit: { slug: "googlecalendar" } };
+  for (const conflict of [
+    { ...activeRow, user_id: "not-the-owner" }, { ...activeRow, status: "FAILED" },
+    { ...activeRow, toolkit: { slug: "gmail" } }, { ...activeRow, is_disabled: true },
+  ]) {
+    const client = new ComposioApps("fixture", "owner", { get: async () => "fixture-session", put: async () => {} },
+      async () => Response.json({ items: [activeRow, conflict] }));
+    assert.equal(await client.activeAccount({ app: "googlecalendar", id: "fixture-a" }), false);
+    assert.deepEqual(await client.activeAccounts(undefined, true), []);
+  }
   let selected: string | undefined;
   let sentSignal: AbortSignal | undefined;
   inside.apps = async () => ({

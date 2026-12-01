@@ -124,3 +124,39 @@ test("disconnect can stop the terminal push while the outcome is being saved", a
   assert.deepEqual(states, ["running"]);
   assert.equal(await scan.status(), undefined);
 });
+
+test("retry requires the stored generation and cannot claim a completed retry twice", async () => {
+  const storage = store();
+  const scan = new MailConnectScan(storage);
+  const failedRead = async () => ({ read: 0, found: 0, incomplete: true });
+  const failed = scan.start("gmail", 100, failedRead, () => {}, "generation-A");
+  await failed.work;
+  const oldId = failed.frame.scan;
+  assert.doesNotMatch(JSON.stringify(await scan.status()), /generation-A/);
+  assert.equal(await scan.retry("gmail", oldId, "generation-B", () => assert.fail("wrong generation retried")), undefined);
+  const delayed = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const get = storage.get.bind(storage);
+  let holdOnce = true;
+  storage.get = (async (key: string) => {
+    const value = await get(key);
+    if (holdOnce) {
+      holdOnce = false;
+      delayed.resolve();
+      await release.promise;
+    }
+    return value;
+  }) as typeof storage.get;
+  const stale = scan.retry("gmail", oldId, "generation-A", () => assert.fail("stale claim retried"));
+  await delayed.promise;
+  let work: Promise<void> | undefined;
+  const fresh = await scan.retry("gmail", oldId, "generation-A", () => {
+    const next = scan.start("gmail", 100, failedRead, () => {}, "generation-A");
+    work = next.work;
+    return next.frame;
+  });
+  assert.ok(fresh && fresh.scan !== oldId);
+  await work;
+  release.resolve();
+  assert.equal(await stale, undefined);
+});

@@ -797,7 +797,8 @@ export class Feed {
     };
   }
 
-  async scanMail(sources: readonly MailSource[], deadline?: AbortSignal, recentOnly = false): Promise<boolean> {
+  async scanMail(sources: readonly MailSource[], deadline?: AbortSignal, recentOnly = false,
+    authorization?: { cancel: AbortSignal; current: () => Promise<boolean> }): Promise<boolean> {
     const partial = await Promise.all(sources.map((account) => {
       if (account.app === "outlook") return this.read("outlook", account.run, this.now(), "UTC", true, undefined, account, undefined, deadline).then(incompleteRead);
       const key = mailScanKey(account.key);
@@ -808,7 +809,8 @@ export class Feed {
       if (!recentOnly && cached && !cached.value.recentOnly && now - cached.at < HOME_MAIL_REFRESH_MS) {
         return Promise.resolve(incompleteRead(cached.value));
       }
-      const reading = scanHomeMail(account.run, now, { deadline, recentOnly }).then((scan) => {
+      const reading = scanHomeMail(account.run, now, { deadline, recentOnly, cancel: authorization?.cancel }).then(async (scan) => {
+        if (authorization && (authorization.cancel.aborted || !await authorization.current() || authorization.cancel.aborted)) return true;
         const { messages, pages, requests, read, partial, ms } = scan;
         const sent = gmailSentTimes(messages);
         const older = partial || recentOnly ? this.cachedMailScan(account.key)?.value : undefined;
@@ -840,7 +842,7 @@ export class Feed {
         console.log(JSON.stringify({ event: "home_mail_scan", days: 14, pages, requests, read, candidates: mail.length, partial, ms }));
         return partial;
       }).catch((error) => {
-        console.warn(JSON.stringify({ event: "home_mail_scan_failed", ...feedFailure(error) }));
+        if (!authorization?.cancel.aborted) console.warn(JSON.stringify({ event: "home_mail_scan_failed", ...feedFailure(error) }));
         return true;
       }).finally(() => this.readingMail.delete(key));
       this.readingMail.set(key, { work: reading, recentOnly });
