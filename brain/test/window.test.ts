@@ -4001,6 +4001,32 @@ test("KAR-432: verified Gmail and Calendar connect share the Home rank without i
   await other.say({ type: "scan.retry", id: "wrong-device", scan: incomplete.scan });
   assert.equal(other.sent.findLast(({ id }) => id === "wrong-device")?.type, "error");
   assert.equal(calendarReads, beforeRetry);
+
+  const admissionEntered = Promise.withResolvers<void>();
+  const releaseAdmission = Promise.withResolvers<void>();
+  const ownerKey = "connectOwner:googlecalendar";
+  const ownerBefore = stored.get(ownerKey) as { generation: string };
+  const scanBefore = stored.get("mailConnectScan:googlecalendar");
+  const frameCount = sent.length;
+  inside.admitted = async (_socket: WebSocket, fresh: boolean) => {
+    if (fresh) {
+      admissionEntered.resolve();
+      await releaseAdmission.promise;
+    }
+    return true;
+  };
+  const staleRetry = say({ type: "scan.retry", id: "owner-replaced", scan: incomplete.scan });
+  await admissionEntered.promise;
+  stored.set(ownerKey, { ...ownerBefore, generation: "new-fixture-generation" });
+  releaseAdmission.resolve();
+  await staleRetry;
+  assert.equal(sent.findLast(({ id }) => id === "owner-replaced")?.type, "error");
+  assert.equal(stored.get("mailConnectScan:googlecalendar"), scanBefore);
+  assert.ok(sent.slice(frameCount).every(({ type }) => type !== "scan"));
+  assert.equal(calendarReads, beforeRetry);
+  stored.set(ownerKey, ownerBefore);
+  inside.admitted = async () => true;
+
   t.mock.timers.setTime(now + 2000);
   partial = false;
   ws.serializeAttachment({ ...ws.deserializeAttachment() as object, localSpeech: false });

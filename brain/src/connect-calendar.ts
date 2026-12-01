@@ -1,6 +1,6 @@
 import { scanAll, type ScanRead } from "./bulk.ts";
-import { instant, localDay, nextDay, startOfDay } from "./calendar.ts";
-import { googleCalendarEvents, googleEventId, HOME_MAIL_REFRESH_MS, line, list } from "./feed.ts";
+import { type CalendarInviteEvidence, googleCalendarPage, googleInviteEvidence, localDay, nextDay, startOfDay } from "./calendar.ts";
+import { googleEventId, HOME_MAIL_REFRESH_MS, line } from "./feed.ts";
 import { CALENDAR_CONNECT_RULE, calendarConnectScope, type Candidate } from "./suggest.ts";
 
 export const CONNECT_CALENDAR_DAYS = 30;
@@ -30,46 +30,49 @@ function calendarLink(value: unknown): string | undefined {
 export async function readConnectedCalendar(run: ScanRead, now: number, timeZone: string, deadline: AbortSignal) {
   const until = startOfDay(nextDay(localDay(now, timeZone), CONNECT_CALENDAR_DAYS), timeZone);
   const cursors = new Set<string>();
+  const ids = new Set<string>();
+  const duplicates = new Set<string>();
   let invalid = false;
-  const rows = await scanAll(async (tool, args, signal) => {
-    type Page = { items?: unknown; nextPageToken?: unknown };
-    const body = await run(tool, args, signal) as (Page & { response_data?: Page }) | null;
-    const raw = body?.items ?? body?.response_data?.items;
-    const items = googleCalendarEvents(body).filter(({ id }) => typeof id === "string" && id.length > 0);
-    if (Array.isArray(raw) && raw.length !== items.length) invalid = true;
-    const cursor = body?.response_data?.nextPageToken ?? body?.nextPageToken;
-    if (cursor != null && typeof cursor !== "string") invalid = true;
-    return { items, cursor };
-  }, {
+  const rows = await scanAll(async (tool, args, signal) => googleCalendarPage(await run(tool, args, signal)), {
     tool: "GOOGLECALENDAR_EVENTS_LIST", cursor: "pageToken",
     args: { calendarId: "primary", timeMin: new Date(now).toISOString(), timeMax: new Date(until).toISOString(),
       singleEvents: true, orderBy: "startTime", maxResults: PAGE_SIZE,
       fields: "items(id,status,summary,start,end,htmlLink,organizer(self),attendees(self,responseStatus)),nextPageToken" },
-    items: (page) => page.items as ReturnType<typeof googleCalendarEvents>,
-    next: (page) => {
-      if (typeof page.cursor !== "string" || !page.cursor) return;
-      if (cursors.has(page.cursor)) { invalid = true; return; }
-      cursors.add(page.cursor);
-      return page.cursor;
+    items: (page: ReturnType<typeof googleCalendarPage>) => {
+      invalid ||= page.malformed;
+      return page.rows.filter(({ id }) => {
+        if (typeof id !== "string" || !id.trim()) return false;
+        if (ids.has(id)) duplicates.add(id);
+        ids.add(id);
+        return true;
+      });
+    },
+    next: ({ cursor }: ReturnType<typeof googleCalendarPage>) => {
+      if (!cursor) return;
+      if (cursors.has(cursor)) { invalid = true; return; }
+      cursors.add(cursor);
+      return cursor;
     },
   }, { key: (event) => typeof event.id === "string" ? event.id : undefined, maxPages: PAGES,
     limits: { items: PAGE_SIZE * PAGES, ms: READ_MS }, deadline: AbortSignal.any([deadline, AbortSignal.timeout(READ_MS)]) });
   const events: ConnectedEvent[] = [];
+  const evidence = new Map<string, CalendarInviteEvidence>();
   for (const row of rows.items) {
+    const invite = duplicates.has(row.id) ? {} : googleInviteEvidence(row, timeZone);
+    evidence.set(row.id, invite);
+    if (duplicates.has(row.id)) { invalid = true; continue; }
     if (row.status === "cancelled") continue;
-    const start = instant(row.start?.dateTime ?? row.start?.date, timeZone);
-    const end = instant(row.end?.dateTime ?? row.end?.date, timeZone);
-    if (typeof row.id !== "string" || !row.id || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+    const { time, response } = invite;
+    if (!time) {
       invalid = true;
       continue;
     }
+    const { start, end } = time;
     if (end <= now || start >= until) continue;
     const url = calendarLink(row.htmlLink);
-    const needsReply = row.organizer?.self !== true
-      && list(row.attendees).some(({ self, responseStatus }) => self === true && responseStatus === "needsAction");
-    events.push({ id: row.id, title: line(row.summary, 200) ?? "Untitled event", start, end, needsReply, ...(url ? { url } : {}) });
+    events.push({ id: row.id, title: line(row.summary, 200) ?? "Untitled event", start, end, needsReply: response === "pending", ...(url ? { url } : {}) });
   }
-  return { events, read: rows.scanned, incomplete: invalid || rows.stopped !== undefined };
+  return { events, evidence, until, read: rows.scanned, incomplete: invalid || rows.stopped !== undefined };
 }
 
 export function calendarConnectOffers(events: readonly ConnectedEvent[], account: string, now: number, timeZone: string): Candidate[] {

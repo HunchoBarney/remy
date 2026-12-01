@@ -1,5 +1,5 @@
-import { type CalEvent, instant, localDay, nextDay, Refusal, startOfDay } from "./calendar.ts";
-import type { FeedItem, Message, Related } from "./feed.ts";
+import { type CalEvent, type CalendarInviteEvidence, instant, localDay, nextDay, Refusal, startOfDay } from "./calendar.ts";
+import { type FeedItem, googleEventId, type Message, type Related } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 import { forecastSource, type Source } from "./sources.ts";
 import type { Forecast } from "./weather.ts";
@@ -317,16 +317,15 @@ export class Suggestions {
     return fresh;
   }
 
-  reconcileCalendarConnect(key: string, from: number, to: number, events: readonly CalEvent[], complete: boolean): boolean {
-    const observed = new Set(events.map(({ id }) => id));
-    const pending = new Map(events.filter(({ attendees }) => attendees?.some(({ you, status }) => you && status === "pending")
-      && !attendees.some(({ you, organizer }) => you && organizer)).map(({ id, start }) => [id, start]));
+  reconcileCalendarConnect(key: string, from: number, to: number, events: ReadonlyMap<string, CalendarInviteEvidence>, complete: boolean): boolean {
+    const observed = new Map([...events].map(([id, evidence]) => [googleEventId("googlecalendar:" + key + ":", id), evidence]));
     let changed = false;
     for (const { id, item, deadline } of this.sql.exec(
       "SELECT id, item, deadline FROM suggestions WHERE app = ? AND state IN ('open', 'snoozed') AND deadline >= ? AND deadline < ?",
       calendarConnectScope(key), from, to).toArray()) {
-      if (!complete && !observed.has(String(item))) continue;
-      if (pending.get(String(item)) === Number(deadline)) continue;
+      const evidence = observed.get(String(item));
+      const gone = evidence ? evidence.response === "closed" || (evidence.time && evidence.time.start !== Number(deadline)) : complete;
+      if (!gone) continue;
       this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE id = ?", String(id));
       changed = true;
     }

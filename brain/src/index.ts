@@ -56,7 +56,7 @@ import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequ
 import { checkedRun, goal, screenWrite, windowCheck } from "./done.ts";
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
 import { windowNote } from "./tools/window.ts";
-import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, calendarConnectScope, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
+import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, isHandoff, listed, runLabel, runLimit, type Tier } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
@@ -1230,8 +1230,10 @@ export class Home extends DurableObject<Env> {
         .filter(({ item }) => !item || !mail.answered.has(item));
       if (reads.google && calendar) found.push(...calendarConnectOffers(calendar.events, reads.google.key, now, timeZone));
       if (!await current() || signal.aborted) return { read: 0, found: 0, incomplete: true };
-      this.suggestions.found(found, now, reads.google && calendar && !calendar.incomplete ? [calendarConnectScope(reads.google.key)] : [], undefined,
-        (item) => this.feed.hidden(item), mail);
+      this.suggestions.found(found, now, [], undefined, (item) => this.feed.hidden(item), mail);
+      if (reads.google && calendar) {
+        this.suggestions.reconcileCalendarConnect(reads.google.key, now, calendar.until, calendar.evidence, !calendar.incomplete);
+      }
       foundIds = new Set(found.map(({ suggestion }) => suggestion.id));
       if (gmail.length) {
         this.ctx.waitUntil(this.ctx.storage.put("mailCheckAt", Date.now() + HOME_MAIL_REFRESH_MS)
@@ -2577,11 +2579,12 @@ export class Home extends DurableObject<Env> {
             () => !this.wiped && !this.outlookRevocation ? this.startOutlookScan(home, current.connected_at) : undefined);
         } else {
           const owner = await this.ctx.storage.get<ConnectOwner>(connectOwner(source));
-          if (!owner || owner.node !== node || owner.conn !== link.conn || await this.verifyConnectSocket(home, owner) !== ws) {
+          if (!owner || owner.node !== node || owner.conn !== link.conn) {
             throw new Refusal("Reconnect the app from this device to try again.");
           }
           started = await this.mailConnectScan.retry(source, current.scan, owner.generation,
-            () => this.connectSocket(home, owner) === ws ? this.startGoogleConnectScan(home, source, current.connected_at, owner) : undefined);
+            () => this.connectSocket(home, owner) === ws ? this.startGoogleConnectScan(home, source, current.connected_at, owner) : undefined,
+            async () => await this.verifyConnectSocket(home, owner) === ws && await this.ownsConnectScan(source, owner));
         }
         if (!started) throw new Refusal("That scan is no longer available. Reconnect the app to try again.");
         return send({ ...started, id: message.id });

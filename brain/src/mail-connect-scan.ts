@@ -73,11 +73,12 @@ export class MailConnectScan {
   }
 
   async retry(source: ConnectScanSource, id: string, generation: string | undefined,
-    start: () => MailScanFrame | undefined): Promise<MailScanFrame | undefined> {
+    start: () => MailScanFrame | undefined, authorized?: () => Promise<boolean>): Promise<MailScanFrame | undefined> {
     const version = this.versions.get(source);
     const stored = await this.record(source);
-    if (!stored?.retry || stored.scan !== id || stored.generation !== generation
-      || this.running.has(source) || this.versions.get(source) !== version) return;
+    if (!stored?.retry || stored.scan !== id || stored.generation !== generation) return;
+    if (authorized && !await authorized()) return;
+    if (this.running.has(source) || this.versions.get(source) !== version) return;
     return start();
   }
 
