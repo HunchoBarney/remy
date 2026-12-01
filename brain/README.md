@@ -95,6 +95,8 @@ The trusted service binding in [outlook-grants.ts](src/outlook-grants.ts) must s
 
 No supported provider evidence for those proofs is wired here. Before enabling, also verify that Composio cannot silently rebind the pinned account ID/session to a different token generation or fall back to another account between attestation and dispatch. If it can, separate attest-and-execute calls aren't sufficient; the broker must pin the generation when it executes the read. Disconnect and account wipe use the isolated namespace even if the feature, broker or auth config is gone. Revoke existing grants with the original isolated project credential before replacing it; a different key can't prove that the original grants were removed.
 
+**Release operator:** For this dark change, leave `OUTLOOK_MAIL_BROKER` unbound, `OUTLOOK_MAIL` unset or off, and `OUTLOOK_MAIL_AUTH_CONFIG_ID` absent. Before requesting approval to provision, confirm that no mail grants remain in the generic project, prove that a wrong-project credential leaves revocation pending and that the original credential can revoke with the feature off, and verify provider-side OAuth-generation pinning through dispatch. Before enabling, require positive project and link proof for advertising and retry, and recheck link liveness at detail-cache insertion and final suggestion commit. Fixtures alone don't clear these rollout gates.
+
 ## Home window
 
 The Mac's Home window shares the node's socket. Besides `request` (which now takes `via: "voice" | "typed"`), it sends these, and every answer carries the request's `id`:
