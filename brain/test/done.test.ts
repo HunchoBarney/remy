@@ -93,6 +93,19 @@ test("a done that fails its check twice is spoken as not confirmed, never as don
   assert.equal(bodies.length, 2);
 });
 
+test("a Mac write first dispatched on the hands-back recovery pass still needs proof", async () => {
+  const { node, calls } = mac(true);
+  const turn = new Turn(node, ASKED);
+  const { client, bodies } = model();
+  const { run, inputs } = agent(turn,
+    { steps: [], reply: "Please click the captions button." },
+    { steps: [["computer", { action: { type: "click", x: 10, y: 20 } }]], reply: "Captions are off." });
+  assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), MAC_UNCONFIRMED);
+  assert.equal(inputs.length, 2);
+  assert.deepEqual(calls.map((call) => call.tool), ["computer"]);
+  assert.equal(bodies.length, 0);
+});
+
 test("native text read-back proves the dispatched value but still has to match the requested field", async () => {
   for (const achieved of [true, false]) {
     const { node, calls } = mac();

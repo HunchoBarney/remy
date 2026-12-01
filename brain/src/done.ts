@@ -238,10 +238,7 @@ export async function checkedRun(turn: Turn, run: (input: AgentInputItem[]) => P
       result = await run([...result.history, system(openItemNote(item))]);
     }
   }
-  if (turn.macProof.write) {
-    return macWriteReply(turn, String(result.finalOutput ?? ""), check);
-  }
-  if (turn.finalText === undefined && !turn.consequential && !turn.screenless && handsBack(String(result.finalOutput ?? ""))) {
+  if (!turn.macProof.write && turn.finalText === undefined && !turn.consequential && !turn.screenless && handsBack(String(result.finalOutput ?? ""))) {
     const acted = turn.actions.length;
     try {
       result = await run([...result.history, system(HOMEWORK)]);
@@ -251,6 +248,7 @@ export async function checkedRun(turn: Turn, run: (input: AgentInputItem[]) => P
   }
   for (let retried = false; ; retried = true) {
     const reply = String(result.finalOutput ?? "");
+    if (turn.macProof.write) return macWriteReply(turn, reply, check);
     const write = turn.unverified;
     if (!write || turn.finalText !== undefined || !claimsDone(reply)) return reply;
     const verdict = await check(write);
