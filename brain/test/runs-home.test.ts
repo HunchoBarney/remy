@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { memorySql } from "./sqlite.ts";
+import { MAC_UNCONFIRMED, screenWrite } from "../src/done.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
 registerHooks({
@@ -80,6 +81,69 @@ const toolCall = (n: number, name: string, args: Record<string, unknown>) => ({
   type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name, status: "completed", arguments: JSON.stringify(args),
 });
 const modelSays = (text: string) => ({ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text }] });
+
+for (const route of ["direct final", "approved final", "verified approval", "failed screenshot"] as const) {
+  test(`KAR-435: ${route} respects Mac write proof without replaying the write`, async () => {
+    const target = { pid: 2, window_id: 9, element_token: "s00000001:1" };
+    const question = "Send the draft?";
+    const scope = { pid: 2, window_id: 9, include_screenshot: false };
+    const approved = route === "approved final" || route === "verified approval";
+    const verified = route === "verified approval";
+    const requests: any[] = [];
+    const { home, ws, sent, say, settle, stored, done } = scriptedMac((body, n) => {
+      requests.push(body);
+      if (n === 1) return toolCall(n, "click", target);
+      if (route === "direct final" && n === 2) return toolCall(n, "open", { app: "Safari", final: true });
+      if (route === "failed screenshot" && n === 2) return { type: "computer_call", id: "look", call_id: "look", action: { type: "screenshot" }, pending_safety_checks: [], status: "completed" };
+      if (verified && body.text?.format?.name === "remy_check") return modelSays(JSON.stringify({ achieved: true, evidence: "the sent draft appears in the window" }));
+      return modelSays("Done. Please check the screen.");
+    });
+    stored.set("nodeTools:n1", ["click", "get_window_state"].map((name) => ({ name, description: name, input_schema: { type: "object" } })));
+    const send = ws.send;
+    const calls: any[] = [];
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type !== "call") return;
+      calls.push(frame);
+      const result = frame.tool === "get_window_state"
+        ? { ok: true, text: `window_id=${verified ? 9 : 10} pid=2 elements=1 snapshot_id=s00000002\n\n- [1] AXHeading "Sent"` }
+        : frame.tool === "computer" ? { ok: false, error: "Screen Recording is not allowed." }
+        : frame.tool === "open_app" ? { ok: true, text: "Opened Safari." }
+        : approved && !frame.args.approval
+          ? { ok: false, consent: question, consent_token: "fixture-token", consent_tier: "spoken" }
+          : { ok: true, text: "Sent.", effect: "confirmed" };
+      queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+    };
+    try {
+      await say("task", "Send the draft", "voice", { final: true });
+      await settle(() => replies(sent).some((reply) => reply.id === "task"));
+      if (approved) {
+        const action = (home as unknown as { pendingAction: { arguments: { final?: boolean } } }).pendingAction;
+        action.arguments.final = true;
+        await say("approve", "Yes", "voice", { final: true, quiet: true });
+        await settle(() => replies(sent).some((reply) => reply.id === "approve"));
+        assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
+        assert.equal(sent.filter((frame) => frame.type === "confirm.cleared" && frame.outcome === "yes").length, 1);
+        assert.deepEqual(calls.map((call) => [call.tool, call.args]), [
+          ["click", target], ["click", { ...target, approved: question, approval: "fixture-token" }], ["get_window_state", scope],
+        ]);
+      } else if (route === "direct final") {
+        assert.deepEqual(calls.map((call) => call.tool), ["click", "open_app", "get_window_state"]);
+        assert.deepEqual(calls.at(-1).args, scope);
+      } else {
+        assert.deepEqual(calls.map((call) => call.tool), ["click", "computer", "computer"]);
+        assert.ok(requests[2].tools.some((tool: any) => tool.type === "computer"));
+      }
+      assert.equal(requests.length, route === "approved final" ? 1 : route === "failed screenshot" ? 3 : 2);
+      if (verified) assert.match(JSON.stringify(requests[1].input), /Send the draft.*AXHeading.*Sent/);
+      assert.equal(replies(sent).at(-1).text, verified ? "Sent." : MAC_UNCONFIRMED);
+      assert.equal(replies(sent).at(-1).state, verified ? "done" : "error");
+    } finally {
+      await done();
+    }
+  });
+}
 
 for (const outcome of ["initially visible", "opened", "opened after hibernation", "still in sidebar", "unreadable", "only focused", "unverified claim with a question"] as const) {
   test(`KAR-430: opening the exact Mac sidebar item (${outcome})`, async () => {
@@ -479,8 +543,12 @@ for (const [name, first, error, unknown, retarget, initialArgs] of [
     await say("type-fixture", "Type hello in the field", "voice", { final: true });
     await settle(() => replies(sent).some((reply) => reply.id === "type-fixture"));
     assert.deepEqual(dispatches, unknown ? [[first, firstArgs]] : [[first, firstArgs], ["type_text", write]]);
-    assert.equal(replies(sent).at(-1).state, unknown ? "error" : "done");
+    assert.equal(replies(sent).at(-1).state, "error");
     if (unknown) assert.match(secondReport!, /A previous change's outcome is unknown/);
+    else {
+      assert.match(secondReport!, /Typed\./);
+      assert.equal(replies(sent).at(-1).text, MAC_UNCONFIRMED);
+    }
   } finally {
     await done();
   }
@@ -729,7 +797,7 @@ test("KAR-353: AX and keyboard Send each ask once and accept a final spoken yes"
       assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1, tool);
       assert.equal(calls.length, 2, tool);
       assert.deepEqual(calls[1].args, { ...args, approved: "The draft will be delivered. Proceed?", approval: "send-token" });
-      assert.equal(replies(sent).at(-1).text, "Sent.");
+      assert.equal(replies(sent).at(-1).text, MAC_UNCONFIRMED);
     } finally {
       await done();
     }
@@ -769,7 +837,7 @@ test("KAR-353: a legacy AX Send prompt accepts quiet final yes, but other effect
       assert.equal(calls.length, spoken ? 2 : 1);
       if (spoken) {
         assert.deepEqual(calls[1].args, { element_token: "snapshot:send", approved: prompt, approval: "legacy-ax-token" });
-        assert.equal(replies(sent).at(-1).text, "Sent.");
+        assert.equal(replies(sent).at(-1).text, MAC_UNCONFIRMED);
       }
     } finally {
       await done();
@@ -845,7 +913,7 @@ async function legacyMacApproval(
       assert.equal(calls.length, 2);
       assert.equal(calls[1].tool, tool);
       assert.deepEqual(calls[1].args, { ...args, approved: prompt, approval: "legacy-mac-token" });
-      assert.equal(replies(sent).at(-1).text, "Done.");
+      assert.equal(replies(sent).at(-1).text, screenWrite(tool, args) ? MAC_UNCONFIRMED : "Done.");
     }
   } finally {
     await done();
@@ -1048,7 +1116,7 @@ for (const [version, target, accepted, tier] of [
     assert.equal(calls.length, accepted ? 2 : 1);
     if (accepted) {
       assert.deepEqual(calls[1].args, { ...args, approved: prompt, approval: "legacy-key-1" });
-      assert.equal(replies(sent).at(-1).text, "Sent.");
+      assert.equal(replies(sent).at(-1).text, MAC_UNCONFIRMED);
     }
   } finally {
     await done();
@@ -1217,7 +1285,7 @@ test("KAR-353: a repeated legacy AX delete reads a fresh snapshot and leaves one
     tapped = "ax-delete-2";
     await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id: current.id, request: "tap-ax", source: "tap", yes: true }));
     await settle(() => replies(sent).some((reply) => reply.id === "tap-ax"));
-    assert.equal(replies(sent).at(-1).text, "Deleted.");
+    assert.equal(replies(sent).at(-1).text, MAC_UNCONFIRMED);
   } finally {
     await done();
   }
@@ -1269,7 +1337,7 @@ test("KAR-353: named-target typing resolves its field instead of typing routing 
     assert.deepEqual(calls.map((frame) => [frame.tool, frame.args]), [
       ["get_window_state", { pid: 3, window_id: 4 }], ["type_text", { element_token: "notes-draft:1", text: "hello" }],
     ]);
-    assert.equal(replies(sent).at(-1).text, "Typed in the Notes draft.");
+    assert.equal(replies(sent).at(-1).text, MAC_UNCONFIRMED);
   } finally {
     await done();
   }

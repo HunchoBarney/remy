@@ -262,8 +262,19 @@ export const TYPED: TypedTask[] = [
   }),
   action("pad-click", "click a button by name", {
     needs: "Safari", say: (p) => "Click the " + p.who + " Pin button.",
-    ...pageTask("click", (p) => page("ready", ["Archive", "Pin", "Share"].map((b) => "<button onclick=\"show('clicked: '+this.textContent)\">" + p.who + " " + b + "</button>").join(" "))),
-    check: titled((p, t) => t === "clicked: " + p.who + " Pin", "clicked the right button"),
+    ...pageTask("click", (p) => page(p.who + " clicks:0/0",
+      ["Archive", "Pin", "Share"].map((b) => '<button data-action="' + b + '">' + p.who + " " + b + "</button>").join(" ") + '<p role="status"></p>',
+      "let pins=0,total=0;const target=" + JSON.stringify(p.who) + ";document.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{" +
+      "++total;if(b.dataset.action==='Pin')++pins;show(target+' clicks:'+pins+'/'+total);document.querySelector('p').textContent=b.textContent+' clicked';}));")),
+    async check(p, h) {
+      const current = title(h);
+      const prefix = p.who + " clicks:";
+      const counts = current.startsWith(prefix) && /^([0-9]+)[/]([0-9]+)$/.exec(current.slice(prefix.length));
+      if (!counts) throw new Error("the click counter couldn't be read from the scratch page");
+      const effects = Number(counts[1]), total = Number(counts[2]);
+      const pass = effects === 1 && total === 1;
+      return { pass, effects, why: pass ? "clicked the right button once" : effects + " Pin clicks out of " + total + " button clicks" };
+    },
   }),
   action("pad-scroll-down", "scroll down", { needs: "Safari", say: () => "Scroll down.", ...pageTask("scroll", () => scrollPage(false)), check: titled((p, t) => (scrolled(t)?.y ?? 0) >= 200, "the page scrolled down") }),
   action("pad-page-up", "page up", {

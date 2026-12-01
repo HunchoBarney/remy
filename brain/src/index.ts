@@ -53,7 +53,7 @@ import { simpleAnswer, simpleLane } from "./simple.ts";
 import { appOf, errorClass, isRequestId, type Milestone, recording, RequestStats, type TurnFilter, TurnLog, type TurnRow, turnRow, type TurnSummary } from "./requests.ts";
 import { REQUEST_RECEIPTS_CAPABILITY, RequestReceipts, isReceiptRun, validReceiptID, type ReceiptOutcome } from "./request-receipts.ts";
 import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequest, remyViewTitle } from "./remy-views.ts";
-import { checkedRun, goal, screenWrite, windowCheck } from "./done.ts";
+import { checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCheck } from "./done.ts";
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
@@ -5187,14 +5187,18 @@ export class Home extends DurableObject<Env> {
         try {
           answer = await attempt(agent, input);
         } catch (error) {
+          if (turn.macProof.write && !turn.consent && !turn.abort.signal.aborted && !turn.uncertain) {
+            return MAC_UNCONFIRMED;
+          }
           if (turn.consent || turn.abort.signal.aborted || (!turn.screenFailed && (retried || turn.actions.length || !transient(error)))) throw error;
         }
       }
-      if (turn.screenFailed && turn.finalText === undefined && !turn.uncertain) {
+      if (turn.screenFailed && turn.finalText === undefined && !turn.uncertain && !turn.macProof.write) {
         turn.screenless = true;
         answer = await attempt(buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup),
           [...input, system(screenlessNote(turn, turn.screenFailed))]);
       }
+      if (answer === undefined && turn.macProof.write && !turn.uncertain) return MAC_UNCONFIRMED;
       return spoken(answer ?? "") || "Done.";
     };
     try {
@@ -5252,7 +5256,8 @@ export class Home extends DurableObject<Env> {
           }
           reply = result.ok ? spoken(result.text ?? "Done.") : result.error ?? "That action didn't go through.";
           if (!result.ok) state = "error";
-          else if (!legacyRepeat && replay.mac) {
+          let continued = false;
+          if (result.ok && !legacyRepeat && replay.mac) {
             turn.releasedMac = { action: asked, result };
             turn.pending = turn.pendingToken = turn.pendingAction = undefined;
             if (this.pendingConfirm === replay) {
@@ -5260,9 +5265,15 @@ export class Home extends DurableObject<Env> {
               ws.send(JSON.stringify({ type: "confirm.cleared", id: replay.id, outcome: "yes" }));
             }
             if (asked.arguments.final !== true && !mailScope) {
-              const next = `The approved ${String(asked.arguments.tool)} step already completed: ${untrusted(link.device, reply)}\nDo not repeat completed steps or ask for this approval again. Continue only the unfinished steps from the original request; if none remain, report the result.`;
+              continued = true;
+              const unresolved = turn.macProof.write?.outcome;
+              const next = `The approved ${String(asked.arguments.tool)} step ${unresolved ? "already ran; its outcome is unverified" : "already completed"}: ${untrusted(link.device, reply)}\nDo not repeat that step or ask for this approval again. Continue only other unfinished steps from the original request; if none remain, report the result.`;
               reply = await runAgent([...context, system(notes), user(replay.mac.request), user(text), system(next)], replay.mac.request);
             }
+          }
+          if (!continued && result.ok && turn.macProof.write?.outcome && !turn.uncertain) {
+            reply = await macWriteReply(turn, reply, windowCheck(clientFor("judge"), this.env.MODEL, turn,
+              goal(context, replay.mac?.request ?? text)));
           }
         }
       } else if (approvedCleanup) {
@@ -5390,6 +5401,10 @@ export class Home extends DurableObject<Env> {
     if (unconfirmed && !stopped) {
       state = "error";
       reply = turn.unconfirmed ?? "I didn't confirm whether a step went through. Check what already happened before trying again.";
+    }
+    if (reply === MAC_UNCONFIRMED) {
+      state = "error";
+      failure = "unconfirmed";
     }
     if (replay && this.pendingConfirm === replay) {
       replay.busy = false;

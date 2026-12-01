@@ -16,7 +16,7 @@ export interface Mac {
 }
 
 export interface Params { who: string; [key: string]: string | number }
-export interface Check { pass: boolean; why: string }
+export interface Check { pass: boolean; why: string; effects?: number }
 
 export interface Task {
   id: string;
