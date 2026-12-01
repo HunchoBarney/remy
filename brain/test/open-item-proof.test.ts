@@ -33,6 +33,7 @@ async function replay({
   relist = false,
   appBound = false,
   overlap = false,
+  judgeError = 0,
 } = {}) {
   const batch = { ...SCOPE, steps: [{ tool: "click", args: { ...SCOPE, element_token: "s00000001:1" } }], observe };
   const script: [string, Record<string, unknown>][] = [["get_window_state", READ], ["run_steps", batch]];
@@ -75,6 +76,9 @@ async function replay({
       assert.match(body.instructions, /active content or selection must show that exact item/);
       assert.match(input, /Open the exact item .*Issues.*Window list for identifying the app:.*Capy/s);
       if (appBound) assert.match(input, /reported open app.*Capy/s);
+      if (i === 0 && judgeError) {
+        return Response.json({ error: { message: "Fixture judgment unavailable", code: judgeError === 402 ? "daily_limit" : "fixture_error" } }, { status: judgeError });
+      }
       const achieved = input.includes('AXHeading "Issues"');
       text = JSON.stringify({ achieved, evidence: achieved ? "The active Issues heading is visible." : "No active Issues view." });
     }
@@ -168,6 +172,25 @@ test("a valid batch read without the exact active item falls back but never repe
   assert.equal(planning, 3);
   assert.equal(judging.length, 2);
   assert.deepEqual(calls, [...dispatched, ["get_window_state", READ]]);
+});
+
+test("a transient batch judge failure takes an independent read without repeating the click", async () => {
+  const { reply, verified, planning, judging, calls, dispatched } = await replay({ judgeError: 500 });
+  assert.equal(reply, "Opened Issues.");
+  assert.equal(verified, true);
+  assert.equal(planning, 3);
+  assert.equal(judging.length, 2);
+  assert.ok(judging[0].includes(OPEN));
+  assert.ok(judging[1].includes(INDEPENDENT));
+  assert.deepEqual(calls, [...dispatched, ["get_window_state", READ]]);
+});
+
+test("a budget refusal on the batch judge does not make another read or judgment", async () => {
+  const { reply, verified, judging, calls, dispatched } = await replay({ judgeError: 402 });
+  assert.equal(reply, "I couldn't confirm that Issues opened.");
+  assert.equal(verified, undefined);
+  assert.equal(judging.length, 1);
+  assert.deepEqual(calls, dispatched);
 });
 
 test("open-item proof cannot bypass the node's consent request", async () => {

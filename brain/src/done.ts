@@ -2,6 +2,7 @@ import type { AgentInputItem } from "@openai/agents";
 import { system } from "@openai/agents";
 import type OpenAI from "openai";
 import type { NodeLink, NodeResult, Turn } from "./agent.ts";
+import { transient } from "./keys.ts";
 import { untrusted } from "./untrusted.ts";
 import { openItemNote } from "./open-item.ts";
 
@@ -310,8 +311,12 @@ export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: str
       if (write.looked) return await judge(write.looked);
       const observation = !turn.consequential && turn.openItemObservation(write);
       if (observation) {
-        const verdict = await judge({ text: observation }, turn.node.device, true);
-        if (verdict?.achieved && turn.openItemObservation(write) === observation) return verdict;
+        try {
+          const verdict = await judge({ text: observation }, turn.node.device, true);
+          if (verdict?.achieved && turn.openItemObservation(write) === observation) return verdict;
+        } catch (error) {
+          if (turn.abort.signal.aborted || !transient(error)) throw error;
+        }
       }
       if (write.observed && !turn.consequential) {
         const verdict = await judge({ text: write.observed });
