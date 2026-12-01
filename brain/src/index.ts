@@ -971,7 +971,7 @@ export class Home extends DurableObject<Env> {
   private pendingRun?: SavedCleanup["run"];
   private pendingAction?: AppAction;
   /** The confirm the Home window shows for `pending`, when it was asked, and the message it went out as, sent again to the install's next socket. */
-  private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean; answers?: Set<string>; mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; consentTiers?: boolean; mailScope?: MailScope } };
+  private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean; answers?: Set<string>; mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; consentTiers?: boolean; mailScope?: MailScope; outlookSource?: string } };
   private pendingRecipient?: NonNullable<Turn["recipient"]> & { node?: string; at: number; request: string };
   private readonly openExchanges = new OpenExchanges(this.ctx.storage.sql);
   /** Another question was still waiting on the same install when `pending` was asked, so a bare yes can't tell which it answers. */
@@ -1179,7 +1179,8 @@ export class Home extends DurableObject<Env> {
     if (!home || scope.app !== "outlook" || !scope.account) return;
     const reader = await this.outlookReader(home, scope.account, signal, canDispatch);
     const content = reader && await outlookActionSource(reader.run, scope.message, scope.thread).catch(() => undefined);
-    if (reader && content && reader.allowed()) return { content, stillLinked: reader.allowed };
+    const fingerprint = content && await sha256(JSON.stringify(content));
+    if (reader && content && fingerprint && reader.allowed()) return { content, fingerprint, stillLinked: reader.allowed };
   }
 
   private withOutlookMailStatus(ws: WebSocket, listed: AppStatus[], connected: boolean): AppStatus[] {
@@ -4981,7 +4982,7 @@ export class Home extends DurableObject<Env> {
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
         clock(new Date(), timeZone),
       ].filter(Boolean).join("\n\n");
-      if (mailScope?.app === "outlook" && !turn.outlookSource) {
+      if (mailScope?.app === "outlook" && (!turn.outlookSource?.stillLinked() || (replay && replay.mac?.outlookSource !== turn.outlookSource.fingerprint))) {
         if (replay && this.pendingConfirm === replay) {
           this.clearConfirm(true);
           ws.send(JSON.stringify({ type: "confirm.cleared", id: replay.id, outcome: "refused" }));
@@ -5202,7 +5203,8 @@ export class Home extends DurableObject<Env> {
         if (typeof body === "string") reminder = `Text to ${who}: “${body}”. Tap Approve on the Mac to send it.`;
       }
       confirm.mac = { request: replay?.mac?.request ?? (chosenRecipient && recipient ? recipient.request : text), reminder: turn.private ? masked(reminder) : reminder,
-        reminded: (!!replay && !turn.releasedMac) || turn.consentTier === "tap", tier: turn.consentTier, consentTiers: attachment.consentTiers, mailScope };
+        reminded: (!!replay && !turn.releasedMac) || turn.consentTier === "tap", tier: turn.consentTier, consentTiers: attachment.consentTiers, mailScope,
+        ...(turn.outlookSource ? { outlookSource: turn.outlookSource.fingerprint } : {}) };
       confirm.answers = replay?.answers;
       if (confirm.mac.reminded) reply = confirm.mac.reminder;
     }

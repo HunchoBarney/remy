@@ -171,7 +171,7 @@ export class Turn {
   releasedMac?: { action: AppAction; result: NodeResult };
   recipient?: { args: Record<string, unknown>; question: string; final?: boolean };
   canDispatch?: () => boolean;
-  outlookSource?: { content: { subject: string; from?: string; text: string }; stillLinked: () => boolean };
+  outlookSource?: { content: { subject: string; from?: string; text: string }; fingerprint: string; stillLinked: () => boolean };
   /** Remy asked the person, in the last few minutes, to confirm forgetting everything. */
   forgetAllAsked = false;
   /** This turn asked the person to confirm forgetting everything. */

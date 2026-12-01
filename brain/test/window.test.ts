@@ -4718,22 +4718,31 @@ test("Outlook disconnect drops details already in flight and prevents them from 
   assert.equal(sql.exec("SELECT 1 FROM feed_cache WHERE key LIKE ?", `${item}:detail:%`).toArray().length, 0);
 });
 
-test("an Outlook approval replay refuses changed identity, link generation, message or conversation before any native call", async (t) => {
+test("an Outlook approval replay refuses changed identity, link generation, message or contents before any native call", async (t) => {
   const { env, fixture, instance, sql, say, sent, ws, connectMail, finishMail } = outlookHome(t);
   let modelCalls = 0;
   Object.assign(env, { KEYS_URL: "https://keys.example", KEYS_TOKEN: "fixture", MODEL: "fixture",
     KEYS: { fetch: async () => { modelCalls++; throw new Error("refusal must not reach a model"); } } });
-  await say({ type: "hello", device: "mac", tools: [{ name: "new_note", description: "Create a note", input_schema: {} }], capabilities: ["scan.progress"] });
+  await say({ type: "hello", device: "mac", tools: [{ name: "add_reminder", description: "Create a reminder", input_schema: {} }], capabilities: ["scan.progress"] });
   ws.serializeAttachment({ ...ws.deserializeAttachment() as object, home: "owner", kind: "mac", keyed: true });
+  const send = ws.send;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "call") queueMicrotask(() => void instance.webSocketMessage(ws as never, JSON.stringify({
+      type: "result", id: frame.id, ok: true, text: "Created a reminder.",
+    })));
+  };
   await connectMail();
   await finishMail();
   const [{ id: account }] = sql.exec("SELECT id FROM outlook_mail_links").toArray();
   const message = { id: "message-fixture", conversationId: "thread-fixture", subject: "A note", bodyPreview: "The original source." };
   const tap = async (name: string) => {
-    Object.assign(instance, { pending: "Save this note?", pendingToken: "note-token",
-      pendingAction: { tool: REMY_MAC, arguments: { tool: "new_note", args: { title: "Fixture", body: "The original source." }, step: "Saving the note", final: true } },
-      pendingConfirm: { id: name, at: Date.now(), mac: { request: "Save this note", reminder: "Save this note?", reminded: false,
-        mailScope: { app: "outlook", kind: "calendar", label: "Preview calendar event", account, message: message.id, thread: message.conversationId } } },
+    Object.assign(instance, { pending: "Save this reminder?", pendingToken: "reminder-token",
+      pendingAction: { tool: REMY_MAC, arguments: { tool: "add_reminder", args: { title: "Fixture", due: "2026-12-08T13:00:00Z" }, step: "Adding the reminder", final: true } },
+      pendingConfirm: { id: name, at: Date.now(), mac: { request: "Save this reminder", reminder: "Save this reminder?", reminded: false,
+        outlookSource: accountKey(JSON.stringify({ subject: message.subject, text: message.bodyPreview })),
+        mailScope: { app: "outlook", kind: "reminder", label: "Set a reminder", account, message: message.id, thread: message.conversationId } } },
     });
     await say({ type: "confirm.answer", id: name, yes: true, source: "tap", request: "run-" + name });
     assert.deepEqual(sent.findLast((frame) => frame.type === "confirm.cleared"), { type: "confirm.cleared", id: name, outcome: "refused" });
@@ -4745,6 +4754,7 @@ test("an Outlook approval replay refuses changed identity, link generation, mess
     ["changed-principal", { principal: outlookAudience }, message],
     ["changed-tenant", { tenant: outlookAudience, issuer: `https://login.microsoftonline.com/${outlookAudience}/v2.0` }, message],
     ["changed-generation", { generation: "different-grant" }, message],
+    ["changed-content", {}, { ...message, bodyPreview: "The due date moved." }],
   ] as const) {
     fixture.execute = () => data;
     fixture.proof = identity;
@@ -4756,9 +4766,44 @@ test("an Outlook approval replay refuses changed identity, link generation, mess
   await finishMail();
   assert.notEqual(sql.exec("SELECT id FROM outlook_mail_links").toArray()[0].id, account);
   await tap("old-link");
-  assert.equal(fixture.calls.filter((tool) => tool === "OUTLOOK_GET_MESSAGE").length, 2);
+  assert.equal(fixture.calls.filter((tool) => tool === "OUTLOOK_GET_MESSAGE").length, 3);
   assert.ok(!sent.some((frame) => frame.type === "call"));
   assert.equal(modelCalls, 0);
+});
+
+test("an Outlook reminder approval created from an unchanged message reaches the node exactly once", async (t) => {
+  const { env, fixture, instance, sql, say, sent, ws, connectMail, finishMail } = outlookHome(t);
+  const due = "2026-12-08T13:00:00Z";
+  const reminder = { title: "Pay the fixture bill", due };
+  Object.assign(env, { KEYS_URL: "https://keys.example", KEYS_TOKEN: "fixture", MODEL: "fixture",
+    KEYS: scriptedModel(() => [["reminders", { action: "add", ...reminder }]]) });
+  await say({ type: "hello", device: "mac", tools: [{ name: "add_reminder", description: "Create a reminder", input_schema: {} }],
+    capabilities: ["scan.progress", "mail.actions.v1"] });
+  ws.serializeAttachment({ ...ws.deserializeAttachment() as object, home: "owner", kind: "mac", keyed: true, suggestions: true });
+  const send = ws.send;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "call") queueMicrotask(() => void instance.webSocketMessage(ws as never, JSON.stringify({
+      type: "result", id: frame.id, ok: true, text: "Created a reminder.",
+    })));
+  };
+  await connectMail();
+  await finishMail();
+  const [{ id: account }] = sql.exec("SELECT id FROM outlook_mail_links").toArray();
+  const message = { id: "fixture-reminder", conversationId: "fixture-thread", subject: "Fixture reminder", bodyPreview: `Pay the fixture bill by ${due}.` };
+  fixture.execute = () => message;
+  const request = { kind: "reminder", label: "Set a reminder", app: "outlook", account, message: message.id, thread: message.conversationId };
+  await (instance as any).answer(ws, "prepare", "Make a reminder from Outlook", [], "typed", undefined, "", false,
+    undefined, undefined, undefined, false, undefined, undefined, request);
+  const confirm = sent.find((frame) => frame.type === "confirm");
+  assert.match(confirm?.prompt, /Pay the fixture bill/);
+  assert.ok(!sent.some((frame) => frame.type === "call"));
+  await say({ type: "confirm.answer", id: confirm.id, yes: true, source: "tap", request: "approved-reminder" });
+  assert.deepEqual(sent.findLast((frame) => frame.type === "confirm.cleared"), { type: "confirm.cleared", id: confirm.id, outcome: "yes" });
+  assert.equal(sent.filter((frame) => frame.type === "call" && frame.tool === "add_reminder").length, 1);
+  assert.equal(fixture.calls.filter((tool) => tool === "OUTLOOK_GET_MESSAGE").length, 2);
+  assert.equal((instance as any).pendingConfirm, undefined);
 });
 
 test("Outlook disconnect and wipe revoke managed links with flag and config gone without using the generic route", async (t) => {

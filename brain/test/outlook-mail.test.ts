@@ -118,7 +118,7 @@ test("an Outlook offer can expose only the prevalidated message and cannot send 
   const turn = new Turn(node, "Preview the reply", undefined, { app: "outlook", kind: "draft_reply",
     message: "A+test/=", thread: "thread", account: "test-mailbox", label: "Draft reply" });
   let stillLinked = true;
-  turn.outlookSource = { content: { subject: "Fixture", text: "Test message" }, stillLinked: () => stillLinked };
+  turn.outlookSource = { content: { subject: "Fixture", text: "Test message" }, fingerprint: "fixture", stillLinked: () => stillLinked };
   const agent = buildAgent({} as OpenAI, "m", turn, {}, "UTC", new SqlMemory(memorySql()), apps);
   const tool = agent.tools.find((tool) => tool.name === "apps") as any;
   const invoke = (name: string, message_id: string) => tool.invoke({}, JSON.stringify({
@@ -135,7 +135,7 @@ test("an Outlook offer can expose only the prevalidated message and cannot send 
   assert.match(await invoke("OUTLOOK_GET_MESSAGE", "A+test/="), /no longer available/);
 
   const preview = new Turn(node, "Preview event", undefined, { ...turn.mailScope!, kind: "calendar" });
-  preview.outlookSource = { content: { subject: "Fixture", text: "Test preview" }, stillLinked: () => true };
+  preview.outlookSource = { content: { subject: "Fixture", text: "Test preview" }, fingerprint: "fixture", stillLinked: () => true };
   const tools = buildAgent({} as OpenAI, "m", preview, {}, "UTC", new SqlMemory(memorySql()), apps).tools;
   const invokeFrom = (name: string, args: object) => (tools.find((entry) => entry.name === name) as any).invoke({}, JSON.stringify(args));
   assert.match(await invokeFrom("apps", { action: "run", tool: "GOOGLECALENDAR_CREATE_EVENT" }), /isn't available/);
