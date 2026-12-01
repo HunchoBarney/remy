@@ -308,6 +308,11 @@ export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: str
         return mac.observed === text ? verdict : undefined;
       }
       if (write.looked) return await judge(write.looked);
+      const observation = !turn.consequential && turn.openItemObservation(write);
+      if (observation) {
+        const verdict = await judge({ text: observation }, turn.node.device, true);
+        if (verdict?.achieved && turn.openItemObservation(write) === observation) return verdict;
+      }
       if (write.observed && !turn.consequential) {
         const verdict = await judge({ text: write.observed });
         if (verdict?.achieved) return verdict;
