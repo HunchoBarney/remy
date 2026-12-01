@@ -15,7 +15,7 @@ import { OUTLOOK_MAIL_USER_PREFIX } from "./outlook-grants.ts";
 export interface App { slug: string; name: string }
 
 /** Connecting an app: its sign-in page, or, in plain words, why it can't be connected. */
-export type Connection = { app: App; url: string } | { refused: string; reason: "unknown" | "ambiguous" | "no_auth" | "no_managed_auth"; name?: string };
+export type Connection = { app: App; url: string; account?: string } | { refused: string; reason: "unknown" | "ambiguous" | "no_auth" | "no_managed_auth"; name?: string };
 
 /** One of the home's connected apps, as the Home window lists it. */
 export interface AppStatus extends App { logo?: string; status: "connected" | "needs_auth" | "error"; error?: string; account?: string }
@@ -463,7 +463,7 @@ export class ComposioApps implements Apps {
     }
   }
 
-  async connect(name: string, signal?: AbortSignal): Promise<Connection> {
+  async connect(name: string, signal?: AbortSignal, attempt?: string): Promise<Connection> {
     const toolkit = await this.toolkit(name, signal);
     if (Array.isArray(toolkit)) {
       return toolkit.length
@@ -477,8 +477,11 @@ export class ComposioApps implements Apps {
     await this.ensureAuthConfig(toolkit.slug, signal);
     const callback = this.callback ? new URL(this.callback) : undefined;
     callback?.searchParams.set("app", toolkit.slug);
-    const { redirect_url } = await this.call<{ redirect_url: string }>("POST", "/link", { toolkit: toolkit.slug, ...(callback ? { callback_url: callback.toString() } : {}) }, signal);
-    return { app: { slug: toolkit.slug, name: toolkit.name }, url: redirect_url };
+    if (attempt) callback?.searchParams.set("attempt", attempt);
+    const { redirect_url, connected_account_id } = await this.call<{ redirect_url: string; connected_account_id?: string }>("POST", "/link",
+      { toolkit: toolkit.slug, ...(callback ? { callback_url: callback.toString() } : {}) }, signal);
+    return { app: { slug: toolkit.slug, name: toolkit.name }, url: redirect_url,
+      ...(attempt && typeof connected_account_id === "string" && connected_account_id ? { account: connected_account_id } : {}) };
   }
 
   async connectOutlookMail(config: string, attempt: string): Promise<{ url: string; account: string }> {
@@ -500,8 +503,8 @@ export class ComposioApps implements Apps {
     return reply.status === 404;
   }
 
-  private async connectedToolkits(): Promise<{ slug: string; name: string; connected_account?: { id?: string } }[]> {
-    const { items } = await this.call<{ items: { slug: string; name: string; connected_account?: { id?: string } }[] }>("GET", "/toolkits?is_connected=true&limit=50");
+  private async connectedToolkits(signal?: AbortSignal): Promise<{ slug: string; name: string; connected_account?: { id?: string } }[]> {
+    const { items } = await this.call<{ items: { slug: string; name: string; connected_account?: { id?: string } }[] }>("GET", "/toolkits?is_connected=true&limit=50", undefined, signal);
     return items;
   }
 
@@ -510,22 +513,28 @@ export class ComposioApps implements Apps {
     return items.filter((item) => item.connected_account).map(({ slug, name }) => ({ slug, name }));
   }
 
-  async connectedAccount(slug: string): Promise<string | undefined> {
-    return (await this.connectedToolkits()).find((item) => item.slug === slug)?.connected_account?.id;
+  async connectedAccount(slug: string, signal?: AbortSignal): Promise<string | undefined> {
+    const matches = (await this.connectedToolkits(signal)).filter((item) => item.slug === slug);
+    const ids = new Set(matches.map(({ connected_account }) => connected_account?.id));
+    if (ids.size === 1) return matches[0]?.connected_account?.id;
   }
 
-  private async accountRows(): Promise<ConnectedRow[]> {
-    const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&limit=100`);
+  private async accountRows(signal?: AbortSignal, strict = false): Promise<ConnectedRow[]> {
+    const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&limit=100`, undefined, signal);
     if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", "Couldn't read the home's app connections.");
     const { items } = (await listed.json()) as { items?: ConnectedRow[] };
     if (!Array.isArray(items)) throw new ComposioError(502, "/connected_accounts", "The app connections were unreadable.");
-    return items.filter((row) => row && (row.user_id === undefined || row.user_id === this.user));
+    return items.filter((row) => row && (strict || row.user_id === undefined || row.user_id === this.user));
   }
 
-  async activeAccounts(): Promise<AccountRoute[]> {
-    const active = (await this.accountRows()).flatMap((row) => {
+  async activeAccounts(signal?: AbortSignal, strict = false): Promise<AccountRoute[]> {
+    const rows = await this.accountRows(signal, strict);
+    const active = rows.flatMap((row) => {
       const app = row.toolkit?.slug;
-      return row.status === "ACTIVE" && !row.is_disabled && app && typeof row.id === "string" && row.id ? [{ app, id: row.id }] : [];
+      const id = row.id;
+      if (!app || typeof id !== "string" || !id || !this.activeRow(row, app)) return [];
+      if (strict && rows.some((other) => other.id === id && !this.activeRow(other, app))) return [];
+      return [{ app, id }];
     });
     return [...new Map(active.map((account) => [JSON.stringify([account.app, account.id]), account])).values()];
   }
@@ -536,18 +545,23 @@ export class ComposioApps implements Apps {
     if (!reply.ok) throw new ComposioError(reply.status, "/connected_accounts", "Couldn't verify the app connection.");
     const { items } = await reply.json() as { items?: ConnectedRow[] };
     if (!Array.isArray(items)) throw new ComposioError(502, "/connected_accounts", "The app connections were unreadable.");
-    return items.filter((row) => row?.id === id && row.toolkit?.slug === app && row.status === "ACTIVE" && !row.is_disabled);
+    return items.filter((row) => row?.id === id);
   }
 
-  async activeAccount(route: AccountRoute): Promise<boolean> {
-    return (await this.accountLookup(route)).some((row) => row.user_id === undefined || row.user_id === this.user);
+  private activeRow(row: ConnectedRow, app: string): boolean {
+    return row.toolkit?.slug === app && row.status === "ACTIVE" && !row.is_disabled && (row.user_id === undefined || row.user_id === this.user);
+  }
+
+  async activeAccount(route: AccountRoute, signal?: AbortSignal): Promise<boolean> {
+    const rows = await this.accountLookup(route, signal);
+    return rows.length > 0 && rows.every((row) => this.activeRow(row, route.app));
   }
 
   async activeOutlookGrant(id: string, config: string, signal?: AbortSignal): Promise<boolean> {
     if (!this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX)) return false;
     const rows = await this.accountLookup({ app: "outlook", id }, signal);
-    return rows.length === 1 && rows.some(({ user_id, auth_config }) => user_id === this.user && auth_config?.id === config
-      && auth_config.auth_scheme === "OAUTH2" && auth_config.is_composio_managed === true && auth_config.is_disabled === false);
+    return rows.length === 1 && rows.some((row) => this.activeRow(row, "outlook") && row.user_id === this.user && row.auth_config?.id === config
+      && row.auth_config.auth_scheme === "OAUTH2" && row.auth_config.is_composio_managed === true && row.auth_config.is_disabled === false);
   }
 
   /** Every app this home has a Composio account for, with whether it works: connected, waiting for a sign-in, or failed. */

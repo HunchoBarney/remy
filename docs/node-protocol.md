@@ -48,6 +48,15 @@ A device that is signed in to a home adds another device to it. The device being
 - **A result counts only from the socket the call went to.** A `result` or `asking` for a call id that went to another socket is dropped and logged as `result_refused`.
 - A call times out after 30 s, or 5 minutes after its first `asking`. Later `asking` messages for the same call don't extend it again.
 
+## Connection scan and Home briefing (KAR-432)
+
+A client advertises `scan.progress` in its hello before it can receive a `scan` frame. The Brain advertises `scan.connect` when it serves Gmail and Google Calendar connection scans. Clients that don't advertise progress still get the existing `suggestions` frames.
+
+- `scan.status {id}` returns a correlated `scan` frame, or `ok {id}` if there is no scan to show. The frame has `scan` (opaque ID), `source` (`gmail`, `googlecalendar` or `outlook`), `state` (`running`, `partial`, `done` or `failed`), `read`, `found`, `window_days`, `started_at`, `connected_at`, `deadline_at`, and optional `first_offer_at` and `retry: true`. `scan.retry {id, scan}` retries the current retryable scan; it does not start a new connection or write to either app.
+- Completing a matched Gmail or Google Calendar sign-in starts the read only while its initiating connection is still authorized. Sign-out or relink invalidates the attempt and cancels work; after the attempt expires or the connection is replaced, connect again rather than using its old retry ID. Gmail reads the prior 14 days. Google Calendar reads the next 30 calendar days from the verified primary route, never a guessed account. The scan reports truncation as partial and leaves previously observed sent evidence intact. These connection reads never call a classifier, run a search, or write to Gmail or Calendar.
+- Home and “what should I know?” use the same ordered sourced offers. The ordinary `reply.text` is a generic pointer to Home, not item content. A terminal push to the initiating client can carry `speak: {mode: "count", text}` only if it advertised `speech.local` and there are offers. Play this at most once per scan, never on status replay. Legacy clients receive no envelope.
+- Item speech is not sent in this phase. A future player needs separately verified local-only playback with item, account, and scan binding, expiry, and Stop. Nothing in this protocol grants permission to send or write.
+
 ## Reconnecting a request without replaying it
 
 Off by default (`REQUEST_RECEIPTS=on`). A node that proved its registered install key can add `capabilities: ["request.receipts.v1"]` to `hello`. Use this protocol only when that connection's `features.types` echoes the capability. Without the echo, the old request and typed `receipt: true` / `ok` frames are unchanged; don't retry a receipt-managed request through that old path.
