@@ -170,7 +170,6 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         voice.onRequest = { [weak self] id, text, aside, trust in self?.request(id: id, text: text, aside: aside, trust: trust) }
         voice.canRestoreMinimizedWindow = { [weak self] in self?.restorableWindow != nil }
         voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) ?? .retryInLive }
-        voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
         voice.onState = { [weak self] state in
             guard let self else { return }
             if case .error = state, !self.voice.armed {
@@ -758,7 +757,6 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         voice.cancelTurnTiming()
         voice.sleep()
         brain.stopRun()
-        tools.stopScrolling()
     }
 
     private func reportPlace(_ place: CoarsePlace?) {
@@ -809,11 +807,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         handsFreeTouches.request(id)
-        guard let command = LaneCommand.match(text, scrolling: tools.scrolling, canRestoreMinimized: restorableWindow != nil, app: appNamed) else {
+        guard let command = LaneCommand.match(text, scrolling: false, canRestoreMinimized: restorableWindow != nil, app: appNamed) else {
             windowLaneGeneration &+= 1
             minimizedWindow = nil
             local.remove(id)
-            tools.stopScrolling()
             sentToBrain.insert(id)
             brain.request(id: id, text: text, lookingAt: lookingAt, aside: aside, speech: speech, receipt: receipt)
             return
@@ -852,11 +849,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// comes back for it.
     private func runOnMac(id: String, text: String) async -> LocalVoiceResult {
         guard !Task.isCancelled, !paused, !held,
-              let command = LaneCommand.match(text, scrolling: tools.scrolling, canRestoreMinimized: restorableWindow != nil, app: appNamed) else { return .retryInLive }
-        if case .keepScrolling = command { return .retryInLive }
+              let command = LaneCommand.match(text, scrolling: false, canRestoreMinimized: restorableWindow != nil, app: appNamed) else { return .retryInLive }
         let (result, said) = await runLane(command, id: id, text: text, window: beginWindowLane(), shown: false)
         guard !Task.isCancelled, !paused else { return .retryInLive }
-        if !result.ok, command == .restoreMinimized || result.unsure {
+        if !result.ok, command == .restoreMinimized || result.unsure || result.error == MacCuaReleaseCut.refusal {
             home.requested(id: id, text: text)
             home.replied(id: id, text: said, state: "error", onMac: true)
             return .failed(said)
@@ -876,35 +872,24 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func runLane(_ command: LaneCommand, id: String, text: String, window: (target: Windows.MinimizedWindow?, generation: Int), shown: Bool = true) async -> (result: NodeResult, said: String) {
         let started = ContinuousClock.now
         if !shown { handsFreeTouches.request(id) }
-        var result: NodeResult
-        do {
-            switch command {
-            case .scroll(let direction, let amount): result = try await tools.scrollPage(direction, amount: amount)
-            case .keepScrolling(let direction): result = try await tools.startScrolling(direction)
-            case .faster, .slower:
-                tools.changeScrollRate(faster: command == .faster)
-                result = NodeResult(text: command == .faster ? "Scrolling faster." : "Scrolling slower.")
-            case .stopScrolling:
-                tools.stopScrolling()
-                result = NodeResult(text: "Stopped scrolling.")
-            case .back: result = try await tools.goBack()
-            case .sleep: result = NodeResult(text: "Okay, going quiet. Say Hey Remy when you need me.")
-            case .media(let key): result = await tools.media(key)
-            case .system(let action): result = SystemControls.run(["action": .string(action)]) { _ in .failed("That needs a yes first, so ask Remy for it.") }
-            case .desktop(let to): result = await Desktops.go(to: to)
-            case .open(let name): result = await tools.run("open_app", ["name": .string(name)])
-            case .window(let action, let app):
-                result = await tools.run("window", ["action": .string(action), "app": .string(app)]) { [weak self] target in
-                    guard let self, !Task.isCancelled, !self.paused, self.windowLaneGeneration == window.generation else { return }
-                    self.minimizedWindow = (target, .now)
-                }
-            case .restoreMinimized:
-                let target = !Task.isCancelled && !paused && windowLaneGeneration == window.generation ? window.target : nil
-                result = target?.restore() ?? .failed("I can't find the window I just minimized.")
-            case .timer(let seconds): result = await tools.run("set_timer", ["seconds": .number(Double(seconds))])
+        let result: NodeResult
+        switch command {
+        case .scroll, .keepScrolling, .faster, .slower, .stopScrolling, .back:
+            result = .failed(MacCuaReleaseCut.refusal)
+        case .sleep: result = NodeResult(text: "Okay, going quiet. Say Hey Remy when you need me.")
+        case .media(let key): result = await tools.media(key)
+        case .system(let action): result = SystemControls.run(["action": .string(action)]) { _ in .failed("That needs a yes first, so ask Remy for it.") }
+        case .desktop(let to): result = await Desktops.go(to: to)
+        case .open(let name): result = await tools.run("open_app", ["name": .string(name)])
+        case .window(let action, let app):
+            result = await tools.run("window", ["action": .string(action), "app": .string(app)]) { [weak self] target in
+                guard let self, !Task.isCancelled, !self.paused, self.windowLaneGeneration == window.generation else { return }
+                self.minimizedWindow = (target, .now)
             }
-        } catch {
-            result = .failed(error.localizedDescription)
+        case .restoreMinimized:
+            let target = !Task.isCancelled && !paused && windowLaneGeneration == window.generation ? window.target : nil
+            result = target?.restore() ?? .failed("I can't find the window I just minimized.")
+        case .timer(let seconds): result = await tools.run("set_timer", ["seconds": .number(Double(seconds))])
         }
         if !Task.isCancelled, result.ok, !result.unsure, result.consent == nil {
             handsFreeTouches.action(command.touchAction, for: id)
@@ -918,7 +903,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             laneTasks[id] = nil
             home.replied(id: id, text: said, state: result.ok ? "done" : "error", onMac: true)
         }
-        if !Task.isCancelled { await tools.endRun() }
+        if !Task.isCancelled, result.error != MacCuaReleaseCut.refusal { await tools.endRun() }
         return (result, said)
     }
 

@@ -21,23 +21,25 @@ struct NativeActionCancellationTests {
         #expect(!wrote)
     }
 
-    @Test func cancelledSpotifyStateReadDoesNotPressPlay() async {
+    @Test func cancelledSpotifyPreparationDoesNotPlayTrack() async {
         let task = Task {
-            var pressed = false
+            var played = false
             do {
-                _ = try await NodeTools.pressSpotifyResult(state: {
+                _ = try await NodeTools.playSpotifyTrack("spotify:track:0123456789AbCdEfGhIjKl", prepare: {
                     withUnsafeCurrentTask { $0?.cancel() }
+                }, play: { _ in
+                    played = true
                     return nil
-                }, press: { pressed = true })
-                return (false, pressed)
+                })
+                return (false, played)
             } catch {
-                return (error is CancellationError, pressed)
+                return (error is CancellationError, played)
             }
         }
 
-        let (cancelled, pressed) = await task.value
+        let (cancelled, played) = await task.value
         #expect(cancelled)
-        #expect(!pressed)
+        #expect(!played)
     }
 
     @Test(arguments: ["move_event", "delete_event"])

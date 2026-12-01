@@ -390,6 +390,7 @@ actor CuaConnection {
     }
 
     func callResult(_ name: String, arguments: [String: JSONValue], timeout: TimeInterval = 30) async throws -> CuaToolResult {
+        try MacCuaReleaseCut.requireDriverCall(name)
         var arguments = Self.argumentsForTool(name, arguments)
         guard initialized else { throw DriverConnectionError.closed }
         try Task.checkCancellation()
@@ -591,6 +592,9 @@ actor CuaConnection {
     /// so the syscall runs off-actor behind the write tail. Order is
     /// preserved while the timeout machinery stays reachable.
     private func write(_ message: JSONValue) async throws {
+        if message["method"]?.string == "tools/call" {
+            try MacCuaReleaseCut.requireDriverCall(message["params"]?["name"]?.string ?? "")
+        }
         guard let input else { throw DriverConnectionError.closed }
         var data = try JSONEncoder().encode(message)
         data.append(10)
