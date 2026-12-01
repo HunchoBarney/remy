@@ -1269,11 +1269,11 @@ test("KAR-353: a repeated legacy AX delete reads a fresh snapshot and leaves one
     queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
   };
   try {
-    await say("delete-ax", "Delete this item", "voice", { final: true });
+    await say("delete-ax", "Delete the item named Fixture Draft", "voice", { final: true });
     await settle(() => replies(sent).some((reply) => reply.id === "delete-ax"));
     const first = sent.findLast((frame) => frame.type === "confirm");
     open.clear();
-    await say("repeat-ax", "Delete this item", "voice", { final: true });
+    await say("repeat-ax", "Delete the item named Fixture Draft", "voice", { final: true });
     await settle(() => replies(sent).some((reply) => reply.id === "repeat-ax"));
     const current = sent.findLast((frame) => frame.type === "confirm");
     assert.notEqual(current.id, first.id);
@@ -1932,3 +1932,124 @@ test("after the wait, a step that acts where the focus or a point is isn't sent 
     link.close();
   }
 });
+
+for (const [name, text] of [
+  ["unresolved pronoun", "Delete that."],
+  ["generic selected item", "Could you delete the selected file?"],
+  ["unresolved compound", "Please delete it and open Calendar."],
+  ["move a pronoun to Trash", "Move it to the Trash."],
+] as const) {
+  test(`KAR-449: ${name} cannot ask the model to pick or act on a target`, async () => {
+    let modelCalls = 0;
+    const { sent, say, settle, stored, done } = scriptedMac((_body, n) => {
+      modelCalls++;
+      return toolCall(n, "click", { element_token: "s00000020:1" });
+    });
+    stored.set("nodeTools:n1", [{ name: "click", description: "Click", input_schema: { type: "object" } }]);
+    try {
+      await say("ambiguous", text, "voice", { final: true });
+      await settle(() => replies(sent).some((frame) => frame.id === "ambiguous"));
+      assert.equal(replies(sent).at(-1)?.text, "Which item do you want me to delete? Tell me its exact name.");
+      assert.equal(modelCalls, 0);
+      assert.equal(sent.some((frame) => frame.type === "call" || frame.type === "confirm"), false);
+    } finally {
+      await done();
+    }
+  });
+}
+
+test("KAR-449: an ambiguous delete cannot inherit an older target or confirmation", async () => {
+  const stale = "Fixture Draft Alpha";
+  let modelCalls = 0;
+  const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => {
+    modelCalls++;
+    return toolCall(n, "calendar", { action: "delete", id: "older-fixture" });
+  });
+  const send = ws.send;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id,
+      ok: false, consent: `Delete ${stale}?`, consent_tier: "tap", consent_token: "older-token" })));
+  };
+  try {
+    await say("old", `Delete ${stale}`, "typed");
+    await settle(() => sent.some((frame) => frame.type === "confirm"));
+    const older = sent.find((frame) => frame.type === "confirm");
+    assert.ok(older);
+    await say("ambiguous", "Delete it.", "typed");
+    await settle(() => replies(sent).some((frame) => frame.id === "ambiguous"));
+    const answer = replies(sent).find((frame) => frame.id === "ambiguous");
+    assert.equal(answer?.text, "Which item do you want me to delete? Tell me its exact name.");
+    assert.equal(sent.findLast((frame) => frame.type === "confirm.cleared")?.id, older.id);
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id: older.id, yes: true, source: "tap", request: "stale-tap" }));
+    assert.equal(modelCalls, 1);
+    assert.equal(sent.filter((frame) => frame.type === "call").length, 1);
+  } finally {
+    await done();
+  }
+});
+
+for (const observed of [true, false]) {
+  test(`KAR-449: a named fixture still needs its bound tap and ${observed ? "fresh outcome proof" : "no replay on uncertainty"}`, async () => {
+    const scope = { pid: 3, window_id: 8, include_screenshot: false };
+    const target = { pid: 3, window_id: 8, element_token: "s00000001:2" };
+    const label = "Fixture Draft Alpha";
+    const question = `Delete ${label}?`;
+    let wrote = 0, reads = 0, checks = 0;
+    const { home, ws, sent, say, settle, stored, done } = scriptedMac((body, n) => {
+      if (n === 1) return toolCall(n, "get_window_state", scope);
+      if (n === 2) return toolCall(n, "click", target);
+      if (body.text?.format?.name === "remy_check") {
+        checks++;
+        assert.match(JSON.stringify(body.input), /Fixture Draft Alpha.*AXHeading.*Trash|AXHeading.*Trash.*Fixture Draft Alpha/);
+        return modelSays(JSON.stringify({ achieved: true, evidence: "fresh matching window shows the exact fixture in Trash" }));
+      }
+      if (!observed && wrote === 1 && n < 5) return toolCall(n, "click", target);
+      return modelSays("Deleted.");
+    }, { consentTiers: true });
+    const calls: any[] = [];
+    stored.set("nodeTools:n1", ["get_window_state", "click"].map((name) => ({ name, description: name, input_schema: { type: "object" } })));
+    const send = ws.send;
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type !== "call") return;
+      calls.push(frame);
+      let result: Record<string, unknown>;
+      if (frame.tool === "get_window_state") {
+        reads++;
+        result = { ok: true, text: reads === 1
+          ? `window_id=8 pid=3 elements=2 snapshot_id=s00000001\n\n- [1] AXRow "${label}"\n  - [2] AXButton "Delete"`
+          : `window_id=8 pid=3 elements=2 snapshot_id=s00000002\n\n- [1] AXHeading "Trash"\n- [2] AXRow "${label}"` };
+      } else if (frame.args.approval === "exact-token" && frame.args.element_token === target.element_token) {
+        wrote++;
+        result = observed ? { ok: true, text: "Deleted.", effect: "confirmed" } : { ok: false, unsure: true, error: "Fixture result lost." };
+      } else {
+        result = { ok: false, consent: question, consent_token: "exact-token", consent_tier: "tap" };
+      }
+      queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+    };
+    try {
+      await say("exact", `Delete the draft named ${label}`, "voice", { final: true });
+      await settle(() => replies(sent).some((frame) => frame.id === "exact"));
+      const card = sent.find((frame) => frame.type === "confirm");
+      assert.equal(card?.prompt, question);
+      assert.equal(wrote, 0);
+      assert.equal(reads, 1);
+      await say("spoken", "Yes", "voice", { final: true, quiet: true });
+      assert.equal(wrote, 0);
+      await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id: card.id, yes: true, source: "tap", request: "tap" }));
+      await settle(() => replies(sent).some((frame) => frame.id === "tap"));
+      assert.equal(wrote, 1);
+      assert.equal(calls.filter((frame) => frame.tool === "click").length, 2);
+      const outcome = replies(sent).find((frame) => frame.id === "tap");
+      assert.equal(outcome?.state, observed ? "done" : "error");
+      assert.equal(reads, observed ? 2 : 1);
+      assert.equal(checks, observed ? 1 : 0);
+    } finally {
+      await done();
+    }
+  });
+}

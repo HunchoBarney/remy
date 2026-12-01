@@ -53,6 +53,7 @@ import { REQUEST_RECEIPTS_CAPABILITY, RequestReceipts, isReceiptRun, validReceip
 import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequest, remyViewTitle } from "./remy-views.ts";
 import { checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCheck } from "./done.ts";
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
+import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, isHandoff, listed, runLabel, runLimit, type Tier } from "./runs.ts";
@@ -4582,6 +4583,14 @@ export class Home extends DurableObject<Env> {
     const offered = mine && this.pendingRun && isReceiptRun(this.pendingRun.id) ? this.pendingConfirm : undefined;
     const resuming = offered?.id === confirmId && offered !== undefined && this.pendingRun?.id === id;
     if (isReceiptRun(id) && confirmId && !resuming) return;
+    if (!mailScope && !confirmId && typeof text === "string" && (attached(ws).kind ?? "mac") === "mac" && needsDeleteTarget(withoutDevice(text))) {
+      const prior = mine && this.pendingConfirm;
+      if (prior && !prior.busy) {
+        this.clearConfirm();
+        ws.send(JSON.stringify({ type: "confirm.cleared", id: prior.id, outcome: "no" }));
+      }
+      return void await this.say(ws, id, text, via, "Which item do you want me to delete? Tell me its exact name.", false);
+    }
     const tappedMac = confirmId && mine && this.pendingConfirm?.mac && this.pendingConfirm.id === confirmId ? this.pendingConfirm : undefined;
     const waiting = () => fresh === undefined && this.waiting(ws);
     const legacyMac = waiting() && !consentTiers && !this.pendingConfirm?.mac?.consentTiers
