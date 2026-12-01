@@ -225,10 +225,6 @@ final class BrainLink {
         message["via"] = speech == nil ? "typed" : "voice"
         if receipt { message["receipt"] = true }
         switch speech {
-        case .provisional:
-            LocalConsent.shared.stageSpeech(text, run: id)
-            message["quiet"] = false
-            message["final"] = false
         case .final(let quiet):
             LocalConsent.shared.heard(text, run: id, spoken: true, quiet: quiet)
             message["quiet"] = quiet
@@ -245,7 +241,7 @@ final class BrainLink {
         }
         submit(id, message)
         if local, connected {
-            if case .provisional = speech { return }
+            if case .final(quiet: false) = speech { return }
             MacPlace.shared.requestPermission()
         }
     }

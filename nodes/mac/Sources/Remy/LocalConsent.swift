@@ -1,7 +1,6 @@
 import Foundation
 
 enum SpeechTrust {
-    case provisional
     case final(quiet: Bool)
 }
 
