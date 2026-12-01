@@ -230,6 +230,7 @@ export function claimsDone(reply: string): boolean {
  */
 export async function checkedRun(turn: Turn, run: (input: AgentInputItem[]) => Promise<Ran>, input: AgentInputItem[], check: Check): Promise<string> {
   let result = await run(input);
+  if (turn.finalError) return turn.finalError;
   if (turn.uncertain) return String(result.finalOutput ?? "");
   if (turn.openItem) {
     const item = turn.openItem;

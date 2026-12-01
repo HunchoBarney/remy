@@ -65,6 +65,37 @@ struct BrainLinkReceiptsTests {
 
     static let warning = "Remy lost its connection before it could confirm the result"
 
+    @Test func messagesSendsCannotReachTheDriverOnAReceiptEnabledPair() async {
+        let (link, _) = link(receipts: false, connect: false)
+        link.handle(.object(["type": .string("ready"), "messages_outcomes": .bool(true)]))
+        var sends = 0
+        func send(_ args: [String: JSONValue]) async -> NodeResult {
+            await link.dispatchCall("messages_send", args, run: "local", slot: 0, label: "Test") { _, _, _ in
+                sends += 1
+                return .failed("fixture")
+            }
+        }
+
+        let args: [String: JSONValue] = ["chat": .string("Quinn Fixture"), "text": .string("Save me a seat.")]
+        let beforeFeatures = await send(args)
+        #expect(beforeFeatures.messagesOutcome == .notPosted)
+        link.handle(.object(["type": .string("features"), "types": .array([.string(BrainLink.receiptsCapability)])]))
+        let unapproved = await send(args)
+        let approved = await send(args.merging(["approved": .string("Send it?"), "approval": .string("fixture")]) { _, new in new })
+        #expect(!unapproved.ok && !unapproved.unsure && unapproved.messagesOutcome == .notPosted)
+        #expect(!approved.ok && !approved.unsure && approved.messagesOutcome == .notPosted)
+        #expect(sends == 0)
+        #expect(link.runs.isEmpty)
+
+        link.handle(.object(["type": .string("features"), "types": .array([])]))
+        let receiptOff = await send(args)
+        #expect(receiptOff.error == "fixture")
+        open(link, receipts: true)
+        let olderBrain = await send(args)
+        #expect(olderBrain.error == "fixture")
+        #expect(sends == 2)
+    }
+
     @Test func withoutTheEchoARequestGoesOutAsToday() {
         let (link, wire) = link(receipts: false)
         ask(link, "a", "open Notes")

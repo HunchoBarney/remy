@@ -44,6 +44,8 @@ export interface NodeResult {
   busy?: { app: string; run: string };
   /** cua-driver's own verdict on a write: "confirmed" when it read the change back. */
   effect?: string;
+  messages_outcome?: unknown;
+  messages_proof?: unknown;
 }
 
 /** A tool a node offers beyond the fixed set, as it described it at hello (cua-driver's own tools). */
@@ -182,6 +184,7 @@ export class Turn {
   asksForget?: ForgetTarget;
   /** A direct tool's report that answers the whole request; the run ends on it without another model call. */
   finalText?: string;
+  finalError?: string;
   /** The app whose sign-in this turn opened so it could finish the request: the request runs again once that sign-in lands. */
   resume?: string;
   /** False when the request means something only with a note this turn carries (a task's buttons), so it's never kept to run again on its own. */
@@ -265,6 +268,7 @@ export class Turn {
 
   async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node, final = false): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
+    if (this.finalError) return { ok: false, error: this.finalError };
     if (this.mailScope?.app === "outlook" && (!this.outlookSource?.stillLinked() || this.canDispatch?.() === false || tool === "new_event")) {
       return { ok: false, error: "That Outlook action is no longer available. Nothing was changed." };
     }
@@ -887,9 +891,11 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
         ? { include: ["reasoning.encrypted_content", SEARCH_SOURCES_INCLUDE], max_tool_calls: MAX_SEARCHES }
         : { include: ["reasoning.encrypted_content"] },
     },
-    toolUseBehavior: () => turn.finalText
-      ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
-      : { isFinalOutput: false, isInterrupted: undefined },
+    toolUseBehavior: () => {
+      const text = turn.finalError ?? turn.finalText;
+      return text ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: text }
+        : { isFinalOutput: false, isInterrupted: undefined };
+    },
     tools: offeredTools,
   });
 }

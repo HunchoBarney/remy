@@ -230,6 +230,45 @@ for (const stopped of [false, true]) test(`an opted-in passport save ${stopped ?
   assert.equal(models(), 0);
 });
 
+for (const via of ["typed", "voice"] as const) test(`KAR-449: a receipt-backed Messages ${via} request refuses before any Mac call`, async (t) => {
+  const { connect, frame, drain, hooks, restart, models } = fixture(t);
+  const capabilities = ["messages.outcomes.v1", "consent.tiers.v1"];
+  const text = "Text Quinn Fixture: save me a seat at the café.";
+  hooks.model = async () => models() === 1 ? modelReply([{
+    type: "function_call", id: "message-tool", call_id: "message-call", name: "messages",
+    status: "completed", arguments: JSON.stringify({ action: "send", chat: "Quinn Fixture", text: "Save me a seat at the café." }),
+  }]) : appsCall({ action: "open", app: "Messages" }, 2);
+  const ws = await connect("message-receipt-fixture", { kind: "mac", capabilities });
+  assert.equal(ws.last("ready")!.messages_outcomes, true);
+  assert.ok(ws.last("features")!.types.includes(CAP));
+  const request = crypto.randomUUID();
+  const input = { id: request, text, via, ...(via === "typed" ? { receipt: true } : { final: true, quiet: true }) };
+  await frame(ws, "request.reserve", { request });
+  assert.equal(receipt(ws).state, "reserved");
+  await frame(ws, "request", input);
+  const accepted = receipt(ws);
+  assert.equal(accepted.state, "accepted");
+  await drain();
+  assert.equal(ws.last("call"), undefined);
+  assert.equal(ws.last("confirm"), undefined);
+  assert.equal(ws.last("ok"), undefined);
+  assert.equal(ws.last("reply")!.id, accepted.run);
+  assert.equal(ws.last("reply")!.state, "error");
+  assert.equal(ws.last("reply")!.text, "I can't send through Messages on this connection. I didn't start a send.");
+  assert.equal(models(), 1);
+
+  restart();
+  const resumed = await connect("message-receipt-fixture", { kind: "mac", capabilities });
+  await frame(resumed, "request.status", { request });
+  assert.equal(receipt(resumed).state, "completed");
+  assert.equal(receipt(resumed).outcome, "error");
+  await frame(resumed, "request", input);
+  await drain();
+  assert.equal(resumed.last("call"), undefined);
+  assert.equal(resumed.last("confirm"), undefined);
+  assert.equal(models(), 1);
+});
+
 test("closed old socket cannot submit after replacement; only an older unsubmitted reservation is unsent", async (t) => {
   const { connect, frame, drain, access } = fixture(t);
   const request = crypto.randomUUID();
