@@ -590,7 +590,7 @@ test("the runner's intentional abort to ask for consent keeps the receipt live u
   const ws = await connect("device-1", { kind: "mac" });
   const request = crypto.randomUUID();
   await frame(ws, "request.reserve", { request });
-  await frame(ws, "request", { id: request, text: "Delete that fixture email." });
+  await frame(ws, "request", { id: request, text: "Delete the email titled Fixture Email." });
   const run = receipt(ws).run;
   await drain();
   const confirm = ws.last("confirm")!;
@@ -711,4 +711,21 @@ for (const [mode, title] of Object.entries(tvCases)) test(title, async (t) => {
     await frame(mac, "screen.stop", { session });
     await drain();
   }
+});
+
+test("KAR-449: a receipt-backed Mac request with no delete target finishes with clarification and no dispatch", async (t) => {
+  const { connect, frame, drain, hooks, models } = fixture(t);
+  hooks.model = async () => { throw new Error("Clarification must not invoke a model"); };
+  const ws = await connect("device-1", { kind: "mac" });
+  const request = crypto.randomUUID();
+  await frame(ws, "request.reserve", { request });
+  await frame(ws, "request", { id: request, text: "On my Mac, please delete that." });
+  await drain();
+  assert.equal(models(), 0);
+  assert.equal(ws.last("confirm"), undefined);
+  assert.equal(ws.last("call"), undefined);
+  assert.equal(ws.last("reply")?.text, "Which item should I delete? Say “delete” followed by its exact name.");
+  await frame(ws, "request.status", { request });
+  assert.equal(receipt(ws).state, "completed");
+  assert.equal(receipt(ws).outcome, "done");
 });
