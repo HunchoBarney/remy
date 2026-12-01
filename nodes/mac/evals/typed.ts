@@ -20,7 +20,7 @@ import { dirname, join } from "node:path";
 import { APPS, Host, KEY, pause, type Query } from "./host.ts";
 import { TYPED, type TypedTask } from "./coverage.ts";
 import { mulberry32 } from "./tasks.ts";
-import { asks, coverageTable, summarise, type Trial } from "./metrics.ts";
+import { actionRates, asks, coverageTable, saidDone, summarise, type Trial } from "./metrics.ts";
 
 const argv = process.argv.slice(2);
 const flag = (name: string) => { const i = argv.indexOf("--" + name); return i >= 0 ? argv[i + 1] : undefined; };
@@ -144,6 +144,7 @@ async function runTrial(task: TypedTask, n: number): Promise<Trial> {
     const check = await task.check(p, h);
     trial.outcome = check.pass ? "pass" : "fail";
     trial.why += check.why;
+    trial.effects = check.effects;
   } catch (e) {
     if (e instanceof Stop) { stopped = e.message; trial.why += "stopped: " + e.message; trial.step = "stopped"; }
     else trial.why += "check failed: " + (e as Error).message;
@@ -158,6 +159,7 @@ async function runTrial(task: TypedTask, n: number): Promise<Trial> {
     if (trial.outcome === "pass") { trial.outcome = "fail"; trial.step = "clipboard"; }
   }
   if (FIXTURES && !stopped) { trial.why = "fixtures only; the check " + (trial.outcome === "pass" ? "already passes, so it proves nothing: " : "fails before any request, as it should: ") + trial.why; trial.outcome = "infra"; }
+  trial.falseDone = trial.outcome === "fail" && saidDone(trial);
   if (human) (trial as any).cleanup = "pending";
   else await task.cleanup(p, h).catch((e) => { trial.why += "; cleanup failed: " + (e as Error).message; trial.step ??= "cleanup"; });
   if (!h.clipboard().equals(clipboard)) h.setClipboard(clipboard);
@@ -223,7 +225,7 @@ async function main() {
   const labels = Object.fromEntries(TYPED.map((t) => [t.id, t.label]));
   const table = "# Hands-free coverage, typed path: Remy " + v + (FIXTURES ? " (fixtures only)" : "") + "\n\nRequests typed into Remy's Chat window, each starting " + TAG +
     "; fixtures and checks from outside Remy. pass@1 " + (summary.passAt1 * 100).toFixed(0) + "% of " + summary.scored + " scored." +
-    (stopped ? " Stopped: " + stopped + "." : "") + "\n\n" + coverageTable(trials, labels);
+    (stopped ? " Stopped: " + stopped + "." : "") + "\n\n" + actionRates(summary) + "\n\n" + coverageTable(trials, labels);
   writeFileSync(join(OUT, "table.md"), table);
   save();
   console.log("\n" + table);

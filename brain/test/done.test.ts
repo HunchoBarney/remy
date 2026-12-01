@@ -2,23 +2,29 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type AgentInputItem, system, user } from "@openai/agents";
 import { type NodeLink, type NodeResult, Turn } from "../src/agent.ts";
-import { checkedRun, claimsDone, consequentialPress, goal, handsBack, type Ran, screenWrite, UNCONFIRMED, windowCheck } from "../src/done.ts";
+import { checkedRun, claimsDone, consequentialPress, goal, handsBack, MAC_UNCONFIRMED, type Ran, screenWrite, UNCONFIRMED, windowCheck } from "../src/done.ts";
 import { keysClient } from "../src/keys.ts";
 
 /** Node results shaped as cua-driver 0.38.0 reports them (platform-macos click.rs, set_value.rs), with `effect` forwarded from structuredContent. */
 const CLICKED: NodeResult = { ok: true, text: "Pressed AXButton \"Subtitles/closed captions (c)\".", effect: "unverifiable" };
-const SET: NodeResult = { ok: true, text: "Set AXTextField value.", effect: "confirmed" };
-const OUTLINE = "- AXButton \"Subtitles/closed captions (c)\" value=on";
-const BUTTON = { pid: 501, window_id: 77, element_token: "s1:4" };
+const SET: NodeResult = { ok: true, text: "✅ Set AXValue on [2] AXTextField.", effect: "confirmed" };
+const OUTLINE = '- [4] AXButton "Subtitles/closed captions (c)" = "on"';
+const BUTTON = { pid: 501, window_id: 77, element_token: "s00000001:4" };
+const scope = { pid: 501, window_id: 77 };
+const state = (id: number, body = OUTLINE, { pid, window_id } = scope) =>
+  `window_id=${window_id} pid=${pid} elements=1 snapshot_id=s${id.toString(16).padStart(8, "0")}\n\n${body}`;
+const getWindow = { name: "get_window_state", description: "Read the window", input_schema: {} };
 
-function mac(screen = false, click: NodeResult = CLICKED) {
+function mac(screen = false, click: NodeResult = CLICKED, kind: NodeLink["kind"] = "mac") {
   const calls: { tool: string; args: Record<string, unknown> }[] = [];
-  const results: Record<string, NodeResult> = { click, set_value: SET, get_window_state: { ok: true, text: OUTLINE } };
+  const results: Record<string, NodeResult> = { click, set_value: SET };
+  let next = 1;
   const node: NodeLink = {
-    device: "mac", tools: [], screen,
+    device: kind, kind, tools: [getWindow], screen,
     call: async (tool, args) => {
       calls.push({ tool, args });
       if (tool === "computer") return (args.action as { type: string }).type === "screenshot" ? { ok: true, image: "iVBORw0KGgo=" } : { ok: true, text: "Clicked." };
+      if (tool === "get_window_state") return { ok: true, text: state(++next, OUTLINE, { pid: Number(args.pid), window_id: Number(args.window_id) }) };
       return results[tool] ?? { ok: true, text: "done" };
     },
     status: () => {},
@@ -50,7 +56,7 @@ function agent(turn: Turn, ...runs: { steps: [string, Record<string, unknown>][]
 const ASKED = "turn the captions off";
 
 test("a false done over an unconfirmed click is checked, and the failed check sends the agent back to finish it", async () => {
-  const { node, calls } = mac();
+  const { node, calls } = mac(false, CLICKED, "windows");
   const turn = new Turn(node, ASKED);
   const bodies: Record<string, unknown>[] = [];
   const client = keysClient({ KEYS_URL: "https://keys.invalid", KEYS_TOKEN: "fixture", KEYS: { async fetch(request: Request) {
@@ -75,7 +81,7 @@ test("a false done over an unconfirmed click is checked, and the failed check se
 });
 
 test("a done that fails its check twice is spoken as not confirmed, never as done", async () => {
-  const { node } = mac();
+  const { node } = mac(false, CLICKED, "windows");
   const turn = new Turn(node, ASKED);
   const { client, bodies } = model({ achieved: false, evidence: "captions on" }, { achieved: false, evidence: "captions still on" });
   const { run, inputs } = agent(turn,
@@ -87,19 +93,41 @@ test("a done that fails its check twice is spoken as not confirmed, never as don
   assert.equal(bodies.length, 2);
 });
 
-test("a write cua-driver confirmed by read-back ends the run with no check and no extra call", async () => {
-  const { node, calls } = mac();
-  const turn = new Turn(node, "type hello in the search box");
+test("a Mac write first dispatched on the hands-back recovery pass still needs proof", async () => {
+  const { node, calls } = mac(true);
+  const turn = new Turn(node, ASKED);
   const { client, bodies } = model();
-  const { run, inputs } = agent(turn, { steps: [["set_value", { pid: 501, window_id: 77, element_token: "s1:2", value: "hello" }]], reply: "Typed hello in the search box." });
-  assert.equal(await checkedRun(turn, run, [user("type hello")], windowCheck(client, "sol", turn, "type hello")), "Typed hello in the search box.");
-  assert.equal(inputs.length, 1);
+  const { run, inputs } = agent(turn,
+    { steps: [], reply: "Please click the captions button." },
+    { steps: [["computer", { action: { type: "click", x: 10, y: 20 } }]], reply: "Captions are off." });
+  assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), MAC_UNCONFIRMED);
+  assert.equal(inputs.length, 2);
+  assert.deepEqual(calls.map((call) => call.tool), ["computer"]);
   assert.equal(bodies.length, 0);
-  assert.deepEqual(calls.map((call) => call.tool), ["set_value"]);
+});
+
+test("native text read-back proves the dispatched value but still has to match the requested field", async () => {
+  for (const achieved of [true, false]) {
+    const { node, calls } = mac();
+    const forwarded = node.call;
+    node.call = async (tool, args) => {
+      const result = await forwarded(tool, args);
+      return tool === "get_window_state"
+        ? { ok: true, text: state(2, '- [2] AXTextField "Search box" = "hello"') }
+        : result;
+    };
+    const turn = new Turn(node, achieved ? "type hello in the search box" : "type hello in the message box");
+    const { client, bodies } = model({ achieved, evidence: "the search box holds hello" });
+    const { run, inputs } = agent(turn, { steps: [["set_value", { ...scope, element_token: "s00000001:2", value: "hello" }]], reply: "Typed hello." });
+    assert.equal(await checkedRun(turn, run, [user(turn.request)], windowCheck(client, "sol", turn, turn.request)), achieved ? "Typed hello." : MAC_UNCONFIRMED);
+    assert.equal(inputs.length, 1);
+    assert.equal(bodies.length, 1);
+    assert.deepEqual(calls.map((call) => call.tool), ["set_value", "get_window_state"]);
+  }
 });
 
 test("the agent's own get_window_state after a write is its read-back, so its done needs no check", async () => {
-  const { node, calls } = mac();
+  const { node, calls } = mac(false, CLICKED, "windows");
   const turn = new Turn(node, ASKED);
   const { client, bodies } = model();
   const { run } = agent(turn, { steps: [["click", BUTTON], ["get_window_state", { pid: 501, window_id: 77 }]], reply: "Captions are off." });
@@ -111,13 +139,18 @@ test("the agent's own get_window_state after a write is its read-back, so its do
 test("a check that passes keeps the reply, and the checker sees the request and the window but never the agent's claim", async () => {
   const { node } = mac();
   const turn = new Turn(node, ASKED);
+  const forwarded = node.call;
+  node.call = async (tool, args) => {
+    const result = await forwarded(tool, args);
+    return tool === "get_window_state" ? { ...result, text: state(2, OUTLINE.replace('"on"', '"off"')) } : result;
+  };
   const { client, bodies } = model({ achieved: true, evidence: "captions button reads off" });
   const { run, inputs } = agent(turn, { steps: [["click", BUTTON]], reply: "Done, captions are off." });
   assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), "Done, captions are off.");
   assert.equal(inputs.length, 1);
   const sent = JSON.stringify(bodies[0].input);
   assert.match(sent, /turn the captions off/);
-  assert.match(sent, /value=on/);
+  assert.match(sent, / = .*off/);
   assert.doesNotMatch(sent, /Done, captions are off/);
   assert.equal(bodies[0].reasoning.effort, "low");
 });
@@ -125,16 +158,16 @@ test("a check that passes keeps the reply, and the checker sees the request and 
 test("a successful one-click batch reuses its own window observation, but still requires a goal check", async () => {
   const { node, calls } = mac();
   const next = node.call;
-  const observed = 'window_id=77 pid=501 elements=1 snapshot_id=s00000002\n\n[1] AXHeading "Project Atlas"';
+  const observed = state(2, '- [1] AXHeading "Project Atlas"').replace("elements=1 snapshot_id=s00000002", "elements=12");
   node.call = async (tool, args) => {
     const result = await next(tool, args);
-    return tool === "run_steps" ? { ok: true, text: `run_steps: 1/1 steps ok\n1. click ok\nobservation: get_window_state ok (below)\n${observed}` } : result;
+    return tool === "run_steps" ? { ok: true, text: `Element tokens from this read are s00000002:<index>, like s00000002:1.\nrun_steps: 1/1 steps ok\n1. click ok\nobservation: get_window_state ok (below)\n${observed}` } : result;
   };
   const request = "go back to Project Atlas";
   const turn = new Turn(node, request);
   const { client, bodies } = model({ achieved: true, evidence: "the Project Atlas heading is visible" });
   const { run } = agent(turn, { steps: [
-    ["run_steps", { pid: 501, window_id: 77, steps: [{ click: { element_token: "s1:4" } }], observe: { query: "Project Atlas" } }],
+    ["run_steps", { pid: 501, window_id: 77, steps: [{ click: { element_token: "s00000001:4" } }], observe: { query: "Project Atlas" } }],
     ["list_windows", {}],
   ], reply: "Project Atlas is open." });
   assert.equal(await checkedRun(turn, run, [user(request)], windowCheck(client, "sol", turn, request)), "Project Atlas is open.");
@@ -161,7 +194,7 @@ test("a partial, failed, or different-window observation cannot skip a fresh rea
     [base, header + "observation: get_window_state ERROR: no window\n" + observed, false],
     [base, header + "observation: get_window_state ok (below)\n", false],
   ] as const) {
-    const { node, calls } = mac();
+    const { node, calls } = mac(false, CLICKED, "windows");
     const next = node.call;
     node.call = async (tool, args) => {
       const result = await next(tool, args);
@@ -179,7 +212,7 @@ test("a partial, failed, or different-window observation cannot skip a fresh rea
 
 test("a reply that says it couldn't, or asks a question, claims nothing and isn't checked", async () => {
   for (const reply of ["I pressed it, but I couldn't confirm captions went off.", "Which window do you mean?", "That didn\u2019t work."]) {
-    const { node } = mac();
+    const { node } = mac(false, CLICKED, "windows");
     const turn = new Turn(node, ASKED);
     const { client, bodies } = model();
     const { run } = agent(turn, { steps: [["click", BUTTON]], reply });
@@ -191,7 +224,7 @@ test("a reply that says it couldn't, or asks a question, claims nothing and isn'
 });
 
 test("a computer-tool click stays unverified through its own screenshot, and the check looks with a fresh screenshot", async () => {
-  const { node, calls } = mac(true);
+  const { node, calls } = mac(true, CLICKED, "windows");
   const turn = new Turn(node, "click the blue Save button");
   const { client, bodies } = model({ achieved: true, evidence: "saved" });
   const { run } = agent(turn, { steps: [["computer", { action: { type: "click", x: 10, y: 20 } }], ["computer", { action: { type: "screenshot" } }]], reply: "Saved." });
@@ -207,7 +240,7 @@ test("a done over a write nothing can look at again is spoken as not confirmed",
   const turn = new Turn(node, ASKED);
   const { client, bodies } = model();
   const { run } = agent(turn, { steps: [["press_key", { key: "c" }]], reply: "Done." });
-  assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), UNCONFIRMED);
+  assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), MAC_UNCONFIRMED);
   assert.equal(bodies.length, 0);
 });
 
@@ -235,12 +268,12 @@ test("a check that comes back without a verdict, cut off or empty, can't look: n
   const turn = new Turn(node, ASKED);
   const client = { responses: { create: async () => ({ output_text: "" }) } } as any;
   const { run, inputs } = agent(turn, { steps: [["click", BUTTON]], reply: "Done." });
-  assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), UNCONFIRMED);
+  assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), MAC_UNCONFIRMED);
   assert.equal(inputs.length, 1);
 });
 
 test("a long window outline is cut inside its untrusted wrapper, so the wrapper always closes", async () => {
-  const { node } = mac();
+  const { node } = mac(false, CLICKED, "windows");
   const turn = new Turn(node, ASKED);
   node.call = async (tool) => tool === "get_window_state" ? { ok: true, text: "x".repeat(20_000) } : CLICKED;
   const { client, bodies } = model({ achieved: true, evidence: "off" });
@@ -254,7 +287,7 @@ test("a check whose model call fails is spoken as not confirmed, never as the ru
   const turn = new Turn(node, ASKED);
   const client = { responses: { create: async () => { throw Object.assign(new Error("rate limited"), { status: 429 }); } } } as any;
   const { run } = agent(turn, { steps: [["click", BUTTON]], reply: "Done." });
-  assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), UNCONFIRMED);
+  assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), MAC_UNCONFIRMED);
 });
 
 test("reading another window isn't a read-back of the one written, so a done still gets checked", async () => {
@@ -270,7 +303,7 @@ test("a write by element_token alone is checked on the window its token was read
   const { node, calls } = mac(false);
   const turn = new Turn(node, ASKED);
   const { client, bodies } = model({ achieved: true, evidence: "captions off" });
-  const { run } = agent(turn, { steps: [["get_window_state", { pid: 501, window_id: 77 }], ["click", { element_token: "s1:4" }]], reply: "Done." });
+  const { run } = agent(turn, { steps: [["get_window_state", { pid: 501, window_id: 77 }], ["click", { element_token: "s00000002:4" }]], reply: "Done." });
   assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), "Done.");
   assert.equal(bodies.length, 1);
   assert.deepEqual(calls.at(-1), { tool: "get_window_state", args: { pid: 501, window_id: 77, include_screenshot: false } });
@@ -282,13 +315,205 @@ test("a done that names a state turned off is still a claim, and gets checked", 
   for (const hedged of ["That didn't work.", "I wasn't able to find it.", "It isn't working.", "I did not find the button."]) assert.equal(claimsDone(hedged), false, hedged);
 });
 
+test("a fresh matching Mac read is judged once using the returned tree, with no repeat write or read", async () => {
+  const { node, calls } = mac();
+  const turn = new Turn(node, ASKED);
+  const { client, bodies } = model({ achieved: true, evidence: "the captions control is off" });
+  const forwarded = node.call;
+  node.call = async (tool, args) => {
+    const result = await forwarded(tool, args);
+    if (tool !== "get_window_state") return result;
+    return { ok: true, text: "Element tokens from this read are s00000002:<index>, like s00000002:1.\n"
+      + state(2, OUTLINE.replace('"on"', '"off"')).replace(" snapshot_id=s00000002", "") };
+  };
+  const { run, inputs } = agent(turn, { steps: [["click", BUTTON], ["get_window_state", scope]], reply: "Captions are off." });
+  assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), "Captions are off.");
+  assert.equal(inputs.length, 1);
+  assert.equal(bodies.length, 1);
+  assert.match(JSON.stringify(bodies[0].input), /off/);
+  assert.deepEqual(calls.map((call) => call.tool), ["click", "get_window_state"]);
+});
+
+for (const [label, read] of [
+  ["same app, wrong window", { ok: true, text: state(2, OUTLINE, { ...scope, window_id: 78 }) }],
+  ["same app, wrong PID", { ok: true, text: state(2, OUTLINE, { ...scope, pid: 502 }) }],
+  ["request coordinates only, no returned header", { ok: true, text: OUTLINE }],
+  ["truncated outline", { ok: true, text: state(2) + "\nTree truncated at max_elements=250" }],
+  ["empty outline", { ok: true, text: state(2, "") }],
+  ["partial AX budget", { ok: true, text: state(2) + "\n⚠️ PARTIAL TREE: the 1000 ms timeout_ms budget ran out" }],
+  ["stale browser Space", { ok: true, text: state(2) + "\nThis browser window is on another Space. Chromium pauses painting." }],
+  ["failed read", { ok: false, text: state(2) }],
+  ["the action token's snapshot", { ok: true, text: state(1) }],
+] as const) test(`Mac: ${label} is not proof even if a judge would say done`, async () => {
+  const { node, calls } = mac(false, { ...CLICKED, effect: "confirmed" });
+  const forwarded = node.call;
+  node.call = async (tool, args) => {
+    const result = await forwarded(tool, args);
+    return tool === "get_window_state" ? read : result;
+  };
+  const turn = new Turn(node, ASKED);
+  const { client, bodies } = model({ achieved: true, evidence: "same app shows captions off" });
+  const { run, inputs } = agent(turn, { steps: [["click", BUTTON], ["get_window_state", scope]], reply: "Done. Want me to open it?" });
+  assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), MAC_UNCONFIRMED);
+  assert.equal(inputs.length, 1);
+  assert.equal(bodies.length, 0);
+  assert.equal(calls.filter((call) => call.tool === "click").length, 1);
+});
+
+test("a Mac read from another node with the same name, PID and window ID isn't proof", async () => {
+  const { node, calls } = mac();
+  const { node: other } = mac();
+  const forwarded = node.call;
+  node.call = async (tool, args) => {
+    const result = await forwarded(tool, args);
+    return tool === "get_window_state" ? { ok: false, error: "unreadable" } : result;
+  };
+  const turn = new Turn(node, ASKED);
+  const { client, bodies } = model({ achieved: true, evidence: "the other Mac shows captions off" });
+  const reply = await checkedRun(turn, async (history) => {
+    await turn.call("click", BUTTON, "click");
+    await turn.call("get_window_state", scope, "look", other);
+    return { finalOutput: "Done.", history };
+  }, [user(ASKED)], windowCheck(client, "sol", turn, ASKED));
+  assert.equal(reply, MAC_UNCONFIRMED);
+  assert.equal(bodies.length, 0);
+  assert.deepEqual(calls.map((call) => call.tool), ["click", "get_window_state"]);
+});
+
+for (const parallel of [false, true]) {
+  test(`remote consent-only writes preserve earlier Mac proof (${parallel ? "overlapping" : "one call"})`, async () => {
+    const { node, calls } = mac();
+    const remote = { ...node, remoteYes: true, call: async () => ({ ok: false, consent: "Allow this?" }) };
+    const turn = new Turn(node, ASKED);
+    const { client, bodies } = model({ achieved: false, evidence: "the captions are still on" });
+    const reply = await checkedRun(turn, async (history) => {
+      await turn.call("click", BUTTON, "click");
+      const ask = () => turn.call("click", BUTTON, "click", remote);
+      const denied = parallel ? await Promise.all([ask(), ask()]) : [await ask()];
+      assert.ok(denied.every((result) => !result.ok));
+      return { finalOutput: "Captions are off.", history };
+    }, [user(ASKED)], windowCheck(client, "sol", turn, ASKED));
+    assert.equal(reply, MAC_UNCONFIRMED);
+    assert.equal(bodies.length, 1);
+    assert.deepEqual(calls.map((call) => call.tool), ["click", "get_window_state"]);
+  });
+}
+
+test("a negative Mac goal verdict never reruns an ordinary click or sends a hands-back reply back to the agent", async () => {
+  const { node, calls } = mac();
+  const turn = new Turn(node, ASKED);
+  const { client, bodies } = model({ achieved: false, evidence: "the captions control still reads on" });
+  const { run, inputs } = agent(turn, { steps: [["click", BUTTON]], reply: "Please check that captions are off." });
+  assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), MAC_UNCONFIRMED);
+  assert.equal(inputs.length, 1);
+  assert.equal(bodies.length, 1);
+  assert.deepEqual(calls.map((call) => call.tool), ["click", "get_window_state"]);
+});
+
+test("an overlapping Mac read cannot become proof when it returns after the exact write settled", async () => {
+  const { node, calls } = mac();
+  const forwarded = node.call;
+  let release!: (result: NodeResult) => void;
+  let read = 0;
+  const held = new Promise<NodeResult>((resolve) => { release = resolve; });
+  node.call = async (tool, args) => {
+    const result = await forwarded(tool, args);
+    if (tool !== "get_window_state") return result;
+    return ++read === 1 ? held : { ok: true, text: state(3) };
+  };
+  const turn = new Turn(node, ASKED);
+  const { client, bodies } = model({ achieved: true, evidence: "captions off" });
+  const reply = await checkedRun(turn, async (history) => {
+    const overlapping = turn.call("get_window_state", scope, "old read");
+    await turn.call("click", BUTTON, "click");
+    release({ ok: true, text: state(3) });
+    await overlapping;
+    return { finalOutput: "Done.", history };
+  }, [user(ASKED)], windowCheck(client, "sol", turn, ASKED));
+  assert.equal(reply, MAC_UNCONFIRMED);
+  assert.equal(bodies.length, 0);
+  assert.deepEqual(calls.map((call) => call.tool), ["get_window_state", "click", "get_window_state"]);
+});
+
+test("a saved batch observation can't prove a later Mac write, or be replayed with the previous snapshot id", async () => {
+  const request = "go back to Project Atlas then close it";
+  const batch = { ...scope, steps: [{ click: { role: "AXLink", name: "Project Atlas" } }], observe: {} };
+  const observation = state(9, '- [1] AXHeading "Project Atlas"');
+  const { node, calls } = mac();
+  const forwarded = node.call;
+  node.call = async (tool, args) => {
+    const result = await forwarded(tool, args);
+    if (tool === "run_steps") return { ok: true, text: `run_steps: 1/1 steps ok\n1. click ok\nobservation: get_window_state ok (below)\n${observation}` };
+    return tool === "get_window_state" ? { ok: true, text: observation } : result;
+  };
+  const turn = new Turn(node, request);
+  const { client, bodies } = model({ achieved: true, evidence: "looks done" });
+  const { run, inputs } = agent(turn, { steps: [["run_steps", batch], ["click", BUTTON]], reply: "Done. Please check the window." });
+  assert.equal(await checkedRun(turn, run, [user(request)], windowCheck(client, "sol", turn, request)), MAC_UNCONFIRMED);
+  assert.equal(inputs.length, 1);
+  assert.equal(bodies.length, 0);
+  assert.deepEqual(calls.map((call) => call.tool), ["run_steps", "click", "get_window_state"]);
+});
+
+test("a later window's positive result cannot hide an earlier unproved action", async () => {
+  const { node, calls } = mac();
+  const turn = new Turn(node, "pin it here, then set hello in the other window");
+  const { client, bodies } = model({ achieved: true, evidence: "the later field holds hello" });
+  const { run } = agent(turn, { steps: [
+    ["click", BUTTON],
+    ["set_value", { pid: 501, window_id: 78, element_token: "s00000002:2", value: "hello" }],
+    ["get_window_state", { pid: 501, window_id: 78 }],
+  ], reply: "Pinned it and typed hello." });
+  assert.equal(await checkedRun(turn, run, [user(turn.request)], windowCheck(client, "sol", turn, turn.request)), MAC_UNCONFIRMED);
+  assert.equal(bodies.length, 0);
+  assert.deepEqual(calls.map((call) => call.tool), ["click", "set_value", "get_window_state"]);
+});
+
+test("a Mac write cannot borrow the last read's identity or an unscoped screenshot", async () => {
+  for (const action of [["click", { element_token: "s00000002:99" }], ["click", { app: "Safari" }],
+    ["computer", { action: { type: "click", x: 10, y: 20 } }]] as [string, Record<string, unknown>][]) {
+    const { node, calls } = mac(true);
+    const turn = new Turn(node, ASKED);
+    const { client, bodies } = model({ achieved: true, evidence: "looks done" });
+    const { run, inputs } = agent(turn, { steps: [["get_window_state", scope], action], reply: "Please check that it worked." });
+    assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), MAC_UNCONFIRMED);
+    assert.equal(inputs.length, 1);
+    assert.equal(bodies.length, 0);
+    assert.equal(calls.length, 2);
+  }
+});
+
+test("Mac text evidence cannot promote a near-match or a partial write to confirmed", async () => {
+  for (const [tool, args, receipt] of [
+    ["type_text", { ...BUTTON, text: "hello" }, { ok: true, effect: "confirmed", text: "Typed text." }],
+    ["type_text", { ...BUTTON, text: "hello" }, { ok: true, effect: "partial", text: "Typed 4 of 5 characters." }],
+    ["set_value", { ...BUTTON, value: "hello" }, { ok: true, effect: "confirmed", text: "✅ Set AXValue on [3] AXTextField." }],
+    ["set_value", { ...BUTTON, value: "1.00" }, { ok: true, effect: "confirmed", text: "✅ Set AXValue on [4] AXTextField." }],
+    ["click", BUTTON, { ok: false, effect: "partial", text: "Only one step landed." }],
+  ] as const) {
+    const { node, calls } = mac();
+    const forwarded = node.call;
+    node.call = async (name, values) => {
+      await forwarded(name, values);
+      return name === "get_window_state" ? { ok: true, text: state(2, '- [4] AXTextField = "hell" [id=searchBox]') } : receipt;
+    };
+    const turn = new Turn(node, "type hello in the search box");
+    const { client, bodies } = model({ achieved: true, evidence: "near enough" });
+    const { run, inputs } = agent(turn, { steps: [[tool, args], ["get_window_state", scope]], reply: "Done." });
+    assert.equal(await checkedRun(turn, run, [user(turn.request)], windowCheck(client, "sol", turn, turn.request)), MAC_UNCONFIRMED);
+    assert.equal(inputs.length, 1);
+    assert.equal(bodies.length, 0);
+    assert.deepEqual(calls.map((call) => call.tool), [tool, "get_window_state"]);
+  }
+});
+
 test("a failed check after a step he said yes to never retries it: a second press could send twice", async () => {
   const { node, calls } = mac();
   const turn = new Turn(node, "yes");
   turn.approved = "Send \"see you at 6\" to Maya?";
   const { client, bodies } = model({ achieved: false, evidence: "the draft still shows in the field" });
   const { run, inputs } = agent(turn, { steps: [["click", BUTTON]], reply: "Sent." });
-  assert.equal(await checkedRun(turn, run, [user("yes")], windowCheck(client, "sol", turn, "yes")), UNCONFIRMED);
+  assert.equal(await checkedRun(turn, run, [user("yes")], windowCheck(client, "sol", turn, "yes")), MAC_UNCONFIRMED);
   assert.equal(inputs.length, 1);
   assert.equal(bodies.length, 1);
   assert.deepEqual(calls.map((call) => call.tool), ["click", "get_window_state"]);
@@ -300,7 +525,7 @@ test("a failed check after a press on a Send, Pay or Delete control never retrie
   const turn = new Turn(node, "pay the invoice");
   const { client } = model({ achieved: false, evidence: "the invoice still reads unpaid" });
   const { run, inputs } = agent(turn, { steps: [["click", BUTTON]], reply: "Paid." });
-  assert.equal(await checkedRun(turn, run, [user("pay the invoice")], windowCheck(client, "sol", turn, "pay the invoice")), UNCONFIRMED);
+  assert.equal(await checkedRun(turn, run, [user("pay the invoice")], windowCheck(client, "sol", turn, "pay the invoice")), MAC_UNCONFIRMED);
   assert.equal(inputs.length, 1);
   assert.equal(calls.filter((call) => call.tool === "click").length, 1);
   assert.equal(consequentialPress("click", { name: "Delete" }, ""), true);
@@ -310,7 +535,7 @@ test("a failed check after a press on a Send, Pay or Delete control never retrie
 });
 
 test("a failed check after a computer-tool click never retries: the click names no control, so it could have been an unlabelled Send", async () => {
-  const { node, calls } = mac(true);
+  const { node, calls } = mac(true, CLICKED, "windows");
   const turn = new Turn(node, "send it");
   const { client, bodies } = model({ achieved: false, evidence: "the message still sits in the field" });
   const { run, inputs } = agent(turn, { steps: [["computer", { action: { type: "click", x: 412, y: 630 } }], ["computer", { action: { type: "screenshot" } }]], reply: "Sent." });
