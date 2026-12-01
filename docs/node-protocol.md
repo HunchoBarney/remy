@@ -48,6 +48,16 @@ A device that is signed in to a home adds another device to it. The device being
 - **A result counts only from the socket the call went to.** A `result` or `asking` for a call id that went to another socket is dropped and logged as `result_refused`.
 - A call times out after 30 s, or 5 minutes after its first `asking`. Later `asking` messages for the same call don't extend it again.
 
+## Connection scan and Home briefing (KAR-432)
+
+A client advertises `scan.progress` in its hello before it can receive a `scan` frame. The Brain advertises `scan.connect` when it serves Gmail and Google Calendar connection scans. Clients that don't advertise progress still get the existing `suggestions` frames.
+
+- `scan.status {id}` returns a correlated `scan` frame, or `ok {id}` if there is no scan to show. The frame has `scan` (opaque ID), `source` (`gmail`, `googlecalendar` or `outlook`), `state` (`running`, `partial`, `done` or `failed`), `read`, `found`, `window_days`, `started_at`, `connected_at`, `deadline_at`, and optional `first_offer_at` and `retry: true`. `scan.retry {id, scan}` retries the current retryable scan; it does not start a new connection or write to either app.
+- Completing a matched Gmail or Google Calendar sign-in starts the read. Gmail reads the prior 14 days, and Google Calendar reads the next 30 calendar days from its connected primary calendar. The scan reports truncation as partial and leaves previously observed sent evidence intact. These connection reads never call a classifier, run a search, or write to Gmail or Calendar.
+- Home and “what should I know?” use the same ordered sourced offers. An initial terminal push may have `speak: {mode, text, top?}`. The client plays it at most once per scan, never on status replay. There is no speech payload if there are no offers.
+- A Mac must implement on-device playback before advertising `speech.local`. Only a completed scan with a locally verified top item can get `speak.mode: "item"` and `top` identifies the exact Home offer. Item speech is plain text for the on-device synthesizer only. Never log it, put it in a transcript, send it to Live, or fall back to hosted playback. If local playback is unavailable, use generic copy instead.
+- Bills, replies, ambiguous evidence, partial reads, and clients without `speech.local` use generic `speak.mode: "count"` or a generic pointer to Home. For an explicit briefing, the ordinary `reply.text` is also generic even when the separate `speak` envelope holds an item; `quiet: true` marks local playback so Live doesn't speak the generic reply over it. Nothing in this protocol grants permission to send or write.
+
 ## Reconnecting a request without replaying it
 
 Off by default (`REQUEST_RECEIPTS=on`). A node that proved its registered install key can add `capabilities: ["request.receipts.v1"]` to `hello`. Use this protocol only when that connection's `features.types` echoes the capability. Without the echo, the old request and typed `receipt: true` / `ok` frames are unchanged; don't retry a receipt-managed request through that old path.

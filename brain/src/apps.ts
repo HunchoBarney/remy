@@ -14,7 +14,7 @@ import { CALENDAR_CREATE, tapEffect } from "./remote-approval.ts";
 export interface App { slug: string; name: string }
 
 /** Connecting an app: its sign-in page, or, in plain words, why it can't be connected. */
-export type Connection = { app: App; url: string } | { refused: string; reason: "unknown" | "ambiguous" | "no_auth" | "no_managed_auth"; name?: string };
+export type Connection = { app: App; url: string; account?: string } | { refused: string; reason: "unknown" | "ambiguous" | "no_auth" | "no_managed_auth"; name?: string };
 
 /** One of the home's connected apps, as the Home window lists it. */
 export interface AppStatus extends App { logo?: string; status: "connected" | "needs_auth" | "error"; error?: string; account?: string }
@@ -462,7 +462,7 @@ export class ComposioApps implements Apps {
     }
   }
 
-  async connect(name: string, signal?: AbortSignal): Promise<Connection> {
+  async connect(name: string, signal?: AbortSignal, attempt?: string): Promise<Connection> {
     const toolkit = await this.toolkit(name, signal);
     if (Array.isArray(toolkit)) {
       return toolkit.length
@@ -476,8 +476,11 @@ export class ComposioApps implements Apps {
     await this.ensureAuthConfig(toolkit.slug, signal);
     const callback = this.callback ? new URL(this.callback) : undefined;
     callback?.searchParams.set("app", toolkit.slug);
-    const { redirect_url } = await this.call<{ redirect_url: string }>("POST", "/link", { toolkit: toolkit.slug, ...(callback ? { callback_url: callback.toString() } : {}) }, signal);
-    return { app: { slug: toolkit.slug, name: toolkit.name }, url: redirect_url };
+    if (attempt) callback?.searchParams.set("attempt", attempt);
+    const { redirect_url, connected_account_id } = await this.call<{ redirect_url: string; connected_account_id?: string }>("POST", "/link",
+      { toolkit: toolkit.slug, ...(callback ? { callback_url: callback.toString() } : {}) }, signal);
+    return { app: { slug: toolkit.slug, name: toolkit.name }, url: redirect_url,
+      ...(attempt && typeof connected_account_id === "string" && connected_account_id ? { account: connected_account_id } : {}) };
   }
 
   async connectOutlookMail(config: string, attempt: string): Promise<{ url: string; account: string }> {

@@ -75,3 +75,51 @@ test("cancel stops the active scan and leaves deletion to the caller", async () 
   await scan.clear();
   assert.equal(await scan.status(), undefined);
 });
+
+test("Gmail and Calendar keep independent progress, retry IDs, and deadlines", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100 });
+  const scan = new MailConnectScan(store());
+  const started = Promise.withResolvers<void>();
+  const never = scan.start("gmail", 100, async () => {
+    started.resolve();
+    return new Promise(() => {});
+  }, () => {});
+  await started.promise;
+  t.mock.timers.tick(1);
+  const calendar = scan.start("googlecalendar", 101, async () => ({ read: 12, found: 1, incomplete: false }), () => {});
+  await calendar.work;
+  assert.equal(calendar.frame.window_days, 30);
+  assert.equal((await scan.status())?.scan, calendar.frame.scan);
+  assert.equal((await scan.status(never.frame.scan))?.state, "running");
+  assert.equal(never.frame.deadline_at - never.frame.started_at, 60_000);
+  t.mock.timers.tick(59_999);
+  await never.work;
+  const expired = await scan.status(never.frame.scan);
+  assert.equal(expired?.state, "failed");
+  assert.equal(expired.retry, true);
+  assert.equal(expired.first_offer_at, undefined);
+  assert.equal((await scan.status(calendar.frame.scan))?.state, "done");
+});
+
+test("disconnect can stop the terminal push while the outcome is being saved", async () => {
+  const storage = store();
+  const saved = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const put = storage.put.bind(storage);
+  storage.put = (async (key: string, frame: MailScanFrame) => {
+    if (frame.state !== "running") {
+      saved.resolve();
+      await release.promise;
+    }
+    await put(key, frame);
+  }) as typeof storage.put;
+  const scan = new MailConnectScan(storage);
+  const states: string[] = [];
+  scan.start("gmail", 100, async () => ({ read: 1, found: 1, incomplete: false }), ({ state }) => states.push(state));
+  await saved.promise;
+  const clearing = scan.clear("gmail");
+  release.resolve();
+  await clearing;
+  assert.deepEqual(states, ["running"]);
+  assert.equal(await scan.status(), undefined);
+});

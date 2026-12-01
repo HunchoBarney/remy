@@ -89,6 +89,35 @@ test("the 14-day mail read follows cursors after empty pages and reports a repea
   assert.deepEqual(calls.filter(([, token]) => token).map(([, token]) => token), ["second"]);
 });
 
+test("the connect window preserves older evidence without opening the hosted path during overlap", async () => {
+  const feed = new Feed(memorySql(), () => {}, () => NOW);
+  const older = message("future", "Hotel booking", 20, "no-reply@hotel.test");
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let connectOnly = false;
+  const account = { key: "f".repeat(64), account: "fixture", multi: false, run: async (_tool: string, args: Record<string, unknown>) => {
+    const query = String(args.query);
+    if (connectOnly) {
+      assert.ok(query.startsWith("after:" + (NOW - 14 * DAY) / 1000 + " "));
+      reading.resolve();
+      await release.promise;
+      return { messages: [] };
+    }
+    return { messages: query.includes("subject:invitation") ? [older] : [] };
+  } };
+  assert.equal(await feed.scanMail([account]), false);
+  assert.ok(feed.newMail([account]).some(({ id }) => id.endsWith(":future")));
+  connectOnly = true;
+  const connecting = feed.scanMail([account], undefined, true);
+  await reading.promise;
+  const ordinary = feed.scanMail([account]);
+  release.resolve();
+  assert.equal(await connecting, false);
+  assert.equal(await ordinary, true);
+  assert.equal(feed.mailScanState([account]).incomplete, true);
+  assert.ok(feed.newMail([account]).some(({ id }) => id.endsWith(":future")));
+});
+
 test("Home keeps the older future booking and a read reply, ranks Gmail, and leaves noise unoffered", async () => {
   let now = NOW;
   const sql = memorySql();

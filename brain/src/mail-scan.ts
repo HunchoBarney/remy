@@ -29,7 +29,8 @@ const cursor = (page: GmailPage | null | undefined) =>
 const rows = (page: GmailPage) =>
   Array.isArray(page.messages) ? page.messages.filter((value): value is GmailRow => !!value && typeof value === "object") : [];
 
-export async function scanHomeMail(run: ScanRead, now: number, options: { deadline?: AbortSignal; progress?: (read: number) => void } = {}): Promise<MailScan> {
+export async function scanHomeMail(run: ScanRead, now: number,
+  options: { deadline?: AbortSignal; progress?: (read: number) => void; recentOnly?: boolean } = {}): Promise<MailScan> {
   const started = Date.now();
   const cutoff = Math.floor((now - MAIL_WINDOW_DAYS * DAY) / 1000) * 1000;
   const deadline = options.deadline ?? AbortSignal.timeout(MAIL_SCAN_MS);
@@ -67,17 +68,17 @@ export async function scanHomeMail(run: ScanRead, now: number, options: { deadli
       recentCount = count;
       options.progress?.(recentCount + olderCount);
     }),
-    read(`after:${olderFrom} before:${cutoff / 1000} {(in:inbox {is:important is:starred}) (in:sent {is:important is:starred}) ${BOOKING_SEARCH} subject:check-in subject:invitation}`, OLDER_PAGES, (count) => {
+    options.recentOnly ? undefined : read(`after:${olderFrom} before:${cutoff / 1000} {(in:inbox {is:important is:starred}) (in:sent {is:important is:starred}) ${BOOKING_SEARCH} subject:check-in subject:invitation}`, OLDER_PAGES, (count) => {
       olderCount = count;
       options.progress?.(recentCount + olderCount);
     }),
   ]);
-  const olderSent = older.items.some((message) => !gmailLabels(message).has("SENT"))
+  const olderSent = older?.items.some((message) => !gmailLabels(message).has("SENT"))
     ? await read(`after:${olderFrom} before:${cutoff / 1000} in:sent`, OLDER_PAGES, (count) => options.progress?.(recentCount + olderCount + count))
     : undefined;
 
   const unique = new Map<string, GmailRow>();
-  for (const message of [...recent.items, ...older.items, ...(olderSent?.items ?? []).filter((message) => gmailLabels(message).has("SENT"))]) {
+  for (const message of [...recent.items, ...(older?.items ?? []), ...(olderSent?.items ?? []).filter((message) => gmailLabels(message).has("SENT"))]) {
     const key = id(message);
     if (!key || unique.has(key)) continue;
     const labels = gmailLabels(message);
@@ -85,7 +86,7 @@ export async function scanHomeMail(run: ScanRead, now: number, options: { deadli
     unique.set(key, message);
   }
   return { messages: [...unique.values()], cutoff, olderRepliesVerified: olderSent?.partial === false && !recent.partial,
-    read: recent.scanned + older.scanned + (olderSent?.scanned ?? 0),
-    pages: recent.pages + older.pages + (olderSent?.pages ?? 0), requests,
-    partial: recent.partial || older.partial || (olderSent?.partial ?? false), ms: Date.now() - started };
+    read: recent.scanned + (older?.scanned ?? 0) + (olderSent?.scanned ?? 0),
+    pages: recent.pages + (older?.pages ?? 0) + (olderSent?.pages ?? 0), requests,
+    partial: recent.partial || (older?.partial ?? false) || (olderSent?.partial ?? false), ms: Date.now() - started };
 }

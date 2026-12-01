@@ -49,6 +49,9 @@ export interface Settings { on: boolean; brief_at: string; kinds: Record<Kind, b
 
 /** A suggestion a rule found, its app, the feed item behind it if any, and the deadline it's ranked by. */
 export interface Candidate { suggestion: Suggestion; app: string; item?: string; deadline?: number }
+export const CALENDAR_CONNECT_RULE = { id: "calendar.connect", label: "Upcoming Calendar invitations" };
+export const isHomeBriefingOffer = (suggestion: Suggestion) =>
+  suggestion.rule.id === MAIL_RULE.id || suggestion.rule.id === CALENDAR_CONNECT_RULE.id;
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -79,6 +82,7 @@ export const RULES: Record<string, { label: string; kind: Kind }> = {
   "github.review": { label: "Reviews waiting on you", kind: "nudge" },
   "gmail.reply": { label: "People waiting on a reply", kind: "offer" },
   "slack.catchup": { label: "Slack catch-ups", kind: "offer" },
+  [CALENDAR_CONNECT_RULE.id]: { label: CALENDAR_CONNECT_RULE.label, kind: "offer" },
   [MAIL_RULE.id]: { label: MAIL_RULE.label, kind: "offer" },
   [BRIEF]: { label: "Morning brief", kind: "brief" },
 };
@@ -176,7 +180,7 @@ function ranked(found: Candidate[]): Candidate[] {
 }
 
 function rankMail<T>(items: T[], suggestion: (item: T) => Suggestion, demoted: (item: Suggestion) => boolean = () => false): T[] {
-  const positions = items.map((item, index) => suggestion(item).mail_actions ? index : -1).filter((index) => index >= 0);
+  const positions = items.map((item, index) => isHomeBriefingOffer(suggestion(item)) ? index : -1).filter((index) => index >= 0);
   const mail = positions.map((index) => items[index]).sort((a, b) => Number(demoted(suggestion(a))) - Number(demoted(suggestion(b)))
     || (suggestion(a).mail_rank ?? 5) - (suggestion(b).mail_rank ?? 5));
   for (const [i, index] of positions.entries()) items[index] = mail[i];
@@ -202,7 +206,8 @@ export function briefDue(now: number, timeZone: string, settings: Settings): str
 
 /** Whether any rule that reads the feed can still suggest something, so a check is worth its Composio reads. */
 export const readsFeed = (settings: Settings) =>
-  Object.entries(RULES).some(([id, { kind }]) => kind !== "brief" && settings.kinds[kind] && !settings.muted.some((muted) => muted.id === id));
+  Object.entries(RULES).some(([id, { kind }]) => kind !== "brief" && id !== CALENDAR_CONNECT_RULE.id
+    && settings.kinds[kind] && !settings.muted.some((muted) => muted.id === id));
 
 /** The home's suggestions and their settings, in its SQLite. */
 export class Suggestions {
@@ -296,7 +301,7 @@ export class Suggestions {
       const held = this.sql.exec("SELECT state, value FROM suggestions WHERE id = ?", suggestion.id).toArray()[0];
       if (held) {
         const value = JSON.stringify(suggestion);
-        if (suggestion.mail_actions && (held.state === "gone" || ((held.state === "open" || held.state === "snoozed") && held.value !== value))) {
+        if (isHomeBriefingOffer(suggestion) && (held.state === "gone" || ((held.state === "open" || held.state === "snoozed") && held.value !== value))) {
           const state = held.state === "snoozed" ? "snoozed" : "open";
           this.sql.exec("UPDATE suggestions SET state = ?, value = ?, deadline = ?, expires = ? WHERE id = ?", state, value,
             deadline ?? null, suggestion.expires_at ?? Number.MAX_SAFE_INTEGER, suggestion.id);
@@ -317,7 +322,7 @@ export class Suggestions {
   }
 
   /** Every live suggestion, the brief first, then closest deadline first, with what he wants less of last; `hidden` drops any whose feed item he has dealt with. */
-  open(now: number, hidden: (item: string) => boolean): Suggestion[] {
+  open(now: number, hidden: (item: string) => boolean, visible: (suggestion: Suggestion) => boolean = () => true): Suggestion[] {
     const settings = this.settings();
     if (!settings.on) return [];
     const less = this.less();
@@ -325,11 +330,11 @@ export class Suggestions {
       ORDER BY rule = ? DESC, deadline IS NULL, deadline, at`, now, now, BRIEF).toArray()
       .filter((row) => !(row.item && hidden(String(row.item))))
       .map((row) => JSON.parse(String(row.value)) as Suggestion)
-      .filter((suggestion) => allowed(settings, suggestion))
+      .filter((suggestion) => allowed(settings, suggestion) && visible(suggestion))
       .sort((a, b) => Number(this.demoted(a, less)) - Number(this.demoted(b, less)));
     let shownMail = 0;
     return rankMail(items, (suggestion) => suggestion, (suggestion) => this.demoted(suggestion, less))
-      .filter((suggestion) => !suggestion.mail_actions || ++shownMail <= BRIEF_ITEMS);
+      .filter((suggestion) => !isHomeBriefingOffer(suggestion) || ++shownMail <= BRIEF_ITEMS);
   }
 
   get(id: string): Suggestion | undefined {
