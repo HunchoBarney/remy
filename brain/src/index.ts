@@ -1157,7 +1157,9 @@ export class Home extends DurableObject<Env> {
     const run: MailSource["run"] = async (tool, args, deadline) => {
       if (!allowed()) throw new Refusal("That Outlook connection has changed. Reconnect Outlook and try again.");
       const abort = deadline && signal ? AbortSignal.any([deadline, signal]) : deadline ?? signal;
-      return client.execute(tool, args, abort, { app: "outlook", id: link.account });
+      const result = await client.execute(tool, args, abort, { app: "outlook", id: link.account });
+      if (!allowed()) throw new Refusal("That Outlook connection has changed. Reconnect Outlook and try again.");
+      return result;
     };
     return { run, allowed, verify: () => verifyDispatch(client, signal).then((valid) => valid && allowed()) };
   }
@@ -1167,9 +1169,10 @@ export class Home extends DurableObject<Env> {
     const links = await Promise.all(this.outlookLinks.list().map(async ({ id }) => {
       const reader = await this.outlookReader(home, id, signal, canDispatch);
       if (!reader || !await reader.verify().catch(() => false)) return;
-      return { app: "outlook" as const, account: id, key: await sha256(id), run: reader.run };
+      return { app: "outlook" as const, account: id, key: await sha256(id), run: reader.run, allowed: reader.allowed };
     }));
-    return links.flatMap((link) => link ? [{ ...link, multi: links.filter(Boolean).length > 1 }] : []);
+    const active = links.filter((link) => link?.allowed());
+    return active.flatMap((link) => link ? [{ ...link, multi: active.length > 1 }] : []);
   }
 
   private async outlookMessageFor(home: string | undefined, scope: MailScope, signal?: AbortSignal, canDispatch?: () => boolean) {
@@ -2469,11 +2472,13 @@ export class Home extends DurableObject<Env> {
         const item = this.feed.item(String(message.item ?? ""), true);
         if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
         const outlook = item.app === "outlook";
+        let stillLinked: (() => boolean) | undefined;
         let run: Execute;
         if (outlook) {
           const reader = home && item.outlookAccount ? await this.outlookReader(home, item.outlookAccount) : undefined;
           if (!reader || !await reader.verify().catch(() => false)) throw new Refusal("That Outlook mailbox or link isn't connected. Refresh Inbox.");
           run = reader.run;
+          stillLinked = reader.allowed;
         } else {
           const apps = await this.apps(home);
           if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
@@ -2496,6 +2501,7 @@ export class Home extends DurableObject<Env> {
           console.warn(JSON.stringify({ event: "feed_detail_failed", app: item.app, stage: "read", ...feedFailure(error) }));
           throw error instanceof Refusal ? error : new Refusal(`Couldn't open this ${APP_NAMES[item.app] ?? "app"} item. Try again.`);
         });
+        if (stillLinked?.() === false) throw new Refusal("That Outlook mailbox or link isn't connected. Refresh Inbox.");
         console.log(JSON.stringify({ event: "feed_detail_read", app: item.app }));
         return send({ type: "feed.detail", id: message.id, item: mailActions ? this.withMailReply(detail) : detail });
       }

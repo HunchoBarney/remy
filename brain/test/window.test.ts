@@ -4542,7 +4542,7 @@ function outlookHome(t: TestContext) {
       assert.equal(body.arguments.user_id, "me");
       assert.ok(["OUTLOOK_LIST_MESSAGES", "OUTLOOK_GET_MESSAGE"].includes(body.tool_slug));
       fixture.calls.push(body.tool_slug);
-      return Response.json({ result_type: "completed", data: fixture.execute(body.tool_slug, body.arguments) });
+      return Response.json({ result_type: "completed", data: await fixture.execute(body.tool_slug, body.arguments) });
     }
     assert.fail(`Unmocked Outlook fixture request: ${init?.method} ${path}`);
   });
@@ -4687,6 +4687,35 @@ test("Outlook dispatch rechecks the kill switch and exact link while the broker 
     env.OUTLOOK_MAIL = "on";
     fixture[phase] = async () => {};
   }
+});
+
+test("Outlook disconnect drops details already in flight and prevents them from being cached", async (t) => {
+  const { fixture, sent, say, sql, connectMail, finishMail } = outlookHome(t);
+  const msg = { id: "message-fixture", conversationId: "thread-fixture", isRead: false, subject: "Fixture",
+    from: { emailAddress: { name: "Fixture Person", address: "person@example.test" } },
+    receivedDateTime: new Date(Date.now() - 1000).toISOString(), bodyPreview: "Private Outlook detail" };
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  fixture.execute = async (tool, args) => {
+    if (tool === "OUTLOOK_LIST_MESSAGES") return { value: args.folder === "inbox" ? [msg] : [] };
+    entered.resolve();
+    await resume.promise;
+    return msg;
+  };
+  await connectMail();
+  await finishMail();
+  const [{ id: link }] = sql.exec("SELECT id FROM outlook_mail_links").toArray();
+  const item = `outlook:${accountKey(String(link))}:${msg.id}`;
+  const opening = say({ type: "feed.detail", id: "open", item });
+  await Promise.race([entered.promise, opening.then(() => assert.fail("Detail did not request the message"))]);
+  try {
+    await say({ type: "apps.disconnect", id: "disconnect", slug: "outlook" });
+  } finally {
+    resume.resolve();
+  }
+  await opening;
+  assert.equal(sent.find((frame) => frame.id === "open")?.type, "error");
+  assert.equal(sql.exec("SELECT 1 FROM feed_cache WHERE key LIKE ?", `${item}:detail:%`).toArray().length, 0);
 });
 
 test("an Outlook approval replay refuses changed identity, link generation, message or conversation before any native call", async (t) => {

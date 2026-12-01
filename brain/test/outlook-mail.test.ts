@@ -221,3 +221,25 @@ test("a cancelled Outlook scan cannot cache a late mailbox response", async () =
   assert.equal(await feed.scanMail([source]), false);
   assert.deepEqual(feed.newMail([source]).map(({ id }) => id), [`outlook:${source.key}:late`]);
 });
+
+test("a revoked Outlook mailbox cannot publish or cache the successful parts of an in-flight feed read", async () => {
+  const sql = memorySql();
+  const feed = new Feed(sql, () => {}, () => now);
+  const inbox = Promise.withResolvers<void>();
+  const archive = Promise.withResolvers<void>();
+  let linked = true;
+  const source: MailSource = { app: "outlook", account: "a", key: "a".repeat(64), multi: false, allowed: () => linked,
+    run: async (_, args) => {
+      if (args.folder === "archive") await archive.promise;
+      if (args.folder !== "inbox") return { value: [] };
+      inbox.resolve();
+      return { value: [message("already-read", 1)] };
+    },
+  };
+  const loading = feed.get(["outlook"], source.run, undefined, "UTC", true, undefined, [source]);
+  await inbox.promise;
+  linked = false;
+  archive.resolve();
+  assert.deepEqual((await loading).items, []);
+  assert.deepEqual(sql.exec("SELECT key FROM feed_cache").toArray(), []);
+});
