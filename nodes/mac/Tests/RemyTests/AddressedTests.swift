@@ -123,7 +123,7 @@ struct AddressedTests {
         let yes = heard([("yes", 100, 200)])
         let tail = heard([(", send it", 200, 400)])[0]
         var sent: [String] = []
-        let send: (VoiceRequest, String, String, Bool) -> Void = { _, text, _, _ in sent.append(text) }
+        let send: (VoiceRequest, String, String) -> Void = { _, text, _ in sent.append(text) }
 
         queue.append(VoiceRequest(id: "first", offsetMs: 500, fragments: yes, spokenThrough: [], readyAt: deadline))
         queue.dispatch("first", at: now, send)
@@ -140,8 +140,7 @@ struct AddressedTests {
         #expect(sent == ["hello"])
 
         queue.append(VoiceRequest(id: "third", offsetMs: 3000, fragments: heard([("run git status", 2500, 2900)]), spokenThrough: [], readyAt: deadline))
-        queue.dispatchEarly("third") { _, _ in }
-        #expect(queue.reset() == ["third"])
+        queue.reset()
         queue.dispatch("third", at: deadline, send)
         #expect(sent == ["hello"])
     }
@@ -154,13 +153,12 @@ struct AddressedTests {
             let id = String(index)
             queue.append(VoiceRequest(id: id, offsetMs: offset + 1000, fragments: heard([(example.0, offset + 100, offset + 300)]),
                                       spokenThrough: [], readyAt: deadline))
-            queue.dispatchEarly(id, deferIf: LaneCommand.couldRestoreMinimized) { _, _ in Issue.record("Restore was dispatched early") }
+            queue.dispatch(id, at: deadline - .milliseconds(250)) { _, _, _ in Issue.record("Restore was dispatched early") }
             #expect(queue.consume(heard([(example.1, offset + 350, offset + 500)])[0]))
-            queue.dispatchEarly(id, deferIf: LaneCommand.couldRestoreMinimized) { _, _ in Issue.record("Restore tail was dispatched early") }
+            queue.dispatch(id, at: deadline - .milliseconds(100)) { _, _, _ in Issue.record("Restore tail was dispatched early") }
             var final: LaneCommand?
             var spoke = false
-            queue.dispatch(id, at: deadline) { _, text, _, alreadySent in
-                #expect(!alreadySent)
+            queue.dispatch(id, at: deadline) { _, text, _ in
                 final = LaneCommand.match(text, scrolling: false, canRestoreMinimized: true)
                 spoke = true
             }
@@ -169,43 +167,26 @@ struct AddressedTests {
         }
     }
 
-    @MainActor @Test func ordinarySpeechDispatchesImmediatelyButApprovalSpeechWaits() {
+    @MainActor @Test func approvalAndInitiallyEmptyDelegationUseTheSettledTranscript() {
         let queue = VoiceRequestQueue()
         let now = ContinuousClock.now
         let deadline = now + .milliseconds(600)
-        var early: [String] = []
-        var late: [String] = []
-        var settleOnly: [String] = []
-        let sendEarly: (String, String) -> Void = { text, _ in early.append(text) }
-        let sendFinal: (VoiceRequest, String, String, Bool) -> Void = { _, text, _, alreadySent in
-            if alreadySent { settleOnly.append(text) } else { late.append(text) }
-        }
-
-        queue.append(VoiceRequest(id: "ordinary", offsetMs: 1000, fragments: heard([("open Safari", 100, 300)]), spokenThrough: [], readyAt: deadline))
-        queue.dispatchEarly("ordinary", sendEarly)
-        queue.dispatch("ordinary", at: now, sendFinal)
-        #expect(early == ["open Safari"])
-        #expect(late.isEmpty)
-        #expect(settleOnly.isEmpty)
-        queue.dispatch("ordinary", at: deadline, sendFinal)
-        #expect(settleOnly == ["open Safari"])
-        #expect(late.isEmpty)
+        var requests: [String] = []
+        let send: (VoiceRequest, String, String) -> Void = { _, text, _ in requests.append(text) }
 
         queue.append(VoiceRequest(id: "approval", offsetMs: 2400, fragments: heard([("go", 1800, 2000)]), spokenThrough: [], readyAt: deadline))
-        queue.dispatchEarly("approval", sendEarly)
-        #expect(early == ["open Safari"])
+        queue.dispatch("approval", at: now, send)
+        #expect(requests.isEmpty)
         #expect(queue.consume(heard([(" ahead", 2100, 2300)])[0]))
-        queue.dispatch("approval", at: deadline, sendFinal)
-        #expect(late == ["go ahead"])
+        queue.dispatch("approval", at: deadline, send)
+        #expect(requests == ["go ahead"])
 
         queue.append(VoiceRequest(id: "trailing", offsetMs: 4000, fragments: [], spokenThrough: [], readyAt: deadline))
-        queue.dispatchEarly("trailing", sendEarly)
-        #expect(early == ["open Safari"])
         #expect(queue.consume(heard([("open", 3200, 3300)])[0]))
+        queue.dispatch("trailing", at: now, send)
+        #expect(requests == ["go ahead"])
         #expect(queue.consume(heard([(" Mail", 3400, 3600)])[0]))
-        queue.dispatchEarly("trailing", fragments: 1, sendEarly)
-        #expect(early == ["open Safari"])
-        queue.dispatchEarly("trailing", fragments: 2, sendEarly)
-        #expect(early == ["open Safari", "open Mail"])
+        queue.dispatch("trailing", at: deadline, send)
+        #expect(requests == ["go ahead", "open Mail"])
     }
 }

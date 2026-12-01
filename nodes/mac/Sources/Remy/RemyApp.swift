@@ -168,12 +168,6 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if state != "confirm" { Task { await self.tools.endRun() } }
         }
         voice.onRequest = { [weak self] id, text, aside, trust in self?.request(id: id, text: text, aside: aside, trust: trust) }
-        voice.onSettledRequest = { [weak self] id, text, quiet in
-            LocalConsent.shared.settleSpeech(text, run: id, quiet: quiet)
-            if let self, brain.connected, sentToBrain.contains(id), quiet, let text, MacPlace.usesLocation(text) {
-                place.requestPermission()
-            }
-        }
         voice.canRestoreMinimizedWindow = { [weak self] in self?.restorableWindow != nil }
         voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) ?? .retryInLive }
         voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
