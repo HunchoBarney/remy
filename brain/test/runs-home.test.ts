@@ -26,7 +26,7 @@ function setup(attachment: Record<string, unknown>, env: Record<string, unknown>
       delete: async (keys: string | string[]) => { for (const key of [keys].flat()) stored.delete(key); },
       setAlarm: async () => {},
     },
-    getWebSockets: () => [],
+    getWebSockets: (): unknown[] => [],
     waitUntil: (promise: Promise<unknown>) => { work.push(promise); },
   };
   const models: Request[] = [];
@@ -59,7 +59,7 @@ function setup(attachment: Record<string, unknown>, env: Record<string, unknown>
     await home.webSocketMessage(ws as never, JSON.stringify({ type: "stop" }));
     await Promise.allSettled(work);
   };
-  return { get home() { return home; }, restart() { home = new Home(ctx as never, config as never); }, ws, sent, say, settle, runs, models, stored, sql: ctx.storage.sql, done };
+  return { ctx, get home() { return home; }, restart() { home = new Home(ctx as never, config as never); }, ws, sent, say, settle, runs, models, stored, sql: ctx.storage.sql, done };
 }
 
 const replies = (sent: any[]) => sent.filter((message) => message.type === "reply");
@@ -1961,10 +1961,12 @@ for (const [name, text] of [
 test("KAR-449: an ambiguous delete cannot inherit an older target or confirmation", async () => {
   const stale = "Fixture Draft Alpha";
   let modelCalls = 0;
-  const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => {
+  const { ctx, home, ws, sent, say, settle, done } = scriptedMac((_body, n) => {
     modelCalls++;
     return toolCall(n, "calendar", { action: "delete", id: "older-fixture" });
   });
+  Object.assign(ws, { readyState: WebSocket.OPEN });
+  ctx.getWebSockets = () => [ws];
   const send = ws.send;
   ws.send = (raw) => {
     send(raw);
@@ -1987,6 +1989,45 @@ test("KAR-449: an ambiguous delete cannot inherit an older target or confirmatio
     assert.equal(modelCalls, 1);
     assert.equal(sent.filter((frame) => frame.type === "call").length, 1);
   } finally {
+    await done();
+  }
+});
+
+test("KAR-449: a replaced legacy socket cannot clear the current install's card", async () => {
+  let modelCalls = 0;
+  const { ctx, home, ws, sent, done } = scriptedMac(() => {
+    modelCalls++;
+    return modelSays("No action.");
+  }, { conn: "old" });
+  const old = Object.assign(ws, { readyState: WebSocket.OPEN });
+  const replacement = { ...old, deserializeAttachment: () => ({ ...old.deserializeAttachment(), conn: "current" }) };
+  let current = old;
+  ctx.getWebSockets = () => [current];
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const get = ctx.storage.get;
+  ctx.storage.get = async (key) => {
+    if (key === "rateBuckets") {
+      entered.resolve();
+      await resume.promise;
+    }
+    return get(key);
+  };
+  const card = { id: "current-card", at: Date.now() };
+  const pending = home as unknown as { pending?: string; pendingNode?: string; pendingConfirm?: typeof card };
+  const request = home.webSocketMessage(old as never, JSON.stringify({ type: "request", id: "old-delete", text: "Delete it.", via: "typed" }));
+  try {
+    await entered.promise;
+    current = replacement;
+    Object.assign(pending, { pending: "Delete Fixture Draft Alpha?", pendingNode: "n1", pendingConfirm: card });
+    resume.resolve();
+    await request;
+    assert.equal(pending.pendingConfirm, card);
+    assert.equal(modelCalls, 0);
+    assert.equal(sent.some((frame) => frame.type === "confirm.cleared" || frame.type === "call"), false);
+  } finally {
+    resume.resolve();
+    await request;
     await done();
   }
 });

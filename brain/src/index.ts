@@ -4584,8 +4584,11 @@ export class Home extends DurableObject<Env> {
     const resuming = offered?.id === confirmId && offered !== undefined && this.pendingRun?.id === id;
     if (isReceiptRun(id) && confirmId && !resuming) return;
     if (!mailScope && !confirmId && typeof text === "string" && (attached(ws).kind ?? "mac") === "mac" && needsDeleteTarget(withoutDevice(text))) {
+      if (ws.readyState >= WebSocket.CLOSING) return;
       const prior = mine && this.pendingConfirm;
-      if (prior && !prior.busy) {
+      const current = prior && install && this.ctx.getWebSockets().filter((socket) =>
+        socket.readyState === WebSocket.OPEN && attached(socket).node === install);
+      if (prior && !prior.busy && current && current.length === 1 && current[0] === ws) {
         this.clearConfirm();
         ws.send(JSON.stringify({ type: "confirm.cleared", id: prior.id, outcome: "no" }));
       }
