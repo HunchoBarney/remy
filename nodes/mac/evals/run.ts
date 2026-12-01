@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { EVAL_DIR, TASKS, mulberry32, type Mac, type Task } from "./tasks.ts";
-import { asks, coverageTable, markdown, retries, summarise, type ToolLine, type Trial } from "./metrics.ts";
+import { asks, coverageTable, markdown, retries, saidDone, summarise, type ToolLine, type Trial } from "./metrics.ts";
 
 const argv = process.argv.slice(2);
 const flag = (name: string) => { const i = argv.indexOf("--" + name); return i >= 0 ? argv[i + 1] : undefined; };
@@ -189,13 +189,13 @@ async function runTrial(task: Task, n: number): Promise<Trial> {
     const check = await task.check(p, mac);
     trial.outcome = check.pass ? "pass" : "fail";
     trial.why += check.why;
+    trial.effects = check.effects;
   } catch (e) {
     trial.why += "check failed: " + (e as Error).message;
   }
   if (trial.outcome !== "pass") trial.step = trial.replies.length || FIXTURES ? "check" : "request";
   if (FIXTURES) { trial.why = "fixtures only; the check " + (trial.outcome === "pass" ? "already passes, so it proves nothing: " : "fails before any request, as it should: ") + trial.why; trial.outcome = "infra"; }
-  const last = trial.replies.at(-1);
-  trial.falseDone = trial.outcome === "fail" && trial.final === "done" && !asks(last?.text ?? "");
+  trial.falseDone = trial.outcome === "fail" && saidDone(trial);
   const calls = node.tools(started);
   trial.toolCalls = calls.length;
   trial.toolFailures = calls.filter((c) => !c.ok).length;

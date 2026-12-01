@@ -22,7 +22,7 @@ import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { appOf, errorClass, type Step } from "./requests.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
-import { batchObservation, consequentialPress, screenWrite, type Write } from "./done.ts";
+import { batchObservation, consequentialPress, MacScreenProof, screenWrite, type Write } from "./done.ts";
 import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
 import type { Location } from "./location.ts";
 import { MAX_SEARCHES, SEARCH_SOURCES_INCLUDE, type Source } from "./sources.ts";
@@ -192,6 +192,7 @@ export class Turn {
   private = false;
   /** The last screen write nothing has confirmed, which a reply saying done is checked against (done.ts). */
   unverified?: Write;
+  readonly macProof = new MacScreenProof();
   /** This turn ran a step he said yes to, or pressed a send, pay or delete control, so a failed done check never retries. */
   consequential = false;
   /** The window the run last read, where a write by element_token alone went (its tokens come from the run's own reads). */
@@ -273,11 +274,19 @@ export class Turn {
       }
     }
     if (this.unverified?.observed && tool !== "list_windows") this.unverified.observed = undefined;
-    const result = await this.node.call(tool, {
-      ...args,
-      ...(this.approved ? { approved: this.approved, ...(this.approval ? { approval: this.approval } : {}) } : {}),
-      ...(this.agent && tool !== REMY_SHOW_VIEW ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
-    });
+    const finishProof = !item ? this.macProof.begin(node, tool, args) : undefined;
+    let result: NodeResult;
+    try {
+      result = await this.node.call(tool, {
+        ...args,
+        ...(this.approved ? { approved: this.approved, ...(this.approval ? { approval: this.approval } : {}) } : {}),
+        ...(this.agent && tool !== REMY_SHOW_VIEW ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
+      });
+    } catch (error) {
+      finishProof?.();
+      throw error;
+    }
+    finishProof?.(result);
     if (item && result.ok && (result.text || result.image)) {
       if (tool === "list_windows") item.windows = result.text;
       if (tool === "get_window_state" || (tool === "computer" && (args.action as { type?: string } | undefined)?.type === "screenshot")) {
@@ -306,7 +315,7 @@ export class Turn {
     if (consented || (result.ok && writesScreen && consequentialPress(tool, args, result.text ?? ""))) this.consequential = true;
     if (result.ok && this.approved && gated(tool, args)) this.approved = this.approval = undefined;
     if (result.ok && tool === "get_window_state") this.read = { pid: args.pid, window_id: args.window_id };
-    if (result.ok && writesScreen) {
+    if ((node.kind ?? "mac") !== "mac" && result.ok && writesScreen) {
       this.unverified = result.effect === "confirmed" ? undefined : {
         tool, args: tool !== "computer" && args.pid === undefined ? { ...this.read, ...args } : args,
         ...(tool === "run_steps" ? { observed: batchObservation(args, result.text) } : {}),
@@ -341,7 +350,16 @@ export class Turn {
     }
     node.status({ state: "acting", device: node.device, step: where });
     const started = Date.now();
-    const result = await node.call(tool, stripReserved(args));
+    args = stripReserved(args);
+    const finishProof = !this.openItem ? this.macProof.begin(node, tool, args) : undefined;
+    let result: NodeResult;
+    try {
+      result = await node.call(tool, args);
+    } catch (error) {
+      finishProof?.();
+      throw error;
+    }
+    finishProof?.(result);
     this.toolMs += Date.now() - started;
     const answered: NodeResult = result.consent
       ? { ok: false, error: `The ${node.label ?? node.device} asks for a yes on the ${node.label ?? node.device} itself; it can't be approved from here, so ask the person to answer it there.` }
@@ -488,7 +506,7 @@ ${screen
 
 Do the work; don't hand it to him. Try another route when one fails. For a step only he can do, say what you tried and why. Check known facts before asking what only he knows, then remember his answer.
 
-Verify before you say done: a direct report is enough if it confirms the exact result. A click or key only says it was sent, so check its effect with a fresh observation when it matters. If you can't verify, say what you did and that you couldn't confirm it. Never retry a write whose outcome is unknown; tell him what to check before trying again. If he says it didn't work or corrects the target, believe him and fix the last action.
+Verify before you say done: a direct report is enough if it confirms the exact result. A click or key only says it was sent. To verify it, read the exact pid and window_id with get_window_state after it returns, without since. If you can't verify, say what you tried and that you couldn't confirm it. Never retry a write whose outcome is unknown. If he says it didn't work or corrects the target, believe him and fix the last action.
 
 Safety: never send, post, buy, pay, share or delete anything unless the person asked for exactly that. Opening and arranging apps, playing media, adding calendar events, reminders or tasks, and typing into a clear field need no approval. Email, texts and posts can take a spoken yes. Paying, deleting or cancelling events or tasks, and account or security changes need a tap, never a spoken yes. Never sign in or out, change account or privacy settings, or answer a permission prompt. Never type passwords. If a change is ambiguous in a way that matters, ask one short question instead of guessing; a read never waits on a question. If something fails and no other route works, say plainly what happened and what you tried.
 
@@ -733,6 +751,9 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
           turn.pending = turn.pendingToken = undefined;
           const result = await turn.replayMac(action, pending, pendingToken);
           const said = report(result);
+          if (result.ok && turn.macProof.write?.outcome) {
+            return answered = `Approved and dispatched, but the result isn't verified. Don't repeat it: ${said}`;
+          }
           return answered = result.unsure ? said : result.ok ? `Approved and done: ${said}` : `It was approved but failed: ${said.slice(8)}`;
         }
         if (action) {
