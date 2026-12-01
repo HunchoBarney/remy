@@ -5,6 +5,7 @@ import { buildAgent, Turn, type NodeLink } from "../src/agent.ts";
 import { type AppAction, type Apps, ComposioApps } from "../src/apps.ts";
 import { type Execute, Feed, HOME_MAIL_REFRESH_MS } from "../src/feed.ts";
 import type { MailSource } from "../src/mail-source.ts";
+import { OUTLOOK_MAIL_USER_PREFIX } from "../src/outlook-grants.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { outlookMailDetail, readOutlookMail } from "../src/outlook-mail.ts";
 import { memorySql } from "./sqlite.ts";
@@ -107,15 +108,17 @@ test("Outlook detail reads the exact message in the mailbox, using plain text an
   await assert.rejects(outlookMailDetail(async () => message("wrong-message", 1), item), /didn’t return that message/);
 });
 
-test("an Outlook offer can read only its own message in its own account and cannot send", async () => {
+test("an Outlook offer can expose only the prevalidated message and cannot send or write a calendar", async () => {
   const called: AppAction[] = [];
   const apps = {
     appOf: async () => ({ slug: "outlook", name: "Outlook" }),
     run: async (action: AppAction) => { called.push(action); return { ok: true, text: "Test message" }; },
   } as unknown as Apps;
-  const node = { device: "Mac", tools: [], status() {} } as NodeLink;
+  const node = { device: "Mac", tools: [], status() {}, call: async () => { throw new Error("must not dispatch a native calendar write"); } } as NodeLink;
   const turn = new Turn(node, "Preview the reply", undefined, { app: "outlook", kind: "draft_reply",
     message: "A+test/=", thread: "thread", account: "test-mailbox", label: "Draft reply" });
+  let stillLinked = true;
+  turn.outlookSource = { content: { subject: "Fixture", text: "Test message" }, stillLinked: () => stillLinked };
   const agent = buildAgent({} as OpenAI, "m", turn, {}, "UTC", new SqlMemory(memorySql()), apps);
   const tool = agent.tools.find((tool) => tool.name === "apps") as any;
   const invoke = (name: string, message_id: string) => tool.invoke({}, JSON.stringify({
@@ -126,8 +129,19 @@ test("an Outlook offer can read only its own message in its own account and cann
   }
   assert.match(await invoke("OUTLOOK_GET_MESSAGE", "wrong"), /isn't available/);
   assert.match(await invoke("OUTLOOK_GET_MESSAGE", "A+test/="), /Test message/);
-  assert.deepEqual(called, [{ tool: "OUTLOOK_GET_MESSAGE", arguments: { user_id: "me", message_id: "A+test/=" },
-    account: { app: "outlook", id: "test-mailbox" } }]);
+  assert.equal((await turn.call("new_event", {}, "Write calendar")).ok, false);
+  assert.deepEqual(called, []);
+  stillLinked = false;
+  assert.match(await invoke("OUTLOOK_GET_MESSAGE", "A+test/="), /no longer available/);
+
+  const preview = new Turn(node, "Preview event", undefined, { ...turn.mailScope!, kind: "calendar" });
+  preview.outlookSource = { content: { subject: "Fixture", text: "Test preview" }, stillLinked: () => true };
+  const tools = buildAgent({} as OpenAI, "m", preview, {}, "UTC", new SqlMemory(memorySql()), apps).tools;
+  const invokeFrom = (name: string, args: object) => (tools.find((entry) => entry.name === name) as any).invoke({}, JSON.stringify(args));
+  assert.match(await invokeFrom("apps", { action: "run", tool: "GOOGLECALENDAR_CREATE_EVENT" }), /isn't available/);
+  assert.match(await invokeFrom("apps", { action: "run", tool: "OUTLOOK_CREATE_EVENT" }), /isn't available/);
+  assert.match(await invokeFrom("calendar", { action: "add", title: "Fixture" }), /No event was saved/);
+  assert.deepEqual(called, []);
 });
 
 test("Outlook onboarding links the chosen OAuth config, home, and callback attempt without creating defaults", async () => {
@@ -137,7 +151,7 @@ test("Outlook onboarding links the chosen OAuth config, home, and callback attem
     assert.equal(new URL(String(input)).pathname, "/api/v3.1/connected_accounts/link");
     assert.equal(init?.method, "POST");
     const request = JSON.parse(String(init?.body));
-    assert.equal(request.user_id, "fixture-home");
+    assert.equal(request.user_id, OUTLOOK_MAIL_USER_PREFIX + "fixture-home");
     assert.equal(request.auth_config_id, "ac_managed_outlook");
     const query = new URL(request.callback_url).searchParams;
     assert.equal(query.get("home"), "fixture-home");
@@ -145,7 +159,7 @@ test("Outlook onboarding links the chosen OAuth config, home, and callback attem
     assert.equal(query.get("attempt"), "server-generated-attempt");
     return Response.json({ redirect_url: "https://composio.example/connect", connected_account_id: "ca_fixture" });
   };
-  const apps = new ComposioApps("fixture-key", "fixture-home", { get: async () => "session-unused", put: async () => {} }, fetcher,
+  const apps = new ComposioApps("fixture-key", OUTLOOK_MAIL_USER_PREFIX + "fixture-home", { get: async () => "session-unused", put: async () => {} }, fetcher,
     "https://remy.example/v1/apps/connected?home=fixture-home&key=fixture-return");
   assert.deepEqual(await apps.connectOutlookMail("ac_managed_outlook", "server-generated-attempt"),
     { url: "https://composio.example/connect", account: "ca_fixture" });

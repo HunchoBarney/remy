@@ -82,6 +82,19 @@ A node answers a consequential step (send, pay, delete, …) with `consent`; the
 
 Several devices can be online in one home at once (the owner's Mac and his Windows PC): one socket per install, a reconnect replaces only its own install's socket, and while more than one device is online each other device's tools reach the agent with its prefix (`pc__open_app`), routed by what the person names ("on my PC") and otherwise to the device that asked, and only between devices whose hello says `remote: true`. Each device asks for its own yes, and a step for another device's request that needs one fails closed until signed approval (KAR-286) is built. The contract for any node is [docs/node-protocol.md](../docs/node-protocol.md).
 
+### Outlook mail grant
+
+Outlook mail is off by default. This code does not implement or bind `OUTLOOK_MAIL_BROKER` or provision a Composio project or OAuth config. Don't set `OUTLOOK_MAIL` to `on` until Security has reviewed the real broker and provider evidence for both Outlook.com and Microsoft 365. The existing Outlook and calendar connectors keep using the generic project's key and home namespace.
+
+The mail worker needs an isolated Composio project and its own secret, `OUTLOOK_MAIL_COMPOSIO_API_KEY`, plus `OUTLOOK_MAIL_AUTH_CONFIG_ID` for that project's managed Microsoft OAuth2 config. The only allowed delegated consent scopes are `Mail.Read`, `openid`, `profile`, and `offline_access`. No Calendar scopes, `User.Read`, or application permissions belong in this grant. Mail uses the separate `remy-outlook-mail:<SHA-256 of home>` namespace and pins its router session to one connected account for `OUTLOOK_LIST_MESSAGES` and `OUTLOOK_GET_MESSAGE` as `me`. A calendar offer from Outlook mail is a preview; it never writes to the Mac's default calendar or a cloud calendar.
+
+The trusted service binding in [outlook-grants.ts](src/outlook-grants.ts) must supply two proofs:
+
+- **Config** (`outlookMailConfig`): match both submitted key fingerprints to the real project IDs using authenticated project evidence; report distinct projects, the exact managed config and its Microsoft application audience, and the actual requested scope list. An empty list or a 404 on the generic project isn't proof. Remy also refuses the link if the config lookup under the generic key does not return 404.
+- **Grant** (`outlookMailGrant`): match the one-use Remy connect attempt to the real OAuth completion and active token set for the exact project, namespace, config and connected account. Report the provider grant generation, Microsoft app audience, verified issuer (`https://login.microsoftonline.com/<tid>/v2.0`), tenant (`tid`), stable principal (`oid`), and requested and effective delegated scopes. The broker must verify Microsoft signature, issuer, audience and OAuth nonce using the actual provider exchange and bind the verified identity to the Graph token set. The Remy callback attempt is not the Microsoft nonce. Callback status, connected-account ID, display names and Graph `/me` alone do not establish the grant.
+
+No supported provider evidence for those proofs is wired here. Before enabling, also verify that Composio cannot silently rebind the pinned account ID/session to a different token generation or fall back to another account between attestation and dispatch. If it can, separate attest-and-execute calls aren't sufficient; the broker must pin the generation when it executes the read. Disconnect and account wipe use the isolated namespace even if the feature, broker or auth config is gone; retain the isolated project credential for revocation.
+
 ## Home window
 
 The Mac's Home window shares the node's socket. Besides `request` (which now takes `via: "voice" | "typed"`), it sends these, and every answer carries the request's `id`:

@@ -171,6 +171,7 @@ export class Turn {
   releasedMac?: { action: AppAction; result: NodeResult };
   recipient?: { args: Record<string, unknown>; question: string; final?: boolean };
   canDispatch?: () => boolean;
+  outlookSource?: { content: { subject: string; from?: string; text: string }; stillLinked: () => boolean };
   /** Remy asked the person, in the last few minutes, to confirm forgetting everything. */
   forgetAllAsked = false;
   /** This turn asked the person to confirm forgetting everything. */
@@ -253,6 +254,9 @@ export class Turn {
 
   async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node, final = false): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
+    if (this.mailScope?.app === "outlook" && (!this.outlookSource?.stillLinked() || this.canDispatch?.() === false || tool === "new_event")) {
+      return { ok: false, error: "That Outlook action is no longer available. Nothing was changed." };
+    }
     if (node !== this.node) return this.callOn(node, tool, args, step);
     args = stripReserved(args);
     const released = this.releasedMac;
