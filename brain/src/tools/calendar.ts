@@ -42,6 +42,7 @@ export function calendarTool(direct: Direct, turn: Turn, timeZone: string): Tool
     strict: false,
     execute: ({ action, ...args }: any) => {
       const mail = turn.mailScope;
+      if (mail?.app === "outlook" && action !== "events") return "This Outlook offer is a preview. The calendar destination can't be verified here. No event was saved.";
       if (mail && action !== "events" && !(action === "add" && mail.kind === "calendar")) return "That calendar change isn't available from an email offer.";
       switch (action) {
         case "add": {

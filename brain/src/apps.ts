@@ -9,6 +9,7 @@
 
 import { safeSchema, stripReserved } from "./untrusted.ts";
 import { CALENDAR_CREATE, tapEffect } from "./remote-approval.ts";
+import { OUTLOOK_MAIL_USER_PREFIX } from "./outlook-grants.ts";
 
 /** A toolkit in Composio's catalog. */
 export interface App { slug: string; name: string }
@@ -85,7 +86,7 @@ function connectorSlug(value: unknown): string | null {
   return typeof value === "string" && /^(?!(?:acct|ca|ac|lk|trs)_)[a-z][a-z0-9_-]{0,63}$/.test(value) ? value : null;
 }
 
-type ConnectedRow = { id?: string; user_id?: string; toolkit?: { slug?: string }; auth_config?: { id?: string; is_disabled?: boolean }; status?: string; status_reason?: string | null; is_disabled?: boolean; state?: { val?: { displayName?: unknown } } };
+type ConnectedRow = { id?: string; user_id?: string; toolkit?: { slug?: string }; auth_config?: { id?: string; auth_scheme?: string; is_composio_managed?: boolean; is_disabled?: boolean }; status?: string; status_reason?: string | null; is_disabled?: boolean; state?: { val?: { displayName?: unknown } } };
 
 const API = "https://backend.composio.dev/api/v3.1";
 
@@ -484,7 +485,7 @@ export class ComposioApps implements Apps {
   }
 
   async connectOutlookMail(config: string, attempt: string): Promise<{ url: string; account: string }> {
-    if (!this.callback) throw new TypeError("Outlook mail needs a callback.");
+    if (!this.callback || !this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX)) throw new TypeError("Outlook mail needs its own connection route.");
     const callback = new URL(this.callback);
     callback.searchParams.set("app", "outlook");
     callback.searchParams.set("attempt", attempt);
@@ -494,6 +495,12 @@ export class ComposioApps implements Apps {
     const { redirect_url, connected_account_id } = await reply.json() as { redirect_url?: string; connected_account_id?: string };
     if (!redirect_url || !/^https:\/\//.test(redirect_url) || !connected_account_id) throw new TypeError("Outlook sign-in link was incomplete.");
     return { url: redirect_url, account: connected_account_id };
+  }
+
+  async outlookConfigIsOutsideProject(config: string): Promise<boolean> {
+    const reply = await this.request("GET", `/auth_configs/${encodeURIComponent(config)}`);
+    await reply.body?.cancel();
+    return reply.status === 404;
   }
 
   private async connectedToolkits(signal?: AbortSignal): Promise<{ slug: string; name: string; connected_account?: { id?: string } }[]> {
@@ -520,23 +527,32 @@ export class ComposioApps implements Apps {
     return items.filter((row) => row && (row.user_id === undefined || row.user_id === this.user));
   }
 
-  async activeAccounts(outlookMailConfig?: string, signal?: AbortSignal): Promise<(AccountRoute & { outlookMail?: true })[]> {
+  async activeAccounts(signal?: AbortSignal): Promise<AccountRoute[]> {
     const active = (await this.accountRows(signal)).flatMap((row) => {
       const app = row.toolkit?.slug;
-      return row.status === "ACTIVE" && !row.is_disabled && app && typeof row.id === "string" && row.id ? [{ app, id: row.id,
-        ...(app === "outlook" && outlookMailConfig && row.auth_config?.id === outlookMailConfig && !row.auth_config.is_disabled ? { outlookMail: true as const } : {}) }] : [];
+      return row.status === "ACTIVE" && !row.is_disabled && app && typeof row.id === "string" && row.id ? [{ app, id: row.id }] : [];
     });
     return [...new Map(active.map((account) => [JSON.stringify([account.app, account.id]), account])).values()];
   }
 
-  async activeAccount({ app, id }: AccountRoute, authConfig?: string): Promise<boolean> {
+  private async accountLookup({ app, id }: AccountRoute, signal?: AbortSignal): Promise<ConnectedRow[]> {
     const query = new URLSearchParams({ user_ids: this.user, toolkit_slugs: app, connected_account_ids: id });
-    const reply = await this.request("GET", `/connected_accounts?${query}`);
+    const reply = await this.request("GET", `/connected_accounts?${query}`, undefined, signal);
     if (!reply.ok) throw new ComposioError(reply.status, "/connected_accounts", "Couldn't verify the app connection.");
     const { items } = await reply.json() as { items?: ConnectedRow[] };
     if (!Array.isArray(items)) throw new ComposioError(502, "/connected_accounts", "The app connections were unreadable.");
-    return items.some((row) => row?.id === id && row.toolkit?.slug === app && (row.user_id === undefined || row.user_id === this.user)
-      && row.status === "ACTIVE" && !row.is_disabled && (!authConfig || row.auth_config?.id === authConfig && !row.auth_config.is_disabled));
+    return items.filter((row) => row?.id === id && row.toolkit?.slug === app && row.status === "ACTIVE" && !row.is_disabled);
+  }
+
+  async activeAccount(route: AccountRoute): Promise<boolean> {
+    return (await this.accountLookup(route)).some((row) => row.user_id === undefined || row.user_id === this.user);
+  }
+
+  async activeOutlookGrant(id: string, config: string, signal?: AbortSignal): Promise<boolean> {
+    if (!this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX)) return false;
+    const rows = await this.accountLookup({ app: "outlook", id }, signal);
+    return rows.length === 1 && rows.some(({ user_id, auth_config }) => user_id === this.user && auth_config?.id === config
+      && auth_config.auth_scheme === "OAUTH2" && auth_config.is_composio_managed === true && auth_config.is_disabled === false);
   }
 
   /** Every app this home has a Composio account for, with whether it works: connected, waiting for a sign-in, or failed. */
@@ -581,11 +597,16 @@ export class ComposioApps implements Apps {
    */
   async disconnectAll(audit = connectorRemoval("admin.account.revoke")): Promise<void> {
     const deleted = new Set<string>();
+    const isolated = this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX);
     for (;;) {
       const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&limit=100`);
       if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", "Could not read app connections for removal.");
-      const items = ((await listed.json()) as { items?: { id: string; user_id?: string; toolkit?: { slug?: string } }[] }).items ?? [];
-      if (!items.length) return;
+      const { items } = (await listed.json()) as { items?: { id: string; user_id?: string; toolkit?: { slug?: string } }[] };
+      if (isolated && (!Array.isArray(items) || items.some((item) => !item || item.user_id !== this.user
+        || typeof item.id !== "string" || !item.id || item.toolkit?.slug !== "outlook"))) {
+        throw new ComposioError(502, "/connected_accounts", "Could not verify account ownership for removal.");
+      }
+      if (!items?.length) return;
       for (const item of items) {
         if (item.user_id !== undefined && item.user_id !== this.user) throw new ComposioError(502, "/connected_accounts", "listed another user's account");
         if (deleted.has(item.id)) throw new ComposioError(502, "/connected_accounts", "an account is still listed after its delete");
@@ -611,6 +632,10 @@ export class ComposioApps implements Apps {
   async execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal, account?: string | AccountRoute): Promise<unknown> {
     args = stripReserved(args, "connector");
     const route = typeof account === "string" ? { app: "gmail", id: account } : account;
+    if (this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX) &&
+      (route?.app !== "outlook" || !route.id || !["OUTLOOK_LIST_MESSAGES", "OUTLOOK_GET_MESSAGE"].includes(tool) || args.user_id !== "me")) {
+      throw new TypeError("Outlook mail must use a scoped read.");
+    }
     const done = await this.call<ExecutionReply>("POST", "/execute", { tool_slug: tool, arguments: args }, signal, route);
     checkWriteResult(tool, args, done);
     if (done.result_type !== "completed") throw Object.assign(new Error(`${tool} answered ${done.result_type}`), { name: "AppError" });
@@ -653,6 +678,7 @@ export class ComposioApps implements Apps {
   }
 
   async run(action: AppAction, signal?: AbortSignal, gmailAccount?: string): Promise<{ ok: boolean; text: string; data?: unknown }> {
+    if (this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX)) return { ok: false, text: "Use the scoped Outlook mail reader." };
     if (action.account) {
       const { app, id } = action.account;
       if (!action.tool.startsWith(app.toUpperCase() + "_")

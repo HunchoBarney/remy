@@ -633,7 +633,7 @@ export class Feed {
     const muted = new Set(this.sql.exec("SELECT app, sender FROM feed_muted").toArray().map((row) => `${row.app}:${row.sender}`));
     const drafts = new Map(this.sql.exec("SELECT item, at, draft FROM feed_drafts").toArray().map((row) => [String(row.item), { at: Number(row.at), draft: String(row.draft) }]));
     const unsure = new Map(this.sql.exec("SELECT item, at FROM feed_unsure").toArray().map((row) => [String(row.item), Number(row.at)]));
-    const items = results.flatMap((result) => result ? readItems(result) : [])
+    const items = results.flatMap((result, index) => result && fed[index].account?.allowed?.() !== false ? readItems(result) : [])
       .filter((item) => !((hidden.get(item.id) ?? 0) > now) && !(item.from?.id && muted.has(`${item.app}:${item.from.id}`)) && (!kinds?.length || kinds.includes(item.kind)))
       .sort((a, b) => b.at - a.at).map(({ ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, ...item }): FeedItem => {
         const reason = why(item, now, timeZone);
@@ -677,6 +677,7 @@ export class Feed {
   /** One app's items from the cache, or a fresh read; undefined if the read is still running at FEED_WAIT_MS. */
   private async read(app: string, run: Execute, now: number, timeZone: string, patient = false, extract?: Extract, account?: MailSource, googleKey?: string,
     deadline?: AbortSignal): Promise<AppRead | undefined> {
+    if (account?.allowed?.() === false) return { items: [], incomplete: true };
     const key = feedKey(app, account?.key ?? googleKey);
     try {
       const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
@@ -706,6 +707,7 @@ export class Feed {
       return [] as Kept[];
     }) : Promise.resolve([] as Kept[]);
     const reading = Promise.all([SOURCES[app].read(account?.run ?? run, now, cache, timeZone, deadline), promised]).then(([found, promises]) => {
+      if (account?.allowed?.() === false) return { items: [], incomplete: true as const };
       const read = [...readItems(found).filter((item) => !(item.kind === "waiting" && promises.some((one) => one.ref?.message === item.ref?.message))),
         ...promises.filter((item) => item.app !== "gmail" || !gmailMachine(item.from))];
       const items = account ? read.map((item) => ({ ...item, id: prefix + item.id.slice(app.length + 1),
@@ -729,7 +731,7 @@ export class Feed {
     }).catch((error) => {
       console.error(JSON.stringify({ event: "feed_failed", app, stage: "read", ...feedFailure(error) }));
       const failed = { items: [], incomplete: true as const };
-      if (!deadline?.aborted) this.keepCache(app, key, this.now(), failed);
+      if (!deadline?.aborted && account?.allowed?.() !== false) this.keepCache(app, key, this.now(), failed);
       return failed;
     }).finally(() => this.reading.delete(key));
     this.reading.set(key, reading);
@@ -757,7 +759,8 @@ export class Feed {
 
   newMail(sources: readonly MailSource[], legacy = false): IncomingMail[] {
     const muted = new Set(this.mutes().map(({ app, id }) => `${app}:${id}`));
-    return sources.flatMap(({ key, account, app = "gmail" }) => {
+    return sources.flatMap(({ key, account, app = "gmail", allowed }) => {
+      if (allowed?.() === false) return [];
       const expanded = this.cachedMailScan(key, app);
       const row = app === "gmail" && (legacy || !expanded)
         ? this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", feedKey(app, key)).toArray()[0] : undefined;

@@ -31,6 +31,8 @@ import { MailConnectScan, type ConnectScanSource, type MailScanFrame } from "./m
 import { calendarConnectOffers, readConnectedCalendar } from "./connect-calendar.ts";
 import { homeBriefing, homeBriefingRequest, LOCAL_SPEECH_CAPABILITY } from "./home-briefing.ts";
 import { MAIL_SCAN_MS, type MailSource, OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";
+import { outlookActionSource } from "./outlook-mail.ts";
+import { outlookGrant, type OutlookGrantRequest, OutlookLinks, outlookMailConfig, type OutlookMailBroker, OUTLOOK_MAIL_USER_PREFIX } from "./outlook-grants.ts";
 import { composeMailFacts, passportConsent, passportFromFact, passportInput, passportNote, passportNumberInput, researchMail, type TravelProfile } from "./mail-research.ts";
 import { type Budget, failedReply, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats, transient } from "./keys.ts";
 import { type CacheFamily, PromptCache, type PromptCacheEnv } from "./prompt-cache.ts";
@@ -76,6 +78,8 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   COMPOSIO_API_KEY?: string;
   OUTLOOK_MAIL?: string;
   OUTLOOK_MAIL_AUTH_CONFIG_ID?: string;
+  OUTLOOK_MAIL_COMPOSIO_API_KEY?: string;
+  OUTLOOK_MAIL_BROKER?: OutlookMailBroker;
   /** Supermemory's key; without it memory is the home's SQLite facts alone. */
   SUPERMEMORY_API_KEY?: string;
   /** The brain's own address, where a browser lands after connecting an app. */
@@ -400,8 +404,7 @@ const googleConnectSource = (app: string | undefined): app is GoogleConnectSourc
 const connectPending = (source: GoogleConnectSource) => "connectPending:" + source;
 const connectOwner = (source: GoogleConnectSource) => "connectOwner:" + source;
 const OUTLOOK_CONNECT_EXPIRY = 10 * 60_000;
-const OUTLOOK_PENDING = "outlookPendingConnect";
-type OutlookConnectAttempt = { nonce: string; account: string; started: number };
+const OUTLOOK_ENROLLED = "outlookMailNamespaceTouched";
 /** The routes the Directory answers over HTTP (src/api.ts). */
 /** How many paid-service calls a home takes from the Directory at once; any it hasn't used by midnight UTC are lost. */
 const CALL_BLOCK = 10;
@@ -979,7 +982,7 @@ export class Home extends DurableObject<Env> {
   private pendingRun?: SavedCleanup["run"];
   private pendingAction?: AppAction;
   /** The confirm the Home window shows for `pending`, when it was asked, and the message it went out as, sent again to the install's next socket. */
-  private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean; answers?: Set<string>; mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; consentTiers?: boolean; mailScope?: MailScope } };
+  private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean; answers?: Set<string>; mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; consentTiers?: boolean; mailScope?: MailScope; outlookSource?: string } };
   private pendingRecipient?: NonNullable<Turn["recipient"]> & { node?: string; at: number; request: string };
   private readonly openExchanges = new OpenExchanges(this.ctx.storage.sql);
   /** Another question was still waiting on the same install when `pending` was asked, so a bare yes can't tell which it answers. */
@@ -991,6 +994,9 @@ export class Home extends DurableObject<Env> {
   private readonly transcript = new Transcript(this.ctx.storage.sql);
   private readonly feed = new Feed(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work));
   private readonly mail = new MailActions(this.ctx.storage.sql);
+  private readonly outlookLinks = new OutlookLinks(this.ctx.storage.sql);
+  private readonly outlookLinkRequests = new Set<Promise<unknown>>();
+  private outlookRevocation?: Promise<void>;
   private readonly mailConnectScan = new MailConnectScan(this.ctx.storage);
   private passportAsked?: { node?: string; at: number };
   private readonly calendar = new Calendar(this.ctx.storage.sql);
@@ -1103,11 +1109,12 @@ export class Home extends DurableObject<Env> {
       return undefined;
     });
     if (!listed) return;
-    const frame = JSON.stringify({ type: "apps", apps: listed });
+    const outlookSources = this.outlookMailEnabled() ? await this.outlookSources(home).catch(() => []) : [];
     let mail: WebSocket | undefined;
     for (const ws of this.ctx.getWebSockets()) {
       const link = attached(ws);
-      if (link.home === home && this.pushToSocket(ws, frame) && !mail && link.install && link.mailActions) mail = ws;
+      if (link.home === home && this.pushToSocket(ws, JSON.stringify({ type: "apps", apps:
+        this.withOutlookMailStatus(ws, listed, outlookSources.length > 0) })) && !mail && link.install && link.mailActions) mail = ws;
     }
     this.offerResumes(listed);
     if (mail && (app === "gmail" || app === undefined) && listed.some(({ slug, status }) => slug === "gmail" && status === "connected")) {
@@ -1240,26 +1247,135 @@ export class Home extends DurableObject<Env> {
   }
 
   private outlookMailEnabled(): boolean {
-    return this.env.OUTLOOK_MAIL === "on" && Boolean(this.env.COMPOSIO_API_KEY && this.env.BRAIN_URL && this.env.OUTLOOK_MAIL_AUTH_CONFIG_ID);
+    return this.env.OUTLOOK_MAIL === "on" && Boolean(this.env.COMPOSIO_API_KEY && this.env.OUTLOOK_MAIL_COMPOSIO_API_KEY
+      && this.env.OUTLOOK_MAIL_COMPOSIO_API_KEY !== this.env.COMPOSIO_API_KEY && this.env.BRAIN_URL && this.env.OUTLOOK_MAIL_AUTH_CONFIG_ID
+      && this.env.OUTLOOK_MAIL_BROKER?.outlookMailConfig && this.env.OUTLOOK_MAIL_BROKER?.outlookMailGrant);
+  }
+
+  private async outlookApps(home: string, canDispatch?: () => boolean, key?: string, verifyDispatch?: (signal?: AbortSignal) => Promise<boolean>): Promise<ComposioApps | undefined> {
+    const apiKey = this.env.OUTLOOK_MAIL_COMPOSIO_API_KEY;
+    if (!apiKey || apiKey === this.env.COMPOSIO_API_KEY) return;
+    const user = OUTLOOK_MAIL_USER_PREFIX + await sha256(home);
+    const callback = key && this.env.BRAIN_URL ? `${this.env.BRAIN_URL}/v1/apps/connected?home=${encodeURIComponent(home)}&key=${encodeURIComponent(key)}` : undefined;
+    return new ComposioApps(apiKey, user, {
+      get: async () => undefined, put: async () => {},
+    }, canDispatch ? this.metered("composio", home, canDispatch, true, verifyDispatch) : undefined, callback);
+  }
+
+  private async outlookProjectKeys() {
+    const generic = this.env.COMPOSIO_API_KEY;
+    const mail = this.env.OUTLOOK_MAIL_COMPOSIO_API_KEY;
+    if (!generic || !mail || generic === mail) return;
+    const [genericFingerprint, mailFingerprint] = await Promise.all([sha256(generic), sha256(mail)]);
+    return { generic, mail, fingerprints: { genericFingerprint, mailFingerprint } };
+  }
+
+  private async verifyOutlookGrant(request: OutlookGrantRequest, audience: string, apps: ComposioApps, signal?: AbortSignal) {
+    if (!this.outlookMailEnabled() || this.wiped || request.config !== this.env.OUTLOOK_MAIL_AUTH_CONFIG_ID || signal?.aborted) return;
+    const broker = this.env.OUTLOOK_MAIL_BROKER!;
+    const proof = outlookGrant(await broker.outlookMailGrant(request), request, audience);
+    if (!proof || !this.outlookMailEnabled() || this.wiped || signal?.aborted) return;
+    if (await apps.activeOutlookGrant(request.account, request.config, signal)) return proof;
+  }
+
+  private async outlookReader(home: string, id: string, signal?: AbortSignal, canDispatch?: () => boolean) {
+    const link = this.outlookLinks.get(id);
+    if (!link || !this.outlookMailEnabled() || link.user !== OUTLOOK_MAIL_USER_PREFIX + await sha256(home)) return;
+    const keys = await this.outlookProjectKeys();
+    if (!keys || keys.fingerprints.genericFingerprint !== link.keys.genericFingerprint || keys.fingerprints.mailFingerprint !== link.keys.mailFingerprint) return;
+    const allowed = () => this.outlookMailEnabled() && !this.wiped && !signal?.aborted && canDispatch?.() !== false
+      && keys.generic === this.env.COMPOSIO_API_KEY && keys.mail === this.env.OUTLOOK_MAIL_COMPOSIO_API_KEY
+      && link.config === this.env.OUTLOOK_MAIL_AUTH_CONFIG_ID && Boolean(this.outlookLinks.get(id));
+    const verifyDispatch = async (apps: ComposioApps, abort?: AbortSignal) => {
+      const proof = await this.verifyOutlookGrant({ user: link.user, config: link.config, project: link.project, account: link.account, attempt: link.attempt }, link.audience, apps, abort);
+      return !!proof && proof.generation === link.generation && proof.issuer === link.issuer && proof.tenant === link.tenant && proof.principal === link.principal;
+    };
+    let apps: ComposioApps | undefined;
+    apps = await this.outlookApps(home, allowed, undefined, (abort) => apps ? verifyDispatch(apps, abort) : Promise.resolve(false));
+    if (!apps || !allowed()) return;
+    const client = apps;
+    const run: MailSource["run"] = async (tool, args, deadline) => {
+      if (!allowed()) throw new Refusal("That Outlook connection has changed. Reconnect Outlook and try again.");
+      const abort = deadline && signal ? AbortSignal.any([deadline, signal]) : deadline ?? signal;
+      const result = await client.execute(tool, args, abort, { app: "outlook", id: link.account });
+      if (!allowed()) throw new Refusal("That Outlook connection has changed. Reconnect Outlook and try again.");
+      return result;
+    };
+    return { run, allowed, verify: () => verifyDispatch(client, signal).then((valid) => valid && allowed()) };
+  }
+
+  private async outlookSources(home: string | undefined, signal?: AbortSignal, canDispatch?: () => boolean): Promise<MailSource[]> {
+    if (!home || !this.outlookMailEnabled()) return [];
+    const links = await Promise.all(this.outlookLinks.list().map(async ({ id }) => {
+      const reader = await this.outlookReader(home, id, signal, canDispatch);
+      if (!reader || !await reader.verify().catch(() => false)) return;
+      return { app: "outlook" as const, account: id, key: await sha256(id), run: reader.run, allowed: reader.allowed };
+    }));
+    const active = links.filter((link) => link?.allowed());
+    return active.flatMap((link) => link ? [{ ...link, multi: active.length > 1 }] : []);
+  }
+
+  private async outlookMessageFor(home: string | undefined, scope: MailScope, signal?: AbortSignal, canDispatch?: () => boolean) {
+    if (!home || scope.app !== "outlook" || !scope.account) return;
+    const reader = await this.outlookReader(home, scope.account, signal, canDispatch);
+    const content = reader && await outlookActionSource(reader.run, scope.message, scope.thread).catch(() => undefined);
+    const fingerprint = content && await sha256(JSON.stringify(content));
+    if (reader && content && fingerprint && reader.allowed()) return { content, fingerprint, stillLinked: reader.allowed };
+  }
+
+  private withOutlookMailStatus(ws: WebSocket, listed: AppStatus[], connected: boolean): AppStatus[] {
+    if (!attached(ws).scanProgress || !this.outlookMailEnabled()) return listed;
+    return [...listed.filter(({ slug }) => slug !== "outlook"), ...(connected ? [{ slug: "outlook", name: "Outlook", status: "connected" as const }] : [])];
+  }
+
+  private disconnectOutlookMail(home: string, audit?: ReturnType<typeof connectorRemoval>): Promise<void> {
+    if (this.outlookRevocation) return this.outlookRevocation;
+    const linked = this.outlookLinks.list().length > 0;
+    this.outlookLinks.clear();
+    this.feed.invalidate("outlook");
+    this.suggestions.found([], Date.now(), ["outlook"]);
+    return this.outlookRevocation = (async () => {
+      await this.mailConnectScan.clear("outlook");
+      await Promise.allSettled(this.outlookLinkRequests);
+      const enrolled = await this.ctx.storage.get<string>(OUTLOOK_ENROLLED);
+      if (!linked && !enrolled) return;
+      const key = this.env.OUTLOOK_MAIL_COMPOSIO_API_KEY;
+      if (!key || !enrolled || enrolled !== await sha256(key) || key !== this.env.OUTLOOK_MAIL_COMPOSIO_API_KEY) {
+        throw new Refusal("Couldn't revoke Outlook mail with this project credential. Restore the original credential and retry.");
+      }
+      const apps = await this.outlookApps(home);
+      if (!apps) throw new Refusal("Couldn't revoke Outlook mail. Try again.");
+      await apps.disconnectAll(audit);
+      await this.ctx.storage.delete(OUTLOOK_ENROLLED);
+    })().finally(() => { this.outlookRevocation = undefined; });
   }
 
   private async outlookConnected(callback: { attempt: string; account: string | null; status: string | null }): Promise<void> {
-    if (this.wiped) return;
-    const pending = await this.ctx.storage.get<OutlookConnectAttempt>(OUTLOOK_PENDING);
-    if (!pending || callback.attempt !== pending.nonce || Date.now() - pending.started >= OUTLOOK_CONNECT_EXPIRY
+    if (this.wiped || this.outlookRevocation) return;
+    const pending = this.outlookLinks.pending();
+    if (!pending || callback.attempt !== pending.attempt || Date.now() - pending.started >= OUTLOOK_CONNECT_EXPIRY
         || (callback.account !== pending.account && (callback.account !== null || callback.status !== "failed"))) return;
-    if (!(await this.ctx.storage.delete(OUTLOOK_PENDING))) return;
     const home = await this.ctx.storage.get<string>("homeName");
-    const apps = await this.apps(home);
-    const connected = callback.status !== "failed" && Boolean(await apps?.activeAccount({ app: "outlook", id: pending.account }, this.env.OUTLOOK_MAIL_AUTH_CONFIG_ID).catch(() => false));
+    if (!home || pending.user !== OUTLOOK_MAIL_USER_PREFIX + await sha256(home)) return;
+    const keys = await this.outlookProjectKeys();
+    const allowed = () => this.outlookMailEnabled() && !this.wiped && !this.outlookRevocation
+      && keys?.generic === this.env.COMPOSIO_API_KEY && keys?.mail === this.env.OUTLOOK_MAIL_COMPOSIO_API_KEY
+      && pending.config === this.env.OUTLOOK_MAIL_AUTH_CONFIG_ID && Date.now() - pending.started < OUTLOOK_CONNECT_EXPIRY;
+    const apps = keys && keys.fingerprints.genericFingerprint === pending.keys.genericFingerprint && keys.fingerprints.mailFingerprint === pending.keys.mailFingerprint
+      ? await this.outlookApps(home, allowed) : undefined;
+    const expected = { user: pending.user, config: pending.config, project: pending.project, account: pending.account, attempt: pending.attempt };
+    const proof = callback.status === "success" && apps
+      ? await this.verifyOutlookGrant(expected, pending.audience, apps).catch(() => undefined) : undefined;
+    const connected = !!proof && allowed();
+    if (!this.outlookLinks.finish(pending.attempt, connected ? pending : undefined, connected ? proof : undefined)) return;
     const connectedAt = Date.now();
     console.log(JSON.stringify({ event: "outlook_mail_connect", status: connected ? "connected" : "failed", duration_ms: connectedAt - pending.started }));
-    const listed = await apps?.list().catch(() => undefined);
+    const listed = await (await this.apps(home))?.list().catch(() => undefined);
+    if (!allowed() || (connected && !this.outlookLinks.list().some((link) => link.attempt === pending.attempt))) return;
     const outlook = { slug: "outlook", name: "Outlook", status: connected ? "connected" : "error", ...(!connected ? { error: "outlook_connect_failed" } : {}) };
     const frame = JSON.stringify({ type: "apps", apps: [...(listed ?? []).filter((app) => app.slug !== "outlook"), outlook] });
-    for (const socket of this.ctx.getWebSockets()) if (home && attached(socket).home === home) this.pushToSocket(socket, frame);
-    if (listed && connected) this.offerResumes(listed);
-    if (connected && home && !this.wiped) this.startOutlookScan(home, connectedAt);
+    for (const socket of this.ctx.getWebSockets()) if (attached(socket).home === home && attached(socket).scanProgress) this.pushToSocket(socket, frame);
+    if (connected && !this.wiped) this.startOutlookScan(home, connectedAt);
   }
 
   private startOutlookScan(home: string, connectedAt: number): MailScanFrame {
@@ -1274,7 +1390,7 @@ export class Home extends DurableObject<Env> {
     const scan = this.mailConnectScan.start("outlook", connectedAt, async (signal) => {
       await this.feed.invalidateOutlookAfterRead();
       signal.throwIfAborted();
-      const { outlook = [] } = await this.cloudReads(home, false, () => !this.wiped, signal);
+      const outlook = await this.outlookSources(home, signal, () => !this.wiped);
       signal.throwIfAborted();
       if (!outlook.length) return { read: 0, found: 0, incomplete: true };
       const timeZone = (await this.ctx.storage.get<string>("timeZone")) ?? "America/Los_Angeles";
@@ -1516,7 +1632,7 @@ export class Home extends DurableObject<Env> {
    * the rest take CALL_BLOCK at a time from the Directory.
    * A DELETE only removes the home's own data, so it is never refused: a capped home can still forget.
    */
-  private metered(service: Service, home: string, canDispatch?: () => boolean): typeof fetch {
+  private metered(service: Service, home: string, canDispatch?: () => boolean, all = false, verifyDispatch?: (signal?: AbortSignal) => Promise<boolean>): typeof fetch {
     const block = billingAccounts(this.env).includes(home) ? 1 : CALL_BLOCK;
     return async (input, init) => {
       if (init?.method === "DELETE") return fetch(input, init);
@@ -1524,10 +1640,14 @@ export class Home extends DurableObject<Env> {
         const day = new Date().toISOString().slice(0, 10);
         const held = this.allowances.get(service);
         if (held?.day === day && held.left > 0) {
-          if (canDispatch && init?.method === "POST" && /\/(execute|auth_configs|link)$/.test(String(input)) && !canDispatch()) {
+          if (canDispatch && (all || init?.method === "POST" && /\/(execute|auth_configs|link)$/.test(String(input))) && !canDispatch()) {
             throw new Error("The request was stopped or its approval expired before dispatch.");
           }
           held.left--;
+          if (verifyDispatch && init?.method === "POST" && String(input).endsWith("/execute")
+            && (!(await verifyDispatch(init.signal ?? undefined)) || canDispatch?.() === false || init.signal?.aborted)) {
+            throw new Refusal("That Outlook connection has changed. Reconnect Outlook and try again.");
+          }
           const body = init?.body;
           if (service === "supermemory" && init?.method === "POST" && typeof body === "string" && String(input).endsWith("/document")) {
             this.ctx.waitUntil(this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).spendCharge(home, body.length * INGEST_CENTS_PER_CHAR));
@@ -1661,6 +1781,8 @@ export class Home extends DurableObject<Env> {
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
     for (const run of this.runs.values()) run.turn.abort.abort();
     await (await this.apps(home, false))?.disconnectAll(audit);
+    if (this.outlookRevocation || this.outlookLinkRequests.size || this.outlookLinks.list().length
+        || await this.ctx.storage.get<string>(OUTLOOK_ENROLLED)) await this.disconnectOutlookMail(home, audit);
     this.memory = undefined;
     this.catchups.clear();
     this.errandsLooking.clear();
@@ -2344,7 +2466,8 @@ export class Home extends DurableObject<Env> {
       }
       case "apps.list": {
         const apps = await this.apps(home);
-        return send({ type: "apps", id: message.id, apps: apps ? await apps.list() : [] });
+        const outlook = attached(ws).scanProgress ? await this.outlookSources(home).catch(() => []) : [];
+        return send({ type: "apps", id: message.id, apps: this.withOutlookMailStatus(ws, apps ? await apps.list() : [], outlook.length > 0) });
       }
       case "weather.get": {
         const forecast = await this.forecast(ws, false);
@@ -2369,15 +2492,44 @@ export class Home extends DurableObject<Env> {
         if (message.slug === "outlook" && attached(ws).scanProgress && !this.outlookMailEnabled()) {
           return send({ type: "apps.connect", id: message.id, error: "unavailable" });
         }
-        if (message.slug === "outlook" && this.outlookMailEnabled()) {
+        if (message.slug === "outlook" && home && attached(ws).scanProgress && this.outlookMailEnabled()) {
+          if (this.wiped || this.outlookRevocation) return send({ type: "apps.connect", id: message.id, error: "outlook_connect_failed" });
           const started = Date.now();
           const nonce = crypto.randomUUID();
-          const connection = await apps.connectOutlookMail(this.env.OUTLOOK_MAIL_AUTH_CONFIG_ID!, nonce).catch(() => undefined);
+          const config = this.env.OUTLOOK_MAIL_AUTH_CONFIG_ID!;
+          this.outlookLinks.begin(nonce);
+          const connection = await (async () => {
+            const keys = await this.outlookProjectKeys();
+            if (!keys) return;
+            const allowed = () => this.outlookMailEnabled() && !this.wiped && !this.outlookRevocation && this.outlookLinks.currentAttempt(nonce)
+              && config === this.env.OUTLOOK_MAIL_AUTH_CONFIG_ID
+              && keys.generic === this.env.COMPOSIO_API_KEY && keys.mail === this.env.OUTLOOK_MAIL_COMPOSIO_API_KEY;
+            const broker = this.env.OUTLOOK_MAIL_BROKER!;
+            const [proof, outside] = await Promise.all([broker.outlookMailConfig(config, keys.fingerprints), apps.outlookConfigIsOutsideProject(config)]);
+            const verified = outlookMailConfig(proof, config, keys.fingerprints);
+            if (!verified || !outside || !allowed()) return;
+            const user = OUTLOOK_MAIL_USER_PREFIX + await sha256(home);
+            const key = await this.ctx.storage.get<string>("appsKey");
+            const isolated = await this.outlookApps(home, allowed, key);
+            if (!key || !isolated || !allowed()) return;
+            const linking = (async () => {
+              const enrolled = await this.ctx.storage.get<string>(OUTLOOK_ENROLLED);
+              const fingerprint = keys.fingerprints.mailFingerprint;
+              if (!allowed() || (enrolled && enrolled !== fingerprint)) return;
+              await this.ctx.storage.put(OUTLOOK_ENROLLED, fingerprint);
+              if (allowed()) return isolated.connectOutlookMail(config, nonce);
+            })();
+            this.outlookLinkRequests.add(linking);
+            const result = await linking.finally(() => this.outlookLinkRequests.delete(linking));
+            if (!result) return;
+            if (!allowed() || !this.outlookLinks.ready({ user, config, attempt: nonce, account: result.account, keys: keys.fingerprints, ...verified, started })) return;
+            return result;
+          })().catch(() => undefined);
           if (!connection) {
+            this.outlookLinks.finish(nonce);
             console.warn(JSON.stringify({ event: "outlook_mail_connect", status: "failed", duration_ms: Date.now() - started }));
             return send({ type: "apps.connect", id: message.id, error: "outlook_connect_failed" });
           }
-          await this.ctx.storage.put(OUTLOOK_PENDING, { nonce, account: connection.account, started } satisfies OutlookConnectAttempt);
           return send({ type: "apps.connect", id: message.id, url: connection.url });
         }
         const slug = String(message.slug ?? "");
@@ -2401,8 +2553,8 @@ export class Home extends DurableObject<Env> {
         const link = attached(ws);
         if (!home || !link.scanProgress || (!this.outlookMailEnabled() && !this.connectScanCapable(link))) return send({ type: "ok", id: message.id });
         const current = await this.mailConnectScan.status(message.type === "scan.retry" ? message.scan : undefined,
-          (source) => source === "outlook" ? this.outlookMailEnabled() : this.connectScanCapable(link));
-        if (this.wiped) return send({ type: "ok", id: message.id });
+          (source) => source === "outlook" ? this.outlookMailEnabled() && !this.outlookRevocation : this.connectScanCapable(link));
+        if (this.wiped || (current?.source === "outlook" && this.outlookRevocation)) return send({ type: "ok", id: message.id });
         if (message.type === "scan.status") return send(current ? { ...current, id: message.id } : { type: "ok", id: message.id });
         if (!current?.retry || current.scan !== message.scan) throw new Refusal("That scan is no longer available. Reconnect the app to try again.");
         if (current.source === "outlook") return send({ ...this.startOutlookScan(home, current.connected_at), id: message.id });
@@ -2422,14 +2574,10 @@ export class Home extends DurableObject<Env> {
           await this.ctx.storage.delete([connectPending(message.slug), connectOwner(message.slug)]);
           await Promise.all([this.mailConnectScan.clear("gmail"), this.mailConnectScan.clear("googlecalendar")]);
         }
+        if (message.slug === "outlook" && home) await this.disconnectOutlookMail(home, disconnectAudit);
         if (apps && disconnectAudit) await apps.disconnect(String(message.slug ?? ""), disconnectAudit);
         if (message.slug === "gmail") this.suggestions.found([], Date.now(), ["gmail"]);
         if (message.slug === "googlecalendar") this.suggestions.clearCalendarConnect();
-        if (message.slug === "outlook") {
-          await this.mailConnectScan.clear("outlook");
-          await this.ctx.storage.delete(OUTLOOK_PENDING);
-          this.suggestions.found([], Date.now(), ["outlook"]);
-        }
         this.feed.invalidate(String(message.slug ?? ""));
         this.calendar.invalidate(String(message.slug ?? ""));
         this.tasks.invalidate(String(message.slug ?? ""), true);
@@ -2497,30 +2645,37 @@ export class Home extends DurableObject<Env> {
       case "feed.detail": {
         const item = this.feed.item(String(message.item ?? ""), true);
         if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
-        const apps = await this.apps(home);
-        if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
         const outlook = item.app === "outlook";
-        const account = outlook ? item.outlookAccount : item.gmailAccount;
-        if (outlook && !this.outlookMailEnabled()) throw new Refusal("Outlook mail is unavailable.");
-        const route = account ? { app: item.app, id: account } : undefined;
-        if (item.app === "gmail" || outlook) {
-          const name = APP_NAMES[item.app];
-          if (!route) throw new Refusal(`That ${name} card is out of date. Refresh Inbox and choose an email again.`);
-          const active = await apps.activeAccount(route, outlook ? this.env.OUTLOOK_MAIL_AUTH_CONFIG_ID : undefined).catch((error) => {
-            console.warn(JSON.stringify({ event: "feed_detail_failed", app: item.app, stage: "account", ...feedFailure(error) }));
-            throw error instanceof Refusal ? error : new Refusal(`Couldn't check the ${name} connection. Try again.`);
-          });
-          if (!active) {
-            if (outlook) this.feed.invalidate("outlook");
-            else this.feed.invalidateGmail(await sha256(route.id));
-            console.log(JSON.stringify({ event: "feed_detail_unavailable", app: item.app, reason: "mailbox_not_active" }));
-            throw new Refusal(`That ${name} mailbox isn't connected. Refresh Inbox to see mail from connected accounts.`);
+        let stillLinked: (() => boolean) | undefined;
+        let run: Execute;
+        if (outlook) {
+          const reader = home && item.outlookAccount ? await this.outlookReader(home, item.outlookAccount) : undefined;
+          if (!reader || !await reader.verify().catch(() => false)) throw new Refusal("That Outlook mailbox or link isn't connected. Refresh Inbox.");
+          run = reader.run;
+          stillLinked = reader.allowed;
+        } else {
+          const apps = await this.apps(home);
+          if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
+          const route = item.gmailAccount ? { app: item.app, id: item.gmailAccount } : undefined;
+          if (item.app === "gmail") {
+            if (!route) throw new Refusal("That Gmail card is out of date. Refresh Inbox and choose an email again.");
+            const active = await apps.activeAccount(route).catch((error) => {
+              console.warn(JSON.stringify({ event: "feed_detail_failed", app: item.app, stage: "account", ...feedFailure(error) }));
+              throw error instanceof Refusal ? error : new Refusal("Couldn't check the Gmail connection. Try again.");
+            });
+            if (!active) {
+              this.feed.invalidateGmail(await sha256(route.id));
+              console.log(JSON.stringify({ event: "feed_detail_unavailable", app: item.app, reason: "mailbox_not_active" }));
+              throw new Refusal("That Gmail mailbox isn't connected. Refresh Inbox to see mail from connected accounts.");
+            }
           }
+          run = (tool, args) => apps.execute(tool, args, undefined, item.gmailAccount);
         }
-        const detail = await this.feed.detail(item, (tool, args) => apps.execute(tool, args, undefined, outlook ? route : item.gmailAccount), timeZone).catch((error) => {
+        const detail = await this.feed.detail(item, run, timeZone).catch((error) => {
           console.warn(JSON.stringify({ event: "feed_detail_failed", app: item.app, stage: "read", ...feedFailure(error) }));
           throw error instanceof Refusal ? error : new Refusal(`Couldn't open this ${APP_NAMES[item.app] ?? "app"} item. Try again.`);
         });
+        if (stillLinked?.() === false) throw new Refusal("That Outlook mailbox or link isn't connected. Refresh Inbox.");
         console.log(JSON.stringify({ event: "feed_detail_read", app: item.app }));
         return send({ type: "feed.detail", id: message.id, item: mailActions ? this.withMailReply(detail) : detail });
       }
@@ -3190,17 +3345,16 @@ export class Home extends DurableObject<Env> {
   }> {
     const client = await this.apps(home, true, canDispatch);
     if (!client) return { apps: [], feedApps: [], gmail: [] };
-    const active = await client.activeAccounts(this.outlookMailEnabled() ? this.env.OUTLOOK_MAIL_AUTH_CONFIG_ID : undefined, signal);
+    const [active, outlook] = await Promise.all([client.activeAccounts(signal),
+      requireSelectedCalendar ? [] : this.outlookSources(home, signal, canDispatch)]);
     const calendars = active.filter(({ app }) => app === "googlecalendar");
-    const mailboxes = active.filter(({ app, outlookMail }) => app === "gmail" || outlookMail);
-    const mail = await Promise.all(mailboxes.map(async ({ app, id }): Promise<MailSource> => ({
-      app: app === "outlook" ? "outlook" : "gmail",
+    const mailboxes = active.filter(({ app }) => app === "gmail");
+    const gmail = await Promise.all(mailboxes.map(async ({ app, id }): Promise<MailSource> => ({
+      app: "gmail",
       account: id, key: await sha256(id), multi: active.filter((account) => account.app === app).length > 1,
       run: (tool: string, args: Record<string, unknown>, deadline?: AbortSignal) =>
         client.execute(tool, args, signal && deadline ? AbortSignal.any([signal, deadline]) : deadline ?? signal, { app, id }),
     })));
-    const gmail = mail.filter(({ app }) => app === "gmail");
-    const outlook = mail.filter(({ app }) => app === "outlook");
     const defaultId = checkCalendar && calendars.length
       ? await client.connectedAccount("googlecalendar", signal).catch(() => undefined) : undefined;
     const selected = calendars.find(({ id }) => id === defaultId);
@@ -3210,7 +3364,7 @@ export class Home extends DurableObject<Env> {
     const apps = [...new Set(active.map(({ app }) => app))].filter((app) => app !== "googlecalendar" || route);
     return {
       apps, gmail, outlook, calendarUnavailable,
-      feedApps: apps.filter((app) => (app !== "googlecalendar" || selected) && (app !== "outlook" || outlook.length)),
+      feedApps: [...apps.filter((app) => (app !== "googlecalendar" || selected) && app !== "outlook"), ...(outlook.length ? ["outlook"] : [])],
       google: route ? {
         account: route, key: await sha256(route.id), writable: route.id === selected?.id,
         run: (tool, args, deadline) => client.execute(tool, args, signal && deadline ? AbortSignal.any([signal, deadline]) : deadline ?? signal, route),
@@ -5019,12 +5173,21 @@ export class Home extends DurableObject<Env> {
       return spoken(answer ?? "") || "Done.";
     };
     try {
+      if (mailScope?.app === "outlook") turn.outlookSource = await this.outlookMessageFor(attachment.home, mailScope, turn.abort.signal, canDispatch);
       const notes = [
         facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text), windowNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : "", task ?? "",
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
         clock(new Date(), timeZone),
       ].filter(Boolean).join("\n\n");
-      if (chosenRecipient && recipient) {
+      if (mailScope?.app === "outlook" && (!turn.outlookSource?.stillLinked() || (replay && replay.mac?.outlookSource !== turn.outlookSource.fingerprint))) {
+        if (replay && this.pendingConfirm === replay) {
+          this.clearConfirm(true);
+          ws.send(JSON.stringify({ type: "confirm.cleared", id: replay.id, outcome: "refused" }));
+        }
+        state = "error";
+        failure = "outlook_source_unavailable";
+        reply = "That Outlook connection or message changed. Nothing was changed. Refresh Home and open the offer again.";
+      } else if (chosenRecipient && recipient) {
         const result = await turn.call("messages_send", { ...recipient.args, chat: chosenRecipient }, `Messaging ${chosenRecipient}`, link, recipient.final);
         reply = result.ok ? result.text ?? "Sent." : result.error ?? "Messages didn't send it.";
         if (!result.ok && !turn.recipient) state = "error";
@@ -5237,7 +5400,8 @@ export class Home extends DurableObject<Env> {
         if (typeof body === "string") reminder = `Text to ${who}: “${body}”. Tap Approve on the Mac to send it.`;
       }
       confirm.mac = { request: replay?.mac?.request ?? (chosenRecipient && recipient ? recipient.request : text), reminder: turn.private ? masked(reminder) : reminder,
-        reminded: (!!replay && !turn.releasedMac) || turn.consentTier === "tap", tier: turn.consentTier, consentTiers: attachment.consentTiers, mailScope };
+        reminded: (!!replay && !turn.releasedMac) || turn.consentTier === "tap", tier: turn.consentTier, consentTiers: attachment.consentTiers, mailScope,
+        ...(turn.outlookSource ? { outlookSource: turn.outlookSource.fingerprint } : {}) };
       confirm.answers = replay?.answers;
       if (confirm.mac.reminded) reply = confirm.mac.reminder;
     }

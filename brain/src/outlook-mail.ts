@@ -136,21 +136,30 @@ export async function readOutlookMail(run: ScanRead, now: number, options: { old
   return { items, mail, scanned, mailSent: Object.fromEntries(mailSent), mailAnswered, ...(incomplete ? { incomplete: true as const } : {}) };
 }
 
-export async function getOutlookMessage(run: Execute, id: string): Promise<GraphMessage> {
+export async function getOutlookMessage(run: Execute, id: string, thread?: string): Promise<GraphMessage> {
   if (!outlookMessageId(id)) throw new TypeError("Invalid Outlook message ID.");
   const response = record(await run("OUTLOOK_GET_MESSAGE", { user_id: "me", message_id: id, select: [...FIELDS, "body"] }));
   const data = record(response?.response_data) ?? record(response?.message) ?? response;
-  if (!data || data.id !== id) throw new TypeError("Outlook didn’t return that message.");
+  if (!data || data.id !== id || (thread !== undefined && data.conversationId !== thread)) throw new TypeError("Outlook didn’t return that message.");
   return data;
 }
 
-export async function outlookMailDetail(run: Execute, item: Kept): Promise<Detail> {
-  const data = await getOutlookMessage(run, item.ref?.message ?? "");
-  const from = address(data.from);
+const messageText = (data: GraphMessage) => {
   const body = record(data.body);
+  return (body?.contentType === "text" ? text(body.content, 16_000) : "") || text(data.bodyPreview, 2000);
+};
+
+export async function outlookActionSource(run: Execute, id: string, thread: string) {
+  const data = await getOutlookMessage(run, id, thread);
+  return { subject: text(data.subject, 200), from: address(data.from)?.name, text: messageText(data) };
+}
+
+export async function outlookMailDetail(run: Execute, item: Kept): Promise<Detail> {
+  const data = await getOutlookMessage(run, item.ref?.message ?? "", item.ref?.thread);
+  const from = address(data.from);
   const url = item.outlookMulti ? undefined : sourceUrl(data.webLink);
   if (!from) throw new TypeError("Outlook didn’t return a message sender.");
   return { thread: [{ from: { name: from.name, email: from.handle, ...(item.kind === "waiting" ? { you: true } : {}) },
-    at: item.at, text: (body?.contentType === "text" ? text(body.content, 16_000) : "") || text(data.bodyPreview, 2000),
+    at: item.at, text: messageText(data),
     app: "outlook", ...(url ? { url } : {}) }] };
 }
