@@ -70,6 +70,7 @@ interface MacWrite extends Write {
   settled: boolean;
   scope?: Scope;
   outcome?: "ambiguous" | "unproven";
+  beforeConsent?: MacWrite;
 }
 
 const tokenParts = (token: unknown) => typeof token === "string" ? /^(s[0-9a-f]{8}):([0-9]+)$/.exec(token) : null;
@@ -148,13 +149,20 @@ export class MacScreenProof {
       const raw = text.slice(hint?.[0].length ?? 0);
       if (write) {
         write.settled = true;
-        if (!result?.consent) {
-          const mayInspect = !earlierUnproven && result?.ok && !result.unsure
-            && (result.effect === undefined || result.effect === "confirmed" || result.effect === "unverifiable")
-            && tool !== "type_text" && (tool !== "set_value" || (isolated && exactNativeValue(write, result)))
-            && (tool !== "run_steps" || (batchScoped && /^run_steps: 1\/1 steps ok\n1\. click ok(?:: |\n|$)/.test(raw)));
-          write.outcome = mayInspect ? "ambiguous" : "unproven";
+        if (result?.consent) {
+          write.beforeConsent = previous;
+          if (this.write === write) {
+            let unresolved = previous;
+            while (unresolved?.settled && !unresolved.outcome) unresolved = unresolved.beforeConsent;
+            this.write = unresolved;
+          }
+          return;
         }
+        const mayInspect = !earlierUnproven && result?.ok && !result.unsure
+          && (result.effect === undefined || result.effect === "confirmed" || result.effect === "unverifiable")
+          && tool !== "type_text" && (tool !== "set_value" || (isolated && exactNativeValue(write, result)))
+          && (tool !== "run_steps" || (batchScoped && /^run_steps: 1\/1 steps ok\n1\. click ok(?:: |\n|$)/.test(raw)));
+        write.outcome = mayInspect ? "ambiguous" : "unproven";
       }
       if (!result?.ok || result.unsure || result.consent || !result.text) return;
       const observation = tool === "run_steps"
@@ -183,7 +191,7 @@ export const MAC_UNCONFIRMED = "I attempted the action, but I couldn't confirm i
 
 export async function macWriteReply(turn: Turn, reply: string, check: Check): Promise<string> {
   const write = turn.macProof.write;
-  if (!write || (write.settled && !write.outcome) || turn.uncertain) return reply;
+  if (!write || turn.uncertain) return reply;
   if (write.outcome !== "ambiguous" || !write.scope) return MAC_UNCONFIRMED;
   const verdict = await check(write);
   return verdict?.achieved && write.observed && turn.macProof.write === write ? reply : MAC_UNCONFIRMED;

@@ -380,6 +380,25 @@ test("a Mac read from another node with the same name, PID and window ID isn't p
   assert.deepEqual(calls.map((call) => call.tool), ["click", "get_window_state"]);
 });
 
+for (const parallel of [false, true]) {
+  test(`remote consent-only writes preserve earlier Mac proof (${parallel ? "overlapping" : "one call"})`, async () => {
+    const { node, calls } = mac();
+    const remote = { ...node, remoteYes: true, call: async () => ({ ok: false, consent: "Allow this?" }) };
+    const turn = new Turn(node, ASKED);
+    const { client, bodies } = model({ achieved: false, evidence: "the captions are still on" });
+    const reply = await checkedRun(turn, async (history) => {
+      await turn.call("click", BUTTON, "click");
+      const ask = () => turn.call("click", BUTTON, "click", remote);
+      const denied = parallel ? await Promise.all([ask(), ask()]) : [await ask()];
+      assert.ok(denied.every((result) => !result.ok));
+      return { finalOutput: "Captions are off.", history };
+    }, [user(ASKED)], windowCheck(client, "sol", turn, ASKED));
+    assert.equal(reply, MAC_UNCONFIRMED);
+    assert.equal(bodies.length, 1);
+    assert.deepEqual(calls.map((call) => call.tool), ["click", "get_window_state"]);
+  });
+}
+
 test("a negative Mac goal verdict never reruns an ordinary click or sends a hands-back reply back to the agent", async () => {
   const { node, calls } = mac();
   const turn = new Turn(node, ASKED);
