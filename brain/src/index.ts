@@ -1193,7 +1193,12 @@ export class Home extends DurableObject<Env> {
     return this.outlookRevocation = (async () => {
       await this.mailConnectScan.clear();
       await Promise.allSettled(this.outlookLinkRequests);
-      if (!linked && !await this.ctx.storage.get<boolean>(OUTLOOK_ENROLLED)) return;
+      const enrolled = await this.ctx.storage.get<string>(OUTLOOK_ENROLLED);
+      if (!linked && !enrolled) return;
+      const key = this.env.OUTLOOK_MAIL_COMPOSIO_API_KEY;
+      if (!key || !enrolled || enrolled !== await sha256(key) || key !== this.env.OUTLOOK_MAIL_COMPOSIO_API_KEY) {
+        throw new Refusal("Couldn't revoke Outlook mail with this project credential. Restore the original credential and retry.");
+      }
       const apps = await this.outlookApps(home);
       if (!apps) throw new Refusal("Couldn't revoke Outlook mail. Try again.");
       await apps.disconnectAll(audit);
@@ -1625,7 +1630,7 @@ export class Home extends DurableObject<Env> {
     for (const run of this.runs.values()) run.turn.abort.abort();
     await (await this.apps(home, false))?.disconnectAll(audit);
     if (this.outlookRevocation || this.outlookLinkRequests.size || this.outlookLinks.list().length
-        || await this.ctx.storage.get<boolean>(OUTLOOK_ENROLLED)) await this.disconnectOutlookMail(home, audit);
+        || await this.ctx.storage.get<string>(OUTLOOK_ENROLLED)) await this.disconnectOutlookMail(home, audit);
     this.memory = undefined;
     this.catchups.clear();
     this.errandsLooking.clear();
@@ -2354,7 +2359,13 @@ export class Home extends DurableObject<Env> {
             const key = await this.ctx.storage.get<string>("appsKey");
             const isolated = await this.outlookApps(home, allowed, key);
             if (!key || !isolated || !allowed()) return;
-            const linking = this.ctx.storage.put(OUTLOOK_ENROLLED, true).then(() => allowed() ? isolated.connectOutlookMail(config, nonce) : undefined);
+            const linking = (async () => {
+              const enrolled = await this.ctx.storage.get<string>(OUTLOOK_ENROLLED);
+              const fingerprint = keys.fingerprints.mailFingerprint;
+              if (!allowed() || (enrolled && enrolled !== fingerprint)) return;
+              await this.ctx.storage.put(OUTLOOK_ENROLLED, fingerprint);
+              if (allowed()) return isolated.connectOutlookMail(config, nonce);
+            })();
             this.outlookLinkRequests.add(linking);
             const result = await linking.finally(() => this.outlookLinkRequests.delete(linking));
             if (!result) return;

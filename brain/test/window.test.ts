@@ -4446,7 +4446,7 @@ function outlookHome(t: TestContext) {
     config: {} as Record<string, unknown>, proof: {} as Record<string, unknown>, row: {} as Record<string, unknown>,
     attest: async () => {}, lookup: async () => {},
     execute: (_tool: string, _args: Record<string, unknown>): unknown => ({ value: [] }),
-    calls: [] as string[], removed: [] as string[],
+    calls: [] as string[], removed: [] as string[], replacementLookups: 0,
   };
   const env = {
     OUTLOOK_MAIL: "on", OUTLOOK_MAIL_AUTH_CONFIG_ID: "ac_fixture", OUTLOOK_MAIL_COMPOSIO_API_KEY: "mail-fixture",
@@ -4472,6 +4472,11 @@ function outlookHome(t: TestContext) {
     assert.equal(url.origin, "https://backend.composio.dev");
     const path = url.pathname.replace(/^\/api\/v3\.1/, "");
     const key = new Headers(init?.headers).get("x-api-key");
+    if (key === "replacement-fixture") {
+      assert.equal(path, "/connected_accounts");
+      fixture.replacementLookups++;
+      return Response.json({ items: [] });
+    }
     assert.ok(key === "generic-fixture" || key === "mail-fixture");
     const mail = key === "mail-fixture";
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
@@ -4740,18 +4745,35 @@ test("Outlook disconnect and wipe revoke managed links with flag and config gone
   fixture.row = { user_id: undefined };
   await say({ type: "apps.disconnect", id: "unknown-owner", slug: "outlook" });
   assert.deepEqual(fixture.removed, []);
-  assert.equal(stored.get("outlookMailNamespaceTouched"), true);
+  const enrolled = stored.get("outlookMailNamespaceTouched");
+  assert.ok(enrolled);
   assert.equal(sql.exec("SELECT id FROM outlook_mail_links").toArray().length, 0);
   fixture.row = {};
   await say({ type: "apps.disconnect", id: "disconnect", slug: "outlook" });
   assert.deepEqual(fixture.removed, ["ca_fixture"]);
   assert.equal(stored.has("outlookMailNamespaceTouched"), false);
   fixture.hasMail = true;
-  stored.set("outlookMailNamespaceTouched", true);
+  stored.set("outlookMailNamespaceTouched", enrolled);
   Object.assign(ws, { close: () => {} });
   Object.assign((instance as any).ctx.storage, { deleteAlarm: async () => {}, deleteAll: async () => {} });
   await instance.wipe("owner");
   assert.deepEqual(fixture.removed, ["ca_fixture", "ca_gmail", "ca_fixture"]);
+});
+
+test("Outlook disconnect cannot report revocation with a different project key", async (t) => {
+  const { env, fixture, say, sent, stored, connectMail, finishMail } = outlookHome(t);
+  await connectMail();
+  await finishMail();
+  const enrolled = stored.get("outlookMailNamespaceTouched");
+  env.OUTLOOK_MAIL_COMPOSIO_API_KEY = "replacement-fixture";
+  await say({ type: "apps.disconnect", id: "wrong-key", slug: "outlook" });
+  assert.equal(sent.find((frame) => frame.id === "wrong-key")?.type, "error");
+  assert.equal(fixture.replacementLookups, 0);
+  assert.equal(stored.get("outlookMailNamespaceTouched"), enrolled);
+  env.OUTLOOK_MAIL_COMPOSIO_API_KEY = "mail-fixture";
+  await say({ type: "apps.disconnect", id: "right-key", slug: "outlook" });
+  assert.deepEqual(fixture.removed, ["ca_fixture"]);
+  assert.equal(stored.has("outlookMailNamespaceTouched"), false);
 });
 
 test("Outlook disconnect drains a pending link request before removing the isolated grant", async (t) => {
