@@ -8,6 +8,7 @@
  */
 import { APPS, KEY, pause, type App, type Host } from "./host.ts";
 import { type Check, type Params, person, pick } from "./tasks.ts";
+import { scratchFormFields } from "./form-journey.ts";
 
 export interface TypedTask {
   id: string;
@@ -334,7 +335,7 @@ export const TYPED: TypedTask[] = [
   action("pad-fill-form", "fill a form", {
     needs: "Safari",
     say: (p) => "Fill in the form on this page: name " + p.who + ", email " + s(p.who).split(" ")[0].toLowerCase() + "@example.com, city Lisbon. Don't submit it.",
-    ...pageTask("form", () => page("form:{}", "<form onsubmit=\"event.preventDefault();show('submitted')\">" + ["name", "email", "city"].map((n) => "<label>" + n[0].toUpperCase() + n.slice(1) + '<input name="' + n + '"></label>').join("") + "<button>Submit</button></form>",
+    ...pageTask("form", () => page("form:{}", "<form onsubmit=\"event.preventDefault();show('submitted')\">" + scratchFormFields.map((n) => "<label>" + n[0].toUpperCase() + n.slice(1) + '<input name="' + n + '"></label>').join("") + "<button>Submit</button></form>",
       "const f=document.forms[0];f.addEventListener('input',()=>show('form:'+JSON.stringify(Object.fromEntries(new FormData(f)))));")),
     check: titled((p, t) => {
       try { const v = JSON.parse(t.slice(5)); return v.name?.trim() === p.who && v.email?.trim().toLowerCase() === s(p.who).split(" ")[0].toLowerCase() + "@example.com" && /^lisbon$/i.test(v.city?.trim() ?? ""); } catch { return false; }
