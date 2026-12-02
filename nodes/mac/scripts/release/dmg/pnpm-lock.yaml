@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  appdmg@0.6.6>image-size: 2.0.3
+  appdmg@0.6.6>image-size: 2.1.0
 
 patchedDependencies:
   appdmg@0.6.6:
@@ -145,8 +145,8 @@ packages:
     resolution: {integrity: sha512-J7+RDRQApG/vChY5TP043NitBcNC7QMn1kOgGvlAkyrK65hozAaSwTNsTZ2HJh+br9e1NlzpBreAOpk4YuhOJA==}
     engines: {node: '>=8'}
 
-  image-size@2.0.3:
-    resolution: {integrity: sha512-9BJAtVCBth+76NwqnEfWr3PiRnYhbquk6K/USuQ1GQajz5NgLzO7tNsnoNjHfO7LuftgkBf+CCH6j28hjMbIYQ==}
+  image-size@2.1.0:
+    resolution: {integrity: sha512-6Dbisa46RsgeAh3TMSFL2i8+uIFG+/LRmz6Q2oscSJJvXo1sOw3EgNO4M8jPl1P+gR1atJLDPrpclX4IHz63sA==}
     engines: {node: '>=18'}
     hasBin: true
 
@@ -417,7 +417,7 @@ snapshots:
       execa: 1.0.0
       fs-temp: 1.2.1
       fs-xattr: 0.3.1
-      image-size: 2.0.3
+      image-size: 2.1.0
       is-my-json-valid: 2.20.6
       minimist: 1.2.8
       parse-color: 1.0.0
@@ -548,7 +548,7 @@ snapshots:
 
   icns-lib@1.0.1: {}
 
-  image-size@2.0.3: {}
+  image-size@2.1.0: {}
 
   imul@1.0.1: {}
 

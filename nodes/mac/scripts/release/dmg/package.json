@@ -9,7 +9,7 @@
   "pnpm": {
     "onlyBuiltDependencies": ["fs-xattr", "macos-alias"],
     "overrides": {
-      "appdmg@0.6.6>image-size": "2.0.3"
+      "appdmg@0.6.6>image-size": "2.1.0"
     },
     "patchedDependencies": {
       "appdmg@0.6.6": "patches/appdmg@0.6.6.patch"
