@@ -4,6 +4,14 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  appdmg@0.6.6>image-size: 2.0.3
+
+patchedDependencies:
+  appdmg@0.6.6:
+    hash: e601c027585ce4211c57e76686b156cb4aa65687c1e087c8e71dd66a80393a9e
+    path: patches/appdmg@0.6.6.patch
+
 importers:
 
   .:
@@ -137,9 +145,9 @@ packages:
     resolution: {integrity: sha512-J7+RDRQApG/vChY5TP043NitBcNC7QMn1kOgGvlAkyrK65hozAaSwTNsTZ2HJh+br9e1NlzpBreAOpk4YuhOJA==}
     engines: {node: '>=8'}
 
-  image-size@0.7.4:
-    resolution: {integrity: sha512-GqPgxs+VkOr12aWwjSkyRzf5atzObWpFtiRuDgxCl2I/SDpZOKZFRD3iIAeAN6/usmn8SeLWRt7a8JRYK0Whbw==}
-    engines: {node: '>=6.9.0'}
+  image-size@2.0.3:
+    resolution: {integrity: sha512-9BJAtVCBth+76NwqnEfWr3PiRnYhbquk6K/USuQ1GQajz5NgLzO7tNsnoNjHfO7LuftgkBf+CCH6j28hjMbIYQ==}
+    engines: {node: '>=18'}
     hasBin: true
 
   imul@1.0.1:
@@ -402,14 +410,14 @@ snapshots:
 
   ansi-regex@6.6.0: {}
 
-  appdmg@0.6.6:
+  appdmg@0.6.6(patch_hash=e601c027585ce4211c57e76686b156cb4aa65687c1e087c8e71dd66a80393a9e):
     dependencies:
       async: 1.5.2
       ds-store: 0.1.6
       execa: 1.0.0
       fs-temp: 1.2.1
       fs-xattr: 0.3.1
-      image-size: 0.7.4
+      image-size: 2.0.3
       is-my-json-valid: 2.20.6
       minimist: 1.2.8
       parse-color: 1.0.0
@@ -440,7 +448,7 @@ snapshots:
 
   create-dmg@8.1.0:
     dependencies:
-      appdmg: 0.6.6
+      appdmg: 0.6.6(patch_hash=e601c027585ce4211c57e76686b156cb4aa65687c1e087c8e71dd66a80393a9e)
       execa: 9.6.1
       icns-lib: 1.0.1
       meow: 14.1.0
@@ -540,7 +548,7 @@ snapshots:
 
   icns-lib@1.0.1: {}
 
-  image-size@0.7.4: {}
+  image-size@2.0.3: {}
 
   imul@1.0.1: {}
 
