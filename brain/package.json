@@ -22,5 +22,11 @@
     "typescript": "^5.9.0",
     "wrangler": "4.167.0"
   },
-  "packageManager": "pnpm@10.18.0"
+  "packageManager": "pnpm@10.18.0",
+  "pnpm": {
+    "overrides": {
+      "@modelcontextprotocol/client>cross-spawn": "7.1.0",
+      "@openai/agents-core>tar": "8.0.0"
+    }
+  }
 }
