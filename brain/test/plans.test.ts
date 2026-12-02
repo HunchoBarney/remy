@@ -499,7 +499,8 @@ test("a failed prep search is tried again after an hour, not on every calendar r
   assert.equal(searches(), 2);
 });
 
-test("an RSVP tap answers the invite in Google Calendar or Outlook as the person, refreshes the calendar, and clears the feed's invite", async () => {
+test("an RSVP tap answers the invite in Google Calendar or Outlook as the person, refreshes the calendar, and clears the feed's invite", async (t) => {
+  t.mock.method(Date, "now", () => NOW);
   const at = (hours: number) => new Date(NOW + hours * HOUR).toISOString();
   const fake = composio({
     GOOGLECALENDAR_LIST_CALENDARS: { items: [CALENDARS.items[0]] },

@@ -35,6 +35,7 @@ jobs:
       brain: ${{ steps.filter.outputs.brain }}
       admin: ${{ steps.filter.outputs.admin }}
       home: ${{ steps.filter.outputs.home }}
+      mac-evals: ${{ steps.filter.outputs.mac-evals }}
       swift: ${{ steps.filter.outputs.swift }}
       jarvis-keys: ${{ steps.filter.outputs.jarvis-keys }}
       release-version: ${{ steps.filter.outputs.release-version }}
@@ -64,6 +65,9 @@ jobs:
               - '.github/workflows/ci.yml'
             home:
               - 'nodes/mac/Home/**'
+              - '.github/workflows/ci.yml'
+            mac-evals:
+              - 'nodes/mac/evals/**'
               - '.github/workflows/ci.yml'
             swift:
               - 'nodes/mac/Sources/**'
@@ -185,6 +189,26 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx vitest run
+
+  mac-evals:
+    name: mac-evals
+    needs: changes
+    if: needs.changes.outputs.mac-evals == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+        working-directory: nodes/mac/evals
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm test
 
   jarvis-keys:
     name: jarvis-keys
