@@ -16,6 +16,7 @@ final class BrainLink {
     /// This Mac puts a consent_tier on every question, so the brain never falls back to its tierless legacy rules.
     static let consentTiersCapability = "consent.tiers.v1"
     static let typingVerifyCapability = "typing.verify.v1"
+    static let messagesOutcomesCapability = "messages.outcomes.v1"
 
     /// A result as the brain reads it. A brain that doesn't hold unsure results gets exactly what main's Mac sent for that
     /// write: done for a minimize the window accepted, else a failure, so its own checks behave as they do today.
@@ -54,6 +55,7 @@ final class BrainLink {
     private(set) var connected = false
     /// The brain said it holds an unsure result as unconfirmed and never runs it again (KAR-353).
     private var readsUnsure = false
+    private var messagesOutcomes = false
     /// The brain's answer to this socket's `device.relink`, while one is waiting.
     private var relinking: CheckedContinuation<Relink.Code, Never>?
 
@@ -184,6 +186,7 @@ final class BrainLink {
         socket = nil
         connected = false
         readsUnsure = false
+        messagesOutcomes = false
         negotiated = false
         receipts = false
         for call in calls.values { call.cancel() }
@@ -480,7 +483,7 @@ final class BrainLink {
                                             "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
                                             "tv": tv.enabled, "tv_paired": tv.host != nil || tv.service != nil,
                                             "capabilities": [Self.receiptsCapability, Self.windowLayoutCapability, Self.mailActionsCapability,
-                                                             Self.consentTiersCapability, Self.remyViewsCapability, Self.typingVerifyCapability]]
+                                                             Self.consentTiersCapability, Self.remyViewsCapability, Self.typingVerifyCapability, Self.messagesOutcomesCapability]]
                 if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
                 send(hello)
                 let ponged = OSAllocatedUnfairLock(initialState: true)
@@ -550,6 +553,7 @@ final class BrainLink {
             backoff = 1
             connected = true
             readsUnsure = message["reads_unsure"]?.bool == true
+            messagesOutcomes = message["messages_outcomes"]?.bool == true
             onConnected?(true)
             Self.log.notice("brain_ready")
         case "call":
@@ -568,7 +572,11 @@ final class BrainLink {
                     result = .failed("Typing into the focused field is only available for requests on this Mac.")
                 } else {
                     result = await dispatchCall(tool, args, run: run, slot: message["slot"]?.integer ?? 0,
-                                                label: message["label"]?.string ?? "Agent", localRequest: localRequest)
+                                                label: message["label"]?.string ?? "Agent", localRequest: localRequest) { [messagesOutcomes = self.messagesOutcomes] tools, tool, args in
+                        await tools.run(tool, args, messagesOutcomes: messagesOutcomes, messagesLive: {
+                            !messagesOutcomes || self.socket === callSocket
+                        })
+                    }
                 }
                 guard self.socket === callSocket, !Task.isCancelled else { return }
                 let quiet = Self.isPrivate(tool, args)
@@ -649,6 +657,9 @@ final class BrainLink {
 
     func dispatchCall(_ tool: String, _ args: [String: JSONValue], run: String?, slot: Int, label: String, localRequest: String? = nil,
                       execute: (NodeTools, String, [String: JSONValue]) async -> NodeResult = { await $0.run($1, $2) }) async -> NodeResult {
+        if tool == "messages_send", messagesOutcomes, !negotiated || receipts {
+            return NodeResult(ok: false, error: "Messages sending is unavailable on this connection.", messagesOutcome: .notPosted)
+        }
         if let run, ended.contains(run) { return .failed("This request was stopped or ended.") }
         let callSocket = socket
         let target = run.map { runs[$0] ?? start($0, slot: slot, label: label) } ?? tools

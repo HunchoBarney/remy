@@ -39,7 +39,7 @@ enum MessagesTool {
     /// `confirm` asks with the question he hears and the send it stands for (the handles or chat, and the words), so his
     /// yes releases only that exact send.
     /// `live` is false once the request was stopped or ended: nothing is sent or typed after that.
-    static func run(_ tool: String, _ args: [String: JSONValue], confirm: (_ question: String, _ send: String) -> NodeResult?,
+    static func run(_ tool: String, _ args: [String: JSONValue], strictOutcome: Bool = false, confirm: (_ question: String, _ send: String) -> NodeResult?,
                     live: () -> Bool = { true },
                     script: (String, [String]) async -> AppIntegrations.ScriptOutcome,
                     pressReturn: (Int32, Int) async throws -> Void) async -> NodeResult {
@@ -63,7 +63,7 @@ enum MessagesTool {
             let found = await recipient(asked, onScreen: onScreen, recent: recent)
             mark("contacts")
             if case .person = found {} else { scriptable.cancel() }
-            let done = await scripted(text, to: found, scriptable: { await scriptable.value }, live: live, confirm: confirm, script: script)
+            let done = await scripted(text, to: found, scriptable: { await scriptable.value }, live: live, strictOutcome: strictOutcome, confirm: confirm, script: script)
             mark("automation")
             if let done { return done }
         }
@@ -77,7 +77,7 @@ enum MessagesTool {
         if tool == "messages_send", !wantsGroup, asked.isEmpty {
             let found = await recipient(chat, onScreen: onScreen, recent: rows(in: window).filter { !$0.group }.map(\.title))
             mark("contacts")
-            if let done = await scripted(text, to: found, scriptable: mayScript, live: live, confirm: confirm, script: script) { return done }
+            if let done = await scripted(text, to: found, scriptable: mayScript, live: live, strictOutcome: strictOutcome, confirm: confirm, script: script) { return done }
         }
         let title: String, group: Bool, new: Bool
         switch await find(chat, group: wantsGroup, in: window) {
@@ -112,7 +112,11 @@ enum MessagesTool {
             AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, "" as CFTypeRef)
             return .failed("This request was stopped, so nothing was sent.")
         }
-        do { try await pressReturn(pid, windowID) } catch { return .failed("Messages didn't take the Return key: \(error.localizedDescription)") }
+        do {
+            if let result = try await postReturn(strictOutcome: strictOutcome, { try await pressReturn(pid, windowID) }) { return result }
+        } catch {
+            return .failed("Messages didn't take the Return key: \(error.localizedDescription)")
+        }
         for _ in 0..<20 {
             try? await Task.sleep(for: .milliseconds(150))
             if (string(field, kAXValueAttribute) ?? "").isEmpty, transcript(window).suffix(3).contains(where: { $0.contains(text) }) {
@@ -120,6 +124,14 @@ enum MessagesTool {
             }
         }
         return .failed("I pressed Return but can't see “\(text)” in the chat with \(who); check Messages.")
+    }
+
+    static func postReturn(strictOutcome: Bool, _ post: () async throws -> Void) async throws -> NodeResult? {
+        do { try await post() } catch {
+            if strictOutcome { return .messagesUnconfirmed }
+            throw error
+        }
+        return strictOutcome ? .messagesUnconfirmed : nil
     }
 
     // MARK: the scripting route
@@ -130,7 +142,7 @@ enum MessagesTool {
     /// fills in between the question and his yes keeps one question. Approval never carries from this route to the
     /// window: if the script can't send, the window asks again for the chat it finds.
     static func scripted(_ text: String, to found: Recipient?, scriptable: () async -> Bool, live: () -> Bool,
-                         confirm: (String, String) -> NodeResult?,
+                         strictOutcome: Bool = false, confirm: (String, String) -> NodeResult?,
                          script: (String, [String]) async -> AppIntegrations.ScriptOutcome) async -> NodeResult? {
         switch found {
         case .ask(let question)?: return .failed(question)
@@ -149,7 +161,9 @@ enum MessagesTool {
             let target = directChat(for: handles, among: chats).map { ["chat", $0] } ?? ["participant", participantHandle(first)]
             if let stop = confirm("Send “\(text)” to \(name), one-on-one, in Messages?", "script|\(handles.joined(separator: ","))|\(text)") { return stop }
             guard live() else { return .failed("This request was stopped, so nothing was sent.") }
-            switch await script(sendScript, [text] + target) {
+            let outcome = await script(sendScript, [text] + target)
+            if strictOutcome { return .messagesUnconfirmed }
+            switch outcome {
             case .done: return NodeResult(text: "Sent “\(text)” to \(name).")
             case .timedOut: return .failed("Messages didn't say whether “\(text)” went to \(name), so check Messages before sending it again.")
             case .failed:

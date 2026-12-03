@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { memorySql } from "./sqlite.ts";
@@ -433,6 +434,112 @@ test("KAR-430: an app answer to an unrelated clarification keeps the request con
     await done();
   }
 });
+
+for (const mode of ["ack", "same-frame-claims", "unknown", "not-posted", "conflicting-not-posted", "wrong-socket", "lost-result", "legacy"] as const) {
+  test("KAR-449: a bound Messages approval is one attempt, never proof (" + mode + ")", async (t) => {
+    const chat = "Quinn Fixture";
+    const body = "  I’ll be there at 6:40.\nSave me a seat at the café.  ";
+    const normalized = body.trim();
+    const utterance = "Text Quinn Fixture that I’ll be there at 6:40 and save me a seat at the café.";
+    const question = "Send “" + normalized + "” to " + chat + ", one-on-one, in Messages?";
+    const token = "text-fixture-token";
+    const capable = mode !== "legacy";
+    const models: any[] = [];
+    const { home, ctx, ws, sent, say, settle, done } = scriptedMac((request, n) => {
+      models.push(request);
+      return toolCall(n, "messages", { action: "send", chat, text: body, final: true });
+    }, { conn: "text-fixture-connection", consentTiers: true, messagesOutcomes: capable, screen: false });
+    const replacementFrames: any[] = [];
+    const replacement = { ...ws, send: (raw: string) => replacementFrames.push(JSON.parse(raw)) };
+    ctx.getWebSockets = () => [ws];
+    const send = ws.send;
+    const calls: any[] = [];
+    const posts: string[] = [];
+    const approvalAnswered = Promise.withResolvers<void>();
+    const frameResult = (socket: typeof ws, call: string, result: Record<string, unknown>) =>
+      home.webSocketMessage(socket as never, JSON.stringify({ type: "result", id: call, ...result }));
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type === "reply" && frame.id === "text-fixture-yes") approvalAnswered.resolve();
+      if (frame.type !== "call") return;
+      calls.push(frame);
+      assert.equal(frame.tool, "messages_send");
+      if (!frame.args.approval) {
+        queueMicrotask(() => void frameResult(ws, frame.id, { ok: false, consent: question, consent_token: token, consent_tier: "spoken" }));
+        return;
+      }
+      assert.deepEqual(frame.args, { chat, text: body, approved: question, approval: token });
+      if (mode !== "not-posted") posts.push(frame.args.text.trim());
+      if (mode === "lost-result") {
+        queueMicrotask(() => t.mock.timers.tick(30_000));
+        return;
+      }
+      const claimed = { ok: true, text: "Sent “" + normalized + "” to " + chat + "." };
+      const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+      const proof = { attempt: frame.id, body_sha256: hash(frame.id + "\n" + body), outgoing: true,
+        bound_chat: hash("chat"), observed_chat: hash("chat"), posted_item: hash("item"), observed_item: hash("item"), before: 1, after: 2 };
+      const refused = { ok: false, messages_outcome: "not_posted", error: "Messages did not start the send." };
+      const result = mode === "same-frame-claims" ? { ...claimed, effect: "confirmed", messages_outcome: "verified", messages_proof: proof }
+        : mode === "unknown" ? { ok: false, unsure: true, messages_outcome: "unconfirmed" }
+        : mode === "not-posted" ? refused
+        : mode === "conflicting-not-posted" ? { ...refused, messages_proof: proof }
+        : claimed;
+      queueMicrotask(async () => {
+        if (mode === "wrong-socket") await frameResult(replacement, frame.id, refused);
+        await frameResult(ws, frame.id, result);
+      });
+    };
+    const reply = (id: string) => replies(sent).find((message) => message.id === id);
+    try {
+      await say("text-fixture", utterance, "voice", { final: true, quiet: true });
+      await settle(() => !!reply("text-fixture"));
+      assert.equal(reply("text-fixture").state, "confirm");
+      assert.equal(reply("text-fixture").text, question);
+      assert.deepEqual(calls[0].args, { chat, text: body });
+      assert.deepEqual(posts, []);
+      const confirm = sent.find((frame) => frame.type === "confirm");
+      assert.ok(confirm);
+      if (mode === "wrong-socket") {
+        ctx.getWebSockets = () => [ws, replacement];
+        await home.webSocketMessage(replacement as never, JSON.stringify({ type: "request", id: "wrong-yes", text: "Yes", via: "voice", final: true, quiet: true }));
+        await settle(() => replacementFrames.some((frame) => frame.type === "reply" && frame.id === "wrong-yes"));
+        assert.match(replies(replacementFrames).at(-1).text, /earlier Mac connection/i);
+        assert.equal(calls.length, 1);
+        assert.equal(posts.length, 0);
+      }
+      if (mode === "lost-result") {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "text-fixture-yes", text: "Yes, go ahead", via: "voice", final: true, quiet: true }));
+        await approvalAnswered.promise;
+        t.mock.timers.reset();
+      } else {
+        await say("text-fixture-yes", "Yes, go ahead", "voice", { final: true, quiet: true });
+        await settle(() => !!reply("text-fixture-yes"));
+      }
+      assert.equal(calls.length, 2);
+      assert.notEqual(calls[0].id, calls[1].id);
+      assert.equal(models.length, 1);
+      assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
+      assert.deepEqual(posts, mode === "not-posted" ? [] : [normalized]);
+      assert.equal(reply("text-fixture-yes").state, capable ? "error" : "done");
+      if (!capable) assert.match(reply("text-fixture-yes").text, /^Sent /);
+      else if (mode === "not-posted") assert.match(reply("text-fixture-yes").text, /did not start the send/);
+      else assert.match(reply("text-fixture-yes").text, /couldn't confirm.*check Messages/i);
+      await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id: confirm.id, request: "late-tap", source: "tap", yes: true }));
+      if (capable) {
+        ctx.getWebSockets = () => [replacement];
+        await home.webSocketMessage(replacement as never, JSON.stringify({ type: "request", id: "text-fixture", text: utterance, via: "voice", final: true }));
+        assert.match(replies(replacementFrames).at(-1).text, /might already have changed/i);
+      }
+      await settle();
+      assert.equal(calls.length, 2);
+      assert.equal(posts.length, mode === "not-posted" ? 0 : 1);
+    } finally {
+      await done();
+    }
+  });
+}
 
 test("KAR-353: a timed-out Messages write is unknown and can't dispatch again in a hands-free run", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

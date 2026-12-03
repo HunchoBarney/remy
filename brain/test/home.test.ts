@@ -151,6 +151,11 @@ test("a hello bigger than a WebSocket attachment keeps its tools and readies the
   assert.equal(link.screen, true);
   assert.deepEqual(link.tools, tools);
   assert.equal((attachment as { home?: string }).home, "owner");
+
+  sent.length = 0;
+  await home.webSocketMessage(ws as never, JSON.stringify({ type: "hello", device: "mac", tools, capabilities: ["messages.outcomes.v1"] }));
+  assert.deepEqual(JSON.parse(sent[0]), { type: "ready", reads_unsure: true, messages_outcomes: true });
+  assert.equal((attachment as { messagesOutcomes?: boolean }).messagesOutcomes, true);
 });
 
 test("each status names its request and start, and a step repeated three times with the same arguments reads as stuck", async () => {

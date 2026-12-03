@@ -16,6 +16,49 @@ struct MessagesToolTests {
         #expect(!MessagesTool.sameHandle("+15035550100", "+4415035550100"))
     }
 
+    @Test(arguments: ["acknowledged", "failed", "timed-out"])
+    func aScriptAttemptWithoutReadbackIsUnknownAndDoesNotFallThrough(_ reply: String) async {
+        let person = MessagesTool.Recipient.person(name: "Quinn Fixture", names: ["Quinn Fixture"], handles: ["+15035550194"])
+        let body = "Save me a seat at the café."
+        var questions: [String] = []
+        var posts: [[String]] = []
+        let result = await MessagesTool.scripted(body, to: person, scriptable: { true }, live: { true },
+                                                  strictOutcome: true, confirm: { prompt, _ in questions.append(prompt); return nil },
+                                                  script: { source, args in
+            if source == MessagesTool.chatIDsScript { return .done("any;-;+15035550194") }
+            posts.append(args)
+            switch reply {
+            case "acknowledged": return .done("sent")
+            case "failed": return .failed
+            default: return .timedOut
+            }
+        })
+        #expect(questions == ["Send “Save me a seat at the café.” to Quinn Fixture, one-on-one, in Messages?"])
+        #expect(posts == [[body, "chat", "any;-;+15035550194"]])
+        #expect(result?.ok == false)
+        #expect(result?.unsure == true)
+        #expect(result?.messagesOutcome == .unconfirmed)
+    }
+
+    @Test(arguments: [false, true])
+    func returnIsUnconfirmedAfterOneAttemptEvenWhenItsResultIsLost(_ lost: Bool) async throws {
+        enum Lost: Error { case result }
+        var posts = 0
+        let result = try await MessagesTool.postReturn(strictOutcome: true) {
+            posts += 1
+            if lost { throw Lost.result }
+        }
+        #expect(posts == 1)
+        #expect(result?.ok == false)
+        #expect(result?.unsure == true)
+        #expect(result?.messagesOutcome == .unconfirmed)
+    }
+
+    @Test func legacyReturnStillLeavesReadbackToItsCaller() async throws {
+        let result = try await MessagesTool.postReturn(strictOutcome: false) {}
+        #expect(result == nil)
+    }
+
     @Test func theOneOnOneChatIsFoundByTheContactsNumberAndIMessageWins() {
         let ids = ["any;+;chat123456789", "SMS;-;+15035550100", "any;-;+15035550100", "any;-;+19715550199", "any;-;sam@icloud.com"]
         #expect(MessagesTool.directChat(for: ["(503) 555-0100"], among: ids) == "any;-;+15035550100")

@@ -6,6 +6,11 @@ import Foundation
 import IOKit
 import os
 
+enum MessagesSendOutcome: String, Sendable {
+    case notPosted = "not_posted"
+    case unconfirmed
+}
+
 /// One tool call's answer to the brain. `consent` is the question to ask
 /// before a consequential step, and `consentToken` its key, which the brain
 /// sends back as `approval` once the person answers (LocalConsent).
@@ -30,9 +35,15 @@ struct NodeResult: Sendable {
     var typingMethod: String?
     var typingVerification: String?
     var resultCode: String?
+    var messagesOutcome: MessagesSendOutcome?
 
     static func failed(_ error: String) -> NodeResult { NodeResult(ok: false, error: error) }
     static func unsure(_ error: String) -> NodeResult { NodeResult(ok: false, error: error, unsure: true) }
+
+    static var messagesUnconfirmed: NodeResult {
+        NodeResult(ok: false, error: "Messages didn't verify the outgoing message. Check Messages before trying again.",
+                   unsure: true, messagesOutcome: .unconfirmed)
+    }
 
     var json: [String: Any] {
         var out: [String: Any] = ["ok": ok]
@@ -45,6 +56,7 @@ struct NodeResult: Sendable {
         if let busy { out["busy"] = ["app": busy.app, "run": busy.run] }
         if let effect { out["effect"] = effect }
         if unsure { out["unsure"] = true }
+        if let messagesOutcome { out["messages_outcome"] = messagesOutcome.rawValue }
         return out
     }
 }
@@ -154,15 +166,19 @@ final class NodeTools {
                                                        "run_steps", "computer", "click", "double_click", "right_click",
                                                        "press_key", "hotkey", "invoke_menu"]
 
-    func run(_ tool: String, _ args: [String: JSONValue], onMinimized: ((Windows.MinimizedWindow) -> Void)? = nil) async -> NodeResult {
-        guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
+    func run(_ tool: String, _ args: [String: JSONValue], messagesOutcomes: Bool = false, messagesLive: () -> Bool = { true }, onMinimized: ((Windows.MinimizedWindow) -> Void)? = nil) async -> NodeResult {
+        guard !finished, !Task.isCancelled, tool != "messages_send" || messagesLive() else {
+            var result = NodeResult.failed("This request was stopped or ended.")
+            if tool == "messages_send", messagesOutcomes { result.messagesOutcome = .notPosted }
+            return result
+        }
         let usesClipboard = Self.clipboardTools.contains(tool) || Phone.names.contains(tool)
         if usesClipboard {
             guard !Self.clipboardInUse else { return .failed("I was finishing another clipboard action, so this one didn't start.") }
             Self.clipboardInUse = true
         }
         defer { if usesClipboard { Self.clipboardInUse = false } }
-        var result = await perform(tool, args, onMinimized: onMinimized)
+        var result = await perform(tool, args, onMinimized: onMinimized, messagesOutcomes: messagesOutcomes, messagesLive: messagesLive)
         if result.ok, Self.screenTools.contains(tool) || Self.passthrough.contains(tool),
            result.text?.contains("Mission Control") != true, MissionControl.isOpen {
             result.text = (result.text ?? "Done.") + MissionControl.coveringNote
@@ -174,7 +190,7 @@ final class NodeTools {
     /// Mission Control covers it.
     private static let screenTools: Set<String> = ["computer", "open_app", "open_url", "window", "scroll_page", "scroll_until"]
 
-    private func perform(_ tool: String, _ args: [String: JSONValue], onMinimized: ((Windows.MinimizedWindow) -> Void)?) async -> NodeResult {
+    private func perform(_ tool: String, _ args: [String: JSONValue], onMinimized: ((Windows.MinimizedWindow) -> Void)?, messagesOutcomes: Bool, messagesLive: () -> Bool) async -> NodeResult {
         var args = args
         let agent = (args.removeValue(forKey: "agent")?.bool ?? false) || run != nil
         args.removeValue(forKey: "private")
@@ -243,15 +259,27 @@ final class NodeTools {
                     self.confirm(question, step: "\(tool)|\(Self.digest(send))", approval: approval, tier: tier, quiet: false)
                 }
             case _ where MessagesTool.names.contains(tool):
-                return await MessagesTool.run(tool, args, confirm: { [unowned self] question, send in
-                                                  self.confirm(question, step: "\(tool)|\(Self.digest(send))", approval: approval, tier: tier, quiet: false)
+                var result = await MessagesTool.run(tool, args, strictOutcome: messagesOutcomes, confirm: { [unowned self] question, send in
+                                                  let step = "\(tool)|\(Self.digest(send))"
+                                                  if messagesOutcomes, tool == "messages_send", let approval {
+                                                      guard self.consent.approves(approval, question: question, step: step, run: self.run?.id, tier: tier) else {
+                                                          self.consent.drop(approval)
+                                                          return .failed("The Messages approval or target changed, so the send didn't start.")
+                                                      }
+                                                      return nil
+                                                  }
+                                                  return self.confirm(question, step: step, approval: approval, tier: tier, quiet: false)
                                               },
-                                              live: { [unowned self] in !self.finished && !Task.isCancelled },
+                                              live: { [unowned self] in !self.finished && !Task.isCancelled && (tool != "messages_send" || messagesLive()) },
                                               script: { await AppIntegrations.runAppleScriptOutcome($0, arguments: $1) }) { pid, window in
                     guard !finished, !Task.isCancelled else { throw RunEnded() }
                     try claim(pid)
-                    _ = try await cuaCall("press_key", ["pid": .number(Double(pid)), "window_id": .number(Double(window)), "key": .string("return"), "session": .string(session)])
+                    _ = try await cuaCall("press_key", ["pid": .number(Double(pid)), "window_id": .number(Double(window)), "key": .string("return"), "session": .string(session)], live: messagesLive)
                 }
+                if tool == "messages_send", messagesOutcomes, result.consent == nil, result.messagesOutcome == nil, !result.ok, !result.unsure {
+                    result.messagesOutcome = .notPosted
+                }
+                return result
             case _ where Phone.names.contains(tool):
                 let hands = LivePhoneHands(session: session) { [unowned self] in try await self.cua().callResult($0, arguments: $1) }
                 return await Phone.shared.run(tool, args, hands: hands, settings: PhoneSettings(.standard),
@@ -950,10 +978,10 @@ final class NodeTools {
         }
     }
 
-    private func cuaCall(_ tool: String, _ args: [String: JSONValue]) async throws -> NodeResult {
+    private func cuaCall(_ tool: String, _ args: [String: JSONValue], live: () -> Bool = { true }) async throws -> NodeResult {
         let connection = try await cua()
         try Task.checkCancellation()
-        if finished { throw RunEnded() }
+        guard !finished, live() else { throw RunEnded() }
         let result = try await connection.callResult(tool, arguments: args)
         let text = result.content.compactMap { $0["text"]?.string }.joined(separator: "\n")
         return NodeResult(text: String(text.prefix(4000)), effect: result.structured["effect"]?.string)
