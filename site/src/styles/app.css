@@ -1,0 +1,350 @@
+@import "tailwindcss";
+
+/* Open Runde (OFL 1.1, Laurids Kern, drawn from Inter), the owner's type pick.
+   Self-hosted Latin subsets; the licence sits next to the files. The fallback
+   face is Arial sized to Inter's metrics, so text doesn't jump when the font
+   swaps in. */
+@font-face {
+  font-family: "Open Runde Fallback";
+  src: local("Arial");
+  size-adjust: 107%;
+  ascent-override: 90%;
+  descent-override: 22.5%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Open Runde";
+  src: url("/fonts/open-runde/open-runde-regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Open Runde";
+  src: url("/fonts/open-runde/open-runde-medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Open Runde";
+  src: url("/fonts/open-runde/open-runde-semibold.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Open Runde";
+  src: url("/fonts/open-runde/open-runde-bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* The palette. Light follows Apple's off-white and ink; dark is true black, the
+   colour of the island Remy lives in. Both themes follow the system setting. */
+@theme {
+  --color-bg: #fbfbfd;
+  --color-bg-raised: #ffffff;
+  --color-fg: #1d1d1f;
+  --color-fg-muted: #5f5f66; /* 6.3:1 on bg; keep any replacement >= 4.5:1 */
+  --color-border: #e3e3e8;
+  --color-accent: #1d1d1f;
+  --color-accent-fg: #ffffff;
+  --color-island: #000000;
+  --color-island-fg: #f5f5f7;
+
+  /* Siri's warm-cool light, the palette of the glow around a pressed control. */
+  --color-siri-blue: #2f7bff;
+  --color-siri-violet: #9b5cff;
+  --color-siri-pink: #ff4fa8;
+  --color-siri-orange: #ff8a3d;
+
+  --ease-out-quint: cubic-bezier(0.23, 1, 0.32, 1);
+
+  /* The site's one typeface token. */
+  --font-sans:
+    "Open Runde", "Open Runde Fallback", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* Hairline UI Feature tabs' autoplay line. */
+  @keyframes ui-progress {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
+    }
+  }
+}
+
+/* Inline, so var(--duration) and var(--gap) resolve on the marquee itself.
+   Under a plain @theme they resolved on :root, where they are undefined, and
+   the animation computed to none. */
+@theme inline {
+  /* Magic UI Marquee. */
+  --animate-marquee: marquee var(--duration) infinite linear;
+  --animate-marquee-vertical: marquee-vertical var(--duration) linear infinite;
+  @keyframes marquee {
+    from {
+      transform: translateX(0);
+    }
+    to {
+      transform: translateX(calc(-100% - var(--gap)));
+    }
+  }
+  @keyframes marquee-vertical {
+    from {
+      transform: translateY(0);
+    }
+    to {
+      transform: translateY(calc(-100% - var(--gap)));
+    }
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg: #000000;
+    --color-bg-raised: #111114;
+    --color-fg: #f5f5f7;
+    --color-fg-muted: #a1a1a8; /* 7.9:1 on black */
+    --color-border: #26262b;
+    --color-accent: #f5f5f7;
+    --color-accent-fg: #000000;
+    --color-island: #000000;
+    --color-island-fg: #f5f5f7;
+    --remy-face: #000000;
+    --remy-eyes: #f5f5f7;
+  }
+}
+
+:root {
+  color-scheme: light dark;
+  -webkit-tap-highlight-color: transparent;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* The site's pointer is the Cua driver's agent cursor in Remy's own blue
+   (cursor-overlay, MIT), with a pointing hand drawn the same way (glow,
+   white edge, #5EC0E8 fill; Phosphor's hand-pointing, MIT) for anything
+   you can press. Two ways out: forced colours always get the system
+   cursor, and "Use my own cursor" (.own-cursor, remembered) turns it off
+   for people who rely on a large or recoloured macOS pointer. */
+@media not (forced-colors: active) {
+  html:not(.own-cursor) {
+    cursor:
+      url("/cursors/arrow.svg") 15 11,
+      auto;
+  }
+  html:not(.own-cursor)
+    :is(a[href], button:not(:disabled), summary, label[for], select) {
+    cursor:
+      url("/cursors/hand.svg") 18 5,
+      pointer;
+  }
+  html:not(.own-cursor)
+    :is(
+      input:not([type="checkbox"], [type="radio"], [type="submit"]),
+      textarea,
+      [contenteditable="true"]
+    ) {
+    cursor: text;
+  }
+}
+
+/* Bots fade in once their canvas has mounted. */
+.remy-bot canvas {
+  animation: remy-bot-in 0.6s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+@keyframes remy-bot-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* One focus ring for the whole site, offset clear of the element. */
+:focus-visible {
+  outline: 2px solid var(--color-siri-blue);
+  outline-offset: 3px;
+}
+
+html,
+body {
+  background: var(--color-bg);
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+  overflow-x: clip;
+}
+
+/* Taps answer on press, not after the double-tap wait. */
+a,
+button,
+input,
+label {
+  touch-action: manipulation;
+}
+
+/* Siri glow: a still, soft light behind a product frame. Static on purpose:
+   the motion on this page belongs to the product clips. */
+.siri-glow {
+  position: absolute;
+  inset: -6% -4%;
+  z-index: -1;
+  border-radius: 48px;
+  background:
+    radial-gradient(
+      60% 70% at 12% 50%,
+      color-mix(in oklab, var(--color-siri-blue) 55%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      55% 70% at 40% 100%,
+      color-mix(in oklab, var(--color-siri-violet) 45%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      50% 65% at 70% 0%,
+      color-mix(in oklab, var(--color-siri-pink) 40%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      55% 70% at 92% 60%,
+      color-mix(in oklab, var(--color-siri-orange) 45%, transparent),
+      transparent 70%
+    );
+  filter: blur(48px);
+  opacity: 0.55;
+  pointer-events: none;
+}
+@media (prefers-color-scheme: dark) {
+  .siri-glow {
+    opacity: 0.7;
+  }
+}
+
+/* A spoken phrase. The quote marks are part of the type, not the copy. */
+.said::before {
+  content: "\201C";
+}
+.said::after {
+  content: "\201D";
+}
+
+/* Press feedback for buttons and button-like links: in fast, out slow. */
+.pressable {
+  transition:
+    transform 160ms var(--ease-out-quint),
+    opacity 160ms var(--ease-out-quint),
+    background-color 160ms var(--ease-out-quint);
+}
+.pressable:active {
+  transform: scale(0.97);
+  transition-duration: 80ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pressable,
+  .pressable:active {
+    transform: none;
+    transition: opacity 160ms linear;
+  }
+}
+
+/* Long-form markdown (legal pages). Applied by <Prose>. */
+.prose {
+  line-height: 1.7;
+  color: var(--color-fg);
+}
+.prose > * + * {
+  margin-top: 1.1em;
+}
+.prose h2,
+.prose h3 {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  margin-top: 2.2em;
+  margin-bottom: 0.6em;
+}
+.prose h2 {
+  font-size: 1.45rem;
+}
+.prose h3 {
+  font-size: 1.15rem;
+}
+.prose ul,
+.prose ol {
+  padding-left: 1.5rem;
+}
+.prose ul {
+  list-style: disc;
+}
+.prose ol {
+  list-style: decimal;
+}
+.prose li + li {
+  margin-top: 0.4em;
+}
+.prose a {
+  color: var(--color-fg);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.prose strong {
+  font-weight: 600;
+}
+.prose blockquote {
+  border-left: 3px solid var(--color-siri-violet);
+  padding: 0.25rem 0 0.25rem 1rem;
+  color: var(--color-fg-muted);
+}
+.prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  text-align: left;
+}
+.prose th,
+.prose td {
+  border: 1px solid var(--color-border);
+  padding: 0.5rem 0.75rem;
+  vertical-align: top;
+}
+.prose th {
+  background: var(--color-bg-raised);
+  font-weight: 600;
+}
+.prose :not(pre) > code {
+  background: var(--color-bg-raised);
+  border: 1px solid var(--color-border);
+  border-radius: 0.25rem;
+  padding: 0.1em 0.35em;
+  font-size: 0.88em;
+}
+
+/* The invite form's optional question: it opens below the email row once
+   there's an email to send it with. A measured-height reveal, no movement. */
+.wl-more {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 240ms var(--ease-out-quint),
+    opacity 200ms var(--ease-out-quint);
+}
+.wl-more[data-open] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.wl-more > div {
+  min-height: 0;
+  overflow: hidden;
+  padding: 0 2px 2px;
+  margin: 0 -2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wl-more {
+    transition: opacity 200ms ease-out;
+  }
+}

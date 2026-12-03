@@ -1,0 +1,7 @@
+# Local-only secrets. Copy this file to `.dev.vars` (gitignored) and fill it in.
+# For the deployed worker use `pnpm wrangler secret put <NAME>` instead; never
+# commit real values.
+
+# Pairs with VITE_TURNSTILE_SITE_KEY. Empty locally: the dev server skips the
+# check. A deployed worker without it refuses waitlist writes.
+TURNSTILE_SECRET_KEY=
