@@ -41,7 +41,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private let tools = NodeTools()
-    private let handsFreeTouches = HandsFreeTouchMonitor()
+    private let handsFreeTouches = Services.screensStaging ? nil : HandsFreeTouchMonitor()
     private let tvPairing = TVPairing()
     private lazy var onboarding = Onboarding(tv: tvPairing, fresh: { _ in await ScreenRecordingGrant.fresh() })
     /// Other devices asking to join with this Mac's code.
@@ -62,6 +62,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var buddyStatus: RemyState = .idle
     private var relinkTask: Task<Void, Never>?
     private lazy var home = HomeLink(brain: brain)
+    private let screens = Screens()
     private let nextEvent = NextEventItem()
     private let place = MacPlace.shared
     private let eyes = Eyes()
@@ -100,10 +101,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.log.notice("launch mic=\(Permission.microphone.granted, privacy: .public) ax=\(Permission.accessibility.granted, privacy: .public) screen=\(Permission.screenRecording.granted, privacy: .public)")
-        LegacyDefaults.migrateOnce()
-        diagnostics.start()
-        handsFreeTouches.pruneOldFiles()
-        OpenAtLogin.turnOnOnce()
+        if !Services.screensStaging {
+            LegacyDefaults.migrateOnce()
+            diagnostics.start()
+            handsFreeTouches?.pruneOldFiles()
+            OpenAtLogin.turnOnOnce()
+        }
         home.paused(paused)
         tools.showRemyView = { [weak self] view, live in
             guard let self, !self.held else { return .failed("Remy's window isn't available here.") }
@@ -115,9 +118,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         nextEvent.start()
         SystemControls.resumeWifiRestore()
         brain.onStatus = { [weak self] state in self?.show(state) }
-        brain.onActionCompleted = { [weak self] request, action in self?.handsFreeTouches.action(action, for: request) }
+        brain.onActionCompleted = { [weak self] request, action in self?.handsFreeTouches?.action(action, for: request) }
         place.onChange = { [weak self] place in self?.reportPlace(place) }
         brain.onConnected = { [weak self] up in
+            self?.screens.connection(up)
             if up {
                 self?.hasConnected = true
             }
@@ -137,6 +141,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onRefused = { [weak self] in self?.signInAgain() }
         brain.onHome = { [weak self] message in
             guard let self else { return }
+            if self.screens.fromBrain(message) { return }
             if let object = message.foundation as? [String: Any],
                self.remoteConfirmations.fromBrain(object) || self.deviceJoins.fromBrain(object) || self.resumeOffers.fromBrain(object)
                 || self.onboarding.apps.fromBrain(object) || self.onboarding.devices.fromBrain(object) { return }
@@ -144,6 +149,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.home.fromBrain(message)
         }
         wireOnboarding()
+        screens.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
+        home.openScreens = { [weak self] in self?.screens.open() }
         deviceJoins.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
         resumeOffers.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
         remoteConfirmations.send = { [weak self] message, failed in
@@ -180,10 +187,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         voice.onConfirmedWake = { [weak self] in
             self?.onboarding.confirmedWake()
-            self?.handsFreeTouches.confirmedWake()
+            self?.handsFreeTouches?.confirmedWake()
         }
-        voice.onLiveListening = { [weak self] live in self?.handsFreeTouches.live(live) }
-        voice.onDisarmed = { [weak self] in self?.handsFreeTouches.stop() }
+        voice.onLiveListening = { [weak self] live in self?.handsFreeTouches?.live(live) }
+        voice.onDisarmed = { [weak self] in self?.handsFreeTouches?.stop() }
         voice.onLevel = { [weak self] level in
             guard let self else { return }
             self.buddy.level = self.buddy.state == .listening ? level : 0
@@ -577,20 +584,22 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(recalibrateItem)
         showEyesMenu()
         menu.addItem(.separator())
-        menu.addItem(menuItem("Open at Login", #selector(toggleOpenAtLogin)))
-        let support = NSMenu(title: "Support")
-        if updates.available { support.addItem(menuItem("Check for Updates…", #selector(checkForUpdates))) }
-        support.addItem(menuItem("Send Feedback…", #selector(sendFeedback)))
-        support.addItem(menuItem("Export Logs…", #selector(exportLogs)))
-        if diagnostics.uploader != nil {
+        if !Services.screensStaging {
+            menu.addItem(menuItem("Open at Login", #selector(toggleOpenAtLogin)))
+            let support = NSMenu(title: "Support")
+            if updates.available { support.addItem(menuItem("Check for Updates…", #selector(checkForUpdates))) }
+            support.addItem(menuItem("Send Feedback…", #selector(sendFeedback)))
+            support.addItem(menuItem("Export Logs…", #selector(exportLogs)))
+            if diagnostics.uploader != nil {
+                support.addItem(.separator())
+                support.addItem(menuItem("Send Crash Reports", #selector(toggleCrashReports)))
+            }
             support.addItem(.separator())
-            support.addItem(menuItem("Send Crash Reports", #selector(toggleCrashReports)))
+            support.addItem(menuItem("Remove Remy…", #selector(removeRemy)))
+            let supportItem = NSMenuItem(title: support.title, action: nil, keyEquivalent: "")
+            menu.addItem(supportItem)
+            menu.setSubmenu(support, for: supportItem)
         }
-        support.addItem(.separator())
-        support.addItem(menuItem("Remove Remy…", #selector(removeRemy)))
-        let supportItem = NSMenuItem(title: support.title, action: nil, keyEquivalent: "")
-        menu.addItem(supportItem)
-        menu.setSubmenu(support, for: supportItem)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Remy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         menu.delegate = self
@@ -613,7 +622,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         if let settingsKeyMonitor { NSEvent.removeMonitor(settingsKeyMonitor) }
-        handsFreeTouches.terminate()
+        handsFreeTouches?.terminate()
     }
 
     @objc private func openRemy() { home.window.show() }
@@ -784,7 +793,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// otherwise the request carries where he was looking.
     private func request(id: String, text: String, aside: String, trust: SpeechTrust) {
         guard !paused else { return }
-        handsFreeTouches.request(id)
+        handsFreeTouches?.request(id)
         switch eyes.reply(id: id, text: text) {
         case .next(let said)?:
             home.requested(id: id, text: text)
@@ -808,7 +817,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             home.replied(id: id, text: signOutIntent.pending ? Self.signingOutMessage : "Sign in to Remy to ask.", state: "error", onMac: true)
             return
         }
-        handsFreeTouches.request(id)
+        handsFreeTouches?.request(id)
         guard let command = LaneCommand.match(text, scrolling: tools.scrolling, canRestoreMinimized: restorableWindow != nil, app: appNamed) else {
             windowLaneGeneration &+= 1
             minimizedWindow = nil
@@ -875,7 +884,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// `shown`: Home gets its reply here.
     private func runLane(_ command: LaneCommand, id: String, text: String, window: (target: Windows.MinimizedWindow?, generation: Int), shown: Bool = true) async -> (result: NodeResult, said: String) {
         let started = ContinuousClock.now
-        if !shown { handsFreeTouches.request(id) }
+        if !shown { handsFreeTouches?.request(id) }
         var result: NodeResult
         do {
             switch command {
@@ -907,7 +916,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             result = .failed(error.localizedDescription)
         }
         if !Task.isCancelled, result.ok, !result.unsure, result.consent == nil {
-            handsFreeTouches.action(command.touchAction, for: id)
+            handsFreeTouches?.action(command.touchAction, for: id)
         }
         let ms = (ContinuousClock.now - started).milliseconds
         Self.log.notice("lane \(String(describing: command), privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")

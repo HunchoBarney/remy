@@ -224,6 +224,7 @@ type Inbound =
 /** Screen setup between two devices (src/screens.ts, docs/node-protocol.md). */
 type ScreenMessage =
   | { type: "screen.devices.get"; id: string }
+  | { type: "screen.request"; id: string; device: string }
   | { type: "screen.pair" | "screen.unpair"; id: string; device: string }
   | { type: "screen.join"; session: string }
   | { type: "screen.answer"; session: string; yes: boolean }
@@ -2371,6 +2372,14 @@ export class Home extends DurableObject<Env> {
         }));
         break;
       }
+      case "screen.request": {
+        if (!(await this.allow("request"))) {
+          ws.send(JSON.stringify({ type: "error", id: message.id, error: "rate_limit" }));
+          break;
+        }
+        this.ctx.waitUntil(this.screenRequest(ws, message));
+        break;
+      }
       case "screen.devices.get":
       case "screen.pair":
       case "screen.unpair":
@@ -3817,88 +3826,19 @@ export class Home extends DurableObject<Env> {
 
   /** What the screens tool does for one request from ws, whose own words are text. */
   private screenOps(ws: WebSocket, me: Device, text: string, turn: Turn, receiptRun: boolean): ScreenOps {
-    const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
-    const refused = (reason: string, said: string) => {
-      console.log(JSON.stringify({ event: "screen_refused", reason }));
-      return said;
-    };
     const tvCall = async (session: Session, action: string) => {
       if (session.viewer.kind !== "tv" || !session.launcher || session.launcher !== attached(ws).conn || !attached(ws).tv) return;
       await turn.call("tv_screen", { action, session: session.id }, action === "close" ? "Putting the TV back" : action === "small" ? "Making it smaller on the TV" : "Making it full screen on the TV");
     };
     return {
       show: async ({ source: sourceArg, on, size }) => {
-        if (!asksScreen(text)) return refused("not_asked", "He didn't ask to see a screen: don't start one.");
-        await this.screenSweep();
+        if (!asksScreen(text)) return "He didn't ask to see a screen: don't start one.";
         const ends = screenEnds(text, me.kind, { source: sourceArg, on });
-        if ("error" in ends) return refused("ends", ends.error);
-        const mine = attached(ws);
-        if (!mine.node || mine.keyed !== true) return refused("requester_unkeyed", "This device hasn't proved its device key, so it can't start a screen.");
+        if ("error" in ends) return ends.error;
         const sockets = this.ctx.getWebSockets().filter((other) => attached(other).kind).sort((a, b) => (attached(a).at ?? 0) - (attached(b).at ?? 0));
         const of = (kind: Kind) => (kind === me.kind ? ws : sockets.find((other) => attached(other).kind === kind));
         const sourceWs = of(ends.source);
-        const from = sourceWs && attached(sourceWs);
-        if (!from?.node || !from.conn) return refused("source_offline", `His ${KIND[ends.source].label} isn't connected to Remy right now.`);
-        if (!from.share?.send || from.keyed !== true) return refused("source_cannot_send", `His ${KIND[ends.source].label} can't share its screen with Remy yet.`);
-        const viewerWs = of(ends.viewer);
-        const to = viewerWs && attached(viewerWs);
-        if (to && (!to.node || !to.share?.view || to.keyed !== true)) return refused("viewer_cannot_view", `His ${KIND[ends.viewer].label} can't show screens yet.`);
-        if (!to && (ends.viewer !== "tv" || me.kind !== "mac" || !mine.tv)) return refused("viewer_offline", `His ${KIND[ends.viewer].label} isn't connected to Remy right now.`);
-        const pairs = ((await this.ctx.storage.get<Pairings>(SCREEN_PAIRS)) ?? {})[from.node] ?? {};
-        const paired = to?.node ? (pairs[to.node] ? [to.node] : []) : Object.keys(pairs).filter((node) => pairs[node].kind === ends.viewer);
-        if (paired.length !== 1) {
-          return refused("not_paired", paired.length ? `More than one ${KIND[ends.viewer].label} is paired: say which.`
-            : `His ${KIND[ends.viewer].label} isn't paired with his ${KIND[ends.source].label}'s screen: he pairs it once on the ${KIND[ends.source].label}.`);
-        }
-        const viewerNode = paired[0];
-        const [sourceKey, viewerKey] = await Promise.all([directory.deviceKey(from.node), directory.deviceKey(viewerNode)]);
-        if (!sourceKey || !viewerKey || viewerKey !== pairs[viewerNode].key) return refused("key_changed", `His ${KIND[ends.viewer].label}'s device key changed since it was paired: he pairs it again on the ${KIND[ends.source].label}.`);
-        const live = [...this.screenSessions.values()];
-        if (live.some((session) => session.source.node === from.node && session.viewer.node === viewerNode)) return `It's already showing on his ${KIND[ends.viewer].label}.`;
-        if (live.filter((session) => session.source.node === from.node).length >= VIEWERS_PER_SOURCE) return refused("viewers", "That screen is already showing on two devices: close one first.");
-        const { day, live: running, limit } = await this.screenMinutesLeft();
-        const over = dayRefusal(day, running, limit);
-        if (over) return refused("daily_limit", over);
-        await this.ctx.storage.put(SCREEN_DAY, { ...day, starts: day.starts + 1 } satisfies Day);
-        const started = Date.now();
-        const session: Session = {
-          id: crypto.randomUUID(), size: size ?? "full", state: "asking", started, expires: started + SESSION_MS, signals: 0, turn: [], timers: [],
-          source: { node: from.node, conn: from.conn, kind: ends.source, name: from.name ?? KIND[ends.source].label, key: sourceKey },
-          viewer: { node: viewerNode, conn: to?.conn, kind: ends.viewer, name: pairs[viewerNode].name, key: viewerKey },
-        };
-        const still = ((await this.ctx.storage.get<Pairings>(SCREEN_PAIRS)) ?? {})[from.node]?.[viewerNode];
-        if (still?.key !== viewerKey || still.at !== pairs[viewerNode].at) return refused("unpaired", `His ${KIND[ends.viewer].label} was unpaired from his ${KIND[ends.source].label}.`);
-        if (turn.abort.signal.aborted) return refused("cancelled", "He stopped the request.");
-        this.screenSessions.set(session.id, session);
-        const cancel = () => { if (session.state !== "live") this.screenEnd(session, "cancelled"); };
-        turn.abort.signal.addEventListener("abort", cancel, { once: true });
-        try {
-          await this.screenKeep(session);
-          if (turn.abort.signal.aborted) return refused("cancelled", "He stopped the request.");
-          session.timers.push(setTimeout(() => this.screenEnd(session, "expired"), SESSION_MS));
-          const where = `his ${KIND[ends.source].label}'s screen on his ${KIND[ends.viewer].label}`;
-          if (!(await this.screenAsk(session, me))) return `He didn't say yes on his ${KIND[ends.source].label}, so ${where} isn't showing.`;
-          session.state = "joining";
-          console.log(JSON.stringify({ event: "screen_started", session: session.id.slice(0, 8), source: ends.source, viewer: ends.viewer }));
-          if (to) {
-            await this.screenBegin(session, turn.canDispatch);
-            return this.screenSessions.has(session.id) ? `Showing ${where}.` : `Couldn't show ${where}.`;
-          }
-          session.launcher = mine.conn;
-          const dispatch = receiptRun ? turn.canDispatch : undefined;
-          const joined = dispatch && new Promise<boolean>((finish) => { session.receiptJoin = { dispatch, finish }; });
-          session.timers.push(setTimeout(() => { if (session.state === "joining") this.screenEnd(session, "viewer_missing"); }, JOIN_MS));
-          const launched = await turn.call("tv_screen", { action: "launch", session: session.id }, "Opening Remy Screens on the TV");
-          if (!launched.ok) {
-            this.screenEnd(session, "launch_failed");
-            return `Couldn't open it on the TV: ${untrusted(turn.node.device, launched.error ?? "unknown error")}`;
-          }
-          if (joined) return await joined ? `Showing ${where}.` : `Couldn't show ${where}.`;
-          return `Opening ${where}.`;
-        } finally {
-          turn.abort.signal.removeEventListener("abort", cancel);
-          if (session.receiptJoin) this.screenEnd(session, "cancelled");
-        }
+        return this.screenShow(ws, me, ends, sourceWs, of(ends.viewer), size, turn, receiptRun);
       },
       layout: async ({ size, corner, session: named }) => {
         const session = this.screenFor(attached(ws).conn, named);
@@ -3927,11 +3867,86 @@ export class Home extends DurableObject<Env> {
     };
   }
 
+  private async screenShow(ws: WebSocket, me: Pick<Device, "kind" | "name">, ends: { source: Kind; viewer: Kind }, sourceWs: WebSocket | undefined,
+    viewerWs: WebSocket | undefined, size: Session["size"] | undefined, turn?: Turn, receiptRun = false): Promise<string> {
+    const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
+    const refused = (reason: string, said: string) => {
+      console.log(JSON.stringify({ event: "screen_refused", reason }));
+      return said;
+    };
+    await this.screenSweep();
+    const mine = attached(ws);
+    if (!mine.node || mine.keyed !== true || !this.ctx.getWebSockets().includes(ws)) return refused("requester_unkeyed", "This device hasn't proved its device key, so it can't start a screen.");
+    const from = sourceWs && attached(sourceWs);
+    if (!from?.node || !from.conn) return refused("source_offline", `His ${KIND[ends.source].label} isn't connected to Remy right now.`);
+    if (!from.share?.send || from.keyed !== true) return refused("source_cannot_send", `His ${KIND[ends.source].label} can't share its screen with Remy yet.`);
+    const to = viewerWs && attached(viewerWs);
+    if (to && (!to.node || !to.share?.view || to.keyed !== true)) return refused("viewer_cannot_view", `His ${KIND[ends.viewer].label} can't show screens yet.`);
+    if (!to && (!turn || ends.viewer !== "tv" || me.kind !== "mac" || !mine.tv)) return refused("viewer_offline", `His ${KIND[ends.viewer].label} isn't connected to Remy right now.`);
+    const pairs = ((await this.ctx.storage.get<Pairings>(SCREEN_PAIRS)) ?? {})[from.node] ?? {};
+    const paired = to?.node ? (pairs[to.node] ? [to.node] : []) : Object.keys(pairs).filter((node) => pairs[node].kind === ends.viewer);
+    if (paired.length !== 1) {
+      return refused("not_paired", paired.length ? `More than one ${KIND[ends.viewer].label} is paired: say which.`
+        : `His ${KIND[ends.viewer].label} isn't paired with his ${KIND[ends.source].label}'s screen: he pairs it once on the ${KIND[ends.source].label}.`);
+    }
+    const viewerNode = paired[0];
+    const [sourceKey, viewerKey] = await Promise.all([directory.deviceKey(from.node), directory.deviceKey(viewerNode)]);
+    if (!sourceKey || !viewerKey || viewerKey !== pairs[viewerNode].key) return refused("key_changed", `His ${KIND[ends.viewer].label}'s device key changed since it was paired: he pairs it again on the ${KIND[ends.source].label}.`);
+    const live = [...this.screenSessions.values()];
+    if (live.some((session) => session.source.node === from.node && session.viewer.node === viewerNode)) return `It's already showing on his ${KIND[ends.viewer].label}.`;
+    if (live.filter((session) => session.source.node === from.node).length >= VIEWERS_PER_SOURCE) return refused("viewers", "That screen is already showing on two devices: close one first.");
+    const { day, live: running, limit } = await this.screenMinutesLeft();
+    const over = dayRefusal(day, running, limit);
+    if (over) return refused("daily_limit", over);
+    await this.ctx.storage.put(SCREEN_DAY, { ...day, starts: day.starts + 1 } satisfies Day);
+    const started = Date.now();
+    const session: Session = {
+      id: crypto.randomUUID(), size: size ?? "full", state: "asking", started, expires: started + SESSION_MS, signals: 0, turn: [], timers: [],
+      source: { node: from.node, conn: from.conn, kind: ends.source, name: from.name ?? KIND[ends.source].label, key: sourceKey },
+      viewer: { node: viewerNode, conn: to?.conn, kind: ends.viewer, name: pairs[viewerNode].name, key: viewerKey },
+    };
+    const still = ((await this.ctx.storage.get<Pairings>(SCREEN_PAIRS)) ?? {})[from.node]?.[viewerNode];
+    if (still?.key !== viewerKey || still.at !== pairs[viewerNode].at) return refused("unpaired", `His ${KIND[ends.viewer].label} was unpaired from his ${KIND[ends.source].label}.`);
+    if (turn?.abort.signal.aborted) return refused("cancelled", "He stopped the request.");
+    this.screenSessions.set(session.id, session);
+    const cancel = () => { if (session.state !== "live") this.screenEnd(session, "cancelled"); };
+    turn?.abort.signal.addEventListener("abort", cancel, { once: true });
+    try {
+      await this.screenKeep(session);
+      if (turn?.abort.signal.aborted) return refused("cancelled", "He stopped the request.");
+      if (!this.screenSessions.has(session.id)) return "The screen request ended.";
+      session.timers.push(setTimeout(() => this.screenEnd(session, "expired"), SESSION_MS));
+      const where = `his ${KIND[ends.source].label}'s screen on his ${KIND[ends.viewer].label}`;
+      if (!(await this.screenAsk(session, me))) return `He didn't say yes on his ${KIND[ends.source].label}, so ${where} isn't showing.`;
+      session.state = "joining";
+      console.log(JSON.stringify({ event: "screen_started", session: session.id.slice(0, 8), source: ends.source, viewer: ends.viewer }));
+      if (to) {
+        await this.screenBegin(session, turn?.canDispatch);
+        return this.screenSessions.has(session.id) ? `Showing ${where}.` : `Couldn't show ${where}.`;
+      }
+      if (!turn) { this.screenEnd(session, "viewer_missing"); return "The viewer isn't connected."; }
+      session.launcher = mine.conn;
+      const dispatch = receiptRun ? turn.canDispatch : undefined;
+      const joined = dispatch && new Promise<boolean>((finish) => { session.receiptJoin = { dispatch, finish }; });
+      session.timers.push(setTimeout(() => { if (session.state === "joining") this.screenEnd(session, "viewer_missing"); }, JOIN_MS));
+      const launched = await turn.call("tv_screen", { action: "launch", session: session.id }, "Opening Remy Screens on the TV");
+      if (!launched.ok) {
+        this.screenEnd(session, "launch_failed");
+        return `Couldn't open it on the TV: ${untrusted(turn.node.device, launched.error ?? "unknown error")}`;
+      }
+      if (joined) return await joined ? `Showing ${where}.` : `Couldn't show ${where}.`;
+      return `Opening ${where}.`;
+    } finally {
+      turn?.abort.signal.removeEventListener("abort", cancel);
+      if (session.receiptJoin) this.screenEnd(session, "cancelled");
+    }
+  }
+
   /**
    * The sending device's yes: it gets screen.ask and answers screen.answer from its own key-bound socket, with a tap or a
    * voice yes under its own rules (JARA-116). A no, no answer in ASK_MS, or the sender leaving ends the session.
    */
-  private screenAsk(session: Session, requester: Device): Promise<boolean> {
+  private screenAsk(session: Session, requester: Pick<Device, "kind" | "name">): Promise<boolean> {
     const source = this.socketOf(session.source.conn);
     if (!source || !this.screenSessions.has(session.id)) {
       this.screenEnd(session, "disconnected");
@@ -4083,8 +4098,27 @@ export class Home extends DurableObject<Env> {
     return results.every(Boolean);
   }
 
+  private async screenRequest(ws: WebSocket, message: { id: string; device: string }): Promise<void> {
+    const send = (error: string) => ws.send(JSON.stringify({ type: "error", id: message.id, error }));
+    if (typeof message.id !== "string" || message.id.length > 64) return;
+    if (this.screensMode() === "off") return send("screens_off");
+    const viewer = attached(ws);
+    if (!viewer.node || !viewer.kind || !viewer.keyed || !viewer.share?.view || !(await this.admitted(ws, true))) return send("device_key_required");
+    if (typeof message.device !== "string" || !/^[0-9a-f]{16}$/.test(message.device)) return send("unknown_device");
+    const sources = this.ctx.getWebSockets().filter((other) => {
+      const source = attached(other);
+      return other !== ws && source.node?.startsWith(message.device) && source.keyed && source.share?.send;
+    });
+    const source = sources.length === 1 ? sources[0] : undefined;
+    const kind = source && attached(source).kind;
+    if (!source || (kind !== "mac" && kind !== "windows")) return send("source_offline");
+    const detail = await this.screenShow(ws, { kind: viewer.kind, name: viewer.name ?? KIND[viewer.kind].label },
+      { source: kind, viewer: viewer.kind }, source, ws, undefined);
+    if (this.ctx.getWebSockets().includes(ws)) ws.send(JSON.stringify({ type: "screen.requested", id: message.id, detail }));
+  }
+
   /** A screen message from a node (docs/node-protocol.md, Screens). */
-  private async screen(ws: WebSocket, message: ScreenMessage): Promise<void> {
+  private async screen(ws: WebSocket, message: Exclude<ScreenMessage, { type: "screen.request" }>): Promise<void> {
     const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
     const me = attached(ws);
     const id = "id" in message ? message.id : undefined;
@@ -4100,9 +4134,10 @@ export class Home extends DurableObject<Env> {
       case "screen.devices.get": {
         if (!me.node || me.keyed !== true) return send({ type: "error", id, error: "device_key_required" });
         const pairs = ((await this.ctx.storage.get<Pairings>(SCREEN_PAIRS)) ?? {})[me.node] ?? {};
-        const online = new Set(this.ctx.getWebSockets().map((other) => attached(other).node));
+        const online = new Map(this.ctx.getWebSockets().map((other) => [attached(other).node, attached(other)]));
         const devices = await Promise.all(Object.entries(seen).filter(([node]) => node !== me.node).map(async ([node, device]) => ({
           id: deviceId(node), kind: device.kind, name: device.name, online: online.has(node), paired: Boolean(pairs[node]), key: await directory.deviceKey(node),
+          can_send: online.get(node)?.share?.send === true, can_view: online.get(node)?.share?.view === true || (device.kind === "tv" && !online.has(node)),
         })));
         return send({ type: "screen.devices", id, devices });
       }
