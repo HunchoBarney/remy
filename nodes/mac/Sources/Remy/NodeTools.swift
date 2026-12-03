@@ -923,14 +923,6 @@ final class NodeTools {
         return true
     }
 
-    /// Back in the working window's history (a browser's Back).
-    func goBack() async throws -> NodeResult {
-        guard let window = Self.taskWindow(preferring: workingPID) else { return .failed("There's no window to go back in.") }
-        _ = try await cuaCall("press_key", ["pid": .number(Double(window.pid)), "window_id": .number(Double(window.windowID)),
-                                            "key": .string("["), "modifiers": .array([.string("cmd")]), "session": .string(session)])
-        return NodeResult(text: "Went back.")
-    }
-
     /// The computer tool's key names in cua-driver's vocabulary.
     private static func keyName(_ key: String) -> String {
         switch key.lowercased() {

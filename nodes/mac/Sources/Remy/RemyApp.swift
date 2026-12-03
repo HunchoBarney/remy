@@ -855,8 +855,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
               let command = LaneCommand.match(text, scrolling: tools.scrolling, canRestoreMinimized: restorableWindow != nil, app: appNamed) else { return .retryInLive }
         if case .keepScrolling = command { return .retryInLive }
         let (result, said) = await runLane(command, id: id, text: text, window: beginWindowLane(), shown: false)
-        guard !Task.isCancelled, !paused else { return .retryInLive }
-        if !result.ok, command == .restoreMinimized || result.unsure {
+        guard !Task.isCancelled, !paused else { return command == .back ? .failed(said) : .retryInLive }
+        if !result.ok, command == .restoreMinimized || command == .back || result.unsure {
             home.requested(id: id, text: text)
             home.replied(id: id, text: said, state: "error", onMac: true)
             return .failed(said)
@@ -887,7 +887,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .stopScrolling:
                 tools.stopScrolling()
                 result = NodeResult(text: "Stopped scrolling.")
-            case .back: result = try await tools.goBack()
+            case .back: result = .failed("I couldn't verify the previous view, so I didn't go back.")
             case .sleep: result = NodeResult(text: "Okay, going quiet. Say Hey Remy when you need me.")
             case .media(let key): result = await tools.media(key)
             case .system(let action): result = SystemControls.run(["action": .string(action)]) { _ in .failed("That needs a yes first, so ask Remy for it.") }
@@ -918,7 +918,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             laneTasks[id] = nil
             home.replied(id: id, text: said, state: result.ok ? "done" : "error", onMac: true)
         }
-        if !Task.isCancelled { await tools.endRun() }
+        if !Task.isCancelled, command != .back { await tools.endRun() }
         return (result, said)
     }
 
