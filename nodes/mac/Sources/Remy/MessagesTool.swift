@@ -8,10 +8,7 @@ import os
 /// person says group. No name ("text him") means the chat open in Messages.
 /// A text to a person goes through Messages' own AppleScript, straight to
 /// their one-on-one chat, found by the phone number or email Contacts has
-/// for them; nothing on screen moves. When Messages can't be scripted (no
-/// Automation permission, or its dictionary refuses the chat), the text goes
-/// through the window instead: the chat is opened in the background, the
-/// text set in its field, and Return pressed. When more than one person or
+/// for them; nothing on screen moves. Screen-driven sending is disabled. When more than one person or
 /// chat fits, or only a group does, it answers with a short question
 /// instead of guessing. Reading the chat database would need Full Disk
 /// Access, so reads use the window.
@@ -27,7 +24,6 @@ enum MessagesTool {
     static var asksForAutomation = true
 
     private struct Row { let element: AXUIElement; let title: String; let group: Bool }
-    private enum Found { case chat(title: String, group: Bool, new: Bool), ask(String) }
     enum Recipient { case person(name: String, names: [String], handles: [String]), ask(String) }
     /// Texts the script route couldn't send, by handles and words, and when. The window asked about them instead, so
     /// his yes to that question replays the send straight to the window, not back into the script's question.
@@ -41,8 +37,7 @@ enum MessagesTool {
     /// `live` is false once the request was stopped or ended: nothing is sent or typed after that.
     static func run(_ tool: String, _ args: [String: JSONValue], confirm: (_ question: String, _ send: String) -> NodeResult?,
                     live: () -> Bool = { true },
-                    script: (String, [String]) async -> AppIntegrations.ScriptOutcome,
-                    pressReturn: (Int32, Int) async throws -> Void) async -> NodeResult {
+                    script: (String, [String]) async -> AppIntegrations.ScriptOutcome) async -> NodeResult {
         let started = ContinuousClock.now
         var phases: [String] = []
         var since = started
@@ -54,7 +49,8 @@ enum MessagesTool {
         let asked = args["chat"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let text = args["text"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if tool == "messages_send", text.isEmpty { return .failed("What should the message say?") }
-        if tool == "messages_send", !asked.isEmpty, args["group"]?.bool != true {
+        if tool == "messages_send" {
+            guard !asked.isEmpty, args["group"]?.bool != true else { return .failed(MacCuaReleaseCut.refusal) }
             let shown = runningWindow()
             let onScreen = shown.flatMap(openChat)
             let recent = shown.map { rows(in: $0).filter { !$0.group }.map(\.title) } ?? []
@@ -65,67 +61,30 @@ enum MessagesTool {
             if case .person = found {} else { scriptable.cancel() }
             let done = await scripted(text, to: found, scriptable: { await scriptable.value }, live: live, confirm: confirm, script: script)
             mark("automation")
-            if let done { return done }
+            return done ?? .failed(MacCuaReleaseCut.refusal)
         }
-        guard let (pid, window) = await messagesWindow() else { return .failed("Messages didn't open a window.") }
-        mark("open")
-        let onScreen = openChat(window)
-        guard let chat = asked.isEmpty ? onScreen : asked else {
-            return .failed("Which chat? Say the person's name, or open their chat in Messages.")
+        guard let window = runningWindow(), let title = openChat(window) else {
+            return .failed("Open the Messages chat you want me to read.")
         }
-        let wantsGroup = args["group"]?.bool == true || (asked.isEmpty && isGroup(chat))
-        if tool == "messages_send", !wantsGroup, asked.isEmpty {
-            let found = await recipient(chat, onScreen: onScreen, recent: rows(in: window).filter { !$0.group }.map(\.title))
-            mark("contacts")
-            if let done = await scripted(text, to: found, scriptable: mayScript, live: live, confirm: confirm, script: script) { return done }
+        guard asked.isEmpty || same(title, asked) else {
+            return .failed("I can only read the chat that's open. Open the chat you want me to read.")
         }
-        let title: String, group: Bool, new: Bool
-        switch await find(chat, group: wantsGroup, in: window) {
-        case .ask(let question): return .failed(question)
-        case .chat(let t, let g, let n): (title, group, new) = (t, g, n)
+        let group = isGroup(title)
+        guard args["group"]?.bool != true || group else {
+            return .failed("Open the group chat you want me to read.")
         }
         let person = group ? false : await isPerson(title)
+        guard openChat(window) == title else { return .failed("The open chat changed, so I didn't read it.") }
         let who = group ? "the group \(title)" : person ? title : "the chat “\(title)”"
-        if tool == "messages_read" {
-            if new { return NodeResult(text: "There are no messages with \(who) yet.") }
-            let count = min(max(args["count"]?.integer ?? 8, 1), 30)
-            let messages = transcript(window)
-            guard !messages.isEmpty else { return NodeResult(text: "The chat with \(who) has no messages I can read.") }
-            return NodeResult(text: "Last messages with \(who)\(person ? " (one-on-one)" : ""), oldest first: " + messages.suffix(count).joined(separator: "; ") + ".")
-        }
-        guard let field = first(in: window, where: { identifier($0) == "messageBodyField" }) else {
-            return .failed("I can't find the message field in the chat with \(who).")
-        }
-        let draft = string(field, kAXValueAttribute) ?? ""
-        guard draft.isEmpty else { return .failed("There's already unsent text in the chat with \(who), so I left it alone.") }
-        let question = new ? "Start a new chat with \(title) and send “\(text)”?"
-            : person ? "Send “\(text)” to \(title), one-on-one, in Messages?" : "Send “\(text)” to \(who) in Messages?"
-        if let stop = confirm(question, "window|\(title)|\(group)|\(new)|\(text)") { return stop }
-        guard live() else { return .failed("This request was stopped, so nothing was sent.") }
-        AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, text as CFTypeRef)
-        guard string(field, kAXValueAttribute) == text else {
-            AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, "" as CFTypeRef)
-            return .failed("Messages didn't take the text, so nothing was sent.")
-        }
-        guard let windowID = windowNumber(pid: pid, window: window) else { return .failed("I can't find the Messages window to send from.") }
-        guard live() else {
-            AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, "" as CFTypeRef)
-            return .failed("This request was stopped, so nothing was sent.")
-        }
-        do { try await pressReturn(pid, windowID) } catch { return .failed("Messages didn't take the Return key: \(error.localizedDescription)") }
-        for _ in 0..<20 {
-            try? await Task.sleep(for: .milliseconds(150))
-            if (string(field, kAXValueAttribute) ?? "").isEmpty, transcript(window).suffix(3).contains(where: { $0.contains(text) }) {
-                return NodeResult(text: "Sent “\(text)” to \(who).")
-            }
-        }
-        return .failed("I pressed Return but can't see “\(text)” in the chat with \(who); check Messages.")
+        let count = min(max(args["count"]?.integer ?? 8, 1), 30)
+        let messages = transcript(window)
+        guard !messages.isEmpty else { return NodeResult(text: "The chat with \(who) has no messages I can read.") }
+        return NodeResult(text: "Last messages with \(who)\(person ? " (one-on-one)" : ""), oldest first: " + messages.suffix(count).joined(separator: "; ") + ".")
     }
 
     // MARK: the scripting route
 
-    /// A text to the person Contacts found, through Messages' AppleScript: nil leaves it to the window (no person, or
-    /// Messages can't be scripted or refused the send). His yes releases these words to this contact's own numbers and
+    /// A text to the person Contacts found, through Messages' AppleScript: nil means the route cannot send. His yes releases these words to this contact's own numbers and
     /// emails, and the Mac picks which one (their existing one-on-one chat, else their first handle), so a chat list that
     /// fills in between the question and his yes keeps one question. Approval never carries from this route to the
     /// window: if the script can't send, the window asks again for the chat it finds.
@@ -276,96 +235,6 @@ enum MessagesTool {
 
     // MARK: finding the chat in the window
 
-    /// In order: a phone number or email, the chat on screen, a chat with
-    /// exactly that name in the list or the search, the contact with that
-    /// name or nickname (opening or starting their one-on-one), then a chat
-    /// with a close name.
-    private static func find(_ chat: String, group wantsGroup: Bool, in window: AXUIElement) async -> Found {
-        if isHandle(chat) {
-            let handle = chat.replacingOccurrences(of: " ", with: "")
-            let found = await open(handle: handle, as: [chat], in: window)
-            guard case .ask = found, let title = openChat(window), !isGroup(title),
-                  await ContactsLookup.names(reaching: handle).contains(where: { same(title, $0) }) else { return found }
-            return .chat(title: title, group: false, new: transcript(window).isEmpty)
-        }
-        if let title = openChat(window), same(title, chat), wantsGroup || !isGroup(title) {
-            return .chat(title: title, group: wantsGroup, new: transcript(window).isEmpty)
-        }
-        var rows = rows(in: window)
-        if let found = await pick(chat, group: wantsGroup, loosely: false, from: rows, in: window) { return found }
-        let search = first(in: window, where: { string($0, kAXSubroleAttribute) == "AXSearchField" })
-        defer { if let search { AXUIElementSetAttributeValue(search, kAXValueAttribute as CFString, "" as CFTypeRef) } }
-        if let search {
-            AXUIElementSetAttributeValue(search, kAXValueAttribute as CFString, chat as CFTypeRef)
-            let before = rows.map(\.title)
-            for _ in 0..<8 {
-                try? await Task.sleep(for: .milliseconds(200))
-                rows = self.rows(in: window)
-                if rows.map(\.title) != before { break }
-            }
-            if let found = await pick(chat, group: wantsGroup, loosely: false, from: rows, in: window) { return found }
-        }
-        if !wantsGroup {
-            let people = await ContactsLookup.people(named: chat, recent: rows.filter { !$0.group }.map(\.title), reachable: textable) ?? []
-            if people.count > 1 { return .ask("Which one: \(ContactsLookup.choices(people.map(\.display)))?") }
-            if let person = people.first {
-                return await open(handle: (person.phones + person.emails)[0], as: person.names, in: window)
-            }
-        }
-        if let found = await pick(chat, group: wantsGroup, loosely: true, from: rows, in: window) { return found }
-        if wantsGroup { return .ask("I can't find a group chat called \(chat).") }
-        if let group = rows.first(where: { $0.group && contains($0.title, chat) }) {
-            return .ask("I can't find a one-on-one chat with \(chat), only the group \(group.title). Message the group, or someone else?")
-        }
-        return .ask("Nobody in Contacts or Messages sounds like \(chat).")
-    }
-
-    /// Exactly one fitting chat opens; several ask which; none returns nil.
-    /// Loosely takes close names, and for a group one of its members.
-    private static func pick(_ chat: String, group wantsGroup: Bool, loosely: Bool, from rows: [Row], in window: AXUIElement) async -> Found? {
-        let kind = rows.filter { $0.group == wantsGroup || (wantsGroup && same($0.title, chat)) }
-        let fits = loosely ? kind.filter { close($0.title, chat) || (wantsGroup && contains($0.title, chat)) }
-            : kind.filter { same($0.title, chat) }
-        let titles = Array(Set(fits.map(\.title)))
-        if titles.count > 1 { return .ask("Which \(wantsGroup ? "group" : "one"): \(ContactsLookup.choices(titles))?") }
-        guard let row = fits.first else { return nil }
-        // A Messages that has just launched can drop the first press or take
-        // seconds to show the chat, so the press repeats while it waits.
-        for attempt in 0..<50 {
-            if attempt % 15 == 0 { AXUIElementPerformAction(row.element, kAXPressAction as CFString) }
-            if let title = openChat(window), same(title, row.title) { return .chat(title: title, group: row.group, new: false) }
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        return .ask("I pressed the chat with \(row.title), but Messages didn't open it.")
-    }
-
-    /// Opens a one-on-one chat by phone number or email, in the background;
-    /// it counts only when the window switches to a chat with one of the names.
-    private static func open(handle: String, as names: [String], in window: AXUIElement) async -> Found {
-        guard let url = URL(string: "imessage:" + (handle.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? handle)),
-              let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { return .ask("Messages can't open \(handle).") }
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = false
-        _ = try? await NSWorkspace.shared.open([url], withApplicationAt: app, configuration: configuration)
-        for _ in 0..<40 {
-            try? await Task.sleep(for: .milliseconds(100))
-            if let title = openChat(window), !isGroup(title), (names + [handle]).contains(where: { same(title, $0) }) {
-                var empty = transcript(window).isEmpty
-                for _ in 0..<5 where empty {
-                    try? await Task.sleep(for: .milliseconds(120))
-                    empty = transcript(window).isEmpty
-                }
-                return .chat(title: title, group: false, new: empty)
-            }
-        }
-        return .ask("Messages didn't open a chat with \(names.first ?? handle).")
-    }
-
-    // MARK: names
-
-    /// The sidebar's rows (in ConversationList since macOS 26.2). A row's
-    /// description is "title, preview, time"; a group without a name
-    /// lists its people as "A,  B & C", with two spaces after each comma.
     private static func rows(in window: AXUIElement) -> [Row] {
         guard let sidebar = first(in: window, where: { identifier($0) == "ConversationList" })
                 ?? first(in: window, where: { identifier($0) == "CKConversationListCollectionView" }) else { return [] }
@@ -387,31 +256,6 @@ enum MessagesTool {
     }
 
     private static func close(_ title: String, _ chat: String) -> Bool { ContactsLookup.closeName(title, chat) }
-
-    /// A group's member list contains the person's whole name.
-    private static func contains(_ title: String, _ chat: String) -> Bool {
-        title.replacingOccurrences(of: " & ", with: ", ").components(separatedBy: ",")
-            .contains { ContactsLookup.sameName($0, chat) || ContactsLookup.closeName($0, chat) }
-    }
-
-    // MARK: the window
-
-    /// Messages' window, opening Messages in the background if it isn't running.
-    private static func messagesWindow() async -> (Int32, AXUIElement)? {
-        if NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty || windows().isEmpty {
-            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { return nil }
-            let configuration = NSWorkspace.OpenConfiguration()
-            configuration.activates = false
-            _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
-        }
-        for _ in 0..<30 {
-            if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first, let window = windows().first {
-                return (app.processIdentifier, window)
-            }
-            try? await Task.sleep(for: .milliseconds(150))
-        }
-        return nil
-    }
 
     /// Messages' window when Messages already runs; nil rather than starting it.
     private static func runningWindow() -> AXUIElement? { windows().first }
@@ -438,20 +282,6 @@ enum MessagesTool {
             return elements(item, kAXChildrenAttribute).compactMap { string($0, kAXDescriptionAttribute) }.first { !$0.isEmpty }
         }
     }
-
-    private static func windowNumber(pid: Int32, window: AXUIElement) -> Int? {
-        var position = CGPoint.zero
-        if let value = attribute(window, kAXPositionAttribute) { AXValueGetValue(value as! AXValue, .cgPoint, &position) }
-        let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[CFString: Any]] ?? []
-        let mine = windows.filter { ($0[kCGWindowOwnerPID] as? Int32) == pid && ($0[kCGWindowLayer] as? Int) == 0 }
-        let placed = mine.first { window in
-            guard let bounds = window[kCGWindowBounds] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
-            return abs(frame.minX - position.x) < 2 && abs(frame.minY - position.y) < 2
-        }
-        return (placed ?? mine.first)?[kCGWindowNumber] as? Int
-    }
-
-    // MARK: accessibility reads
 
     private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
