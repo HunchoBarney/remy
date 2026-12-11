@@ -3,7 +3,7 @@ import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
 import { type ActivityItem, type AppAction, type AppStatus, appRead, connectorRemoval, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
-import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
+import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, googleEventId, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
@@ -40,7 +40,7 @@ import { type Admit, caps, type CallRefusal, INGEST_CENTS_PER_CHAR, landed, type
 import { isPlan, LIGHT_MODEL, NOTICE_PERCENT, type Plan, SPOKEN_ALERTS_PER_DAY, TASK_STEPS } from "./plans.ts";
 import { itemText, type Memory, mentionsForgotten, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
-import { REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
+import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { messagingNote } from "./tools/messages.ts";
 import { masked } from "./tools/phone.ts";
 import { tvAllowed } from "./tools/tv.ts";
@@ -207,7 +207,7 @@ type Inbound =
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
   | { type: "tasks.get"; id: string }
   | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true }
-  | { type: "tasks.create" | "tasks.update"; id: string; task: Record<string, unknown> }
+  | { type: "tasks.create" | "tasks.update"; id: string; task: Record<string, unknown>; dedupe?: boolean }
   | { type: "tasks.complete"; id: string; task: Record<string, unknown>; done: boolean }
   | { type: "suggestions.get"; id: string; shape?: number }
   | { type: "suggestion.act"; id: string; suggestion?: string; rule?: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number; mail_action?: unknown }
@@ -3027,6 +3027,7 @@ export class Home extends DurableObject<Env> {
         const { apps, run, google } = await this.cloudReads(home);
         const item = message.type === "calendar.create"
           ? await this.calendar.create(apps, run, message.event, timeZone, message.dedupe === true, google) : await this.calendar.update(apps, run, message.event, timeZone, google);
+        if (message.type === "calendar.create" && message.dedupe === true && !item.existing && this.undos.peek(item.id)) this.undos.card(item.id, madeEvent(message.event));
         send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)), ...(message.type === "calendar.create" ? { made: { activity: item.id, ...(item.existing ? { existing: true } : {}), verified: item.verified === true, undo: this.undos.peek(item.id) !== undefined } } : {}) });
         return send({ type: "activity", item });
       }
@@ -3059,34 +3060,44 @@ export class Home extends DurableObject<Env> {
         const { apps, run } = await this.cloud(home);
         const item = message.type === "tasks.complete" ? await this.tasks.complete(apps, run, message.task, message.done !== false, timeZone)
           : message.type === "tasks.create" ? await this.tasks.create(apps, run, message.task, timeZone) : await this.tasks.update(apps, run, message.task, timeZone);
+        if (message.type === "tasks.create" && message.dedupe === true && this.undos.peek(item.id)) this.undos.card(item.id, madeTask(message.task));
         send({ type: "tasks", id: message.id, ...(await this.tasksNow(home, timeZone)), ...(message.type === "tasks.create" ? { made: { activity: item.id, verified: item.verified === true, undo: this.undos.peek(item.id) !== undefined } } : {}) });
         return send({ type: "activity", item });
       }
       case "activity.undo": {
         const ids = Array.isArray(message.activities) ? message.activities.map(String).slice(0, 20) : [];
         const apps = await this.apps(home);
+        let google: GoogleCalendarRoute | undefined | null = null;
         const what = new Set<"calendar" | "tasks">();
         const undone: string[] = [];
         const failed: string[] = [];
         for (const activity of ids) {
-          const action = this.undos.take(activity);
-          if (!action) { failed.push(activity); continue; }
+          const kept = this.undos.takeCard(activity);
+          const action = kept?.action;
+          if (!kept || !action) { failed.push(activity); continue; }
+          const put = () => { this.undos.keep(activity, action); this.undos.card(activity, kept.made, kept.at); };
           const googleUndo = action.tool === REMY_DELETE_GOOGLE_EVENT;
-          const allowed = action.tool === REMY_DELETE_EVENT || action.tool === REMY_DELETE_TASK || action.tool === REMY_BULK_UNDO || (googleUndo && action.account?.app === "googlecalendar");
-          const result = !allowed ? { ok: false, unsure: false }
-            : action.tool === REMY_DELETE_EVENT ? { ok: this.calendar.deleteOwn(String(action.arguments.id)), unsure: false }
+          if (googleUndo && google === null) google = (await this.cloudReads(home).catch(() => undefined))?.google;
+          const fresh = action.tool === REMY_DELETE_TASK ? this.tasks.unchanged(String(action.arguments.id), kept.made)
+            : action.tool === REMY_DELETE_EVENT || googleUndo ? await this.calendar.unchanged(action, kept.made, timeZone, google ?? undefined) : false;
+          if (fresh !== true) {
+            console.log(JSON.stringify({ event: "activity_undo", ok: false, changed: fresh === false }));
+            if (fresh === undefined) put();
+            failed.push(activity);
+            continue;
+          }
+          const result = action.tool === REMY_DELETE_EVENT ? { ok: this.calendar.deleteOwn(String(action.arguments.id)), unsure: false }
             : action.tool === REMY_DELETE_TASK ? { ok: this.tasks.deleteOwn(String(action.arguments.id)), unsure: false }
-            : action.tool === REMY_BULK_UNDO ? await settle(this.local(action, { home })!)
             : apps ? await settle(apps.run({ ...action, tool: "GOOGLECALENDAR_DELETE_EVENT" })).then((ran) => (ran.data as { successful?: unknown } | undefined)?.successful === false ? { ...ran, ok: false } : ran)
             : { ok: false, unsure: false };
           console.log(JSON.stringify({ event: "activity_undo", ok: result.ok, ...(result.unsure ? { unsure: true } : {}) }));
           if (!result.ok) {
             failed.push(activity);
-            if (allowed && !result.unsure) this.undos.keep(activity, action);
+            if (!result.unsure) put();
             continue;
           }
           undone.push(activity);
-          if (action.tool !== REMY_BULK_UNDO) what.add(action.tool === REMY_DELETE_TASK ? "tasks" : "calendar");
+          what.add(action.tool === REMY_DELETE_TASK ? "tasks" : "calendar");
           if (googleUndo) this.calendar.invalidate("googlecalendar");
         }
         if (what.size) await this.changed(ws, home, timeZone, undefined, [...what]);

@@ -798,7 +798,7 @@ test("a card's yes adds to Remy's calendar once, and its Undo takes back exactly
   const again = sent.find((reply) => reply.id === "k2");
   assert.deepEqual([again.made.existing, again.made.undo], [true, false]);
   assert.equal(again.events.filter((one: { title: string }) => one.title === event.title).length, 1);
-  await say({ type: "tasks.create", id: "k3", task: { list: "remy", title: "Check in for AC 563 to SFO", due: FRIDAY - DAY } });
+  await say({ type: "tasks.create", id: "k3", task: { list: "remy", title: "Check in for AC 563 to SFO", due: FRIDAY - DAY }, dedupe: true });
   const task = sent.find((reply) => reply.id === "k3").made;
   assert.equal(task.undo, true);
   await say({ type: "activity.undo", id: "k4", activities: [first.activity, task.activity, again.made.activity] });
@@ -809,3 +809,28 @@ test("a card's yes adds to Remy's calendar once, and its Undo takes back exactly
   await say({ type: "activity.undo", id: "k5", activities: [first.activity] });
   assert.deepEqual(sent.find((reply) => reply.id === "k5").failed, [first.activity]);
 });
+
+test("a card's Undo refuses what no card added, what was changed since, and anything after a day", async () => {
+  const { sent, say } = home();
+  const event = { calendar: "remy", title: "Pick up Hertz car", start: FRIDAY, end: FRIDAY + HOUR };
+  await say({ type: "calendar.get", id: "u0", from: NOW, to: NOW + 7 * DAY });
+  await say({ type: "calendar.create", id: "u1", event, dedupe: true });
+  const card = sent.find((reply) => reply.id === "u1");
+  await say({ type: "tasks.create", id: "u2", task: { list: "remy", title: "Pack for San Francisco" } });
+  const plain = sent.find((reply) => reply.id === "u2").made;
+  const made = card.events.find((one: { title: string }) => one.title === event.title);
+  await say({ type: "calendar.update", id: "u3", event: { ...made, start: FRIDAY + HOUR, end: FRIDAY + 2 * HOUR } });
+  await say({ type: "activity.undo", id: "u4", activities: [card.made.activity, plain.activity] });
+  const undone = sent.find((reply) => reply.id === "u4");
+  assert.deepEqual([undone.undone, undone.failed], [[], [card.made.activity, plain.activity]]);
+  const calendar = sent.filter((reply) => reply.type === "calendar").at(-1);
+  assert.equal(calendar.events.filter((one: { title: string }) => one.title === event.title).length, 1);
+
+  let now = NOW;
+  const undos = new Undos(memorySql(), () => now);
+  undos.keep("a1", { tool: REMY_DELETE_EVENT, arguments: { id: "remy:1" } });
+  undos.card("a1", { title: "Flight", start: FRIDAY, end: FRIDAY + HOUR });
+  now += DAY + 1;
+  assert.equal(undos.takeCard("a1"), undefined);
+});
+

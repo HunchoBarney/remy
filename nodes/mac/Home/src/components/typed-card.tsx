@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react"
+import { useRef, useState, type ReactNode } from "react"
 import { toast } from "sonner"
 import { BadgeCheck, BedDouble, CalendarCheck, CalendarClock, Car, CircleAlert, Mail, Plane, Receipt, RefreshCw, Ticket, Undo2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -6,7 +6,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { CardType, Suggestion, TypedCard } from "@/bridge/types"
-import { afterUndo, applyCard, loadApplied, saveApplied, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
+import { afterUndo, applyCard, destinations, loadApplied, saveApplied, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { appName } from "./evidence"
@@ -57,19 +57,25 @@ function Facts({ card }: { card: TypedCard }) {
 /** A typed card in From Remy: the facts for its kind, a preselected checklist, and one yes that adds the checked items, with Undo for a day. */
 export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: TypedCard; feedback: ReactNode }) {
   const client = useClient()
-  const { calendar, tasks } = useRemyState()
+  const { calendar, tasks, settings } = useRemyState()
+  const account = settings?.account?.home
+  const current = useRef(account)
+  current.current = account
   const [chosen, setChosen] = useState(() => new Set(card.steps.filter((step) => step.checked).map((step) => step.id)))
   const [applied, setApplied] = useState<Applied | undefined>(() => loadApplied()[s.id])
   const [busy, setBusy] = useState<"adding" | "undoing">()
   const { label, Icon } = TYPES[card.type]
   const app = s.source?.[0]?.app ?? "gmail"
   const count = card.steps.filter((step) => chosen.has(step.id)).length
-  const canUndo = applied && Date.now() - applied.at < UNDO_MS && applied.steps.some((step) => step.made.some((m) => m.undo))
+  const places = destinations(card, chosen, { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [] })
+  const canUndo = applied && Date.now() - applied.at < UNDO_MS && (applied.account === undefined || applied.account === account) && applied.steps.some((step) => step.made.some((m) => m.undo))
   const toggle = (id: string, on: boolean) => setChosen((was) => { const next = new Set(was); if (on) next.add(id); else next.delete(id); return next })
   const add = async () => {
     if (busy || !count) return
     setBusy("adding")
-    const done = await applyCard(client, s.id, card, chosen, { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [], tasks: tasks?.tasks ?? [] })
+    const given = current.current
+    const done = await applyCard(client, s.id, card, chosen, { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [], tasks: tasks?.tasks ?? [] }, Date.now(),
+      { account: given, alive: () => current.current === given, progress: saveApplied })
     setBusy(undefined)
     setApplied(done)
     saveApplied(done)
@@ -79,7 +85,7 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
   const undo = async (what = applied) => {
     if (!what || busy) return
     setBusy("undoing")
-    const { undone, failed, removed } = await undoCard(client, what)
+    const { undone, failed, removed } = await undoCard(client, what, Date.now(), account)
     setBusy(undefined)
     const next = afterUndo(what, removed)
     if (failed) toast.error(plural(failed, "item") + " couldn't be removed", { description: "Remove it from Calendar or Reminders." })
@@ -137,7 +143,7 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
                 <Button size="xs" variant="pill" className="rounded-full px-3" disabled={!count || Boolean(busy)} onClick={() => void add()}>
                   {busy === "adding" && <Spinner />}{busy === "adding" ? "Adding…" : count ? "Add " + plural(count, "item") : "Nothing checked"}
                 </Button>
-                <span className="text-meta text-faint">Undo for 24 hours</span>
+                <span className="min-w-0 text-meta text-faint wrap-anywhere">{[places.length ? "To " + places.join(" and ") : "", "Undo for 24 hours"].filter(Boolean).join(" · ")}</span>
               </>
             )}
           </div>

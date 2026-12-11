@@ -8,7 +8,10 @@ const KEY = "remy.cards.applied"
 /** One item a card's yes made: which half made it and its activity id, so Undo removes exactly that. */
 export interface MadeItem { part: "mac" | "brain"; kind: "event" | "task"; id: string; title: string; existing?: boolean; verified?: boolean; undo: boolean; removed?: boolean }
 export interface AppliedStep { step: string; label: string; made: MadeItem[]; error?: string }
-export interface Applied { suggestion: string; at: number; steps: AppliedStep[] }
+export interface Applied { suggestion: string; at: number; steps: AppliedStep[]; account?: string }
+
+/** What a yes is bound to: the Home it was given in, checked before every write, and where each step's progress is kept as it lands. */
+export interface ApplyScope { account?: string; alive?: () => boolean; progress?: (applied: Applied) => void }
 
 export type CardClient = Pick<RemyClient, "cardWrite">
 
@@ -37,22 +40,35 @@ export function sameTask(tasks: Task[], title: string, due?: number): Task | und
 const madeFrom = (response: Inbound | undefined): CardMade | undefined =>
   response && (response.type === "ok" || response.type === "calendar" || response.type === "tasks") ? response.made : undefined
 
-/** Runs the checked steps in order. Each add is checked by its answer; one failing step doesn't stop the rest. */
+/**
+ * Runs the checked steps in order. Each add is checked by its answer; one failing step doesn't stop the rest.
+ * The yes holds only for the Home it was given in: once that account changes, nothing more is written.
+ */
 export async function applyCard(client: CardClient, suggestion: string, card: TypedCard, chosen: Set<string>,
-  where: { calendars: CalendarSource[]; lists: TaskList[]; tasks: Task[] }, now = Date.now()): Promise<Applied> {
+  where: { calendars: CalendarSource[]; lists: TaskList[]; tasks: Task[] }, now = Date.now(), scope: ApplyScope = {}): Promise<Applied> {
   const calendar = pickCalendar(where.calendars)
   const list = pickList(where.lists)
   const steps: AppliedStep[] = []
+  const applied: Applied = { suggestion, at: now, steps, ...(scope.account ? { account: scope.account } : {}) }
+  const gone = (done: AppliedStep) => {
+    if (!scope.alive || scope.alive()) return false
+    done.error = "Stopped: your Remy account changed."
+    return true
+  }
   for (const step of card.steps.filter((one) => chosen.has(one.id))) {
+    if (steps.some((one) => one.error === "Stopped: your Remy account changed.")) break
     const done: AppliedStep = { step: step.id, label: step.label, made: [] }
     steps.push(done)
+    scope.progress?.(applied)
     if (step.kind === "event") {
       if (!calendar) { done.error = "No calendar Remy can add to."; continue }
       for (const event of step.events ?? []) {
+        if (gone(done)) break
         const response = await client.cardWrite({ type: "calendar.create", event: { ...event, calendar: calendar.id }, dedupe: true })
         const made = madeFrom(response)
         if (!made) { done.error = response?.type === "error" ? response.error : "Calendar didn't confirm it."; break }
         done.made.push(item(calendar.id, "event", event.title, made))
+        scope.progress?.(applied)
       }
       continue
     }
@@ -61,13 +77,23 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
     const there = sameTask(where.tasks, task.title, task.due)
     if (there) { done.made.push({ part: there.id.startsWith("mac:") ? "mac" : "brain", kind: "task", id: there.id, title: task.title, existing: true, verified: true, undo: false }); continue }
     if (!list) { done.error = "No reminders list Remy can add to."; continue }
+    if (gone(done)) break
     const response = await client.cardWrite({ type: "tasks.create", task: { list: list.id, title: task.title, ...(task.due !== undefined ? { due: task.due } : {}),
       ...(task.due_all_day ? { due_all_day: true } : {}), ...(task.notes ? { notes: task.notes } : {}), ...(task.due !== undefined && !task.due_all_day ? { alert: true } : {}) }, dedupe: true })
     const made = madeFrom(response)
     if (!made) { done.error = response?.type === "error" ? response.error : "Reminders didn't confirm it."; continue }
     done.made.push(item(list.id, "task", task.title, made))
+    scope.progress?.(applied)
   }
-  return { suggestion, at: now, steps }
+  return applied
+}
+
+/** Where a yes would put this card's items, named on the card before the tap. */
+export function destinations(card: TypedCard, chosen: Set<string>, where: { calendars: CalendarSource[]; lists: TaskList[] }): string[] {
+  const steps = card.steps.filter((one) => chosen.has(one.id))
+  const calendar = steps.some((one) => one.kind === "event") ? pickCalendar(where.calendars) : undefined
+  const list = steps.some((one) => one.kind === "task") ? pickList(where.lists) : undefined
+  return [calendar && calendar.name + " calendar", list && list.name + " list"].filter((one): one is string => Boolean(one))
 }
 
 function item(target: string, kind: "event" | "task", title: string, made: CardMade): MadeItem {
@@ -77,8 +103,8 @@ function item(target: string, kind: "event" | "task", title: string, made: CardM
 }
 
 /** Takes back what a card's yes added, and nothing it found already there; within the day only. */
-export async function undoCard(client: CardClient, applied: Applied, now = Date.now()): Promise<{ undone: number; failed: number; removed: string[] }> {
-  if (now - applied.at >= UNDO_MS) return { undone: 0, failed: 0, removed: [] }
+export async function undoCard(client: CardClient, applied: Applied, now = Date.now(), account?: string): Promise<{ undone: number; failed: number; removed: string[] }> {
+  if (now - applied.at >= UNDO_MS || (applied.account !== undefined && applied.account !== account)) return { undone: 0, failed: 0, removed: [] }
   const items = applied.steps.flatMap((step) => step.made).filter((one) => one.undo)
   let failed = 0
   const removed: string[] = []

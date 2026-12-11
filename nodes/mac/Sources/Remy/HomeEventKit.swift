@@ -217,8 +217,25 @@ final class HomeEventKit {
         return "Added “\(reminder.title ?? "the task")” to \(list.title)"
     }
 
-    /// Adds a reminder and reads it back by its id.
-    func addTaskMade(_ fields: [String: Any]) throws -> Made {
+    /// The open reminders, for a card's add to find one already there.
+    func openReminders() async -> [[String: Any]] {
+        guard remindersAllowed, let store = allowedStore() else { return [] }
+        return await fetch(store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil), in: store)
+    }
+
+    /// Adds a reminder unless an open one with the same title and due minute
+    /// is already among `open`; the new one is read back by its id.
+    func addTaskMade(_ fields: [String: Any], open: [[String: Any]]) throws -> Made {
+        let title = ((fields["title"] as? String) ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+        let due = fields["due"] as? Double
+        if let same = open.first(where: { item in
+            guard ((item["title"] as? String) ?? "").trimmingCharacters(in: .whitespaces).lowercased() == title else { return false }
+            guard let due else { return item["due"] == nil }
+            guard let at = item["due"] as? Int else { return false }
+            return abs(Double(at) - due) < 60_000
+        }), let id = same["id"] as? String {
+            return Made(text: "“\((same["title"] as? String) ?? "The task")” is already in Reminders", id: id, existing: true, verified: true)
+        }
         let text = try addTask(fields)
         guard let saved = lastReminder else { return Made(text: text, id: "", existing: false, verified: false) }
         let found = allowedStore()?.calendarItem(withIdentifier: saved.calendarItemIdentifier) as? EKReminder
@@ -226,6 +243,20 @@ final class HomeEventKit {
     }
 
     private var lastReminder: EKReminder?
+
+    /// What an item Remy added holds now, so Undo can tell it was changed
+    /// since and leave it alone; nil once it's gone.
+    func fingerprint(kind: String, item: String) -> String? {
+        guard let store = allowedStore() else { return nil }
+        if kind == "event" {
+            guard let event = occurrence(item, in: store) else { return nil }
+            return [event.title ?? "", String(ms(event.startDate)), String(ms(event.endDate)), String(event.isAllDay), event.location ?? "",
+                    event.notes ?? "", event.calendar.calendarIdentifier].joined(separator: "\u{1F}")
+        }
+        guard let reminder = store.calendarItem(withIdentifier: String(item.dropFirst(Self.prefix.count))) as? EKReminder else { return nil }
+        let due = reminder.dueDateComponents.flatMap { Calendar.current.date(from: $0) }.map { String(ms($0)) } ?? ""
+        return [reminder.title ?? "", due, reminder.notes ?? "", String(reminder.isCompleted), reminder.calendar.calendarIdentifier].joined(separator: "\u{1F}")
+    }
 
     /// Removes a reminder Remy added, for a card's Undo.
     func deleteTask(_ id: String) throws -> String {

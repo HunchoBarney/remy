@@ -214,6 +214,12 @@ export const TASK_APPS: Record<string, {
 };
 
 /** The task the window or the voice tool sent, checked; a refusal says what's missing. A null due clears it; notes given as "" clear them. */
+/** A to-do a card adds, as Remy's list keeps it, for its Undo's unchanged check. */
+export function madeTask(task: unknown): { title: string; due: number | null; notes: string | null } {
+  const made = checked(task);
+  return { title: made.title, due: made.due ?? null, notes: made.notes || null };
+}
+
 function checked(task: unknown): Omit<Task, "due"> & Change {
   const given = (task && typeof task === "object" ? task : {}) as Record<string, unknown>;
   const title = text(given.title, 300);
@@ -313,6 +319,13 @@ export class Tasks {
     this.cache.drop(`tasks:${app}:tasks:`);
     console.log(JSON.stringify({ event: "task_write", app, op: "create" }));
     return activity({ app, text: said, undoable: false, ...receipt(app, written.url) });
+  }
+
+  /** Whether one of Remy's own tasks is still open and exactly as a card added it. */
+  unchanged(id: string, made: { title: string; due?: number | null; notes?: string | null }): boolean {
+    const row = this.sql.exec("SELECT title, due, notes, done_at FROM remy_tasks WHERE id = ?", id).toArray()[0];
+    return Boolean(row) && row.done_at === null && String(row.title) === made.title && (row.due === null ? null : Number(row.due)) === (made.due ?? null)
+      && (row.notes ?? null) === (made.notes || null);
   }
 
   /** Deletes one of Remy's own tasks; false if it had gone. */

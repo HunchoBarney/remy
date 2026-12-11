@@ -31,6 +31,12 @@ export class Refusal extends Error {
 /** A change that needs the person's yes first: the question, the app's name, the action a yes runs, and its receipt. */
 export interface Ask { prompt: string; app: string; kind?: "other"; action: AppAction; receipt: Omit<ActivityItem, "id" | "at"> }
 
+/** How long a card's Undo can take back what its yes added. */
+export const CARD_UNDO_MS = 24 * 60 * 60 * 1000;
+
+/** What a card added, as it was made: Undo refuses once any of it has changed. */
+export interface CardMadeItem { title: string; start?: number; end?: number; due?: number | null; place?: string | null; notes?: string | null }
+
 /**
  * How to take back what Remy made, by the receipt's id, and which receipts each run pushed, kept for a week.
  * Taking an undo removes it, so it runs at most once.
@@ -39,6 +45,21 @@ export class Undos {
   constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
     sql.exec("CREATE TABLE IF NOT EXISTS undo_actions (activity TEXT PRIMARY KEY, at INTEGER NOT NULL, action TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS run_changes (run TEXT NOT NULL, activity TEXT NOT NULL, app TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (run, activity))");
+    sql.exec("CREATE TABLE IF NOT EXISTS card_undos (activity TEXT PRIMARY KEY, at INTEGER NOT NULL, made TEXT NOT NULL)");
+  }
+
+  /** Something a card's yes added, as it was made, so only its own Undo can take it back, within the day and only while unchanged. */
+  card(activity: string, made: CardMadeItem, at = this.now()): void {
+    this.sql.exec("DELETE FROM card_undos WHERE at < ?", this.now() - CARD_UNDO_MS);
+    this.sql.exec("INSERT OR REPLACE INTO card_undos (activity, at, made) VALUES (?, ?, ?)", activity, at, JSON.stringify(made));
+  }
+
+  /** A card's item and its undo, taken once; nothing for an activity no card made or one older than a day. */
+  takeCard(activity: string): { at: number; made: CardMadeItem; action?: AppAction } | undefined {
+    const row = this.sql.exec("SELECT at, made FROM card_undos WHERE activity = ? AND at >= ?", activity, this.now() - CARD_UNDO_MS).toArray()[0];
+    this.sql.exec("DELETE FROM card_undos WHERE activity = ?", activity);
+    if (!row) return undefined;
+    return { at: Number(row.at), made: JSON.parse(String(row.made)), action: this.take(activity) };
   }
 
   keep(activity: string, action: AppAction): void {
@@ -373,6 +394,12 @@ function edited(event: CalEvent, before: CalEvent | undefined, place: string, no
 }
 
 /** The event the window or the voice tool sent, checked; a refusal says what's missing. */
+/** An event a card adds, as the calendar keeps it, for its Undo's unchanged check. */
+export function madeEvent(event: unknown): CardMadeItem {
+  const made = checked(event);
+  return { title: made.title, start: made.start, end: made.end, place: made.place ?? null, notes: made.notes ?? null };
+}
+
 function checked(event: unknown): CalEvent {
   const given = (event && typeof event === "object" ? event : {}) as Record<string, unknown>;
   const title = text(given.title, 200);
@@ -697,6 +724,21 @@ export class Calendar {
   }
 
   /** Deletes one of Remy's own events; false if it had gone. */
+  /** Whether an event a card added is still exactly as it made it, read fresh from its calendar. */
+  async unchanged(action: AppAction, made: CardMadeItem, timeZone: string, google?: GoogleCalendarRoute): Promise<boolean | undefined> {
+    const same = (found: { title?: string; start?: number; end?: number; place?: string | null; notes?: string | null } | undefined) => Boolean(found)
+      && found!.title?.trim() === made.title.trim() && found!.start === made.start && found!.end === made.end && (found!.place ?? null) === (made.place ?? null);
+    if (action.tool === REMY_DELETE_EVENT) {
+      const row = this.sql.exec("SELECT title, start_at, end_at, place, notes FROM remy_events WHERE id = ?", String(action.arguments.id)).toArray()[0];
+      return same(row && { title: String(row.title), start: Number(row.start_at), end: Number(row.end_at), place: row.place === null ? null : String(row.place) })
+        && (row!.notes ?? null) === (made.notes ?? null);
+    }
+    if (action.tool !== REMY_DELETE_GOOGLE_EVENT || !google || JSON.stringify(google.account) !== JSON.stringify(action.account)) return false;
+    const found = await CALENDAR_APPS.googlecalendar.events(google.run, String(action.arguments.calendar_id), made.start!, made.end! + 1, timeZone).catch(() => undefined);
+    if (!found) return undefined;
+    return same(found.find((event) => event.id === `googlecalendar:${action.arguments.event_id}`));
+  }
+
   deleteOwn(id: string): boolean {
     const there = this.sql.exec("SELECT id FROM remy_events WHERE id = ?", id).toArray().length > 0;
     this.sql.exec("DELETE FROM remy_events WHERE id = ?", id);

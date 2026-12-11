@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { CalendarSource, Inbound, TaskList, TypedCard } from "@/bridge/types"
-import { afterUndo, applyCard, pickCalendar, pickList, undoCard, UNDO_MS } from "./card-apply"
+import { afterUndo, applyCard, destinations, pickCalendar, pickList, undoCard, UNDO_MS } from "./card-apply"
 
 const cal = (id: string, source: string, extra: Partial<CalendarSource> = {}): CalendarSource => ({ id, name: id, source, color: "#000", writable: true, shown: true, ...extra })
 const list = (id: string, source: string, extra: Partial<TaskList> = {}): TaskList => ({ id, name: id, source, writable: true, ...extra })
@@ -96,5 +96,35 @@ describe("Undo", () => {
     const retry = fake((m) => ({ type: "undone", id: "x", undone: m.activities, failed: [] }))
     expect(await undoCard(retry as never, next, 3000)).toEqual({ undone: 1, failed: 0, removed: ["mac-t1"] })
     expect(retry.sent).toEqual([{ type: "undo", activities: ["mac-t1"] }])
+  })
+})
+
+describe("what a yes is bound to", () => {
+  const where = { calendars: [cal("mac:home", "mac", { default: true, name: "Home" })], lists: [list("mac:reminders", "mac", { default: true, name: "Reminders" })], tasks: [] }
+  const ok = (m: Record<string, any>): Inbound => ({ type: "ok", id: "x", made: { id: m.type, activity: "mac-" + (m.event?.title ?? m.task?.title), verified: true, undo: true } })
+
+  it("names the calendar and list before the tap, only for what is checked", () => {
+    expect(destinations(card, new Set(["flights", "pack"]), where)).toEqual(["Home calendar", "Reminders list"])
+    expect(destinations(card, new Set(["pack"]), where)).toEqual(["Reminders list"])
+  })
+
+  it("writes nothing more once the Home account changes, and keeps what already landed", async () => {
+    let account = "home-a"
+    const client = fake((m) => { account = "home-b"; return ok(m) })
+    const kept: number[] = []
+    const done = await applyCard(client as never, "s1", card, new Set(["flights", "checkin", "pack"]), where, 1000,
+      { account: "home-a", alive: () => account === "home-a", progress: (a) => kept.push(a.steps.flatMap((s) => s.made).length) })
+    expect(client.sent).toHaveLength(1)
+    expect(done.account).toBe("home-a")
+    expect(done.steps.map((s) => [s.step, s.made.length, s.error])).toEqual([["flights", 1, "Stopped: your Remy account changed."]])
+    expect(kept.at(-1)).toBe(1)
+  })
+
+  it("Undo refuses a yes given in another account", async () => {
+    const client = fake((m) => ({ type: "undone", id: "x", undone: m.activities, failed: [] }))
+    const applied = { suggestion: "s1", at: 1000, account: "home-a", steps: [{ step: "flights", label: "", made: [{ part: "mac" as const, kind: "event" as const, id: "mac-e1", title: "", undo: true }] }] }
+    expect(await undoCard(client as never, applied, 2000, "home-b")).toMatchObject({ undone: 0, failed: 0 })
+    expect(client.sent).toEqual([])
+    expect(await undoCard(client as never, applied, 2000, "home-a")).toMatchObject({ undone: 1, failed: 0 })
   })
 })

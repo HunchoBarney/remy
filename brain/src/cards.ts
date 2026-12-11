@@ -121,7 +121,7 @@ export function tripCard(trip: Segment[], now: number, home: string, sourced: Ma
     if (list.length) steps.push({ id: stepId("cal", kind, list[0].start), kind: "event", label: label(list.length), checked: true, events: list.flatMap(events),
       detail: list.map((one) => fact(one, home).value.split(" · ")[0]).join(", ") });
   };
-  const note = (one: Segment) => [one.confirmation ? "Confirmation " + one.confirmation : "", one.end_known ? "" : "End time not in the email.", "Added by Remy from your email."].filter(Boolean).join("\n");
+  const note = (one: Segment) => [one.end_known ? "" : "End time not in the email.", "Added by Remy from your email."].filter(Boolean).join("\n");
   add("flight", (n) => n === 1 ? "Add the flight to your calendar" : `Add ${n} flights to your calendar`,
     (one) => [{ title: one.title, start: one.start, end: one.end, place: AIRPORTS[one.from!] ? `${AIRPORTS[one.from!][1]} (${one.from})` : undefined, notes: note(one) }]);
   add("hotel", () => "Add the hotel stay", (one) => [{ title: one.title, start: one.start, end: one.end, all_day: true, place: one.place, notes: note(one) }]);
@@ -137,7 +137,7 @@ export function tripCard(trip: Segment[], now: number, home: string, sourced: Ma
     const checkIn = checkInAt && checkInAt > now && checkInAt < first.start ? checkInAt : first.start - DAY;
     if (checkIn > now) steps.push({ id: stepId("checkin", first.start), kind: "task", label: "Check-in reminder", checked: true,
       detail: `${weekday(checkIn, home)} ${clock(checkIn, home)}${checkInAt === checkIn ? ", when check-in opens" : ", 24 h before departure"}`,
-      task: { title: `Check in for ${first.flight ?? "your flight"} to ${first.to}`, due: checkIn, notes: first.quote } });
+      task: { title: `Check in for ${first.flight ?? "your flight"} to ${first.to}`, due: checkIn } });
     const lead = abroad ? 3 * HOUR : 2 * HOUR;
     const leave = first.start - lead;
     if (leave > now) steps.push({ id: stepId("leave", first.start), kind: "task", label: "Leave-by reminder", checked: true,

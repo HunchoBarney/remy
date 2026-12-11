@@ -472,6 +472,7 @@ final class HomeLink {
     /// Signed out: nothing from the home it left (its chats, runs and their screenshots, its place) shows again.
     private func forgetHome() {
         homeSession += 1
+        UserDefaults.standard.removeObject(forKey: Self.undoKey)
         signedIn = nil
         sessionChat = []
         made = []
@@ -614,7 +615,15 @@ final class HomeLink {
             sendCalendar(id: id)
             Task { await sendAgenda() }
         case "tasks.create" where HomeEventKit.isMac(task?["list"] as? String) && message["dedupe"] as? Bool == true:
-            made(id, app: "Reminders") { try self.eventKit.addTaskMade(task ?? [:]) }
+            let session = homeSession
+            Task {
+                let open = await self.eventKit.openReminders()
+                guard session == self.homeSession else {
+                    self.window.send(["type": "error", "id": id, "error": "Your Remy account changed, so Remy didn't add it."])
+                    return
+                }
+                self.made(id, app: "Reminders") { try self.eventKit.addTaskMade(task ?? [:], open: open) }
+            }
         case "tasks.create" where HomeEventKit.isMac(task?["list"] as? String):
             write(id, app: "Reminders") { try self.eventKit.addTask(task ?? [:]) }
         case "tasks.update" where HomeEventKit.isMac(task?["id"] as? String):
@@ -640,11 +649,11 @@ final class HomeLink {
     static let undoKey = "home.undos"
     static let undoWindow: TimeInterval = 24 * 60 * 60
 
-    private func keepUndo(_ activity: String, kind: String, item: String) {
+    private func keepUndo(_ activity: String, kind: String, item: String, print: String) {
         var kept = (UserDefaults.standard.dictionary(forKey: Self.undoKey) as? [String: [String: Any]]) ?? [:]
         let now = Date().timeIntervalSince1970
         kept = kept.filter { now - (($0.value["at"] as? Double) ?? 0) < Self.undoWindow }
-        kept[activity] = ["kind": kind, "item": item, "at": now]
+        kept[activity] = ["kind": kind, "item": item, "print": print, "at": now]
         UserDefaults.standard.set(kept, forKey: Self.undoKey)
     }
 
@@ -657,8 +666,8 @@ final class HomeLink {
         var undone: [String] = [], failed: [String] = []
         var what: Set<String> = []
         for activity in activities {
-            guard let entry = kept[activity], let item = entry["item"] as? String, let kind = entry["kind"] as? String,
-                  now - ((entry["at"] as? Double) ?? 0) < Self.undoWindow else { failed.append(activity); continue }
+            guard let entry = kept[activity], let item = entry["item"] as? String, let kind = entry["kind"] as? String, let print = entry["print"] as? String,
+                  now - ((entry["at"] as? Double) ?? 0) < Self.undoWindow, eventKit.fingerprint(kind: kind, item: item) == print else { failed.append(activity); continue }
             do {
                 let text = try kind == "event" ? eventKit.delete(event: item) : eventKit.deleteTask(item)
                 kept[activity] = nil
@@ -685,8 +694,10 @@ final class HomeLink {
         do {
             let made = try change()
             let activity = "mac-" + UUID().uuidString
-            let undoable = !made.existing && !made.id.isEmpty
-            if undoable { keepUndo(activity, kind: app == "Calendar" ? "event" : "task", item: made.id) }
+            let kind = app == "Calendar" ? "event" : "task"
+            let print = made.existing || made.id.isEmpty ? nil : eventKit.fingerprint(kind: kind, item: made.id)
+            let undoable = print != nil
+            if let print { keepUndo(activity, kind: kind, item: made.id, print: print) }
             window.send(["type": "ok", "id": id, "made": ["id": made.id, "activity": activity, "existing": made.existing, "verified": made.verified, "undo": undoable]])
             if !made.existing {
                 let item: [String: Any] = ["id": activity, "at": Int(Date().timeIntervalSince1970 * 1000), "app": app, "text": made.text,
