@@ -119,7 +119,7 @@ function classify(mail: MailEnvelope): MailKind {
   if (person) {
     if (mail.known) return commitment(subject) && !ASK.test(body) ? commitment(subject)! : commitment(subject) === "invite" ? "invite" : "person";
     if (OUTREACH.test(subject + "\n" + body)) return "outreach";
-    if (PROMO.test(subject)) return "promotion";
+    if (PROMO.test(subject) && PROMO_BODY.test(body)) return "promotion";
     const found = commitment(subject);
     if (found && (found === "invite" || !ASK.test(body))) return found;
     return "person";
