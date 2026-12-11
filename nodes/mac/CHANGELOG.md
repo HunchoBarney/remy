@@ -12,7 +12,10 @@
 - When you keep talking after Remy starts acting, it waits for the rest of your sentence and sends the whole request once. Ending the session before then sends nothing. (#353; KAR-449)
 - Searching for a TV in Home stops after 12 seconds instead of showing **Searching** forever. A TV that answers after that isn't paired. (#368; KAR-476)
 - Accepting an Ask Remy request no longer clears a newer edit you typed in the meantime. (#366; KAR-449)
+- When a Mac command is still running 1.2 seconds after you stop talking, or Live isn't connected yet, Remy plays a soft “Tink” once so you know it heard you. Turn it off with `defaults write com.karanvirkang.remy voice.quickAck -bool false`. (#384; KAR-506)
+- A request made while Remy is reconnecting no longer waits out the full reconnect delay. Remy logs each voice turn's timing from your last word, locally and without your words. (#384; KAR-506)
 - Fixes a timing problem in the app-connection tests that failed on slower Macs. (#373; KAR-499)
+- Fixes a build failure with Xcode 26.3. (#395)
 
 ### Known limits
 
