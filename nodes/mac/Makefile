@@ -36,7 +36,7 @@ home:
 # rebuilds. The dSYM stays in build/ to symbolicate crash reports.
 app: build home
 	rm -rf "$(APP)"
-	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Frameworks" "$(APP)/Contents/Resources/Vosk" "$(APP)/Contents/Resources/ThirdParty/CuaDriver" "$(APP)/Contents/Resources/ThirdParty/Sparkle"
+	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Frameworks" "$(APP)/Contents/Resources/Vosk" "$(APP)/Contents/Resources/ThirdParty/CuaDriver" "$(APP)/Contents/Resources/ThirdParty/Sparkle" "$(APP)/Contents/Resources/ThirdParty/Madrid"
 	cp .build/release/Remy "$(APP)/Contents/MacOS/Remy"
 	install_name_tool -add_rpath @executable_path/../Frameworks "$(APP)/Contents/MacOS/Remy"
 	cp Info.plist "$(APP)/Contents/Info.plist"
@@ -57,6 +57,7 @@ app: build home
 	cp scripts/remove-remy.sh "$(APP)/Contents/Resources/remove-remy.sh"
 	cp ThirdParty/Cua/LICENSE.md ThirdParty/Cua/THIRD_PARTY_NOTICES.md "$(APP)/Contents/Resources/ThirdParty/CuaDriver/"
 	cp ThirdParty/Sparkle/LICENSE ThirdParty/Sparkle/README.md "$(APP)/Contents/Resources/ThirdParty/Sparkle/"
+	cp ThirdParty/Madrid/LICENSE.md "$(APP)/Contents/Resources/ThirdParty/Madrid/"
 	ThirdParty/Vosk/fetch.sh --verify "$(APP)/Contents/Resources/Vosk"
 	python3 -I ThirdParty/WebRTC/fetch.py --verify-framework "$(APP)/Contents/Frameworks/LiveKitWebRTC.framework"
 	scripts/sign-app.sh "$(APP)"
