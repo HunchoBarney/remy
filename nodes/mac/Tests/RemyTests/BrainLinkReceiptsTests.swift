@@ -65,6 +65,64 @@ struct BrainLinkReceiptsTests {
 
     static let warning = "Remy lost its connection before it could confirm the result"
 
+    func requiredLink(connect echo: [String]?) -> (BrainLink, Wire) {
+        let link = BrainLink(tools: NodeTools(), requiresReceipts: true)
+        let wire = Wire()
+        link.frames = { wire.frames.append($0) }
+        link.onReply = { id, text, state, _, _, _ in wire.replies.append((id, text, state)) }
+        if let echo { features(link, echo) }
+        return (link, wire)
+    }
+
+    func features(_ link: BrainLink, _ echo: [String]) {
+        link.handle(.object(["type": .string("ready")]))
+        link.handle(.object(["type": .string("features"), "types": .array((["run.review"] + echo).map { JSONValue.string($0) })]))
+    }
+
+    @Test func theOrdinaryHelloIsUnchangedAndOnlyTheRequiredProfileOffersItsCapability() {
+        let ordinary = [BrainLink.receiptsCapability, BrainLink.windowLayoutCapability, BrainLink.mailActionsCapability,
+                        BrainLink.consentTiersCapability, BrainLink.remyViewsCapability, BrainLink.typingVerifyCapability]
+        #expect(BrainLink.capabilities(requiresReceipts: false) == ordinary)
+        #expect(BrainLink.capabilities(requiresReceipts: true) == ordinary + [BrainLink.requiredReceiptsCapability])
+        #expect(!Services.requiresReceipts)
+    }
+
+    @Test(arguments: [[], [BrainLink.receiptsCapability], [BrainLink.requiredReceiptsCapability]])
+    func aRequiredProfileSendsNothingWithoutBothEchoes(echo: [String]) {
+        let (link, wire) = requiredLink(connect: echo)
+        ask(link, "a", "open Notes", typed: true)
+        #expect(wire.frames.isEmpty)
+        #expect(wire.replies.map(\.state) == ["error"])
+        #expect(wire.replies.first?.text.contains("wasn’t sent") == true)
+    }
+
+    @Test func aRequiredProfileRequestHeldForAConnectionWithoutTheEchoIsNeverSent() {
+        let (link, wire) = requiredLink(connect: nil)
+        ask(link, "a", "open Notes")
+        #expect(wire.frames.isEmpty)
+        features(link, [BrainLink.receiptsCapability])
+        #expect(wire.frames.isEmpty)
+        #expect(wire.replies.map(\.state) == ["error"])
+    }
+
+    @Test func aRequiredProfileWithBothEchoesReservesBeforeItsTextGoesOut() throws {
+        let (link, wire) = requiredLink(connect: [BrainLink.receiptsCapability, BrainLink.requiredReceiptsCapability])
+        ask(link, "a", "open Notes", typed: true)
+        #expect(wire.types == ["request.reserve"])
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        #expect(wire.types == ["request.reserve", "request"])
+        #expect(wire.last("request")?["id"] as? String == request)
+        #expect(wire.replies.isEmpty)
+    }
+
+    @Test func anOrdinaryLinkIsUnchangedByARequiredEcho() {
+        let (link, wire) = link(receipts: false, connect: false)
+        features(link, [BrainLink.requiredReceiptsCapability])
+        ask(link, "a", "open Notes")
+        #expect(wire.types == ["request"])
+    }
+
     @Test func withoutTheEchoARequestGoesOutAsToday() {
         let (link, wire) = link(receipts: false)
         ask(link, "a", "open Notes")

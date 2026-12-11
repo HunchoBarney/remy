@@ -56,6 +56,7 @@ enum EvalHarness {
 
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        if let pair = Services.pairTest { emit(["type": "pair", "origin": pair.origin.absoluteString, "receipts": "required"]) }
         let brain = BrainLink(tools: NodeTools())
         brain.onConnected = { emit(["type": "connected", "connected": $0]) }
         brain.onRunStatus = { emit(["type": "status", "message": $0.foundation]) }
@@ -141,7 +142,7 @@ enum EvalHarness {
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.httpBody = try JSONSerialization.data(withJSONObject: body)
             }
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await Services.session.data(for: request)
             return ["status": (response as? HTTPURLResponse)?.statusCode ?? 0, "body": (try? JSONSerialization.jsonObject(with: data)) ?? String(decoding: data, as: UTF8.self)]
         } catch {
             return ["status": 0, "error": error.localizedDescription]

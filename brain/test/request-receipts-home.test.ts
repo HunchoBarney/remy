@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import type { NodeTool } from "../src/agent.ts";
 import { sha256 } from "../src/homes.ts";
-import { REQUEST_RECEIPTS_CAPABILITY } from "../src/request-receipts.ts";
+import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY } from "../src/request-receipts.ts";
 import { memorySql } from "./sqlite.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
@@ -14,6 +14,7 @@ registerHooks({
 });
 const { Home } = await import("../src/index.ts");
 const CAP = REQUEST_RECEIPTS_CAPABILITY;
+const REQUIRED = REQUEST_RECEIPTS_REQUIRED_CAPABILITY;
 const KEY = "fake-registered-key";
 
 class Socket {
@@ -728,4 +729,40 @@ test("KAR-449: a receipt-backed Mac request with no delete target finishes with 
   await frame(ws, "request.status", { request });
   assert.equal(receipt(ws).state, "completed");
   assert.equal(receipt(ws).outcome, "done");
+});
+
+test("KAR-475: a Mac that requires receipts is echoed only on a receipt socket and never has a plain request run", async (t) => {
+  const { connect, frame, drain, access, models } = fixture(t);
+  let answered = 0;
+  access().answer = async () => { answered++; };
+  const required = await connect("required-mac", { kind: "mac", capabilities: [REQUIRED] });
+  assert.ok(required.last("features")!.types.includes(CAP));
+  assert.ok(required.last("features")!.types.includes(REQUIRED));
+  const ordinary = await connect("ordinary-mac", { kind: "mac" });
+  assert.ok(ordinary.last("features")!.types.includes(CAP));
+  assert.ok(!ordinary.last("features")!.types.includes(REQUIRED));
+  const keyless = await connect("keyless-mac", { kind: "mac", keyed: false, capabilities: [REQUIRED] });
+  assert.ok(!keyless.last("features")!.types.includes(CAP));
+  assert.ok(!keyless.last("features")!.types.includes(REQUIRED));
+  await frame(keyless, "request", { id: "plain-1", text: "open Notes" });
+  assert.equal(keyless.last("reply")!.state, "error");
+  assert.match(keyless.last("reply")!.text, /wasn't sent/);
+  await drain();
+  assert.equal(answered, 0);
+  assert.equal(models(), 0);
+});
+
+test("KAR-475: with receipts off the required profile gets no echo and its plain request is refused, while an ordinary client is unchanged", async (t) => {
+  const { connect, frame, drain, access } = fixture(t, false);
+  const answered: string[] = [];
+  access().answer = async (_ws: unknown, id: string) => { answered.push(id); };
+  const required = await connect("required-mac", { kind: "mac", capabilities: [REQUIRED] });
+  assert.ok(!required.last("features")!.types.includes(REQUIRED));
+  await frame(required, "request", { id: "plain-1", text: "open Notes" });
+  assert.match(required.last("reply")!.text, /wasn't sent/);
+  const ordinary = await connect("ordinary-mac", { kind: "mac" });
+  await frame(ordinary, "request", { id: "plain-2", text: "open Notes" });
+  await drain();
+  assert.equal(ordinary.last("reply"), undefined);
+  assert.deepEqual(answered, ["plain-2"]);
 });
