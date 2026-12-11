@@ -153,7 +153,7 @@ export interface Bulk {
   noun: string;
   verb: string;
   /** A Gmail inbox cleanup: the account it was planned on, and its biggest senders with their counts for the confirm card. */
-  gmailCleanup?: { account?: string; breakdown?: { label: string; count: number }[] };
+  gmailCleanup?: { account?: string; breakdown?: { label: string; count: number }[]; primary?: string[] };
   undo?: BulkStep[];
 }
 
@@ -253,15 +253,17 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
  * uncertain batches, but not ones the app refused.
  */
 export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: AbortSignal; progress?: (done: number, of: number) => void } = {}):
-  Promise<{ ok: boolean; unsure?: boolean; done: number; text: string; receipt: string; restore?: AppAction }> {
+  Promise<{ ok: boolean; unsure?: boolean; done: number; text: string; receipt: string; restore?: AppAction; uncertain?: Id[] }> {
   const ids = idsOf(bulk.ids);
   const parts = bulkParts(bulk);
   const sent: Id[] = [];
+  const uncertain: Id[] = [];
   let [done, refused, unsure, offset, stopped] = [0, 0, 0, 0, false];
   let failure: unknown;
   for (const part of parts) {
     const result = await batches(run, { ...bulk, args: part.args }, part.ids, { ...options, offset, of: ids.length, retry429: Boolean(bulk.gmailCleanup) });
     sent.push(...result.sent);
+    if (result.unsure) uncertain.push(...result.sent.slice(-result.unsure));
     done += result.done;
     refused += result.refused;
     unsure += result.unsure;
@@ -289,7 +291,7 @@ export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: Abor
       unsure ? `${fmt(unsure)} didn't confirm, so ${unsure === 1 ? "it" : "they"} may have gone through` : "",
       untried ? `${stopped && !unsure && bulk.batch === 1 ? `I stopped after ${STREAK} failures in a row, so ` : ""}${fmt(untried)} weren't tried` : "",
     ].filter(Boolean);
-    return { ok: done > 0, ...flag, done, text: `I ${bulk.verb} ${fmt(done)} of ${fmt(ids.length)} ${bulk.noun}: ${missed.join("; ")}.${back}`, receipt, restore };
+    return { ok: done > 0, ...flag, done, text: `I ${bulk.verb} ${fmt(done)} of ${fmt(ids.length)} ${bulk.noun}: ${missed.join("; ")}.${back}`, receipt, restore, ...(uncertain.length ? { uncertain } : {}) };
   }
   if (done < ids.length) return { ok: done > 0, done, text: `I stopped after ${fmt(done)} of ${fmt(ids.length)} ${bulk.noun}.${back}`, receipt, restore };
   return { ok: true, done, text: `${capital(bulk.verb)} ${fmt(done)} ${bulk.noun}.${back}`, receipt, restore };

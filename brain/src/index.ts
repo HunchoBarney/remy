@@ -59,10 +59,10 @@ import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, isHandoff, listed, runLabel, runLimit, type Tier } from "./runs.ts";
-import { type Bulk, type BulkStep, builtUndo, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
+import { type Bulk, type BulkStep, builtUndo, type ScanRead, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
-import { archiveReply, archiveResult, clutterEstimate, type InboxScope, isCleanup, KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
+import { archiveReply, archiveResult, clutterEstimate, recheck, settled, type InboxScope, isCleanup, KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
 import type { Cleanup, UndoOffer } from "./tools/inbox.ts";
 import { adjustsScreen, ASK_MS, asksScreen, cleanSignal, credentialSeconds, DAILY_MINUTES, type Day, dayRefusal, iceServers, JOIN_MS, type Pairings, revokeTurn, type ScreenOps,
   REVOKE_RETRY_MS, screenEnds, screensMode, screensTool, type Session, SESSION_MS, SIGNALS_PER_SESSION, thisDay, VIEWERS_PER_SOURCE } from "./screens.ts";
@@ -1058,6 +1058,9 @@ export class Home extends DurableObject<Env> {
   private errandsLooking = new Map<string, Promise<Errand>>();
   /** The last read of the Gmail inbox, until a bulk change or an undo makes it stale. */
   private inboxScan?: { at: number; scope: InboxScope; old: boolean; scan: Scan };
+  /** The Gmail account and day whose clutter estimate was below the offer, so a check doesn't ask again that day; one estimate at a time. */
+  private cleanupChecked?: string;
+  private cleanupEstimate?: Promise<{ total: number; month: number } | undefined>;
   /** The paid-service calls this home holds from the Directory for today (`metered`). */
   private allowances = new Map<Service, { day: string; left: number }>();
   /** The Directory take in flight for each service, which calls that find the allowance empty wait on together. */
@@ -1946,8 +1949,17 @@ export class Home extends DurableObject<Env> {
     if (sources.length) found.push(...await this.checkMail(home, now, timeZone, sources, { legacyPartial: feed?.partial.some((app) => app === "gmail" || app === "outlook") }));
     if (gmail.length === 1 && reads && settings.kinds.offer && !settings.muted.some((muted) => muted.id === CLEANUP_RULE.id)) {
       const held = this.suggestions.get(cleanupId(now));
-      const offer = held ? { app: "gmail", suggestion: held } : cleanupOffer(await clutterEstimate(gmail[0].run, now), now, timeZone);
-      if (offer) found.push(offer);
+      const checked = `${gmail[0].key}:${Math.floor(now / 86_400_000)}`;
+      if (held) found.push({ app: "gmail", suggestion: held });
+      else if (this.cleanupChecked !== checked && await this.ctx.storage.get<string>("cleanupChecked") !== checked) {
+        this.cleanupEstimate ??= clutterEstimate(gmail[0].run, now).finally(() => { this.cleanupEstimate = undefined; });
+        const offer = cleanupOffer(await this.cleanupEstimate, now, timeZone);
+        if (offer) found.push(offer);
+        else {
+          this.cleanupChecked = checked;
+          await this.ctx.storage.put("cleanupChecked", checked);
+        }
+      }
     }
     const mail = this.feed.mailScanState(sources);
     const current = found.filter(({ item }) => !item || !mail.answered.has(item));
@@ -3640,14 +3652,30 @@ export class Home extends DurableObject<Env> {
       return { ok: false, text: "I couldn't verify the Gmail account in that cleanup plan, so I archived 0 emails. Ask me for a fresh plan." };
     }
     this.inboxScan = undefined;
-    const done = await runBulk((tool, args) => apps.execute(tool, args, context.signal, account), bulk, {
-      signal: context.signal, progress: (n, of) => context.status?.(`Working: ${n.toLocaleString("en-US")} of ${of.toLocaleString("en-US")} ${bulk.noun}`),
+    const run: ScanRead = (tool, args, signal) => apps.execute(tool, args, signal ?? context.signal, account);
+    let plan = bulk;
+    let changed = 0;
+    if (bulk.gmailCleanup) {
+      context.status?.("Checking nothing changed since the plan");
+      const fresh = await recheck(run, bulk, { signal: context.signal }).catch((error) => {
+        if (context.signal?.aborted) throw error;
+        return undefined;
+      });
+      console.log(JSON.stringify({ event: "cleanup_rechecked", ok: Boolean(fresh), ...(fresh ? { kept: fresh.bulk.ids.length, changed: fresh.changed } : {}) }));
+      if (!fresh) return { ok: false, text: "Gmail couldn't recheck your inbox right before archiving, so I archived 0 emails. Try again in a minute." };
+      if (!fresh.bulk.ids.length) return { ok: false, text: "Those emails have all left your inbox or been starred since the plan, so I archived 0 emails." };
+      ({ bulk: plan, changed } = fresh);
+    }
+    const done = await runBulk(run, plan, {
+      signal: context.signal, progress: (n, of) => context.status?.(`Working: ${n.toLocaleString("en-US")} of ${of.toLocaleString("en-US")} ${plan.noun}`),
     });
-    console.log(JSON.stringify({ event: "bulk_ran", app: bulk.app, tool: bulk.tool, done: done.done, ok: done.ok, ...(done.unsure ? { unsure: true } : {}) }));
-    const item = activity({ app: String(bulk.app), text: done.receipt, undoable: Boolean(done.restore), afterYes: true, verified: false });
-    if (done.restore) this.undos.keep(item.id, done.restore);
+    console.log(JSON.stringify({ event: "bulk_ran", app: plan.app, tool: plan.tool, done: done.done, ok: done.ok, ...(done.unsure ? { unsure: true } : {}) }));
+    const restore = done.restore && done.uncertain?.length && plan.gmailCleanup ? await settled(run, done.restore, done.uncertain) : done.restore;
+    const item = activity({ app: String(plan.app), text: done.receipt, undoable: Boolean(restore), afterYes: true, verified: false });
+    if (restore) this.undos.keep(item.id, restore);
     context.receipt?.(item);
-    return { ok: done.ok, text: done.text, ...(done.unsure ? { unsure: true } : {}) };
+    const skipped = changed ? ` ${changed === 1 ? "1 email had" : `${fmt(changed)} emails had`} left your inbox, been starred or moved to Primary since the plan, so I left ${changed === 1 ? "it" : "them"}.` : "";
+    return { ok: done.ok, text: done.text + skipped, ...(done.unsure ? { unsure: true } : {}) };
   }
 
   /** One yes to an unsubscribe: a one-click POST or an email to each sender's list address, with one receipt. */
@@ -4903,7 +4931,8 @@ export class Home extends DurableObject<Env> {
       if (via !== "typed" && (via !== "voice" || !speechFinal || (tier === "trusted" && !speechTrusted))) return mac.reminder;
     };
     const archive = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
-    const archiveAnswer = archive || owned.some((run) => run.archive) ? archiveReply(text) ?? (archive && affirmative(text) ? "clarify" : undefined) : undefined;
+    const planned = isCleanup(this.pendingAction) && Array.isArray(this.pendingAction.arguments.ids) ? this.pendingAction.arguments.ids.length : undefined;
+    const archiveAnswer = archive || owned.some((run) => run.archive) ? archiveReply(text, planned) ?? (archive && affirmative(text) ? "clarify" : undefined) : undefined;
     const approveArchive = archive && !archive.cloud && archiveAnswer === "yes";
     const approving = confirmId !== undefined || affirmative(text) || archiveAnswer === "yes" || legacyRepeat;
     const admittedCard = approving && waiting() ? this.pendingConfirm : undefined;
@@ -5029,7 +5058,7 @@ export class Home extends DurableObject<Env> {
     }
     mine = fresh === undefined && this.pendingNode === attached(ws).node;
     const cleanupPending = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
-    if (cleanupPending && cleanupPending !== archive && archiveReply(text) === "yes") {
+    if (cleanupPending && cleanupPending !== archive && archiveReply(text, Array.isArray(this.pendingAction?.arguments.ids) ? this.pendingAction.arguments.ids.length : undefined) === "yes") {
       link.close();
       return void await archiveGone();
     }

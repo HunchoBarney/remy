@@ -190,6 +190,8 @@ const TOP_SENDERS = 12;
 const FROM_CHUNK = 20;
 /** A full scan stops listing after this long and says so; it never offers what it didn't list. */
 export const FULL_LIMITS = { items: SCAN_LIMITS.items, ms: 45_000 };
+/** The ID-only recheck right before an archive, and the readback after one that didn't confirm. */
+export const RECHECK_LIMITS = { items: SCAN_LIMITS.items, ms: 30_000 };
 /** Gmail's categories in the precedence clutterCategories gives them. */
 const CLUTTER = ["promotions", "social", "forums", "updates"] as const;
 
@@ -296,25 +298,26 @@ async function fullScan(run: ScanRead, options: { signal?: AbortSignal; progress
     }
   }));
   const markedIds = new Set(ids(marked));
+  const primaryIds = new Set(ids(oldPrimary));
   const people = new Set([...ids(personal), ...ids(knownChains)]);
   const answered = new Set(threads.flatMap((chain) => chain.items.map((message) => String(message.threadId ?? ""))).filter(Boolean));
   const readIds = new Set(ids(reads));
   const fromPeople = (id: string, thread: string) => people.has(id) || answered.has(thread);
   const offered = (id: string) => {
     const at = where.get(id);
-    return at && !markedIds.has(id) && !fromPeople(id, at.thread) && !(at.kind === "updates" && at.window === 0) ? at : undefined;
+    return at && !markedIds.has(id) && !primaryIds.has(id) && !fromPeople(id, at.thread) && !(at.kind === "updates" && at.window === 0) ? at : undefined;
   };
   const listedChains = categories.flat();
   const stopped = stoppedOf(listedChains);
   const scan: Scan = { ...(inbox ? { inbox } : {}), scanned: new Set([...where.keys(), ...markedIds, ...ids(oldPrimary)]).size, ...(stopped ? { stopped } : {}),
     ...([...threads, sent].some((chain) => chain.stopped === "error" || chain.stopped === "time")
       || [...listedChains, ...threads].some((chain) => chain.items.some((message) => !message.threadId)) ? { sentIncomplete: true } : {}),
-    ...(stoppedOf([...marked, ...personal, ...knownChains, ...reads]) ? { keepIncomplete: true } : {}),
+    ...(stoppedOf([...marked, ...personal, ...knownChains, ...reads, ...oldPrimary]) ? { keepIncomplete: true } : {}),
     sampled: true, kinds: empty(), people: 0, marked: markedIds.size, ms: 0,
     inboxPages: listedChains.reduce((sum, chain) => sum + chain.pages, 0), inboxMs: listMs, sentMs: Math.max(sent.ms, ...threads.map((chain) => chain.ms)), classifyMs: 0 };
   const perWindow = spans.map(() => 0);
   for (const [id, at] of where) {
-    if (markedIds.has(id)) continue;
+    if (markedIds.has(id) || primaryIds.has(id)) continue;
     if (fromPeople(id, at.thread)) { scan.people++; continue; }
     if (!offered(id)) continue;
     const bucket = scan.kinds[at.kind];
@@ -462,7 +465,7 @@ export function cleanupPlan(scan: Scan, kinds: Kind[] = DEFAULT_KINDS, compact =
   }
   const biggest = [...senders.values()].sort((a, b) => b.count - a.count)
     .map((sender) => ({ label: [...sender.names].sort((a, b) => b[1] - a[1])[0][0], count: sender.count }));
-  const bulk = archive(ids, unread, scan.gmailAccount, biggest.slice(0, BREAKDOWN));
+  const bulk = archive(ids, unread, scan.gmailAccount, biggest.slice(0, BREAKDOWN), chosen.includes("old") ? scan.kinds.old.ids : []);
   if (compact) {
     const categories = listed(chosen.map((kind) => kind === "updates" ? "older updates" : kind));
     const scope = scan.stopped === "preview" ? `I checked ${counted(scan.scanned, "email")} on Gmail's first page only.`
@@ -483,15 +486,51 @@ export function cleanupPlan(scan: Scan, kinds: Kind[] = DEFAULT_KINDS, compact =
 const BREAKDOWN = 5;
 
 /** Archive and mark read `ids`, 1,000 at a time; undo puts them all back in the inbox, and the `unread` ones back to unread. `breakdown` is the biggest senders the card lists. */
-export const archive = (ids: string[], unread: string[], account?: string, breakdown: { label: string; count: number }[] = []): Bulk => ({
+export const archive = (ids: string[], unread: string[], account?: string, breakdown: { label: string; count: number }[] = [], primary: string[] = []): Bulk => ({
   app: "gmail", tool: "GMAIL_BATCH_MODIFY_MESSAGES", idsArg: "messageIds", batch: BATCH, args: { removeLabelIds: ["INBOX", "UNREAD"] },
   ids, noun: ids.length === 1 ? "email" : "emails", verb: "archived and marked read",
-  gmailCleanup: { account, ...(breakdown.length ? { breakdown } : {}) },
+  gmailCleanup: { account, ...(breakdown.length ? { breakdown } : {}), ...(primary.length ? { primary } : {}) },
   undo: [
     { tool: "GMAIL_BATCH_MODIFY_MESSAGES", idsArg: "messageIds", batch: BATCH, args: { addLabelIds: ["INBOX"] } },
     { tool: "GMAIL_BATCH_MODIFY_MESSAGES", idsArg: "messageIds", batch: BATCH, args: { addLabelIds: ["UNREAD"] }, ids: unread },
   ],
 });
+
+/** Each query's message IDs across the whole inbox, one search per date window; undefined when any list didn't finish. */
+async function listedIds(run: ScanRead, queries: string[], options: { signal?: AbortSignal; now?: number; limits?: typeof SCAN_LIMITS }): Promise<Set<string>[] | undefined> {
+  const limits = options.limits ?? RECHECK_LIMITS;
+  const gmail = limited(checkedPages(run), CONCURRENT)();
+  const read = { signal: options.signal, deadline: AbortSignal.timeout(limits.ms), limits, key: messageId };
+  const spans = windows(options.now ?? Date.now());
+  const lists = await Promise.all(queries.map((query) => Promise.all(spans.map((span) => scanAll(gmail, search(`${query} ${span}`), read)))));
+  options.signal?.throwIfAborted();
+  return stoppedOf(lists.flat()) ? undefined : lists.map((chains) => new Set(ids(chains)));
+}
+
+/**
+ * Right before a cleanup's archive: the planned emails still in the inbox and not starred, important or in Primary
+ * (unless he asked for old Primary mail), and which of those are unread now, so the write and its Undo cover only
+ * what it changes. Undefined when Gmail couldn't list it all, so nothing is changed.
+ */
+export async function recheck(run: ScanRead, bulk: Bulk, options: { signal?: AbortSignal; now?: number; limits?: typeof SCAN_LIMITS } = {}): Promise<{ bulk: Bulk; changed: number } | undefined> {
+  const lists = await listedIds(run, ["in:inbox", "in:inbox is:unread", `in:inbox ${anyOf(["is:starred", "is:important"])}`, "in:inbox category:primary"], options);
+  if (!lists) return undefined;
+  const [inbox, unread, marked, primary] = lists;
+  const asked = new Set(bulk.gmailCleanup?.primary ?? []);
+  const planned = (Array.isArray(bulk.ids) ? bulk.ids : []).map(String);
+  const kept = planned.filter((id) => inbox.has(id) && !marked.has(id) && (!primary.has(id) || asked.has(id)));
+  const cleanup = bulk.gmailCleanup ?? {};
+  return { bulk: archive(kept, kept.filter((id) => unread.has(id)), cleanup.account, cleanup.breakdown, cleanup.primary?.filter((id) => kept.includes(id))), changed: planned.length - kept.length };
+}
+
+/** An Undo without the emails whose archive didn't confirm and that are still in the inbox, so it never undoes what didn't happen; without a readback, none of them. */
+export async function settled(run: ScanRead, restore: AppAction, uncertain: (string | number)[], options: { signal?: AbortSignal; now?: number; limits?: typeof SCAN_LIMITS } = {}): Promise<AppAction | undefined> {
+  const inbox = await listedIds(run, ["in:inbox"], options).catch(() => undefined);
+  const unsure = new Set(uncertain.map(String));
+  const drop = (id: unknown) => unsure.has(String(id)) && (!inbox || inbox[0].has(String(id)));
+  const steps = (restore.arguments.steps as { ids?: unknown[] }[]).map((step) => ({ ...step, ids: (step.ids ?? []).filter((id) => !drop(id)) }));
+  return steps.some((step) => step.ids.length) ? { ...restore, arguments: { ...restore.arguments, steps } } : undefined;
+}
 
 export const isCleanup = (action: AppAction | undefined): action is AppAction & { tool: typeof REMY_BULK; arguments: { gmailCleanup: NonNullable<Bulk["gmailCleanup"]> } } =>
   action?.tool === REMY_BULK && Boolean(action.arguments.gmailCleanup);
@@ -499,11 +538,23 @@ export const isCleanup = (action: AppAction | undefined): action is AppAction & 
 const YES = /^(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|please do|absolutely|sounds good|confirm(?: it)?|approve(?: it)?|run it)\b/i;
 const ARCHIVE = /^archive (?:them|it|(?:all )?(?:those|these)(?: [0-9][0-9,.]*)?(?: e-?mails?)?)(?: and mark (?:them|it) (?:as )?read)?$/i;
 
-export function archiveReply(text: string): "yes" | "no" | "clarify" | undefined {
+/** Whether a count he typed is the plan's: the same digits, or them with one extra digit typed in (12,1974 for 12,974). */
+const sameCount = (typed: string, planned: number) => {
+  const digits = typed.replace(/\D/g, "");
+  const want = String(planned);
+  if (digits === want) return true;
+  if (digits.length !== want.length + 1) return false;
+  return [...digits].some((_, i) => digits.slice(0, i) + digits.slice(i + 1) === want);
+};
+
+/** His answer to a cleanup plan; a count that isn't the plan's `planned` is a change, not a yes. */
+export function archiveReply(text: string, planned?: number): "yes" | "no" | "clarify" | undefined {
   const words = text.trim().replace(/[.!]+$/, "").replace(/\s+/g, " ");
   if (/^(?:no|nope|cancel|never mind|(?:please )?(?:don't|do not) (?:do it|archive (?:them|it|those)))[.!]*$/i.test(words)) return "no";
   const said = words.replace(/(?:,? (?:please|thanks|thank you))+$/i, "").trim();
   const rest = said.replace(YES, "").replace(/^[, ]+/, "");
+  const count = /\d[\d,.]*/.exec(rest)?.[0];
+  if (count && (planned === undefined || !sameCount(count, planned))) return "clarify";
   if ((YES.test(said) && !rest)
       || ARCHIVE.test(rest.replace(/^(?:go ahead )?and /i, "")) || /^(?:go ahead|do it)$/i.test(rest)) return "yes";
   if (YES.test(words) || /^(?:maybe|i guess|probably|archive)\b/i.test(words)) return "clarify";

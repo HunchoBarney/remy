@@ -110,10 +110,10 @@ const about = (n: number) => {
   return Math.round(n / step) * step;
 };
 
-/** A cleanup offer from Gmail's own estimate of the inbox's clutter, once a week at most; its yes asks for the full scan and its one plan. */
 /** This week's cleanup offer, so a check reuses it instead of asking Gmail again. */
 export const cleanupId = (now: number) => `${CLEANUP_RULE.id}:${Math.floor(now / (7 * DAY))}`;
 
+/** A cleanup offer from Gmail's own estimate of the inbox's clutter, once a week at most; its yes asks for the full scan and its one plan. */
 export function cleanupOffer(estimate: { total: number; month: number } | undefined, now: number, timeZone: string): Candidate | undefined {
   if (!estimate || estimate.total < CLEANUP_MIN) return undefined;
   return { app: "gmail", suggestion: {
