@@ -65,6 +65,8 @@ export interface CalendarSource { id: string; name: string; source: string; acco
 export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; link?: string; notes?: string; leave_by?: number; travel?: string; attendees?: (Person & { status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean })[]; lat?: number; lon?: number; prep?: Related[] }
 export interface TaskList { id: string; name: string; source: string; account?: string; writable: boolean; default?: boolean }
 export interface Task { id: string; list: string; title: string; due?: number; due_all_day?: boolean; done?: boolean; url?: string; notes?: string; priority?: "high" | "medium" | "low"; subtasks?: { title: string; done?: boolean }[]; links?: { title: string; url: string; app: string }[]; source?: Message }
+/** Leave-by for an event with a place, from the Mac's coarse location and Apple Maps; at is when Home heard it. */
+export interface Travel { minutes?: number; leave_by?: number; mode?: "drive"; unavailable?: "location" | "place" | "failed"; at: number }
 export type NewTask = Pick<Task, "list" | "title" | "due" | "due_all_day" | "notes">
 /** Which half of a calendar or tasks answer: the Mac's EventKit, or the brain's apps and Remy's own. */
 export type Part = "mac" | "brain"
@@ -163,6 +165,8 @@ export type NodeIn =
   /** length: how many characters the code shown on the TV has, while needs_code. */
   | { type: "tv.pairing"; host: string; state: TvPairState; brand?: TvBrand; length?: number; message?: string }
   | { type: "ok"; id: string }
+  /** The drive to an event's place from this Mac, or why there isn't one: Location off or no fix yet, a place Maps can't find, or Maps failing. */
+  | ({ type: "travel"; id?: string; event: string } & Omit<Travel, "at">)
 
 export type Inbound = BrainIn | NodeIn
 
@@ -238,6 +242,7 @@ export type NodeOut =
   | { type: "tv.cancel"; id: string }
   | { type: "place.set"; id: string; place: Place }
   | { type: "permission.request"; id: string; app: string }
+  | { type: "travel.get"; id: string; event: string; place: string; start: number }
   | { type: "open"; id: string; target: string }
   | { type: "window.close"; id: string }
   | { type: "window.drag"; id: string }

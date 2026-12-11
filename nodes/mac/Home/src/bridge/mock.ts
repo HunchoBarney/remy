@@ -27,6 +27,8 @@ function conv(turns: RawTurn[]): Turn[] {
 
 const MIN = 60_000
 const HOUR = 60 * MIN
+/** Fixture drive times by place, in minutes, standing in for the Mac's Apple Maps ETA. */
+const drives: Record<string, number> = { "450 Sutter St": 22, "Souvla": 12, "Mission Cliffs": 20, "Nopa": 18, "Zazie": 15, "CVS": 9, "Room 4B": 25 }
 
 function seed(now: number) {
   const today = new Date(now)
@@ -178,6 +180,7 @@ function seed(now: number) {
   }
   events.push(
     { id: "design-review", calendar: "google:karan@hey.com", title: "Remy design review", start: now + 40 * MIN, end: now + 85 * MIN, link: "https://zoom.us/j/8812", place: "Zoom" },
+    { id: "mac:dentist", calendar: "mac:home", title: "Dentist", start: at(8, 45), end: at(9, 30), place: "Bright Smile Dental, 450 Sutter St" },
     { id: "mac:dinner", calendar: "mac:home", title: "Dinner with Maya", start: at(19, 0), end: at(21, 0), place: "Nopa, Divisadero", leave_by: at(18, 37), travel: "18 min drive, light traffic" },
     { id: "passport", calendar: "remy", title: "Passport photos", start: at(11, 0, 4), end: at(11, 30, 4), place: "CVS, Divisadero", notes: "Added by Remy when you said “remind me to get passport photos on Saturday”." },
     { id: "taxes", calendar: "remy", title: "Send tax docs to Lena", start: at(0, 0, 9), end: at(0, 0, 10), all_day: true },
@@ -410,7 +413,7 @@ function seed(now: number) {
   const kept = suggestions.filter((s) => !drop.has(s.id)).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
   suggestions.splice(0, suggestions.length, ...kept)
   for (const e of events) {
-    if (e.id === "design-review") e.prep = [{ kind: "thread", app: "slack", title: "Onboarding v3 notes", at: now - 52 * MIN, meta: "#remy-launch · Priya" }, { kind: "thread", app: "figma", title: "Home rev 6", at: now - 2 * HOUR, meta: "Figma · edited 2 h ago", url: "https://figma.com" }]
+    if (e.id === "design-review") e.prep = [{ kind: "thread", app: "gmail", title: "Re: Home rev 6 feedback", at: now - 3 * HOUR, meta: "Priya Raman", url: "https://mail.google.com" }, { kind: "thread", app: "slack", title: "Onboarding v3 notes", at: now - 52 * MIN, meta: "#remy-launch · Priya" }, { kind: "thread", app: "figma", title: "Home rev 6", at: now - 2 * HOUR, meta: "Figma · edited 2 h ago", url: "https://figma.com" }]
     if (e.id === "dinner") e.prep = [{ kind: "thread", app: "opentable", title: "Nopa, table for 2", at: now - DAY, meta: "Confirmation #4471" }]
     if (e.id === "boardprep") e.prep = deck.files!.map((f) => ({ kind: "thread" as const, app: f.app, title: f.name, at: f.modified ?? now, meta: "24 slides" }))
   }
@@ -1078,6 +1081,12 @@ export class MockBrain implements Bridge {
       case "request":
         if (message.receipt && message.via === "typed") this.emit({ type: "ok", id: message.id }, 100)
         return this.answer(message.id, message.text, "typed")
+      case "travel.get": {
+        const minutes = Object.entries(drives).find(([name]) => message.place.includes(name))?.[1]
+        if (this.mode === "offline") return this.emit({ type: "travel", id: message.id, event: message.event, unavailable: "location" }, 300)
+        if (minutes === undefined) return this.emit({ type: "travel", id: message.id, event: message.event, unavailable: "place" }, 300)
+        return this.emit({ type: "travel", id: message.id, event: message.event, minutes, mode: "drive", leave_by: Math.floor((message.start - minutes * MIN) / (5 * MIN)) * 5 * MIN }, 300)
+      }
       case "open":
       case "window.close":
         return

@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "motion/react"
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import { ArrowRight, Check } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -16,6 +16,7 @@ import { Proactive } from "@/components/proactive"
 import { PressRow, RowActions } from "@/components/press-row"
 import type { ActivityItem, AgendaItem, CalEvent, Task } from "@/bridge/types"
 import { clock as timeOf, dayLabel } from "@/lib/format"
+import { dueText, nextToDos } from "@/lib/todos"
 import { clock as currentTime, daypart } from "@/lib/clock"
 import { timelineEvents } from "@/lib/calendar-adapt"
 import { agentColors, spring, useClient, useRemyState } from "@/state"
@@ -30,48 +31,54 @@ export function useUndo() {
   }
 }
 
-function TaskRow({ t, source }: { t: Task; source: string }) {
-  const client = useClient()
-  const now = currentTime()
-  const end = new Date(now); end.setHours(23, 59, 59, 999)
+function TaskRow({ t, source, onToggle }: { t: Task; source: string; onToggle: () => void }) {
+  const due = dueText(t, currentTime())
   return (
-    <PressRow label={t.title} detail={{ kind: "task", id: t.id }} className="items-center py-1.5">
+    <PressRow label={`${t.title}, ${due.overdue ? "overdue" : `due ${due.text}`}`} detail={{ kind: "task", id: t.id }} className="items-center py-1.5">
       <RowActions>
-        <button aria-label={`Complete ${t.title}`} aria-pressed={t.done} onClick={() => client.completeTask(t.id, !t.done)} className={cn("grid size-[18px] shrink-0 place-items-center rounded-full border-[1.5px] transition-[background-color,border-color,transform] duration-150 active:scale-90 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none", t.done ? "border-lime-600 bg-lime-600" : "border-faint hover:border-lime-600")}>
+        <button aria-label={`Complete ${t.title}`} aria-pressed={t.done} onClick={onToggle} className={cn("grid size-[18px] shrink-0 place-items-center rounded-full border-[1.5px] transition-[background-color,border-color,transform] duration-150 active:scale-90 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none", t.done ? "border-lime-600 bg-lime-600" : "border-faint hover:border-lime-600")}>
           <Check className={cn("size-2.5 text-white transition-opacity duration-150", t.done ? "opacity-100" : "opacity-0")} strokeWidth={3} />
         </button>
       </RowActions>
       <span className={cn("min-w-0 flex-1 truncate text-body", t.done && "text-muted-foreground line-through decoration-faint")}>{t.title}</span>
       <SourceIcon source={source} mac="Reminders" className="size-3.5 opacity-70" />
-      <span className={cn("min-w-[58px] shrink-0 text-right text-small whitespace-nowrap tabular", !t.done && t.due! < now ? "text-coral" : "text-muted-foreground")}>{t.due_all_day ? (t.due! < new Date(end).setHours(0, 0, 0, 0) ? "Overdue" : "Today") : timeOf(t.due!)}</span>
+      <span className={cn("min-w-[58px] shrink-0 text-right text-small whitespace-nowrap tabular", due.overdue ? "text-coral" : "text-muted-foreground")}>{due.text}</span>
     </PressRow>
   )
 }
 
+/** The next three to-dos with a due date, overdue first, whether or not any is due today. One checked off here stays, struck through, so it can be unchecked. */
 function ToDo({ go }: { go: (view: View) => void }) {
+  const client = useClient()
   const { tasks } = useRemyState()
-  const end = new Date(currentTime()); end.setHours(23, 59, 59, 999)
+  const [checked, setChecked] = useState<string[]>([])
   const lists = new Map((tasks?.lists ?? []).map((l) => [l.id, l]))
-  const due = (tasks?.tasks ?? []).filter((t) => t.due !== undefined && t.due <= end.getTime()).sort((a, b) => Number(Boolean(a.done)) - Number(Boolean(b.done)) || a.due! - b.due!)
-  const more = <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => go("tasks")}>Tasks <ArrowRight /></Button>
+  const { rows, shown, open } = nextToDos(tasks?.tasks ?? [], checked)
+  const toggle = (t: Task) => {
+    if (!t.done) setChecked((c) => [...c, t.id])
+    client.completeTask(t.id, !t.done)
+  }
+  const later = open - shown
+  const more = <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => go("tasks")}>{later > 0 ? <><span className="tabular">{later}</span> more</> : "Tasks"} <ArrowRight /></Button>
   const wrap = "-mx-3 mt-3 max-h-[38%] min-h-0 overflow-y-auto border-t pt-3"
   if (!tasks) return <div className={wrap}><Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>
-  if (due.length === 0) return null
   return (
     <div className={wrap}>
-    <Section title="To do" action={more}>
-      {(
-        <ul aria-label={`${due.filter((t) => !t.done).length} due today`}>
-          <AnimatePresence initial={false}>
-            {due.slice(0, 6).map((t) => (
-              <motion.li key={t.id} layout="position" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden">
-                <TaskRow t={t} source={lists.get(t.list)?.source ?? "remy"} />
-              </motion.li>
-            ))}
-          </AnimatePresence>
-        </ul>
-      )}
-    </Section>
+      <Section title="To do" action={more}>
+        {rows.length === 0 ? (
+          <p className="px-3 py-1 text-small text-pretty text-muted-foreground">Nothing with a due date. Add one from an email in Needs you, or say “Hey Remy, remind me to…”</p>
+        ) : (
+          <ul aria-label={`Next ${shown} of ${open} to-dos with a due date`}>
+            <AnimatePresence initial={false}>
+              {rows.map((t) => (
+                <motion.li key={t.id} layout="position" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden">
+                  <TaskRow t={t} source={lists.get(t.list)?.source ?? "remy"} onToggle={() => toggle(t)} />
+                </motion.li>
+              ))}
+            </AnimatePresence>
+          </ul>
+        )}
+      </Section>
     </div>
   )
 }

@@ -81,6 +81,8 @@ final class HomeLink {
     private var signedIn: SettingsSnapshot.SignedIn?
     /// The Mac's calendars and Reminders, and the range Home last showed.
     private let eventKit = HomeEventKit()
+    /// The drive to the next event's place, for Home's Leave by.
+    var travelTime = TravelTime()
     private var range: (from: Int, to: Int)?
     private var eventKitObserver: NSObjectProtocol?
     private var eventKitAccess: (Bool, Bool)?
@@ -417,6 +419,14 @@ final class HomeLink {
             }
         case "reminder.complete":
             Task { await complete(reminder: message["reminder"] as? String ?? "", id: id) }
+        case "travel.get":
+            let event = message["event"] as? String ?? "", place = message["place"] as? String ?? ""
+            let start = Date(timeIntervalSince1970: ((message["start"] as? NSNumber)?.doubleValue ?? 0) / 1000)
+            guard !paused else { return window.send(TravelTime.frame(.noLocation, id: id, event: event)) }
+            Task {
+                let outcome = await travelTime.estimate(place: place, start: start)
+                window.send(TravelTime.frame(outcome, id: id, event: event))
+            }
         case "undo":
             window.send(["type": "error", "id": id, "error": "Remy can't undo that yet."])
         default:
