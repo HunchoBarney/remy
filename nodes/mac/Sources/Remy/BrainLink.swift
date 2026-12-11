@@ -41,6 +41,11 @@ final class BrainLink {
     /// `brain`: the reply's per-call timing, token counts and reported service tier.
     var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int, _ quiet: Bool, _ brain: [BrainCallTiming]) -> Void)?
     var onReplyWithoutHistory: ((String) -> Void)?
+    /// Voice timing (KAR-506), times only: a request's frame left for the brain; one of its tool calls ran here,
+    /// on `ProcessInfo.systemUptime`; and the brain's own marks, which arrive just before its reply.
+    var onRequestSent: ((_ id: String) -> Void)?
+    var onToolTimed: ((_ id: String, _ started: TimeInterval, _ ended: TimeInterval) -> Void)?
+    var onBrainMarks: ((_ id: String, _ marks: BrainMarks) -> Void)?
     /// The brain ended a run without a reply: a newer request replaced it.
     var onRunEnded: ((_ id: String) -> Void)?
     var onConnected: ((Bool) -> Void)?
@@ -68,6 +73,8 @@ final class BrainLink {
     private var running = false
     private var generation = 0
     private var backoff = 1.0
+    /// The wait between connection attempts, which a held request cuts short.
+    let retry = RetryWait()
     private var sentAt: [String: ContinuousClock.Instant] = [:]
     /// The brain's last "acting" status, shown once its call names the app.
     private var acting: (device: String, step: String)?
@@ -281,6 +288,9 @@ final class BrainLink {
 
     func recordRequest(_ id: String) { sentAt[id] = .now }
 
+    /// The local request id for a frame's id: a receipt's client UUID maps back to it.
+    func localID(_ wire: String) -> String { localOf[wire] ?? wire }
+
     /// Sends a request once this connection has said what it supports, under a receipt when it echoed
     /// `receiptsCapability`: reserve a fresh client UUID, and send the request only once that's reserved.
     func submit(_ id: String, _ message: [String: Any]) {
@@ -320,6 +330,10 @@ final class BrainLink {
 
     private func hold(_ id: String, _ message: [String: Any]) {
         held[id] = message
+        if !connected {
+            backoff = 1
+            retry.now()
+        }
         let startedAt = sentAt[id]
         scheduleReceiptTimer(holdFor) { [weak self] in
             guard let self, held[id] != nil, sentAt[id] == startedAt else { return }
@@ -525,7 +539,7 @@ final class BrainLink {
             }
             guard isCurrent(generation) else { return }
             disconnect(message: Self.disconnectedMessage, reconnecting: true)
-            do { try await Task.sleep(for: .seconds(backoff)) } catch { return }
+            guard await retry.wait(.seconds(backoff)) else { return }
             backoff = min(backoff * 2, 30)
         }
     }
@@ -579,6 +593,7 @@ final class BrainLink {
                 defer { if self.socket === callSocket, !Task.isCancelled { self.calls[id] = nil } }
                 guard self.socket === callSocket, !Task.isCancelled else { return }
                 let started = ContinuousClock.now
+                let startedUptime = ProcessInfo.processInfo.systemUptime
                 let result: NodeResult
                 if tool == "type_focused", message["from"] != nil {
                     result = .failed("Typing into the focused field is only available for requests on this Mac.")
@@ -587,6 +602,7 @@ final class BrainLink {
                                                 label: message["label"]?.string ?? "Agent", localRequest: localRequest)
                 }
                 guard self.socket === callSocket, !Task.isCancelled else { return }
+                if let localRequest { self.onToolTimed?(localRequest, startedUptime, ProcessInfo.processInfo.systemUptime) }
                 let quiet = Self.isPrivate(tool, args)
                 let personal = MessagesTool.names.contains(tool) || MailTool.names.contains(tool)
                 if let image = result.image, !quiet { self.onFrame?(image, run) }
@@ -629,6 +645,7 @@ final class BrainLink {
                                               "actions": quiet ? [] : (message["actions"]?.array ?? []).compactMap(\.string)])
             finish(id)
             let brain = (message["model"]?.array ?? []).compactMap(BrainCallTiming.init(wire:))
+            if let marks = BrainMarks(reply: message) { onBrainMarks?(id, marks) }
             if message["history"]?.bool == false { onReplyWithoutHistory?(id) }
             onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false, brain)
         case "ended":
@@ -717,17 +734,29 @@ final class BrainLink {
     }
 
     private func send(_ object: [String: Any], failed: (() -> Void)? = nil) {
-        if let frames { return frames(object) }
+        if let frames {
+            sentRequest(object)
+            return frames(object)
+        }
         guard let socket, let data = try? JSONSerialization.data(withJSONObject: object),
               let text = String(data: data, encoding: .utf8) else {
             failed?()
             return
         }
+        sentRequest(object)
         socket.send(.string(text)) { error in
             guard let error else { return }
             Self.log.error("send_failed \(error.localizedDescription, privacy: .public)")
             if let failed { Task { @MainActor in failed() } }
         }
+    }
+}
+
+extension BrainLink {
+    /// A request frame is going out: its local id, under a receipt too.
+    fileprivate func sentRequest(_ object: [String: Any]) {
+        guard object["type"] as? String == "request", let wire = object["id"] as? String else { return }
+        onRequestSent?(localID(wire))
     }
 }
 

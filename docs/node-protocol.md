@@ -42,7 +42,7 @@ A device that is signed in to a home adds another device to it. The device being
 | Direction | Message |
 |---|---|
 | node → brain | `hello`, `request {id, text}`, `result {id, ok, text?, image?, error?}`, `asking {id, prompt?, kind?, app?, host?}`, `stop {run?}`, `confirm.answer {id, yes}` |
-| brain → node | `ready`, `call {id, tool, args, run?, label?, slot?, from?}`, `approval {id, yes}`, `cancel {id}`, `status {...}`, `activity {item}`, `confirm {...}`, `confirm.cleared {id, outcome}`, `reply {id, text, state, ms, quiet?}`, `ended {id}` |
+| brain → node | `ready`, `call {id, tool, args, run?, label?, slot?, from?}`, `approval {id, yes}`, `cancel {id}`, `status {...}`, `activity {item}`, `confirm {...}`, `confirm.cleared {id, outcome}`, `reply {id, text, state, ms, quiet?, marks?}`, `ended {id}` |
 
 - `image` is a base64 PNG with no `data:` prefix.
 - **A result counts only from the socket the call went to.** A `result` or `asking` for a call id that went to another socket is dropped and logged as `result_refused`.
@@ -96,6 +96,7 @@ Off by default (`REQUEST_RECEIPTS=on`). A node that proved its registered instal
 - `status {id, started_at, label?, slot?, state, device, device_id?, step, stuck?}` and `activity` for a run go to the device that asked and to the device it acts on. A step on another device names that device, and so does the run's log ("Opening Chrome on the PC"). `device` is the kind's prefix (`mac`, `pc`, `iphone`, `tv`), and `device_id` is the acting install's SHA-256, as in `devices`.
 - **A remote run is visible.** A call from another device's request carries `from` (the requester's label, such as `"Mac"`). While that run acts, the target shows "Remy is working from <from>". At the run's first step there, every other online device gets `activity {item: {id: "remote:<run>", text: "Remy is working on your PC from your Mac.", stop: "<run>"}}`, and its Stop is `stop {run}`, which sends `cancel` to the target at once.
 - `reply` goes to the requester only.
+- A run's `reply` may carry `marks {context_ms?, first_model_ms?, first_call_ms?}`: whole milliseconds after the brain began the request when its context was ready, its first model call answered, and its first `call` went out. Times only, never content; a part that didn't happen is left out, and a node that doesn't read them ignores them (KAR-506).
 - Colour slots 0–7 are unique across the home, so two devices' cursors never clash. A call to a device that said `runs: true` carries `run`, `label` and `slot`. The tier's run limit is per home.
 - A request from a node without `runs` stops only the runs that node asked for. `stop` with no run stops every run the sender asked for or that acts on it. `stop {run}` stops that run from any device.
 - A replaced run sends `ended {id}` to the requester and to each device it acted on. A run that finishes, fails or is stopped sends `ended {id}` to each device it acted on, since only the requester gets its `reply`.

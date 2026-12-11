@@ -58,6 +58,21 @@ struct TurnTiming {
     var macDecided: TimeInterval?
     /// It ran on the Mac with no session: when the person stopped speaking, and when it was done.
     var ranOnMac: (id: String, speechEnded: TimeInterval, done: TimeInterval)?
+    /// The Mac heard the pause after his words: when they ended, and when it decided they had (KAR-506).
+    var macSettled: (speechEnded: TimeInterval, at: TimeInterval)?
+    /// The newest input fragment that still belonged to the delegation arrived, before it was dispatched.
+    var transcriptTail: TimeInterval?
+    /// The request's frame left for the brain (after `reserved`, under a receipt).
+    var sent: TimeInterval?
+    /// The brain's own time for the request and its `reply.marks`.
+    var brainMarks: BrainMarks?
+    /// The Mac's first tool call for the request started, and its latest one ended.
+    var toolStarted: TimeInterval?
+    var toolEnded: TimeInterval?
+    /// The quick acknowledgement sounded (`QuickAck`).
+    var acked: TimeInterval?
+    /// Live's first words this turn arrived here, as their transcript: on this Mac's clock, so it includes the relay's lag.
+    var firstSpoke: TimeInterval?
 
     /// Speech that got no answer is the room, not a turn.
     var row: [String: Any]? {
@@ -96,12 +111,65 @@ struct TurnTiming {
                 else { row["speech_overlap"] = true }
             }
             row["reply_speech_ms"] = ms(replied, replySpoken)
+            row["timeline"] = timeline
         }
         if !brain.isEmpty {
             row["brain_calls"] = brain.map(\.row)
             for key in BrainCallTiming.tokenKeys { row["\(key)_tokens"] = brain.reduce(0) { $0 + ($1.counts[key] ?? 0) } }
         }
         return row.isEmpty ? nil : row
+    }
+}
+
+extension TurnTiming {
+    /// The ack target (KAR-506): from his last word to the first thing he hears or sees Remy do.
+    static let ackBudgetMs = 1500
+
+    /// When his words ended, on this Mac's clock: by the Mac's own pause, else the relay's as Live delegated.
+    var lastWord: TimeInterval? { macSettled?.speechEnded ?? speechEnded ?? ranOnMac?.speechEnded }
+
+    /// Where this turn's time went, every mark in ms after his last word on the one uptime clock, content-free (KAR-506).
+    /// Brain marks are placed by splitting the network time evenly each way (`brain_received` is that estimate);
+    /// `first_audio` is when Live's first words reached this Mac as transcript. It isn't placed by Live's audio clock, which
+    /// lags real time while the relay plays a held breath in, so it can trail the sound slightly but never flatters it.
+    /// Words Live began before his ended, by its own clock (`speech_overlap`), were talking over him, not an answer: no mark.
+    var timeline: [String: Any]? {
+        guard let lastWord else { return nil }
+        var marks: [String: Int] = [:]
+        func mark(_ name: String, _ at: TimeInterval?) {
+            guard let at, at.isFinite else { return }
+            marks[name] = Int(((at - lastWord) * 1000).rounded())
+        }
+        mark("end_of_speech", macSettled?.at ?? delegated)
+        if let delegated, macSettled != nil { mark("delegated", delegated) }
+        mark("transcript_tail", transcriptTail)
+        mark("transcript_final", requested ?? macDecided)
+        mark("request_sent", sent)
+        if let sent, let replied, let brainMarks, replied >= sent {
+            let brainSeconds = min(Double(brainMarks.ms) / 1000, replied - sent)
+            let received = sent + (replied - sent - brainSeconds) / 2
+            mark("brain_received", received)
+            mark("context_ready", brainMarks.marks["context_ms"].map { received + Double($0) / 1000 })
+            mark("planner_first", brainMarks.marks["first_model_ms"].map { received + Double($0) / 1000 })
+            mark("tool_dispatch", brainMarks.marks["first_call_ms"].map { received + Double($0) / 1000 })
+        }
+        mark("tool_start", toolStarted ?? (ranOnMac != nil ? macDecided : nil))
+        mark("tool_end", toolEnded ?? ranOnMac?.done)
+        mark("reply_received", replied)
+        if !overlap, (firstAudioMs ?? 0) >= (speechEndMs ?? 0) { mark("first_audio", firstSpoke) }
+        mark("quick_ack", acked)
+        mark("result_spoken", replySpoken)
+        mark("done", ranOnMac?.done)
+        marks = marks.filter { $0.value >= 0 }
+        guard !marks.isEmpty else { return nil }
+        var row: [String: Any] = ["marks": marks, "path": ranOnMac != nil ? "mac" : macSettled != nil ? "mac_then_live" : "live"]
+        if let request = delegation?.id ?? ranOnMac?.id { row["request"] = request }
+        let heard = [marks["quick_ack"], marks["first_audio"], marks["done"]].compactMap { $0 }.min()
+        if let heard {
+            row["heard_ms"] = heard
+            row["within_budget"] = heard <= Self.ackBudgetMs
+        }
+        return row
     }
 }
 
@@ -125,7 +193,7 @@ struct TurnLog {
 
     /// Attribute late input by the delegation's Live offset when available,
     /// otherwise by the start of Remy's answer on the same clock.
-    mutating func heard(_ delta: LiveTranscriptDelta) -> [String: Any]? {
+    mutating func heard(_ delta: LiveTranscriptDelta, at now: TimeInterval? = nil) -> [String: Any]? {
         guard delta.startMs >= 0, delta.endMs >= delta.startMs else { return nil }
         let again = turn.delegation.map { !Addressed.belongs(delta, to: $0.offsetMs) }
             ?? (turn.firstAudioMs.map { delta.startMs >= $0 } ?? false)
@@ -133,6 +201,7 @@ struct TurnLog {
             nextSpeechEndMs = max(nextSpeechEndMs ?? 0, delta.endMs)
             return nil
         }
+        if !again, turn.delegation != nil, turn.requested == nil, let now { turn.transcriptTail = now }
         let done = again ? end(carrySpeech: true) : nil
         turn.speechEndMs = max(turn.speechEndMs ?? 0, delta.endMs)
         return done
@@ -141,6 +210,7 @@ struct TurnLog {
     mutating func spoke(_ delta: LiveTranscriptDelta, at now: TimeInterval) {
         guard delta.startMs >= 0, delta.endMs >= delta.startMs, !turn.quiet, nextSpeechEndMs == nil else { return }
         if turn.firstAudioMs == nil { turn.firstAudioMs = delta.startMs }
+        if turn.firstSpoke == nil { turn.firstSpoke = now }
         if turn.replied != nil, turn.replySpoken == nil { turn.replySpoken = now }
     }
 
@@ -197,6 +267,44 @@ struct TurnLog {
         var ids = Array(pending.keys)
         if let id = turn.delegation?.id { ids.append(id) }
         return ids.compactMap { cancel($0) }
+    }
+
+    /// The Mac stopped listening (`Voice.hearOnMac`), whatever it does with the words next. Only a pause it heard after
+    /// them (`heardOut`) marks his last word; words it cut off at its time or buffer limit leave that to Live.
+    mutating func settledOnMac(speechEnded: TimeInterval, at now: TimeInterval, heardOut: Bool) {
+        if heardOut, turn.wake != nil { turn.macSettled = (min(speechEnded, now), now) }
+    }
+
+    /// The Mac heard the pause after his words this turn.
+    var heardOutOnMac: Bool { turn.macSettled != nil }
+
+    /// The request's frame left for the brain.
+    mutating func sent(_ id: String, at now: TimeInterval) {
+        update(id) { if $0.sent == nil { $0.sent = now } }
+    }
+
+    /// One of the Mac's tool calls for the request ran.
+    mutating func tool(_ id: String, started: TimeInterval, ended: TimeInterval) {
+        update(id) { turn in
+            turn.toolStarted = min(turn.toolStarted ?? started, started)
+            turn.toolEnded = max(turn.toolEnded ?? ended, ended)
+        }
+    }
+
+    /// The brain's marks for the request, which come with its reply.
+    mutating func brain(_ id: String, _ marks: BrainMarks) {
+        update(id) { $0.brainMarks = marks }
+    }
+
+    /// The quick acknowledgement sounded for the current turn.
+    mutating func acked(at now: TimeInterval) {
+        if turn.acked == nil { turn.acked = now }
+    }
+
+    var acknowledged: Bool { turn.acked != nil }
+
+    private mutating func update(_ id: String, _ change: (inout TurnTiming) -> Void) {
+        if turn.delegation?.id == id { change(&turn) } else if pending[id] != nil { change(&pending[id]!) }
     }
 
     mutating func decidedOnMac(at now: TimeInterval) {
