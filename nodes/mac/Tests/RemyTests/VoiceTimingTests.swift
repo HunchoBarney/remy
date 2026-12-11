@@ -35,8 +35,8 @@ struct VoiceTimingTests {
         #expect(timeline["request"] as? String == "d1")
         #expect(marks == ["end_of_speech": 400, "transcript_tail": 700, "transcript_final": 1000, "request_sent": 1100,
                           "brain_received": 1200, "context_ready": 1300, "planner_first": 1600, "tool_dispatch": 1650,
-                          "tool_start": 1700, "tool_end": 1900, "reply_received": 2300, "first_audio": 710, "result_spoken": 2800])
-        #expect(timeline["heard_ms"] as? Int == 710)
+                          "tool_start": 1700, "tool_end": 1900, "reply_received": 2300, "first_audio": 800, "result_spoken": 2800])
+        #expect(timeline["heard_ms"] as? Int == 800)
         #expect(timeline["within_budget"] as? Bool == true)
         let written = try JSONSerialization.data(withJSONObject: timeline)
         #expect(!String(decoding: written, as: UTF8.self).localizedCaseInsensitiveContains("safari"))
@@ -77,6 +77,7 @@ struct VoiceTimingTests {
         log.acked(at: 12.0)
         log.listening(at: 12.8)
         _ = log.heard(delta("Read my newest email", 300, 1400), at: 13.1)
+        log.spoke(delta("On it.", 1500, 1800), at: 13.4)
         _ = log.delegated(LiveDelegation(id: "d2", offsetMs: 1450), at: 13.5, speechEnded: 12.9)
         log.requested("d2", at: 14.1)
         #expect(log.replied("d2", brain: [], at: 16.0) == nil)
@@ -86,6 +87,8 @@ struct VoiceTimingTests {
         #expect(marks["delegated"] == 2500)
         #expect(marks["quick_ack"] == 1000)
         #expect(marks["transcript_final"] == 3100)
+        // Live's clock says "On it." came 100 ms after his words, but the relay played them in late: on this Mac's clock it was 2.4 s.
+        #expect(marks["first_audio"] == 2400)
         #expect(timeline["heard_ms"] as? Int == 1000)
     }
 

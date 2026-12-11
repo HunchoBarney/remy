@@ -693,6 +693,7 @@ final class Voice {
         }
         return Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(Int(delay * 1000))) } catch { return }
+            guard !Task.isCancelled else { return }
             self?.soundAck(generation)
         }
     }

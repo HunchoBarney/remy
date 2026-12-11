@@ -17,15 +17,16 @@ Each spoken turn writes one content-free timeline, with every mark in ms after h
 | `transcript_final` | the request's text was final: dispatched to the app, or the Mac's own transcript finished | Mac |
 | `request_sent` | the request frame left for the brain (after `reserved` under a receipt) | Mac |
 | `brain_received` | estimate: `request_sent` plus half the round trip not spent in the brain | Mac + `reply.ms` |
-| `context_ready`, `planner_first`, `tool_dispatch` | the brain's context gathered, its first model call answered, its first `call` sent (`reply.marks`), placed after `brain_received` | Brain |
+| `context_ready`, `planner_first`, `tool_dispatch` | the brain's context gathered, its first model call answered, its first `call` sent (`reply.marks`), placed after `brain_received`. A weather question on the simple lane makes its model call before `context_ready` | Brain |
 | `tool_start`, `tool_end` | the Mac's first tool call for the request started, and its last one ended | Mac |
 | `quick_ack` | the quick acknowledgement sounded | Mac |
-| `first_audio` | Live's first word ("On it."), by its audio clock's gap from the end of his words | Live clock |
+| `first_audio` | Live's first words ("On it.") reached the Mac as transcript. This includes the relay's lag on a handoff and can trail the sound slightly | Mac |
 | `reply_received` | the brain's reply arrived | Mac |
 | `result_spoken` | Live began saying the result | Mac |
 | `done` | a command run on the Mac with no session finished | Mac |
 
 - **`heard_ms`** is the first of `quick_ack`, `first_audio` and `done`: the first thing he hears or sees. `within_budget` compares it with the **1500 ms target**.
+- **What's covered.** A timeline covers the turns that act: Live delegated, or the Mac ran a command. A turn Live answers itself, with no delegation, keeps only its Live-clock `speech_audio_ms` in the `turn` row of requests.jsonl.
 - **`path`** says which route the turn took. `mac` is an exact command run on the Mac. `live` means Live heard it. `mac_then_live` means the Mac heard the pause and then handed the request to Live.
 
 ## Budget for a simple command

@@ -71,6 +71,8 @@ struct TurnTiming {
     var toolEnded: TimeInterval?
     /// The quick acknowledgement sounded (`QuickAck`).
     var acked: TimeInterval?
+    /// Live's first words this turn arrived here, as their transcript: on this Mac's clock, so it includes the relay's lag.
+    var firstSpoke: TimeInterval?
 
     /// Speech that got no answer is the room, not a turn.
     var row: [String: Any]? {
@@ -128,7 +130,8 @@ extension TurnTiming {
 
     /// Where this turn's time went, every mark in ms after his last word on the one uptime clock, content-free (KAR-506).
     /// Brain marks are placed by splitting the network time evenly each way (`brain_received` is that estimate);
-    /// `first_audio` places Live's first word by its audio clock's gap from the end of his words.
+    /// `first_audio` is when Live's first words reached this Mac as transcript. It isn't placed by Live's audio clock, which
+    /// lags real time while the relay plays a held breath in, so it can trail the sound slightly but never flatters it.
     var timeline: [String: Any]? {
         guard let lastWord else { return nil }
         var marks: [String: Int] = [:]
@@ -152,9 +155,7 @@ extension TurnTiming {
         mark("tool_start", toolStarted ?? (ranOnMac != nil ? macDecided : nil))
         mark("tool_end", toolEnded ?? ranOnMac?.done)
         mark("reply_received", replied)
-        if let speechEndMs, let firstAudioMs, firstAudioMs >= speechEndMs, !overlap {
-            marks["first_audio"] = firstAudioMs - speechEndMs
-        }
+        if !overlap { mark("first_audio", firstSpoke) }
         mark("quick_ack", acked)
         mark("result_spoken", replySpoken)
         mark("done", ranOnMac?.done)
@@ -208,6 +209,7 @@ struct TurnLog {
     mutating func spoke(_ delta: LiveTranscriptDelta, at now: TimeInterval) {
         guard delta.startMs >= 0, delta.endMs >= delta.startMs, !turn.quiet, nextSpeechEndMs == nil else { return }
         if turn.firstAudioMs == nil { turn.firstAudioMs = delta.startMs }
+        if turn.firstSpoke == nil { turn.firstSpoke = now }
         if turn.replied != nil, turn.replySpoken == nil { turn.replySpoken = now }
     }
 
