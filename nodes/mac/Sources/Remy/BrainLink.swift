@@ -10,6 +10,10 @@ final class BrainLink {
     private static let disconnectedMessage = "Remy lost its connection before it could confirm the result. Check what happened before trying again."
     private static let notSentMessage = "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment."
     static let receiptsCapability = "request.receipts.v1"
+    /// Offered only by a link whose profile requires receipts; without its echo that link sends no request at all.
+    static let requiredReceiptsCapability = "request.receipts.required.v1"
+    private static let unconfirmedMessage = "This Remy sends requests only to a brain that confirms them, so that request wasn’t sent."
+    static let unconfirmedCallMessage = "This Remy acts only on a connection that confirms requests, so nothing was done."
     static let windowLayoutCapability = "window.layout.v1"
     static let remyViewsCapability = "remy.views.v1"
     static let mailActionsCapability = "mail.actions.v1"
@@ -122,14 +126,23 @@ final class BrainLink {
         var dropped = false
     }
 
-    init(tools: NodeTools, scheduleReceiptTimer: ReceiptTimer? = nil) {
+    private let requiresReceipts: Bool
+
+    init(tools: NodeTools, scheduleReceiptTimer: ReceiptTimer? = nil, requiresReceipts: Bool = Services.requiresReceipts) {
         self.tools = tools
+        self.requiresReceipts = requiresReceipts
         self.scheduleReceiptTimer = scheduleReceiptTimer ?? { delay, fire in
             Task { @MainActor in
                 try? await Task.sleep(for: delay)
                 fire()
             }
         }
+    }
+
+    /// What this link's hello offers; the required-receipt profile adds its own capability to the ordinary set.
+    static func capabilities(requiresReceipts: Bool) -> [String] {
+        [receiptsCapability, windowLayoutCapability, mailActionsCapability, consentTiersCapability, remyViewsCapability, typingVerifyCapability]
+            + (requiresReceipts ? [requiredReceiptsCapability] : [])
     }
 
     func start() {
@@ -284,6 +297,7 @@ final class BrainLink {
         guard connected, negotiated else { return hold(id, message) }
         let startedAt = sentAt[id]
         guard receipts else {
+            if requiresReceipts { return settle(id, Self.unconfirmedMessage) }
             return send(message) { [weak self] in
                 guard let self, sentAt[id] == startedAt else { return }
                 settle(id, "Remy can’t connect right now. Try again.")
@@ -484,7 +498,7 @@ final class BrainLink {
                 if let node = Services.pairedNodeToken { request.setValue(node, forHTTPHeaderField: "X-Remy-Node") }
                 for (name, value) in (try? await DeviceKey.connectHeaders(token: token)) ?? [:] { request.setValue(value, forHTTPHeaderField: name) }
                 guard isCurrent(generation) else { return }
-                let socket = URLSession.shared.webSocketTask(with: request)
+                let socket = Services.session.webSocketTask(with: request)
                 self.socket = socket
                 socket.resume()
                 let tools = await self.tools.describeTools()
@@ -493,8 +507,7 @@ final class BrainLink {
                 var hello: [String: Any] = ["type": "hello", "device": "mac", "remote_requester": true, "tools": tools, "time_zone": TimeZone.current.identifier,
                                             "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
                                             "tv": tv.enabled, "tv_paired": tv.host != nil || tv.service != nil,
-                                            "capabilities": [Self.receiptsCapability, Self.windowLayoutCapability, Self.mailActionsCapability,
-                                                             Self.consentTiersCapability, Self.remyViewsCapability, Self.typingVerifyCapability]]
+                                            "capabilities": Self.capabilities(requiresReceipts: requiresReceipts)]
                 if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
                 send(hello)
                 let ponged = OSAllocatedUnfairLock(initialState: true)
@@ -568,6 +581,9 @@ final class BrainLink {
             Self.log.notice("brain_ready")
         case "call":
             guard let id = message["id"]?.string, let tool = message["tool"]?.string, calls[id] == nil else { return }
+            guard !requiresReceipts || receipts else {
+                return send(["type": "result", "id": id].merging(Self.wire(.failed(Self.unconfirmedCallMessage), readsUnsure: readsUnsure)) { $1 })
+            }
             let args = message["args"]?.object ?? [:]
             let run = message["run"]?.string
             let localRequest = run.map { localOf[$0] ?? $0 }
@@ -650,7 +666,7 @@ final class BrainLink {
         case "features":
             let types = (message["types"]?.array ?? []).compactMap(\.string)
             negotiated = true
-            receipts = types.contains(Self.receiptsCapability)
+            receipts = types.contains(Self.receiptsCapability) && (!requiresReceipts || types.contains(Self.requiredReceiptsCapability))
             onFeatures?(types)
             onHome?(message)
             resume()
