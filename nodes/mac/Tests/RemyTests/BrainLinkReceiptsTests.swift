@@ -87,7 +87,7 @@ struct BrainLinkReceiptsTests {
         #expect(!Services.requiresReceipts)
     }
 
-    @Test(arguments: [[], [BrainLink.receiptsCapability], [BrainLink.requiredReceiptsCapability]])
+    @Test(arguments: [[], ["request.receipts.v1"], ["request.receipts.required.v1"]])
     func aRequiredProfileSendsNothingWithoutBothEchoes(echo: [String]) {
         let (link, wire) = requiredLink(connect: echo)
         ask(link, "a", "open Notes", typed: true)
