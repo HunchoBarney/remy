@@ -25,6 +25,8 @@
 - Before Remy deletes something, it reads the one item the delete acts on, names it in the question, and holds your yes to that exact item. If it can't tell which single item that is, for example because several are selected, it's a list or folder, or you named a different one, it doesn't delete and asks you which one. (#389; KAR-455)
 - Opening something by voice, such as “Open Issues”, ends as soon as Remy has checked the click landed, and Remy reads your memory and open windows at the same time. In local replay tests, these requests answered about a second sooner. This is a Brain change and takes effect when the Brain is deployed. (#405; KAR-523)
 - You can text by voice in Messages again. Say “Text Harbor saying …”, answer Remy's spoken question, and Remy sends once. It says “Sent.” only after it reads exactly that new message back from Messages' own history. Otherwise it says it couldn't confirm the send and doesn't retry. Remy needs Full Disk Access to read Messages, and without it Remy tells you and doesn't send. (#371; KAR-479)
+- When something important lands, such as a trip, a bill due within 48 hours or an invitation you haven't answered, Remy shows a notification even if Home was never opened. **Open** shows that item in Home. For items the Brain marks as worth saying, Remy can also say one short line out loud on the Mac, at most 3 a day, and only when you're idle, the screen is unlocked, no other app is using the microphone, Focus is off and it's not between 10 pm and 8 am. Ask “What should I know?” to hear the top items. Remy asks for notification permission the first time it has something to show. **Settings → When something important lands** has Notify me, Say it out loud and Quiet at night. (#386; KAR-500)
+- The Brain now logs each request's timing without its content, so its speed can be measured after the 0.1.8 deploy. This is a Brain change. (#408; KAR-523)
 - Fixes a timing problem in the app-connection tests that failed on slower Macs. (#373; KAR-499)
 - Fixes a build failure with Xcode 26.3. (#395)
 - Fixes voice-timing tests that failed when the Mac was busy. (#406, #407; KAR-471)
@@ -33,6 +35,7 @@
 
 - None of these changes has been checked yet in the signed app with the real microphone.
 - In Messages, a yes said just before Remy's question reaches the Mac can still count as approval. This happens when Live delivers that yes a few seconds late and a short sound (up to about 1.5 s) follows the question. A real Messages send hasn't been checked yet. (#371; KAR-479)
+- Remy reads Focus from a system file that needs Full Disk Access. Without it, Remy never speaks a heads-up, though notifications still follow Focus. Alerts and spoken items also need the 0.1.8 Brain deploy. (#386; KAR-500)
 - **Move & Open** from a quarantined, unnotarized download after **Open Anyway** hasn't been checked end to end. (KAR-343)
 - In a multi-step request, Remy doesn't yet recheck every button after earlier steps change the screen. Review sensitive actions in the app. (#297, KAR-397)
 - Moving an existing calendar event or closing a Todoist or Asana task can still ask for approval. Some login fields and iPhone chats can also ask for an extra confirmation or a tap. Use the app's own controls for purchases and account changes on iPhone and TV. (#294, #297, KAR-397)
