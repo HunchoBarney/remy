@@ -95,7 +95,7 @@ export const openTasksOn = (filter: TaskFilter) => { nextFilter = filter }
 
 export function Tasks() {
   const client = useClient()
-  const { tasks: data, errors, sent } = useRemyState()
+  const { tasks: data, errors, sent, macFresh } = useRemyState()
   const [filter, setFilter] = useState<TaskFilter>(() => {
     const first = nextFilter ?? "today"
     nextFilter = undefined
@@ -192,7 +192,7 @@ export function Tasks() {
               <motion.ul layout>
                 <AnimatePresence initial={false}>
                   {ts.map((t) => (
-                    <motion.li key={t.id} layout initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden">
+                    <motion.li key={t.id} layout initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden" data-live={(macFresh.tasks && byId.get(t.list)?.source === "mac") || undefined}>
                       <Row task={t} list={byId.get(t.list)} />
                     </motion.li>
                   ))}

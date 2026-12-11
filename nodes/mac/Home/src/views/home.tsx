@@ -54,7 +54,7 @@ function TaskRow({ t, source, onToggle }: { t: Task; source: string; onToggle: (
 /** The next three to-dos with a due date, overdue first, whether or not any is due today. One checked off here stays, struck through, so it can be unchecked. */
 function ToDo({ go }: { go: (view: View) => void }) {
   const client = useClient()
-  const { tasks, connection } = useRemyState()
+  const { tasks, connection, macFresh } = useRemyState()
   const [checked, setChecked] = useState<string[]>([])
   const lists = new Map((tasks?.lists ?? []).map((l) => [l.id, l]))
   const { rows, shown, open } = nextToDos(tasks?.tasks ?? [], checked)
@@ -76,7 +76,7 @@ function ToDo({ go }: { go: (view: View) => void }) {
           <ul aria-label={`Next ${shown} of ${open} to-dos with a due date`}>
             <AnimatePresence initial={false}>
               {rows.map((t) => (
-                <motion.li key={t.id} layout="position" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden">
+                <motion.li key={t.id} layout="position" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden" data-live={(macFresh.tasks && lists.get(t.list)?.source === "mac") || undefined}>
                   <TaskRow t={t} source={lists.get(t.list)?.source ?? "remy"} onToggle={() => toggle(t)} />
                 </motion.li>
               ))}

@@ -18,7 +18,8 @@ export function useStaleSince(parts: readonly SnapshotPart[]) {
 /**
  * Rows shown from the saved Home can be read and scrolled, but a press on one waits until the brain sends that part
  * again, so nothing acts on an item that has gone. A press held here shows the line saying why. Remy's own live
- * cards (a yes it is waiting on) are marked data-live and always answer.
+ * cards (a yes it is waiting on), and the Mac's own reminders once the Mac has sent them again, are marked data-live
+ * and answer.
  */
 export function Fresh({ parts, children }: { parts: readonly SnapshotPart[]; children: ReactNode }) {
   const stale = useStaleSince(parts) !== null

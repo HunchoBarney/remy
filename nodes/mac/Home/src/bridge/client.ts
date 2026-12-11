@@ -79,6 +79,8 @@ export interface RemyState {
   sent: Record<string, number>
   /** Parts shown from the saved Home that the brain hasn't sent again yet, with when it last sent each. */
   stale: Partial<Record<SnapshotPart, number>>
+  /** The Mac has sent its own reminders or events again this open, so those count as fresh while the brain's half is still the saved one. */
+  macFresh: Partial<Record<"tasks" | "calendar", true>>
 }
 
 const initial: RemyState = {
@@ -131,6 +133,7 @@ const initial: RemyState = {
   replyEdits: {},
   sent: {},
   stale: {},
+  macFresh: {},
 }
 
 let seq = 0
@@ -238,6 +241,11 @@ export class RemyClient {
   }
 
   private markFresh(message: Inbound) {
+    if ((message.type === "tasks" || message.type === "calendar") && message.part === "mac" && !this.state.macFresh[message.type]) {
+      const c = this.state.calendar
+      const whole = message.type === "tasks" ? Array.isArray(message.tasks) : Array.isArray(message.events) && c?.from === message.from && c.to === message.to
+      if (whole) this.set({ macFresh: { ...this.state.macFresh, [message.type]: true } })
+    }
     const parts = freshParts(message, this.state.calendar)
     if (!parts.length) return
     const stale = { ...this.state.stale }
@@ -249,6 +257,30 @@ export class RemyClient {
     if (parts.includes("feed")) this.onFreshFeed.splice(0).forEach((run) => run())
   }
 
+  /**
+   * A change to an item shown from the saved Home waits until the brain sends its part again, wherever it is pressed,
+   * so nothing acts on an item that has gone or changed. The Mac's own reminders and events count once the Mac sent them again.
+   */
+  private heldForStale(message: Write) {
+    const { stale, macFresh } = this.state
+    const mac = (part: "tasks" | "calendar", id: string) =>
+      Boolean(macFresh[part] && (part === "tasks" ? this.taskParts.mac?.tasks : this.calParts.mac?.events)?.some((item) => item.id === id))
+    const held = (() => {
+      switch (message.type) {
+        case "feed.act": case "feed.send": return stale.feed !== undefined
+        case "suggestion.act": return stale.suggestions !== undefined
+        case "tasks.update": return stale.tasks !== undefined && !mac("tasks", message.task.id)
+        case "tasks.complete": return stale.tasks !== undefined && !mac("tasks", message.task)
+        case "calendar.update": return stale.calendar !== undefined && !mac("calendar", message.event.id)
+        case "calendar.delete": return stale.calendar !== undefined && !mac("calendar", typeof message.event === "string" ? message.event : message.event.id)
+        case "event.rsvp": return stale.calendar !== undefined && !mac("calendar", message.event)
+        default: return false
+      }
+    })()
+    if (held) toast(this.state.connection === "offline" ? "This is from before Remy lost its connection. Try again once it's back." : "Remy is still refreshing this. Try again in a moment.", { id: "stale-held" })
+    return held
+  }
+
   /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
   private forgetSaved() {
     clearSnapshot()
@@ -258,7 +290,7 @@ export class RemyClient {
     this.taskParts = {}
     this.calParts = {}
     this.onFreshFeed = []
-    this.set({ feed: [], partial: [], suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, loaded: { ...this.state.loaded, feed: false, tasks: false, apps: false } })
+    this.set({ feed: [], partial: [], suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {}, loaded: { ...this.state.loaded, feed: false, tasks: false, apps: false } })
   }
 
   start() {
@@ -355,6 +387,7 @@ export class RemyClient {
         resolve(items.length ? this.write({ ...message, items }, target, reply, timeout) : undefined)
       }))
     }
+    if (this.heldForStale(message)) return Promise.resolve(undefined)
     const id = "write-" + nextId()
     return new Promise((resolve) => {
       const finish = (response?: Inbound) => {
@@ -440,6 +473,7 @@ export class RemyClient {
 
   send(message: Write, target?: string) {
     const id = message.id ?? nextId()
+    if (this.heldForStale(message)) return id
     if (message.type === "open") target = "open"
     if (target) {
       this.pending.set(id, target)

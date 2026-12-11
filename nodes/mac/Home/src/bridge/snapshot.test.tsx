@@ -7,6 +7,7 @@ import { SNAPSHOT_KEY, SNAPSHOT_MAX_AGE_MS } from "./snapshot"
 import type { Bridge, FeedItem, Inbound, Outbound } from "./types"
 import { RemyProvider } from "@/state"
 import { Fresh, StaleLine, STALE_LINE_DELAY_MS } from "@/components/stale"
+import { Tasks } from "@/views/tasks"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 // happy-dom cancels Web Animations by rejecting their promise, which Motion leaves unhandled; let Motion animate in JS instead.
@@ -129,6 +130,39 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     expect(open().client.state.feed).toEqual([])
   })
 
+  it("holds a change to a saved item wherever it is pressed until the brain sends that part again", () => {
+    firstOpen()
+    const { client, sent, push } = open()
+    const acts = () => sent.filter((m) => ["feed.act", "suggestion.act", "calendar.update", "event.rsvp"].includes(m.type)).map((m) => m.type)
+    client.send({ type: "feed.act", item: "a", action: "rsvp", answer: "yes" }, "feed-a")
+    client.send({ type: "suggestion.act", suggestion: "s1", action: "accept" }, "suggestion-s1")
+    client.send({ type: "calendar.update", event: { ...client.state.calendar!.events[0], title: "Moved" } }, "calendar-edit")
+    void client.write({ type: "event.rsvp", event: "e1", answer: "no" }, "rsvp-e1", "ok")
+    expect(acts()).toEqual([])
+    push({ type: "feed", items: [item("a")] })
+    push({ type: "suggestions", suggestions: [{ id: "s1", kind: "offer", title: "Block 2–4 PM", at: Date.now() }] })
+    push({ type: "calendar", part: "brain", from: client.state.calendar!.from, to: client.state.calendar!.to, calendars: [], events: client.state.calendar!.events })
+    client.send({ type: "feed.act", item: "a", action: "rsvp", answer: "yes" }, "feed-a")
+    client.send({ type: "suggestion.act", suggestion: "s1", action: "accept" }, "suggestion-s1")
+    client.send({ type: "calendar.update", event: { ...client.state.calendar!.events[0], title: "Moved" } }, "calendar-edit")
+    void client.write({ type: "event.rsvp", event: "e1", answer: "no" }, "rsvp-e1", "ok")
+    expect(acts()).toEqual(["feed.act", "suggestion.act", "calendar.update", "event.rsvp"])
+  })
+
+  it("lets the Mac's own reminders change once the Mac sends them again, while the brain's still wait", () => {
+    firstOpen()
+    const { client, sent, push } = open()
+    push({ type: "connection", state: "offline" })
+    const completed = () => sent.filter((m) => m.type === "tasks.complete").map((m) => (m as { task: string }).task)
+    client.completeTask("m1", true)
+    expect(completed()).toEqual([])
+    push({ type: "tasks", part: "mac", lists: [{ id: "mac-l", name: "Reminders", source: "mac", writable: true }], tasks: [{ id: "m1", list: "mac-l", title: "Call Mom", done: false }, { id: "m2", list: "mac-l", title: "New one", done: false }] })
+    expect(client.state.stale.tasks).toBeDefined()
+    client.completeTask("m2", true)
+    client.completeTask("t1", true)
+    expect(completed()).toEqual(["m2"])
+  })
+
   it("an open with nothing saved starts empty, as before", () => {
     const { client } = open()
     expect(client.state.feed).toEqual([])
@@ -191,6 +225,26 @@ describe("stale rows on screen (KAR-525)", () => {
     expect(b.el.querySelector("[data-stale]")?.textContent).toBe("Updated 2 min ago · refreshing")
     slow.push({ type: "connection", state: "offline" })
     expect(b.el.querySelector("[data-stale]")?.textContent).toBe("Updated 2 min ago")
+  })
+
+  it("a saved reminder's checkbox waits, but answers once the Mac sends its reminders again (offline)", () => {
+    firstOpen()
+    const { client, sent, push } = open()
+    push({ type: "connection", state: "offline" })
+    const el = document.createElement("div")
+    document.body.append(el)
+    const root = createRoot(el)
+    unmounts.push(() => { act(() => root.unmount()); el.remove() })
+    act(() => root.render(<RemyProvider client={client}><Tasks /></RemyProvider>))
+    act(() => [...el.querySelectorAll("button")].find((b) => b.textContent === "All")!.click())
+    const press = (label: string) => act(() => el.querySelector<HTMLButtonElement>(`button[aria-label="Complete “${label}”"]`)!.click())
+    const completed = () => sent.filter((m) => m.type === "tasks.complete").map((m) => (m as { task: string }).task)
+    press("Call Mom")
+    expect(completed()).toEqual([])
+    push({ type: "tasks", part: "mac", lists: [{ id: "mac-l", name: "Reminders", source: "mac", writable: true }], tasks: [{ id: "m1", list: "mac-l", title: "Call Mom", done: false }] })
+    press("Call Mom")
+    press("File taxes")
+    expect(completed()).toEqual(["m1"])
   })
 
   it("says it at once when a saved row is pressed", () => {
