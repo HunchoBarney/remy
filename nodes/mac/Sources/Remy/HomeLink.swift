@@ -148,6 +148,18 @@ final class HomeLink {
         defaults.set(account, forKey: Self.savedHomeAccountName)
     }
 
+    #if DEBUG
+    /// The harnesses' Home, on stand-in data only: held, so it looks up no
+    /// account, and it never reads this Mac's sign-in or its saved Home.
+    static func staged(brain: BrainLink = BrainLink(tools: NodeTools())) -> HomeLink {
+        let home = HomeLink(brain: brain, defaults: UserDefaults(suiteName: "RemyHomeHarness")!)
+        home.held = { true }
+        home.localSignIn = { nil }
+        home.window.forgetStoredPage = {}
+        return home
+    }
+    #endif
+
     func isTyped(_ id: String) -> Bool { typed[id] != nil }
 
     func paused(_ on: Bool) {

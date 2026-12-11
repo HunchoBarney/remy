@@ -167,6 +167,13 @@ struct HomeLinkTests {
         #expect(defaults.dictionaryRepresentation().values.compactMap { $0 as? String }.allSatisfy { !$0.contains("install-token") })
     }
 
+    @Test func theHarnessHomeNeverReadsThisMacsSignIn() {
+        let staged = HomeLink.staged(brain: BrainLink(tools: NodeTools(consent: LocalConsent())))
+        #expect(staged.localSignIn() == nil)
+        #expect(staged.held?() == true)
+        #expect(staged.savedHomeKey() == nil)
+    }
+
     @Test func aHomeHeldBySignInShowsNothingSaved() {
         let home = home()
         home.held = { true }
