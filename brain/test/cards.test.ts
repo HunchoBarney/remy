@@ -390,3 +390,12 @@ test("no address, venue, code, fee or instruction from mail is written as a loca
   assert.equal(shownPlace("1600 Amphitheatre Pkwy, Mountain View, CA 94043"), undefined);
   assert.equal(shownPlace("1 Martin Pl, Sydney NSW 2000"), undefined);
 });
+
+test("a name from mail stops at the end of its line or table cell, and a name with any digit or line break is written as its kind", () => {
+  const [visit] = readItinerary({ ...F.appointmentMail, text: F.appointmentMail.text.replace("Dr. Rivera Dental is confirmed", "Harbor Physio\nBuzz Unit Four Upon Arrival. It is confirmed") }, home);
+  assert.doesNotMatch(visit.title, /Buzz/);
+  const [cell] = readItinerary({ ...F.appointmentMail, text: "", body: "<table><tr><td>Your appointment with Harbor Physio</td><td>Key Under Blue Planter</td></tr><tr><td>Tue, Dec 8, 2026 at 2:30 PM</td></tr></table>" }, home);
+  assert.equal(cell.title, "Appointment with Harbor Physio");
+  assert.equal(shownName("Appointment with Harbor Physio\nBuzz Unit Four"), false);
+  assert.equal(shownName("Appointment confirmed – Dr. Sato ０３ １２３４ ５６７８"), false);
+});

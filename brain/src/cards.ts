@@ -29,7 +29,7 @@ export function shownPlace(place: string | undefined): string | undefined {
  * no figures, money, codes, addresses, links, contact or account words. Anything else is written as its generic kind.
  */
 export function shownName(name: string, longest = 60): boolean {
-  return name.length <= longest && !/[$€£¥₹#@]|:\/\/|\bwww\.|\.[a-z]{2,}\b|\d|\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b|\b(?:dollars?|cents?|bucks|euros?|pounds?|cash|yen|rupees?|combo|combination|keycode|pw|zoom|teams|meet|webex|skype|doxy|telehealth|video|virtual|online|meeting|dial|join|balance|owed|owing|amount|overdue|past due|account|acct|statement|invoice|ref|usd|cad|eur|gbp|copay|co-pay|fee|deposit|charge|paid|order|confirmation|booking|reservation number|section|seat|row|code|pin|password|passcode|wifi|wi-fi|gate|door|keypad|lock ?box|call|phone|text|due)\b/i.test(name);
+  return name.length <= longest && !/[$€£¥₹#@\r\n]|\p{N}|:\/\/|\bwww\.|\.[a-z]{2,}\b|\d|\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b|\b(?:dollars?|cents?|bucks|euros?|pounds?|cash|yen|rupees?|combo|combination|keycode|pw|zoom|teams|meet|webex|skype|doxy|telehealth|video|virtual|online|meeting|dial|join|balance|owed|owing|amount|overdue|past due|account|acct|statement|invoice|ref|usd|cad|eur|gbp|copay|co-pay|fee|deposit|charge|paid|order|confirmation|booking|reservation number|section|seat|row|code|pin|password|passcode|wifi|wi-fi|gate|door|keypad|lock ?box|call|phone|text|due)\b/iu.test(name);
 }
 
 function shown(name: string | undefined, generic: string): string {

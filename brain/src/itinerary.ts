@@ -156,7 +156,7 @@ export function timesIn(text: string): Found<number>[] {
   return found.sort((a, b) => a.at - b.at);
 }
 
-const plain = (text: string) => text.replace(/<(?:br|\/p|\/div|\/tr|\/li|\/h\d)[^>]*>/gi, "\n").replace(/<[^>]+>/g, " ")
+const plain = (text: string) => text.replace(/<(?:br|\/p|\/div|\/tr|\/td|\/th|\/li|\/h\d)[^>]*>/gi, "\n").replace(/<[^>]+>/g, " ")
   .replace(/&rarr;|&#8594;/g, "→").replace(/&nbsp;|&#160;/g, " ").replace(/&amp;/g, "&").replace(/[ \t]+/g, " ");
 const instant = (day: Day, minutes: number, zone: string) => zonedInstant(day.y, day.m, day.d, Math.floor(minutes / 60), minutes % 60, zone);
 const allDay = (day: Day, zone: string) => zonedInstant(day.y, day.m, day.d, 0, 0, zone);
@@ -223,7 +223,7 @@ function flights(text: string, source: string, sentAt: number): Segment[] {
   return segments;
 }
 
-const NAME = "([A-Z][\\w'’&.-]*(?:\\s(?:[A-Z][\\w'’&.-]*|at|by|of|the|on|&)){0,6})";
+const NAME = "([A-Z][\\w'’&.-]*(?:[ \\t](?:[A-Z][\\w'’&.-]*|at|by|of|the|on|&)){0,6})";
 const label = (words: string) => new RegExp(`\\b(?:${words})\\s*(?:date|time|date and time)?\\s*(?::|on\\b|-|–)?\\s*`, "gi");
 const trimName = (name: string | undefined) => name?.replace(/\s+(?:on|at|by|of|the|&)$/i, "").trim() || undefined;
 const NAMED_ZONES: Record<string, string> = { P: "America/Los_Angeles", M: "America/Denver", C: "America/Chicago", E: "America/New_York", A: "America/Halifax" };
