@@ -27,6 +27,7 @@ struct OnboardingEmailTests {
 
     private final class FakeSpeech: LocalSpeaking {
         var spoken: [String] = []
+        var speaking = false
         func speak(_ text: String) { spoken.append(text) }
     }
 
@@ -196,6 +197,38 @@ struct OnboardingEmailTests {
         allowed = false
         _ = scans.fromBrain(frame("done", scan: "s4", found: 1, speak: ("count", "Remy found 1 thing for you.")))
         #expect(speech.spoken.count == 1, "nothing while Remy is paused")
+    }
+
+    @Test func aCountThatArrivesDuringAConversationIsSkippedNotQueued() {
+        let scans = ScanProgress()
+        let speech = FakeSpeech()
+        var conversing = true
+        ScanSpeech.attach(speech, to: scans) { !conversing }
+
+        _ = scans.fromBrain(frame("done", scan: "s1", found: 2, speak: ("count", "Remy found 2 things for you.")))
+        #expect(speech.spoken.isEmpty)
+        conversing = false
+        _ = scans.fromBrain(frame("done", scan: "s1", found: 2, speak: ("count", "Remy found 2 things for you.")))
+        #expect(speech.spoken.isEmpty, "not replayed when the conversation ends")
+
+        _ = scans.fromBrain(frame("done", scan: "s2", found: 1, speak: ("count", "Remy found 1 thing for you.")))
+        #expect(speech.spoken == ["Remy found 1 thing for you."])
+    }
+
+    @Test func aCountNeverCutsOffAnotherLocalLine() {
+        let scans = ScanProgress()
+        let speech = FakeSpeech()
+        ScanSpeech.attach(speech, to: scans)
+
+        speech.speaking = true
+        _ = scans.fromBrain(frame("done", scan: "s1", found: 2, speak: ("count", "Remy found 2 things for you.")))
+        #expect(speech.spoken.isEmpty)
+        speech.speaking = false
+        _ = scans.fromBrain(frame("done", scan: "s1", found: 2, speak: ("count", "Remy found 2 things for you.")))
+        #expect(speech.spoken.isEmpty, "not replayed when the other line ends")
+
+        _ = scans.fromBrain(frame("done", scan: "s2", found: 1, speak: ("count", "Remy found 1 thing for you.")))
+        #expect(speech.spoken == ["Remy found 1 thing for you."])
     }
 
     @Test func helloAdvertisesLocalSpeechOnceBesideScanProgress() {
