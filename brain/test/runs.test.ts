@@ -70,6 +70,17 @@ test("voice stops one run by what it's about, the newest by default, or all of t
   assert.deepEqual(control("never mind", runs), { kind: "stop", runs: ["inbox"] });
 });
 
+test("a stop names the run that shares the most words with it, not every run sharing one", () => {
+  const lists = [
+    { id: "grocery", request: "open TextEdit and write a grocery list: eggs, milk, bread and coffee", label: "Grocery list", started: 1 },
+    { id: "packing", request: "also make a packing list for Disney World in Notes", label: "Packing list", started: 2 },
+  ];
+  assert.deepEqual(control("stop the packing list", lists), { kind: "stop", runs: ["packing"] });
+  assert.deepEqual(control("stop the grocery list", lists), { kind: "stop", runs: ["grocery"] });
+  assert.deepEqual(control("stop the lists", lists), { kind: "stop", runs: ["packing", "grocery"] });
+  assert.deepEqual(control("how's the packing list going?", lists), { kind: "status", runs: ["packing"] });
+});
+
 test("a stop about something no run is doing is a new request", () => {
   assert.equal(control("stop the music", runs), undefined);
   assert.equal(control("cancel all my meetings tomorrow", runs), undefined);

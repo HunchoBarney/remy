@@ -121,11 +121,16 @@ const REDIRECT = /^(?:no|nope|not that|wrong|actually|wait|i meant|instead)\b[,.
 const ADDRESS_FILLER = new Set([...FILLER, ...VERBS, "stop", "cancel", "kill", "end", "abort", "halt", "quit", "doing", "going", "go", "how", "what", "where",
   "is", "are", "was", "s", "status", "progress", "update", "news", "luck", "far", "done", "yet", "task", "job", "run", "thing"]);
 
-/** The runs whose request shares a meaningful word with `phrase`, newest first. */
+/**
+ * The runs whose request shares the most meaningful words with `phrase`, newest first: "the packing list" is the
+ * packing list run, not the grocery list too, while "the lists" is both.
+ */
 function addressed(phrase: string, runs: Addressable[]): string[] {
   const wanted = new Set(words(phrase).filter((word) => !ADDRESS_FILLER.has(word)).map(stem));
   if (!wanted.size) return [];
-  return runs.filter((run) => words(`${run.request} ${run.label}`).some((word) => wanted.has(stem(word)))).map((run) => run.id);
+  const shared = runs.map((run) => ({ id: run.id, count: new Set(words(`${run.request} ${run.label}`).map(stem).filter((word) => wanted.has(word))).size }));
+  const most = Math.max(0, ...shared.map((run) => run.count));
+  return most ? shared.filter((run) => run.count === most).map((run) => run.id) : [];
 }
 
 /**
