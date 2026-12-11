@@ -145,6 +145,7 @@ function seed(now: number) {
     { id: "s-focus", kind: "offer", title: "Block 2–4 PM for REM-212", detail: "Your afternoon is free · due tonight", at: now - 30 * MIN, offer: { label: "Block it", request: "Block 2 to 4 PM today for REM-212" }, rule: { id: "offer.focus", label: "focus-time offers" } },
     { id: "s-jordan", kind: "nudge", title: "Lunch with Jordan moved to Souvla", detail: "Hayes St · 12 min walk", why: "Jordan updated the invite's location an hour ago", at: now - 60 * MIN, offer: { label: "Directions", request: "Open walking directions to Souvla on Hayes St" }, rule: { id: "calendar.changes", label: "event change alerts" } },
     { id: "s-passport", kind: "follow_up", title: "Book passport photos", detail: "On your Reminders for Saturday", why: "CVS on Divisadero has slots Saturday morning", at: now - 3 * HOUR, offer: { label: "Find a slot", request: "Find a passport photo slot on Saturday morning near me" }, rule: { id: "followup.reminders", label: "reminder follow-ups" } },
+    { id: "s-cleanup", kind: "offer", title: "About 14,000 promotions and updates in your inbox", detail: "About 1,400 in the last 30 days", at: now - 40 * MIN, offer: { label: "Review cleanup", request: "Clean up my Gmail inbox" }, rule: { id: "gmail.cleanup", label: "Inbox cleanup" } },
     { id: "s-standup", kind: "offer", title: "Write tomorrow's standup notes", detail: "From what you shipped today", why: "You post them most mornings", at: now - 15 * MIN, offer: { label: "Write", request: "Write my standup notes from what I shipped today" }, rule: { id: "offer.standup", label: "standup offers" } },
   ]
   const calendars: CalendarSource[] = [
@@ -221,6 +222,7 @@ function seed(now: number) {
     crash_reports: true,
     floating: true,
     menu_events: true,
+    alerts: { notify: true, speak: true, quiet_nights: true, permission: "on", focus_readable: true },
     eyes: { on: false, calibrated: false, camera: globalThis.location?.search.includes("camera=none") ? "unavailable" : "ask" },
     tv: { on: true, tv: { name: "Living Room TV", host: "192.168.1.40", brand: "fire_tv" } },
   }
@@ -419,7 +421,7 @@ function seed(now: number) {
   }
   for (const f of feed) if (ranks[f.id]) Object.assign(f, ranks[f.id])
   const drop = new Set(["s-leave", "s-join", "s-planning", "s-deck", "s-lease", "s-replies"])
-  const order = ["brief", "s-focus", "s-review", "s-standup", "s-passport", "s-jordan"]
+  const order = ["brief", "s-cleanup", "s-focus", "s-review", "s-standup", "s-passport", "s-jordan"]
   const kept = suggestions.filter((s) => !drop.has(s.id)).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
   suggestions.splice(0, suggestions.length, ...kept)
   for (const e of events) {
@@ -776,13 +778,13 @@ export class MockBrain implements Bridge {
           const at = clock()
           this.emit({ type: "turn", turn: { id: message.id, conversation: "c-live", at, who: "you", via: "typed", text: offered.label } }, 60)
           if (offered.kind === "calendar" || offered.kind === "reminder" || offered.kind === "check_in_reminder") {
-            const prompt = offered.kind === "check_in_reminder" ? "Remind you when online check-in opens Dec 10 at 9:10 am Pacific?"
-              : offered.kind === "reminder" ? "Set a reminder for the internet bill due Dec 17?"
-              : s.id === "mail-preview-invite" ? "Add the winter studio open house to Calendar for Dec 12, 5–7 pm?"
-              : "Add the Dec 11 outbound and Dec 14 return flights to Calendar?"
-            const confirm: Confirm = { id: `mail-preview-${message.id}`, prompt, app: offered.kind === "calendar" ? "Calendar" : "Reminders", kind: "other", expires_at: at + 5 * MIN }
-            d.confirms.push(confirm)
-            this.emit({ type: "confirm", ...confirm }, 420)
+            const text = offered.kind === "check_in_reminder" ? "Done. I’ll remind you when online check-in opens Dec 10 at 9:10 am Pacific."
+              : offered.kind === "reminder" ? "Done. I added a reminder for the internet bill, due Dec 17."
+              : s.id === "mail-preview-invite" ? "Added the winter studio open house to your calendar, Dec 12, 5–7 pm."
+              : "Added both flights to your calendar: Dec 11 outbound and Dec 14 return."
+            this.emit({ type: "turn", turn: { id: `${message.id}:remy`, conversation: "c-live", at: at + 420, who: "remy", text } }, 420)
+            const left = s.mail_actions.filter(({ kind }) => kind !== offered.kind)
+            d.suggestions = left.length ? d.suggestions.map((x) => x.id === s.id ? { ...x, mail_actions: left } : x) : d.suggestions.filter((x) => x.id !== s.id)
           } else {
             const text = {
               rsvp: "Would you like to accept, decline, or say maybe to the winter studio open house?",
@@ -854,9 +856,10 @@ export class MockBrain implements Bridge {
       }
       case "run.review": {
         const run = d.runs.find((r) => r.id === message.run)
-        const undone = message.keep ? [] : (run?.changes ?? []).flatMap((c) => c.activity ? [c.activity] : [])
+        const undone = message.keep ? [] : (run?.changes ?? []).flatMap((c) => c.activity && (message.activity === undefined || c.activity === message.activity) ? [c.activity] : [])
         d.activity = d.activity.map((a) => undone.includes(a.id) ? { ...a, undone: true } : a)
-        this.updateRun(message.run, { changes: [] })
+        if (!message.keep && !undone.length) return this.emit({ type: "error", id: message.id, error: "Remy can't undo that yet." }, 160)
+        this.updateRun(message.run, { changes: message.activity === undefined ? [] : (run?.changes ?? []).filter((c) => c.activity !== message.activity) })
         this.emit({ type: "activity", items: d.activity }, 200)
         if (message.receipt && !message.keep) return this.emit({ type: "run.reviewed", id: message.id, run: message.run, undone, remaining: [], retryable: false }, 160)
         return this.emit({ type: "ok", id: message.id }, 160)
@@ -1104,6 +1107,7 @@ export class MockBrain implements Bridge {
         if (event && (!confirm || confirm.expires_at <= clock())) return this.clearConfirm(message.id, "expired")
         this.clearConfirm(message.id, message.yes ? "yes" : "no")
         if (message.id.startsWith("mail-preview-")) return
+        if (message.id.startsWith("cleanup-")) return this.cleanupAnswered(message.id, message.yes)
         if (event) {
           if (message.yes) {
             d.events = d.events.filter((e) => e.id !== event.id || e.calendar !== event.calendar)
@@ -1144,7 +1148,10 @@ export class MockBrain implements Bridge {
       case "feedback.send":
         return this.emit({ type: "ok", id: message.id }, 600)
       case "settings.set":
-        d.settings = { ...d.settings, [message.key]: message.key === "login" ? (message.on ? "on" : "off") : message.on }
+        if (message.key.startsWith("alerts_") && d.settings.alerts) {
+          const field = ({ alerts_notify: "notify", alerts_speak: "speak", alerts_quiet_nights: "quiet_nights" } as const)[message.key as "alerts_notify" | "alerts_speak" | "alerts_quiet_nights"]
+          d.settings = { ...d.settings, alerts: { ...d.settings.alerts, [field]: message.on, ...(field === "notify" && message.on ? { permission: "on" } : {}) } }
+        } else d.settings = { ...d.settings, [message.key]: message.key === "login" ? (message.on ? "on" : "off") : message.on }
         return this.emit({ type: "settings", settings: d.settings }, 120)
       case "update.check":
       case "logs.export":
@@ -1214,6 +1221,41 @@ export class MockBrain implements Bridge {
     this.emit({ type: "turn", turn: { id: "r-305:remy:done", conversation: "c-live", at: clock(), who: "remy", text: "Your note is ready: the electric IKEA MITTZON ($499.99) and the hand-crank IKEA RELATERA ($169.99), with each one's page on ikea.com.", actions: [{ tool: "notes.create", app: "Notes", summary: "Created “Standing desks under $600”" }] } }, 500)
   }
 
+  /** The Gmail cleanup a Home offer starts: the full scan's steps on a run card, then one plan with its biggest senders. */
+  private cleanup(id: string) {
+    const run: Run = { id: `run-cleanup-${id}`, title: "Clean up my Gmail inbox", label: "Inbox", slot: 3, app: "Gmail", device: "Remy", step: "Scanning your full Gmail inbox", state: "running", progress: 0.05, started_at: clock() }
+    this.data.runs = [run, ...this.data.runs]
+    this.emit({ type: "run", ...run }, 200)
+    const steps: [number, string, number][] = [
+      [1200, "Scanning your full inbox: 7,500 of 15,900", 0.3],
+      [2600, "Found 13,820 promotions, social, updates and forum emails; checking which to keep", 0.6],
+      [4200, "Found 12,935 emails to clear in 15,900; naming the biggest senders", 0.85],
+    ]
+    steps.forEach(([ms, step, progress]) => this.later(() => this.updateRun(run.id, { step, progress }), ms))
+    this.later(() => {
+      this.updateRun(run.id, { state: "waiting", step: "Waiting for your yes", progress: 0.9 })
+      const confirm: Confirm = {
+        id: `cleanup-${id}`, app: "Gmail", kind: "other", expires_at: clock() + 5 * MIN,
+        prompt: "Your inbox has 15,900 emails, 14,764 unread. Of those, 9,395 are promotions, 2,112 are social notifications, 1,273 are updates older than a month and 155 are forum emails. The biggest senders are Facebook (1,152), Hulu (969) and Chase (778). Mail from real people (41), starred and important mail (585) and the rest of Primary stay put. Archive those 12,935 and mark them read?",
+        breakdown: [{ label: "Facebook", count: 1152 }, { label: "Hulu", count: 969 }, { label: "Chase", count: 778 }, { label: "DoorDash", count: 702 }, { label: "LinkedIn", count: 655 }],
+      }
+      this.data.confirms.push(confirm)
+      this.emit({ type: "confirm", ...confirm }, 100)
+      this.emit({ type: "turn", turn: { id: `${id}:remy`, conversation: "c-live", at: clock(), who: "remy", text: confirm.prompt } }, 100)
+      this.emit({ type: "voice", state: "standby" }, 120)
+    }, 5200)
+  }
+
+  /** His yes archives the plan's emails, with an Undo on the run card and in Activity; a no leaves everything. */
+  private cleanupAnswered(confirm: string, yes: boolean) {
+    const run = `run-${confirm}`
+    if (!yes) return this.updateRun(run, { state: "stopped", step: "Nothing archived" })
+    const activity = `a-${confirm}`
+    const text = "Archived and marked read 12,935 emails"
+    this.updateRun(run, { state: "done", step: "Archived 12,935 emails", progress: 1, changes: [{ app: "gmail", text, activity }] })
+    this.addActivity({ id: activity, at: clock(), app: "gmail", text, undoable: true, run, afterYes: true })
+  }
+
   /** Four more runs at once, so Working on shows six with their cursor colours. */
   /** The preview's "Meeting soon": the design review moves to 9 minutes from now. */
   meetingSoon() {
@@ -1259,6 +1301,7 @@ export class MockBrain implements Bridge {
     this.emit({ type: "voice", state: "thinking" }, 80)
     const lower = text.toLowerCase()
     let reply: Turn = { id: `${id}:remy`, conversation: "c-live", at: now + 1500, who: "remy", text: `I looked into “${text}”. Nothing on your Mac needs to change, so here's the short answer: you're clear until the design review in a few minutes.` }
+    if (/clean up my gmail/.test(lower)) return this.cleanup(id)
     if (lower.includes("remind")) {
       reply = { ...reply, text: "Done. I'll remind you to call Mom at 6:00 PM.", actions: [{ tool: "reminders.add", app: "Reminders", summary: "Added “Call Mom” for 6:00 PM" }] }
       this.later(() => this.addActivity({ id: `a-${id}`, at: clock(), app: "Reminders", text: "Added “Call Mom” for 6:00 PM", undoable: false }), 1500)

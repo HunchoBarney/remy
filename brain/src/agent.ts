@@ -22,7 +22,7 @@ import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { appOf, errorClass, type Step } from "./requests.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
-import { batchObservation, consequentialPress, MacScreenProof, screenWrite, type Write } from "./done.ts";
+import { batchObservation, type Check, consequentialPress, MacScreenProof, screenWrite, type Write } from "./done.ts";
 import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
 import type { Location } from "./location.ts";
 import { MAX_SEARCHES, SEARCH_SOURCES_INCLUDE, type Source } from "./sources.ts";
@@ -143,6 +143,10 @@ export interface ForgetTarget { ids: number[]; about?: string }
 /** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
 export class Turn {
   location?: Location;
+  /** Calendar events and reminders this email offer's press has added; the press is the one yes for them. */
+  mailWrites = 0;
+  /** Called when a calendar event or reminder this email offer's press asked for may have been saved, so the press can't add it again. */
+  onMailWrite?: () => void;
   consent?: string;
   /** The node's key for the step `consent` asks about. It never reaches the model. */
   consentToken?: string;
@@ -172,6 +176,8 @@ export class Turn {
   forgotAll = false;
   uncertain = false;
   unconfirmed?: string;
+  /** Where a step was already under way when the run was stopped ("in TextEdit"): a device can't call back a step it has started, and cua-driver 0.38 can't cancel a run_steps batch partway. */
+  midStep?: string;
   releasedMac?: { action: AppAction; result: NodeResult };
   recipient?: { args: Record<string, unknown>; question: string; final?: boolean };
   canDispatch?: () => boolean;
@@ -215,6 +221,8 @@ export class Turn {
   openApps: string[] = [];
   opening?: OpenRequest;
   openItem?: OpenItem;
+  /** The run's done check (done.ts), which an open-item click's own end observation is judged by as soon as it lands. */
+  batchCheck?: Check;
   /** Told the app of each step that names one, for the dashboard's runs going now. */
   working?: (app: string) => void;
   /** Whether the home learns from conversations; while it doesn't, remember saves only what the person asked to keep. */
@@ -319,6 +327,7 @@ export class Turn {
       this.openItemCalls--;
     }
     finishProof?.(result);
+    if (this.mailScope && (tool === "new_event" || tool === "add_reminder") && (result.ok || result.unsure)) this.onMailWrite?.();
     if (item && result.ok && (result.text || result.image)) {
       if (tool === "list_windows") item.windows = result.text;
       if (tool === "get_window_state" || (tool === "computer" && (args.action as { type?: string } | undefined)?.type === "screenshot")) {
@@ -357,6 +366,11 @@ export class Turn {
       || (this.unverified.args.pid === args.pid && this.unverified.args.window_id === args.window_id))) this.unverified = undefined;
     const said = result.unsure ? "unconfirmed, it may have gone through" : result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`;
     this.did(`${step}: ${phone && !result.unsure ? (result.ok ? "done" : "failed") : this.private ? masked(said) : said}`, this.node);
+    if (item && item === this.openItem && item.write && tool === "run_steps" && result.ok && !result.unsure && !item.verified
+      && !this.uncertain && this.finalText === undefined && (await this.batchCheck?.(item.write, true))?.achieved) {
+      item.verified = true;
+      this.finalText = `Opened ${item.label}.`;
+    }
     return result;
   }
 
@@ -841,7 +855,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   const core = [
     ...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")),
     webSearch(timeZone, turn.location), ...memoryTools(memory, turn),
-    ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct, turn)] : []),
+    ...(mac ? [shortcutTool(direct), calendarTool(direct, turn), remindersTool(direct, turn)] : []),
     ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []),
     ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []),
     ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []),
@@ -880,7 +894,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   return new Agent({
     name: "Remy",
     instructions: mail
-      ? `You are Remy. ${mailRead} Do only the selected email action, using the exact facts in the email. Use the calendar or reminders tool when available. For changes, let the tool ask for confirmation. Be brief.\n\n` + UNTRUSTED_GUIDE
+      ? `You are Remy. ${mailRead} Do only the selected email action, using the exact facts in the email. Use the calendar or reminders tool when available. His press of the action's button is his yes for that one change: make it with the tool and don't ask him again. Be brief.\n\n` + UNTRUSTED_GUIDE
       : [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {

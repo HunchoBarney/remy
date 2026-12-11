@@ -195,8 +195,8 @@ export function callTokens(reply: unknown): CallTokens {
   };
 }
 
-/** A request's model calls: how many, their total time, how many ran on the faster tier, each answered call's tokens and time, and when the first one answered. */
-export interface ModelStats { calls: number; ms: number; tiered: number; usage: (CallTokens & { ms: number; tier?: string })[]; first?: number }
+/** A request's model calls: how many, their total time, how many ran on the faster tier, each answered call's tokens and time, when the first one answered, and how many of each kind (agent, judge…). */
+export interface ModelStats { calls: number; ms: number; tiered: number; usage: (CallTokens & { ms: number; tier?: string })[]; first?: number; families?: Record<string, number> }
 
 const cacheModel = /^gpt-(?:5\.6|6)(?:[.-]|$)/;
 const modelLabel = (value: unknown) => typeof value === "string" && /^gpt-[\w.-]{1,60}$/.test(value) ? value : undefined;
@@ -207,7 +207,7 @@ const tierLabel = (value: unknown) => typeof value === "string" && tiers.has(val
  * An OpenAI client whose every call goes through jarvis-keys, billed to `install` (a Mac's install token) or the
  * brain's own. Its calls run on `tier` (or the model and tier the budget picks), unless a call asks for another tier.
  */
-export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { retry?: boolean }): OpenAI {
+export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { retry?: boolean; family?: string }): OpenAI {
   const send = keysFetch(env);
   let cacheCalls = 0;
   const shaped: typeof fetch = async (input, init) => {
@@ -253,7 +253,10 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
       body = JSON.stringify(parsed);
     }
     const started = Date.now();
-    if (stats) stats.calls++;
+    if (stats) {
+      stats.calls++;
+      if (options?.family) (stats.families ??= {})[options.family] = (stats.families[options.family] ?? 0) + 1;
+    }
     let cost = 0;
     let premium = 0;
     try {

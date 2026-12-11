@@ -1,0 +1,214 @@
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
+import Dispatch
+import Foundation
+import SQLite3
+import TypedStream
+
+/// A read-only look at Messages' own history (~/Library/Messages/chat.db), the record Remy reads back before it says a
+/// text went out (KAR-479). Each look opens the database read-only, never waits on a busy one and keeps nothing it read.
+/// The schema is Messages' private one, as open-source readers document it, so anything it can't read the expected way
+/// counts as not seen.
+struct MessagesReadback {
+    /// One existing one-on-one chat as Messages stores it: the chat's id (the one its AppleScript names), its row, the
+    /// one other person in it and the service their handle uses.
+    struct Route: Equatable {
+        let chat: String
+        let row: Int64
+        let handle: String
+        let service: String
+    }
+
+    enum Failure: Error, Equatable { case accessDenied, unavailable }
+
+    /// The newest message row before a send, in this database file.
+    struct Mark: Equatable {
+        let row: Int64
+        fileprivate let store: Store
+    }
+
+    /// What a look found among his outgoing rows after the mark: nothing with this text, one not marked sent yet, one
+    /// sent (its row), or something that rules out a clean answer (a second match, an error, a body it can't read).
+    enum Snapshot: Equatable { case none, pending, one(Int64), uncertain }
+
+    fileprivate struct Store: Equatable {
+        let device: UInt64
+        let inode: UInt64
+    }
+
+    static let maxBodyBytes = 16_384
+    private static let maxRows = 64
+    let path: URL
+
+    static var messages: MessagesReadback {
+        MessagesReadback(path: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Messages/chat.db"))
+    }
+
+    /// The chat with this id when it is exactly one chat with exactly one other person; nil otherwise.
+    func route(chat: String) throws -> Route? {
+        guard !chat.isEmpty else { return nil }
+        _ = try store()
+        return try open { db in try route(db, chat: chat) }
+    }
+
+    /// The newest message row, read only while `route` still names the same chat.
+    func watermark(_ route: Route) throws -> Mark {
+        let store = try store()
+        let row: Int64 = try open { db in
+            guard try self.route(db, chat: route.chat) == route else { throw Failure.unavailable }
+            return try query(db, "SELECT COALESCE(MAX(ROWID), 0) FROM message") { statement in
+                guard sqlite3_step(statement) == SQLITE_ROW, sqlite3_column_type(statement, 0) == SQLITE_INTEGER else { throw failure(db) }
+                return sqlite3_column_int64(statement, 0)
+            }
+        }
+        guard try self.store() == store else { throw Failure.unavailable }
+        return Mark(row: row, store: store)
+    }
+
+    /// His outgoing rows in this chat after the mark, on the route's service, dated within from...through (nanoseconds
+    /// since 2001), whose whole text is the body byte for byte.
+    func snapshot(after mark: Mark, route: Route, body: String, from: Int64, through: Int64) throws -> Snapshot {
+        let expected = Data(body.utf8)
+        guard try store() == mark.store, through >= from, !expected.isEmpty, expected.count <= Self.maxBodyBytes else { throw Failure.unavailable }
+        let result: Snapshot = try open { db in
+            guard try self.route(db, chat: route.chat) == route else { return .uncertain }
+            return try query(db, """
+                SELECT
+                  CASE WHEN length(CAST(m.text AS BLOB)) <= \(Self.maxBodyBytes) THEN CAST(m.text AS BLOB) END,
+                  CASE WHEN length(m.attributedBody) <= \(Self.maxBodyBytes) THEN m.attributedBody END,
+                  m.error, m.is_sent,
+                  (SELECT COUNT(*) FROM chat_message_join WHERE message_id = m.ROWID),
+                  m.handle_id, h.id, h.service, m.ROWID, length(CAST(m.text AS BLOB))
+                FROM chat_message_join cm JOIN message m ON m.ROWID = cm.message_id
+                  LEFT JOIN handle h ON h.ROWID = m.handle_id
+                WHERE cm.chat_id = ? AND m.service = ? AND m.is_from_me = 1
+                  AND m.ROWID > ? AND m.date >= ? AND m.date <= ?
+                ORDER BY m.ROWID LIMIT \(Self.maxRows + 1)
+                """, .integer(route.row), .text(route.service), .integer(mark.row), .integer(from), .integer(through)) { statement in
+                var rows = 0
+                var match: Int64?
+                var sent = false
+                while true {
+                    switch sqlite3_step(statement) {
+                    case SQLITE_DONE:
+                        guard let match else { return .none }
+                        return sent ? .one(match) : .pending
+                    case SQLITE_ROW: break
+                    default: throw failure(db)
+                    }
+                    rows += 1
+                    guard rows <= Self.maxRows, let actual = Self.body(statement) else { return .uncertain }
+                    guard actual == expected else { continue }
+                    guard match == nil, sqlite3_column_int64(statement, 4) == 1 else { return .uncertain }
+                    guard sqlite3_column_type(statement, 5) == SQLITE_INTEGER else { return .uncertain }
+                    if sqlite3_column_int64(statement, 5) != 0 {
+                        guard Self.bytes(statement, 6) == Data(route.handle.utf8), Self.bytes(statement, 7) == Data(route.service.utf8) else {
+                            return .uncertain
+                        }
+                    }
+                    guard sqlite3_column_type(statement, 2) == SQLITE_INTEGER, sqlite3_column_int64(statement, 2) == 0 else { return .uncertain }
+                    match = sqlite3_column_int64(statement, 8)
+                    sent = sqlite3_column_type(statement, 3) == SQLITE_INTEGER && sqlite3_column_int64(statement, 3) == 1
+                }
+            }
+        }
+        guard try store() == mark.store else { throw Failure.unavailable }
+        return result
+    }
+
+    private func route(_ db: OpaquePointer, chat: String) throws -> Route? {
+        try query(db, """
+            SELECT c.ROWID, h.id, h.service, (SELECT COUNT(*) FROM chat_handle_join WHERE chat_id = c.ROWID)
+            FROM chat c JOIN chat_handle_join j ON j.chat_id = c.ROWID JOIN handle h ON h.ROWID = j.handle_id
+            WHERE c.guid = ? LIMIT 2
+            """, .text(chat)) { statement in
+            guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+            let row = sqlite3_column_int64(statement, 0)
+            let count = sqlite3_column_int64(statement, 3)
+            guard let handle = Self.bytes(statement, 1).flatMap({ String(data: $0, encoding: .utf8) }),
+                  let service = Self.bytes(statement, 2).flatMap({ String(data: $0, encoding: .utf8) }),
+                  !handle.isEmpty, !service.isEmpty, count == 1, sqlite3_step(statement) == SQLITE_DONE else { return nil }
+            return Route(chat: chat, row: row, handle: handle, service: service)
+        }
+    }
+
+    /// The database file's identity, so a file replaced between the mark and a look is never compared with the old one.
+    /// Not being allowed to look at it (no Full Disk Access) is accessDenied.
+    private func store() throws -> Store {
+        var info = stat()
+        try path.withUnsafeFileSystemRepresentation { pointer in
+            guard let pointer else { throw Failure.unavailable }
+            guard lstat(pointer, &info) == 0 else { throw errno == EACCES || errno == EPERM ? Failure.accessDenied : Failure.unavailable }
+        }
+        guard (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else { throw Failure.unavailable }
+        return Store(device: UInt64(truncatingIfNeeded: info.st_dev), inode: UInt64(truncatingIfNeeded: info.st_ino))
+    }
+
+    private func open<T>(_ use: (OpaquePointer) throws -> T) throws -> T {
+        var db: OpaquePointer?
+        let status = sqlite3_open_v2(path.path, &db, SQLITE_OPEN_READONLY, nil)
+        guard let db else { throw Failure.unavailable }
+        defer { sqlite3_close(db) }
+        guard status == SQLITE_OK, sqlite3_db_readonly(db, "main") == 1 else { throw failure(db) }
+        sqlite3_busy_timeout(db, 0)
+        var deadline = DispatchTime.now().uptimeNanoseconds + 250_000_000
+        return try withUnsafeMutablePointer(to: &deadline) { pointer in
+            sqlite3_progress_handler(db, 1_000, { context in
+                guard let context else { return 1 }
+                return DispatchTime.now().uptimeNanoseconds >= context.assumingMemoryBound(to: UInt64.self).pointee ? 1 : 0
+            }, pointer)
+            defer { sqlite3_progress_handler(db, 0, nil, nil) }
+            return try use(db)
+        }
+    }
+
+    private func failure(_ db: OpaquePointer) -> Failure {
+        let error = sqlite3_system_errno(db)
+        return error == EACCES || error == EPERM ? .accessDenied : .unavailable
+    }
+
+    private enum Value {
+        case text(String), integer(Int64)
+    }
+
+    private func query<T>(_ db: OpaquePointer, _ sql: String, _ values: Value..., consume: (OpaquePointer) throws -> T) throws -> T {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw failure(db) }
+        defer { sqlite3_finalize(statement) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (offset, value) in values.enumerated() {
+            let index = Int32(offset + 1)
+            switch value {
+            case .text(let text):
+                guard !text.utf8.contains(0), sqlite3_bind_text(statement, index, text, -1, transient) == SQLITE_OK else { throw failure(db) }
+            case .integer(let integer):
+                guard sqlite3_bind_int64(statement, index, integer) == SQLITE_OK else { throw failure(db) }
+            }
+        }
+        return try consume(statement)
+    }
+
+    private static func bytes(_ statement: OpaquePointer, _ column: Int32) -> Data? {
+        guard sqlite3_column_type(statement, column) != SQLITE_NULL else { return nil }
+        let size = Int(sqlite3_column_bytes(statement, column))
+        guard size > 0 else { return Data() }
+        guard let pointer = sqlite3_column_blob(statement, column) else { return nil }
+        return Data(bytes: pointer, count: size)
+    }
+
+    /// The row's whole text: its text column, else the string of the attributed string archived in attributedBody.
+    /// Nil when neither reads cleanly.
+    private static func body(_ statement: OpaquePointer) -> Data? {
+        guard sqlite3_column_int64(statement, 9) <= maxBodyBytes else { return nil }
+        if let text = bytes(statement, 0), !text.isEmpty { return text }
+        let header: [UInt8] = [4, 11] + Array("streamtyped".utf8) + [0x81, 0xe8, 0x03, 0x84, 1, 0x40, 0x84, 0x84, 0x84]
+        guard let archive = bytes(statement, 1), archive.last == 0x86,
+              ["NSAttributedString", "NSMutableAttributedString"].contains(where: { archive.starts(with: header + [UInt8($0.utf8.count)] + Array($0.utf8)) }),
+              let contents = try? TypedStreamDecoder.decode(archive),
+              let text = contents.first?.stringValue, !text.isEmpty else { return nil }
+        return Data(text.utf8)
+    }
+}

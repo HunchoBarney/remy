@@ -144,14 +144,19 @@ enum QuickAck {
 /// now, not after the rest of a backoff that can reach 30 s, longer than the 20 s a request is held.
 @MainActor
 final class RetryWait {
+    private let pause: @Sendable (Duration) async -> Void
     private var sleeping: Task<Void, Never>?
     /// How many waits were cut short.
     private(set) var cut = 0
     var waiting: Bool { sleeping != nil }
 
+    init(pause: @escaping @Sendable (Duration) async -> Void = { _ = try? await Task.sleep(for: $0) }) {
+        self.pause = pause
+    }
+
     /// Waits `duration`, or until `now()`. False when the calling task was cancelled.
     func wait(_ duration: Duration) async -> Bool {
-        let sleep = Task { _ = try? await Task.sleep(for: duration) }
+        let sleep = Task { [pause] in await pause(duration) }
         sleeping = sleep
         await withTaskCancellationHandler { await sleep.value } onCancel: { sleep.cancel() }
         if sleeping == sleep { sleeping = nil }
