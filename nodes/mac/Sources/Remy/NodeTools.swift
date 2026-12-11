@@ -872,14 +872,33 @@ final class NodeTools {
     /// (MAX_BATCH_MS in batch_tools.rs, 0.38 to 0.75) and the last one may take its 10 s timeout and delay. It ignores
     /// MCP cancellation and our 30 s call timeout, and checks end_session only when a request comes in.
     static let batchBound: Duration = .seconds(75)
-    /// When a batch whose reply never came may still be acting, until then.
+    /// When a call whose reply never came may still be acting, until then.
     var batchEnds: ContinuousClock.Instant?
+
+    /// How long cua-driver 0.38 may go on acting on a call after it's sent, for the calls that can outlast our 30 s
+    /// timeout. A type_text it can't write through accessibility goes out as keys, up to 24 ms plus `delay_ms` (default
+    /// 30, at least 8) a character and a 2 s drain, which it admits for up to 100 s plus the 20 s it keeps for posting
+    /// them (SYNTHESIS_BUDGET_MS in type_text.rs), and a batch may start such a step just before its 60 s are up.
+    static func actingBound(_ tool: String, _ args: [String: JSONValue]) -> Duration? {
+        func typing(_ args: [String: JSONValue]) -> Duration {
+            let characters = args["text"]?.string?.unicodeScalars.count ?? 0
+            let each = 24 + max(min(args["delay_ms"]?.integer ?? 30, 120_000), 8)
+            return .milliseconds(min(characters * each + 2_000, 120_000))
+        }
+        switch tool {
+        case "type_text": return typing(args) + .seconds(5)
+        case "run_steps":
+            let typed = (args["steps"]?.array ?? []).compactMap { batchStep($0) }.filter { $0.0 == "type_text" }
+            return batchBound + (typed.map { typing($0.1) }.max() ?? .zero)
+        default: return nil
+        }
+    }
 
     /// This agent run is over: nothing new starts, and once the step it was on is done its windows are free, its
     /// cursor leaves the screen, and its cua-driver connection closes. cua-driver 0.38 can't cancel a run_steps batch
     /// it has started, so until that batch ends the run keeps its apps, and no other agent walks into a window it is
-    /// still typing in, and keeps its cursor, so the screen shows it finishing. A batch whose reply never came (our call
-    /// timed out) keeps them until `batchBound` after it was sent, when cua-driver has stopped acting on it.
+    /// still typing in, and keeps its cursor, so the screen shows it finishing. A batch or typing whose reply never came
+    /// (our call timed out) keeps them until its `actingBound` after it was sent, when cua-driver has stopped acting.
     func finishRun() async {
         guard let run else { return }
         finished = true
@@ -1775,12 +1794,13 @@ final class NodeTools {
         if tool == "get_window_state" && !CGPreflightScreenCaptureAccess() { args["include_screenshot"] = .bool(false) }
         let result: CuaToolResult
         let driver = try await cua()
-        if tool == "run_steps" { batchEnds = ContinuousClock.now + Self.batchBound }
+        let ends = Self.actingBound(tool, args).map { ContinuousClock.now + $0 }
+        if let ends { batchEnds = max(batchEnds ?? ends, ends) }
         do {
             result = try await driver.callResult(tool, arguments: args)
-            if tool == "run_steps" { batchEnds = nil }
+            if batchEnds == ends { batchEnds = nil }
         } catch let error as DriverConnectionError {
-            if tool == "run_steps", error != .timedOut, error != .closed { batchEnds = nil }
+            if batchEnds == ends, error != .timedOut, error != .closed { batchEnds = nil }
             guard tool == "type_text", case .toolRefused(_, "background_unavailable", _) = error,
                   let typed = try await typeAtField(args) else { throw error }
             return typed

@@ -251,6 +251,18 @@ struct AgentRunsTests {
         #expect(AppLocks.owner(of: 62) == nil)
     }
 
+    @Test func aTimedOutTypingStepKeepsItsAppsAsLongAsCuaDriverMayStillBeTypingIt() {
+        let long = String(repeating: "a", count: 2_000)
+        let click: JSONValue = .object(["tool": .string("click"), "args": .object([:])])
+        #expect(NodeTools.actingBound("run_steps", ["steps": .array([click])]) == NodeTools.batchBound)
+        let typed = NodeTools.actingBound("run_steps", ["steps": .array([click, .object(["tool": .string("type_text"), "args": .object(["text": .string(long)])])])])
+        #expect(typed.map { $0 >= .seconds(60) + .milliseconds(2_000 * 38) } == true)
+        let paced = NodeTools.actingBound("run_steps", ["steps": .array([.object(["type": .object(["text": .string(long), "delay_ms": .number(200)])])])])
+        #expect(paced.map { $0 >= .seconds(160) } == true)
+        #expect(NodeTools.actingBound("type_text", ["text": .string(long)]).map { $0 > .milliseconds(2_000 * 38) } == true)
+        #expect(NodeTools.actingBound("click", [:]) == nil)
+    }
+
     @Test func aStopFromTheBrainEndsAQueuedStepBeforeItStarts() async {
         let link = BrainLink(tools: NodeTools())
         link.runs["queued-stop"] = NodeTools(run: AgentRun(id: "queued-stop", label: "Packing list", slot: 1))
