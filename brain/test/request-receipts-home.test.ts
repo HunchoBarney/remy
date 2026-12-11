@@ -33,7 +33,7 @@ class Socket {
   last(type: string) { return this.sent.findLast((frame) => frame.type === type); }
 }
 
-function fixture(t: TestContext, enabled = true) {
+function fixture(t: TestContext, enabled = true, clarification = false) {
   const responses = globalThis.Response;
   t.mock.method(globalThis, "Response", class extends responses {
     constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: Socket }) {
@@ -89,6 +89,7 @@ function fixture(t: TestContext, enabled = true) {
   let models = 0;
   const env: Record<string, unknown> = {
     REQUEST_RECEIPTS: enabled ? "on" : undefined,
+    CLARIFICATION_REPLIES: clarification ? "on" : undefined,
     KEYS_URL: "https://keys.test",
     MODEL: "gpt-test",
     KEYS: { fetch: async (request: Request) => {
@@ -104,8 +105,8 @@ function fixture(t: TestContext, enabled = true) {
     while (work.length) await Promise.all(work.splice(0));
   };
   const access = () => home as any;
-  const connect = async (token: string, { offered = true, keyed = true, kind = "windows", capabilities = [], tools }: {
-    offered?: boolean; keyed?: boolean; kind?: string; capabilities?: readonly string[]; tools?: NodeTool[];
+  const connect = async (token: string, { offered = true, keyed = true, kind = "windows", capabilities = [], tools, runs = false }: {
+    offered?: boolean; keyed?: boolean; kind?: string; capabilities?: readonly string[]; tools?: NodeTool[]; runs?: boolean;
   } = {}) => {
     const response = await home.fetch(new Request("https://home.test", { headers: {
       Upgrade: "websocket", "x-remy-billing": token, "x-remy-home": hooks.bound,
@@ -114,7 +115,7 @@ function fixture(t: TestContext, enabled = true) {
     assert.equal(response.status, 101);
     const socket = sockets.at(-1)!;
     const advertised = [...(offered ? [CAP] : []), ...capabilities];
-    await frame(socket, "hello", { device: { kind, name: kind }, tools, ...(advertised.length ? { capabilities: advertised } : {}) });
+    await frame(socket, "hello", { device: { kind, name: kind }, tools, runs, ...(advertised.length ? { capabilities: advertised } : {}) });
     return socket;
   };
   const restart = () => { home = new Home(ctx as never, env as never); };
@@ -942,6 +943,292 @@ test("KAR-475: the local Mac receipt pair takes only hello, Stop and its refused
   await hello;
   assert.equal(held.attachment.requestReceipts, true);
   assert.ok(held.last("features")!.types.includes(REQUIRED));
+});
+
+const CLARIFICATION = "clarification-reply-v1";
+const SPOKEN = { via: "voice", quiet: true, final: true };
+
+async function askClarification(f: ReturnType<typeof fixture>, ws: Socket) {
+  const id = crypto.randomUUID();
+  await f.frame(ws, "request.reserve", { request: id });
+  await f.frame(ws, "request", { id, text: "Delete it.", ...SPOKEN });
+  await f.drain();
+  return ws.last("clarification.prompt");
+}
+
+test("clarification is off by default and requires both capabilities on a keyed Mac", async (t) => {
+  const disabled = fixture(t);
+  const legacy = await disabled.connect("default-off", { kind: "mac", capabilities: [CLARIFICATION] });
+  assert.equal(legacy.last("features")!.types.includes(CLARIFICATION), false);
+  assert.equal(await askClarification(disabled, legacy), undefined);
+});
+
+test("clarification rejects a unilateral feature and preserves the legacy path", async (t) => {
+  const f = fixture(t, true, true);
+  for (const [tag, options] of [
+    ["missing-client", { kind: "mac" }],
+    ["without-receipt", { kind: "mac", offered: false, capabilities: [CLARIFICATION] }],
+    ["without-key", { kind: "mac", keyed: false, capabilities: [CLARIFICATION] }],
+    ["windows-client", { kind: "windows", capabilities: [CLARIFICATION] }],
+  ] as const) {
+    const ws = await f.connect(tag, options);
+    assert.equal(ws.last("features")!.types.includes(CLARIFICATION), false);
+    const id = crypto.randomUUID();
+    await f.frame(ws, "request", { id, text: "Alex Fixture", ...SPOKEN, clarification: { id, revision: 1 } });
+    assert.equal(ws.last("clarification.rejected")?.request, id);
+  }
+  assert.equal(f.models(), 0);
+});
+
+test("clarification consumes exactly its selected revision, never dispatches a delete, and reconciles a receipt retry", async (t) => {
+  const f = fixture(t, true, true);
+  const ws = await f.connect("supported", { kind: "mac", capabilities: [CLARIFICATION] });
+  assert.ok(ws.last("features")!.types.includes(CLARIFICATION));
+  const prompt = (await askClarification(f, ws))!;
+  assert.equal(prompt.kind, "delete_target");
+  assert.equal(prompt.text, "Which item should I delete?");
+  const good = { id: prompt.id, revision: prompt.revision };
+  for (const clarification of [null, { id: prompt.id }, { id: crypto.randomUUID(), revision: good.revision }, { ...good, revision: good.revision + 1 }]) {
+    const request = crypto.randomUUID();
+    await f.frame(ws, "request.reserve", { request });
+    await f.frame(ws, "request", { id: request, text: "Fixture item", ...SPOKEN, clarification });
+    assert.equal(ws.last("clarification.rejected")?.request, request);
+  }
+  const request = crypto.randomUUID();
+  await f.frame(ws, "request.reserve", { request });
+  await f.frame(ws, "request", { id: request, text: "Fixture item", ...SPOKEN, clarification: good });
+  await f.drain();
+  const accepted = receipt(ws);
+  assert.equal(accepted.state, "accepted");
+  assert.match(ws.last("reply")!.text, /won't delete anything/);
+  const count = ws.sent.filter((entry) => entry.type === "reply").length;
+  await f.frame(ws, "request", { id: request, text: "Fixture item", ...SPOKEN, clarification: good });
+  assert.equal(receipt(ws).run, accepted.run);
+  assert.equal(receipt(ws).state, "completed");
+  assert.equal(ws.sent.filter((entry) => entry.type === "reply").length, count);
+  const replay = crypto.randomUUID();
+  await f.frame(ws, "request.reserve", { request: replay });
+  await f.frame(ws, "request", { id: replay, text: "Fixture item", ...SPOKEN, clarification: good });
+  assert.equal(ws.last("clarification.rejected")?.request, replay);
+  assert.equal(f.models(), 0);
+  assert.equal(ws.last("call"), undefined);
+  assert.equal(ws.last("confirm"), undefined);
+});
+
+
+async function spoken(f: ReturnType<typeof fixture>, ws: Socket, text: string, clarification?: unknown) {
+  const id = crypto.randomUUID();
+  await f.frame(ws, "request.reserve", { request: id });
+  await f.frame(ws, "request", { id, text, ...SPOKEN, ...(clarification === undefined ? {} : { clarification }) });
+  await f.drain();
+  return id;
+}
+
+for (const transition of ["replace", "expire", "reconnect"] as const) {
+  test(`clarification refuses an answer held at first admission during ${transition}`, async (t) => {
+    const f = fixture(t, true, true);
+    const pair = { kind: "mac", capabilities: [CLARIFICATION] };
+    const old = await f.connect("race-pair", pair);
+    const prompt = (await askClarification(f, old))!;
+    const select = { id: prompt.id, revision: prompt.revision };
+    const id = crypto.randomUUID();
+    await f.frame(old, "request.reserve", { request: id });
+    const home = f.access();
+    const admitted = home.admitted.bind(home);
+    const paused = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let once = true;
+    home.admitted = async (ws: Socket, fresh?: boolean) => {
+      if (once && ws === old && !fresh) {
+        once = false;
+        paused.resolve();
+        await release.promise;
+      }
+      return admitted(ws, fresh);
+    };
+    const inFlight = f.frame(old, "request", { id, text: "Fixture item", ...SPOKEN, clarification: select });
+    await paused.promise;
+    let current = old;
+    let next;
+    try {
+      if (transition === "expire") {
+        const afterExpiry = Date.now() + 5 * 60_000 + 1;
+        t.mock.method(Date, "now", () => afterExpiry);
+      } else {
+        if (transition === "reconnect") current = await f.connect("race-pair", pair);
+        next = await askClarification(f, current);
+        assert.notEqual(next?.id, prompt.id);
+      }
+    } finally {
+      release.resolve();
+      await inFlight;
+    }
+    await f.drain();
+    assert.equal(old.sent.some((entry) => entry.type === "request.receipt" && entry.request === id && entry.state === "accepted"), false);
+    if (transition !== "reconnect") assert.equal(old.last("clarification.rejected")?.request, id);
+    else assert.equal(old.closeCode, 4000);
+    if (next) {
+      const wrong = await spoken(f, current, "Fixture item", select);
+      assert.equal(current.last("clarification.rejected")?.request, wrong);
+      const right = await spoken(f, current, "Fixture item", { id: next.id, revision: next.revision });
+      assert.equal(receipt(current).request, right);
+      assert.match(current.last("reply")!.text, /won't delete anything/);
+    }
+    assert.equal(f.models(), 0);
+  });
+}
+
+const ANSWER = [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "Synthetic ordinary response." }] }];
+
+test("clarification preserves unrelated spoken work, named/all Stop, and decline", async (t) => {
+  const f = fixture(t, true, true);
+  const ws = await f.connect("voice-control", { kind: "mac", capabilities: [CLARIFICATION], runs: true });
+  f.hooks.model = async () => modelReply(ANSWER);
+  const prompt = (await askClarification(f, ws))!;
+  await spoken(f, ws, "Tell me the current weather in Fiction Town.");
+  assert.equal(ws.last("reply")?.text, "Synthetic ordinary response.");
+  assert.ok(f.models() > 0);
+  assert.equal(ws.last("clarification.retired"), undefined);
+
+  const abort = new AbortController();
+  const realRun = { id: "fixture-agent", request: "Look for the standing desk", label: "standing desk", from: ws.attachment.conn,
+    started: Date.now(), turn: { abort }, status: { state: "thinking" }, on: new Set() };
+  f.access().runs.set(realRun.id, realRun);
+  await spoken(f, ws, "Stop the standing desk task.");
+  assert.equal(abort.signal.aborted, true);
+  assert.match(ws.last("reply")!.text, /Stopped/);
+  f.access().runs.delete(realRun.id);
+  assert.equal(ws.last("clarification.retired"), undefined);
+  await spoken(f, ws, "Stop everything.");
+  assert.equal(ws.last("clarification.retired")?.id, prompt.id);
+  const stale = await spoken(f, ws, "Fixture item", { id: prompt.id, revision: prompt.revision });
+  assert.equal(ws.last("clarification.rejected")?.request, stale);
+
+  const successor = (await askClarification(f, ws))!;
+  await spoken(f, ws, "Never mind.");
+  assert.equal(ws.last("clarification.retired")?.id, successor.id);
+  assert.match(ws.last("reply")!.text, /stopped asking/);
+});
+
+test("unbound affirmation while a clarification is live cannot spend an older approval", async (t) => {
+  const f = fixture(t, true, true);
+  const ws = await f.connect("independent-approval", { kind: "mac", capabilities: [CLARIFICATION] });
+  f.hooks.model = async () => modelReply(ANSWER);
+  f.access().ask(ws, { prompt: "Archive Fixture?", action: { tool: "REMY_BULK", arguments: { gmailCleanup: { label: "Fixture" } } },
+    app: "Fixture", receipt: { app: "Fixture", text: "Fixture" } });
+  const approval = ws.last("confirm")!;
+  assert.ok(approval);
+  const writes: unknown[] = [];
+  f.access().local = async (aim: unknown) => { writes.push(aim); return { ok: true, text: "Synthetic outcome." }; };
+  const prompt = (await askClarification(f, ws))!;
+  assert.equal(ws.last("confirm.cleared")?.id, approval.id, "a new delete request withdraws the older card, as it does without clarification");
+  await spoken(f, ws, "Yes, go ahead.");
+  assert.deepEqual(writes, []);
+  assert.equal(f.access().pendingConfirm, undefined);
+  assert.equal(ws.last("clarification.prompt")?.id, prompt.id);
+  await f.frame(ws, "confirm.answer", { id: approval.id, yes: true, source: "tap" });
+  await f.frame(ws, "confirm.answer", { id: crypto.randomUUID(), yes: true, source: "tap" });
+  await f.drain();
+  assert.deepEqual(writes, []);
+});
+
+
+test("clarification binding selects only its own recipient and leaves the send consent gate intact", async (t) => {
+  const f = fixture(t, true, true);
+  const ws = await f.connect("recipient", { kind: "mac", capabilities: [CLARIFICATION, "consent.tiers.v1"],
+    tools: [{ name: "messages_send", description: "Send a fixture message", input_schema: { type: "object" } }] });
+  const writes: string[] = [];
+  const emit = ws.send.bind(ws);
+  ws.send = (raw) => {
+    emit(raw);
+    const call = JSON.parse(raw);
+    if (call.type !== "call" || call.tool !== "messages_send") return;
+    writes.push(call.args.chat);
+    const result = call.args.chat === "Alex"
+      ? { ok: false, error: "Which one: Alex Kim or Alex Rivera?" }
+      : { ok: false, consent: "Send fixture to Alex Rivera?", consent_tier: "tap", consent_token: "inert-send" };
+    queueMicrotask(() => void f.frame(ws, "result", { id: call.id, ...result }));
+  };
+  f.hooks.model = async () => f.models() === 1 ? modelReply([{
+    type: "function_call", id: "messages-tool", call_id: "messages-call", name: "messages", status: "completed",
+    arguments: JSON.stringify({ action: "send", chat: "Alex", text: "Inert fixture" }),
+  }]) : modelReply(ANSWER, f.models());
+  await spoken(f, ws, "Text Alex: inert fixture");
+  const prompt = ws.last("clarification.prompt")!;
+  assert.equal(prompt?.kind, "recipient");
+  assert.deepEqual(writes, ["Alex"]);
+  await spoken(f, ws, "Alex Rivera");
+  assert.deepEqual(writes, ["Alex"]);
+  const correct = { id: prompt.id, revision: prompt.revision };
+  await spoken(f, ws, "Alex Rivera", correct);
+  assert.deepEqual(writes, ["Alex", "Alex Rivera"]);
+  const approved = ws.last("confirm")!;
+  assert.ok(approved?.id);
+  await spoken(f, ws, "Yes, go ahead");
+  assert.deepEqual(writes, ["Alex", "Alex Rivera"]);
+  assert.equal(f.access().pendingConfirm?.id, approved.id);
+});
+
+const RECIPIENT_TOOLS = [{ name: "messages_send", description: "Send a fixture message", input_schema: { type: "object" } }];
+
+for (const flag of [false, true]) {
+  test(`clarification ${flag ? "on" : "off"}: a typed recipient follow-up still binds its question`, async (t) => {
+    const f = fixture(t, true, flag);
+    const ws = await f.connect("typed-recipient", { kind: "mac", capabilities: [CLARIFICATION, "consent.tiers.v1"], tools: RECIPIENT_TOOLS });
+    const writes: string[] = [];
+    const emit = ws.send.bind(ws);
+    ws.send = (raw) => {
+      emit(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call" || call.tool !== "messages_send") return;
+      writes.push(call.args.chat);
+      const result = call.args.chat === "Alex"
+        ? { ok: false, error: "Which one: Alex Kim or Alex Rivera?" }
+        : { ok: false, consent: "Send fixture to Alex Rivera?", consent_tier: "tap", consent_token: "inert-send" };
+      queueMicrotask(() => void f.frame(ws, "result", { id: call.id, ...result }));
+    };
+    f.hooks.model = async () => f.models() === 1 ? modelReply([{
+      type: "function_call", id: "messages-tool", call_id: "messages-call", name: "messages", status: "completed",
+      arguments: JSON.stringify({ action: "send", chat: "Alex", text: "Inert fixture" }),
+    }]) : modelReply(ANSWER, f.models());
+    for (const text of ["Text Alex: inert fixture", "Alex Rivera"]) {
+      const id = crypto.randomUUID();
+      await f.frame(ws, "request.reserve", { request: id });
+      await f.frame(ws, "request", { id, text, via: "typed", receipt: true });
+      await f.drain();
+      if (text === "Text Alex: inert fixture") {
+        assert.equal(ws.last("reply")?.quiet, undefined, "a typed question is shown, not handed to the Mac's voice");
+        assert.equal(ws.last("clarification.prompt"), undefined);
+      }
+    }
+    assert.deepEqual(writes, ["Alex", "Alex Rivera"]);
+  });
+
+  test(`clarification ${flag ? "on" : "off"}: a spoken yes with no clarification live still answers its card`, async (t) => {
+    const f = fixture(t, true, flag);
+    const ws = await f.connect("spoken-yes", { kind: "mac", capabilities: [CLARIFICATION] });
+    f.hooks.model = async () => modelReply(ANSWER);
+    f.access().ask(ws, { prompt: "Archive Fixture?", action: { tool: "REMY_BULK", arguments: { gmailCleanup: { label: "Fixture" } } },
+      app: "Fixture", receipt: { app: "Fixture", text: "Fixture" } });
+    const actions: unknown[] = [];
+    f.access().local = async (aim: unknown) => { actions.push(aim); return { ok: true, text: "Synthetic outcome." }; };
+    await spoken(f, ws, "Yes, go ahead.");
+    assert.equal(actions.length, 1);
+    assert.equal(f.models(), 0);
+  });
+}
+
+test("clarification handles are never reused on one socket, and a spent socket asks the legacy way", async (t) => {
+  const f = fixture(t, true, true);
+  const ws = await f.connect("handles", { kind: "mac", capabilities: [CLARIFICATION] });
+  const used = new Set(Array.from({ length: 1000 }, (_, n) => String(n).padStart(3, "0")).filter((handle) => handle !== "472"));
+  f.access().clarificationHandles.set(ws, used);
+  assert.equal((await askClarification(f, ws))?.address, "472");
+  const before = ws.sent.filter((entry) => entry.type === "clarification.prompt").length;
+  await askClarification(f, ws);
+  assert.equal(ws.sent.filter((entry) => entry.type === "clarification.prompt").length, before);
+  assert.equal(ws.last("reply")?.text, "Which item should I delete? Say “delete” followed by its exact name.");
+  assert.equal(ws.last("reply")?.quiet, undefined);
 });
 
 test("KAR-512: a pipelined request reserves and submits in one frame only where the brain echoed pipelining", async (t) => {

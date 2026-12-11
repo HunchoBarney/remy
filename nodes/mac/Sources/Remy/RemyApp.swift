@@ -168,7 +168,23 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.home.replied(id: id, text: text, state: state)
             guard !self.paused else { return }
             self.show(state == "confirm" ? .idle : state == "error" ? .error(text) : .done)
-            if state != "confirm" { Task { await self.tools.endRun() } }
+            if state != "confirm" {
+                self.tools.endTypingTurn()
+                Task { await self.tools.endRun() }
+            }
+        }
+        brain.offerClarification = voice.supportsClarification
+        brain.onClarificationPrompt = { [weak self] prompt in
+            guard let self else { return }
+            guard !self.paused, !self.held else { return self.brain.retireClarification(prompt.selection) }
+            self.voice.presentClarification(prompt)
+        }
+        brain.onClarificationRetired = { [weak self] selection in self?.voice.retireClarification(selection) }
+        voice.onClarificationRetired = { [weak self] selection in self?.brain.retireClarification(selection) }
+        voice.onClarificationAnswer = { [weak self] id, selection, answer, quiet in
+            guard let self, !self.paused, !self.held else { return }
+            self.home.requested(id: id, text: answer)
+            self.brain.answerClarification(id: id, selection: selection, text: answer, quiet: quiet)
         }
         voice.onRequest = { [weak self] id, text, aside, trust in self?.request(id: id, text: text, aside: aside, trust: trust) }
         voice.canRestoreMinimizedWindow = { [weak self] in self?.restorableWindow != nil }

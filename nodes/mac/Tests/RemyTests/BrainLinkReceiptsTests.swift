@@ -432,6 +432,13 @@ struct BrainLinkReceiptsTests {
         #expect(unreceiptedWire.last("request")?["id"] as? String == "d")
     }
 
+    @Test func aSpokenClarificationAnswerStillReservesFirst() {
+        let (link, wire) = pipelinedLink()
+        link.recordRequest("a")
+        link.submit("a", ["type": "request", "text": "the first one", "via": "voice", "final": true, "clarification": ["id": "c1", "revision": 1]])
+        #expect(wire.types == ["request.reserve"])
+    }
+
     @Test func aPipelinedRequestTheBrainHasNoRecordOfChangedNothingAndIsNotResent() throws {
         let (link, wire) = pipelinedLink()
         ask(link, "a", "open Notes", voice: true)
