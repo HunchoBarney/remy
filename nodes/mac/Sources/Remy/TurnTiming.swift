@@ -144,6 +144,13 @@ struct TurnLog {
         if turn.replied != nil, turn.replySpoken == nil { turn.replySpoken = now }
     }
 
+    /// Words heard after the delegation turned out to continue its request (KAR-449): they end its speech, not the next.
+    mutating func continued() {
+        guard let next = nextSpeechEndMs else { return }
+        turn.speechEndMs = max(turn.speechEndMs ?? 0, next)
+        nextSpeechEndMs = nil
+    }
+
     mutating func delegated(_ delegation: LiveDelegation, at now: TimeInterval, speechEnded: TimeInterval? = nil) -> [String: Any]? {
         guard turn.delegation?.id != delegation.id, pending[delegation.id] == nil else { return nil }
         let done = turn.delegation != nil ? end(carrySpeech: true) : nil

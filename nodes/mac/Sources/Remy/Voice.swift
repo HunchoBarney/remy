@@ -543,6 +543,7 @@ final class Voice {
                 heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
                 spoke.removeAll { $0 <= delegation.offsetMs }
                 Self.log.notice("live_delegation_continued")
+                turns.continued()
                 session.send(LiveAppend(kind: .thinking, content: "The person was still finishing their previous request. This continues it; its answer comes with that one.",
                                         delegationID: delegation.id))
                 return
@@ -581,16 +582,17 @@ final class Voice {
     private func finishRequest(_ id: String) {
         let quiet = Duration.milliseconds(Int(microphone.relay.stats.quiet * 1000))
         let next = requests.dispatch(id, at: .now, quiet: quiet) { request, text, aside in
-            LocalConsent.shared.speechBegan(run: id, openAtStart: request.openAtStart(openWhenHeard, delegated: openAtDelegation.removeValue(forKey: id) ?? []))
+            LocalConsent.shared.speechBegan(run: request.id, openAtStart: request.openAtStart(openWhenHeard, delegated: openAtDelegation.removeValue(forKey: request.id) ?? []))
             openWhenHeard = openWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
             let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.heard, speech)
-            working.insert(id)
+            working.insert(request.id)
             guard !text.isEmpty else {
-                reply(to: id, text: "I didn't catch that. Say it again?")
+                reply(to: request.id, text: "I didn't catch that. Say it again?")
                 return
             }
-            turns.requested(id, at: ProcessInfo.processInfo.systemUptime)
-            onRequest?(id, text, aside, .final(quiet: quiet))
+            turns.continued()
+            turns.requested(request.id, at: ProcessInfo.processInfo.systemUptime)
+            onRequest?(request.id, text, aside, .final(quiet: quiet))
         }
         guard let next, let session else { return }
         Task { [weak self, weak session] in

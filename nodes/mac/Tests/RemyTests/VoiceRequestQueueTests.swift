@@ -265,4 +265,22 @@ struct EndOfSpeechTests {
         queue.dispatch("first", at: at(2300), quiet: .zero) { _, text, _ in sent.append(text) }
         #expect(sent == [prefix], "a new request ends the one before it")
     }
+
+    /// Live can delegate before the transcript of what it delegated arrives: those words are judged when they're in.
+    @Test(arguments: [
+        (" and retain the ending words", 2500, [Int](), ["Type into the fixture the first part of the sentence and retain the ending words"]),
+        (" Hey Remy, what's the weather", 2500, [], ["Type into the fixture the first part of the sentence", "what's the weather"]),
+        (" Open Mail", 3100, [], ["Type into the fixture the first part of the sentence", "Open Mail"]),
+        (" Open Mail", 1800, [1500], ["Type into the fixture the first part of the sentence", "Open Mail"]),
+    ])
+    func aDelegationAheadOfItsWordsIsJudgedWhenTheyArrive(words: String, startMs: Int, liveSpoke: [Int], expected: [String]) {
+        let queue = VoiceRequestQueue()
+        var sent: [String] = []
+        queue.append(request(prefix, endMs: 1000, offsetMs: 1200))
+        #expect(queue.absorb("second", offsetMs: 3700, fragments: [], liveSpoke: liveSpoke, at: at(700)))
+        #expect(queue.consume(LiveTranscriptDelta(text: words, startMs: startMs, endMs: startMs + 400), at: at(900)))
+        queue.dispatch("first", at: at(4000), quiet: quiet(2000)) { _, text, _ in sent.append(text) }
+        #expect(sent == expected)
+        #expect(queue.consume(LiveTranscriptDelta(text: " late", startMs: startMs + 400, endMs: startMs + 600), at: at(4100)), "a late fragment of a sent delegation")
+    }
 }
