@@ -220,6 +220,9 @@ struct DestructiveTargetTests {
         #expect(check("press_key", ["key": .string("return")]).contains("element token"))
         #expect(check("double_click", [:]).contains("double-click"))
         #expect(check("click", [:]).contains("isn't the control the last read showed there"), "no app answers at its place: nothing is pressed")
+        let batched = tools.deleteCheck("drag", ["from_x": .number(70), "from_y": .number(130), "to_x": .number(900), "to_y": .number(700)],
+                                        label: "Trash", pid: 999_994, approval: nil, pressed: nil, batched: true)?.error ?? ""
+        #expect(batched.contains("inside a batch"), "a drag to the Trash inside run_steps stops before any item is read or approved")
     }
 
     @Test func whatHeSaidEitherPointsOrMustNameTheItem() {
