@@ -781,6 +781,7 @@ export class MockBrain implements Bridge {
         const run = d.runs.find((r) => r.id === message.run)
         const undone = message.keep ? [] : (run?.changes ?? []).flatMap((c) => c.activity ? [c.activity] : [])
         d.activity = d.activity.map((a) => undone.includes(a.id) ? { ...a, undone: true } : a)
+        if (!message.keep && !undone.length) return this.emit({ type: "error", id: message.id, error: "Remy can't undo that yet." }, 160)
         this.updateRun(message.run, { changes: [] })
         this.emit({ type: "activity", items: d.activity }, 200)
         if (message.receipt && !message.keep) return this.emit({ type: "run.reviewed", id: message.id, run: message.run, undone, remaining: [], retryable: false }, 160)
@@ -1166,7 +1167,7 @@ export class MockBrain implements Bridge {
     const activity = `a-${confirm}`
     const text = "Archived and marked read 12,935 emails"
     this.updateRun(run, { state: "done", step: "Archived 12,935 emails", progress: 1, changes: [{ app: "gmail", text, activity }] })
-    this.addActivity({ id: activity, at: clock(), app: "gmail", text, undoable: true, afterYes: true })
+    this.addActivity({ id: activity, at: clock(), app: "gmail", text, undoable: true, run, afterYes: true })
   }
 
   /** Four more runs at once, so Working on shows six with their cursor colours. */

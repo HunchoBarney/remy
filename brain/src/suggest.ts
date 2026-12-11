@@ -111,10 +111,13 @@ const about = (n: number) => {
 };
 
 /** A cleanup offer from Gmail's own estimate of the inbox's clutter, once a week at most; its yes asks for the full scan and its one plan. */
+/** This week's cleanup offer, so a check reuses it instead of asking Gmail again. */
+export const cleanupId = (now: number) => `${CLEANUP_RULE.id}:${Math.floor(now / (7 * DAY))}`;
+
 export function cleanupOffer(estimate: { total: number; month: number } | undefined, now: number, timeZone: string): Candidate | undefined {
   if (!estimate || estimate.total < CLEANUP_MIN) return undefined;
   return { app: "gmail", suggestion: {
-    id: `${CLEANUP_RULE.id}:${Math.floor(now / (7 * DAY))}`, kind: "offer", rule: CLEANUP_RULE, at: now, expires_at: midnight(now, timeZone),
+    id: cleanupId(now), kind: "offer", rule: CLEANUP_RULE, at: now, expires_at: midnight(now, timeZone),
     title: `About ${fmt(about(estimate.total))} promotions and updates in your inbox`,
     ...(estimate.month ? { detail: `About ${fmt(about(estimate.month))} in the last 30 days` } : {}),
     offer: { label: "Review cleanup", request: "Clean up my Gmail inbox" },

@@ -993,6 +993,49 @@ test("in a home: the plan is the confirm, one yes archives the batch, the run ca
   assert.doesNotMatch(logged.join("\n"), /Hulu|hulumail|priya/i);
 });
 
+test("in a home: the Activity entry's Undo takes the archive back through its run (run.review), every email back in the inbox and unread where it was, once", async () => {
+  const box = structuredClone(SMALL);
+  const before = new Map(box.map((message) => [message.messageId, [...message.labelIds].sort()]));
+  const fake = gmail(box, { sent: SENT });
+  const run: ScanRead = async (tool, args, signal) => {
+    const result = await fake.run(tool, args, signal);
+    if (tool === "GMAIL_BATCH_MODIFY_MESSAGES") {
+      for (const message of box.filter((message) => args.messageIds.includes(message.messageId))) {
+        message.labelIds = [...new Set([...message.labelIds.filter((label) => !(args.removeLabelIds ?? []).includes(label)), ...(args.addLabelIds ?? [])])];
+      }
+    }
+    return result;
+  };
+  const { sent, say } = cleanupHome({ run });
+  const log = console.log;
+  console.log = () => {};
+  try {
+    await say({ type: "hello", device: "mac", tools: [] });
+    await say({ type: "request", id: "r1", text: "clean up my gmail inbox" });
+    assert.ok(sent.some((message) => message.type === "confirm"));
+    await say({ type: "request", id: "r2", text: "yes", via: "typed" });
+    const archived = ["p1", "p2", "p3", "s1", "u2", "f1"];
+    assert.deepEqual(box.filter((message) => !message.labelIds.includes("INBOX")).map((message) => message.messageId), archived);
+    assert.ok(box.every((message) => message.labelIds.includes("INBOX") || !message.labelIds.includes("UNREAD")));
+    const receipt = sent.find((message) => message.type === "activity" && message.item.app === "gmail").item;
+    assert.deepEqual([receipt.text, receipt.undoable, receipt.run], ["Archived and marked read 6 emails", true, "r2"]);
+
+    sent.length = 0;
+    await say({ type: "run.review", id: "u1", run: receipt.run, keep: false });
+    assert.deepEqual(sent.pop(), { type: "ok", id: "u1" });
+    assert.deepEqual(sent.filter((message) => message.type === "activity").map(({ item }) => [item.id, item.undoable, item.undone]), [[receipt.id, false, true]]);
+    assert.deepEqual(new Map(box.map((message) => [message.messageId, [...message.labelIds].sort()])), before);
+
+    const calls = fake.executed.length;
+    sent.length = 0;
+    await say({ type: "run.review", id: "u2", run: receipt.run, keep: false });
+    assert.equal(sent.pop().type, "error");
+    assert.equal(fake.executed.length, calls);
+  } finally {
+    console.log = log;
+  }
+});
+
 test("in a home: a run card Undo whose app times out keeps the undo, so Undo again puts them back", async () => {
   let failing = false;
   const fake = gmail(SMALL, { sent: SENT, fail: (tool, args) => failing && tool === "GMAIL_BATCH_MODIFY_MESSAGES" && args.addLabelIds ? Object.assign(new Error("timed out"), { name: "TimeoutError" }) : undefined });

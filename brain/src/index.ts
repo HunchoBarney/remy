@@ -57,7 +57,7 @@ import { checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCh
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
-import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupOffer, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
+import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, isHandoff, listed, runLabel, runLimit, type Tier } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
@@ -1945,7 +1945,8 @@ export class Home extends DurableObject<Env> {
     const found = candidates(feed?.items ?? [], now, timeZone);
     if (sources.length) found.push(...await this.checkMail(home, now, timeZone, sources, { legacyPartial: feed?.partial.some((app) => app === "gmail" || app === "outlook") }));
     if (gmail.length === 1 && reads && settings.kinds.offer && !settings.muted.some((muted) => muted.id === CLEANUP_RULE.id)) {
-      const offer = cleanupOffer(await clutterEstimate(gmail[0].run, now), now, timeZone);
+      const held = this.suggestions.get(cleanupId(now));
+      const offer = held ? { app: "gmail", suggestion: held } : cleanupOffer(await clutterEstimate(gmail[0].run, now), now, timeZone);
       if (offer) found.push(offer);
     }
     const mail = this.feed.mailScanState(sources);
@@ -3643,7 +3644,7 @@ export class Home extends DurableObject<Env> {
       signal: context.signal, progress: (n, of) => context.status?.(`Working: ${n.toLocaleString("en-US")} of ${of.toLocaleString("en-US")} ${bulk.noun}`),
     });
     console.log(JSON.stringify({ event: "bulk_ran", app: bulk.app, tool: bulk.tool, done: done.done, ok: done.ok, ...(done.unsure ? { unsure: true } : {}) }));
-    const item = activity({ app: String(bulk.app), text: done.receipt, undoable: false, afterYes: true, verified: false });
+    const item = activity({ app: String(bulk.app), text: done.receipt, undoable: Boolean(done.restore), afterYes: true, verified: false });
     if (done.restore) this.undos.keep(item.id, done.restore);
     context.receipt?.(item);
     return { ok: done.ok, text: done.text, ...(done.unsure ? { unsure: true } : {}) };
@@ -5084,7 +5085,7 @@ export class Home extends DurableObject<Env> {
     const pushed = link.activity;
     link.activity = (item) => {
       noted(item);
-      pushed?.(item);
+      pushed?.(item.undoable ? { ...item, run: id } : item);
     };
     const turn = new Turn(link, text, work?.abort, mailScope);
     const canDispatch = () => !turn.abort.signal.aborted && !turn.uncertain && this.receiptDispatch(id);

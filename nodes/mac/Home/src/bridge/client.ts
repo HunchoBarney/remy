@@ -435,8 +435,12 @@ export class RemyClient {
   }
 
   /** Resolves with the ok once the undo is confirmed; a refusal lands on the row as its error. */
-  undo(activity: string) {
-    return this.write({ type: "undo", activity }, `undo-${activity}`, "ok")
+  undo(activity: string, run?: string) {
+    if (!run || !this.state.features.includes("run.review")) return this.write({ type: "undo", activity }, `undo-${activity}`, "ok")
+    return this.write({ type: "run.review", run, keep: false }, `undo-${activity}`, "ok").then((done) => {
+      if (done) this.finishReview(run)
+      return done
+    })
   }
 
   actOnSuggestion(suggestion: string, action: "accept" | "dismiss" | "snooze" | "never", extra: { until?: number; draft?: string } = {}) {

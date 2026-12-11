@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { RemyClient } from "./client"
 import { MockBrain } from "./mock"
-import type { Inbound } from "./types"
+import type { Bridge, Inbound, Outbound } from "./types"
 
 const now = Date.UTC(2026, 11, 10, 18)
 
@@ -36,4 +37,41 @@ it("the preview's cleanup offer scans, asks once with its biggest senders, archi
   const run = received.filter((message) => message.type === "run" && message.app === "Gmail").at(-1)
   if (run?.type !== "run") throw new Error("no run")
   expect(run).toMatchObject({ state: "done", changes: [{ app: "gmail", activity: activity.items[0].id }] })
+
+  const item = activity.items[0]
+  expect(item.run).toBe(run.id)
+  await brain.send({ type: "run.review", id: "u1", run: item.run!, keep: false })
+  vi.advanceTimersByTime(1_000)
+  expect(received.find((message) => message.type === "ok" && message.id === "u1")).toBeTruthy()
+  const after = received.filter((message) => message.type === "activity").at(-1)
+  if (after?.type !== "activity" || !("items" in after)) throw new Error("no activity")
+  expect(after.items.find((one) => one.id === item.id)).toMatchObject({ undone: true })
+
+  await brain.send({ type: "run.review", id: "u2", run: item.run!, keep: false })
+  vi.advanceTimersByTime(1_000)
+  expect(received.find((message) => "id" in message && message.id === "u2")).toMatchObject({ type: "error" })
+})
+
+it("Activity's Undo takes a run's change back through run.review, and anything else through the Mac", async () => {
+  let push: (message: Inbound) => void = () => {}
+  const outbound: Outbound[] = []
+  const bridge: Bridge = { send: (message) => outbound.push(message), subscribe: (listener) => { push = listener; return () => {} } }
+  const client = new RemyClient(bridge)
+  client.start()
+  push({ type: "features", types: ["run.review"] })
+
+  const undo = client.undo("a-cleanup", "r2")
+  const asked = outbound.filter((m) => m.type === "run.review")
+  expect(asked).toMatchObject([{ type: "run.review", run: "r2", keep: false }])
+  push({ type: "ok", id: asked[0].id })
+  expect(await undo).toMatchObject({ type: "ok" })
+
+  const refused = client.undo("a-gone", "r3")
+  const again = outbound.filter((m) => m.type === "run.review").at(-1)!
+  push({ type: "error", id: again.id, error: "Remy can't undo that yet." })
+  expect(await refused).toBeUndefined()
+  expect(client.state.errors["undo-a-gone"]).toBe("Remy can't undo that yet.")
+
+  void client.undo("mac-1")
+  expect(outbound.at(-1)).toMatchObject({ type: "undo", activity: "mac-1" })
 })
