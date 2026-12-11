@@ -11,6 +11,7 @@ struct BackCheckTests {
     /// A window whose reads follow a script: the first is the view before any
     /// press, then one per read after it; the last one stays. The Back button,
     /// when there is one, replaces what later reads see.
+    @MainActor
     private final class Window {
         var views: [BackCheck.View?]
         let button: BackCheck.View??
