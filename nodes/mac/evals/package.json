@@ -2,6 +2,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test metrics.test.ts form-journey.test.ts"
+    "test": "node --test metrics.test.ts form-journey.test.ts signed-form.test.ts"
   }
 }

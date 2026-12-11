@@ -45,8 +45,18 @@ enum Services {
     /// This Mac's jarvis-keys install token, registered on first use. The brain
     /// link and the voice both ask for it at launch, so they share one
     /// registration; two would leave each with a different install and home.
+    /// Only a Keychain that answers "no such item" gets a new token: one it can't read right now (locked after sleep,
+    /// a denied prompt) still holds this Mac's sign-in, and a new token there would sign the Mac out (KAR-419).
     @MainActor static func installToken() async throws -> String {
-        if let token = Keychain.read(installAccount) { return token }
+        try await installToken(stored: { Keychain.lookup(installAccount) }, register: register)
+    }
+
+    @MainActor static func installToken(stored: @MainActor () -> Keychain.Lookup, register: @escaping @MainActor () async throws -> String) async throws -> String {
+        switch stored() {
+        case .found(let token): return token
+        case .unreadable: throw VoiceError("Remy can't read its sign-in from the Keychain yet. It'll try again.")
+        case .missing: break
+        }
         if let registering { return try await registering.value }
         let task = Task { try await register() }
         registering = task
@@ -59,9 +69,14 @@ enum Services {
         Keychain.delete(installAccount)
     }
 
-    private static func register() async throws -> String {
-        let token = try await mintToken()
-        Keychain.write(installAccount, token)
+    @MainActor private static func register() async throws -> String {
+        try await register(mint: { try await mintToken() }, save: { Keychain.write(installAccount, $0) })
+    }
+
+    /// A token that didn't reach the Keychain is never used: a sign-in made with it would be gone at the next launch.
+    @MainActor static func register(mint: @MainActor () async throws -> String, save: @MainActor (String) -> Bool) async throws -> String {
+        let token = try await mint()
+        guard save(token) else { throw VoiceError("Remy couldn't save its sign-in to the Keychain. It'll try again.") }
         return token
     }
 

@@ -15,7 +15,7 @@ export function useClient() {
 
 export function useRemyState(): RemyState {
   const client = useClient()
-  return useSyncExternalStore(client.subscribe, () => client.state)
+  return useSyncExternalStore(client.subscribe, () => client.state, () => client.state)
 }
 
 /** The logo's four, then the cua-driver cursor palette's amber, mint, violet and cyan: slot n is run n's cursor on the Mac. */

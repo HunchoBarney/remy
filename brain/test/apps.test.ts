@@ -975,3 +975,64 @@ test("KAR-381: a connected app carries its account's display name only when it h
   assert.equal(JSON.stringify(await apps.list()).includes("secret"), false);
   assert.deepEqual(["  karan@x.com ", "https://evil", "a".repeat(65), "a\u202eb", 7].map(accountLabel), ["karan@x.com", undefined, undefined, undefined, undefined]);
 });
+
+test("KAR-419: only a connection the provider ended shows as needing him, with which account and when; an unfinished sign-in shows nothing", async () => {
+  const at = "2026-12-10T17:08:00.000Z";
+  const accounts = [
+    { id: "g1", toolkit: { slug: "gmail" }, status: "ACTIVE", state: { val: { displayName: "kk@fixture.test" } } },
+    { id: "g0", toolkit: { slug: "gmail" }, status: "EXPIRED", updated_at: "2026-11-30T17:08:00.000Z", state: { val: { displayName: "kk@fixture.test" } } },
+    { id: "g2", toolkit: { slug: "gmail" }, status: "EXPIRED", updated_at: at, state: { val: { displayName: "old@fixture.test" } } },
+    { id: "c1", toolkit: { slug: "googlecalendar" }, status: "EXPIRED", updated_at: at, state: { val: { displayName: "kk@fixture.test" } } },
+    { id: "c2", toolkit: { slug: "googlecalendar" }, status: "INITIATED" },
+    { id: "n1", toolkit: { slug: "notion" }, status: "INITIATED" },
+    { id: "s1", toolkit: { slug: "slack" }, status: "INITIALIZING" },
+    { id: "l1", toolkit: { slug: "linear" }, status: "FAILED", status_reason: "Token revoked", updated_at: at },
+  ];
+  const apps = new ComposioApps("key", "owner", { get: async () => "saved", put: async () => {} }, async (input) => {
+    const url = String(input);
+    const body = url.includes("/connected_accounts") ? { items: accounts }
+      : { items: ["gmail", "googlecalendar", "notion", "slack", "linear"].map((slug) => ({ slug, name: slug })) };
+    return Response.json(body);
+  });
+  const stopped = Date.parse(at);
+  assert.deepEqual(await apps.list(), [
+    { slug: "gmail", name: "gmail", status: "connected", account: "kk@fixture.test", lost: [{ account: "old@fixture.test", stopped_at: stopped }] },
+    { slug: "googlecalendar", name: "googlecalendar", status: "needs_auth", stopped_at: stopped, lost: [{ account: "kk@fixture.test", stopped_at: stopped }] },
+    { slug: "linear", name: "linear", status: "error", error: "Token revoked", stopped_at: stopped },
+  ], "the reconnected Gmail account's old expired row isn't lost; a pending Calendar, Notion or Slack sign-in isn't a lost connection");
+});
+
+test("KAR-419: a working app past the first page of connections still reads as connected, and an unread page never reads as signed out", async () => {
+  const pages = new Map<string, { items: unknown[]; next_cursor?: string | null }>([
+    ["", { items: Array.from({ length: 100 }, (_, i) => ({ id: `x${i}`, toolkit: { slug: "gmail" }, status: "INITIATED" })), next_cursor: "p2" }],
+    ["p2", { items: [{ id: "g1", toolkit: { slug: "gmail" }, status: "ACTIVE" }, { id: "c1", toolkit: { slug: "googlecalendar" }, status: "ACTIVE" }], next_cursor: null }],
+  ]);
+  let failSecond = false;
+  const asked: string[] = [];
+  const apps = new ComposioApps("key", "owner", { get: async () => "saved", put: async () => {} }, async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/connected_accounts")) {
+      const cursor = url.searchParams.get("cursor") ?? "";
+      asked.push(cursor);
+      if (cursor && failSecond) return Response.json({ error: { message: "busy" } }, { status: 503 });
+      return Response.json(pages.get(cursor));
+    }
+    return Response.json({ items: [{ slug: "gmail", name: "Gmail" }, { slug: "googlecalendar", name: "Google Calendar" }] });
+  });
+  assert.deepEqual((await apps.list()).map(({ slug, status }) => [slug, status]), [["gmail", "connected"], ["googlecalendar", "connected"]]);
+  assert.deepEqual(asked, ["", "p2"]);
+  assert.deepEqual((await apps.activeAccounts()).map(({ id }) => id), ["g1", "c1"]);
+  failSecond = true;
+  await assert.rejects(apps.list(), (error: ComposioError) => error.status === 503);
+  await assert.rejects(apps.activeAccounts(), (error: ComposioError) => error.status === 503);
+});
+
+test("KAR-419: more connections than Remy reads is an unreadable list, not a partial one", async () => {
+  let page = 0;
+  const apps = new ComposioApps("key", "owner", { get: async () => "saved", put: async () => {} }, async () => {
+    page++;
+    return Response.json({ items: [{ id: `x${page}`, toolkit: { slug: "gmail" }, status: "EXPIRED" }], next_cursor: `p${page}` });
+  });
+  await assert.rejects(apps.list(), (error: ComposioError) => error.status === 502);
+  assert.equal(page, 20);
+});

@@ -45,6 +45,8 @@ struct NodeResult: Sendable {
         if let busy { out["busy"] = ["app": busy.app, "run": busy.run] }
         if let effect { out["effect"] = effect }
         if unsure { out["unsure"] = true }
+        if let resultCode { out["result_code"] = resultCode }
+        if let typingVerification, typingVerification != "none" { out["typing_verification"] = typingVerification }
         return out
     }
 }
@@ -232,7 +234,7 @@ final class NodeTools {
                 return await Windows.run(args, onMinimized: onMinimized, live: { [unowned self] in !self.finished && !Task.isCancelled }) { [unowned self] question, tier in
                     self.confirm(question, step: tool, approval: approval, tier: tier)
                 }
-            case "system": return SystemControls.run(args, confirm: confirm)
+            case "system": return await SystemControls.run(args, confirm: confirm)
             case _ where ShortcutsTool.names.contains(tool): return await ShortcutsTool.run(tool, args, confirm: confirm)
             case _ where CalendarTool.names.contains(tool): return await CalendarTool.run(tool, args, confirm: confirm)
             case _ where RemindersTool.names.contains(tool): return await RemindersTool.run(tool, args, integrations)
@@ -794,10 +796,19 @@ final class NodeTools {
     }
 
     /// One scroll of the working window in the background: a bit, a screen, or
-    /// to the top or bottom.
+    /// to the top or bottom, said only once the pane reads a different
+    /// position than before (KAR-435).
     func scrollPage(_ direction: String, amount: String, pane: String? = nil) async throws -> NodeResult {
         guard let target = try await scrollTarget(pane: pane) else { return .failed("There's no window to scroll.") }
         let down = amount == "top" || amount == "bottom" ? amount == "bottom" : direction != "up"
+        let page = { Panes.window(pid: target.pid, frame: target.frame).flatMap { window in Self.webArea(in: window) { $0 } } }
+        var probe = target.area?.element ?? page()
+        if probe == nil, let app = NSRunningApplication(processIdentifier: target.pid), Self.exposeWebContent(of: app) {
+            try await Task.sleep(for: .milliseconds(250))
+            probe = page()
+        }
+        let position = { probe.map(Panes.position(of:)) ?? "" }
+        let before = position()
         if amount == "top" || amount == "bottom" {
             if pane == nil {
                 _ = try await cuaCall("press_key", ["pid": target.args["pid"]!, "window_id": target.args["window_id"]!,
@@ -807,11 +818,25 @@ final class NodeTools {
                     _ = try await cuaCall("scroll", target.args.merging(["direction": .string(down ? "down" : "up"), "amount": .number(50)]) { $1 })
                 }
             }
-            return NodeResult(text: "Went to the \(amount).")
+        } else {
+            let notches = amount == "bit" ? Self.bitNotches : Self.screenNotches
+            _ = try await cuaCall("scroll", target.args.merging(["direction": .string(down ? "down" : "up"), "amount": .number(Double(notches))]) { $1 })
         }
-        let notches = amount == "bit" ? Self.bitNotches : Self.screenNotches
-        _ = try await cuaCall("scroll", target.args.merging(["direction": .string(down ? "down" : "up"), "amount": .number(Double(notches))]) { $1 })
-        return NodeResult(text: "Scrolled \(down ? "down" : "up").")
+        var after = position()
+        if DoneCheck.scroll(before: before, after: after, down: down) == .still {
+            _ = await DoneCheck.settles(within: .milliseconds(600)) {
+                after = position()
+                return DoneCheck.scroll(before: before, after: after, down: down) != .still
+            }
+        }
+        let app = NSRunningApplication(processIdentifier: target.pid)?.localizedName ?? "the window"
+        let edge = down ? "bottom" : "top"
+        switch DoneCheck.scroll(before: before, after: after, down: down) {
+        case .moved: return NodeResult(text: amount == "top" || amount == "bottom" ? "Went to the \(amount)." : "Scrolled \(down ? "down" : "up").")
+        case .atEdge: return NodeResult(text: "\(app) is already at the \(edge).")
+        case .still: return .unsure("\(app) didn't move, so it may already be at the \(edge).")
+        case .unread: return .unsure("I scrolled \(down ? "down" : "up"), but couldn't read \(app) to confirm it moved.")
+        }
     }
 
     /// Scrolls a pane a screen at a time until something showing in it says
@@ -923,12 +948,87 @@ final class NodeTools {
         return true
     }
 
-    /// Back in the working window's history (a browser's Back).
+    /// Back in the working window's history (a browser's Back), said only
+    /// once the window reads a different view (BackCheck).
     func goBack() async throws -> NodeResult {
         guard let window = Self.taskWindow(preferring: workingPID) else { return .failed("There's no window to go back in.") }
-        _ = try await cuaCall("press_key", ["pid": .number(Double(window.pid)), "window_id": .number(Double(window.windowID)),
-                                            "key": .string("["), "modifiers": .array([.string("cmd")]), "session": .string(session)])
-        return NodeResult(text: "Went back.")
+        let (pid, windowID) = (window.pid, window.windowID)
+        let app = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "the app"
+        let outcome = try await BackCheck.goBack(
+            read: { await Self.backView(pid: pid, windowID: windowID) },
+            press: {
+                _ = try await self.cuaCall("press_key", ["pid": .number(Double(pid)), "window_id": .number(Double(windowID)),
+                                                         "key": .string("["), "modifiers": .array([.string("cmd")]), "session": .string(self.session)])
+            },
+            pressOther: {
+                if self.finished { throw RunEnded() }
+                return Self.pressBackButton(pid: pid, windowID: windowID)
+            })
+        return BackCheck.result(outcome, app: app)
+    }
+
+    /// The accessibility window of `windowID`: the one of its app's windows at the window's frame on screen.
+    private static func axWindow(pid: Int32, windowID: Int) -> AXUIElement? {
+        guard let id = CGWindowID(exactly: windowID),
+              let row = (CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[CFString: Any]])?.first,
+              row[kCGWindowOwnerPID] as? Int32 == pid, let bounds = row[kCGWindowBounds] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var windows: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) == .success else { return nil }
+        let matched = (windows as? [AXUIElement] ?? []).filter { window in
+            Panes.frame(of: window).map {
+                abs($0.minX - frame.minX) < 2 && abs($0.minY - frame.minY) < 2 && abs($0.width - frame.width) < 2 && abs($0.height - frame.height) < 2
+            } == true
+        }
+        return matched.count == 1 ? matched[0] : nil
+    }
+
+    /// What `windowID` shows for BackCheck. An Electron or Chromium app may
+    /// build its web area only once asked, so a window without one is read
+    /// again shortly after asking.
+    private static func backView(pid: Int32, windowID: Int) async -> BackCheck.View? {
+        func read() -> BackCheck.View? {
+            guard let window = axWindow(pid: pid, windowID: windowID) else { return nil }
+            let area = webArea(in: window) { $0 }
+            func text(_ element: AXUIElement?, _ key: String) -> String? {
+                element.flatMap { attribute($0, key) }.flatMap { $0.isEmpty ? nil : $0 }
+            }
+            return BackCheck.View(title: text(window, kAXTitleAttribute), page: area.flatMap(url(of:))?.absoluteString,
+                                  pageTitle: text(area, kAXTitleAttribute))
+        }
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
+        let asked = exposeWebContent(of: app)
+        let view = read()
+        guard asked, view != nil, view?.page == nil else { return view }
+        try? await Task.sleep(for: .milliseconds(250))
+        return read()
+    }
+
+    /// Presses the window's one enabled button labelled Back, the app's own
+    /// Back control. False, pressing nothing, when it has none or several, or
+    /// the window is too large to search in time.
+    private static func pressBackButton(pid: Int32, windowID: Int) -> Bool {
+        guard let window = axWindow(pid: pid, windowID: windowID) else { return false }
+        let deadline = ContinuousClock.now + .milliseconds(750)
+        var queue = [window], next = 0
+        var found: [AXUIElement] = []
+        while next < queue.count {
+            guard next < 4000, ContinuousClock.now < deadline else { return false }
+            let element = queue[next]
+            next += 1
+            if attribute(element, kAXRoleAttribute) == kAXButtonRole,
+               BackCheck.isBackLabel(attribute(element, kAXTitleAttribute)) || BackCheck.isBackLabel(attribute(element, kAXDescriptionAttribute)) {
+                var enabled: CFTypeRef?
+                if AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &enabled) == .success, (enabled as? Bool) == true {
+                    found.append(element)
+                }
+            }
+            queue += children(of: element)
+        }
+        guard found.count == 1 else { return false }
+        return AXUIElementPerformAction(found[0], kAXPressAction as CFString) == .success
     }
 
     /// The computer tool's key names in cua-driver's vocabulary.
@@ -1159,10 +1259,7 @@ final class NodeTools {
         try claim(pid)
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
-        let chromium = front.bundleIdentifier.map {
-            $0.hasPrefix("com.google.Chrome") || ["company.thebrowser.Browser", "com.brave.Browser", "com.microsoft.edgemac"].contains($0)
-        } == true
-        AXUIElementSetAttributeValue(app, (chromium ? "AXEnhancedUserInterface" : "AXManualAccessibility") as CFString, kCFBooleanTrue)
+        Self.exposeWebContent(of: front)
         func frontWindow() -> AXUIElement? {
             var value: CFTypeRef?
             guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success,
@@ -1177,18 +1274,24 @@ final class NodeTools {
             let role = (Self.attribute(field, kAXRoleAttribute) ?? "") + " " + (Self.attribute(field, kAXSubroleAttribute) ?? "")
             return DriveCandidates.isSecure(role: role, label: Self.label(of: field) ?? "")
         }
+        func entry(_ element: AXUIElement) -> Bool {
+            Self.textEntry.contains(Self.attribute(element, kAXRoleAttribute) ?? "")
+                || (settable(element, kAXValueAttribute) && Self.typingSelection(element) != nil)
+        }
+        var current = focused(in: pid)
+        for _ in 0..<20 where current.map(entry) != true {
+            try? await Task.sleep(for: .milliseconds(50))
+            current = focused(in: pid)
+        }
         guard let axWindow = frontWindow() else { return .failed("I couldn't identify the front window.") }
         AXUIElementSetMessagingTimeout(axWindow, 0.12)
         let field: AXUIElement
-        let current = focused(in: pid)
         let secureRefusal = NodeResult(ok: false, error: "Refused: I never type passwords.", resultCode: "secure_field")
         if let current, secure(current) { return secureRefusal }
-        if let current, Self.textEntry.contains(Self.attribute(current, kAXRoleAttribute) ?? "") {
+        if let current, entry(current) {
             field = current
         } else {
-            let candidates = Self.descendants(of: axWindow, depth: 14).filter {
-                Self.textEntry.contains(Self.attribute($0, kAXRoleAttribute) ?? "") && settable($0, kAXValueAttribute)
-            }
+            let candidates = Self.descendants(of: axWindow, depth: 14).filter { entry($0) && settable($0, kAXValueAttribute) }
             guard candidates.count == 1 else { return .failed("I couldn't identify a single text field in the front window.") }
             field = candidates[0]
         }
@@ -1236,7 +1339,6 @@ final class NodeTools {
         }
         let terminal = codeKind == .terminal
         let directSelection = !terminal && native && settable(field, kAXSelectedTextAttribute)
-        let keysEnabled = UserDefaults.standard.bool(forKey: FocusedTyping.experimentalKeysPreference)
         if current.map({ CFEqual($0, field) }) != true {
             guard directSelection else { return .failed("I couldn't establish focus in \(place), so I didn't type.") }
             AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
@@ -1244,108 +1346,132 @@ final class NodeTools {
         guard sameField() else { return .failed("I couldn't focus \(place), so I didn't type.") }
 
         let before = Self.typingValue(field)
-        let placeholder = before?.isEmpty != false ? Self.attribute(field, kAXPlaceholderValueAttribute as String) : nil
-        guard let before, let selection = Self.typingSelection(field),
-              FocusedTyping.selectionRange(selection, in: before) != nil else {
-            return .failed("I couldn't read the text and selection in \(place) safely, so I didn't type.")
-        }
-        let directValue = !terminal && before.isEmpty && settable(field, kAXValueAttribute)
+        let selection = Self.typingSelection(field)
+        let directValue = !terminal && before?.isEmpty == true && settable(field, kAXValueAttribute)
         let driver = CGPreflightScreenCaptureAccess() ? (try? await cua()) : nil
-        let fieldFrame = Panes.frame(of: field)
         let beforeImage: CGImage?
-        if let driver, let fieldFrame, sameField() {
+        if let driver, let fieldFrame = Panes.frame(of: field), sameField() {
             beforeImage = await Self.typingCapture(driver, session: session, pid: pid, window: window, field: fieldFrame)
         } else {
             beforeImage = nil
+        }
+        guard before != nil || beforeImage != nil else {
+            return .failed("\(appName) doesn't expose the text in \(place) and I can't capture the screen to read it back, so I didn't type.")
         }
         func unchanged() -> Bool {
             sameTarget() && Self.typingValue(field) == before && Self.typingSelection(field) == selection
                 && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && inputUnchanged()
         }
         guard unchanged() else { return .failed("The text or selection in \(place) changed before I could type.") }
-        var beforeOCR: [PhoneText]?
-        var method: String?
+        var beforeOCR: [String]?
+        var methods: [String] = []
         var verification = "none"
         var clipboardRestorationFailed = false
-        var refusal = "I couldn't find a safe way to type into \(place), so I didn't type."
+        var refusal = "I couldn't find a way to type into \(place), so I didn't type."
         func confirmsAX(_ typed: String, until deadline: ContinuousClock.Instant) async -> Bool {
-            for _ in 0..<8 {
-                guard ContinuousClock.now < deadline, sameTarget() else { return false }
-                let after = Self.typingValue(field)
-                if FocusedTyping.inserted(typed, before: before, after: after, selection: selection),
-                   sameTarget(), ContinuousClock.now < deadline { return true }
+            guard before != nil else { return false }
+            while ContinuousClock.now < deadline, sameTarget() {
+                if FocusedTyping.landed(typed, before: before, after: Self.typingValue(field), selection: selection), sameTarget() {
+                    return true
+                }
                 try? await Task.sleep(for: .milliseconds(25))
             }
             return false
         }
+        func shownBefore() async -> [String]? {
+            if beforeOCR == nil, let beforeImage { beforeOCR = (try? await LivePhoneHands.recognize(beforeImage))?.map(\.text) }
+            return beforeOCR
+        }
+        func shownNow() async -> [String]? {
+            guard sameTarget(), let driver, let frame = Panes.frame(of: field),
+                  let image = await Self.typingCapture(driver, session: session, pid: pid, window: window, field: frame),
+                  sameTarget(), let lines = try? await LivePhoneHands.recognize(image), sameTarget() else { return nil }
+            return lines.map(\.text)
+        }
         func verifies(_ typed: String) async -> Bool {
-            if !native {
-                try? await Task.sleep(for: .milliseconds(180))
-            } else if await confirmsAX(typed, until: .now + .seconds(1)) {
+            if await confirmsAX(typed, until: .now + .milliseconds(native ? 1000 : 1500)) {
                 verification = "ax"
                 return true
             }
-            guard sameTarget(), let driver, let beforeImage, let fieldFrame, Panes.frame(of: field) == fieldFrame,
-                  let afterImage = await Self.typingCapture(driver, session: session, pid: pid, window: window, field: fieldFrame),
-                  sameTarget(), Panes.frame(of: field) == fieldFrame else { return false }
-            if beforeOCR == nil { beforeOCR = try? await LivePhoneHands.recognize(beforeImage) }
-            guard sameTarget(), let old = beforeOCR, let new = try? await LivePhoneHands.recognize(afterImage), sameTarget() else { return false }
-            let after = Self.typingValue(field)
-            guard sameTarget() else { return false }
-            let matched = FocusedTyping.rendered(typed, before: old.map(\.text), after: new.map(\.text),
-                                                 beforeValue: before, afterValue: after, selection: selection, placeholder: placeholder)
-            if matched { verification = "ocr" }
-            return matched
+            guard let old = await shownBefore(), let new = await shownNow(), FocusedTyping.seen(typed, before: old, after: new) else {
+                return false
+            }
+            verification = "ocr"
+            return true
+        }
+        func untouched() async -> Bool {
+            for _ in 0..<5 {
+                guard unchanged() else { return false }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            guard unchanged() else { return false }
+            if before != nil, native || beforeImage == nil { return true }
+            guard !FocusedTyping.words(text).isEmpty, let old = await shownBefore(), let new = await shownNow(), unchanged() else {
+                return false
+            }
+            return FocusedTyping.shown(old) == FocusedTyping.shown(new)
+        }
+
+        let source = CGPreflightPostEventAccess() ? CGEventSource(stateID: .privateState) : nil
+        let blockedModifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
+        var deadline = ContinuousClock.now + .seconds(15)
+        func eligible(_ requireUnchanged: Bool = false) -> Bool {
+            (requireUnchanged ? unchanged() : sameTarget())
+                && ContinuousClock.now < deadline && CGEventSource.flagsState(.hidSystemState).intersection(blockedModifiers).isEmpty
+                && inputUnchanged()
+        }
+        func startable() -> Bool {
+            unchanged() && current.map({ CFEqual($0, field) }) == true && front.bundleIdentifier != "com.apple.ScreenSharing"
+        }
+        func keys() async -> FocusedTyping.Attempt {
+            guard !terminal, before != nil, startable() else { return .unavailable }
+            guard let source else {
+                refusal = "I couldn't send keystrokes to \(appName), so I didn't type into \(place)."
+                return .unavailable
+            }
+            deadline = ContinuousClock.now + .seconds(15)
+            methods.append("keys")
+            return await FocusedTyping.sendKeys(text, canSend: { eligible() }, post: { key in
+                guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+                      let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else { return false }
+                let units = Array(key.utf16)
+                units.withUnsafeBufferPointer { buffer in
+                    down.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+                    up.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+                }
+                down.flags = []; up.flags = []
+                guard eligible() else { return false }
+                down.postToPid(pid)
+                up.postToPid(pid)
+                return true
+            }, confirmPrefix: { await confirmsAX($0, until: deadline) })
         }
 
         let result = await FocusedTyping.deliver(tryAX: directSelection || directValue, ax: {
             guard unchanged(), Self.typingValue(field) == before,
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, inputUnchanged() else { return .unavailable }
-            method = "ax"
+            methods.append("ax")
             let attribute = directValue ? kAXValueAttribute : kAXSelectedTextAttribute
             let status = AXUIElementSetAttributeValue(field, attribute as CFString, text as CFTypeRef)
             if status == .success { return .sent }
-            if [.attributeUnsupported, .notImplemented].contains(status), unchanged() { return .refused }
+            if [.attributeUnsupported, .notImplemented].contains(status), unchanged() { methods.removeLast(); return .refused }
             return .unknown
         }, fallback: {
-            guard unchanged(), current.map({ CFEqual($0, field) }) == true, front.bundleIdentifier != "com.apple.ScreenSharing" else { return .unavailable }
-            let deadline = ContinuousClock.now + .seconds(15)
-            let blockedModifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
-            @MainActor func eligible(_ requireUnchanged: Bool = false) -> Bool {
-                (requireUnchanged ? unchanged() : sameTarget())
-                    && ContinuousClock.now < deadline && CGEventSource.flagsState(.hidSystemState).intersection(blockedModifiers).isEmpty
-                    && inputUnchanged()
-            }
+            guard startable() else { return .unavailable }
+            deadline = ContinuousClock.now + .seconds(15)
             let menu = Self.pasteItem(in: app, accessory: front.activationPolicy == .accessory)
-            let source = CGPreflightPostEventAccess() ? CGEventSource(stateID: .privateState) : nil
-            if case .unavailable = menu { return .unavailable }
             if terminal {
                 guard case .item = menu, Self.idleTerminal(front.bundleIdentifier, pid: pid) else {
                     refusal = "I couldn't verify that the terminal was at an idle shell prompt, so I didn't paste."
                     return .unavailable
                 }
             }
-            @MainActor func keys() async -> FocusedTyping.Attempt {
-                guard !terminal, keysEnabled, let source else { return .unavailable }
-                method = "keys"
-                return await FocusedTyping.sendKeys(text, canSend: { eligible() }, post: { key in
-                    guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
-                          let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else { return false }
-                    let units = Array(key.utf16)
-                    units.withUnsafeBufferPointer { buffer in
-                        down.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
-                        up.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
-                    }
-                    down.flags = []; up.flags = []
-                    guard eligible() else { return false }
-                    down.postToPid(pid)
-                    up.postToPid(pid)
-                    return true
-                }, confirmPrefix: { await confirmsAX($0, until: deadline) })
+            if case .unavailable = menu {
+                refusal = "I couldn't find a usable Paste in \(appName), so I didn't paste into \(place)."
+                return .unavailable
             }
-            if case .missing = menu, source == nil { return await keys() }
             guard let clipboard = FocusedTypingClipboard(.general) else {
-                refusal = "I left the current clipboard alone, so I didn't paste."
+                refusal = "The clipboard holds something I can't safely put back, such as a password, so I didn't paste into \(place)."
                 return .unavailable
             }
             defer {
@@ -1359,31 +1485,62 @@ final class NodeTools {
             case .item(let item):
                 guard !terminal || Self.idleTerminal(front.bundleIdentifier, pid: pid) else { return .unavailable }
                 guard Self.pasteEnabled(item), eligible(true), clipboard.ownsClipboard, inputUnchanged() else { return .unavailable }
-                method = "edit_paste"
+                methods.append("edit_paste")
                 _ = AXUIElementPerformAction(item, kAXPressAction as CFString)
             case .missing:
-                guard let source, let chord = Self.pasteChord(source), eligible(true), clipboard.ownsClipboard, inputUnchanged() else { return .unavailable }
-                method = "cmd_v"
+                guard !terminal, let source, let chord = Self.pasteChord(source), eligible(true), clipboard.ownsClipboard,
+                      inputUnchanged() else { return .unavailable }
+                methods.append("cmd_v")
                 chord.forEach { $0.postToPid(pid) }
             case .unavailable: return .unavailable
             }
+            let pasted = ContinuousClock.now
             if eligible(), await verifies(text), eligible() { return .verified }
-            verification = "none"
-            await Task.detached { try? await Task.sleep(for: .seconds(2)) }.value
-            return .interrupted
-        }, verify: { await verifies(text) })
+            await Task.detached { try? await Task.sleep(until: pasted + .seconds(2), clock: .continuous) }.value
+            return .unknown
+        }, retry: { await keys() }, verify: { await verifies(text) }, untouched: { await untouched() })
         typingOutcome = result
         var reply: NodeResult
         switch result {
-        case .verified: reply = NodeResult(text: "Typed in \(place).", effect: "confirmed")
+        case .verified:
+            reply = NodeResult(text: verification == "ocr" ? "Typed in \(place) and saw the words there." : "Typed in \(place) and read it back.",
+                               effect: "confirmed")
         case .notTyped: reply = .failed(refusal)
-        case .unconfirmed: reply = .unsure("I couldn't confirm the words appeared in \(place), so I didn't type them again.")
+        case .notLanded:
+            let tried = methods.map { $0 == "ax" ? "setting the text" : $0 == "keys" ? "typing the keys" : "pasting" }
+            reply = .failed("Nothing showed up in \(place) after \(tried.joined(separator: " and then ")), so it's still as it was.")
+        case .unconfirmed:
+            var shown: FocusedTyping.Readback?
+            if sameTarget() {
+                if let before, let after = Self.typingValue(field) {
+                    shown = FocusedTyping.readback(text, before: before, after: after, selection: selection)
+                    if shown == .landed { verification = "ax" }
+                }
+                if shown == nil || shown == .unchanged, let old = await shownBefore(), let new = await shownNow() {
+                    shown = FocusedTyping.readback(text, before: old, after: new)
+                    if shown == .landed { verification = "ocr" }
+                }
+            }
+            switch shown {
+            case .landed where sameTarget():
+                typingOutcome = .verified
+                reply = NodeResult(text: verification == "ocr" ? "Typed in \(place) and saw the words there." : "Typed in \(place) and read it back.",
+                                   effect: "confirmed")
+            case .twice:
+                reply = .unsure("Your words show up twice in \(place), so I stopped and didn't type again.")
+                reply.resultCode = "typing_twice"
+            case .altered, .landed:
+                reply = .unsure("\(place) changed but doesn't show exactly your words, so I stopped and didn't type again.")
+                reply.resultCode = "typing_altered"
+            case .unchanged, nil:
+                reply = .unsure("I couldn't confirm the words appeared in \(place), so I didn't type them again.")
+            }
         }
         if clipboardRestorationFailed {
             if reply.ok { reply.text = (reply.text ?? "") + " I couldn't restore the clipboard." }
             else { reply.error = (reply.error ?? "") + " I couldn't restore the clipboard." }
         }
-        reply.typingMethod = method
+        reply.typingMethod = methods.isEmpty ? nil : methods.joined(separator: "+")
         reply.typingVerification = verification
         return reply
     }
@@ -1964,26 +2121,32 @@ final class NodeTools {
         if !background, let running = AppNames.running.first(where: { $0.localizedName == name }),
            let shown = await ScriptableBrowser.bringForward(running) {
             workingPID = running.processIdentifier
+            guard await DoneCheck.settles(within: .seconds(1), { DoneCheck.front?.pid == running.processIdentifier }) else {
+                return .unsure("I asked \(name) to come forward, but \(DoneCheck.front?.name ?? "another app") is still in front, so I can't confirm it did.")
+            }
             return shown
         }
+        let bundle = AppNames.bundleID(named: name)
         guard await open((background ? ["-g"] : []) + ["-a", name]) else { return .failed("There's no app called \(name) on this Mac.") }
-        let matches = { (app: NSRunningApplication) in
-            let found = app.localizedName ?? ""
-            return !found.isEmpty && (found.localizedCaseInsensitiveContains(name) || name.localizedCaseInsensitiveContains(found))
-        }
-        for _ in 0..<20 {
-            if background, let app = NSWorkspace.shared.runningApplications.first(where: matches) {
-                workingPID = app.processIdentifier
-                return NodeResult(text: "\(app.localizedName ?? name) is open in the background.")
+        let isAsked = { (app: DoneCheck.App?) in DoneCheck.isAsked(app, bundle: bundle, name: name) }
+        if background {
+            guard await DoneCheck.settles(within: .seconds(3), { NSWorkspace.shared.runningApplications.contains { isAsked(DoneCheck.App($0)) } }),
+                  let app = NSWorkspace.shared.runningApplications.first(where: { isAsked(DoneCheck.App($0)) }) else {
+                return .unsure("I asked macOS to open \(name) in the background, but it isn't running yet, so I can't confirm it opened.")
             }
-            if !background, let front = NSWorkspace.shared.frontmostApplication, matches(front) {
-                workingPID = front.processIdentifier
-                return NodeResult(text: "\(front.localizedName ?? name) is open and in front.")
-            }
-            try? await Task.sleep(for: .milliseconds(150))
+            workingPID = app.processIdentifier
+            return NodeResult(text: "\(app.localizedName ?? name) is open in the background.")
         }
-        let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "another app"
-        return NodeResult(text: background ? "\(name) was opened, but isn't running yet." : "\(name) was opened, but \(front) is in front.")
+        let showing = await DoneCheck.settles(within: .seconds(3)) {
+            guard let front = DoneCheck.front, isAsked(front) else { return false }
+            return DoneCheck.showsWindow(front.pid)
+        }
+        guard let front = DoneCheck.front, isAsked(front) else {
+            return .unsure("I asked macOS to open \(name), but \(DoneCheck.front?.name ?? "another app") is still in front, so I can't confirm \(name) came forward.")
+        }
+        workingPID = front.pid
+        let shown = front.name.isEmpty ? name : front.name
+        return NodeResult(text: showing ? "\(shown) is open and in front." : "\(shown) is in front, but it has no window showing.")
     }
 
     private static func isBrowser(_ name: String) -> Bool {
@@ -2005,14 +2168,13 @@ final class NodeTools {
         }
         if scheme == "x-apple.systempreferences" {
             guard await open([parsed.absoluteString]) else { return .failed("That Settings page didn't open.") }
-            for _ in 0..<20 {
-                if let settings = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").first {
-                    workingPID = settings.processIdentifier
-                    break
-                }
-                try? await Task.sleep(for: .milliseconds(150))
+            let settings = "com.apple.systempreferences"
+            guard await DoneCheck.settles(within: .seconds(3), { DoneCheck.front?.bundle == settings }), let front = DoneCheck.front else {
+                return .unsure("I asked System Settings to open that page, but it didn't come forward, so I can't confirm it's showing.")
             }
-            return NodeResult(text: "System Settings is open at that page.")
+            workingPID = front.pid
+            return NodeResult(text: DoneCheck.windowTitle(front.pid).map { "System Settings is in front, showing \u{201C}\($0)\u{201D}." }
+                ?? "System Settings is in front, but I couldn't read which page it shows.")
         }
         let running = Self.browser(app, for: parsed)
         try claim(running?.processIdentifier)
@@ -2033,15 +2195,36 @@ final class NodeTools {
             running.activate()
             try? await Task.sleep(for: .seconds(1))
         }
+        let before = running.flatMap { browser -> URL? in
+            Self.exposeWebContent(of: browser)
+            return Self.frontTabURL(of: browser)
+        }
         guard await open((background ? ["-g"] : []) + (app.map { ["-a", $0] } ?? []) + [url]) else { return .failed("The page didn't open.") }
-        try? await Task.sleep(for: .milliseconds(400))
-        let browser = Self.browser(app, for: parsed)
+        var browser = Self.browser(app, for: parsed)
+        var shown: URL?
+        let arrived = await DoneCheck.settles(within: .seconds(4)) {
+            browser = browser ?? Self.browser(app, for: parsed)
+            guard let found = browser, background || DoneCheck.front?.pid == found.processIdentifier else { return false }
+            Self.exposeWebContent(of: found)
+            shown = Self.frontTabURL(of: found)
+            return DoneCheck.pageArrived(before: before, after: shown, asked: parsed)
+        }
         if let browser { workingPID = browser.processIdentifier }
-        let name = browser?.localizedName ?? "the browser"
+        let name = browser?.localizedName ?? app ?? "the browser"
         let note = refusal.map { " " + $0 } ?? ""
+        guard arrived else {
+            let seen: String
+            if let browser, !background, let front = DoneCheck.front, front.pid != browser.processIdentifier {
+                seen = "\(front.name) is in front"
+            } else if browser == nil {
+                seen = "I couldn't find the browser that took it"
+            } else {
+                seen = shown.map { "its front tab shows \($0.host() ?? $0.absoluteString)" } ?? "I couldn't read its address"
+            }
+            return .unsure("I asked \(name) to open \(url), but \(seen), so I can't confirm the page opened.\(note)")
+        }
         if background { return NodeResult(text: "Opened \(url) in \(name) in the background.\(note)") }
-        let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? name
-        return NodeResult(text: "Opened \(url); \(front) is in front.\(note)")
+        return NodeResult(text: "Opened \(url); \(name) is in front showing it.\(note)")
     }
 
     /// The page a browser's front window shows, from its web area's AXURL;
@@ -2054,20 +2237,35 @@ final class NodeTools {
             AXUIElementCopyAttributeValue(root, kAXMainWindowAttribute as CFString, &window)
         }
         guard let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
-        func find(_ element: AXUIElement, _ depth: Int) -> URL? {
-            if attribute(element, kAXRoleAttribute) == "AXWebArea" {
-                var value: CFTypeRef?
-                guard AXUIElementCopyAttributeValue(element, kAXURLAttribute as CFString, &value) == .success else { return nil }
-                return value as? URL ?? (value as? String).flatMap(URL.init(string:))
-            }
-            var children: CFTypeRef?
-            guard depth < 10, AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &children) == .success else { return nil }
-            for child in children as? [AXUIElement] ?? [] {
-                if let url = find(child, depth + 1) { return url }
-            }
-            return nil
+        return webArea(in: window as! AXUIElement, url(of:))
+    }
+
+    /// The first of a window's web areas, within ten levels, that `read` gets a value from.
+    private static func webArea<T>(in element: AXUIElement, depth: Int = 0, _ read: (AXUIElement) -> T?) -> T? {
+        if attribute(element, kAXRoleAttribute) == "AXWebArea" { return read(element) }
+        guard depth < 10 else { return nil }
+        for child in children(of: element) {
+            if let value = webArea(in: child, depth: depth + 1, read) { return value }
         }
-        return find(window as! AXUIElement, 0)
+        return nil
+    }
+
+    private static func url(of webArea: AXUIElement) -> URL? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(webArea, kAXURLAttribute as CFString, &value) == .success else { return nil }
+        return value as? URL ?? (value as? String).flatMap(URL.init(string:))
+    }
+
+    /// Asks a Chromium browser or an Electron app to build its accessibility
+    /// tree for web content; true when the app took the request.
+    @discardableResult
+    private static func exposeWebContent(of app: NSRunningApplication) -> Bool {
+        let chromium = app.bundleIdentifier.map {
+            $0.hasPrefix("com.google.Chrome") || ["company.thebrowser.Browser", "com.brave.Browser", "com.microsoft.edgemac"].contains($0)
+        } == true
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(element, 0.12)
+        return AXUIElementSetAttributeValue(element, (chromium ? "AXEnhancedUserInterface" : "AXManualAccessibility") as CFString, kCFBooleanTrue) == .success
     }
 
     /// The running browser a URL goes to: the asked app when he named one,
@@ -2201,23 +2399,38 @@ final class NodeTools {
     }
 
     func media(_ key: String) async -> NodeResult {
-        let volume: [String: String] = [
-            "volume_up": "set volume output volume ((output volume of (get volume settings)) + 10)",
-            "volume_down": "set volume output volume ((output volume of (get volume settings)) - 10)",
-            "mute": "set volume output muted (not (output muted of (get volume settings)))",
-        ]
-        if let line = volume[key] {
-            return await integrations.script(line + "\nreturn \"ok\"", []) == "ok" ? NodeResult(text: "Done.") : .failed("The volume didn't change.")
+        if ["volume_up", "volume_down"].contains(key) { return await SystemControls.run(["action": .string(key)]) { _ in nil } }
+        if key == "mute" {
+            guard let muted = SystemControls.muted() else { return .failed("This Mac has no sound output I can mute.") }
+            return await SystemControls.run(["action": .string(muted ? "unmute" : "mute")]) { _ in nil }
         }
         let command: PlayerScript.Command? = ["play": .play, "pause": .pause, "next": .next, "previous": .previous][key]
         guard let command else { return .failed("Unknown media key \(key).") }
         for player in PlayerScript.all {
             guard !finished, !Task.isCancelled else { return .failed("This request was stopped.") }
+            var earlier: PlayerScript.State?
+            if command == .next || command == .previous { earlier = await player.state(integrations) }
+            let before = earlier
             guard await player.send(command, integrations) else { continue }
-            try? await Task.sleep(for: .milliseconds(400))
-            guard let state = await player.state(integrations) else { return .failed("\(player.name) stopped answering.") }
-            if command == .pause && state.playing { return .failed("\(player.name) is still playing.") }
-            if command == .play && !state.playing { return .failed("\(player.name) didn't start playing.") }
+            let landed = { (state: PlayerScript.State?) -> Bool in
+                switch command {
+                case .pause: return state?.playing == false
+                case .play: return state?.playing == true
+                default: return DoneCheck.skipped(before: before, after: state)
+                }
+            }
+            var state = await player.state(integrations)
+            for _ in 0..<8 where !landed(state) {
+                try? await Task.sleep(for: .milliseconds(150))
+                state = await player.state(integrations)
+            }
+            guard let state else { return .unsure("I asked \(player.name) to \(key), but it stopped answering, so I can't confirm it did.") }
+            if command == .pause && state.playing { return .unsure("I asked \(player.name) to pause, but it's still playing \(PlayerScript.describe(state)).") }
+            if command == .play && !state.playing { return .unsure("I asked \(player.name) to play, but it's still paused on \(PlayerScript.describe(state)).") }
+            if before != nil, !DoneCheck.skipped(before: before, after: state) {
+                let restarted = command == .previous ? ", so it may have gone back to its start" : ""
+                return .unsure("I asked \(player.name) for the \(command == .next ? "next" : "previous") track, but it's still on \(PlayerScript.describe(state))\(restarted).")
+            }
             return NodeResult(text: "\(player.name) is \(state.playing ? "playing" : "paused on") \(PlayerScript.describe(state)).")
         }
         return .failed("Neither Spotify nor Music is open.")
@@ -2250,6 +2463,9 @@ final class NodeTools {
                 return "ok"
             end run
             """, [id])
+        guard await DoneCheck.settles(within: .seconds(2), { DoneCheck.front?.bundle == "com.apple.Notes" }) else {
+            return NodeResult(text: "Made a note titled \(title), but Notes didn't come forward to show it.")
+        }
         return NodeResult(text: "Made a note titled \(title) and opened it.")
     }
 

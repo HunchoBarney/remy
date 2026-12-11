@@ -337,7 +337,13 @@ final class HomeLink {
         case "eyes.calibrate":
             calibrateEyes?()
             ok(id)
-        case "tv.settings", "tv.scan", "tv.pair", "tv.code", "tv.cancel", "tv.forget":
+        case "tv.scan":
+            guard tv?()?["on"] as? Bool == true else {
+                return window.send(["type": "error", "id": id, "error": "TV control is off on this Mac."])
+            }
+            tvRequest?(type, message)
+            ok(id)
+        case "tv.settings", "tv.pair", "tv.code", "tv.cancel", "tv.forget":
             tvRequest?(type, message)
             ok(id)
         case "request":
