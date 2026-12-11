@@ -16,6 +16,7 @@
 - “Hey Remy” keeps listening while Remy checks a possible wake word and while it restarts the microphone, so a wake said in those moments isn't lost. If the microphone or wake engine fails to restart, Remy keeps **Listen** on and retries by itself instead of waiting for you to touch the Mac. (#377; KAR-505, KAR-429)
 - When a Mac command is still running 1.2 seconds after you stop talking, or Live isn't connected yet, Remy plays a soft “Tink” once so you know it heard you. Turn it off with `defaults write com.karanvirkang.remy voice.quickAck -bool false`. (#384; KAR-506)
 - A request made while Remy is reconnecting no longer waits out the full reconnect delay. Remy logs each voice turn's timing from your last word, locally and without your words. (#384; KAR-506)
+- Your Mac asks the Brain to confirm it received each request before sending it, and the Brain says when a request reached it. A request that loses its connection before that is reported as not sent, and Remy doesn't send it again. (#372; KAR-475)
 - Fixes a timing problem in the app-connection tests that failed on slower Macs. (#373; KAR-499)
 - Fixes a build failure with Xcode 26.3. (#395)
 
@@ -23,7 +24,6 @@
 
 - None of these changes has been checked yet in the signed app with the real microphone.
 - Sending an Apple Messages text by voice is still broken. The fix (#371; KAR-479) isn't in this build yet.
-- Required request receipts and the Brain pairing check are still in review. (#372; KAR-475)
 - **Move & Open** from a quarantined, unnotarized download after **Open Anyway** hasn't been checked end to end. (KAR-343)
 - In a multi-step request, Remy doesn't yet recheck every button after earlier steps change the screen. Review sensitive actions in the app. (#297, KAR-397)
 - Moving an existing calendar event or closing a Todoist or Asana task can still ask for approval. Some login fields and iPhone chats can also ask for an extra confirmation or a tap. Use the app's own controls for purchases and account changes on iPhone and TV. (#294, #297, KAR-397)
