@@ -9,7 +9,7 @@ import { TextShimmer } from "@/components/ui/text-shimmer"
 import { Composer } from "@/components/composer"
 import { ReviewCard, RunCard, Section } from "@/components/cards"
 import { NextUp } from "@/components/next-up"
-import { ConnectApps, NeedsYou } from "@/components/needs-you"
+import { ConnectApps, NeedsYou, needsEmail } from "@/components/needs-you"
 import { WeatherChip } from "@/components/weather"
 import { SourceIcon } from "@/components/source-icon"
 import { RemyMark } from "@/components/remy-mark"
@@ -108,7 +108,7 @@ function AnswerPeek({ go }: { go: (view: View) => void }) {
 }
 
 function useDay() {
-  const { runs, confirms, agenda, loaded, apps, calendar, connection, features } = useRemyState()
+  const { runs, confirms, agenda, loaded, apps, calendar, connection, features, settings } = useRemyState()
   const part = daypart()
   const evening = part === "evening"
   const t = currentTime()
@@ -122,7 +122,7 @@ function useDay() {
   const events = (showTomorrow ? tomorrow : today).slice(0, 5)
   const connected = apps.some((a) => a.status === "connected")
   const full = (e: AgendaItem) => calendar?.events.find((x) => x.id === e.id || (!e.calendar && x.title === e.title && Math.abs(x.start - e.at) < 60_000))
-  return { evening, t, live, events, showTomorrow, connected, needsConnect: connection !== "offline" && loaded.apps && !connected && confirms.length === 0, loaded, agenda, runs, full }
+  return { evening, t, live, events, showTomorrow, connected, needsConnect: connection !== "offline" && loaded.apps && !connected && confirms.length === 0, needsEmail: loaded.apps && needsEmail(settings, apps), loaded, agenda, runs, full }
 }
 
 function Working({ live }: { live: ReturnType<typeof useDay>["live"] }) {
@@ -294,9 +294,10 @@ export function Home({ go }: { go: (view: View) => void }) {
         <AnswerPeek go={go} />
         <Starters go={go} />
         <div className="mt-5 -mx-3 space-y-4">
+          {d.needsEmail && <div className="px-3"><ConnectApps email /></div>}
           <ScanStatus />
           <Working live={d.live} />
-          {d.needsConnect ? <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div> : <NeedsYou cards limit={5} onSeeAll={() => go("inbox")} />}
+          {d.needsConnect ? (!d.needsEmail && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>) : <NeedsYou cards limit={5} onSeeAll={() => go("inbox")} />}
           <Proactive cards limit={3} onChat={() => go("chat")} />
         </div>
       </div>

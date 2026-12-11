@@ -12,7 +12,7 @@ import { Switch } from "@/components/ui/switch"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import type { ConnectedApp, FeedItem } from "@/bridge/types"
+import type { ConnectedApp, FeedItem, Settings } from "@/bridge/types"
 import { DRAFT_BATCH } from "@/bridge/client"
 import { ago } from "@/lib/format"
 import { clock } from "@/lib/clock"
@@ -453,25 +453,44 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
 const popular = ["gmail", "googlecalendar", "slack", "notion", "linear", "github"]
 const names: Record<string, string> = { gmail: "Gmail", googlecalendar: "Google Calendar", slack: "Slack", notion: "Notion", linear: "Linear", github: "GitHub" }
 
-export function ConnectApps({ compact, onBrowse }: { compact?: boolean; onBrowse: () => void }) {
+/** The mail apps Remy can read for what needs you. Outlook stays Coming soon until it's verified. */
+const mail = ["gmail", "outlook"]
+
+/** Home leads with Connect your email after first run skipped it, until a mail app is connected. */
+export const needsEmail = (settings: Settings | null | undefined, apps: ConnectedApp[]) =>
+  Boolean(settings?.connect_email) && !apps.some((a) => mail.includes(a.slug) && a.status === "connected")
+
+function ConnectButton({ slug, name }: { slug: string; name: string }) {
+  const client = useClient()
+  return (
+    <Button size="sm" variant="outline" className="h-8 gap-2 rounded-full pr-3 pl-1.5 active:scale-[0.97]" onClick={() => client.send({ type: "apps.connect", slug }, `connect-${slug}`)}>
+      <AppLogo src={`https://logos.composio.dev/api/${slug}`} name={name} className="size-5 rounded-full" />
+      {name}
+    </Button>
+  )
+}
+
+export function ConnectApps({ compact, onBrowse, email }: { compact?: boolean; onBrowse?: () => void; email?: boolean }) {
   const client = useClient()
   const { apps, errors } = useRemyState()
   const connected = new Set(apps.map((a) => a.slug))
-  const left = popular.filter((slug) => !connected.has(slug))
+  const left = email ? ["gmail"] : popular.filter((slug) => !connected.has(slug))
   if (!left.length) return null
   return (
-    <div className={cn("rounded-[14px] border bg-card", compact ? "p-3" : "p-4")}>
-      <p className="text-[13.5px] font-medium">{compact ? "Connect more apps" : "Connect your apps"}</p>
+    <section aria-label={email ? "Connect your email" : undefined} className={cn("rounded-[14px] border bg-card", compact ? "p-3" : "p-4")}>
+      <p className="text-[13.5px] font-medium">{email ? "Connect your email" : compact ? "Connect more apps" : "Connect your apps"}</p>
+      {email && <p className="mt-1 text-small text-pretty text-muted-foreground">Remy reads the last two weeks, read-only, to find what needs you. It never sends, deletes or changes anything without your OK.</p>}
       <div className="mt-3 flex flex-wrap gap-1.5">
-        {left.map((slug) => (
-          <Button key={slug} size="sm" variant="outline" className="h-8 gap-2 rounded-full pr-3 pl-1.5 active:scale-[0.97]" onClick={() => client.send({ type: "apps.connect", slug }, `connect-${slug}`)}>
-            <AppLogo src={`https://logos.composio.dev/api/${slug}`} name={names[slug]} className="size-5 rounded-full" />
-            {names[slug]}
+        {left.map((slug) => <ConnectButton key={slug} slug={slug} name={names[slug]} />)}
+        {email && (
+          <Button size="sm" variant="outline" disabled aria-label="Outlook, coming soon" className="h-8 gap-2 rounded-full pr-3 pl-1.5">
+            <AppLogo src="https://logos.composio.dev/api/outlook" name="Outlook" className="size-5 rounded-full grayscale" />
+            Outlook <span className="text-faint">Coming soon</span>
           </Button>
-        ))}
-        <Button size="sm" variant="ghost" className="h-8 rounded-full text-muted-foreground" onClick={onBrowse}>Browse all apps</Button>
+        )}
+        {onBrowse && <Button size="sm" variant="ghost" className="h-8 rounded-full text-muted-foreground" onClick={onBrowse}>Browse all apps</Button>}
       </div>
       {left.map((slug) => <InlineError key={slug} message={errors[`connect-${slug}`]} onDismiss={() => client.clearError(`connect-${slug}`)} />)}
-    </div>
+    </section>
   )
 }

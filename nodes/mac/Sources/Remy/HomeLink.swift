@@ -603,6 +603,7 @@ final class HomeLink {
             "epoch": homeEpoch,
             "account_key": accountKey ?? "",
         ]
+        if UserDefaults.standard.bool(forKey: Onboarding.connectEmailKey) { settings["connect_email"] = true }
         if let eyes = eyes?() ?? nil { settings["eyes"] = eyes }
         if let tv = tv?() ?? nil { settings["tv"] = tv }
         if var native = native?() {

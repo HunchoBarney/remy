@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type FeedItem, SOURCES } from "../src/feed.ts";
-import { brief, briefDue, type Candidate, candidates, nextCheck, Suggestions } from "../src/suggest.ts";
+import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, type Suggestion, Suggestions } from "../src/suggest.ts";
 import { MAIL_RULE, MAIL_RULES } from "../src/mail-actions.ts";
 import type { Forecast } from "../src/weather.ts";
 import { memorySql } from "./sqlite.ts";
@@ -265,4 +265,33 @@ test("KAR-381: three or more Slack mentions make one catch-up card a day that na
   assert.deepEqual([one.title, one.detail], ["Priya needs you on Slack", "Priya"]);
   const many = candidates(["Ana", "Bo", "Cy", "Di"].map((name, n) => ping(n, name, 1)), NOW, TZ)[0].suggestion;
   assert.deepEqual([many.title, many.detail], ["4 people need you on Slack", "Ana, Bo and 2 more"]);
+});
+
+test("first run's picker mutes rules in one change, keeping a rule this brain doesn't know yet by its id until it arrives", () => {
+  const store = new Suggestions(memorySql());
+  const apps = ["googlecalendar", "linear", "github", "gmail"];
+  store.found(candidates(ITEMS, NOW, TZ), NOW, apps);
+  const muted = store.configure({ mute: ["gmail.bill", "calendar.rsvp", "gmail.bill", "gmail.someday"], kinds: { brief: false } }).muted;
+  assert.deepEqual(muted, [{ id: "gmail.bill", label: "Bills" }, { id: "calendar.rsvp", label: "Invites you haven't answered" }, { id: "gmail.someday", label: "gmail.someday" }]);
+  assert.deepEqual(store.settings().muted, muted);
+  assert.equal(store.settings().kinds.brief, false);
+  assert.deepEqual(store.open(NOW, () => false).map((s) => s.rule.id), ["linear.due", "github.review", "gmail.reply"]);
+  const bill = { kind: "offer", rule: MAIL_RULES.bill } as Suggestion;
+  assert.equal(allowed(store.settings(), bill), false);
+  assert.equal(allowed(store.settings(), { ...bill, rule: MAIL_RULES.travel }), true);
+  assert.equal(allowed(store.settings(), { ...bill, rule: MAIL_RULE }), true);
+  assert.deepEqual(store.configure({ mute: "gmail.reply", unmute: ["calendar.rsvp", "gmail.bill", "gmail.someday"] }).muted, [{ id: "gmail.reply", label: "People waiting on a reply" }]);
+  assert.equal(allowed(store.settings(), bill), true);
+  assert.throws(() => store.configure({ mute: ["not a rule"] }), /can't be stopped/);
+  assert.throws(() => store.configure({ mute: "" }), /can't be stopped/);
+  assert.deepEqual(store.settings().muted.map((m) => m.id), ["gmail.reply"]);
+});
+
+test("a typed email rule the picker mutes hides its cards already on Home and leaves the other types", () => {
+  const store = new Suggestions(memorySql());
+  const offer = (rule: { id: string; label: string }, item: string): Candidate => ({ app: "gmail", item, suggestion: {
+    id: `${MAIL_RULE.id}:${item}`, kind: "offer", rule, title: rule.label, why: "From your email.", at: NOW, expires_at: NOW + 7 * DAY } });
+  store.found([offer(MAIL_RULES.travel, "gmail:t1"), offer(MAIL_RULES.bill, "gmail:b1"), offer(MAIL_RULES.delivery, "gmail:d1")], NOW, []);
+  store.configure({ mute: [MAIL_RULES.bill.id, MAIL_RULES.delivery.id] });
+  assert.deepEqual(store.open(NOW, () => false).map((s) => s.rule.id), [MAIL_RULES.travel.id]);
 });

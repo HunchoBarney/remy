@@ -103,6 +103,12 @@ final class AppConnections {
         }
     }
 
+    /// Signs in again to an app that's connected: a fresh sign-in from this Mac, for when the brain wants it from here.
+    func reconnect(_ slug: String) {
+        if state(slug) == .connected { states[slug] = .idle }
+        connect(slug)
+    }
+
     /// A brain message. Returns true when it answers this step alone.
     @discardableResult
     func fromBrain(_ message: [String: Any]) -> Bool {

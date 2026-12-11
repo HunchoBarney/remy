@@ -55,7 +55,7 @@ enum OnboardingHarness {
     }
 
     private static let defaults = UserDefaults(suiteName: "remy.onboarding.harness.\(UUID().uuidString)")!
-    private static let all: [Onboarding.Step] = [.signIn] + Permission.allCases.map(Onboarding.Step.permission) + [.apps, .devices, .hello]
+    private static let all: [Onboarding.Step] = [.signIn] + Permission.allCases.map(Onboarding.Step.permission) + [.email, .watch, .apps, .devices, .hello]
 
     private static func onboarding(_ step: Int, granted: Set<Permission> = [], prompts: Set<Permission> = [.microphone, .automation],
                                    _ change: (Onboarding) -> Void = { _ in }) -> Onboarding {
@@ -168,31 +168,45 @@ enum OnboardingHarness {
             ("08-automation", first(onboarding(4)), true),
             ("09-automation-denied", first(onboarding(4, prompts: [])), true),
             ("09b-location", first(onboarding(5, prompts: [.location])), true),
-            ("10-apps", first(onboarding(6) { apps($0) }), true),
-            ("11-apps-connecting", first(onboarding(6) { apps($0, connected: ["gmail"], signingIn: ["slack"], opening: ["notion"]) }), true),
-            ("12-apps-search", first(onboarding(6) { apps($0, query: "goo", connected: ["googlecalendar"]) }), true),
-            ("12b-apps-refused", first(onboarding(6) { apps($0, connected: ["gmail", "googlecalendar", "linear"], refused: ["todoist"]) }), true),
-            ("12c-apps-unavailable", first(onboarding(6) { $0.apps.refresh() }), true),
-            ("12d-devices-iphone", first(onboarding(7) { devices($0) }), true),
-            ("12e-devices-computer", first(onboarding(7) { devices($0, select: .computer) }), true),
+            ("09c-email", first(onboarding(6) { apps($0) }), true),
+            ("09d-email-signing-in", first(onboarding(6) { apps($0, signingIn: ["gmail"]); $0.emailTried = true }), true),
+            ("09e-email-sign-in-failed", first(onboarding(6) { apps($0, refused: ["gmail"]); $0.emailTried = true }), true),
+            ("09f-email-connected", first(onboarding(6) { apps($0, connected: ["gmail"]); $0.emailTried = true; $0.scans = ScanProgress() }), true),
+            ("09g-scan-running", first(onboarding(6) { scan($0, "running", read: 212, found: 0) }), true),
+            ("09h-scan-first-find", first(onboarding(6) { scan($0, "running", read: 896, found: 1) }), true),
+            ("09i-scan-done", first(onboarding(6) { scan($0, "done", read: 1284, found: 3, foundBy: ["travel": 1, "bill": 1, "reply": 1]) }), true),
+            ("09j-scan-nothing-found", first(onboarding(6) { scan($0, "done", read: 1284, found: 0) }), true),
+            ("09k-scan-partial", first(onboarding(6) { scan($0, "partial", read: 640, found: 1, retry: true, foundBy: ["delivery": 1]) }), true),
+            ("09l-scan-failed", first(onboarding(6) { scan($0, "failed", read: 0, found: 0, retry: true) }), true),
+            ("09m-scan-huge-counts", first(onboarding(6) { scan($0, "running", read: 128_406, found: 1_203) }), true),
+            ("09n-watch-defaults", first(onboarding(7)), true),
+            ("09o-watch-from-scan", first(onboarding(7, granted: [.location]) { scan($0, "done", read: 1284, found: 4, foundBy: ["travel": 1, "event": 1, "bill": 1, "reply": 1]) }), true),
+            ("09p-watch-while-reading", first(onboarding(7, granted: [.location]) { scan($0, "running", read: 896, found: 1); $0.watch.set(.deliveries, on: false); $0.watch.set(.brief, on: false) }), true),
+            ("10-apps", first(onboarding(8) { apps($0) }), true),
+            ("11-apps-connecting", first(onboarding(8) { apps($0, connected: ["gmail"], signingIn: ["slack"], opening: ["notion"]) }), true),
+            ("12-apps-search", first(onboarding(8) { apps($0, query: "goo", connected: ["googlecalendar"]) }), true),
+            ("12b-apps-refused", first(onboarding(8) { apps($0, connected: ["gmail", "googlecalendar", "linear"], refused: ["todoist"]) }), true),
+            ("12c-apps-unavailable", first(onboarding(8) { $0.apps.refresh() }), true),
+            ("12d-devices-iphone", first(onboarding(9) { devices($0) }), true),
+            ("12e-devices-computer", first(onboarding(9) { devices($0, select: .computer) }), true),
             ("12f0-join-prompt", { let joins = DeviceJoins(); joins.presents = false; joins.fromBrain(["type": "devices.join", "join": "j1", "device": ["id": "pc", "kind": "windows", "name": "Karanvir's PC", "fingerprint": "EDRC-YZAU-6KT4-OQPD"], "expires_at": Date.distantFuture.timeIntervalSince1970 * 1000]); return AnyView(JoinPrompt(joins: joins)) }(), false),
             ("12f1-resume-prompt", resumePrompt(account: "Karanvir Kang"), false),
-            ("12f-devices-joined", first(onboarding(7) { devices($0, joined: [("ios", "Karanvir's iPhone"), ("windows", "Karanvir's PC")]) }), true),
-            ("12g-devices-no-tv", first(onboarding(7) { devices($0, tv: false, select: .computer) }), true),
-            ("12h-devices-unavailable", first(onboarding(7) { devices($0, error: "unavailable") }), true),
-            ("12i-devices-rate-limited", first(onboarding(7) { devices($0, select: .computer, error: "rate_limited") }), true),
-            ("12j-devices-tv-searching", first(onboarding(7) { devices($0, select: .tv, pairing: .searching([])) }), true),
-            ("12k-devices-tv-not-found", first(onboarding(7) { devices($0, select: .tv, pairing: .notFound) }), true),
-            ("12l-devices-tv-debugging", first(onboarding(7) { devices($0, select: .tv, pairing: .needsDebugging(TVPairing.TVFound(name: "Fire TV, living room", host: "192.168.1.24"))) }), true),
-            ("12m-devices-tv-allow", first(onboarding(7) { devices($0, select: .tv, pairing: .waitingForAllow(TVPairing.TVFound(name: "Fire TV, living room", host: "192.168.1.24"))) }), true),
-            ("12m2-devices-samsung-allow", first(onboarding(7) { devices($0, select: .tv, pairing: .waitingForAllow(TVPairing.TVFound(name: "Samsung, living room", host: "192.168.1.31", brand: .samsung))) }), true),
-            ("12m3-devices-google-tv-code", first(onboarding(7) { devices($0, select: .tv, pairing: .needsCode(TVPairing.TVFound(name: "Google TV, bedroom", host: "192.168.1.32", brand: .googleTV), length: 6)) }), true),
-            ("12n-devices-tv-connected", first(onboarding(7) { devices($0, select: .tv, pairing: .connected(TVPairing.TVFound(name: "Fire TV, living room", host: "192.168.1.24"))) }), true),
-            ("12o-devices-tv-failed", first(onboarding(7) { devices($0, select: .tv, pairing: .failed(TVPairing.TVFound(name: "Fire TV, living room", host: "192.168.1.24"), "The TV stopped answering. Check it's on.")) }), true),
-            ("12p-devices-long-names", first(onboarding(7) { devices($0, select: .computer, joined: [("ios", "Karanvir Kang's iPhone 17 Pro Max (Work)"), ("windows", "DESKTOP-7Q2K9XZ-KARANVIR-GAMING-RIG")], pairing: .connected(TVPairing.TVFound(name: "Samsung The Frame 65-inch, upstairs living room", host: "192.168.1.30"))) }), true),
-            ("13-hey-remy", first(onboarding(8)), true),
-            ("14-hey-remy-listening", first(onboarding(8) { $0.voice = .listening; $0.level = 0.6 }), true),
-            ("15-all-set", first(onboarding(8) { $0.heard = true }), true),
+            ("12f-devices-joined", first(onboarding(9) { devices($0, joined: [("ios", "Karanvir's iPhone"), ("windows", "Karanvir's PC")]) }), true),
+            ("12g-devices-no-tv", first(onboarding(9) { devices($0, tv: false, select: .computer) }), true),
+            ("12h-devices-unavailable", first(onboarding(9) { devices($0, error: "unavailable") }), true),
+            ("12i-devices-rate-limited", first(onboarding(9) { devices($0, select: .computer, error: "rate_limited") }), true),
+            ("12j-devices-tv-searching", first(onboarding(9) { devices($0, select: .tv, pairing: .searching([])) }), true),
+            ("12k-devices-tv-not-found", first(onboarding(9) { devices($0, select: .tv, pairing: .notFound) }), true),
+            ("12l-devices-tv-debugging", first(onboarding(9) { devices($0, select: .tv, pairing: .needsDebugging(TVPairing.TVFound(name: "Fire TV, living room", host: "192.168.1.24"))) }), true),
+            ("12m-devices-tv-allow", first(onboarding(9) { devices($0, select: .tv, pairing: .waitingForAllow(TVPairing.TVFound(name: "Fire TV, living room", host: "192.168.1.24"))) }), true),
+            ("12m2-devices-samsung-allow", first(onboarding(9) { devices($0, select: .tv, pairing: .waitingForAllow(TVPairing.TVFound(name: "Samsung, living room", host: "192.168.1.31", brand: .samsung))) }), true),
+            ("12m3-devices-google-tv-code", first(onboarding(9) { devices($0, select: .tv, pairing: .needsCode(TVPairing.TVFound(name: "Google TV, bedroom", host: "192.168.1.32", brand: .googleTV), length: 6)) }), true),
+            ("12n-devices-tv-connected", first(onboarding(9) { devices($0, select: .tv, pairing: .connected(TVPairing.TVFound(name: "Fire TV, living room", host: "192.168.1.24"))) }), true),
+            ("12o-devices-tv-failed", first(onboarding(9) { devices($0, select: .tv, pairing: .failed(TVPairing.TVFound(name: "Fire TV, living room", host: "192.168.1.24"), "The TV stopped answering. Check it's on.")) }), true),
+            ("12p-devices-long-names", first(onboarding(9) { devices($0, select: .computer, joined: [("ios", "Karanvir Kang's iPhone 17 Pro Max (Work)"), ("windows", "DESKTOP-7Q2K9XZ-KARANVIR-GAMING-RIG")], pairing: .connected(TVPairing.TVFound(name: "Samsung The Frame 65-inch, upstairs living room", host: "192.168.1.30"))) }), true),
+            ("13-hey-remy", first(onboarding(10)), true),
+            ("14-hey-remy-listening", first(onboarding(10) { $0.voice = .listening; $0.level = 0.6 }), true),
+            ("15-all-set", first(onboarding(10) { $0.heard = true }), true),
             ("15b-short-path", first({ let model = onboarding(0) { _ in }; model.steps = [.apps, .devices, .hello]; model.index = 1; devices(model); return model }()), true),
             ("16-feedback", feedback { _ in }, false),
             ("17-feedback-typed", feedback { $0.text = typed }, false),
@@ -213,18 +227,23 @@ enum OnboardingHarness {
         }
     }
 
-    /// Each step's demo in turn, light, 30 frames a second, holding its end a beat.
+    /// Each step's demo in turn, light, 30 frames a second, holding its end a beat:
+    /// Gmail connecting, its read counting up to done, the picker, and Home after it.
     private static func record(to url: URL) {
         logos()
-        let clips: [(Onboarding, Double)] = [
-            (onboarding(0), 2.6),
-            (onboarding(1), 2.4),
-            (onboarding(2), 2.4),
-            (onboarding(3), 2.4),
-            (onboarding(4, prompts: []), 2.4),
-            (onboarding(6) { apps($0) }, 2.6),
-            (onboarding(7) { devices($0) }, 2.6),
-            (onboarding(8) { $0.voice = .listening }, 2.4),
+        let reading = onboarding(6) { apps($0, signingIn: ["gmail"]); $0.emailTried = true; $0.scans = ScanProgress() }
+        let clips: [(Onboarding, Double, ((Onboarding, Double) -> Void)?)] = [
+            (onboarding(0), 2.6, nil),
+            (onboarding(1), 2.4, nil),
+            (onboarding(2), 2.4, nil),
+            (onboarding(3), 2.4, nil),
+            (onboarding(4, prompts: []), 2.4, nil),
+            (onboarding(6) { apps($0) }, 2.6, nil),
+            (reading, 5.2, read),
+            (onboarding(7, granted: [.location]) { scan($0, "done", read: 1284, found: 3, foundBy: ["travel": 1, "bill": 1, "reply": 1]) }, 2.4, nil),
+            (onboarding(8) { apps($0) }, 2.6, nil),
+            (onboarding(9) { devices($0) }, 2.6, nil),
+            (onboarding(10) { $0.voice = .listening }, 2.4, nil),
         ]
         let frame = Frame(appearance: NSAppearance(named: .aqua)!, chrome: true)
         frame.show(AnyView(OnboardingView(model: clips[0].0).environment(\.onboardingDemoTime, 0)))
@@ -242,31 +261,128 @@ enum OnboardingHarness {
         writer.startWriting()
         writer.startSession(atSourceTime: .zero)
         var count: Int64 = 0
-        for (model, seconds) in clips {
-            for tick in 0..<Int(seconds * 30) {
-                let time = Double(tick) / 30
-                if model.step == .hello { model.level = 0.3 + 0.35 * abs(sin(time * 5.5)) * (time > 0.4 ? 1 : 0) }
-                frame.show(AnyView(OnboardingView(model: model).environment(\.onboardingDemoTime, time)), settle: tick == 0 ? 0.5 : 0.02)
-                guard let image = frame.image(), let pool = adaptor.pixelBufferPool else { continue }
-                var buffer: CVPixelBuffer?
-                CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
-                guard let buffer else { continue }
-                CVPixelBufferLockBaseAddress(buffer, [])
-                let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: image.width, height: image.height, bitsPerComponent: 8,
-                                        bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                        bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-                context?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-                CVPixelBufferUnlockBaseAddress(buffer, [])
-                while !input.isReadyForMoreMediaData { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
-                adaptor.append(buffer, withPresentationTime: CMTime(value: count, timescale: 30))
-                count += 1
+        func append(_ draw: (CGContext) -> Void) {
+            guard let pool = adaptor.pixelBufferPool else { return }
+            var buffer: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
+            guard let buffer else { return }
+            CVPixelBufferLockBaseAddress(buffer, [])
+            if let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: first.width, height: first.height, bitsPerComponent: 8,
+                                       bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                       bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) {
+                draw(context)
             }
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            while !input.isReadyForMoreMediaData { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
+            adaptor.append(buffer, withPresentationTime: CMTime(value: count, timescale: 30))
+            count += 1
+        }
+        let bounds = CGRect(x: 0, y: 0, width: first.width, height: first.height)
+        var last = first
+        for (model, seconds, tick) in clips {
+            for index in 0..<Int(seconds * 30) {
+                let time = Double(index) / 30
+                tick?(model, time)
+                if model.step == .hello { model.level = 0.3 + 0.35 * abs(sin(time * 5.5)) * (time > 0.4 ? 1 : 0) }
+                frame.show(AnyView(OnboardingView(model: model).environment(\.onboardingDemoTime, time)), settle: index == 0 ? 0.5 : 0.02)
+                guard let image = frame.image() else { continue }
+                last = image
+                append { $0.draw(image, in: bounds) }
+            }
+        }
+        if let home = homeImage() {
+            let scale = min(bounds.width / CGFloat(home.width), bounds.height / CGFloat(home.height))
+            let size = CGSize(width: CGFloat(home.width) * scale, height: CGFloat(home.height) * scale)
+            let placed = CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+            let background = NSColor.windowBackgroundColor.usingColorSpace(.sRGB)?.cgColor ?? CGColor(gray: 1, alpha: 1)
+            let held = last
+            for index in 0..<Int(3.2 * 30) {
+                let fade = min(1, Double(index) / 7)
+                append { context in
+                    context.setFillColor(background)
+                    context.fill(bounds)
+                    context.setAlpha(1 - fade)
+                    context.draw(held, in: bounds)
+                    context.setAlpha(fade)
+                    context.draw(home, in: placed)
+                    context.setAlpha(1)
+                }
+            }
+        } else {
+            print("Home didn't render; the film ends at first run")
         }
         input.markAsFinished()
         var finished = false
         writer.finishWriting { finished = true }
         while !finished { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
         print("wrote \(count) frames to \(url.path)")
+    }
+
+    /// The film's scan: the browser sign-in lands, then Gmail's read counts up, finds three things and finishes.
+    private static func read(_ model: Onboarding, _ time: Double) {
+        if time >= 0.6, model.apps.state("gmail") != .connected {
+            model.apps.fromBrain(["type": "apps", "apps": [["slug": "gmail", "name": "Gmail", "status": "connected"]]])
+        }
+        guard time >= 1.0, let scans = model.scans else { return }
+        let done = time >= 4.0
+        let read = done ? 1284 : Int(1284 * min(1, (time - 1.0) / 3.0) * 0.97)
+        let found = time >= 3.4 ? 3 : time >= 2.2 ? 1 : 0
+        guard scans.latest?.read != read || scans.latest?.found != found || (done && scans.latest?.state != .done) else { return }
+        _ = scans.fromBrain(scanFrame(done ? "done" : "running", read: read, found: found, foundBy: done ? ["travel": 1, "bill": 1, "reply": 1] : [:]))
+    }
+
+    /// A Gmail scan in one state, as the brain's scan frame carries it.
+    private static func scan(_ model: Onboarding, _ state: String, read: Int, found: Int, retry: Bool = false, foundBy: [String: Int] = [:]) {
+        apps(model, connected: ["gmail"])
+        model.emailTried = true
+        let scans = ScanProgress()
+        model.scans = scans
+        _ = scans.fromBrain(scanFrame(state, read: read, found: found, retry: retry, foundBy: foundBy))
+    }
+
+    private static func scanFrame(_ state: String, read: Int, found: Int, retry: Bool = false, foundBy: [String: Int] = [:]) -> JSONValue {
+        let now = (Date().timeIntervalSince1970 * 1000).rounded()
+        var fields: [String: JSONValue] = [
+            "type": .string("scan"), "scan": .string("harness-scan"), "source": .string("gmail"), "state": .string(state),
+            "read": .number(Double(read)), "found": .number(Double(found)), "window_days": .number(14),
+            "started_at": .number(now - 40_000), "connected_at": .number(now - 45_000), "deadline_at": .number(now + 120_000),
+        ]
+        if retry { fields["retry"] = .bool(true) }
+        if found > 0 { fields["first_offer_at"] = .number(now - 20_000) }
+        if !foundBy.isEmpty { fields["found_by"] = .object(foundBy.mapValues { .number(Double($0)) }) }
+        return .object(fields)
+    }
+
+    /// Home after first run, from the real Home window and bridge, with Gmail
+    /// connected and three stand-in cards the read found. Nil when the app's
+    /// Home bundle isn't beside this build.
+    private static func homeImage() -> CGImage? {
+        let home = HomeLink(brain: BrainLink(tools: NodeTools()))
+        home.window.showHidden()
+        RunLoop.main.run(until: Date().addingTimeInterval(3))
+        let now = (Date().timeIntervalSince1970 * 1000).rounded()
+        let hour = 3_600_000.0
+        let messages: [[String: Any]] = [
+            ["type": "apps", "apps": [["slug": "gmail", "name": "Gmail", "logo": "https://logos.composio.dev/api/gmail", "account": "sam@example.com", "status": "connected"]]],
+            ["type": "feed", "items": [
+                ["id": "gmail:film-1", "app": "gmail", "kind": "reply", "from": ["name": "Alex Chen"], "title": "Re: Friday design sync",
+                 "snippet": "Does 3 pm work for you? I can book the big room.", "at": now - 3 * hour],
+                ["id": "gmail:film-2", "app": "gmail", "kind": "due", "title": "Electric bill due Dec 18", "snippet": "City Power · $84.20", "at": now - 26 * hour, "due_at": now + 6 * 24 * hour],
+                ["id": "gmail:film-3", "app": "gmail", "kind": "invite", "from": ["name": "Jordan Lee"], "title": "Lunch on Tuesday?", "snippet": "Souvla, Hayes St at 1 pm", "at": now - 5 * hour],
+            ]],
+        ]
+        for message in messages { home.window.send(message) }
+        RunLoop.main.run(until: Date().addingTimeInterval(2.5))
+        var image: CGImage?
+        var done = false
+        Task {
+            image = await home.window.snapshot()?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            done = true
+        }
+        let deadline = Date().addingTimeInterval(10)
+        while !done, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        home.window.close()
+        return image
     }
 
     /// An offscreen window to draw a view in: the first-run window itself,
