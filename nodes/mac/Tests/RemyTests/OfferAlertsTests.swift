@@ -228,7 +228,10 @@ struct OfferAlertsTests {
         let pointer = "I found 2 things for you to check in Home."
         #expect(Voice.Briefing(items: items, pointer: pointer, busy: true) == .live(pointer))
         #expect(Voice.Briefing(items: items, pointer: pointer, busy: false) == .local(items))
-        guard case .live(let line) = Voice.Briefing(items: items, pointer: pointer, busy: true) else { return Issue.record("busy went local") }
+        guard case .live(let line) = Voice.Briefing(items: items, pointer: pointer, busy: true) else {
+            Issue.record("busy went local")
+            return
+        }
         #expect(!line.contains("Vancouver") && !line.contains("A2D7Q9"))
     }
 
