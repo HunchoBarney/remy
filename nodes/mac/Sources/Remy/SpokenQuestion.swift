@@ -30,6 +30,44 @@ struct SpeechTimeline: Equatable, Sendable {
     func onset(after moment: TimeInterval) -> TimeInterval? {
         runs.first { $0.lowerBound > moment }?.lowerBound
     }
+
+    func requestStart(capture: TimeInterval?, previous: TimeInterval?, firstHeard: TimeInterval) -> TimeInterval? {
+        guard let capture, capture <= firstHeard else { return nil }
+        guard let previous else { return capture }
+        guard previous >= capture, previous < firstHeard,
+              runs.count < Self.kept || runs[0].lowerBound <= previous else { return nil }
+        return runs.first { $0.upperBound >= previous && $0.lowerBound <= firstHeard }?.lowerBound
+    }
+}
+
+struct SpokenConfirmations {
+    static let capability = "voice.confirmation.v1"
+    struct Capture: Equatable {
+        let id: String
+        let began: TimeInterval
+    }
+    private var questions: [String: (expires: TimeInterval, remote: Bool)] = [:]
+    private var changed: TimeInterval = 0
+
+    mutating func receive(_ frame: JSONValue, at now: TimeInterval) {
+        guard let id = frame["id"]?.string, !id.isEmpty else { return }
+        if frame["type"]?.string == "confirm.cleared" {
+            if questions.removeValue(forKey: id) != nil { changed = now }
+            return
+        }
+        guard let milliseconds = frame["expires_at"]?.integer, frame["prompt"]?.string?.isEmpty == false else { return }
+        let remaining = Date(timeIntervalSince1970: Double(milliseconds) / 1000).timeIntervalSinceNow
+        questions = questions.filter { $0.value.expires > now }
+        questions[id] = (now + remaining, frame["remote"]?.bool == true)
+        changed = now
+    }
+
+    func capture(began: TimeInterval?, now: TimeInterval) -> Capture? {
+        guard let began, changed < began, began <= now else { return nil }
+        let live = questions.filter { $0.value.expires > began }
+        guard live.count == 1, let only = live.first, !only.value.remote, only.value.expires > now else { return nil }
+        return Capture(id: only.key, began: began)
+    }
 }
 
 /// The Mac's own playout of one question (KAR-449), on the systemUptime clock `SpeechTimeline` uses, in one voice

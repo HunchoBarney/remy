@@ -109,6 +109,7 @@ struct VoiceRequest {
     var fragments: [LiveTranscriptDelta]
     let spokenThrough: [Int]
     let readyAt: ContinuousClock.Instant
+    var confirmation: SpokenConfirmations.Capture?
     /// A later delegation Live made while this request still waited (KAR-449), with its words so far.
     struct Continued {
         let id: String
