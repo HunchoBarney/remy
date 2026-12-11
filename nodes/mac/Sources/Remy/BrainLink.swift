@@ -20,6 +20,8 @@ final class BrainLink {
     /// This Mac puts a consent_tier on every question, so the brain never falls back to its tierless legacy rules.
     static let consentTiersCapability = "consent.tiers.v1"
     static let typingVerifyCapability = "typing.verify.v1"
+    /// This Mac shows the connection scan's progress, so the brain scans right after Gmail or Calendar connects (KAR-432).
+    static let scanProgressCapability = "scan.progress"
 
     /// A result as the brain reads it. A brain that doesn't hold unsure results gets exactly what main's Mac sent for that
     /// write: done for a minimize the window accepted, else a failure, so its own checks behave as they do today.
@@ -49,6 +51,8 @@ final class BrainLink {
     /// The brain ended a run without a reply: a newer request replaced it.
     var onRunEnded: ((_ id: String) -> Void)?
     var onConnected: ((Bool) -> Void)?
+    /// When the reconnect loop will next try Remy's servers, each time it waits.
+    var onRetry: ((Date) -> Void)?
     /// Brain messages for the Home window: anything the Mac doesn't handle itself.
     var onHome: ((JSONValue) -> Void)?
     /// The extra features this brain turns on for this Mac, such as "eyes".
@@ -61,6 +65,8 @@ final class BrainLink {
     /// signed in, or its account moved to another Mac.
     var onRefused: (() -> Void)?
     private(set) var connected = false
+    /// The latest connection scan, for onboarding; Home gets the same frames through `onHome`.
+    let scan = ScanProgress()
     /// The brain said it holds an unsure result as unconfirmed and never runs it again (KAR-353).
     private var readsUnsure = false
     /// The brain's answer to this socket's `device.relink`, while one is waiting.
@@ -84,7 +90,9 @@ final class BrainLink {
     private var sessions: Set<String> = []
     /// Runs that ended here, so a late status from one never ends the run that took its slot.
     private var ended: Set<String> = []
-    /// Runs still ending their cua-driver session. Calls wait for it, since a run that carries on another's label and slot has the same session name.
+    /// Runs still ending: each waits for the step it was on, then frees its apps and ends its cua-driver session. No
+    /// agent run waits for this: an app a stopped run may still be acting in stays claimed until then, so another run
+    /// hears that app is busy (and the brain waits for it) while it works in any other app at once.
     private(set) var ending: Task<Void, Never>?
     /// Ended runs that stopped on a question to the person, by request id, until his yes starts the run that answers it.
     private var askers: [String: (tools: NodeTools, at: ContinuousClock.Instant)] = [:]
@@ -141,11 +149,13 @@ final class BrainLink {
                 fire()
             }
         }
+        scan.send = { [weak self] message in self?.send(message) }
     }
 
     /// What this link's hello offers; the required-receipt profile adds its own capability to the ordinary set.
     static func capabilities(requiresReceipts: Bool) -> [String] {
-        [receiptsCapability, windowLayoutCapability, mailActionsCapability, consentTiersCapability, remyViewsCapability, typingVerifyCapability]
+        [receiptsCapability, windowLayoutCapability, mailActionsCapability, consentTiersCapability, remyViewsCapability, typingVerifyCapability,
+         scanProgressCapability]
             + (requiresReceipts ? [requiredReceiptsCapability] : [])
     }
 
@@ -565,9 +575,18 @@ final class BrainLink {
             }
             guard isCurrent(generation) else { return }
             disconnect(message: Self.disconnectedMessage, reconnecting: true)
-            guard await retry.wait(.seconds(backoff)) else { return }
+            guard await waitToRetry(seconds: backoff) else { return }
             backoff = min(backoff * 2, 30)
         }
+    }
+
+    /// Waits out the reconnect backoff, telling Home when the next try is, and again when a held request cuts the wait short.
+    func waitToRetry(seconds: Double) async -> Bool {
+        let cut = retry.cut
+        onRetry?(Date().addingTimeInterval(seconds))
+        guard await retry.wait(.seconds(seconds)) else { return false }
+        if retry.cut != cut { onRetry?(Date()) }
+        return true
     }
 
     private func isCurrent(_ generation: Int) -> Bool {
@@ -674,6 +693,9 @@ final class BrainLink {
             if let marks = BrainMarks(reply: message) { onBrainMarks?(id, marks) }
             if message["history"]?.bool == false { onReplyWithoutHistory?(id) }
             onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false, brain)
+        case "run.stopped":
+            guard let id = message["id"]?.string, runs[id] != nil else { return }
+            finish(id, keepQuestion: false)
         case "ended":
             guard let id = message["id"]?.string else { return }
             sentAt[id] = nil
@@ -698,6 +720,10 @@ final class BrainLink {
             onFeatures?(types)
             onHome?(message)
             resume()
+            if types.contains("scan.connect") { scan.status() }
+        case "scan":
+            scan.fromBrain(message)
+            onHome?(message)
         case "clarification.prompt":
             if clarificationReplies, let prompt = ClarificationPrompt(message) { onClarificationPrompt?(prompt) }
         case "clarification.retired":
@@ -723,10 +749,10 @@ final class BrainLink {
         let callSocket = socket
         let target = run.map { runs[$0] ?? start($0, slot: slot, label: label) } ?? tools
         if let acting { onStatus?(.acting(device: acting.device, app: target.targetApp(tool, args) ?? "", step: acting.step)) }
-        await ending?.value
+        if run == nil { await ending?.value }
         guard socket === callSocket, !Task.isCancelled else { return .failed("The brain disconnected.") }
         if let run, runs[run] !== target { return .failed("This request was stopped or ended.") }
-        let result = await execute(target, tool, args)
+        let result = await target.counting { await execute(target, tool, args) }
         if socket === callSocket, !Task.isCancelled,
            let action = HandsFreeTouchWindow.completedTool(tool, computerKind: args["action"]?["type"]?.string,
                                                            systemKind: args["action"]?.string, result: result) {
@@ -757,9 +783,10 @@ final class BrainLink {
         askers = askers.filter { now - $0.value.at < LocalConsent.questionLifetime }
         if keepQuestion, tools.asked { askers[run] = (tools, now) }
         let previous = ending
+        let teardown = Task { await tools.finishRun() }
         ending = Task {
             await previous?.value
-            await tools.finishRun()
+            await teardown.value
         }
     }
 

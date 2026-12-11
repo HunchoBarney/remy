@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { ComposioError } from "./apps.ts";
 import { type CacheCall, cacheDiagnosis, cacheOptions, GUIDE_AB_MODEL, markGuide } from "./prompt-cache.ts";
 
 /** The fields jarvis-keys accepts on /v1/responses; anything else the SDK adds is dropped. */
@@ -80,10 +81,12 @@ export function transient(error: unknown): boolean {
 
 /** The one sentence a failed run ends on: what failed and what to do, never the error's own text. */
 export function failedReply(error: unknown, acted: boolean): string {
-  if (acted) return "Something went wrong partway through. Ask me to finish it and I'll look at what's already done first, so nothing happens twice.";
-  if (transient(error)) return "I couldn't finish that because my model didn't answer. Try again in a moment.";
+  if (acted) return "I stopped partway because of an error, so ask me to finish and I'll check what's already done first.";
+  if (error instanceof ComposioError && (error.status === 401 || error.status === 403)) return "One of your apps signed Remy out, so reconnect it at the top of Home and ask again.";
+  if (error instanceof ComposioError && transient(error)) return "Your connected apps didn't answer, so try again in a minute.";
+  if (transient(error)) return "My AI model didn't answer, so try again in a moment.";
   if (error instanceof Error && error.name === "MaxTurnsExceededError") return "That took more steps than I take in one go, so I stopped. Say \"keep going\" and I'll carry on from where I got to.";
-  return "I couldn't finish that because something went wrong on my side. Try again in a moment.";
+  return "An error on my side stopped that, so try again or send feedback from Settings.";
 }
 
 /** Standard prices in cents per million tokens, as jarvis-keys bills them (CredentialService/src/config.ts); a model not listed is priced as Sol. */
