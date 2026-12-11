@@ -732,7 +732,8 @@ test("Home aborts the Gmail fetch at the full deadline and asks approval only fo
     [messages.slice(0, 500).map((message) => message.messageId)]);
 });
 
-test("the promotional inbox eval exercises the production Home approval after eviction", async () => {
+test("the promotional inbox eval exercises the production Home approval after eviction", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-11T07:30:00Z") });
   const scenario = CASES.find((item) => item.id === "gmail-cleanup-typed-yes")!;
   const world = new World(Date.now());
   const apps = world.apps();
