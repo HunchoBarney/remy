@@ -6,13 +6,15 @@ export const UNDO_MS = 24 * 60 * 60 * 1000
 const KEY = "remy.cards.applied"
 const EXACT_KEY = "remy.cards.exact"
 
-/** Whether he last chose to include amounts and email links, so the card remembers it. */
-export function loadExact(): boolean {
-  try { return localStorage.getItem(EXACT_KEY) === "1" } catch { return false }
+/** Whether he last chose to include amounts and email links in this account's Home; off for any other account, or when the account isn't known. */
+export function loadExact(account?: string): boolean {
+  if (!account) return false
+  try { return localStorage.getItem(EXACT_KEY + ":" + account) === "1" } catch { return false }
 }
 
-export function saveExact(on: boolean) {
-  try { localStorage.setItem(EXACT_KEY, on ? "1" : "0") } catch { return }
+export function saveExact(account: string | undefined, on: boolean) {
+  if (!account) return
+  try { localStorage.setItem(EXACT_KEY + ":" + account, on ? "1" : "0") } catch { return }
 }
 
 /** One item a card's yes made: which half made it and its activity id, so Undo removes exactly that. */

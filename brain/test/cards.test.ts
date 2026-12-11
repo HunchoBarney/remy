@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appointmentCard, dueCard, groupTrips, tripCard } from "../src/cards.ts";
+import { appointmentCard, dueCard, groupTrips, shownPlace, tripCard } from "../src/cards.ts";
 import { AIRPORTS, readDue, readItinerary, withoutReferences } from "../src/itinerary.ts";
 import { MailActions, MAIL_RULE, MAIL_RULES } from "../src/mail-actions.ts";
 import type { IncomingMail } from "../src/mail-source.ts";
@@ -234,4 +234,15 @@ test("what a yes writes by default names the trip, place and provider as the car
   const task = bill.steps[0].task!;
   assert.ok(!/\$|mail\.google/.test(task.title + task.notes));
   assert.match(task.exact!.title! + task.exact!.notes!, /\$48\.00[\s\S]*mail\.google\.com/);
+});
+
+test("a calendar gets a place only as a plain name or address, never entry instructions or codes", () => {
+  assert.equal(shownPlace("Rivera Dental, 412 Pine St"), "Rivera Dental, 412 Pine St");
+  assert.equal(shownPlace("1375 E Buena Vista Dr, Orlando, FL 32830"), "1375 E Buena Vista Dr, Orlando, FL 32830");
+  assert.equal(shownPlace("412 Pine St, door code 4821"), undefined);
+  assert.equal(shownPlace("Suite 3, buzz #12 at the side gate"), undefined);
+  assert.equal(shownPlace("Clinic, call (415) 555-0134 on arrival"), undefined);
+  const [visit] = readItinerary({ ...F.appointmentMail, text: F.appointmentMail.text.replace(/Location: [^\n.;]*/, "Location: 412 Pine St, door code 4821") }, home);
+  const card = appointmentCard(visit, now, home)!;
+  assert.equal(card.steps[0].events![0].place, undefined);
 });

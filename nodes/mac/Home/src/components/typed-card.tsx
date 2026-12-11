@@ -62,7 +62,9 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
   const [chosen, setChosen] = useState(() => new Set(card.steps.filter((step) => step.checked).map((step) => step.id)))
   const [applied, setApplied] = useState<Applied | undefined>(() => loadApplied()[s.id])
   const [busy, setBusy] = useState<"adding" | "undoing">()
-  const [exact, setExact] = useState(loadExact)
+  const owner = settings?.account_key || undefined
+  const [choice, setExact] = useState<{ owner?: string; on: boolean }>()
+  const exact = choice && choice.owner === owner ? choice.on : loadExact(owner)
   const { label, Icon } = TYPES[card.type]
   const app = s.source?.[0]?.app ?? "gmail"
   const count = card.steps.filter((step) => chosen.has(step.id)).length
@@ -133,12 +135,15 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
           )}
           {!applied && hasExact(card, chosen) && (
             <label className="mt-1.5 flex min-w-0 cursor-pointer items-start gap-2 rounded-md py-0.5 text-small">
-              <Checkbox className="mt-px" checked={exact} onCheckedChange={(on) => { setExact(on === true); saveExact(on === true) }} disabled={Boolean(busy)} />
+              <Checkbox className="mt-px" checked={exact} onCheckedChange={(on) => { setExact({ owner, on: on === true }); saveExact(owner, on === true) }} disabled={Boolean(busy)} />
               <span className="min-w-0">
                 <span className="block">Include amounts and email links</span>
                 <span className="block text-meta text-muted-foreground wrap-anywhere">Anyone who shares {places.length ? places.join(" or ") : "that calendar or list"} will see them</span>
               </span>
             </label>
+          )}
+          {!applied && !hasExact(card, chosen) && places.length > 0 && (
+            <p className="mt-1.5 text-meta text-muted-foreground wrap-anywhere">Anyone who shares {places.join(" or ")} will see these entries</p>
           )}
           <div className="mt-2.5 flex flex-wrap items-center gap-2">
             {applied ? (

@@ -14,6 +14,18 @@ export interface CardFact { label: string; value: string; quote?: string; url?: 
  */
 export interface CardEvent { title: string; start: number; end: number; all_day?: boolean; place?: string; notes?: string }
 export interface CardTask { title: string; due?: number; due_all_day?: boolean; notes?: string; exact?: { title?: string; notes?: string } }
+/**
+ * A place from an email as a calendar may show it: a plain name or street address only. Anything carrying entry or access
+ * instructions, codes or phone numbers stays on the card and is never written.
+ */
+export function shownPlace(place: string | undefined): string | undefined {
+  const line = place?.trim();
+  if (!line || line.length > 100) return;
+  if (/\b(?:code|pin|password|passcode|buzz(?:er)?|gate|door|entry|enter|access|key|lock ?box|intercom|call|text|phone|tel|ext)\b|[#*]\s*\d|\d{6,}|\(\d{3}\)|\d{3}[-. ]\d{4}/i.test(line)) return;
+  if (!/^[\p{L}\p{N} .,'&()\/-]+$/u.test(line)) return;
+  return line;
+}
+
 /** One thing one yes would do; \`checked\` is the preselection the person can change. */
 export interface CardStep {
   id: string; kind: "event" | "task"; label: string; detail?: string; checked: boolean;
@@ -128,13 +140,13 @@ export function tripCard(trip: Segment[], now: number, home: string, sourced: Ma
   const note = (one: Segment) => [one.end_known ? "" : "End time not in the email.", "Added by Remy from your email."].filter(Boolean).join("\n");
   add("flight", (n) => n === 1 ? "Add the flight to your calendar" : `Add ${n} flights to your calendar`,
     (one) => [{ title: one.title, start: one.start, end: one.end, place: AIRPORTS[one.from!] ? `${AIRPORTS[one.from!][1]} (${one.from})` : undefined, notes: note(one) }]);
-  add("hotel", () => "Add the hotel stay", (one) => [{ title: one.title, start: one.start, end: one.end, all_day: true, place: one.place, notes: note(one) }]);
+  add("hotel", () => "Add the hotel stay", (one) => [{ title: one.title, start: one.start, end: one.end, all_day: true, place: shownPlace(one.place), notes: note(one) }]);
   add("car", () => "Add car pick-up and return", (one) => [
-    { title: `Pick up ${one.company ?? "rental"} car`, start: one.start, end: one.start + 30 * 60_000, place: one.place, notes: note(one) },
-    ...(one.end_known ? [{ title: `Return ${one.company ?? "rental"} car`, start: one.end, end: one.end + 30 * 60_000, place: one.place, notes: note(one) }] : []),
+    { title: `Pick up ${one.company ?? "rental"} car`, start: one.start, end: one.start + 30 * 60_000, place: shownPlace(one.place), notes: note(one) },
+    ...(one.end_known ? [{ title: `Return ${one.company ?? "rental"} car`, start: one.end, end: one.end + 30 * 60_000, place: shownPlace(one.place), notes: note(one) }] : []),
   ]);
   add("event", (n) => n === 1 ? `Add ${future.find((one) => one.kind === "event")!.title} to your calendar` : `Add ${n} events to your calendar`,
-    (one) => [{ title: one.title, start: one.start, end: one.end, ...(one.all_day ? { all_day: true } : {}), place: one.place, notes: note(one) }]);
+    (one) => [{ title: one.title, start: one.start, end: one.end, ...(one.all_day ? { all_day: true } : {}), place: shownPlace(one.place), notes: note(one) }]);
   const abroad = countries(trip).size > 1;
   if (first && first.start > now) {
     const zone = first.zone!;
@@ -181,7 +193,7 @@ export function appointmentCard(segment: Segment, now: number, home: string): Ty
   if (segment.cancel_by && segment.cancel_by > now) facts.push({ label: "Cancel by", value: `${day(segment.cancel_by, zone)} ${clock(segment.cancel_by, zone)}` });
   if (segment.confirmation) facts.push({ label: "Confirmation", value: segment.confirmation });
   const steps: CardStep[] = [{ id: stepId("cal", "appointment", segment.start), kind: "event", label: "Add to your calendar", detail: when, checked: true,
-    events: [{ title: segment.title, start: segment.start, end: segment.end, place: segment.place, notes: "Added by Remy from your email." }] }];
+    events: [{ title: segment.title, start: segment.start, end: segment.end, place: shownPlace(segment.place), notes: "Added by Remy from your email." }] }];
   const before = segment.start - DAY;
   if (before > now) steps.push({ id: stepId("remind", segment.start), kind: "task", label: "Reminder the day before", detail: `${day(before, zone)} ${clock(before, zone)}`,
     checked: true, task: { title: `${segment.title} tomorrow at ${clock(segment.start, zone)}`, due: before } });

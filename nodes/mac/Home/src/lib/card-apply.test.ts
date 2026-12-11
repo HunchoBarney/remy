@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import type { CalendarSource, Inbound, TaskList, TypedCard } from "@/bridge/types"
-import { afterUndo, applyCard, cardRef, destinations, pickCalendar, pickList, sameTask, undoCard, UNDO_MS } from "./card-apply"
+import { afterUndo, applyCard, cardRef, destinations, loadExact, pickCalendar, pickList, sameTask, saveExact, undoCard, UNDO_MS } from "./card-apply"
 
 const cal = (id: string, source: string, extra: Partial<CalendarSource> = {}): CalendarSource => ({ id, name: id, source, color: "#000", writable: true, shown: true, ...extra })
 const list = (id: string, source: string, extra: Partial<TaskList> = {}): TaskList => ({ id, name: id, source, writable: true, ...extra })
@@ -180,5 +180,19 @@ describe("what a yes writes into a calendar or list that may be shared", () => {
     expect(await refs("gmail.next:flight-mail")).toEqual(first)
     const otherBill = shared.steps.map((s) => s.id === "bill" ? { ...s, id: "todo:gmail:other:5" } : s)
     expect((await refs("gmail.next:hotel-mail", otherBill))[1]).not.toBe(first[1])
+  })
+})
+
+describe("the include-details choice", () => {
+  it("is remembered for this account only, and off when the account isn't known", () => {
+    const kept = new Map<string, string>()
+    vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) })
+    saveExact("acct-a", true)
+    expect(loadExact("acct-a")).toBe(true)
+    expect(loadExact("acct-b")).toBe(false)
+    expect(loadExact(undefined)).toBe(false)
+    saveExact(undefined, true)
+    expect(loadExact(undefined)).toBe(false)
+    vi.unstubAllGlobals()
   })
 })
