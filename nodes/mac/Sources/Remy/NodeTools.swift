@@ -224,6 +224,7 @@ final class NodeTools {
         }
         defer { if usesClipboard { InputTurns.shared.end() } }
         guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
+        if usesClipboard, messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
         var result = await perform(tool, args, onMinimized: onMinimized)
         if result.ok, Self.screenTools.contains(tool) || Self.passthrough.contains(tool),
            result.text?.contains("Mission Control") != true, MissionControl.isOpen {
