@@ -52,6 +52,8 @@ export const LABELLED_MAIL: LabelledMail[] = [
     subject: "Re: the deal on the car", text: "We can do $14,500 if you can meet Saturday. Does that work?" },
   { id: "realtor-sale", from: "Grace Kim <grace.kim@gmail.test>", labels: P, kind: "person",
     subject: "Sale of the house", text: "The buyers countered at 610. Can you call me today?" },
+  { id: "parent-followup", from: "Laura Chen <laura.chen@gmail.test>", labels: P, kind: "person",
+    subject: "Carpool", text: "Following up on my last email about the school carpool. Can we hop on a quick call tonight?" },
   { id: "stranger-late", from: "Carlos Vega <carlos.vega.plumbing@gmail.test>", labels: P, kind: "person",
     subject: "Running late", text: "Hi Alex, hope you're doing well. Quick heads up, I'm running 15 min late for the 2pm job." },
   { id: "stranger-quick-question", from: "Hannah Kim <hannah.kim@stanford.test>", labels: P, kind: "person",
