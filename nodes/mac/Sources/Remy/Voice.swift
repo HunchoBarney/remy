@@ -698,6 +698,7 @@ final class Voice {
         case .usage(let usage):
             logUsage(usage, closed: nil)
         case .closed(let reason, _):
+            if pauseHold.holding { return dropHeld() }
             ended(state: Self.stateAfterLiveClosed(reason, listening: !awaitingConfirm && !gated, working: !working.isEmpty))
         case .started, .paused:
             break
