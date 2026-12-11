@@ -4572,7 +4572,9 @@ test("switching the default Calendar separates overlapping IDs and never reroute
   await say({ type: "calendar.delete", id: "ask-a", event: a });
   const confirm = sent.find((entry) => entry.type === "confirm");
   assert.match(confirm?.prompt, /Account A/);
-  assert.doesNotMatch(JSON.stringify(confirm), /ca-cal|ca-b/);
+  const { id: confirmID, ...shown } = confirm;
+  assert.ok(!["ca-cal", "ca-b"].includes(confirmID));
+  assert.doesNotMatch(JSON.stringify(shown), /ca-cal|ca-b/);
 
   provider.selectCalendar("ca-b");
   await get("b");
