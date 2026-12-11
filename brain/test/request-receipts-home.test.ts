@@ -133,8 +133,8 @@ const appsCall = (args: Record<string, unknown>, index = 1) => modelReply([{
   type: "function_call", id: `tool-${index}`, call_id: `call-${index}`, name: "apps", status: "completed", arguments: JSON.stringify(args),
 }], index);
 
-async function mailFixture(t: TestContext, dispatched?: () => Promise<void>) {
-  const f = fixture(t, false);
+async function mailFixture(t: TestContext, dispatched?: () => Promise<void>, capabilities: string[] = []) {
+  const f = fixture(t, capabilities.includes(PIPELINE));
   const sent: string[] = [];
   f.access().env.COMPOSIO_API_KEY = "fixture";
   f.access().directory().callsTake = async () => ({ granted: 30 });
@@ -160,7 +160,7 @@ async function mailFixture(t: TestContext, dispatched?: () => Promise<void>) {
     return to ? appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: `${to}@example.test`, body: "Hi" } }, f.models())
       : modelReply([{ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text: "OK." }] }], f.models());
   };
-  const mac = () => f.connect("mac-1", { kind: "mac", runs: true });
+  const mac = () => f.connect("mac-1", { kind: "mac", runs: true, capabilities });
   const ws = await mac();
   const say = async (id: string, text: string) => {
     await f.frame(ws, "request", { id, text, via: "voice", final: true, quiet: true });
@@ -500,6 +500,74 @@ for (const change of ["decline", "stop", "nothing pending"]) {
     assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: next, outcome: "yes" });
   });
 }
+
+const VOICE_CONFIRMATION = "voice.confirmation.v1";
+const spokenAnswer = (id: string, confirmation: unknown, text = "Yes") => ({
+  id, text, via: "voice", final: true, quiet: true, voice_confirmation: confirmation,
+});
+
+for (const change of ["decline", "expiry", "none"]) {
+  test(`KAR-532: ${change} then a different question before ingress cannot redirect a spoken yes`, async (t) => {
+    const { ask, ws, frame, sent, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+    const original = change === "none" ? null : await ask();
+    if (change === "decline") await frame(ws, "confirm.answer", { id: original, yes: false });
+    if (change === "expiry") t.mock.timers.enable({ apis: ["Date"], now: ws.last("confirm")!.expires_at + 1 });
+    const next = await ask("b", "Bea");
+    await frame(ws, "request", spokenAnswer("late", original));
+    await drain();
+    assert.deepEqual(sent, []);
+    assert.match(ws.last("reply")!.text, /confirmation changed/);
+    assert.ok(ws.last("features")!.types.includes(VOICE_CONFIRMATION));
+    await frame(ws, "request", spokenAnswer("fresh", next));
+    await drain();
+    assert.deepEqual(sent, ["Bea@example.test"]);
+    assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: next, outcome: "yes" });
+  });
+}
+
+test("KAR-532: a negotiated Mac needs the original ID, not a tap, request id or stale approval wording", async (t) => {
+  const { ws, ask, frame, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const id = await ask();
+  for (const fields of [spokenAnswer("missing", undefined), spokenAnswer("request-id", "a"), spokenAnswer("other", "another", "Go ahead"),
+    spokenAnswer("alias", "another", "Yes, send it."), spokenAnswer("cleanup", "another", "Archive them"), { ...spokenAnswer("early", id), final: false }]) {
+    await frame(ws, "request", fields);
+    await drain();
+    assert.deepEqual(sent, []);
+    assert.equal(ws.last("reply")!.id, fields.id);
+    assert.match(ws.last("reply")!.text, /confirmation changed/);
+    assert.equal(ws.last("confirm.cleared"), undefined);
+  }
+  await frame(ws, "request", spokenAnswer("answer", id, "Yes, send it."));
+  await drain();
+  await frame(ws, "request", spokenAnswer("duplicate", id));
+  await drain();
+  assert.deepEqual(sent, ["Ada@example.test"]);
+});
+
+test("KAR-532: only an opted-in Mac negotiates binding; older Mac voice still follows the existing policy", async (t) => {
+  const { ws, connect, ask, say, sent } = await mailFixture(t);
+  const other = await connect("other", { kind: "windows", capabilities: [VOICE_CONFIRMATION] });
+  for (const peer of [ws, other]) assert.ok(!peer.last("features")!.types.includes(VOICE_CONFIRMATION));
+  await ask();
+  await say("a-yes", "Yes");
+  assert.deepEqual(sent, ["Ada@example.test"]);
+});
+
+test("KAR-532: a captured ID cannot bypass a receipt card", async (t) => {
+  const { ws, frame, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, PIPELINE]);
+  await frame(ws, "request", { id: crypto.randomUUID(), via: "voice", final: true, quiet: true, text: "Email Ada", reserve: true });
+  await drain();
+  const card = ws.last("confirm")!;
+  assert.ok(card.id && card.run);
+  await frame(ws, "request", { ...spokenAnswer(crypto.randomUUID(), card.id), reserve: true });
+  await drain();
+  assert.equal(receipt(ws).state, "accepted");
+  assert.match(ws.last("reply")!.text, /confirmation card/);
+  assert.deepEqual(sent, []);
+  await frame(ws, "confirm.answer", { id: card.id, yes: true, source: "tap" });
+  await drain();
+  assert.deepEqual(sent, ["Ada@example.test"]);
+});
 
 test("feature negotiation preserves the old typed ack and requires a proved, opted-in socket", async (t) => {
   const { connect, frame, drain, access } = fixture(t, false);
