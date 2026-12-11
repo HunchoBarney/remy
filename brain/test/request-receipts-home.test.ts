@@ -54,6 +54,7 @@ function fixture(t: TestContext, enabled = true) {
   const hooks = {
     get: async (_key: string) => {},
     key: async (_hash: string) => KEY as string | null,
+    localKey: async (_hash: string, _home: string) => KEY as string | null,
     status: 200,
     bound: "owner",
     model: async (_request: Request): Promise<Response> => { throw new Error("Unexpected model call"); },
@@ -76,6 +77,7 @@ function fixture(t: TestContext, enabled = true) {
     kindOf: async (_hash: string, kind: string) => kind,
     home: async () => hooks.bound,
     deviceKey: (hash: string) => hooks.key(hash),
+    localMacReceiptKey: (hash: string, home: string) => hooks.localKey(hash, home),
     devices: async () => [],
     milestone: async () => {},
     runStarted: async () => {},
@@ -84,7 +86,7 @@ function fixture(t: TestContext, enabled = true) {
     spendCharge: async () => {},
   };
   let models = 0;
-  const env = {
+  const env: Record<string, unknown> = {
     REQUEST_RECEIPTS: enabled ? "on" : undefined,
     KEYS_URL: "https://keys.test",
     MODEL: "gpt-test",
@@ -115,7 +117,7 @@ function fixture(t: TestContext, enabled = true) {
     return socket;
   };
   const restart = () => { home = new Home(ctx as never, env as never); };
-  return { frame, connect, restart, drain, sql, alarms, hooks, stored, access, models: () => models };
+  return { frame, connect, restart, drain, sql, alarms, hooks, stored, access, env, models: () => models };
 }
 
 const receipt = (ws: Socket) => ws.last("request.receipt")!;
@@ -765,4 +767,40 @@ test("KAR-475: with receipts off the required profile gets no echo and its plain
   await drain();
   assert.equal(ordinary.last("reply"), undefined);
   assert.deepEqual(answered, ["plain-2"]);
+});
+
+test("KAR-475: the local Mac receipt pair admits only its own install, home and registered key", async (t) => {
+  const { connect, frame, hooks, access, env } = fixture(t);
+  const account = "acct_0123456789abcdef0123";
+  const paired = await sha256("paired-mac");
+  hooks.bound = account;
+  env.ENVIRONMENT = "local";
+  env.LOCAL_MAC_RECEIPT_PAIR = `${paired}:${account}`;
+  const asked: [string, string][] = [];
+  hooks.localKey = async (hash, home) => { asked.push([hash, home]); return KEY; };
+  const upgrade = (headers: Record<string, string>) => access().fetch(new Request("https://home.test", { headers: {
+    Upgrade: "websocket", "x-remy-billing": "paired-mac", "x-remy-home": account, ...headers,
+  } })) as Promise<Response>;
+  const keyed = { "x-remy-device-keyed": "1", "x-remy-device-registered-key": KEY };
+  assert.equal((await upgrade({ "x-remy-device-registered-key": KEY })).status, 401);
+  assert.equal((await upgrade({ ...keyed, "x-remy-device-registered-key": "another-key" })).status, 401);
+  hooks.localKey = async () => null;
+  assert.equal((await upgrade(keyed)).status, 401);
+  hooks.localKey = async (hash, home) => { asked.push([hash, home]); return KEY; };
+  const mac = await connect("paired-mac", { kind: "mac", capabilities: [REQUIRED] });
+  assert.ok(mac.last("features")!.types.includes(CAP));
+  assert.ok(mac.last("features")!.types.includes(REQUIRED));
+  assert.ok(asked.length > 0 && asked.every(([hash, home]) => hash === paired && home === account));
+  const other = await connect("other-mac", { kind: "mac" });
+  assert.ok(other.last("features")!.types.includes(CAP));
+  assert.ok(asked.every(([hash]) => hash === paired));
+
+  const response = await upgrade(keyed);
+  assert.equal(response.status, 101);
+  const late = access().ctx.getWebSockets().at(-1);
+  hooks.localKey = async () => null;
+  await frame(late, "hello", { device: { kind: "mac", name: "mac" }, capabilities: [CAP, REQUIRED] });
+  assert.equal(late.closeCode, 4401);
+  assert.equal(late.last("ready"), undefined);
+  assert.equal(late.last("features"), undefined);
 });
