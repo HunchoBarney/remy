@@ -24,13 +24,15 @@
 - When several Remy agents work at once, each waits its turn at the keyboard and mouse instead of being refused. A spoken Stop now reaches the Mac, so a queued step doesn't start afterwards. Remy says it stopped only after a step that already started has finished, and stopping one run no longer stops another run whose name shares a word. (#380; KAR-197)
 - Before Remy deletes something, it reads the one item the delete acts on, names it in the question, and holds your yes to that exact item. If it can't tell which single item that is, for example because several are selected, it's a list or folder, or you named a different one, it doesn't delete and asks you which one. (#389; KAR-455)
 - Opening something by voice, such as “Open Issues”, ends as soon as Remy has checked the click landed, and Remy reads your memory and open windows at the same time. In local replay tests, these requests answered about a second sooner. This is a Brain change and takes effect when the Brain is deployed. (#405; KAR-523)
+- You can text by voice in Messages again. Say “Text Harbor saying …”, answer Remy's spoken question, and Remy sends once. It says “Sent.” only after it reads exactly that new message back from Messages' own history. Otherwise it says it couldn't confirm the send and doesn't retry. Remy needs Full Disk Access to read Messages, and without it Remy tells you and doesn't send. (#371; KAR-479)
 - Fixes a timing problem in the app-connection tests that failed on slower Macs. (#373; KAR-499)
 - Fixes a build failure with Xcode 26.3. (#395)
+- Fixes voice-timing tests that failed when the Mac was busy. (#406, #407; KAR-471)
 
 ### Known limits
 
 - None of these changes has been checked yet in the signed app with the real microphone.
-- Sending an Apple Messages text by voice is still broken. The fix (#371; KAR-479) isn't in this build yet.
+- In Messages, a yes said just before Remy's question reaches the Mac can still count as approval. This happens when Live delivers that yes a few seconds late and a short sound (up to about 1.5 s) follows the question. A real Messages send hasn't been checked yet. (#371; KAR-479)
 - **Move & Open** from a quarantined, unnotarized download after **Open Anyway** hasn't been checked end to end. (KAR-343)
 - In a multi-step request, Remy doesn't yet recheck every button after earlier steps change the screen. Review sensitive actions in the app. (#297, KAR-397)
 - Moving an existing calendar event or closing a Todoist or Asana task can still ask for approval. Some login fields and iPhone chats can also ask for an extra confirmation or a tap. Use the app's own controls for purchases and account changes on iPhone and TV. (#294, #297, KAR-397)
