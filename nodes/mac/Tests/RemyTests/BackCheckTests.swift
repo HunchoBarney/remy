@@ -85,6 +85,14 @@ struct BackCheckTests {
         #expect(window.presses == 1 && window.buttonPresses == 1)
     }
 
+    @Test func aTitleThatStaysTheSameIsNotProofTheFirstPressMissed() async throws {
+        let music = BackCheck.View(title: "Music")
+        let window = Window([music, music], button: .some(BackCheck.View(title: "Music")))
+        let result = try await window.run()
+        #expect(!result.ok && result.unsure && result.error == "I couldn't confirm Capy went back, so I didn't press Back again.")
+        #expect(window.presses == 1 && window.buttonPresses == 0)
+    }
+
     @Test func anUnreadableViewBeforeBackNeverSaysWentBackOrPressesAgain() async throws {
         let window = Window([nil, thread], button: .some(thread))
         let result = try await window.run()
@@ -149,6 +157,8 @@ struct BackCheckTests {
         #expect(BackCheck.compare(issues, BackCheck.View(title: "Capy", page: "https://capy.ai/thread/1")) == .wentBack)
         #expect(BackCheck.compare(issues, BackCheck.View(title: "Capy", page: "https://capy.ai/issues")) == .unreadable)
         #expect(BackCheck.compare(BackCheck.View(), BackCheck.View()) == .unreadable)
+        #expect(BackCheck.compare(BackCheck.View(title: "Music"), BackCheck.View(title: "Music")) == .unreadable)
+        #expect(BackCheck.compare(BackCheck.View(title: "Capy", pageTitle: "Capy"), BackCheck.View(title: "Capy", pageTitle: "Capy")) == .unreadable)
         #expect(BackCheck.compare(nil, issues) == .unreadable)
         #expect(BackCheck.compare(issues, nil) == .unreadable)
     }

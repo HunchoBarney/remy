@@ -19,14 +19,15 @@ enum BackCheck {
     enum Outcome: Equatable, Sendable { case wentBack, unchanged, unreadable }
 
     /// A field that differs means a different view. Matching fields mean the
-    /// same view only when both reads report the same fields; a field that
-    /// appears or disappears (a web area still loading) proves nothing.
+    /// same view only when both reads report the same fields, the page among
+    /// them: a field that appears or disappears (a web area still loading)
+    /// proves nothing, and neither do titles alone, which many apps keep
+    /// across views (Music, a web app with one title).
     static func compare(_ before: View?, _ after: View?) -> Outcome {
         guard let before, let after else { return .unreadable }
         let pairs = [(before.title, after.title), (before.page, after.page), (before.pageTitle, after.pageTitle)]
         if pairs.contains(where: { pair in pair.0 != nil && pair.1 != nil && pair.0 != pair.1 }) { return .wentBack }
-        guard pairs.contains(where: { pair in pair.0 != nil && pair.1 != nil }),
-              pairs.allSatisfy({ pair in (pair.0 == nil) == (pair.1 == nil) }) else { return .unreadable }
+        guard before.page != nil, pairs.allSatisfy({ pair in (pair.0 == nil) == (pair.1 == nil) }) else { return .unreadable }
         return .unchanged
     }
 
