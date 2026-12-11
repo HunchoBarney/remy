@@ -180,7 +180,7 @@ struct MessagesReadbackTests {
 
     @Test func aRowThatArrivesLateInTheWindowIsConfirmed() async throws {
         let fixture = try MessagesFixture()
-        let outcome = try await deliver(fixture) { fixture.later(.milliseconds(250)) { try $0.insert() } }
+        let outcome = try await deliver(fixture, delivery: Self.patient) { fixture.later(.milliseconds(250)) { try $0.insert() } }
         #expect(outcome == .confirmed)
     }
 
@@ -193,7 +193,7 @@ struct MessagesReadbackTests {
         }
         #expect(outcome == .unconfirmed)
         let inTime = try MessagesFixture()
-        #expect(try await deliver(inTime) {
+        #expect(try await deliver(inTime, delivery: Self.patient) {
             try? inTime.insert(sent: 0)
             inTime.later(.milliseconds(200)) { try $0.exec("UPDATE message SET is_sent = 1") }
         } == .confirmed)
