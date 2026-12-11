@@ -510,4 +510,13 @@ describe("RemyClient", () => {
     push({ type: "billing.url", id: retry, action: "portal", url })
     expect(outbound.filter((message) => message.type === "open")).toMatchObject([{ type: "open", target: url }])
   })
+  it("a timed-out write says to check before trying again; a timed-out read says to try again", () => {
+    const { client, push } = harness()
+    push({ type: "connection", state: "online" })
+    client.send({ type: "feed.act", item: "gmail:1", action: "archive" } as never, "act-1")
+    client.send({ type: "weather.get" } as never, "weather")
+    vi.advanceTimersByTime(15_000)
+    expect(client.state.errors["act-1"]).toBe("Remy's servers didn't answer in time. Check whether it went through before trying again.")
+    expect(client.state.errors.weather).toBe("Remy's servers didn't answer in time. Try again in a minute.")
+  })
 })

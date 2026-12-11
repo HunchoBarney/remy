@@ -133,6 +133,8 @@ const list = <T,>(next: T[] | undefined, kept: T[]) => (Array.isArray(next) ? ne
 const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
 
 const CONNECT_MS = 5_000
+/** Requests that may change something in an app, where asking again after a timeout could do it twice. */
+const SENT_WRITES = new Set<string>(["feed.send", "feed.act", "confirm.answer", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"])
 /** How long an action waits for its answer before it says so. */
 const ANSWER_MS = 15_000
 const SEND_UNCONFIRMED = "Sending wasn't confirmed. Check the app before sending again."
@@ -361,7 +363,8 @@ export class RemyClient {
           this.release(target)
           if (target === "open") return
           if (target.startsWith("task-complete-")) return void toast.error("Couldn't confirm the task change.")
-          this.fail(target, this.state.connection === "offline" ? "Can't reach Remy's servers. It retries on its own; try again once it's back." : "Remy's servers didn't answer in time. Try again in a minute.")
+          const next = SENT_WRITES.has(message.type) ? "Check whether it went through before trying again." : "Try again in a minute."
+          this.fail(target, this.state.connection === "offline" ? "Can't reach Remy's servers. It retries on its own; try again once it's back." : `Remy's servers didn't answer in time. ${next}`)
         }, ANSWER_MS)
       }
     }
