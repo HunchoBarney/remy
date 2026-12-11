@@ -573,10 +573,18 @@ final class BrainLink {
             }
             guard isCurrent(generation) else { return }
             disconnect(message: Self.disconnectedMessage, reconnecting: true)
-            onRetry?(Date().addingTimeInterval(backoff))
-            guard await retry.wait(.seconds(backoff)) else { return }
+            guard await waitToRetry(seconds: backoff) else { return }
             backoff = min(backoff * 2, 30)
         }
+    }
+
+    /// Waits out the reconnect backoff, telling Home when the next try is, and again when a held request cuts the wait short.
+    func waitToRetry(seconds: Double) async -> Bool {
+        let cut = retry.cut
+        onRetry?(Date().addingTimeInterval(seconds))
+        guard await retry.wait(.seconds(seconds)) else { return false }
+        if retry.cut != cut { onRetry?(Date()) }
+        return true
     }
 
     private func isCurrent(_ generation: Int) -> Bool {
