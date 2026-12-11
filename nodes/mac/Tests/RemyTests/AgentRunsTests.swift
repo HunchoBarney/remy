@@ -245,7 +245,7 @@ struct AgentRunsTests {
         let (gate, open) = AsyncStream<Void>.makeStream()
         let (entries, entered) = AsyncStream<Void>.makeStream()
         let batch = Task {
-            await link.dispatchCall("run_steps", [:], run: "typing", slot: 0, label: "Notes") { _, _, _ in
+            await link.dispatchCall("run_steps", [:], run: "typing-late", slot: 0, label: "Notes") { _, _, _ in
                 entered.yield()
                 for await _ in gate { break }
                 return NodeResult(text: "run_steps: 3/3 steps ok")
@@ -253,10 +253,10 @@ struct AgentRunsTests {
         }
         var entry = entries.makeAsyncIterator()
         _ = await entry.next()
-        link.stopRun("typing")
+        link.stopRun("typing-late")
         let freshRan = Box(false)
         let fresh = Task {
-            await link.dispatchCall("type_text", [:], run: "fresh", slot: 0, label: "Notes", endingPatience: .milliseconds(100)) { _, _, _ in
+            await link.dispatchCall("type_text", [:], run: "fresh-late", slot: 0, label: "Notes", endingPatience: .milliseconds(100)) { _, _, _ in
                 freshRan.value = true
                 return NodeResult(text: "typed")
             }
