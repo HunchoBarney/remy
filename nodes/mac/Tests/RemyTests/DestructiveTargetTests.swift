@@ -117,7 +117,7 @@ struct DestructiveTargetTests {
     @Test func onlyAnOpenDocumentFileCountsWhenNothingIsSelected() {
         let delete = Node("AXButton", "Move to Trash")
         _ = Node("AXWindow", "Q3 report.pdf", [Node("AXToolbar", nil, [delete])])
-        let doc = DestructiveTarget.Target(name: "Q3 report.pdf", id: "/Users/test/Q3 report.pdf")
+        let doc = DestructiveTarget.Target(name: "Q3 report.pdf", id: "document:q3-report")
         #expect(item(pressed: delete, opened: doc) == .open(doc))
         #expect(item(pressed: delete) == .unknown, "a window title alone isn't proof")
         let rows = [row("A"), row("B")]
