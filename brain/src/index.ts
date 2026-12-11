@@ -60,12 +60,12 @@ import { checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCh
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
-import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, nextCheck, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
+import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, isHandoff, listed, midStep, runLabel, runLimit, type Tier } from "./runs.ts";
-import { type Bulk, type BulkStep, builtUndo, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
+import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
-import { archiveReply, archiveResult, type InboxScope, isCleanup, KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
+import { archiveReply, archiveResult, clutterEstimate, recheck, WrittenTo, type InboxScope, isCleanup, KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
 import type { Cleanup, UndoOffer } from "./tools/inbox.ts";
 import { adjustsScreen, ASK_MS, asksScreen, cleanSignal, credentialSeconds, DAILY_MINUTES, type Day, dayRefusal, iceServers, JOIN_MS, type Pairings, revokeTurn, type ScreenOps,
   REVOKE_RETRY_MS, screenEnds, screensMode, screensTool, type Session, SESSION_MS, SIGNALS_PER_SESSION, thisDay, VIEWERS_PER_SOURCE } from "./screens.ts";
@@ -226,7 +226,7 @@ type Inbound =
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
   | { type: "tasks.get"; id: string }
-  | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true }
+  | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true; activity?: string }
   | { type: "tasks.create" | "tasks.update"; id: string; task: Record<string, unknown> }
   | { type: "tasks.complete"; id: string; task: Record<string, unknown>; done: boolean }
   | { type: "suggestions.get"; id: string; shape?: number }
@@ -1082,7 +1082,11 @@ export class Home extends DurableObject<Env> {
   /** Errand lookups still running, by task, so opening a task twice at once costs one lookup. */
   private errandsLooking = new Map<string, Promise<Errand>>();
   /** The last read of the Gmail inbox, until a bulk change or an undo makes it stale. */
-  private inboxScan?: { at: number; scope: InboxScope; scan: Scan };
+  private inboxScan?: { at: number; scope: InboxScope; old: boolean; scan: Scan };
+  private readonly writtenTo = new WrittenTo(this.ctx.storage.sql);
+  private readonly writtenToReads = new Map<string, Promise<string[] | undefined>>();
+  /** Clutter estimates in flight, one per Gmail account; when its next one is due is kept per account (`cleanupDue:<account>`). */
+  private readonly cleanupEstimates = new Map<string, Promise<{ total: number; month: number } | undefined>>();
   /** The paid-service calls this home holds from the Directory for today (`metered`). */
   private allowances = new Map<Service, { day: string; left: number }>();
   /** The Directory take in flight for each service, which calls that find the allowance empty wait on together. */
@@ -1970,6 +1974,23 @@ export class Home extends DurableObject<Env> {
     const feed = run && reads ? await this.feed.get(feedApps, run, undefined, timeZone, true, this.promiseReader(home), sources, google?.writable ? google : undefined) : undefined;
     const found = candidates(feed?.items ?? [], now, timeZone);
     if (sources.length) found.push(...await this.checkMail(home, now, timeZone, sources, { legacyPartial: feed?.partial.some((app) => app === "gmail" || app === "outlook") }));
+    if (gmail.length === 1 && reads && settings.kinds.offer && !settings.muted.some((muted) => muted.id === CLEANUP_RULE.id)) {
+      const held = this.suggestions.get(cleanupId(now));
+      const slot = `cleanupDue:${gmail[0].key}`;
+      void this.writtenToFor(gmail[0].key, gmail[0].run, 6 * 60 * 60 * 1000);
+      if (held) found.push({ app: "gmail", suggestion: held });
+      else if ((await this.ctx.storage.get<number>(slot) ?? 0) <= now) {
+        let estimate = this.cleanupEstimates.get(gmail[0].key);
+        if (!estimate) {
+          estimate = clutterEstimate(gmail[0].run, now).finally(() => this.cleanupEstimates.delete(gmail[0].key));
+          this.cleanupEstimates.set(gmail[0].key, estimate);
+        }
+        const result = await estimate;
+        const offer = cleanupOffer(result, now, timeZone);
+        if (offer) found.push(offer);
+        else await this.ctx.storage.put(slot, nextEstimate(result, now));
+      }
+    }
     const mail = this.feed.mailScanState(sources);
     const current = found.filter(({ item }) => !item || !mail.answered.has(item));
     let briefed: Candidate | undefined;
@@ -2768,23 +2789,29 @@ export class Home extends DurableObject<Env> {
         return send({ ...started, id: message.id });
       }
       case "apps.disconnect": {
-        const apps = await this.apps(home, false);
-        if (message.slug === "gmail") {
-          this.inboxScan = undefined;
-          if (isCleanup(this.pendingAction)) this.clearConfirm();
+        const release = message.slug === "gmail" ? this.writtenTo.unlink() : undefined;
+        try {
+          const apps = await this.apps(home, false);
+          if (message.slug === "gmail") {
+            this.inboxScan = undefined;
+            this.writtenToReads.clear();
+            if (isCleanup(this.pendingAction)) this.clearConfirm();
+          }
+          if (googleConnectSource(message.slug)) {
+            await this.ctx.storage.delete([connectPending(message.slug), connectOwner(message.slug)]);
+            await Promise.all([this.mailConnectScan.clear("gmail"), this.mailConnectScan.clear("googlecalendar")]);
+          }
+          if (message.slug === "outlook" && home) await this.disconnectOutlookMail(home, disconnectAudit);
+          if (apps && disconnectAudit) await apps.disconnect(String(message.slug ?? ""), disconnectAudit);
+          if (message.slug === "gmail") this.suggestions.found([], Date.now(), ["gmail"]);
+          if (message.slug === "googlecalendar") this.suggestions.clearCalendarConnect();
+          this.feed.invalidate(String(message.slug ?? ""));
+          this.calendar.invalidate(String(message.slug ?? ""));
+          this.tasks.invalidate(String(message.slug ?? ""), true);
+          return send({ type: "apps", id: message.id, apps: apps ? await apps.list() : [] });
+        } finally {
+          release?.();
         }
-        if (googleConnectSource(message.slug)) {
-          await this.ctx.storage.delete([connectPending(message.slug), connectOwner(message.slug)]);
-          await Promise.all([this.mailConnectScan.clear("gmail"), this.mailConnectScan.clear("googlecalendar")]);
-        }
-        if (message.slug === "outlook" && home) await this.disconnectOutlookMail(home, disconnectAudit);
-        if (apps && disconnectAudit) await apps.disconnect(String(message.slug ?? ""), disconnectAudit);
-        if (message.slug === "gmail") this.suggestions.found([], Date.now(), ["gmail"]);
-        if (message.slug === "googlecalendar") this.suggestions.clearCalendarConnect();
-        this.feed.invalidate(String(message.slug ?? ""));
-        this.calendar.invalidate(String(message.slug ?? ""));
-        this.tasks.invalidate(String(message.slug ?? ""), true);
-        return send({ type: "apps", id: message.id, apps: apps ? await apps.list() : [] });
       }
       case "feed.get": {
         const feed = await feedForWindow(message.kinds, true);
@@ -3234,7 +3261,7 @@ export class Home extends DurableObject<Env> {
       }
       case "run.review": {
         if (message.keep !== false) return send({ type: "ok", id: message.id });
-        const changes = this.undos.changes(String(message.run ?? ""));
+        const changes = this.undos.changes(String(message.run ?? "")).filter((change) => message.activity === undefined || change.activity === message.activity);
         const apps = await this.apps(home);
         const what = new Set<"calendar" | "tasks">();
         const undone: string[] = [];
@@ -3732,23 +3759,44 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Gmail inbox metadata, reusing a recent read of the same scope and account when available. */
-  private async readInbox(home: string | undefined, progress: (step: string) => void, signal: AbortSignal, scope: InboxScope, recorded?: ComposioApps): Promise<Scan | undefined> {
+  private async readInbox(home: string | undefined, progress: (step: string) => void, signal: AbortSignal, scope: InboxScope, recorded?: ComposioApps, old = false): Promise<Scan | undefined> {
     const started = Date.now();
     const apps = recorded ?? await this.apps(home);
     const account = await apps?.connectedAccount("gmail");
     signal.throwIfAborted();
     if (!apps || !account) return undefined;
-    if (this.inboxScan?.scan.gmailAccount === account && this.inboxScan.scope === scope && Date.now() - this.inboxScan.at < SCAN_FRESH_MS) return this.inboxScan.scan;
+    if (this.inboxScan?.scan.gmailAccount === account && this.inboxScan.scope === scope && this.inboxScan.old === old && Date.now() - this.inboxScan.at < SCAN_FRESH_MS) return this.inboxScan.scan;
     const setupMs = Date.now() - started;
-    const scan = await scanInbox((tool, args, pageSignal) => apps.execute(tool, args, pageSignal, account), { signal, progress, scope });
+    const read: ScanRead = (tool, args, pageSignal) => apps.execute(tool, args, pageSignal, account);
+    const scan = await scanInbox(read, { signal, progress, scope, old, ...(scope === "full" ? { people: this.writtenToFor(await sha256(account), read, 0) } : {}) });
     scan.gmailAccount = account;
     console.log(JSON.stringify({
       event: "inbox_scanned", scope, scanned: scan.scanned, ms: scan.ms, setup_ms: setupMs, inbox_pages: scan.inboxPages, inbox_ms: scan.inboxMs,
       sent_ms: scan.sentMs, classify_ms: scan.classifyMs, ...(scan.stopped ? { stopped: scan.stopped } : {}),
+      ...(scan.phases ? { list_ms: scan.phases.listMs, senders_ms: scan.phases.sendersMs, old_ms: scan.phases.oldMs, gmail_calls: scan.phases.calls } : {}),
+      ...(scan.keepIncomplete ? { keep_incomplete: true } : {}),
+      ...(scan.peopleIncomplete ? { people_incomplete: true } : {}),
       ...Object.fromEntries(KINDS.map((kind) => [kind, scan.kinds[kind].ids.length])),
     }));
-    if (!scan.sentIncomplete && (!scan.stopped || scan.stopped === "preview")) this.inboxScan = { at: Date.now(), scope, scan };
+    if (!scan.sentIncomplete && !scan.keepIncomplete && !scan.peopleIncomplete && (!scan.stopped || scan.stopped === "preview")) this.inboxScan = { at: Date.now(), scope, old, scan };
     return scan;
+  }
+
+  /**
+   * Who he writes to for the Gmail account hashed as `account` (cleanup.ts WrittenTo): one read at a time per account,
+   * kept running after a scan stops waiting so the next one has it; `fresh` skips the top-up when it was read that recently.
+   */
+  private writtenToFor(account: string, run: ScanRead, fresh: number): Promise<string[] | undefined> {
+    let pending = this.writtenToReads.get(account);
+    if (!pending) {
+      pending = this.writtenTo.addresses(account, run, { fresh }).catch((error) => {
+        console.warn(JSON.stringify({ event: "written_to_failed", error: error instanceof Error ? error.name : "error" }));
+        return undefined;
+      }).finally(() => { if (this.writtenToReads.get(account) === pending) this.writtenToReads.delete(account); });
+      this.writtenToReads.set(account, pending);
+      this.ctx.waitUntil(pending);
+    }
+    return pending;
   }
 
   /** One yes to a bulk change (src/bulk.ts): it runs in batches, the home keeps its undo, and its receipt goes to the run, whose Undo takes it back. */
@@ -3762,14 +3810,25 @@ export class Home extends DurableObject<Env> {
       return { ok: false, text: "I couldn't verify the Gmail account in that cleanup plan, so I archived 0 emails. Ask me for a fresh plan." };
     }
     this.inboxScan = undefined;
-    const done = await runBulk((tool, args) => apps.execute(tool, args, context.signal, account), bulk, {
-      signal: context.signal, progress: (n, of) => context.status?.(`Working: ${n.toLocaleString("en-US")} of ${of.toLocaleString("en-US")} ${bulk.noun}`),
+    const run: ScanRead = (tool, args, signal) => apps.execute(tool, args, signal ?? context.signal, account);
+    const prepare: Prepare | undefined = bulk.gmailCleanup ? async (batch) => {
+      const fresh = await recheck(run, { ...bulk, ids: batch }, { signal: context.signal });
+      console.log(JSON.stringify({ event: "cleanup_rechecked", ok: Boolean(fresh), ...(fresh ? { kept: fresh.bulk.ids.length, changed: fresh.changed } : {}) }));
+      return fresh && { ids: fresh.bulk.ids, steps: (fresh.bulk.undo ?? []).map((step) => (Array.isArray(step.ids) ? step.ids : []) as string[]) };
+    } : undefined;
+    const done = await runBulk(run, bulk, {
+      signal: context.signal, prepare, progress: (n, of) => context.status?.(`Working: ${n.toLocaleString("en-US")} of ${of.toLocaleString("en-US")} ${bulk.noun}`),
     });
-    console.log(JSON.stringify({ event: "bulk_ran", app: bulk.app, tool: bulk.tool, done: done.done, ok: done.ok, ...(done.unsure ? { unsure: true } : {}) }));
-    const item = activity({ app: String(bulk.app), text: done.receipt, undoable: false, afterYes: true, verified: false });
+    console.log(JSON.stringify({ event: "bulk_ran", app: bulk.app, tool: bulk.tool, done: done.done, ok: done.ok, ...(done.unsure ? { unsure: true } : {}), ...(done.skipped ? { skipped: done.skipped } : {}), ...(done.unchecked ? { unchecked: done.unchecked } : {}) }));
+    const planned = Array.isArray(bulk.ids) ? bulk.ids.length : 0;
+    if (!done.done && done.unchecked === planned) return { ok: false, text: "Gmail couldn't recheck your inbox right before archiving, so I archived 0 emails. Try again in a minute." };
+    if (!done.done && done.skipped === planned) return { ok: false, text: "Those emails have all left your inbox, been starred or moved to Primary since the plan, so I archived 0 emails." };
+    const item = activity({ app: String(bulk.app), text: done.receipt, undoable: Boolean(done.restore), afterYes: true, verified: false });
     if (done.restore) this.undos.keep(item.id, done.restore);
     context.receipt?.(item);
-    return { ok: done.ok, text: done.text, ...(done.unsure ? { unsure: true } : {}) };
+    const changed = done.skipped ?? 0;
+    const skipped = changed ? ` ${changed === 1 ? "1 email had" : `${fmt(changed)} emails had`} left your inbox, been starred or moved to Primary since the plan, so I left ${changed === 1 ? "it" : "them"}.` : "";
+    return { ok: done.ok, text: done.text + skipped, ...(done.unsure ? { unsure: true } : {}) };
   }
 
   /** One yes to an unsubscribe: a one-click POST or an email to each sender's list address, with one receipt. */
@@ -5064,7 +5123,8 @@ export class Home extends DurableObject<Env> {
       if (via !== "typed" && (via !== "voice" || !speechFinal || (tier === "trusted" && !speechTrusted))) return mac.reminder;
     };
     const archive = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
-    const archiveAnswer = !separate && (archive || owned.some((run) => run.archive)) ? archiveReply(text) ?? (archive && affirmative(text) ? "clarify" : undefined) : undefined;
+    const planned = isCleanup(this.pendingAction) && Array.isArray(this.pendingAction.arguments.ids) ? this.pendingAction.arguments.ids.length : undefined;
+    const archiveAnswer = !separate && (archive || owned.some((run) => run.archive)) ? archiveReply(text, planned) ?? (archive && affirmative(text) ? "clarify" : undefined) : undefined;
     const approveArchive = archive && !archive.cloud && archiveAnswer === "yes";
     const approving = !separate && (confirmId !== undefined || affirmative(text) || archiveAnswer === "yes" || legacyRepeat);
     const admittedCard = approving && waiting() ? this.pendingConfirm : undefined;
@@ -5191,7 +5251,7 @@ export class Home extends DurableObject<Env> {
     }
     mine = !separate && fresh === undefined && this.pendingNode === attached(ws).node;
     const cleanupPending = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
-    if (cleanupPending && cleanupPending !== archive && archiveReply(text) === "yes") {
+    if (cleanupPending && cleanupPending !== archive && archiveReply(text, Array.isArray(this.pendingAction?.arguments.ids) ? this.pendingAction.arguments.ids.length : undefined) === "yes") {
       link.close();
       return void await archiveGone();
     }
@@ -5247,7 +5307,7 @@ export class Home extends DurableObject<Env> {
     const pushed = link.activity;
     link.activity = (item) => {
       noted(item);
-      pushed?.(item);
+      pushed?.(item.undoable ? { ...item, run: id } : item);
     };
     const turn = new Turn(link, text, work?.abort, mailScope);
     const spent = mailScope?.offer;
@@ -5364,8 +5424,8 @@ export class Home extends DurableObject<Env> {
     turn.local = (action) => this.local(action, here);
     turn.receipted = (action) => this.receipted(action);
     const cleanup: Cleanup | undefined = cloud
-      ? { scan: (progress, signal, scope) => this.readInbox(attachment.home, progress, signal, scope, cloud),
-        compactPreviewConsent: remoteCloud, undo: (app) => this.undoOffer(attachment.home, app || "gmail"),
+      ? { scan: (progress, signal, scope, old) => this.readInbox(attachment.home, progress, signal, scope, cloud, old),
+        compactConsent: remoteCloud, undo: (app) => this.undoOffer(attachment.home, app || "gmail"),
         targets: (scan) => unsubscribeTargets((tool, args) => cloud.execute(tool, args), scan) } : undefined;
     const model: ModelStats = { calls: 0, ms: 0, tiered: 0, usage: [] };
     const plans = {
@@ -5752,6 +5812,7 @@ export class Home extends DurableObject<Env> {
         kind: /_(SEND|REPLY|POST|FORWARD|INVITE|SHARE)(_|$)/.test(nodeTool) ? "send"
           : /(^|_)(DELETE|TRASH|REMOVE|CANCEL)(_|$)/.test(nodeTool) ? "delete" : /(^|_)PAY(_|$)/.test(nodeTool) ? "pay" : "other",
         expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS,
+        ...(isCleanup(this.pendingAction) && this.pendingAction.arguments.gmailCleanup.breakdown ? { breakdown: this.pendingAction.arguments.gmailCleanup.breakdown } : {}),
         ...(confirm.cloud ? { kind: "other", remote: true, device: "cloud", target: CLOUD_TARGET,
           tier: pays(confirm.cloud.step) ? "payment" : "ordinary", action: confirm.cloud.step.action,
           ...(confirm.cloud.step.approval ? { approval: confirm.cloud.step.approval } : {}),
