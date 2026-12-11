@@ -10,10 +10,11 @@ import { mailScenes } from "@/bridge/mock-mail"
 import { isNative, nativeBridge } from "@/bridge/native"
 import { RemyProvider } from "@/state"
 import { Shell } from "@/shell"
-import { PreviewBar } from "@/preview"
+import { NotificationPreview, PreviewBar } from "@/preview"
+import { mockMailOffers } from "@/bridge/mock-mail"
 import { MenuBarStill } from "@/components/next-up"
 import { HomeDither } from "@/components/home-dither"
-import { setHour as setClockHour } from "@/lib/clock"
+import { clock as clockNow, setHour as setClockHour } from "@/lib/clock"
 import { openDetail } from "@/lib/detail"
 import "./index.css"
 
@@ -45,8 +46,12 @@ function PreviewApp() {
   const [mode, setMode] = useState<MockMode>((params.get("state") as MockMode) ?? "live")
   const [reduce, setReduce] = useState(params.has("reduce"))
   const [hour, setHourState] = useState(params.get("hour") ?? "now")
+  const [alert, setAlert] = useState(() => {
+    const scene = params.get("alert")
+    return scene === "travel" || scene === "bill" || scene === "invite" ? scene : ""
+  })
   const [mail, setMail] = useState(() => {
-    const scene = params.get("mail")
+    const scene = params.get("mail") ?? params.get("alert")
     return mailScenes.some(([id]) => id === scene) ? scene! : ""
   })
   const [scan, setScan] = useState(() => {
@@ -90,6 +95,10 @@ function PreviewApp() {
     <MotionConfig reducedMotion={reduce ? "always" : "user"}>
       <RemyProvider client={client}>
         <div className="flex min-h-dvh flex-col items-center gap-4 bg-[var(--desk)] px-4 py-4 transition-colors duration-300">
+          {alert && (() => {
+            const offer = mockMailOffers(alert, clockNow())[0]
+            return offer && <NotificationPreview scene={alert} title={offer.title} detail={offer.detail} onClose={() => setAlert("")} onOpen={() => { setAlert(""); openDetail({ kind: "suggestion", id: offer.id }) }} />
+          })()}
           <PreviewBar mock={mock} mode={mode} setMode={change} reduce={reduce} setReduce={setReduce} hour={hour} setHour={changeHour} mail={mail} setMail={changeMail} scan={scan} setScan={changeScan} />
           <div className="h-[min(720px,calc(100dvh-120px))] min-h-[560px] w-full max-w-[1080px] overflow-hidden rounded-[12px] shadow-[var(--window-shadow)]" key={epoch}>
             <Shell native={false} />
