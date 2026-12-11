@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import type { NodeTool } from "../src/agent.ts";
 import { sha256 } from "../src/homes.ts";
-import { REQUEST_RECEIPTS_CAPABILITY } from "../src/request-receipts.ts";
+import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY } from "../src/request-receipts.ts";
 import { memorySql } from "./sqlite.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
@@ -14,6 +14,7 @@ registerHooks({
 });
 const { Home } = await import("../src/index.ts");
 const CAP = REQUEST_RECEIPTS_CAPABILITY;
+const REQUIRED = REQUEST_RECEIPTS_REQUIRED_CAPABILITY;
 const KEY = "fake-registered-key";
 
 class Socket {
@@ -53,6 +54,7 @@ function fixture(t: TestContext, enabled = true) {
   const hooks = {
     get: async (_key: string) => {},
     key: async (_hash: string) => KEY as string | null,
+    localKey: async (_hash: string, _home: string) => KEY as string | null,
     status: 200,
     bound: "owner",
     model: async (_request: Request): Promise<Response> => { throw new Error("Unexpected model call"); },
@@ -75,6 +77,7 @@ function fixture(t: TestContext, enabled = true) {
     kindOf: async (_hash: string, kind: string) => kind,
     home: async () => hooks.bound,
     deviceKey: (hash: string) => hooks.key(hash),
+    localMacReceiptKey: (hash: string, home: string) => hooks.localKey(hash, home),
     devices: async () => [],
     milestone: async () => {},
     runStarted: async () => {},
@@ -83,7 +86,7 @@ function fixture(t: TestContext, enabled = true) {
     spendCharge: async () => {},
   };
   let models = 0;
-  const env = {
+  const env: Record<string, unknown> = {
     REQUEST_RECEIPTS: enabled ? "on" : undefined,
     KEYS_URL: "https://keys.test",
     MODEL: "gpt-test",
@@ -114,7 +117,7 @@ function fixture(t: TestContext, enabled = true) {
     return socket;
   };
   const restart = () => { home = new Home(ctx as never, env as never); };
-  return { frame, connect, restart, drain, sql, alarms, hooks, stored, access, models: () => models };
+  return { frame, connect, restart, drain, sql, alarms, hooks, stored, access, env, models: () => models };
 }
 
 const receipt = (ws: Socket) => ws.last("request.receipt")!;
@@ -773,4 +776,169 @@ test("KAR-449: a receipt-backed Mac request with no delete target finishes with 
   await frame(ws, "request.status", { request });
   assert.equal(receipt(ws).state, "completed");
   assert.equal(receipt(ws).outcome, "done");
+});
+
+test("KAR-475: a Mac that requires receipts is echoed only on a receipt socket and never has a plain request run", async (t) => {
+  const { connect, frame, drain, access, models } = fixture(t);
+  let answered = 0;
+  access().answer = async () => { answered++; };
+  const required = await connect("required-mac", { kind: "mac", capabilities: [REQUIRED] });
+  assert.ok(required.last("features")!.types.includes(CAP));
+  assert.ok(required.last("features")!.types.includes(REQUIRED));
+  const ordinary = await connect("ordinary-mac", { kind: "mac" });
+  assert.ok(ordinary.last("features")!.types.includes(CAP));
+  assert.ok(!ordinary.last("features")!.types.includes(REQUIRED));
+  const keyless = await connect("keyless-mac", { kind: "mac", keyed: false, capabilities: [REQUIRED] });
+  assert.ok(!keyless.last("features")!.types.includes(CAP));
+  assert.ok(!keyless.last("features")!.types.includes(REQUIRED));
+  await frame(keyless, "request", { id: "plain-1", text: "open Notes" });
+  assert.equal(keyless.last("reply")!.state, "error");
+  assert.match(keyless.last("reply")!.text, /wasn't sent/);
+  await drain();
+  assert.equal(answered, 0);
+  assert.equal(models(), 0);
+});
+
+test("KAR-475: with receipts off the required profile gets no echo and its plain request is refused, while an ordinary client is unchanged", async (t) => {
+  const { connect, frame, drain, access } = fixture(t, false);
+  const answered: string[] = [];
+  access().answer = async (_ws: unknown, id: string) => { answered.push(id); };
+  const required = await connect("required-mac", { kind: "mac", capabilities: [REQUIRED] });
+  assert.ok(!required.last("features")!.types.includes(REQUIRED));
+  await frame(required, "request", { id: "plain-1", text: "open Notes" });
+  assert.match(required.last("reply")!.text, /wasn't sent/);
+  const ordinary = await connect("ordinary-mac", { kind: "mac" });
+  await frame(ordinary, "request", { id: "plain-2", text: "open Notes" });
+  await drain();
+  assert.equal(ordinary.last("reply"), undefined);
+  assert.deepEqual(answered, ["plain-2"]);
+});
+
+test("KAR-475: the local Mac receipt pair admits only its own install, home and registered key", async (t) => {
+  const { connect, frame, hooks, access, env } = fixture(t);
+  const account = "acct_0123456789abcdef0123";
+  const paired = await sha256("paired-mac");
+  hooks.bound = account;
+  env.ENVIRONMENT = "local";
+  env.LOCAL_MAC_RECEIPT_PAIR = `${paired}:${account}`;
+  const asked: [string, string][] = [];
+  hooks.localKey = async (hash, home) => { asked.push([hash, home]); return KEY; };
+  const upgrade = (headers: Record<string, string>) => access().fetch(new Request("https://home.test", { headers: {
+    Upgrade: "websocket", "x-remy-billing": "paired-mac", "x-remy-home": account, ...headers,
+  } })) as Promise<Response>;
+  const keyed = { "x-remy-device-keyed": "1", "x-remy-device-registered-key": KEY };
+  assert.equal((await upgrade({ "x-remy-device-registered-key": KEY })).status, 401);
+  assert.equal((await upgrade({ ...keyed, "x-remy-device-registered-key": "another-key" })).status, 401);
+  hooks.localKey = async () => null;
+  assert.equal((await upgrade(keyed)).status, 401);
+  hooks.localKey = async (hash, home) => { asked.push([hash, home]); return KEY; };
+  const mac = await connect("paired-mac", { kind: "mac", capabilities: [REQUIRED] });
+  assert.ok(mac.last("features")!.types.includes(CAP));
+  assert.ok(mac.last("features")!.types.includes(REQUIRED));
+  assert.ok(asked.length > 0 && asked.every(([hash, home]) => hash === paired && home === account));
+  const other = await connect("other-mac", { kind: "mac" });
+  assert.ok(other.last("features")!.types.includes(CAP));
+  assert.ok(asked.every(([hash]) => hash === paired));
+
+  const response = await upgrade(keyed);
+  assert.equal(response.status, 101);
+  const late = access().ctx.getWebSockets().at(-1);
+  hooks.localKey = async () => null;
+  await frame(late, "hello", { device: { kind: "mac", name: "mac" }, capabilities: [CAP, REQUIRED] });
+  assert.equal(late.closeCode, 4401);
+  assert.equal(late.last("ready"), undefined);
+  assert.equal(late.last("features"), undefined);
+});
+
+test("KAR-475: the local Mac receipt pair refuses a plain request sent before its hello", async (t) => {
+  const { frame, hooks, access, env, drain, models } = fixture(t);
+  const account = "acct_0123456789abcdef0123";
+  hooks.bound = account;
+  env.ENVIRONMENT = "local";
+  env.LOCAL_MAC_RECEIPT_PAIR = `${await sha256("paired-mac")}:${account}`;
+  let answered = 0;
+  access().answer = async () => { answered++; };
+  const response = await access().fetch(new Request("https://home.test", { headers: {
+    Upgrade: "websocket", "x-remy-billing": "paired-mac", "x-remy-home": account, "x-remy-device-keyed": "1", "x-remy-device-registered-key": KEY,
+  } })) as Response;
+  assert.equal(response.status, 101);
+  const early = access().ctx.getWebSockets().at(-1);
+  await frame(early, "request", { id: "plain-1", text: "open Notes" });
+  await drain();
+  assert.equal(answered, 0);
+  assert.match(early.last("reply")!.text, /wasn't sent/);
+  assert.equal(models(), 0);
+});
+
+test("KAR-475: a Mac that requires receipts can't finish a resumed request outside a receipt, while an ordinary Mac still can", async (t) => {
+  const { connect, frame, drain, access } = fixture(t);
+  const answered: string[] = [];
+  access().answer = async (_ws: unknown, id: string) => { answered.push(id); };
+  const offer = (ws: Socket, name: string) => access().resumes.set(name, { slug: "gmail", request: "archive it", conn: ws.attachment.conn, turn: "turn-1", at: Date.now(), offer: name });
+  const required = await connect("required-mac", { kind: "mac", capabilities: [REQUIRED] });
+  offer(required, "offer-required");
+  await frame(required, "resume.run", { id: "resume-1", offer: "offer-required", source: "tap" });
+  await drain();
+  assert.match(required.last("error")!.error, /wasn't sent/);
+  const ordinary = await connect("ordinary-mac", { kind: "mac" });
+  offer(ordinary, "offer-ordinary");
+  await frame(ordinary, "resume.run", { id: "resume-2", offer: "offer-ordinary", source: "tap" });
+  await drain();
+  assert.deepEqual(answered, ["resume-2"]);
+});
+
+test("KAR-475: a socket that requires receipts starts no answer outside a receipt, whichever handler asks", async (t) => {
+  const { connect, drain, access, models, hooks } = fixture(t);
+  hooks.model = async () => modelReply([{
+    type: "message", id: "message-1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Saved.", annotations: [] }],
+  }]);
+  const required = await connect("required-mac", { kind: "mac", capabilities: [REQUIRED] });
+  await access().answer(required, "task-help-1", "save a note", [], "typed");
+  await drain();
+  assert.equal(models(), 0);
+  assert.equal(required.last("reply")!.state, "error");
+  assert.match(required.last("reply")!.text, /wasn't sent/);
+  const ordinary = await connect("ordinary-mac", { kind: "mac" });
+  await access().answer(ordinary, "task-help-2", "save a note", [], "typed");
+  await drain();
+  assert.equal(models(), 1);
+});
+
+test("KAR-475: the local Mac receipt pair takes only hello, Stop and its refused request before admission, and needs both offers", async (t) => {
+  const { frame, hooks, access, env } = fixture(t);
+  const account = "acct_0123456789abcdef0123";
+  hooks.bound = account;
+  env.ENVIRONMENT = "local";
+  env.LOCAL_MAC_RECEIPT_PAIR = `${await sha256("paired-mac")}:${account}`;
+  const upgrade = async () => {
+    const response = await access().fetch(new Request("https://home.test", { headers: {
+      Upgrade: "websocket", "x-remy-billing": "paired-mac", "x-remy-home": account, "x-remy-device-keyed": "1", "x-remy-device-registered-key": KEY,
+    } })) as Response;
+    assert.equal(response.status, 101);
+    return access().ctx.getWebSockets().at(-1) as Socket;
+  };
+  const early = await upgrade();
+  await frame(early, "history.delete", { conversation: "c1" });
+  await frame(early, "tasks.get", {});
+  assert.equal(early.last("history.deleted"), undefined);
+  assert.equal(early.last("tasks"), undefined);
+
+  await frame(early, "hello", { device: { kind: "mac", name: "mac" }, capabilities: [CAP] });
+  assert.equal(early.closeCode, 4401);
+  assert.equal(early.last("ready"), undefined);
+
+  const held = await upgrade();
+  let release!: () => void;
+  hooks.localKey = () => new Promise((resolve) => { release = () => resolve(KEY); });
+  const hello = frame(held, "hello", { device: { kind: "mac", name: "mac" }, capabilities: [CAP, REQUIRED] });
+  for (let i = 0; i < 100 && !release; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(release, "hello is waiting on the pair's key admission");
+  assert.notEqual(held.attachment.requestReceipts, true);
+  const request = crypto.randomUUID();
+  await frame(held, "request.reserve", { request });
+  assert.equal(held.last("request.receipt"), undefined);
+  release();
+  await hello;
+  assert.equal(held.attachment.requestReceipts, true);
+  assert.ok(held.last("features")!.types.includes(REQUIRED));
 });
