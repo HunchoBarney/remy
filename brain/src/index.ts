@@ -3703,6 +3703,7 @@ export class Home extends DurableObject<Env> {
   private withMailReply(item: FeedItem): FeedItem {
     if ((item.app !== "gmail" && item.app !== "outlook") || item.kind !== "reply") return item;
     if (this.feed.mailAnswered(item.id)) return { ...item, reply_expected: false, draft: undefined };
+    if (item.reply_expected === false) return { ...item, draft: undefined };
     let reply_expected: boolean | null = null;
     try { reply_expected = this.mail.get(item.id, item.at)?.reply_expected ?? null; }
     catch (error) { console.warn(JSON.stringify({ event: "feed_mail_state_failed", app: item.app, ...feedFailure(error) })); }
@@ -3713,7 +3714,7 @@ export class Home extends DurableObject<Env> {
   private async draftFeed(ws: WebSocket, items: Kept[], explicit = false): Promise<number> {
     const { install, home } = attached(ws);
     const wanted = items.filter((item) => {
-      const expected = attached(ws).mailActions ? this.withMailReply(item).reply_expected : undefined;
+      const expected = attached(ws).mailActions ? this.withMailReply(item).reply_expected : item.reply_expected === false ? false : undefined;
       return expected !== false && (expected !== null || explicit) && !this.feed.draft(item) && !this.drafting.has(item.id);
     }).slice(0, DRAFTS_AT_ONCE);
     if (!wanted.length) return 0;

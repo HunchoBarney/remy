@@ -1,6 +1,7 @@
 import type { Detail, Execute, Kept } from "./feed.ts";
 import { scanAll, type ScanRead } from "./bulk.ts";
-import { bulkHeaders, gmailHeaders, mailHomeNoise, marketingAddress } from "./gmail-metadata.ts";
+import { bulkHeaders, gmailHeaders, marketingAddress } from "./gmail-metadata.ts";
+import { mailKind } from "./mail-kind.ts";
 import { humanMailSender, type IncomingMail, MAIL_DAY_MS, MAIL_SCAN_MS, MAIL_WINDOW_DAYS, mailThreadCloser, ownMail } from "./mail-source.ts";
 
 const PAGE_SIZE = 50;
@@ -116,17 +117,18 @@ export async function readOutlookMail(run: ScanRead, now: number, options: { old
     const url = sourceUrl(raw.webLink);
     const headers = gmailHeaders(raw.internetMessageHeaders);
     const handle = from.handle ?? "";
-    if (!outgoing && mailHomeNoise(subject, preview, handle, new Set(), headers)) continue;
+    const verdict = outgoing ? undefined : mailKind({ from, subject, text: preview, headers, known: mailSent.has(String(raw.conversationId)) });
+    if (verdict && !verdict.home) continue;
     const human = humanMailSender(from) && !marketingAddress(handle) && !bulkHeaders(headers);
     const older = at < cutoff;
     const marked = record(raw.flag)?.flagStatus === "flagged";
     const unread = raw.isRead === false;
     const canReply = human && !sent.incomplete && (!older || olderSent?.incomplete === false);
-    if (!outgoing) mail.push({ id, app: "outlook", message, thread, from, subject, text: preview, at, canReply,
+    if (!outgoing) mail.push({ id, app: "outlook", message, thread, from, subject, text: preview, at, canReply: canReply && !!verdict?.person, kind: verdict?.kind,
       labels: [...(unread ? ["UNREAD"] : []), ...(marked ? ["STARRED"] : [])], ...(url ? { url } : {}) });
     if (outgoing ? older || recentIncomplete || !human || now - at < MAIL_DAY_MS || mailThreadCloser(preview) || address(raw.from)?.id === from.id : !unread || !canReply) continue;
     items.push({ id, app: "outlook", kind: outgoing ? "waiting" : "reply", from, title: subject, snippet: preview.slice(0, 500), at,
-      ref: { message, thread }, ...(outgoing ? { sent_at: at } : {}), ...(url ? { url } : {}) });
+      ref: { message, thread }, ...(outgoing ? { sent_at: at } : {}), ...(url ? { url } : {}), ...(verdict && !verdict.person ? { reply_expected: false } : {}) });
   }
   const scanned = [inbox, archive, sent, olderInbox, olderArchive, olderSent].reduce((sum, page) => sum + (page?.messages.length ?? 0), 0);
   const mailAnswered = Object.fromEntries([...received].flatMap(([id, { at, thread }]) => {
