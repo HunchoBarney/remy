@@ -22,7 +22,7 @@ import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { appOf, errorClass, type Step } from "./requests.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
-import { batchObservation, consequentialPress, MacScreenProof, screenWrite, type Write } from "./done.ts";
+import { batchObservation, type Check, consequentialPress, MacScreenProof, screenWrite, type Write } from "./done.ts";
 import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
 import type { Location } from "./location.ts";
 import { MAX_SEARCHES, SEARCH_SOURCES_INCLUDE, type Source } from "./sources.ts";
@@ -217,6 +217,8 @@ export class Turn {
   openApps: string[] = [];
   opening?: OpenRequest;
   openItem?: OpenItem;
+  /** The run's done check (done.ts), which an open-item click's own end observation is judged by as soon as it lands. */
+  batchCheck?: Check;
   /** Told the app of each step that names one, for the dashboard's runs going now. */
   working?: (app: string) => void;
   /** Whether the home learns from conversations; while it doesn't, remember saves only what the person asked to keep. */
@@ -359,6 +361,11 @@ export class Turn {
       || (this.unverified.args.pid === args.pid && this.unverified.args.window_id === args.window_id))) this.unverified = undefined;
     const said = result.unsure ? "unconfirmed, it may have gone through" : result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`;
     this.did(`${step}: ${phone && !result.unsure ? (result.ok ? "done" : "failed") : this.private ? masked(said) : said}`, this.node);
+    if (item && item === this.openItem && item.write && tool === "run_steps" && result.ok && !result.unsure && !item.verified
+      && !this.uncertain && this.finalText === undefined && (await this.batchCheck?.(item.write, true))?.achieved) {
+      item.verified = true;
+      this.finalText = `Opened ${item.label}.`;
+    }
     return result;
   }
 

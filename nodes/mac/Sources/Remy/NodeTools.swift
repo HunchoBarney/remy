@@ -208,6 +208,11 @@ final class NodeTools {
         }
     }
 
+    /// The item a delete his yes released is for, so the result names it.
+    private var approvedDelete: String?
+    /// The control an approved delete by element token presses: the one the check read at the token's place, never the
+    /// driver's stored element, which can point at another row once the list changed after the read.
+    private var approvedPress: AXUIElement?
     private static let clipboardTools: Set<String> = ["type_focused", "type_text", "clipboard_read", "clipboard_write",
                                                        "run_steps", "computer", "click", "double_click", "right_click",
                                                        "press_key", "hotkey", "invoke_menu"]
@@ -224,8 +229,15 @@ final class NodeTools {
         }
         defer { if usesClipboard { InputTurns.shared.end() } }
         guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
+        approvedDelete = nil
+        approvedPress = nil
         if usesClipboard, messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
         var result = await perform(tool, args, onMinimized: onMinimized)
+        if result.ok, let item = approvedDelete {
+            result.text = (result.text.map { $0 + " " } ?? "") + "That delete was for \u{201C}\(item)\u{201D}; most apps move deleted items to Trash or Recently Deleted, where they can be restored."
+        }
+        approvedDelete = nil
+        approvedPress = nil
         if result.ok, Self.screenTools.contains(tool) || Self.passthrough.contains(tool),
            result.text?.contains("Mission Control") != true, MissionControl.isOpen {
             result.text = (result.text ?? "Done.") + MissionControl.coveringNote
@@ -419,7 +431,8 @@ final class NodeTools {
     /// ahead: screenshots name what the model clicks, and asking about every
     /// unnamed pixel made the old app unusable. Typing that holds a newline
     /// presses Return, so it's checked as Return too.
-    private func check(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?, near: (() -> String?)? = nil) async -> NodeResult? {
+    private func check(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?, near: (() -> String?)? = nil,
+                       pressed: AXUIElement? = nil, batched: Bool = false) async -> NodeResult? {
         guard !finished else { return .failed("This request was stopped or ended.") }
         let decision = CuaPolicy.decide(tool: tool, args: args, elementText: label, standingGrant: true)
         if case .deny(let why) = decision { return .failed(why) }
@@ -433,7 +446,7 @@ final class NodeTools {
                 guard await canContinueAfterSpeechSettles() else { return .failed("This request was stopped.") }
                 if CuaPolicy.typingTools.contains(tool), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
                 let currentLabel = Self.focusTools.contains(tool) && args["element_token"]?.string == nil ? focusedLabel(in: pid) : label
-                return await check(tool, args, label: currentLabel, pid: pid, approval: approval, near: near)
+                return await check(tool, args, label: currentLabel, pid: pid, approval: approval, near: near, pressed: pressed, batched: batched)
             }
             if let command, !CodeSurfaces.named(command, in: consent.said(run?.id), spoken: consent.spoke(run?.id)) {
                 let step = [tool, String(pid), args["window_id"]?.integer.map(String.init) ?? "", "code", command].joined(separator: "|")
@@ -448,6 +461,8 @@ final class NodeTools {
             guard let shown = near?() ?? readConsequence(pid: pid, window: args["window_id"]?.integer, around: tool == "drag" ? nil : args["element_token"]?.string) else { break }
             return confirm(Consequence.unnamed.question(target: shown, dropping: tool == "drag"), step: Self.pressStep(tool, args, pid: pid, label: "unnamed"), approval: approval,
                            tier: Self.tier(of: shown))
+        case .askFirst(.delete):
+            return deleteCheck(tool, args, label: label, pid: pid, approval: approval, pressed: pressed, batched: batched)
         case .askFirst(let consequence) where consequence != .unnamed:
             let named = Self.tapConsequences.contains(consequence) || !Consequence.all(control: label ?? "").isDisjoint(with: Self.tapConsequences)
             let beside = named || !["press_key", "hotkey"].contains(tool) ? nil : formSubmit(tool, args, pid: pid)
@@ -474,6 +489,146 @@ final class NodeTools {
         guard typed.contains(where: \.isNewline) else { return nil }
         return await check("press_key", ["key": .string("return"), "text": .string(typed), "window_id": args["window_id"] ?? .null, "element_token": args["element_token"] ?? .null],
                      label: label, pid: pid, approval: approval)
+    }
+
+    /// KAR-455: a press that deletes is bound to the one item it acts on, read fresh at the press, and the question names
+    /// it. His yes covers that item only (its name and its place or address): a replay that reads another item asks
+    /// again. No single item, an item other than the one he named, or a delete inside a batch stops before dispatch.
+    func deleteCheck(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?,
+                             pressed: AXUIElement?, batched: Bool) -> NodeResult? {
+        let control = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let that = control.isEmpty ? "that" : "\u{201C}\(control)\u{201D}"
+        if batched {
+            return .failed("I don't run a delete inside a batch: earlier steps or waits could change what it deletes. Run \(that) in its own call.")
+        }
+        let token = args["element_token"]?.string
+        if token != nil, Self.focusTools.contains(tool) {
+            return .failed("A delete key sent to an element token goes to an element I can't check against the screen now. Send \(that) without the token, so it acts on the selection I check.")
+        }
+        if token != nil, tool == "double_click" {
+            return .failed("I press a delete once, so I didn't double-click \(that). Click it instead.")
+        }
+        var button: AXUIElement?
+        if let token, CuaPolicy.pressTools.contains(tool), tool != "invoke_menu" {
+            guard let pid, let found = tokenControl(token, pid: pid) else {
+                return .failed("What's at \(that)'s place on screen isn't the control the last read showed there, so I didn't press it. Read the window again.")
+            }
+            button = found
+        }
+        let resolved = deletedItem(tool, args, pid: pid, pressed: pressed)
+        let target: DestructiveTarget.Target
+        var open = false
+        switch resolved {
+        case .unknown:
+            return .failed("I can't tell which single item \(that) would delete, so I didn't press it. Ask him which item he means, then open or select just that one.")
+        case .many(let items):
+            let shown = items.prefix(3).map { "\u{201C}\($0)\u{201D}" }.joined(separator: ", ") + (items.count > 3 ? ", …" : "")
+            return .failed("\(that.prefix(1).uppercased() + that.dropFirst()) would delete \(items.count) items (\(shown)), so I didn't press it. Ask him which one he means.")
+        case .one(let found): target = found
+        case .open(let found):
+            target = found
+            open = true
+        }
+        let said = consent.said(run?.id)
+        if !DestructiveTarget.pointsOnly(said), !DestructiveTarget.named(target.name, in: said) {
+            return .failed("\(that.prefix(1).uppercased() + that.dropFirst()) would delete \u{201C}\(target.name)\u{201D}, which isn't the item he named, so I didn't press it. Find the one he named first.")
+        }
+        if let stop = confirm(DestructiveTarget.question(control: control, item: target.name, open: open),
+                              step: DestructiveTarget.step(Self.pressStep(tool, args, pid: pid, label: control), target, open: open), approval: approval, tier: .tap) {
+            return stop
+        }
+        approvedDelete = target.name
+        approvedPress = button
+        return nil
+    }
+
+    /// The pressable control at an element token's place now, when its label is still the one the read gave the token.
+    private func tokenControl(_ token: String, pid: Int32) -> AXUIElement? {
+        guard let field = fields[token], Int32(exactly: field.pid) == pid, let read = labels[token] else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(field.rect.midX), Float(field.rect.midY), &hit) == .success else { return nil }
+        var node = hit
+        for _ in 0..<6 {
+            guard let current = node else { return nil }
+            if Self.pressable.contains(Self.attribute(current, kAXRoleAttribute) ?? "") {
+                let names = [Self.attribute(current, kAXTitleAttribute), Self.attribute(current, kAXDescriptionAttribute), Self.label(of: current)]
+                let wanted = read.trimmingCharacters(in: .whitespacesAndNewlines)
+                return names.contains { $0?.trimmingCharacters(in: .whitespacesAndNewlines) == wanted } ? current : nil
+            }
+            node = Self.parent(of: current)
+        }
+        return nil
+    }
+
+    /// The item a delete acts on: what a drag picks up, a press's row, its list's selection, or the object its window has open.
+    private func deletedItem(_ tool: String, _ args: [String: JSONValue], pid: Int32?, pressed: AXUIElement?) -> DestructiveTarget.Item {
+        guard let pid else { return .unknown }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var point = pressed
+        if point == nil, let token = tool == "drag" ? dragToken(args, pid: pid) : args["element_token"]?.string, let field = fields[token],
+           Int32(exactly: field.pid) == pid {
+            var element: AXUIElement?
+            if AXUIElementCopyElementAtPosition(app, Float(field.rect.midX), Float(field.rect.midY), &element) == .success { point = element }
+        }
+        let selected = { (element: AXUIElement) -> [AXUIElement] in
+            for key in [kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute] {
+                var value: CFTypeRef?
+                if AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success, let list = value as? [AXUIElement], !list.isEmpty { return list }
+            }
+            return []
+        }
+        let name = { (element: AXUIElement) -> String? in
+            (Self.attribute(element, kAXRoleAttribute) == "AXTextField" ? Self.attribute(element, kAXValueAttribute) : nil) ?? Self.label(of: element)
+        }
+        let place = { (element: AXUIElement) -> String in
+            var index: CFTypeRef?
+            let at = AXUIElementCopyAttributeValue(element, kAXIndexAttribute as CFString, &index) == .success ? (index as? Int).map(String.init) ?? "" : ""
+            let frame = Panes.frame(of: element).map { "\(Int($0.minX)),\(Int($0.minY)),\(Int($0.width))x\(Int($0.height))" } ?? ""
+            var link: CFTypeRef?
+            let file = AXUIElementCopyAttributeValue(element, kAXURLAttribute as CFString, &link) == .success
+                ? ((link as? URL)?.absoluteString ?? (link as? String)) : nil
+            return [file.map { "url " + $0 }, "ax \(CFHash(element))", "row \(at)@\(frame)"].compactMap { $0 }.joined(separator: " ")
+        }
+        let page = { (area: AXUIElement) -> DestructiveTarget.Target? in
+            guard let url = Self.url(of: area), DestructiveTarget.singleObject(url) else { return nil }
+            return DestructiveTarget.Target(name: Self.attribute(area, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : $0 } ?? url.absoluteString, id: url.absoluteString)
+        }
+        let focus = tool == "drag" ? nil : focused(in: pid)
+        return DestructiveTarget.item(pressed: point, byPoint: tool != "invoke_menu" && CuaPolicy.pressTools.union(["right_click", "drag"]).contains(tool),
+                                      drag: tool == "drag", focused: focus, opened: tool == "drag" ? nil : Self.openedDocument(pid: pid, near: point ?? focus),
+                                      parent: { Self.parent(of: $0) }, children: { Self.children(of: $0) }, role: { Self.attribute($0, kAXRoleAttribute) },
+                                      label: name, selected: selected, id: place, page: page)
+    }
+
+    /// The document file the window around `element` (else the app's focused window) has open, by its AXDocument.
+    private static func openedDocument(pid: Int32, near element: AXUIElement?) -> DestructiveTarget.Target? {
+        var value: CFTypeRef?
+        var window: AXUIElement?
+        if let element, AXUIElementCopyAttributeValue(element, kAXWindowAttribute as CFString, &value) == .success, let found = value,
+           CFGetTypeID(found) == AXUIElementGetTypeID() {
+            window = (found as! AXUIElement)
+        } else {
+            let root = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(root, 0.25)
+            if AXUIElementCopyAttributeValue(root, kAXFocusedWindowAttribute as CFString, &value) == .success, let found = value,
+               CFGetTypeID(found) == AXUIElementGetTypeID() { window = (found as! AXUIElement) }
+        }
+        guard let window, let document = attribute(window, kAXDocumentAttribute), let url = URL(string: document), url.isFileURL,
+              !url.lastPathComponent.isEmpty else { return nil }
+        return DestructiveTarget.Target(name: url.lastPathComponent, id: url.path)
+    }
+
+    /// The element token a pixel drag starts on, from this run's newest read of its window: the smallest one under its start.
+    private func dragToken(_ args: [String: JSONValue], pid: Int32) -> String? {
+        guard let window = args["window_id"]?.integer, let read = latestRead[window],
+              let x = args["from_x"]?.double, let y = args["from_y"]?.double else { return nil }
+        return pixels.filter { token, rect in
+            token.split(separator: ":").first.map(String.init) == read && fields[token].map { Int32(exactly: $0.pid) == pid && $0.window == window } == true
+                && rect.contains(CGPoint(x: x, y: y))
+        }.min { ($0.value.width * $0.value.height, $0.key) < ($1.value.width * $1.value.height, $1.key) }?.key
     }
 
     func canContinueAfterSpeechSettles() async -> Bool {
@@ -767,7 +922,7 @@ final class NodeTools {
             let label = hit.flatMap(Self.pressLabel)
             let tool = kind == "double_click" ? "double_click" : "click"
             if let stop = await check(tool, ["window_id": .number(Double(shot.windowID)), "button": action["button"] ?? .string("left"), "x": .number(x), "y": .number(y)],
-                                label: label, pid: shot.pid, approval: approval, near: { hit.flatMap(Self.nearby) }) { return stop }
+                                label: label, pid: shot.pid, approval: approval, near: { hit.flatMap(Self.nearby) }, pressed: hit) { return stop }
             var args = window.merging(["x": .number(x), "y": .number(y)]) { $1 }
             if kind == "double_click" { args["count"] = .number(2) }
             if let button = action["button"]?.string, button == "right" || button == "middle" { args["button"] = .string(button) }
@@ -811,7 +966,7 @@ final class NodeTools {
             let points: [String: JSONValue] = ["from_x": .number(from.0), "from_y": .number(from.1), "to_x": .number(to.0), "to_y": .number(to.1)]
             let drop = hitElement(atPixel: to.0, to.1)
             if let stop = await check("drag", points.merging(["window_id": .number(Double(shot.windowID))]) { $1 }, label: drop.flatMap(Self.pressLabel), pid: shot.pid,
-                                approval: approval, near: { drop.flatMap(Self.nearby) }) { return stop }
+                                approval: approval, near: { drop.flatMap(Self.nearby) }, pressed: hitElement(atPixel: from.0, from.1)) { return stop }
             return try await cuaCall("drag", window.merging(points) { $1 })
         default:
             return .failed("Unknown computer action \(kind).")
@@ -1909,7 +2064,7 @@ final class NodeTools {
                     return .failed("An earlier step may move focus, so I can't check where this lands. Give it the field's element_token, or run it in its own call.")
                 }
                 acted = true
-                guard let stop = await check(name, stepArgs, label: label, pid: pid, approval: approval) else { continue }
+                guard let stop = await check(name, stepArgs, label: label, pid: pid, approval: approval, batched: true) else { continue }
                 guard stop.consent != nil else { return stop }
                 questions.append(stop)
             }
@@ -1947,6 +2102,15 @@ final class NodeTools {
             if let stop = await check(tool, args, label: label, pid: pid, approval: approval) { return stop }
         }
         if let pid = args["pid"]?.integer { workingPID = Int32(pid) }
+        if let control = approvedPress {
+            approvedPress = nil
+            guard !finished, !Task.isCancelled else { return .failed("This request was stopped.") }
+            let status = AXUIElementPerformAction(control, kAXPressAction as CFString)
+            let name = args["element_token"]?.string.flatMap { labels[$0] } ?? "it"
+            if status == .success { return NodeResult(text: "Pressed \u{201C}\(name)\u{201D}.") }
+            return Windows.refused(status) ? .failed("\u{201C}\(name)\u{201D} didn't take the press.")
+                : .unsure("I pressed \u{201C}\(name)\u{201D}, but the app didn't say whether it took it, so I won't press it again.")
+        }
         if tool == "get_window_state" && !CGPreflightScreenCaptureAccess() { args["include_screenshot"] = .bool(false) }
         let result: CuaToolResult
         let driver = try await cua()
