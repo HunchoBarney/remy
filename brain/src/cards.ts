@@ -16,21 +16,29 @@ export interface CardEvent { title: string; start: number; end: number; all_day?
 export interface CardTask { title: string; due?: number; due_all_day?: boolean; notes?: string; exact?: { title?: string; notes?: string } }
 /**
  * A place from an email as a calendar may show it: a plain name or street address only. Anything carrying entry or access
- * instructions, codes or phone numbers stays on the card and is never written.
+ * instructions, codes or phone numbers stays on the card and is never written. A number of four or more digits is allowed only
+ * as the leading street number or a postal code after a state or province.
  */
 export function shownPlace(place: string | undefined): string | undefined {
   const line = place?.trim();
   if (!line || line.length > 100) return;
-  if (/\b(?:code|pin|password|passcode|buzz(?:er)?|gate|door|entry|enter|access|key|lock ?box|intercom|call|text|phone|tel|ext)\b|[#*]\s*\d|\d{6,}|\(\d{3}\)|\d{3}[-. ]\d{4}/i.test(line)) return;
+  if (/\b(?:code|pin|password|passcode|buzz(?:er)?|gate|door|entry|enter|entrance|access|key|keypad|lock ?box|intercom|ring|call|text|phone|tel|ext)\b|[#*]\s*\d|\d{6,}|\(\d{3}\)|\d{3}[-. ]\d{4}/i.test(line)) return;
   if (!/^[\p{L}\p{N} .,'&()\/-]+$/u.test(line)) return;
+  if (/\d{4,}/.test(line.replace(/^\d+[A-Za-z]?\b/, "").replace(/\b[A-Z]{2,3}\s+\d{4,5}\b/g, ""))) return;
   return line;
 }
 
-/** Whether a provider label may go in a shared list as written: a plain name, with no money, figures or account words. */
-export function shownLabel(title: string): boolean {
-  return title.length <= 60 && !/[$€£¥₹]|\d|\b(?:balance|owed|owing|amount|overdue|past due|account|acct|statement|invoice|ref|usd|cad|eur|gbp)\b/i.test(title);
+/**
+ * Whether a name from an email (a provider, a hotel, an event, an appointment) may go in a shared calendar or list as written:
+ * no figures, money, codes, contact or account words. Anything else is written as its generic kind.
+ */
+export function shownName(name: string): boolean {
+  return name.length <= 60 && !/[$€£¥₹#]|\d|\b(?:balance|owed|owing|amount|overdue|past due|account|acct|statement|invoice|ref|usd|cad|eur|gbp|copay|co-pay|fee|deposit|charge|paid|order|confirmation|booking|reservation number|section|seat|row|code|pin|gate|door|keypad|lock ?box|call|phone|text)\b/i.test(name);
 }
 
+function shown(name: string | undefined, generic: string): string {
+  return name && shownName(name) ? name : generic;
+}
 /** One thing one yes would do; \`checked\` is the preselection the person can change. */
 export interface CardStep {
   id: string; kind: "event" | "task"; label: string; detail?: string; checked: boolean;
@@ -145,13 +153,13 @@ export function tripCard(trip: Segment[], now: number, home: string, sourced: Ma
   const note = (one: Segment) => [one.end_known ? "" : "End time not in the email.", "Added by Remy from your email."].filter(Boolean).join("\n");
   add("flight", (n) => n === 1 ? "Add the flight to your calendar" : `Add ${n} flights to your calendar`,
     (one) => [{ title: one.title, start: one.start, end: one.end, place: AIRPORTS[one.from!] ? `${AIRPORTS[one.from!][1]} (${one.from})` : undefined, notes: note(one) }]);
-  add("hotel", () => "Add the hotel stay", (one) => [{ title: one.title, start: one.start, end: one.end, all_day: true, place: shownPlace(one.place), notes: note(one) }]);
+  add("hotel", () => "Add the hotel stay", (one) => [{ title: shown(one.title, "Hotel stay"), start: one.start, end: one.end, all_day: true, place: shownPlace(one.place), notes: note(one) }]);
   add("car", () => "Add car pick-up and return", (one) => [
-    { title: `Pick up ${one.company ?? "rental"} car`, start: one.start, end: one.start + 30 * 60_000, place: shownPlace(one.place), notes: note(one) },
-    ...(one.end_known ? [{ title: `Return ${one.company ?? "rental"} car`, start: one.end, end: one.end + 30 * 60_000, place: shownPlace(one.place), notes: note(one) }] : []),
+    { title: `Pick up ${shown(one.company, "rental")} car`, start: one.start, end: one.start + 30 * 60_000, place: shownPlace(one.place), notes: note(one) },
+    ...(one.end_known ? [{ title: `Return ${shown(one.company, "rental")} car`, start: one.end, end: one.end + 30 * 60_000, place: shownPlace(one.place), notes: note(one) }] : []),
   ]);
   add("event", (n) => n === 1 ? `Add ${future.find((one) => one.kind === "event")!.title} to your calendar` : `Add ${n} events to your calendar`,
-    (one) => [{ title: one.title, start: one.start, end: one.end, ...(one.all_day ? { all_day: true } : {}), place: shownPlace(one.place), notes: note(one) }]);
+    (one) => [{ title: shown(one.title, "Event"), start: one.start, end: one.end, ...(one.all_day ? { all_day: true } : {}), place: shownPlace(one.place), notes: note(one) }]);
   const abroad = countries(trip).size > 1;
   if (first && first.start > now) {
     const zone = first.zone!;
@@ -167,7 +175,7 @@ export function tripCard(trip: Segment[], now: number, home: string, sourced: Ma
   }
   if (first || kinds.has("hotel")) {
     const stay = nights(start, ends);
-    const place = first ? AIRPORTS[first.to!]?.[1] ?? first.to : trip.find((one) => one.kind === "hotel")?.place;
+    const place = first ? AIRPORTS[first.to!]?.[1] ?? first.to : shownPlace(trip.find((one) => one.kind === "hotel")?.place);
     const list = [abroad ? "Passport" : "Photo ID", "Phone charger", "Medications", `Clothes for ${stay} night${stay === 1 ? "" : "s"}`, "Toiletries"];
     const packBy = Math.max(now + HOUR, start - DAY);
     steps.push({ id: stepId("pack", start), kind: "task", label: "Packing list", checked: true, detail: list.join(", ") + (weather ? ", plus the weather tip" : ""),
@@ -198,10 +206,10 @@ export function appointmentCard(segment: Segment, now: number, home: string): Ty
   if (segment.cancel_by && segment.cancel_by > now) facts.push({ label: "Cancel by", value: `${day(segment.cancel_by, zone)} ${clock(segment.cancel_by, zone)}` });
   if (segment.confirmation) facts.push({ label: "Confirmation", value: segment.confirmation });
   const steps: CardStep[] = [{ id: stepId("cal", "appointment", segment.start), kind: "event", label: "Add to your calendar", detail: when, checked: true,
-    events: [{ title: segment.title, start: segment.start, end: segment.end, place: shownPlace(segment.place), notes: "Added by Remy from your email." }] }];
+    events: [{ title: shown(segment.title, "Appointment"), start: segment.start, end: segment.end, place: shownPlace(segment.place), notes: "Added by Remy from your email." }] }];
   const before = segment.start - DAY;
   if (before > now) steps.push({ id: stepId("remind", segment.start), kind: "task", label: "Reminder the day before", detail: `${day(before, zone)} ${clock(before, zone)}`,
-    checked: true, task: { title: `${segment.title} tomorrow at ${clock(segment.start, zone)}`, due: before } });
+    checked: true, task: { title: `${shown(segment.title, "Appointment")} tomorrow at ${clock(segment.start, zone)}`, due: before } });
   return { version: 1, type: "appointment", title: `${segment.title}, ${weekday(segment.start, zone)} ${clock(segment.start, zone)}`, facts, steps,
     sources: [segment.source], ends_at: segment.end };
 }
@@ -215,7 +223,7 @@ export function dueCard(input: { source: string; notice: DueNotice; url?: string
   if (notice.amount) facts.push({ label: "Amount", value: notice.amount, quote: notice.quote });
   if (notice.autopay !== undefined) facts.push({ label: "Autopay", value: notice.autopay ? "On" : "Off" });
   const remind = Math.max(input.now + 3_600_000, notice.due - 2 * DAY);
-  const base = shownLabel(notice.title) ? notice.title : notice.type === "renewal" ? "A subscription renews" : "Pay a bill";
+  const base = shown(notice.title, notice.type === "renewal" ? "A subscription renews" : "Pay a bill");
   return {
     version: 1, type: notice.type, title: `${notice.title}, ${notice.type === "renewal" ? "" : "due "}${due}`, facts,
     steps: [{ id: stepId("todo", input.source, notice.due), kind: "task", label: "Add to to-dos", detail: `Reminder ${day(remind, home)}, 2 days before`, checked: true,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appointmentCard, dueCard, groupTrips, shownLabel, shownPlace, tripCard } from "../src/cards.ts";
+import { appointmentCard, dueCard, groupTrips, shownName, shownPlace, tripCard } from "../src/cards.ts";
 import { AIRPORTS, readDue, readItinerary, withoutReferences } from "../src/itinerary.ts";
 import { MailActions, MAIL_RULE, MAIL_RULES } from "../src/mail-actions.ts";
 import type { IncomingMail } from "../src/mail-source.ts";
@@ -248,11 +248,40 @@ test("a calendar gets a place only as a plain name or address, never entry instr
 });
 
 test("a bill's default to-do names the provider only when the label carries no money, figures or account words", () => {
-  assert.equal(shownLabel("Pay Xfinity bill"), true);
-  assert.equal(shownLabel("Pay Hydro - balance $412.08 bill"), false);
-  assert.equal(shownLabel("Pay Acct 4471 bill"), false);
+  assert.equal(shownName("Pay Xfinity bill"), true);
+  assert.equal(shownName("Pay Hydro - balance $412.08 bill"), false);
+  assert.equal(shownName("Pay Acct 4471 bill"), false);
   const notice = { ...readDue({ ...F.billMail, from: "Xfinity" }, home)!, title: "Pay Hydro (balance 412.08) bill" };
   const task = dueCard({ source: F.billMail.id, notice, now, home })!.steps[0].task!;
   assert.equal(task.title, "Pay a bill");
   assert.doesNotMatch(task.exact!.title!, /Hydro|412/);
+});
+
+test("a default write names an appointment, stay or event only when its name carries no money, figures, codes or contact words", () => {
+  assert.equal(shownName("Appointment with Dr. Rivera Dental"), true);
+  assert.equal(shownName("Dental appointment confirmed - $45 copay due at visit"), false);
+  assert.equal(shownName("Cleaning, call 415-555-0142 to reschedule, gate code 4471"), false);
+  assert.equal(shownName("Stay at The Lofts Lockbox K-4471"), false);
+  assert.equal(shownName("Hamilton Order A7731X Section"), false);
+  const at = now + 3 * 86_400_000;
+  const seg = (kind: "appointment" | "hotel" | "event", title: string, place?: string) => ({ kind, source: "m1", title, start: at, end: at + 3_600_000, zone: home, ...(place ? { place } : {}) }) as never;
+  const appt = appointmentCard(seg("appointment", "Dental appointment confirmed - $45 copay due at visit", "12 Elm St Unit 3, keypad 4471"), now, home)!;
+  assert.equal(appt.steps[0].events![0].title, "Appointment");
+  assert.equal(appt.steps[0].events![0].place, undefined);
+  assert.match(appt.steps[1].task!.title, /^Appointment tomorrow at /);
+  const stay = tripCard([seg("hotel", "Stay at The Lofts Lockbox K-4471", "The Lofts Lockbox K-4471")], now, home)!;
+  const written = JSON.stringify(stay.steps.map((step) => [step.events, step.task]));
+  assert.doesNotMatch(written, /4471|Lockbox/);
+  assert.match(written, /Hotel stay/);
+  const show = tripCard([seg("event", "Hamilton Order A7731X Section")], now, home)!;
+  assert.equal(show.steps[0].events![0].title, "Event");
+});
+
+test("a place keeps its street number and postal code but not a code in another form", () => {
+  assert.equal(shownPlace("12 Elm St Unit 3, keypad 4471"), undefined);
+  assert.equal(shownPlace("12 Elm St, ring 4471"), undefined);
+  assert.equal(shownPlace("12 Elm St, side entrance 4471"), undefined);
+  assert.equal(shownPlace("12 Elm St, 4471"), undefined);
+  assert.equal(shownPlace("1600 Amphitheatre Pkwy, Mountain View, CA 94043"), "1600 Amphitheatre Pkwy, Mountain View, CA 94043");
+  assert.equal(shownPlace("1 Martin Pl, Sydney NSW 2000"), "1 Martin Pl, Sydney NSW 2000");
 });
