@@ -245,6 +245,11 @@ const MAIL_ACTIONS_CAPABILITY = "mail.actions.v1";
 const CONSENT_TIERS_CAPABILITY = "consent.tiers.v1";
 const TYPING_VERIFY_CAPABILITY = "typing.verify.v1";
 const TYPING_UNCONFIRMED = "I couldn't confirm the text landed, so I didn't type again.";
+const TYPING_READBACK: Record<string, string> = {
+  typing_twice: "Your words show up twice in the field, so I stopped and didn't type again.",
+  typing_altered: "The field changed but doesn't show exactly your words, so I stopped and didn't type again.",
+};
+const TYPING_COPIES = new Set([TYPING_UNCONFIRMED, ...Object.values(TYPING_READBACK)]);
 interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; scanProgress?: boolean; localSpeech?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
@@ -4441,21 +4446,22 @@ export class Home extends DurableObject<Env> {
       const abort = attachment.cancels || requester || isReceiptRun(id) ? going?.turn.abort.signal : undefined;
       const read = nodeRead(tool, args);
       if (going?.turn.abort.signal.aborted || !this.receiptDispatch(id)) return resolve({ ok: false, error: "stopped" });
-      if (!read && going?.turn.uncertain) return resolve({ ok: false, unsure: true, error: going.turn.unconfirmed === TYPING_UNCONFIRMED
-        ? `${TYPING_UNCONFIRMED} Don't run any more changes.`
+      if (!read && going?.turn.uncertain) return resolve({ ok: false, unsure: true, error: going.turn.unconfirmed && TYPING_COPIES.has(going.turn.unconfirmed)
+        ? `${going.turn.unconfirmed} Don't run any more changes.`
         : "A previous change's outcome is unknown. Don't run any more changes; tell the person to check before trying again." });
       const verifiesTyping = attachment.typingVerify === true && tool === "type_focused";
-      const unanswered = (error: string): NodeResult => {
+      const unanswered = (error: string, code?: string): NodeResult => {
         if (read) return { ok: false, error };
+        const typing = verifiesTyping ? (code && Object.hasOwn(TYPING_READBACK, code) ? TYPING_READBACK[code] : TYPING_UNCONFIRMED) : undefined;
         const app = tool.startsWith("messages_") ? "Messages" : tool.startsWith("mail_") ? "Mail" : appOf(tool, args, going?.turn.openApps);
         const where = app ?? `the ${label}`;
         if (going) {
           going.turn.uncertain = true;
-          going.turn.unconfirmed ??= verifiesTyping ? TYPING_UNCONFIRMED
-            : `I couldn't confirm whether the step ${app ? "in " + app : "on " + where} went through. Check ${where} before trying again.`;
+          going.turn.unconfirmed ??= typing
+            ?? `I couldn't confirm whether the step ${app ? "in " + app : "on " + where} went through. Check ${where} before trying again.`;
           if (!this.wiped && going.node && !isReceiptRun(id)) this.requestReceipts.markLegacyUnknown(going.node, id);
         }
-        return { ok: false, unsure: true, error: verifiesTyping ? `${TYPING_UNCONFIRMED} Don't run it again.`
+        return { ok: false, unsure: true, error: typing ? `${typing} Don't run it again.`
           : `${error.replace(/\.$/, "")}, so whether it went through is unknown. Don't run it again; tell the person to check ${where} before asking again.` };
       };
       const timedOut = () => cancel(unanswered(read ? `${tool} took too long` : `${tool} didn't answer within ${CALL_TIMEOUT_MS / 1000} s`));
@@ -4498,7 +4504,7 @@ export class Home extends DurableObject<Env> {
             || tool === "mail_send" && result.error === "Mail didn't send it; the draft is still open."
             || !read && legacyCuaUnknown(tool, args, result.error ?? "");
           if ((!result.ok || tool === REMY_SHOW_VIEW) && !result.consent && (result.unsure === true || legacyUnknown)) {
-            return settle(unanswered(`${tool} didn't confirm its outcome`));
+            return settle(unanswered(`${tool} didn't confirm its outcome`, result.result_code));
           }
           const { unsure: _ignored, ...answered } = result;
           settle(answered);
