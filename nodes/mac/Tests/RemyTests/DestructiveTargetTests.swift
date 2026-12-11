@@ -48,8 +48,34 @@ struct DestructiveTargetTests {
         let table = Node("AXTable", nil, [first, second])
         table.selected = [second]
         _ = Node("AXWindow", "Files", [table])
-        #expect(item(pressed: trashOne, focused: table) == .one(.init(name: "Q3 report.pdf, Yesterday", id: first.key)))
-        #expect(item(pressed: trashTwo, focused: table) == .one(.init(name: "Q3 report copy.pdf, Today", id: second.key)))
+        #expect(item(pressed: trashOne, focused: table) == .one(.init(name: "Q3 report.pdf, Yesterday", id: first.key + "|Q3 report.pdf\u{1F}Yesterday")))
+        #expect(item(pressed: trashTwo, focused: table) == .one(.init(name: "Q3 report copy.pdf, Today", id: second.key + "|Q3 report copy.pdf\u{1F}Today")))
+    }
+
+    /// Captain's condition (KAR-455): a different record that reuses the row's element, slot and name, but shows any
+    /// other text, is another item, so his yes to the first doesn't release it and nothing is pressed.
+    @MainActor @Test func aRecordSwappedIntoTheSameElementSlotAndNameIsAskedAboutAgain() {
+        let asked = row("Standup", "Mon 9:00", "Weekly sync")
+        let list = Node("AXOutline", nil, [asked])
+        list.selected = [asked]
+        let reused = { (_: Node) in "ax 42 row 0@10,10,300x20" }
+        func read() -> DestructiveTarget.Item {
+            DestructiveTarget.item(pressed: nil, byPoint: false, focused: list, parent: { $0.parent }, children: { $0.children }, role: { $0.role },
+                                   label: { $0.label }, selected: { $0.selected }, id: reused, page: { _ in nil })
+        }
+        guard case .one(let first) = read() else { Issue.record("no item"); return }
+        let swapped = row("Standup", "Tue 9:00", "Weekly sync")
+        list.children = [swapped]
+        swapped.parent = list
+        list.selected = [swapped]
+        guard case .one(let second) = read() else { Issue.record("no item"); return }
+        #expect(first.name == second.name)
+        #expect(first != second)
+        let press = NodeTools.pressStep("press_key", ["key": .string("delete"), "modifiers": .array([.string("cmd")])], pid: 42, label: "\u{2318}Delete")
+        #expect(DestructiveTarget.step(press, first, open: false) != DestructiveTarget.step(press, second, open: false), "the yes for Monday's never releases Tuesday's")
+        list.selected = [swapped]
+        guard case .one(let again) = read() else { Issue.record("no item"); return }
+        #expect(DestructiveTarget.step(press, second, open: false) == DestructiveTarget.step(press, again, open: false), "an unchanged row keeps its yes")
     }
 
     @Test func twoRecordsWithTheSameNameAreTwoIdentities() {

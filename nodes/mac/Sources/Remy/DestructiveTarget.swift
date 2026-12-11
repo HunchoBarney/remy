@@ -58,10 +58,22 @@ enum DestructiveTarget {
             }
             return texts.isEmpty ? nil : texts.joined(separator: ", ")
         }
+        /// Every text the row shows (sender, date, snippet, size), so a different record that reuses the row's element,
+        /// slot and name still reads as another item.
+        func fingerprint(of row: Node) -> String {
+            var queue = [row], seen = 0, texts: [String] = []
+            while !queue.isEmpty, seen < 200 {
+                let node = queue.removeFirst()
+                seen += 1
+                if textRoles.contains(role(node) ?? ""), let text = label(node) { texts.append(text) }
+                queue += children(node)
+            }
+            return texts.joined(separator: "\u{1F}")
+        }
         func picked(_ nodes: [Node]) -> Item {
             let names = nodes.compactMap(name(of:))
             guard names.count == nodes.count, !names.isEmpty else { return .unknown }
-            return names.count == 1 ? .one(Target(name: names[0], id: id(nodes[0]))) : .many(names)
+            return names.count == 1 ? .one(Target(name: names[0], id: id(nodes[0]) + "|" + fingerprint(of: nodes[0]))) : .many(names)
         }
         func selection(around node: Node) -> [Node]? {
             up(from: node, levels: 8, { !selected($0).isEmpty }).map(selected)
@@ -127,6 +139,11 @@ enum DestructiveTarget {
         "rid", "of", "throw", "away", "this", "that", "it", "the", "my", "one", "item", "email", "mail", "message", "note", "file",
         "document", "doc", "page", "conversation", "thread", "open", "current", "selected", "to", "move", "put", "in",
     ]
+
+    /// The step his yes releases: the press, and the exact item with its identity and everything it showed when asked.
+    static func step(_ press: String, _ target: Target, open: Bool) -> String {
+        [press, open ? "open" : "item", target.name, target.id].joined(separator: "|")
+    }
 
     /// What he hears before a delete: the control and the exact item.
     static func question(control: String, item: String, open: Bool = false) -> String {

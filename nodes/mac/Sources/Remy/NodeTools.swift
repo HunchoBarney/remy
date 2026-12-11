@@ -150,6 +150,8 @@ final class NodeTools {
     // MARK: dispatch
 
     private static var clipboardInUse = false
+    /// The item a delete his yes released is for, so the result names it.
+    private var approvedDelete: String?
     private static let clipboardTools: Set<String> = ["type_focused", "type_text", "clipboard_read", "clipboard_write",
                                                        "run_steps", "computer", "click", "double_click", "right_click",
                                                        "press_key", "hotkey", "invoke_menu"]
@@ -162,7 +164,12 @@ final class NodeTools {
             Self.clipboardInUse = true
         }
         defer { if usesClipboard { Self.clipboardInUse = false } }
+        approvedDelete = nil
         var result = await perform(tool, args, onMinimized: onMinimized)
+        if result.ok, let item = approvedDelete {
+            result.text = (result.text.map { $0 + " " } ?? "") + "That delete was for \u{201C}\(item)\u{201D}; most apps move deleted items to Trash or Recently Deleted, where they can be restored."
+        }
+        approvedDelete = nil
         if result.ok, Self.screenTools.contains(tool) || Self.passthrough.contains(tool),
            result.text?.contains("Mission Control") != true, MissionControl.isOpen {
             result.text = (result.text ?? "Done.") + MissionControl.coveringNote
@@ -444,9 +451,12 @@ final class NodeTools {
         if !DestructiveTarget.pointsOnly(said), !DestructiveTarget.named(target.name, in: said) {
             return .failed("\(that.prefix(1).uppercased() + that.dropFirst()) would delete \u{201C}\(target.name)\u{201D}, which isn't the item he named, so I didn't press it. Find the one he named first.")
         }
-        return confirm(DestructiveTarget.question(control: control, item: target.name, open: open),
-                       step: [Self.pressStep(tool, args, pid: pid, label: control), open ? "open" : "item", target.name, target.id].joined(separator: "|"),
-                       approval: approval, tier: .tap)
+        if let stop = confirm(DestructiveTarget.question(control: control, item: target.name, open: open),
+                              step: DestructiveTarget.step(Self.pressStep(tool, args, pid: pid, label: control), target, open: open), approval: approval, tier: .tap) {
+            return stop
+        }
+        approvedDelete = target.name
+        return nil
     }
 
     /// The item a delete acts on: what a drag picks up, a press's row, its list's selection, or the object its window has open.
