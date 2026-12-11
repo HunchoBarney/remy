@@ -987,3 +987,17 @@ test("KAR-475: the local Mac receipt pair requires and forwards only its own Mac
   env.REQUEST_RECEIPTS = undefined;
   assert.equal(await forwardedKey(mac), null);
 });
+
+test("KAR-475: a freshly redeemed pair install, not pinned to a kind yet, can still make its first Mac connect", async () => {
+  const b = await fixture(false);
+  const account = "acct_0123456789abcdef0123";
+  const mac = await b.node("a", account);
+  b.sql.exec("UPDATE homes SET kind = NULL WHERE install = ?", mac.hash);
+  assert.equal(b.accounts.pinned(mac.hash), null);
+  Object.assign(b.env as Record<string, unknown>, { ENVIRONMENT: "local", REQUEST_RECEIPTS: "on", LOCAL_MAC_RECEIPT_PAIR: `${mac.hash}:${account}` });
+  assert.equal((await b.request("/v1/node", await mac.prove("node"))).status, 200);
+  assert.equal(b.forwarded()?.get("x-remy-device-registered-key"), mac.key);
+  b.accounts.kind(mac.hash, "windows");
+  assert.equal(b.directory.localMacReceiptKey(mac.hash, account), null);
+  assert.equal((await b.request("/v1/node", await mac.prove("node"))).status, 401);
+});

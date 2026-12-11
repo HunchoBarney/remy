@@ -778,7 +778,7 @@ export class Directory extends DurableObject<Env> {
 
   localMacReceiptKey(install: string, home: string): string | null {
     return localMacReceiptHome(this.env, install) === home && this.home(install) === home
-      && this.accounts.pinned(install) === "mac" && !this.accounts.retired(install) ? this.devices.key(install) : null;
+      && (this.accounts.pinned(install) ?? "mac") === "mac" && !this.accounts.retired(install) ? this.devices.key(install) : null;
   }
 
   /** The device key an install registered (base64url P-256 point), or null: screens pin it when a viewer is paired. */
