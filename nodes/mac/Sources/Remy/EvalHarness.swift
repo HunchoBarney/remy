@@ -20,6 +20,8 @@ import Foundation
 ///   /usr/bin/osascript as this app's child, so only this app needs Automation access.
 /// - {"type":"account","id"}: this install's account.
 /// - {"type":"usage","id"}: this install's jarvis-keys usage.
+/// - {"type":"redeem","id","code"}: pair test only (`PairTest`): sign this install in to the test Brain's disposable
+///   invite with its device key, as onboarding does. A real invite never goes through this file.
 /// - {"type":"permissions","id"}: ask for Accessibility, Screen Recording, Calendar and Reminders, with the owner at the Mac.
 /// - {"type":"quit"}.
 ///
@@ -86,6 +88,14 @@ enum EvalHarness {
                 let reminders = (try? await store.requestFullAccessToReminders()) ?? false
                 emit(["type": "permissions", "id": id, "accessibility": accessibility, "screen": screen, "calendar": calendar, "reminders": reminders])
             case "usage": emit(["type": "usage", "id": id].merging(await call("GET", Services.keys.appending(path: "v1/usage"), nil)) { $1 })
+            case "redeem":
+                guard Services.pairTest != nil else { return emit(["type": "redeem", "id": id, "ok": false, "error": "pair_test_only"]) }
+                do {
+                    let redeemed = try await Account.redeem(command["code"] as? String ?? "")
+                    emit(["type": "redeem", "id": id, "ok": true, "result": "\(redeemed)"])
+                } catch {
+                    emit(["type": "redeem", "id": id, "ok": false, "error": "\(error)"])
+                }
             case "quit":
                 brain.stop()
                 exit(0)
