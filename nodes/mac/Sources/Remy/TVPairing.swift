@@ -54,6 +54,13 @@ final class TVPairing {
     typealias PairGoogle = @Sendable (_ tv: TVFound, _ code: @escaping @Sendable () async -> String?) async throws -> Void
     typealias PairPrompt = @Sendable (_ tv: TVFound, _ prompted: @escaping @Sendable () -> Void) async throws -> Void
 
+    struct ScanClock: Sendable {
+        var now: @Sendable () -> ContinuousClock.Instant = { .now }
+        var sleepUntil: @Sendable (ContinuousClock.Instant) async throws -> Void = {
+            try await ContinuousClock().sleep(until: $0)
+        }
+    }
+
     @ObservationIgnored private let find: Find
     @ObservationIgnored private let probe: Probe
     @ObservationIgnored private let pair: Pair
@@ -66,7 +73,11 @@ final class TVPairing {
     @ObservationIgnored private let isLG: @Sendable (String) async -> Bool
     @ObservationIgnored private let isSamsung: @Sendable (String) async -> Bool
     @ObservationIgnored private let every: Duration
+    @ObservationIgnored private let scanTimeout: Duration
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private let scanClock: ScanClock
+    @ObservationIgnored private var scanDeadline: ContinuousClock.Instant?
+    @ObservationIgnored private var scanTimer: Task<Void, Never>?
     @ObservationIgnored private var waitingCode: CheckedContinuation<String?, Never>?
     /// Bumped whenever a scan or pairing starts or stops, so a callback from one he left changes nothing.
     @ObservationIgnored private var attempt = 0
@@ -82,7 +93,8 @@ final class TVPairing {
          isGoogleTV: @escaping @Sendable (String) async -> Bool = { await GoogleTV.answers($0) },
          isLG: @escaping @Sendable (String) async -> Bool = { await LGWebOS.answers($0) },
          isSamsung: @escaping @Sendable (String) async -> Bool = { await SamsungTV.identify($0) != nil },
-         every: Duration = .seconds(2)) {
+         every: Duration = .seconds(2),
+         scanTimeout: Duration = .seconds(12), scanClock: ScanClock = ScanClock()) {
         (self.find, self.probe, self.pair, self.pairRoku, self.isRoku, self.every) = (find, probe, pair, pairRoku, isRoku, every)
         self.pairGoogle = pairGoogle
         self.isGoogleTV = isGoogleTV
@@ -90,32 +102,54 @@ final class TVPairing {
         self.isLG = isLG
         self.pairSamsung = pairSamsung
         self.isSamsung = isSamsung
+        self.scanTimeout = scanTimeout
+        self.scanClock = scanClock
     }
 
     /// Looks for TVs, and pairs with the only one.
     func start() {
         cancel()
-        state = .searching([])
         let mine = attempt
-        task = Task { [weak self, find] in
-            let all = await find { tv in
-                Task { @MainActor [weak self] in
-                    guard let self, self.attempt == mine, case .searching(let list) = self.state else { return }
-                    if let previous = list.first(where: { $0.host == tv.host }), previous.brand == .googleTV { return }
-                    self.state = .searching(list.filter { $0.host != tv.host } + [tv])
-                }
+        let deadline = scanClock.now() + scanTimeout
+        scanDeadline = deadline
+        state = .searching([])
+        guard attempt == mine else { return }
+        let onFound: @Sendable (TVFound) -> Void = { [weak self] tv in
+            Task { @MainActor [weak self] in
+                guard let self, self.acceptsScan(mine), case .searching(let list) = self.state else { return }
+                if let previous = list.first(where: { $0.host == tv.host }), previous.brand == .googleTV { return }
+                self.state = .searching(list.filter { $0.host != tv.host } + [tv])
             }
-            guard let self, !Task.isCancelled else { return }
-            guard !all.isEmpty else {
-                self.state = .notFound
+        }
+        scanTimer = Task { [weak self, scanClock] in
+            guard (try? await scanClock.sleepUntil(deadline)) != nil else { return }
+            _ = self?.acceptsScan(mine)
+        }
+        task = Task { [weak self, find] in
+            let all = await find(onFound)
+            guard let self, !Task.isCancelled, self.acceptsScan(mine) else { return }
+            if all.count == 1 {
+                self.run(all[0], completingScan: true)
                 return
             }
-            self.state = .found(all)
-            if all.count == 1 { self.run(all[0]) }
+            self.stop()
+            self.state = all.isEmpty ? .notFound : .found(all)
         }
     }
 
-    func pick(_ tv: TVFound) { run(tv) }
+    private func acceptsScan(_ mine: Int) -> Bool {
+        guard self.attempt == mine, let deadline = scanDeadline else { return false }
+        guard scanClock.now() >= deadline else { return true }
+        let found = listed
+        stop()
+        state = found.isEmpty ? .notFound : .found(found)
+        return false
+    }
+
+    func pick(_ tv: TVFound) {
+        if scanDeadline != nil, !acceptsScan(attempt) { return }
+        run(tv)
+    }
 
     /// A TV he typed the address of, for one that didn't show up.
     func pick(address: String) {
@@ -160,6 +194,9 @@ final class TVPairing {
     private func stop() {
         task?.cancel()
         task = nil
+        scanTimer?.cancel()
+        scanTimer = nil
+        scanDeadline = nil
         attempt += 1
         waitingCode?.resume(returning: nil)
         waitingCode = nil
@@ -175,13 +212,17 @@ final class TVPairing {
         }
     }
 
-    private func run(_ tv: TVFound) {
+    private func run(_ tv: TVFound, completingScan: Bool = false) {
         stop()
+        let mine = attempt
+        if completingScan {
+            state = .found([tv])
+            guard attempt == mine else { return }
+        }
         if tv.brand == .roku { return runRoku(tv) }
         if tv.brand == .googleTV { return runGoogle(tv) }
         if tv.brand == .lg { return runPrompt(tv, using: pairLG) }
         if tv.brand == .samsung { return runPrompt(tv, using: pairSamsung) }
-        let mine = attempt
         task = Task { [weak self, probe, pair, every] in
             let giveUp = ContinuousClock.now + .seconds(900)
             while !Task.isCancelled {
