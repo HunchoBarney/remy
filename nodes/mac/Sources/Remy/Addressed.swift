@@ -80,13 +80,117 @@ enum Addressed {
 
 }
 
+/// When a request heard through Live is finished (KAR-449). Live delegates on its own guess that the person stopped,
+/// which a natural pause in dictation or a correction can fool. A short command keeps today's timing while the
+/// microphone feeding Live is quiet; one that still hears sound gives its words `transcriptLag` to arrive. Dictation, or a
+/// request whose words kept coming after its delegation, waits for that microphone to stay quiet through a natural pause.
+enum EndOfSpeech {
+    /// A request of this many words, or this much speech, is dictation: it waits out a natural pause.
+    static let dictationWords = 8
+    static let dictationSpanMs = 3000
+    /// This much quiet on the microphone ends dictation.
+    static let dictationPause: Duration = .seconds(2)
+    /// This much quiet ends a short request that kept going after its delegation.
+    static let commandPause: Duration = .milliseconds(600)
+    /// A transcript fragment can trail the words it holds by this much.
+    static let transcriptLag: Duration = .milliseconds(600)
+    /// Words Live hasn't delegated (a TV, someone else, more of the request) hold a request at most this long past its
+    /// own last word, waiting for Live to delegate them: a short command, then dictation.
+    static let commandHold: Duration = .milliseconds(1500)
+    static let dictationHold: Duration = .seconds(8)
+    /// No request waits longer than this after its delegation was due.
+    static let longest: Duration = .seconds(30)
+    static let recheck: Duration = .milliseconds(100)
+}
+
 struct VoiceRequest {
     let id: String
     let offsetMs: Int
     var fragments: [LiveTranscriptDelta]
     let spokenThrough: [Int]
     let readyAt: ContinuousClock.Instant
-    var split: (request: String, aside: String) { Addressed.split(fragments, offsetMs: offsetMs, liveSpoke: spokenThrough) }
+    /// A later delegation Live made while this request still waited (KAR-449), with its words so far.
+    struct Continued {
+        let id: String
+        let offsetMs: Int
+        let liveSpoke: [Int]
+        var fragments: [LiveTranscriptDelta]
+    }
+    /// Later delegations taken in while it waited: the person may have gone on after a pause. Only Live's own delegation
+    /// adds words; speech it didn't delegate stays room speech for the next aside. Each is judged with all its words
+    /// when the request is sent (`resolved`), since a delegation can arrive before its transcript.
+    var continued: [Continued] = []
+    /// When the newest of its own words arrived after the delegation.
+    var heardAt: ContinuousClock.Instant?
+    /// When words after the delegation that aren't its own (yet) last arrived: Live may still delegate them to it.
+    var tailAt: ContinuousClock.Instant?
+    /// Live delegated a request of its own after this one: this one is over.
+    var superseded = false
+    /// Every fragment the request's words came from, continuation included.
+    var heard: [LiveTranscriptDelta] { fragments + continuation }
+    /// The words of the later delegations that go on from it.
+    var continuation: [LiveTranscriptDelta] { resolved.joined }
+
+    /// The later delegations' words that go on from this request (`continues`), in order, and the rest as requests of
+    /// their own, sent after it: a new utterance, a pause past dictation's, Live speaking first, or "Hey Remy".
+    var resolved: (joined: [LiveTranscriptDelta], apart: [VoiceRequest]) {
+        var joined: [LiveTranscriptDelta] = []
+        var apart: [VoiceRequest] = []
+        for part in continued {
+            let words = part.fragments.sorted { $0.startMs < $1.startMs }
+            if apart.isEmpty, Self.continues(words, after: fragments + joined, offsetMs: part.offsetMs, liveSpoke: part.liveSpoke) {
+                joined += words
+            } else {
+                apart.append(VoiceRequest(id: part.id, offsetMs: part.offsetMs, fragments: words, spokenThrough: part.liveSpoke, readyAt: readyAt))
+            }
+        }
+        return (joined, apart)
+    }
+
+    var split: (request: String, aside: String) {
+        let said = Addressed.split(fragments, offsetMs: offsetMs, liveSpoke: spokenThrough)
+        guard !continuation.isEmpty else { return said }
+        return ((said.request + continuation.map(\.text).joined()).trimmingCharacters(in: .whitespacesAndNewlines), said.aside)
+    }
+
+    /// Long enough to be dictation, whose natural pauses are longer than a command's.
+    var isDictation: Bool {
+        let said = Addressed.request(fragments, offsetMs: offsetMs, liveSpoke: spokenThrough)
+        let words = (said.request + continuation.map(\.text).joined()).split(whereSeparator: \.isWhitespace).count
+        let end = (fragments.filter { Addressed.belongs($0, to: offsetMs) } + continuation).map(\.endMs).max()
+        guard words < EndOfSpeech.dictationWords, let start = said.startMs, let end else { return words >= EndOfSpeech.dictationWords }
+        return end - start >= EndOfSpeech.dictationSpanMs
+    }
+
+    /// Whether a later delegation's words go on from the words before them: said within a natural pause of the last,
+    /// with nothing of Live's in between and nothing the split would cut off as a new utterance. No words yet: nothing
+    /// to join or to send.
+    static func continues(_ words: [LiveTranscriptDelta], after earlier: [LiveTranscriptDelta], offsetMs later: Int, liveSpoke: [Int]) -> Bool {
+        guard let first = words.map(\.startMs).min() else { return true }
+        let said = Addressed.request(words, offsetMs: later, liveSpoke: liveSpoke)
+        let raw = words.filter { Addressed.belongs($0, to: later) }.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard said.aside.isEmpty, said.request == raw, let last = earlier.map(\.endMs).max(),
+              !liveSpoke.contains(where: { last < $0 && $0 <= first }) else { return false }
+        return first - last <= Int(EndOfSpeech.dictationPause / .milliseconds(1))
+    }
+
+    /// Whether the person finished. `quiet`: how long the microphone feeding Live has heard no speech; nil when unknown.
+    func finished(at now: ContinuousClock.Instant, quiet: Duration?) -> Bool {
+        guard now >= readyAt else { return false }
+        if superseded { return true }
+        let quiet = quiet ?? .seconds(3600)
+        let dictation = isDictation
+        if !dictation && continued.isEmpty && tailAt == nil {
+            return quiet >= EndOfSpeech.commandPause || now - readyAt >= EndOfSpeech.transcriptLag
+        }
+        let own = max(heardAt ?? readyAt, readyAt)
+        if now - own >= (dictation ? EndOfSpeech.dictationHold : EndOfSpeech.commandHold) || now - readyAt >= EndOfSpeech.longest { return true }
+        let pause = dictation ? EndOfSpeech.dictationPause : EndOfSpeech.commandPause
+        let latest = [heardAt, tailAt].compactMap { $0 }.max()
+        let caughtUp = latest.map { now - $0 >= EndOfSpeech.transcriptLag } ?? true
+        let noWords = now - (latest ?? readyAt) >= pause + EndOfSpeech.transcriptLag
+        return (quiet >= pause && caughtUp) || noWords
+    }
 
     /// The questions open both when the fragment holding the settled request's first word arrived (`openWhenHeard`, keyed
     /// by each fragment's start) and when Live delegated it (`delegated`); none when that fragment's arrival wasn't seen.
@@ -108,17 +212,53 @@ final class VoiceRequestQueue {
     private var admitted: Set<String> = []
     private var closedThrough: Int?
 
+    /// A request is still waiting for the person to finish.
+    var waiting: Bool { !pending.isEmpty }
+
     @discardableResult
     func append(_ request: VoiceRequest) -> Bool {
         guard admitted.insert(request.id).inserted else { return false }
+        for index in pending.indices { pending[index].superseded = true }
         pending.append(request)
         return true
     }
 
-    func consume(_ delta: LiveTranscriptDelta) -> Bool {
+    /// A transcript fragment: its request's (true), or (false) not yet anyone's, which stays room speech until Live
+    /// delegates it. Words after a waiting request's delegation keep that request waiting a little for that delegation.
+    func consume(_ delta: LiveTranscriptDelta, at now: ContinuousClock.Instant = .now) -> Bool {
         if let closedThrough, Addressed.belongs(delta, to: closedThrough) { return true }
-        guard let index = pending.firstIndex(where: { Addressed.belongs(delta, to: $0.offsetMs) }) else { return false }
-        if !cancelled.contains(pending[index].id) { pending[index].fragments.append(delta) }
+        if let index = pending.firstIndex(where: { Addressed.belongs(delta, to: $0.offsetMs) }) {
+            if !cancelled.contains(pending[index].id) {
+                pending[index].fragments.append(delta)
+                pending[index].heardAt = now
+            }
+            return true
+        }
+        if let index = pending.firstIndex(where: { $0.continued.contains { Addressed.belongs(delta, to: $0.offsetMs) } }) {
+            if !cancelled.contains(pending[index].id), let part = pending[index].continued.firstIndex(where: { Addressed.belongs(delta, to: $0.offsetMs) }) {
+                pending[index].continued[part].fragments.append(delta)
+                pending[index].heardAt = now
+            }
+            return true
+        }
+        if let index = pending.lastIndex(where: { !cancelled.contains($0.id) && !$0.superseded }) { pending[index].tailAt = now }
+        return false
+    }
+
+    /// Live delegated again while a request still waited for the person to finish: taken in unless the words it has
+    /// already fail `VoiceRequest.continues`. It joins the request when sent if all its words go on from it, and is
+    /// sent as its own request right after it otherwise.
+    func absorb(_ id: String, offsetMs: Int, fragments: [LiveTranscriptDelta], liveSpoke: [Int] = [],
+                at now: ContinuousClock.Instant = .now) -> Bool {
+        guard !admitted.contains(id), let index = pending.lastIndex(where: { !cancelled.contains($0.id) && !$0.superseded }) else { return false }
+        let offset = pending[index].offsetMs
+        let late = fragments.filter { Addressed.belongs($0, to: offset) }
+        let more = fragments.filter { !Addressed.belongs($0, to: offset) }
+        guard VoiceRequest.continues(more, after: pending[index].heard, offsetMs: offsetMs, liveSpoke: liveSpoke) else { return false }
+        admitted.insert(id)
+        pending[index].fragments = (pending[index].fragments + late).sorted { $0.startMs < $1.startMs }
+        pending[index].continued.append(.init(id: id, offsetMs: offsetMs, liveSpoke: liveSpoke, fragments: more))
+        pending[index].heardAt = now
         return true
     }
 
@@ -135,12 +275,23 @@ final class VoiceRequestQueue {
         closedThrough = nil
     }
 
-    func dispatch(_ id: String, at now: ContinuousClock.Instant, _ send: (VoiceRequest, String, String) -> Void) {
-        guard let index = pending.firstIndex(where: { $0.id == id }), now >= pending[index].readyAt else { return }
-        let request = pending.remove(at: index)
-        closedThrough = max(closedThrough ?? request.offsetMs, request.offsetMs)
-        if cancelled.remove(id) == nil, let split = request.finalized(at: now) {
-            send(request, split.request, split.aside)
+    /// Sends request `id` once the person finished (`VoiceRequest.finished`). Returns when to ask again while it waits.
+    @discardableResult
+    func dispatch(_ id: String, at now: ContinuousClock.Instant, quiet: Duration? = nil,
+                  _ send: (VoiceRequest, String, String) -> Void) -> ContinuousClock.Instant? {
+        guard let index = pending.firstIndex(where: { $0.id == id }) else { return nil }
+        let stopped = cancelled.contains(id)
+        guard (stopped && now >= pending[index].readyAt) || pending[index].finished(at: now, quiet: quiet) else {
+            return max(now + EndOfSpeech.recheck, pending[index].readyAt)
         }
+        let request = pending.remove(at: index)
+        closedThrough = max(closedThrough ?? request.offsetMs, request.continued.map(\.offsetMs).max() ?? request.offsetMs)
+        if cancelled.remove(id) == nil {
+            for each in [request] + request.resolved.apart {
+                let split = each.split
+                send(each, split.request, split.aside)
+            }
+        }
+        return nil
     }
 }

@@ -16,6 +16,8 @@ enum LaneCommand: Equatable {
     case system(String)
     case desktop(String)
     case open(String)
+    /// One of Remy's own views (home, settings, chat, activity), shown natively and verified visible (KAR-424).
+    case remyView(String)
     case window(action: String, app: String)
     case restoreMinimized
     case timer(seconds: Int)
@@ -32,6 +34,7 @@ enum LaneCommand: Equatable {
         case .system: "system"
         case .desktop: "desktop"
         case .open: "open_app"
+        case .remyView: "remy_view"
         case .window: "window"
         case .restoreMinimized: "restore_window"
         case .timer: "timer"
@@ -39,7 +42,7 @@ enum LaneCommand: Equatable {
     }
 
     /// The words these commands open with, for the Mac's transcriber.
-    static let openers = openVerbs + windowVerbs.map(\.0) + ["scroll", "set a timer", "pause", "play", "skip", "volume", "mute", "desktop"]
+    static let openers = openVerbs + windowVerbs.map(\.0) + ["show", "scroll", "set a timer", "pause", "play", "skip", "volume", "mute", "desktop"]
 
     /// Every whole phrase that is one command, and those that are one only while a scroll runs.
     private static let phrases: [String: LaneCommand] = table([
@@ -86,11 +89,16 @@ enum LaneCommand: Equatable {
     static let appVerbs = (openVerbs + windowVerbs.map(\.0)).sorted { $0.count > $1.count }
 
     /// How each command can begin, "*" for any word and "#" for a number.
-    private static let beginnings: [[String]] = (Array(phrases.keys) + Array(whileScrolling.keys)
-        + openVerbs.map { $0 + " *" } + windowVerbs.map { $0.0 + " *" }
-        + ["make *", "set *", "start *", "timer for", "a #", "an hour", "# second", "# seconds", "# minute", "# minutes", "# hour", "# hours",
-           "desktop *", "go desktop", "switch desktop"])
-        .map { $0.split(separator: " ").map(String.init) }
+    private static let beginnings: [[String]] = {
+        let groups: [[String]] = [
+            Array(phrases.keys), Array(whileScrolling.keys),
+            openVerbs.map { $0 + " *" }, windowVerbs.map { $0.0 + " *" },
+            remySections.map { "show " + $0 }, ["show remy", "show remy's", "show your"],
+            ["make *", "set *", "start *", "timer for", "a #", "an hour", "# second", "# seconds", "# minute", "# minutes", "# hour", "# hours",
+             "desktop *", "go desktop", "switch desktop"],
+        ]
+        return groups.joined().map { $0.split(separator: " ").map(String.init) }
+    }()
 
     /// Words at the start of a request that aren't the command yet: "can you", "hey".
     private static let leadIns: Set<String> = ["hey", "remy", "please", "can", "could", "you", "now", "just", "okay", "ok",
@@ -183,10 +191,37 @@ enum LaneCommand: Equatable {
         return count * unit
     }
 
+    /// The Remy view a phrase asks for: "show Home", "show me Remy's Settings", "open Remy", "open my Home", "bring up
+    /// the Chat in Remy", or "open Settings". A bare view name counts only after show, or after open for anything but
+    /// Home, which stays Apple's Home app, as in the brain (remyViewRequest).
+    private static func remyView(_ phrase: String) -> String? {
+        guard let verb = (["show me", "show"] + openVerbs).first(where: { phrase.hasPrefix($0 + " ") }) else { return nil }
+        var name = phrase.dropFirst(verb.count + 1).split(separator: " ").map(String.init)
+        var explicit = false
+        if name.count >= 2, ["in", "of", "for"].contains(name[name.count - 2]), ["remy", "remy's"].contains(name[name.count - 1]) {
+            name.removeLast(2)
+            explicit = true
+        }
+        if name.first == "the" { name.removeFirst() }
+        let possessive = name.first == "my" || name.first == "your"
+        if possessive { name.removeFirst() }
+        if !explicit, let first = name.first, ["remy", "remy's"].contains(first) {
+            name.removeFirst()
+            explicit = true
+        }
+        if let last = name.last, ["view", "tab", "window", "page", "app"].contains(last) { name.removeLast() }
+        if explicit, name.isEmpty { return "home" }
+        guard name.count == 1, remySections.contains(name[0]) else { return nil }
+        let view = name[0]
+        if explicit || possessive || verb.hasPrefix("show") { return view }
+        return ["open", "open up"].contains(verb) && view != "home" && phrase == verb + " " + view ? view : nil
+    }
+
     /// "open Messages", "switch to Safari", "go back to Capy", "minimize
     /// Spotify", "hide Mail", "close Safari", "make Safari full screen".
     private static func appCommand(_ parts: [String], app: (String) -> String?) -> LaneCommand? {
         let phrase = parts.joined(separator: " ")
+        if let view = remyView(phrase) { return .remyView(view) }
         func named(_ said: Substring, remyViews: Bool = false) -> String? {
             var name = said.split(separator: " ").map(String.init)
             let possessive = name.first == "my" || name.first == "your"

@@ -1,8 +1,9 @@
 import { AnimatePresence, motion } from "motion/react"
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import { ArrowRight, Check } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { Composer } from "@/components/composer"
@@ -18,15 +19,16 @@ import type { ActivityItem, AgendaItem, CalEvent, Task } from "@/bridge/types"
 import { clock as timeOf, dayLabel } from "@/lib/format"
 import { clock as currentTime, daypart } from "@/lib/clock"
 import { timelineEvents } from "@/lib/calendar-adapt"
+import { dayColumns } from "@/lib/day-columns"
+import { openDetail } from "@/lib/detail"
 import { agentColors, spring, useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import type { View } from "@/shell"
 
 export function useUndo() {
   const client = useClient()
-  return (item: ActivityItem) => {
-    client.send({ type: "undo", activity: item.id }, `undo-${item.id}`)
-    toast(`Undid “${item.text}”`, { description: item.app })
+  return async (item: ActivityItem) => {
+    if (await client.undo(item.id)) toast(`Undid “${item.text}”`, { description: item.app })
   }
 }
 
@@ -116,12 +118,12 @@ function useDay() {
 
 function Working({ live }: { live: ReturnType<typeof useDay>["live"] }) {
   const client = useClient()
-  const { runs } = useRemyState()
+  const { runs, writing } = useRemyState()
   if (!live.length) return null
   const running = live.filter((r) => r.state !== "done")
   const dense = running.length > 3
   return (
-    <Section title="Working on" action={running.length > 1 ? <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => client.send({ type: "stop" }, "stop-all")}>Stop all</Button> : undefined}>
+    <Section title="Working on" action={running.length > 1 ? <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" disabled={writing["stop-all"]} onClick={() => client.stopRun()}>Stop all</Button> : undefined}>
       <div className={cn("px-3", dense ? "space-y-1.5" : "space-y-2")}>
         <AnimatePresence initial={false} mode="popLayout">
           {live.map((run) => (
@@ -137,8 +139,17 @@ function Working({ live }: { live: ReturnType<typeof useDay>["live"] }) {
 
 const HOUR_PX = 44
 
+/** The hours the day timeline spans: 7 AM to 11 PM, widened to the whole hour of any event that starts earlier or ends later. */
+export function timelineHours(timed: Pick<CalEvent, "start" | "end">[], dayStart: number) {
+  const hour = (ms: number) => Math.min(24, Math.max(0, (ms - dayStart) / 3_600_000))
+  return {
+    first: Math.min(7, ...timed.map((e) => Math.floor(hour(e.start)))),
+    last: Math.max(23, ...timed.map((e) => Math.ceil(hour(e.end)))),
+  }
+}
+
 /** Today's hours: today's hours with each event placed at its time and a line at now. */
-function DayTimeline() {
+export function DayTimeline() {
   const { calendar, agenda, loaded } = useRemyState()
   const scroller = useRef<HTMLDivElement>(null)
   const now = currentTime()
@@ -149,21 +160,11 @@ function DayTimeline() {
   const events = timelineEvents(calendar, agenda, start.getTime(), end)
   const allDay = events.filter((e) => e.all_day)
   const timed = events.filter((e) => !e.all_day).sort((a, b) => a.start - b.start)
-  const first = 7, last = 23
+  const { first, last } = timelineHours(timed, start.getTime())
   const y = (ms: number) => ((ms - start.getTime()) / 3_600_000 - first) * HOUR_PX
-  const placed: { e: CalEvent; lane: number; width: number }[] = []
-  for (let i = 0; i < timed.length;) {
-    const cluster = [timed[i]]
-    let clusterEnd = timed[i].end
-    for (i++; i < timed.length && timed[i].start < clusterEnd; i++) { cluster.push(timed[i]); clusterEnd = Math.max(clusterEnd, timed[i].end) }
-    const lanes: number[] = []
-    const inCluster = cluster.map((e) => {
-      let lane = lanes.findIndex((endAt) => endAt <= e.start)
-      if (lane === -1) { lane = lanes.length; lanes.push(e.end) } else lanes[lane] = e.end
-      return { e, lane }
-    })
-    for (const p of inCluster) placed.push({ ...p, width: lanes.length })
-  }
+  const blocks = dayColumns(timed)
+  const [more, setMore] = useState<string | null>(null)
+  const col = (column: number, columns: number) => ({ left: `calc(44px + (100% - 48px) * ${column / columns})`, width: `calc((100% - 48px) / ${columns} - 2px)` })
   useEffect(() => {
     const el = scroller.current
     if (el) el.scrollTop = Math.max(0, y(now) - 2 * HOUR_PX)
@@ -172,9 +173,9 @@ function DayTimeline() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {allDay.length > 0 && (
-        <div className="mb-2 space-y-1 pl-11">
+        <div className="mb-2 max-h-[88px] shrink-0 space-y-1 overflow-y-auto pl-11" aria-label="All day">
           {allDay.map((e) => (
-            <PressRow key={e.id} label={e.title} detail={{ kind: "event", id: e.id }} className="px-2 py-1 text-small font-medium" style={{ background: `color-mix(in oklab, ${colors.get(e.calendar) ?? "#507EEC"} 14%, transparent)` }}>{e.title}</PressRow>
+            <PressRow key={e.id} label={e.title} detail={{ kind: "event", id: e.id }} className="px-2 py-1 text-small font-medium" style={{ background: `color-mix(in oklab, ${colors.get(e.calendar) ?? "#507EEC"} 14%, transparent)` }}><span className="min-w-0 flex-1 truncate" title={e.title}>{e.title}</span></PressRow>
           ))}
         </div>
       )}
@@ -187,7 +188,29 @@ function DayTimeline() {
             </div>
           ))}
           {!loaded.node && <Skeleton className="absolute right-1 left-11 h-16 rounded-row" style={{ top: y(now) }} />}
-          {placed.map(({ e, lane, width }) => {
+          {blocks.map((block) => {
+            if (block.kind === "more") {
+              const top = Math.max(0, y(block.start))
+              return (
+                <Popover key={block.id} open={more === block.id} onOpenChange={(open) => setMore(open ? block.id : null)}>
+                  <PopoverTrigger asChild>
+                    <button aria-label={`${block.events.length} more meetings`} className="absolute grid place-items-center rounded-[6px] border border-dashed bg-background/80 text-small font-medium text-muted-foreground tabular outline-none transition-colors duration-150 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50" style={{ top, height: Math.max(22, y(block.end) - top - 2), ...col(block.column, block.columns) }}>
+                      +{block.events.length}
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent align="start" side="right" aria-label="More meetings" className="max-h-(--radix-popover-content-available-height) w-64 gap-0 overflow-y-auto p-1.5 motion-reduce:animate-none">
+                    {block.events.map((e) => (
+                      <PressRow key={e.id} label={`${e.title} at ${timeOf(e.start)}`} onPress={() => { setMore(null); openDetail({ kind: "event", id: e.id }) }} className="items-center gap-2 px-2 py-1.5">
+                        <span className="size-2 shrink-0 rounded-full" style={{ background: colors.get(e.calendar) ?? "#507EEC" }} />
+                        <span className="min-w-0 flex-1 truncate text-small" title={e.title}>{e.title}</span>
+                        <span className="shrink-0 text-meta text-muted-foreground tabular">{timeOf(e.start)}</span>
+                      </PressRow>
+                    ))}
+                  </PopoverContent>
+                </Popover>
+              )
+            }
+            const { e } = block
             const color = colors.get(e.calendar) ?? "#507EEC"
             const top = Math.max(0, y(e.start))
             const height = Math.max(22, y(e.end) - top - 2)
@@ -198,9 +221,9 @@ function DayTimeline() {
                 label={`${e.title} at ${timeOf(e.start)}`}
                 detail={{ kind: "event", id: e.id }}
                 className={cn("absolute flex-col gap-0 overflow-hidden border-l-[3px] px-2 py-1 hover:brightness-[0.98]", past && "opacity-55")}
-                style={{ top, height, left: `calc(44px + (100% - 48px) * ${lane / width})`, width: `calc((100% - 48px) / ${width} - 2px)`, background: `color-mix(in oklab, ${color} 13%, var(--background))`, borderLeftColor: color, borderRadius: 6 }}
+                style={{ top, height, ...col(block.column, block.columns), background: `color-mix(in oklab, ${color} 13%, var(--background))`, borderLeftColor: color, borderRadius: 6 }}
               >
-                <span className="w-full truncate text-small font-medium">{e.title}</span>
+                <span className="w-full truncate text-small font-medium" title={e.title}>{e.title}</span>
                 {height > 34 && <span className="w-full truncate text-meta text-muted-foreground tabular">{timeOf(e.start)}{e.place ? ` · ${e.place}` : ""}</span>}
               </PressRow>
             )

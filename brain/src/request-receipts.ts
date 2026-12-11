@@ -1,6 +1,8 @@
 import type { Sql } from "./memory.ts";
 
 export const REQUEST_RECEIPTS_CAPABILITY = "request.receipts.v1";
+/** A Mac whose receipt profile was chosen before it connected: it sends nothing plain, so a socket that offers this but isn't under receipts takes no fresh request. */
+export const REQUEST_RECEIPTS_REQUIRED_CAPABILITY = "request.receipts.required.v1";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const RETAIN = 24 * 60 * 60_000;

@@ -66,7 +66,7 @@ export interface RemyState {
   features: string[]
   errors: Record<string, string>
   writing: Record<string, boolean>
-  composerDraft: string
+  readonly composerDraft: string
   replyEdits: Record<string, string>
   /** When each target's latest write was answered with ok. */
   sent: Record<string, number>
@@ -350,6 +350,7 @@ export class RemyClient {
           this.billingPending.delete(id)
           this.feedDetailPreviews.delete(id)
           if (!this.pending.delete(id)) return
+          this.release(target)
           if (target === "open") return
           if (target.startsWith("task-complete-")) return void toast.error("Couldn't confirm the task change.")
           this.fail(target, "Remy didn't answer. Try again in a moment.")
@@ -380,16 +381,23 @@ export class RemyClient {
     this.send({ type: "request", text, via: "typed" }, "composer")
   }
 
+  private composerDraftRevision = Symbol()
+
+  beginComposerDraftEdit() {
+    this.composerDraftRevision = Symbol()
+  }
+
   setComposerDraft(composerDraft: string) {
+    this.beginComposerDraftEdit()
     this.set({ composerDraft })
   }
 
-  async submitDraft(value = this.state.composerDraft) {
-    const text = value.trim()
+  async submitDraft(prompt?: string) {
+    const revision = prompt === undefined ? this.composerDraftRevision : undefined
+    const text = (prompt ?? this.state.composerDraft).trim()
     if (!text) return
-    const fromDraft = value === this.state.composerDraft
     const result = await this.write({ type: "request", text, via: "typed", receipt: true }, "composer-request", "ok")
-    if (result && fromDraft && this.state.composerDraft === value) this.setComposerDraft("")
+    if (result && revision === this.composerDraftRevision) this.setComposerDraft("")
   }
 
   /** Searches memory on the brain, which ranks by meaning; an empty query ends the search. */
@@ -403,6 +411,36 @@ export class RemyClient {
     const id = "memory-search-" + nextId()
     this.search = { id, query: q }
     this.send({ type: "memory.list", id, query: q }, "memory-search")
+  }
+
+  /** Sends an action at most once until it's answered, marking its target as writing meanwhile. */
+  private once(message: Write, target: string) {
+    if (this.state.writing[target]) return
+    this.set({ writing: { ...this.state.writing, [target]: true } })
+    this.send(message, target)
+  }
+
+  private release(target: string | undefined) {
+    if (target && this.state.writing[target]) this.set({ writing: { ...this.state.writing, [target]: false } })
+  }
+
+  /** A yes card's answer goes out once; the card is the message id, so the brain's confirm.cleared answers it. */
+  answerConfirm(confirm: string, yes: boolean) {
+    this.once({ type: "confirm.answer", id: confirm, yes }, `confirm-${confirm}`)
+  }
+
+  /** Resolves with the Mac's ok, or nothing when the stop failed or one is already in flight. */
+  stopRun(run?: string) {
+    return this.write(run ? { type: "stop", run } : { type: "stop" }, run ? `run-${run}` : "stop-all", "ok")
+  }
+
+  /** Resolves with the ok once the undo is confirmed; a refusal lands on the row as its error. */
+  undo(activity: string) {
+    return this.write({ type: "undo", activity }, `undo-${activity}`, "ok")
+  }
+
+  actOnSuggestion(suggestion: string, action: "accept" | "dismiss" | "snooze" | "never", extra: { until?: number; draft?: string } = {}) {
+    this.once({ type: "suggestion.act", suggestion, action, ...extra }, `suggestion-${suggestion}`)
   }
 
   completeTask(task: string, done: boolean) {
@@ -477,7 +515,10 @@ export class RemyClient {
   }
 
   private receive(message: Inbound) {
+    const id = "id" in message ? message.id : undefined
+    const target = id ? this.pending.get(id) : undefined
     this.apply(message)
+    if (id && !this.pending.has(id)) this.release(target)
     if ("id" in message && message.id) this.writes.get(message.id)?.(message)
   }
 
@@ -563,6 +604,7 @@ export class RemyClient {
         return this.set({ confirms: [...s.confirms.filter((c) => c.id !== confirm.id), confirm] })
       }
       case "confirm.cleared":
+        this.pending.delete(message.id)
         return this.set({ confirms: s.confirms.filter((c) => c.id !== message.id) })
       case "run": {
         const { type: _type, ...source } = message

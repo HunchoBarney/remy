@@ -38,7 +38,7 @@ enum SystemControls {
         UserDefaults.standard.removeObject(forKey: wifiRestoreKey)
     }
 
-    static func run(_ args: [String: JSONValue], confirm: (String) -> NodeResult?) -> NodeResult {
+    static func run(_ args: [String: JSONValue], confirm: (String) -> NodeResult?) async -> NodeResult {
         let level = args["level"]?.double
         switch (args["action"]?.string ?? "").lowercased() {
         case "volume":
@@ -49,6 +49,7 @@ enum SystemControls {
         case "mute", "unmute":
             let on = args["action"]?.string?.lowercased() == "mute"
             guard setMuted(on) else { return .failed(on ? "This output can't mute." : "This output can't unmute.") }
+            guard muted() == on else { return .unsure("I asked the Mac to \(on ? "mute" : "unmute"), but its sound still reads as \(on ? "on" : "muted").") }
             return NodeResult(text: on ? "Muted." : "Unmuted, volume \(volume() ?? 0).")
         case "brightness":
             guard let level else { return .failed("Say a brightness from 0 to 100.") }
@@ -74,12 +75,18 @@ enum SystemControls {
         case "lock":
             guard let lock = lockScreen else { return .failed("I can't lock this Mac.") }
             lock()
+            guard await DoneCheck.settles(within: .seconds(2), { screenLocked() }) else {
+                return .unsure("I asked macOS to lock the screen, but it doesn't read as locked, so I can't confirm it did.")
+            }
             return NodeResult(text: "Locked.")
         case "sleep_display":
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
             process.arguments = ["displaysleepnow"]
             do { try process.run() } catch { return .failed("The display didn't sleep.") }
+            guard await DoneCheck.settles(within: .seconds(3), { CGDisplayIsAsleep(CGMainDisplayID()) != 0 }) else {
+                return .unsure("I asked the display to sleep, but it still reads as awake, so I can't confirm it did.")
+            }
             return NodeResult(text: "Display is asleep.")
         case "status", "battery":
             return NodeResult(text: status())
@@ -102,8 +109,20 @@ enum SystemControls {
         var value = Float32(level) / 100
         guard write(device, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, &value) else { return .failed("This output's volume can't be set.") }
         _ = setMuted(false)
-        guard let now = volume() else { return .failed("The volume didn't change.") }
+        guard let now = volume() else { return .unsure("I set the volume to \(level), but couldn't read it back to confirm.") }
+        guard abs(now - level) <= 3 else { return .unsure("I asked for volume \(level), but it reads \(now).") }
         return NodeResult(text: "Volume \(now).")
+    }
+
+    /// Whether the default output is muted; nil when it can't say.
+    static func muted() -> Bool? {
+        guard let device = outputDevice() else { return nil }
+        var value: UInt32 = 0
+        return read(device, kAudioDevicePropertyMute, &value) ? value != 0 : nil
+    }
+
+    private static func screenLocked() -> Bool {
+        (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
     }
 
     private static func setMuted(_ on: Bool) -> Bool {

@@ -289,7 +289,9 @@ function composio() {
     return Response.json({ error: { message: "unexpected " + path } }, { status: 500 });
   }) as unknown as typeof fetch;
   let saved: string | undefined;
-  const apps = new ComposioApps("key", "owner", { get: async () => saved, put: async (id) => { saved = id; } }, send, "https://brain/v1/apps/connected?home=owner&key=k");
+  let worked = ["ca3"];
+  const apps = new ComposioApps("key", "owner", { get: async () => saved, put: async (id) => { saved = id; },
+    worked: { get: async () => worked, put: async (ids) => { worked = ids; } } }, send, "https://brain/v1/apps/connected?home=owner&key=k");
   return { apps, calls };
 }
 
@@ -700,6 +702,40 @@ test("feed.draft ignores marketing ids from an old Home, but still drafts a real
   await say({ type: "feed.draft", id: "no-reply", items: [`gmail:${gmailFixtureKey}:unc`], explicit: true });
   assert.equal(asked.length, 2);
   assert.deepEqual(sent.find((reply) => reply.id === "no-reply").items.map((item: FeedItem) => item.id), [`gmail:${gmailFixtureKey}:m1`]);
+});
+
+test("KAR-323: a bill from an automated sender is never drafted, even when asked to draft all or a model said a reply was expected", async (t) => {
+  const person = { ...(DATA.GMAIL_FETCH_EMAILS as any).messages[0] };
+  const bill = { ...person, messageId: "bill", threadId: "t-bill", sender: "Bay Electric <billing@bayelectric.test>", subject: "Invoice #1043 from Bay Electric",
+    preview: { body: "Invoice for panel upgrade: $1,850.00. Due on receipt." }, payload: { headers: [{ name: "From", value: "Bay Electric <billing@bayelectric.test>" }] } };
+  const fake = mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/tool_router/session")) return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.endsWith("/connected_accounts")) return Response.json({ items: [{ id: "ca", toolkit: { slug: "gmail" }, status: "ACTIVE" }] });
+    if (path.endsWith("/toolkits")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }] });
+    const { arguments: args } = JSON.parse(String(init?.body));
+    return Response.json({ result_type: "completed", data: { messages: String(args.query).startsWith("in:inbox") ? [person, bill] : [] } });
+  });
+  t.after(() => fake.mock.restore());
+  const asked: any[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    asked.push(await request.json());
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: JSON.stringify({ drafts: ["Yes, still on!"] }), annotations: [] }] }] });
+  } };
+  for (const capabilities of [["mail.actions.v1"], []]) {
+    asked.length = 0;
+    const { sql, say, sent } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+    await say({ type: "hello", device: "mac", tools: [], capabilities });
+    sql.exec("INSERT INTO mail_intents (id, at, value) VALUES (?, ?, ?)", `gmail:${gmailFixtureKey}:bill`, NOW - HOUR, JSON.stringify({ reply_expected: true }));
+    await say({ type: "feed.draft", id: "load", items: [] });
+    await say({ type: "feed.draft", id: "all", items: [`gmail:${gmailFixtureKey}:m1`, `gmail:${gmailFixtureKey}:bill`], explicit: true });
+    assert.equal(asked.length, 1, capabilities.join() || "an old Home");
+    assert.deepEqual(JSON.parse(unwrapped(asked[0].input)).map((item: { subject: string }) => item.subject), ["Dinner Friday?"]);
+    const shown = sent.find((reply) => reply.id === "all").items as FeedItem[];
+    assert.equal(shown.find((item) => item.id.endsWith(":bill"))?.draft, undefined);
+    assert.equal(shown.find((item) => item.id.endsWith(":bill"))?.reply_expected ?? false, false);
+  }
 });
 
 test("KAR-381: an opened catch-up costs one model call for 30 minutes and never writes their messages to storage", async (t) => {
@@ -3226,7 +3262,7 @@ test("Home disconnect logs neither client text nor provider errors while reloadi
     const path = new URL(url).pathname;
     if (init?.method === "DELETE") return new Response(null, { status: 204 });
     if (path.endsWith("/connected_accounts")) return Response.json({
-      items: [{ id: "ca_gmail", toolkit: { slug: "gmail" } }],
+      items: [{ id: "ca_gmail", status: "ACTIVE", toolkit: { slug: "gmail" } }],
     });
     assert.equal(path, "/api/v3.1/tool_router/session");
     return Response.json({ error: { message: "sam@example.test has account ca_private" } }, { status: 502 });
@@ -3668,7 +3704,7 @@ test("KAR-432: read flight confirmations enter the scoped mail intake without be
   const { items } = await feed.get(["gmail"], run, undefined, "UTC", true, undefined, gmail);
   assert.deepEqual(items.map(({ id, kind }) => [id.split(":").at(-1), kind]), [["question", "reply"]]);
   assert.deepEqual(feed.newMail(gmail).map(({ id, canReply, account }) => [id.split(":").at(-1), canReply, account]),
-    [["question", true, "fixture"], ["flight", false, "fixture"]]);
+    [["question", false, "fixture"], ["flight", false, "fixture"]]);
 });
 
 test("KAR-432: Gmail reconnect pushes one sourced flight offer to a capable Home", async (t) => {
@@ -5132,4 +5168,27 @@ test("Outlook disconnect drains a pending link request before removing the isola
   assert.deepEqual(fixture.removed, ["ca_fixture"]);
   assert.equal(sent.find((frame) => frame.id === "connect")?.error, "outlook_connect_failed");
   assert.ok(!sent.some((frame) => frame.type === "scan"));
+});
+
+test("KAR-506: a run's reply carries content-free timing marks in order: context, first model answer, first node call", async () => {
+  const KEYS = scriptedModel((said) => /open notes/i.test(said) ? [["list_windows", {}]] : []);
+  const { instance, sent, say, ws } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  const send = ws.send;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "call") queueMicrotask(() => void instance.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ok: true, text: "Notes: one window." })));
+  };
+  await say({ type: "hello", device: "mac", tools: [{ name: "list_windows", description: "List windows", input_schema: { type: "object", properties: { name: { type: "string" } } } }] });
+  await say({ type: "request", id: "timed", text: "Open Notes", via: "voice", final: true });
+  assert.equal(sent.filter((frame) => frame.type === "call").length, 1);
+  const reply = sent.find((frame) => frame.type === "reply" && frame.id === "timed");
+  assert.deepEqual(Object.keys(reply.marks).sort(), ["context_ms", "first_call_ms", "first_model_ms"]);
+  assert.ok(Object.values(reply.marks).every((ms) => Number.isInteger(ms) && (ms as number) >= 0));
+  assert.ok(reply.marks.context_ms <= reply.marks.first_model_ms && reply.marks.first_model_ms <= reply.marks.first_call_ms && reply.marks.first_call_ms <= reply.ms);
+  assert.doesNotMatch(JSON.stringify(reply.marks), /notes/i);
+
+  await say({ type: "request", id: "chat", text: "Thanks", via: "voice", final: true });
+  const plain = sent.find((frame) => frame.type === "reply" && frame.id === "chat");
+  assert.deepEqual(Object.keys(plain.marks).sort(), ["context_ms", "first_model_ms"]);
 });

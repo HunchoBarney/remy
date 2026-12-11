@@ -76,8 +76,15 @@ struct LaneCommandTests {
                 return nil
             }
         }
-        for request in ["Open Remy", "Open Remy Home", "Hey Remy, open Remy Home", "Open Remy’s Settings", "Open my Home", "Open Settings", "Open Chat", "Open Activity"] {
-            #expect(match(request) == nil, "\(request)")
+        for (request, view) in [("Open Remy", "home"), ("Open Remy Home", "home"), ("Hey Remy, open Remy Home", "home"), ("Open Remy’s Settings", "settings"),
+                                ("Open my Home", "home"), ("Open Settings", "settings"), ("Open Chat", "chat"), ("Open Activity", "activity"),
+                                ("Show Home", "home"), ("Show me Home.", "home"), ("Can you show the home page?", "home"), ("Show Remy", "home"),
+                                ("Open the Remy home page", "home"), ("Bring up the Chat in Remy", "chat"), ("Open the Remy app", "home"),
+                                ("Switch to my Settings", "settings"), ("Show me Activity", "activity")] {
+            #expect(match(request) == .remyView(view), "\(request)")
+        }
+        for request in ["Open the settings", "Go to Settings", "Open Remy Branding", "Show me the weather", "Show Messages", "Open Chat in Slack"] {
+            #expect(match(request)?.touchAction != "remy_view", "\(request)")
         }
         #expect(match("Open Home") == .open("Home"))
         #expect(match("Remy, open System Settings") == .open("System Settings"))
@@ -105,5 +112,9 @@ struct LaneCommandTests {
         #expect(!LaneCommand.couldBegin("Go ahead"))
         #expect(!LaneCommand.couldBegin("Down there"))
         #expect(!LaneCommand.couldBegin("I want"))
+        #expect(LaneCommand.couldBegin("Show Home"))
+        #expect(LaneCommand.couldBegin("Show Remy's"))
+        #expect(!LaneCommand.couldBegin("Show me the weather"))
+        #expect(!LaneCommand.couldBegin("Show photos"))
     }
 }

@@ -160,13 +160,32 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         brain.onFrame = { [weak self] png, run in self?.home.frame(png, run: run) }
         brain.onReplyWithoutHistory = { [weak self] id in self?.home.replyWithoutHistory(id: id) }
+        brain.onRequestSent = { [weak self] id in self?.voice.timeSent(id) }
+        brain.onToolTimed = { [weak self] id, started, ended in self?.voice.timeTool(id, started: started, ended: ended) }
+        brain.onBrainMarks = { [weak self] id, marks in self?.voice.timeBrain(id, marks) }
         brain.onReply = { [weak self] id, text, state, _, quiet, brain in
             guard let self, !self.local.contains(id) else { return }
             if !self.paused, !self.home.isTyped(id) { self.voice.reply(to: id, text: text, quiet: quiet, brain: brain) }
             self.home.replied(id: id, text: text, state: state)
             guard !self.paused else { return }
             self.show(state == "confirm" ? .idle : state == "error" ? .error(text) : .done)
-            if state != "confirm" { Task { await self.tools.endRun() } }
+            if state != "confirm" {
+                self.tools.endTypingTurn()
+                Task { await self.tools.endRun() }
+            }
+        }
+        brain.offerClarification = voice.supportsClarification
+        brain.onClarificationPrompt = { [weak self] prompt in
+            guard let self else { return }
+            guard !self.paused, !self.held else { return self.brain.retireClarification(prompt.selection) }
+            self.voice.presentClarification(prompt)
+        }
+        brain.onClarificationRetired = { [weak self] selection in self?.voice.retireClarification(selection) }
+        voice.onClarificationRetired = { [weak self] selection in self?.brain.retireClarification(selection) }
+        voice.onClarificationAnswer = { [weak self] id, selection, answer, quiet in
+            guard let self, !self.paused, !self.held else { return }
+            self.home.requested(id: id, text: answer)
+            self.brain.answerClarification(id: id, selection: selection, text: answer, quiet: quiet)
         }
         voice.onRequest = { [weak self] id, text, aside, trust in self?.request(id: id, text: text, aside: aside, trust: trust) }
         voice.canRestoreMinimizedWindow = { [weak self] in self?.restorableWindow != nil }
@@ -925,9 +944,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .back: result = try await tools.goBack()
             case .sleep: result = NodeResult(text: "Okay, going quiet. Say Hey Remy when you need me.")
             case .media(let key): result = await tools.media(key)
-            case .system(let action): result = SystemControls.run(["action": .string(action)]) { _ in .failed("That needs a yes first, so ask Remy for it.") }
+            case .system(let action): result = await SystemControls.run(["action": .string(action)]) { _ in .failed("That needs a yes first, so ask Remy for it.") }
             case .desktop(let to): result = await Desktops.go(to: to)
             case .open(let name): result = await tools.run("open_app", ["name": .string(name)])
+            case .remyView(let view): result = await tools.run("remy_show_view", ["view": .string(view)])
             case .window(let action, let app):
                 result = await tools.run("window", ["action": .string(action), "app": .string(app)]) { [weak self] target in
                     guard let self, !Task.isCancelled, !self.paused, self.windowLaneGeneration == window.generation else { return }

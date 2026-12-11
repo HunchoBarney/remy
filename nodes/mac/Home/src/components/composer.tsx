@@ -19,6 +19,9 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
   const [open, setOpen] = useState(false)
   const field = useRef<HTMLDivElement>(null)
   const area = useRef<HTMLTextAreaElement>(null)
+  const composing = useRef(false)
+  /** Chat focuses the field on open; only a person's own focus opens the suggestions over the transcript. */
+  const autoFocused = useRef(Boolean(autoFocus))
   const listening = !paused && voice.state === "listening"
 
   useEffect(() => {
@@ -41,7 +44,9 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
   const pick = (run: () => void) => { setOpen(false); run() }
 
   const sending = writing["composer-request"]
-  const send = (value = text) => { if (!paused) void client.submitDraft(value) }
+  const send = (prompt?: string) => {
+    if (!paused) void client.submitDraft(prompt ?? (composing.current ? text : undefined))
+  }
 
   return (
     <Command loop shouldFilter={false} className={cn("h-auto overflow-visible rounded-none bg-transparent text-foreground", className)}>
@@ -64,7 +69,9 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
             value={listening ? voice.partial : text}
             readOnly={listening}
             onChange={(e) => client.setComposerDraft(e.target.value)}
-            onFocus={() => setOpen(true)}
+            onCompositionStart={() => { composing.current = true; client.beginComposerDraftEdit() }}
+            onCompositionEnd={() => { composing.current = false }}
+            onFocus={() => { if (autoFocused.current) autoFocused.current = false; else setOpen(true) }}
             onClick={() => setOpen(true)}
             onKeyDown={(e) => {
               if (!show && !e.metaKey) e.stopPropagation()

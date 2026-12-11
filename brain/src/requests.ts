@@ -11,7 +11,7 @@ import type { Sql } from "./memory.ts";
 export type Outcome = "ok" | "failed" | "stopped";
 
 /** One tool call in a request: the tool, the app it worked in, how long it took and how it ended. Never its arguments or its words. */
-export interface Step { tool: string; app?: string; ms: number; ok: boolean; error?: string }
+export interface Step { tool: string; app?: string; ms: number; ok: boolean; error?: string; verified?: "ax" | "ocr" }
 
 export interface TurnRow { id: string; at: number; app: string; outcome: Outcome; reason?: string; ms: number; cents: number; steps: Step[] }
 export type TurnSummary = Omit<TurnRow, "steps"> & { steps: number };

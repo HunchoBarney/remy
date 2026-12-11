@@ -168,7 +168,7 @@ test("Home keeps the older future booking and a read reply, ranks Gmail, and lea
   assert.equal(await feed.scanMail(gmail), false);
   assert.equal(pages, 3);
   const items = feed.newMail(gmail);
-  assert.deepEqual(items.map((row) => row.id.split(":").at(-1)).sort(), ["bill", "delivery", "future", "past", "question", "receipt", "update-flight"]);
+  assert.deepEqual(items.map((row) => row.id.split(":").at(-1)).sort(), ["bill", "delivery", "future", "past", "question", "update-flight"]);
   assert.equal(items.find((row) => row.subject === "You're all set")?.canReply, false);
   assert.equal(items.find((row) => row.subject === "Which version should we use?")?.canReply, true);
   const found = await mail.check(items, now, async (batch) => batch.map(({ subject }) => {
