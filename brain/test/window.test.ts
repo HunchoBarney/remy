@@ -1796,7 +1796,7 @@ test("“What should I know?” by voice gives a Mac with speech.items.v1 its to
   assert.match(reply.text, /^I found 2 things so far/);
   assert.doesNotMatch(reply.text, /Fixture|flight|bill/i);
   assert.equal(reply.speak?.mode, "items");
-  assert.match(reply.speak.text, /^Two things\. First, Fixture .+\. And Fixture .+\./);
+  assert.match(reply.speak.text, /^Two things\. First, Fixture flight .+\. And Pay Airline bill, due .+\./);
   assert.doesNotMatch(reply.speak.text, /A2D7Q9|private@example/);
   assert.equal(reply.speak.ids.length, 2);
   assert.ok(reply.speak.expires_at > now && reply.speak.expires_at <= Date.now() + 60_000);

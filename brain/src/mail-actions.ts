@@ -84,6 +84,9 @@ function selectMail(items: IncomingMail[], limit = MAIL_BATCH): IncomingMail[] {
   return batch;
 }
 
+/** Where each card sorts among mail offers, on the same scale as rank: trips and tickets with travel, bills and renewals with bills. */
+const CARD_RANK: Record<CardType, number> = { trip: 1, flight: 1, car: 1, hotel: 1, event: 1, bill: 2, renewal: 2, appointment: 4 };
+
 const mailRank = (found: Verdict, canReply: boolean) => found.reply_expected && canReply ? 0 : rank[found.intent] ?? 5;
 
 const MODEL_LABELS = new Set(["INBOX", "UNREAD", "IMPORTANT", "STARRED", "CATEGORY_PERSONAL", "CATEGORY_UPDATES",
@@ -270,7 +273,7 @@ export class MailActions {
       const why = card.type === "trip" ? `From ${sources.length} email${sources.length === 1 ? "" : "s"} about this trip.` : "From your email.";
       return { app, item: primary.id, deadline: card.ends_at, suggestion: {
         id: `${MAIL_RULE.id}:${primary.id}`, kind: "offer", rule: CARD_RULES[card.type], title: card.title,
-        detail: card.subtitle ?? card.facts[0]?.value, why, mail_rank: reply ? 0 : 1, mail_local: true, card,
+        detail: card.subtitle ?? card.facts[0]?.value, why, mail_rank: reply ? 0 : CARD_RANK[card.type], mail_local: true, card,
         at: Math.max(...sources.map((item) => item.at)), expires_at: card.ends_at,
         mail_actions: reply ? [{ kind: "draft_reply", label: ACTIONS.draft_reply }] : [],
         source: sources.slice(0, 5).map((item) => ({ from: { name: item.from.name, email: item.from.handle }, at: item.at,

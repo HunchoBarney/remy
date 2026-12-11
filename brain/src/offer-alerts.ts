@@ -1,4 +1,4 @@
-import { MAIL_RULE } from "./mail-actions.ts";
+import { isMailRule } from "./mail-actions.ts";
 import { CALENDAR_CONNECT_RULE, type Suggestion } from "./suggest.ts";
 
 /** A Mac that turns an important new offer into a notification and, when it may, one spoken line (docs/node-protocol.md). */
@@ -13,7 +13,7 @@ const BILL_SOON_MS = 48 * 60 * 60 * 1000;
  */
 export function alertKind(suggestion: Suggestion, now: number, deadline?: number): AlertKind | undefined {
   if (suggestion.rule.id === "calendar.rsvp" || suggestion.rule.id === CALENDAR_CONNECT_RULE.id) return "invite";
-  if (suggestion.rule.id !== MAIL_RULE.id) return;
+  if (!isMailRule(suggestion.rule.id)) return;
   if (suggestion.mail_rank === 1) return "trip";
   if (suggestion.mail_rank === 2 && deadline !== undefined && deadline > now && deadline - now <= BILL_SOON_MS) return "bill";
   if (suggestion.mail_rank === 3) return "invite";
