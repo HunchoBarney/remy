@@ -583,7 +583,7 @@ final class Voice {
         let next = requests.dispatch(id, at: .now, quiet: quiet) { request, text, aside in
             LocalConsent.shared.speechBegan(run: id, openAtStart: request.openAtStart(openWhenHeard, delegated: openAtDelegation.removeValue(forKey: id) ?? []))
             openWhenHeard = openWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
-            let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.fragments, speech)
+            let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.heard, speech)
             working.insert(id)
             guard !text.isEmpty else {
                 reply(to: id, text: "I didn't catch that. Say it again?")
@@ -606,7 +606,7 @@ final class Voice {
     /// "Hey Remy" needs no new connection, unless it heard speech that wasn't
     /// for Remy in the meantime (a TV, people talking): then it closes now.
     private func closeIfIdle() {
-        guard let session, onMac == nil, working.isEmpty, !awaitingConfirm, holdOpen?() != true else { return }
+        guard let session, onMac == nil, working.isEmpty, !requests.waiting, !awaitingConfirm, holdOpen?() != true else { return }
         let quiet = ProcessInfo.processInfo.systemUptime - lastActivity
         if quiet > Self.standbyFor {
             Self.log.notice("live_idle_close")

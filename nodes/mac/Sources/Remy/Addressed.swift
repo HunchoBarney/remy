@@ -108,8 +108,10 @@ struct VoiceRequest {
     /// Words heard after the delegation while the request still waited: the person hadn't finished. They follow the
     /// request as said, never cut into the room aside.
     var continuation: [LiveTranscriptDelta] = []
-    /// When the newest continuation arrived.
+    /// When the newest of its words arrived after the delegation.
     var heardAt: ContinuousClock.Instant?
+    /// Every fragment the request's words came from, continuation included.
+    var heard: [LiveTranscriptDelta] { fragments + continuation }
 
     var split: (request: String, aside: String) {
         let said = Addressed.split(fragments, offsetMs: offsetMs, liveSpoke: spokenThrough)
@@ -160,6 +162,9 @@ final class VoiceRequestQueue {
     private var admitted: Set<String> = []
     private var closedThrough: Int?
 
+    /// A request is still waiting for the person to finish.
+    var waiting: Bool { !pending.isEmpty }
+
     @discardableResult
     func append(_ request: VoiceRequest) -> Bool {
         guard admitted.insert(request.id).inserted else { return false }
@@ -171,7 +176,10 @@ final class VoiceRequestQueue {
     func consume(_ delta: LiveTranscriptDelta, at now: ContinuousClock.Instant = .now) -> Bool {
         if let closedThrough, Addressed.belongs(delta, to: closedThrough) { return true }
         if let index = pending.firstIndex(where: { Addressed.belongs(delta, to: $0.offsetMs) }) {
-            if !cancelled.contains(pending[index].id) { pending[index].fragments.append(delta) }
+            if !cancelled.contains(pending[index].id) {
+                pending[index].fragments.append(delta)
+                pending[index].heardAt = now
+            }
             return true
         }
         guard let index = pending.lastIndex(where: { delta.startMs >= $0.offsetMs && !cancelled.contains($0.id) }) else { return false }
@@ -185,8 +193,8 @@ final class VoiceRequestQueue {
     func absorb(_ id: String, fragments: [LiveTranscriptDelta], at now: ContinuousClock.Instant = .now) -> Bool {
         guard let index = pending.lastIndex(where: { !cancelled.contains($0.id) }), admitted.insert(id).inserted else { return false }
         let offset = pending[index].offsetMs
-        pending[index].fragments += fragments.filter { $0.startMs < offset }
-        pending[index].continuation += fragments.filter { $0.startMs >= offset }
+        pending[index].fragments = (pending[index].fragments + fragments.filter { $0.startMs < offset }).sorted { $0.startMs < $1.startMs }
+        pending[index].continuation = (pending[index].continuation + fragments.filter { $0.startMs >= offset }).sorted { $0.startMs < $1.startMs }
         pending[index].heardAt = now
         return true
     }
