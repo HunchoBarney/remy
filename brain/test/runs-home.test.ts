@@ -1938,6 +1938,8 @@ for (const [name, text] of [
   ["generic selected item", "Could you delete the selected file?"],
   ["unresolved compound", "Please delete it and open Calendar."],
   ["move a pronoun to Trash", "Move it to the Trash."],
+  ["spoken correction", "No, delete that."],
+  ["restated correction", "Actually, I meant delete it."],
 ] as const) {
   test(`KAR-449: ${name} cannot ask the model to pick or act on a target`, async () => {
     let modelCalls = 0;
