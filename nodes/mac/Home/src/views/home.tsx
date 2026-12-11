@@ -13,7 +13,7 @@ import { ConnectApps, NeedsYou } from "@/components/needs-you"
 import { WeatherChip } from "@/components/weather"
 import { SourceIcon } from "@/components/source-icon"
 import { RemyMark } from "@/components/remy-mark"
-import { Proactive } from "@/components/proactive"
+import { Proactive, ScanStatus } from "@/components/proactive"
 import { Fresh, StaleLine } from "@/components/stale"
 import { PressRow, RowActions } from "@/components/press-row"
 import type { ActivityItem, AgendaItem, CalEvent, Task } from "@/bridge/types"
@@ -299,6 +299,7 @@ export function Home({ go }: { go: (view: View) => void }) {
         <AnswerPeek go={go} />
         <Starters go={go} />
         <div className="mt-5 -mx-3 space-y-4">
+          <ScanStatus />
           <Working live={d.live} />
           <Fresh parts={["feed", "apps"]}>{d.needsConnect ? <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div> : <NeedsYou cards limit={5} onSeeAll={() => go("inbox")} />}</Fresh>
           <Fresh parts={["suggestions"]}><Proactive cards limit={3} onChat={() => go("chat")} /></Fresh>
