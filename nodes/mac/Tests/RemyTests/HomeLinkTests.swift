@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Remy
 
@@ -140,5 +141,36 @@ struct HomeLinkTests {
         home.replied(id: "d1", text: "I couldn't find Messages.", state: "error")
         #expect(turns(home, who: "you", text: "Open Messages") == 1)
         #expect(turns(home, who: "remy", text: "That didn't work: There's no app called Messages on this Mac.") == 0)
+    }
+
+    @Test func aHeldHomeNeverLooksUpTheAccount() async throws {
+        let staged = HomeLink.staged()
+        var stagedLookups = 0
+        staged.accountDetails = { stagedLookups += 1; return nil }
+        staged.window.onMessage?(["type": "hello"])
+        staged.accountChanged()
+
+        let open = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent())), eventKit: HomeEventKit(defaults: privateDefaults(), access: false))
+        var openLookups = 0
+        open.accountDetails = { openLookups += 1; return nil }
+        open.accountChanged()
+        let deadline = ContinuousClock.now + .seconds(2)
+        while openLookups == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(openLookups == 1)
+        #expect(stagedLookups == 0)
+    }
+
+    @Test func theStagedHomeReadsNoCalendarOrReminders() {
+        let eventKit = HomeEventKit(defaults: privateDefaults(), access: false)
+        #expect(!eventKit.calendarAllowed && !eventKit.remindersAllowed)
+        #expect(eventKit.observe {} == nil)
+        #expect((eventKit.calendar(from: 0, to: Int.max)["events"] as? [Any])?.isEmpty == true)
+        #expect(throws: HomeError.self) { try eventKit.save(event: ["start": 0.0, "end": 1.0], id: nil) }
+    }
+
+    private func privateDefaults() -> UserDefaults {
+        UserDefaults(suiteName: "remy.home.staged.\(UUID().uuidString)")!
     }
 }

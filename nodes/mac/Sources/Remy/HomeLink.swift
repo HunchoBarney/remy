@@ -53,6 +53,8 @@ final class HomeLink {
     var signOut: (() async -> Account.SignOut)?
     /// Signed out or signing out: Home looks up no account.
     var held: (() -> Bool)?
+    /// Who this Mac is signed in as: GET v1/account, which registers an install token when none is stored.
+    var accountDetails: @MainActor () async -> [String: Any]? = { await Account.details() }
     var remove: (() -> Void)?
 
     private let brain: BrainLink
@@ -87,7 +89,7 @@ final class HomeLink {
     /// Who this Mac is signed in as, read from the brain when Home starts.
     private var signedIn: SettingsSnapshot.SignedIn?
     /// The Mac's calendars and Reminders, and the range Home last showed.
-    private let eventKit = HomeEventKit()
+    private let eventKit: HomeEventKit
     /// The drive to the next event's place, for Home's Leave by.
     var travelTime = TravelTime()
     private var range: (from: Int, to: Int)?
@@ -101,11 +103,24 @@ final class HomeLink {
     private var runOrder: [String] = []
     private var lastFrame = ContinuousClock.now - .seconds(2)
 
-    init(brain: BrainLink, forward: Forward? = nil) {
+    init(brain: BrainLink, forward: Forward? = nil, eventKit: HomeEventKit? = nil) {
         self.brain = brain
         self.forward = forward ?? brain.forward
+        self.eventKit = eventKit ?? HomeEventKit()
         window.onMessage = { [weak self] message in self?.receive(message) }
     }
+
+    #if DEBUG
+    /// The harnesses' Home, on stand-in data only: held, so it looks up no
+    /// account, and it reads nothing of this Mac's Calendar, Reminders or
+    /// location. Its brain link is never started.
+    static func staged() -> HomeLink {
+        let home = HomeLink(brain: BrainLink(tools: NodeTools()), eventKit: HomeEventKit(access: false))
+        home.held = { true }
+        home.travelTime = TravelTime(locate: { nil }, route: { _, _, _ in nil })
+        return home
+    }
+    #endif
 
     func isTyped(_ id: String) -> Bool { typed[id] != nil }
 
@@ -492,7 +507,7 @@ final class HomeLink {
         guard held?() != true else { return }
         let session = homeSession
         Task {
-            guard let account = await Account.details(), session == homeSession, held?() != true,
+            guard let account = await accountDetails(), session == homeSession, held?() != true,
                   let named = SettingsSnapshot.signedIn(account, fallback: NSFullUserName()), named != signedIn else { return }
             signedIn = named
             settingsChanged()
@@ -583,8 +598,8 @@ final class HomeLink {
 
     private func settings() -> [String: Any] {
         var apps = Permission.allCases.map { ["app": $0.title, "granted": $0.granted] as [String: Any] }
-        apps.append(["app": "Calendar", "granted": EKEventStore.authorizationStatus(for: .event) == .fullAccess])
-        apps.append(["app": "Reminders", "granted": EKEventStore.authorizationStatus(for: .reminder) == .fullAccess])
+        apps.append(["app": "Calendar", "granted": eventKit.calendarAllowed])
+        apps.append(["app": "Reminders", "granted": eventKit.remindersAllowed])
         var settings: [String: Any] = [
             "hotkey": "⌃⌥Space",
             "apps": apps,
@@ -870,12 +885,13 @@ final class HomeLink {
     /// Today's and tomorrow's events and the reminders due by then, read only
     /// when Remy already has full access, so opening Home never prompts.
     private func agenda() async -> [[String: Any]] {
+        guard eventKit.calendarAllowed || eventKit.remindersAllowed else { return [] }
         let store = EKEventStore()
         let calendar = Calendar.current
         let start = calendar.startOfDay(for: Date())
         let end = calendar.date(byAdding: .day, value: 2, to: start)!
         var items: [[String: Any]] = []
-        if EKEventStore.authorizationStatus(for: .event) == .fullAccess {
+        if eventKit.calendarAllowed {
             let shown = eventKit.shownCalendars(in: store)
             let events = shown.isEmpty ? [] : store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: shown))
             for event in events where !event.isAllDay {
@@ -892,7 +908,7 @@ final class HomeLink {
                 items.append(item)
             }
         }
-        if EKEventStore.authorizationStatus(for: .reminder) == .fullAccess {
+        if eventKit.remindersAllowed {
             let predicate = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: end, calendars: nil)
             let reminders = await withCheckedContinuation { (done: CheckedContinuation<[[String: Any]], Never>) in
                 store.fetchReminders(matching: predicate) { found in
@@ -909,7 +925,7 @@ final class HomeLink {
     }
 
     private func complete(reminder: String, id: String) async {
-        guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else {
+        guard eventKit.remindersAllowed else {
             return window.send(["type": "error", "id": id, "error": "Remy isn't allowed to use Reminders."])
         }
         let store = EKEventStore()

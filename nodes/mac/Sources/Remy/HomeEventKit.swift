@@ -12,16 +12,20 @@ final class HomeEventKit {
     private static let hiddenKey = "home.hiddenCalendars"
 
     private let defaults: UserDefaults
+    private let access: Bool
     private var store: EKEventStore?
 
-    init(defaults: UserDefaults = .standard) {
+    /// `access: false` reads as never allowed, so nothing reaches this Mac's
+    /// Calendar or Reminders: the harnesses' Home, on stand-in data only.
+    init(defaults: UserDefaults = .standard, access: Bool = true) {
         self.defaults = defaults
+        self.access = access
     }
 
     static func isMac(_ id: String?) -> Bool { id?.hasPrefix(prefix) == true }
 
-    var calendarAllowed: Bool { EKEventStore.authorizationStatus(for: .event) == .fullAccess }
-    var remindersAllowed: Bool { EKEventStore.authorizationStatus(for: .reminder) == .fullAccess }
+    var calendarAllowed: Bool { access && EKEventStore.authorizationStatus(for: .event) == .fullAccess }
+    var remindersAllowed: Bool { access && EKEventStore.authorizationStatus(for: .reminder) == .fullAccess }
 
     /// The store, made only once access is already granted: making it never
     /// prompts, but asking through it would.
