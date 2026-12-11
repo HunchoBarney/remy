@@ -83,6 +83,23 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     for (const secret of ["The whole thread", "4242", "Paid, thanks", "afternoon is free", "Block 2 to 4", "layoffs", "sam@example.com", "jo@example.com"]) expect(raw).not.toContain(secret)
   })
 
+  it("keeps a sourced offer's one drawn line, so its card still shows on reopen, but not the older messages behind it", () => {
+    const first = open()
+    first.push({ type: "connection", state: "online" })
+    const source = [
+      { from: { name: "Ana Ruiz", email: "ana@example.com" }, at: Date.now() - 60_000, text: "The contract terms are attached", app: "slack" },
+      { from: { name: "Ben Ito", avatar: "https://example.com/ben.png" }, at: Date.now(), text: "Can we move the review to 3?", app: "slack", url: "https://slack.example.com/m/2" },
+    ]
+    first.push({ type: "suggestions", suggestions: [{ id: "s2", kind: "offer", title: "Move the review", at: Date.now(), source, draft: { app: "slack", to: [{ name: "Ben Ito" }], text: "Sure, 3 works" } }], used: 1 })
+    vi.advanceTimersByTime(1000)
+    first.client.dispose()
+    const raw = localStorage.getItem(SNAPSHOT_KEY)!
+    for (const secret of ["The contract terms", "ana@example.com", "slack.example.com", "Sure, 3 works"]) expect(raw).not.toContain(secret)
+    const [s] = open().client.state.suggestions
+    expect(s.source?.at(-1)).toMatchObject({ from: { name: "Ben Ito", avatar: "https://example.com/ben.png" }, text: "Can we move the review to 3?", app: "slack" })
+    expect(s.source?.map((m) => m.from.name)).toEqual(["Ana Ruiz", "Ben Ito"])
+  })
+
   it("deletes expired parts from disk, not only from the screen", () => {
     firstOpen()
     const saved = JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!)

@@ -72,8 +72,9 @@ export function readSnapshot(now: number, today: number, key: string | null): Sn
 
 const feedRow = ({ id, app, kind, from, title, at, due_at, rank, chip, bundle, reply_expected }: FeedItem): FeedItem =>
   ({ id, app, kind, from: from && { name: from.name, ...(from.id ? { id: from.id } : {}) }, title, at, due_at, rank, chip, bundle, reply_expected })
-const suggestionRow = ({ id, kind, title, at, expires_at, rule, catchup, mail_actions, items }: Suggestion): Suggestion =>
-  ({ id, kind, title, at, expires_at, rule, catchup, mail_actions: mail_actions?.map(({ kind, label }) => ({ kind, label })), items: items?.map(({ app, title, due_at }) => ({ app, title, why: "", due_at })) })
+const suggestionRow = ({ id, kind, title, at, expires_at, rule, catchup, mail_actions, items, source }: Suggestion): Suggestion =>
+  ({ id, kind, title, at, expires_at, rule, catchup, mail_actions: mail_actions?.map(({ kind, label }) => ({ kind, label })), items: items?.map(({ app, title, due_at }) => ({ app, title, why: "", due_at })),
+    source: source?.map(({ from, at, app, text }, i) => ({ from: { name: from.name, ...(from.avatar ? { avatar: from.avatar } : {}), ...(from.you ? { you: true } : {}) }, at, app, text: i === source.length - 1 ? text : "" })) })
 const taskRow = ({ id, list, title, due, due_all_day, done, priority }: Task): Task => ({ id, list, title, due, due_all_day, done, priority })
 const eventRow = ({ id, calendar, title, start, end, all_day, place }: CalEvent): CalEvent => ({ id, calendar, title, start, end, all_day, place })
 const halves = <T, R>(value: Halves<T>, slim: (half: T) => R): Halves<R> =>
