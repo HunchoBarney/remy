@@ -614,6 +614,28 @@ test("KAR-532: a valid capture is still subject to the contested-question guard"
   assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id, outcome: "expired" });
 });
 
+for (const pipeline of [false, true]) {
+  test(`KAR-532: a malformed binding never records unchecked private text (pipeline: ${pipeline})`, async (t) => {
+    const { ws, frame, drain, restart, connect, stored } = await mailFixture(t, undefined, pipeline ? [VOICE_CONFIRMATION, PIPELINE] : [VOICE_CONFIRMATION]);
+    const id = crypto.randomUUID();
+    await frame(ws, "request", { ...spokenAnswer(id, { id: "bad" }, "passport number TEST12345"), reserve: pipeline });
+    await drain();
+    assert.equal(ws.last("reply")?.history, false);
+    assert.equal(ws.last("reply")?.state, "error");
+    if (pipeline) {
+      await frame(ws, "request.status", { request: id });
+      assert.equal(receipt(ws).state, "completed");
+      assert.equal(receipt(ws).outcome, "error");
+    }
+    restart();
+    const other = await connect("other-device", { kind: "mac" });
+    await frame(other, "history.get", { id: "history" });
+    await drain();
+    assert.ok(other.last("history"));
+    assert.doesNotMatch(JSON.stringify([ws.sent, other.sent, stored.get("history")]), /TEST12345/);
+  });
+}
+
 test("KAR-532: a captured ID cannot bypass a receipt card", async (t) => {
   const { ws, frame, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, PIPELINE]);
   await frame(ws, "request", { id: crypto.randomUUID(), via: "voice", final: true, quiet: true, text: "Email Ada", reserve: true });

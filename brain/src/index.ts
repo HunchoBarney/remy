@@ -5154,9 +5154,14 @@ export class Home extends DurableObject<Env> {
       if (!(ws.readyState >= 2)) ws.send(JSON.stringify({ type: "reply", id, text: "Okay, I stopped.", state: "done", ms: 0, actions: [], history: false }));
     };
     if (ingress?.admission?.live() === false) return stoppedBeforeRun();
-    const confirmationChanged = () => this.say(ws, id, text, via, "That confirmation changed. Answer the current question.");
     const captured = ingress?.voiceConfirmation;
     const staleSocket = () => captured != null && (ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws));
+    const confirmationChanged = () => {
+      const reply = "That confirmation changed. Answer the current question.";
+      if (captured === undefined) return this.say(ws, id, text, via, reply);
+      this.receiptDone(id, "error");
+      if (!(ws.readyState >= 2)) ws.send(JSON.stringify({ type: "reply", id, text: reply, state: "error", ms: 0, actions: [], history: false }));
+    };
     if (staleSocket()) return;
     if (captured != null && (captured !== ingress?.confirmation || captured !== this.pendingConfirm?.id || !this.waiting(ws))) {
       return void await confirmationChanged();
