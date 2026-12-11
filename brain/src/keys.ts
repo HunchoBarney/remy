@@ -192,8 +192,8 @@ export function callTokens(reply: unknown): CallTokens {
   };
 }
 
-/** A request's model calls: how many, their total time, how many ran on the faster tier, and each answered call's tokens and time. */
-export interface ModelStats { calls: number; ms: number; tiered: number; usage: (CallTokens & { ms: number; tier?: string })[] }
+/** A request's model calls: how many, their total time, how many ran on the faster tier, each answered call's tokens and time, and when the first one answered. */
+export interface ModelStats { calls: number; ms: number; tiered: number; usage: (CallTokens & { ms: number; tier?: string })[]; first?: number }
 
 const cacheModel = /^gpt-(?:5\.6|6)(?:[.-]|$)/;
 const modelLabel = (value: unknown) => typeof value === "string" && /^gpt-[\w.-]{1,60}$/.test(value) ? value : undefined;
@@ -273,7 +273,10 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
         const wait = Number(reply.headers.get("retry-after")) || 2;
         if (options?.retry === false || attempt >= 2 || (reply.status !== 429 && reply.status !== 503) || wait > 10) {
           const ms = Date.now() - started;
-          if (stats) stats.ms += ms;
+          if (stats) {
+            stats.ms += ms;
+            stats.first ??= Date.now();
+          }
           const json = reply.ok && (budget || stats || observed) ? (await reply.clone().json().catch(() => null)) as {
             id?: unknown; status?: unknown; model?: unknown; service_tier?: string; prompt_cache_diagnostics?: unknown; output?: { type?: string }[];
           } | null : null;

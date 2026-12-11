@@ -5167,3 +5167,26 @@ test("Outlook disconnect drains a pending link request before removing the isola
   assert.equal(sent.find((frame) => frame.id === "connect")?.error, "outlook_connect_failed");
   assert.ok(!sent.some((frame) => frame.type === "scan"));
 });
+
+test("KAR-506: a run's reply carries content-free timing marks in order: context, first model answer, first node call", async () => {
+  const KEYS = scriptedModel((said) => /open notes/i.test(said) ? [["list_windows", {}]] : []);
+  const { instance, sent, say, ws } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  const send = ws.send;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "call") queueMicrotask(() => void instance.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ok: true, text: "Notes: one window." })));
+  };
+  await say({ type: "hello", device: "mac", tools: [{ name: "list_windows", description: "List windows", input_schema: { type: "object", properties: { name: { type: "string" } } } }] });
+  await say({ type: "request", id: "timed", text: "Open Notes", via: "voice", final: true });
+  assert.equal(sent.filter((frame) => frame.type === "call").length, 1);
+  const reply = sent.find((frame) => frame.type === "reply" && frame.id === "timed");
+  assert.deepEqual(Object.keys(reply.marks).sort(), ["context_ms", "first_call_ms", "first_model_ms"]);
+  assert.ok(Object.values(reply.marks).every((ms) => Number.isInteger(ms) && (ms as number) >= 0));
+  assert.ok(reply.marks.context_ms <= reply.marks.first_model_ms && reply.marks.first_model_ms <= reply.marks.first_call_ms && reply.marks.first_call_ms <= reply.ms);
+  assert.doesNotMatch(JSON.stringify(reply.marks), /notes/i);
+
+  await say({ type: "request", id: "chat", text: "Thanks", via: "voice", final: true });
+  const plain = sent.find((frame) => frame.type === "reply" && frame.id === "chat");
+  assert.deepEqual(Object.keys(plain.marks).sort(), ["context_ms", "first_model_ms"]);
+});
