@@ -77,6 +77,7 @@ struct OfferAlert: Equatable {
             .replacingOccurrences(of: "\\b\\d{5,}\\b", with: " ", options: .regularExpression)
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: " -–—:.!?"))
+            .replacingOccurrences(of: "(?i)[\\s,:#-]*\\b(?:PNR|booking|confirmation|ref|reference|code|number|no)\\b[\\s:#.-]*$", with: "", options: .regularExpression)
         if plain.count > 70 {
             let cut = String(plain.prefix(70))
             plain = (cut.range(of: " ", options: .backwards).map { String(cut[..<$0.lowerBound]) } ?? cut) + "…"

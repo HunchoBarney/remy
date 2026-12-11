@@ -25,7 +25,8 @@ const NUMBERS = ["", "One thing", "Two things", "Three things", "Four things", "
 /** A title as a short spoken phrase: no markup, no booking or account codes, at most about a dozen words. */
 export function spokenTitle(title: string): string {
   const plain = title.replace(/[#*_~`|<>[\]{}]/g, " ").replace(/\b(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9-]{5,}\b/g, " ")
-    .replace(/\b\d{5,}\b/g, " ").replace(/\s*[-–—:.!?]+\s*$/g, "").replace(/\s+/g, " ").trim();
+    .replace(/\b\d{5,}\b/g, " ").replace(/\s*[-–—:.!?]+\s*$/g, "").replace(/\s+/g, " ").trim()
+    .replace(/[\s,:#-]*\b(?:PNR|booking|confirmation|ref|reference|code|number|no)\b[\s:#.-]*$/i, "");
   if (plain.length <= 70) return plain;
   const cut = plain.slice(0, 70);
   return cut.slice(0, cut.lastIndexOf(" ") > 40 ? cut.lastIndexOf(" ") : 70).replace(/[,;:–—-]+$/, "") + "…";
