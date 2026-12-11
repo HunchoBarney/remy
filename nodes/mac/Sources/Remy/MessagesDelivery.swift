@@ -79,9 +79,10 @@ struct MessagesDelivery {
     var settle: Duration = .seconds(1)
     var poll: Duration = .milliseconds(200)
 
-    /// `send` says whether it sent: it may find its grant revoked at the last moment and not.
-    func deliver(_ body: String, to route: MessagesReadback.Route, reader: MessagesReadback, isCurrent: @Sendable () -> Bool,
-                 send: @Sendable () async -> Bool) async -> MessagesOutcome {
+    /// `send` says whether it sent: it may find its grant revoked at the last moment and not. `clock` times the window.
+    func deliver<C: Clock<Duration>>(_ body: String, to route: MessagesReadback.Route, reader: MessagesReadback,
+                                     clock: C = ContinuousClock(), isCurrent: @Sendable () -> Bool,
+                                     send: @Sendable () async -> Bool) async -> MessagesOutcome {
         let mark: MessagesReadback.Mark
         let from = Self.stamp(Date()) - 1_000_000_000
         let through = from + Self.nanoseconds(window + settle) + 3_000_000_000
@@ -92,14 +93,14 @@ struct MessagesDelivery {
         } catch {
             return .notSent
         }
-        return await deliver(isCurrent: isCurrent, send: send) {
+        return await deliver(clock: clock, isCurrent: isCurrent, send: send) {
             try reader.snapshot(after: mark, route: route, body: body, from: from, through: through)
         }
     }
 
     /// The send and its readback, given `look`: one read of the chat's rows after the mark.
-    func deliver(isCurrent: @Sendable () -> Bool, send: @Sendable () async -> Bool,
-                 look: @Sendable () throws -> MessagesReadback.Snapshot) async -> MessagesOutcome {
+    func deliver<C: Clock<Duration>>(clock: C = ContinuousClock(), isCurrent: @Sendable () -> Bool, send: @Sendable () async -> Bool,
+                                     look: @Sendable () throws -> MessagesReadback.Snapshot) async -> MessagesOutcome {
         do {
             guard try look() == .none else { return .notSent }
         } catch MessagesReadback.Failure.accessDenied {
@@ -108,21 +109,21 @@ struct MessagesDelivery {
             return .notSent
         }
         guard isCurrent(), !Task.isCancelled else { return .notSent }
-        let deadline = ContinuousClock.now + window
+        let deadline = clock.now.advanced(by: window)
         guard await send() else { return .notSent }
-        var seen: (row: Int64, at: ContinuousClock.Instant)?
+        var seen: (row: Int64, at: C.Instant)?
         do {
             while true {
                 guard isCurrent(), !Task.isCancelled else { return .unconfirmed }
-                let started = ContinuousClock.now
+                let started = clock.now
                 let found = try look()
-                let finished = ContinuousClock.now
+                let finished = clock.now
                 switch found {
                 case .uncertain: return .unconfirmed
                 case .one(let row):
                     if let seen {
                         guard seen.row == row else { return .unconfirmed }
-                        if started >= deadline, started - seen.at >= settle {
+                        if started >= deadline, seen.at.duration(to: started) >= settle {
                             return isCurrent() && !Task.isCancelled ? .confirmed : .unconfirmed
                         }
                     } else {
@@ -132,8 +133,9 @@ struct MessagesDelivery {
                 case .none, .pending:
                     guard seen == nil, finished < deadline else { return .unconfirmed }
                 }
-                let until = seen.map { max(deadline, $0.at + settle) } ?? deadline
-                try await Task.sleep(for: min(poll, max(.zero, until - ContinuousClock.now)))
+                let until = seen.map { max(deadline, $0.at.advanced(by: settle)) } ?? deadline
+                let now = clock.now
+                try await clock.sleep(until: now.advanced(by: min(poll, max(.zero, now.duration(to: until)))), tolerance: nil)
             }
         } catch {
             return .unconfirmed

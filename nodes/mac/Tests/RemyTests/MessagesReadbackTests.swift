@@ -41,13 +41,12 @@ final class MessagesFixture: @unchecked Sendable {
     }
 
     var reader: MessagesReadback { MessagesReadback(path: database) }
+    /// The readback's clock here: a stalled test host can't make a timely row late, or a late one timely.
+    let clock = StepClock()
 
-    /// Writes after `delay`, off the main actor, as Messages would while Remy is watching.
+    /// Writes once the readback's clock has moved on by `delay`, as Messages would while Remy is watching.
     func later(_ delay: Duration, _ write: @escaping @Sendable (MessagesFixture) throws -> Void) {
-        Task.detached {
-            try await Task.sleep(for: delay)
-            try write(self)
-        }
+        clock.after(delay) { try? write(self) }
     }
 
     func exec(_ sql: String) throws {
@@ -87,17 +86,66 @@ final class MessagesBox<Value>: @unchecked Sendable {
     }
 }
 
+/// Time that moves only when the readback sleeps or a test moves it, running each write scheduled for a moment once the
+/// clock reaches it.
+final class StepClock: Clock, @unchecked Sendable {
+    struct Instant: InstantProtocol {
+        let offset: Duration
+        func advanced(by duration: Duration) -> Instant { Instant(offset: offset + duration) }
+        func duration(to other: Instant) -> Duration { other.offset - offset }
+        static func < (a: Instant, b: Instant) -> Bool { a.offset < b.offset }
+    }
+
+    private let lock = NSLock()
+    private var current = Instant(offset: .zero)
+    private var due: [(at: Duration, run: () -> Void)] = []
+
+    var minimumResolution: Duration { .zero }
+    var now: Instant {
+        lock.lock()
+        defer { lock.unlock() }
+        return current
+    }
+
+    func after(_ delay: Duration, _ run: @escaping () -> Void) {
+        lock.lock()
+        due.append((current.offset + delay, run))
+        lock.unlock()
+    }
+
+    func advance(by duration: Duration) { advance(to: now.advanced(by: duration)) }
+
+    func sleep(until deadline: Instant, tolerance: Duration?) async throws {
+        try Task.checkCancellation()
+        advance(to: deadline)
+        await Task.yield()
+    }
+
+    private func advance(to instant: Instant) {
+        while true {
+            lock.lock()
+            guard let next = due.indices.filter({ due[$0].at <= instant.offset }).min(by: { due[$0].at < due[$1].at }) else {
+                if current < instant { current = instant }
+                lock.unlock()
+                return
+            }
+            let event = due.remove(at: next)
+            if current.offset < event.at { current = Instant(offset: event.at) }
+            lock.unlock()
+            event.run()
+        }
+    }
+}
+
 @MainActor
 struct MessagesReadbackTests {
     static let quick = MessagesDelivery(window: .milliseconds(900), settle: .milliseconds(150), poll: .milliseconds(30))
-    /// For a row that must be seen within the window after a delay: room for a busy test host's main actor.
-    static let patient = MessagesDelivery(window: .seconds(4), settle: .milliseconds(150), poll: .milliseconds(30))
     private let quick = MessagesReadbackTests.quick
 
     private func deliver(_ fixture: MessagesFixture, body: String = "Hello", delivery: MessagesDelivery? = nil,
                          send: @escaping @Sendable () async -> Void) async throws -> MessagesOutcome {
         let route = try #require(try fixture.reader.route(chat: MessagesFixture.chat))
-        return await (delivery ?? quick).deliver(body, to: route, reader: fixture.reader, isCurrent: { true }) {
+        return await (delivery ?? quick).deliver(body, to: route, reader: fixture.reader, clock: fixture.clock, isCurrent: { true }) {
             await send()
             return true
         }
@@ -202,7 +250,7 @@ struct MessagesReadbackTests {
 
     @Test func aRowThatArrivesLateInTheWindowIsConfirmed() async throws {
         let fixture = try MessagesFixture()
-        let outcome = try await deliver(fixture, delivery: Self.patient) { fixture.later(.milliseconds(250)) { try $0.insert() } }
+        let outcome = try await deliver(fixture) { fixture.later(.milliseconds(250)) { try $0.insert() } }
         #expect(outcome == .confirmed)
     }
 
@@ -215,7 +263,7 @@ struct MessagesReadbackTests {
         }
         #expect(outcome == .unconfirmed)
         let inTime = try MessagesFixture()
-        #expect(try await deliver(inTime, delivery: Self.patient) {
+        #expect(try await deliver(inTime) {
             try? inTime.insert(sent: 0)
             inTime.later(.milliseconds(200)) { try $0.exec("UPDATE message SET is_sent = 1") }
         } == .confirmed)
@@ -258,10 +306,10 @@ struct MessagesReadbackTests {
         let route = try #require(try fixture.reader.route(chat: MessagesFixture.chat))
         let sends = MessagesBox(0)
         let missing = MessagesReadback(path: fixture.folder.appendingPathComponent("absent.db"))
-        #expect(await quick.deliver("Hello", to: route, reader: missing, isCurrent: { true }) { sends.value += 1; return true } == .notSent)
+        #expect(await quick.deliver("Hello", to: route, reader: missing, clock: fixture.clock, isCurrent: { true }) { sends.value += 1; return true } == .notSent)
         let moved = MessagesReadback.Route(chat: route.chat, row: route.row, handle: "+15035550101", service: route.service)
-        #expect(await quick.deliver("Hello", to: moved, reader: fixture.reader, isCurrent: { true }) { sends.value += 1; return true } == .notSent)
-        #expect(await quick.deliver("Hello", to: route, reader: fixture.reader, isCurrent: { false }) { sends.value += 1; return true } == .notSent)
+        #expect(await quick.deliver("Hello", to: moved, reader: fixture.reader, clock: fixture.clock, isCurrent: { true }) { sends.value += 1; return true } == .notSent)
+        #expect(await quick.deliver("Hello", to: route, reader: fixture.reader, clock: fixture.clock, isCurrent: { false }) { sends.value += 1; return true } == .notSent)
         #expect(sends.value == 0)
         #expect(MessagesOutcome.accessDenied.spoken.contains("Full Disk Access"))
         #expect(MessagesOutcome.accessDenied.spoken.hasPrefix("I didn’t send it."))
@@ -271,7 +319,7 @@ struct MessagesReadbackTests {
         let fixture = try MessagesFixture()
         let current = MessagesBox(true)
         let route = try #require(try fixture.reader.route(chat: MessagesFixture.chat))
-        let outcome = await quick.deliver("Hello", to: route, reader: fixture.reader, isCurrent: { current.value }) {
+        let outcome = await quick.deliver("Hello", to: route, reader: fixture.reader, clock: fixture.clock, isCurrent: { current.value }) {
             try? fixture.insert()
             current.value = false
             return true
@@ -287,7 +335,7 @@ struct MessagesReadbackTests {
         for revoke in [{ (grant: MessagesSendGrant) in grant.stop() }, { (grant: MessagesSendGrant) in grant.supersede() }] {
             let grant = MessagesSendGrant()
             revoke(grant)
-            #expect(await quick.deliver("Hello", to: route, reader: fixture.reader, isCurrent: { grant.isCurrent }) {
+            #expect(await quick.deliver("Hello", to: route, reader: fixture.reader, clock: fixture.clock, isCurrent: { grant.isCurrent }) {
                 guard grant.dispatch() else { return false }
                 sends.value += 1
                 return true
@@ -295,7 +343,7 @@ struct MessagesReadbackTests {
         }
         let late = MessagesSendGrant()
         let currentAtWriter = MessagesBox(false)
-        let lateOutcome = await quick.deliver("Hello", to: route, reader: fixture.reader, isCurrent: { late.isCurrent }) {
+        let lateOutcome = await quick.deliver("Hello", to: route, reader: fixture.reader, clock: fixture.clock, isCurrent: { late.isCurrent }) {
             currentAtWriter.value = late.isCurrent
             late.supersede()
             return late.dispatch()
@@ -307,7 +355,7 @@ struct MessagesReadbackTests {
         let superseded = MessagesSendGrant()
         let kept = try MessagesFixture()
         let keptRoute = try #require(try kept.reader.route(chat: MessagesFixture.chat))
-        #expect(await quick.deliver("Hello", to: keptRoute, reader: kept.reader, isCurrent: { superseded.isCurrent }) {
+        #expect(await quick.deliver("Hello", to: keptRoute, reader: kept.reader, clock: kept.clock, isCurrent: { superseded.isCurrent }) {
             guard superseded.dispatch() else { return false }
             try? kept.insert()
             superseded.supersede()
@@ -318,7 +366,7 @@ struct MessagesReadbackTests {
         let stopped = MessagesSendGrant()
         let ended = try MessagesFixture()
         let endedRoute = try #require(try ended.reader.route(chat: MessagesFixture.chat))
-        #expect(await quick.deliver("Hello", to: endedRoute, reader: ended.reader, isCurrent: { stopped.isCurrent }) {
+        #expect(await quick.deliver("Hello", to: endedRoute, reader: ended.reader, clock: ended.clock, isCurrent: { stopped.isCurrent }) {
             guard stopped.dispatch() else { return false }
             try? ended.insert()
             ended.later(.milliseconds(100)) { _ in stopped.stop() }
@@ -338,10 +386,10 @@ struct MessagesReadbackTests {
         let look: @Sendable () throws -> MessagesReadback.Snapshot = {
             looks.value += 1
             let found = try reader.snapshot(after: mark, route: route, body: "Hello", from: from, through: through)
-            if looks.value == 2 { Thread.sleep(forTimeInterval: 0.3) }
+            if looks.value == 2 { fixture.clock.advance(by: .milliseconds(300)) }
             return found
         }
-        let outcome = await delivery.deliver(isCurrent: { true }, send: {
+        let outcome = await delivery.deliver(clock: fixture.clock, isCurrent: { true }, send: {
             try? fixture.insert()
             return true
         }, look: look)
@@ -352,7 +400,7 @@ struct MessagesReadbackTests {
         let timelyReader = timely.reader
         let timelyRoute = try #require(try timelyReader.route(chat: MessagesFixture.chat))
         let timelyMark = try timelyReader.watermark(timelyRoute)
-        #expect(await delivery.deliver(isCurrent: { true }, send: {
+        #expect(await delivery.deliver(clock: timely.clock, isCurrent: { true }, send: {
             try? timely.insert()
             return true
         }, look: {
