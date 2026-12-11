@@ -42,6 +42,19 @@ describe("connection scan", () => {
     expect(client.state.errors.scan).toContain("no longer available")
   })
 
+  it("drops a scan the brain no longer holds, such as after its app is disconnected mid-scan", () => {
+    const { client, push, outbound } = harness()
+    push({ type: "features", types: ["scan.connect"] })
+    push({ type: "scan", ...frame() })
+    push({ type: "apps", id: "ui-disconnect", apps: [] })
+    const status = outbound.filter((m) => m.type === "scan.status")
+    expect(status).toHaveLength(2)
+    push({ type: "ok", id: "someone-else" })
+    expect(client.state.scan?.state).toBe("running")
+    push({ type: "ok", id: status[1].id })
+    expect(client.state.scan).toBeNull()
+  })
+
   it("says honestly what came of the scan, and leaves found offers to speak for themselves", () => {
     const now = 1_000 + 60_000
     expect(scanShown(null, now)).toBe(false)

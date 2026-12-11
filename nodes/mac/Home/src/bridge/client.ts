@@ -167,6 +167,7 @@ export class RemyClient {
   private deletedTurns = new Set<string>()
   private search?: { id: string; query: string }
   private browsing?: string
+  private scanAsk?: string
   private tvAsk?: string
   private linking?: string
   /** Calendar and tasks arrive in two halves, the Mac's and the brain's; Home shows them merged. */
@@ -511,7 +512,9 @@ export class RemyClient {
 
   /** Asks where the latest connection scan stands, when the brain runs them. */
   scanStatus() {
-    if (this.state.features.includes("scan.connect")) this.send({ type: "scan.status" })
+    if (!this.state.features.includes("scan.connect")) return
+    this.scanAsk = nextId()
+    this.send({ type: "scan.status", id: this.scanAsk })
   }
 
   /** Runs a partial or failed connection scan again. */
@@ -699,6 +702,7 @@ export class RemyClient {
       case "scan": {
         const { type: _, id, ...scan } = message
         if (id) this.pending.delete(id)
+        if (id && id === this.scanAsk) this.scanAsk = undefined
         if (s.scan && s.scan.scan !== scan.scan && s.scan.started_at > scan.started_at) return
         return this.set({ scan })
       }
@@ -786,7 +790,9 @@ export class RemyClient {
         return this.set({ turns: s.turns.filter((turn) => !this.deletedTurns.has(turn.id)) })
       case "apps":
         if (message.id) this.pending.delete(message.id)
-        return this.set({ apps: list(message.apps, s.apps), loaded: { ...s.loaded, apps: s.loaded.apps || Array.isArray(message.apps) } })
+        this.set({ apps: list(message.apps, s.apps), loaded: { ...s.loaded, apps: s.loaded.apps || Array.isArray(message.apps) } })
+        if (s.scan) this.scanStatus()
+        return
       case "device.state":
         return this.set({ deviceStates: { ...s.deviceStates, ...Object.fromEntries(message.states.map((x) => [x.device_id, x])) } })
       case "devices":
@@ -839,6 +845,10 @@ export class RemyClient {
         return this.set({ weather })
       }
       case "ok": {
+        if (message.id && message.id === this.scanAsk) {
+          this.scanAsk = undefined
+          return this.set({ scan: null })
+        }
         const target = this.pending.get(message.id)
         this.pending.delete(message.id)
         if (target) this.set({ sent: { ...s.sent, [target]: Date.now() } })
