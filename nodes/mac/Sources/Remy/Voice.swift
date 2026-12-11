@@ -538,7 +538,7 @@ final class Voice {
         case .delegation(let delegation):
             guard let session else { return }
             let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
-            if requests.absorb(delegation.id, fragments: mine) {
+            if requests.absorb(delegation.id, offsetMs: delegation.offsetMs, fragments: mine, liveSpoke: spoke) {
                 lastActivity = now
                 heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
                 spoke.removeAll { $0 <= delegation.offsetMs }
