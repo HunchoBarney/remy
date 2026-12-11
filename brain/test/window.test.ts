@@ -289,7 +289,9 @@ function composio() {
     return Response.json({ error: { message: "unexpected " + path } }, { status: 500 });
   }) as unknown as typeof fetch;
   let saved: string | undefined;
-  const apps = new ComposioApps("key", "owner", { get: async () => saved, put: async (id) => { saved = id; } }, send, "https://brain/v1/apps/connected?home=owner&key=k");
+  let worked = ["ca3"];
+  const apps = new ComposioApps("key", "owner", { get: async () => saved, put: async (id) => { saved = id; },
+    worked: { get: async () => worked, put: async (ids) => { worked = ids; } } }, send, "https://brain/v1/apps/connected?home=owner&key=k");
   return { apps, calls };
 }
 
@@ -3226,7 +3228,7 @@ test("Home disconnect logs neither client text nor provider errors while reloadi
     const path = new URL(url).pathname;
     if (init?.method === "DELETE") return new Response(null, { status: 204 });
     if (path.endsWith("/connected_accounts")) return Response.json({
-      items: [{ id: "ca_gmail", toolkit: { slug: "gmail" } }],
+      items: [{ id: "ca_gmail", status: "ACTIVE", toolkit: { slug: "gmail" } }],
     });
     assert.equal(path, "/api/v3.1/tool_router/session");
     return Response.json({ error: { message: "sam@example.test has account ca_private" } }, { status: 502 });
