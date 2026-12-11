@@ -20,6 +20,8 @@ final class BrainLink {
     /// This Mac puts a consent_tier on every question, so the brain never falls back to its tierless legacy rules.
     static let consentTiersCapability = "consent.tiers.v1"
     static let typingVerifyCapability = "typing.verify.v1"
+    /// This Mac shows the connection scan's progress, so the brain scans right after Gmail or Calendar connects (KAR-432).
+    static let scanProgressCapability = "scan.progress"
 
     /// A result as the brain reads it. A brain that doesn't hold unsure results gets exactly what main's Mac sent for that
     /// write: done for a minimize the window accepted, else a failure, so its own checks behave as they do today.
@@ -63,6 +65,8 @@ final class BrainLink {
     /// signed in, or its account moved to another Mac.
     var onRefused: (() -> Void)?
     private(set) var connected = false
+    /// The latest connection scan, for onboarding; Home gets the same frames through `onHome`.
+    let scan = ScanProgress()
     /// The brain said it holds an unsure result as unconfirmed and never runs it again (KAR-353).
     private var readsUnsure = false
     /// The brain's answer to this socket's `device.relink`, while one is waiting.
@@ -143,11 +147,13 @@ final class BrainLink {
                 fire()
             }
         }
+        scan.send = { [weak self] message in self?.send(message) }
     }
 
     /// What this link's hello offers; the required-receipt profile adds its own capability to the ordinary set.
     static func capabilities(requiresReceipts: Bool) -> [String] {
-        [receiptsCapability, windowLayoutCapability, mailActionsCapability, consentTiersCapability, remyViewsCapability, typingVerifyCapability]
+        [receiptsCapability, windowLayoutCapability, mailActionsCapability, consentTiersCapability, remyViewsCapability, typingVerifyCapability,
+         scanProgressCapability]
             + (requiresReceipts ? [requiredReceiptsCapability] : [])
     }
 
@@ -701,6 +707,10 @@ final class BrainLink {
             onFeatures?(types)
             onHome?(message)
             resume()
+            if types.contains("scan.connect") { scan.status() }
+        case "scan":
+            scan.fromBrain(message)
+            onHome?(message)
         case "clarification.prompt":
             if clarificationReplies, let prompt = ClarificationPrompt(message) { onClarificationPrompt?(prompt) }
         case "clarification.retired":
