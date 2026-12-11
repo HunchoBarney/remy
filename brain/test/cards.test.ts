@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { appointmentCard, dueCard, groupTrips, tripCard } from "../src/cards.ts";
-import { AIRPORTS, readDue, readItinerary } from "../src/itinerary.ts";
+import { AIRPORTS, readDue, readItinerary, withoutReferences } from "../src/itinerary.ts";
 import { MailActions, MAIL_RULE, MAIL_RULES } from "../src/mail-actions.ts";
 import type { IncomingMail } from "../src/mail-source.ts";
 import { memorySql } from "./sqlite.ts";
@@ -208,4 +208,13 @@ test("the shared mail classifier picks the reader: a bill reads only as a bill, 
   assert.deepEqual(typed(mail(F.billMail, { kind: "bill" })), ["bill"]);
   assert.deepEqual(typed(mail(F.billMail, { kind: "travel" })), []);
   assert.deepEqual(typed(mail(F.flightMail, { kind: "account" })), []);
+});
+
+test("a calendar title taken from a subject carries no booking or account reference", () => {
+  assert.equal(withoutReferences("Dental cleaning (Conf: XK29P7)"), "Dental cleaning");
+  assert.equal(withoutReferences("Your visit - Ref #A12345"), "Your visit");
+  assert.equal(withoutReferences("Physio session, booking no. BK-20391"), "Physio session");
+  assert.equal(withoutReferences("Haircut at Studio 54 on Dec 15"), "Haircut at Studio 54 on Dec 15");
+  const [visit] = readItinerary({ ...F.appointmentMail, subject: "Physio session confirmed, booking no. BK-20391", text: F.appointmentMail.text.replace(/Dr\. Rivera Dental/g, "the clinic") }, home);
+  assert.ok(visit && !/BK-20391/.test(visit.title), visit?.title);
 });

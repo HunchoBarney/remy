@@ -849,16 +849,8 @@ test("a card write retried with the same key gets its first answer and adds noth
   assert.equal(sent.find((reply) => reply.id === "r3").tasks.filter((one: { title: string }) => one.title === task.title).length, 1);
 });
 
-test("a card's Google Undo is bound to the event's etag: a notes-only edit or a missing version keeps the event", async () => {
+test("a card never offers to undo a provider's event, which can't be deleted only if unchanged", () => {
   const calendar = new Calendar(memorySql(), () => NOW);
-  const account = { app: "googlecalendar", id: "me@example.com" };
-  const page = (etag: string) => ({ items: [{ id: "e1", etag, summary: "Flight", start: { dateTime: new Date(FRIDAY).toISOString() }, end: { dateTime: new Date(FRIDAY + HOUR).toISOString() } }] });
-  let etag = "v1";
-  const google = { account, key: "k", writable: true, run: async () => page(etag) } as never;
-  const action = { tool: REMY_DELETE_GOOGLE_EVENT, arguments: { calendar_id: "primary", event_id: "e1" }, account } as never;
-  const made = { title: "Flight", start: FRIDAY, end: FRIDAY + HOUR, version: "v1" };
-  assert.equal(await calendar.unchanged(action, made, PACIFIC, google), true);
-  etag = "v2";
-  assert.equal(await calendar.unchanged(action, made, PACIFIC, google), false);
-  assert.equal(await calendar.unchanged(action, { ...made, version: undefined }, PACIFIC, google), false);
+  const action = { tool: REMY_DELETE_GOOGLE_EVENT, arguments: { calendar_id: "primary", event_id: "e1" }, account: { app: "googlecalendar", id: "me@example.com" } } as never;
+  assert.equal(calendar.unchanged(action, { title: "Flight", start: FRIDAY, end: FRIDAY + HOUR, row: "{}" }), false);
 });

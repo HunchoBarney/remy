@@ -309,6 +309,14 @@ function tickets(text: string, subject: string, source: string, sentAt: number, 
     end_known: true, quote: quote(text, valid.at, (last ?? valid.day).end) };
 }
 
+/** A subject line without its booking or account references, so a calendar title that others may see carries none. */
+export function withoutReferences(line: string): string {
+  return line
+    .replace(/\b(?:ref(?:erence)?|conf(?:irmation)?|booking|appt|order|case|account|acct|member|patient|id)\b\.?\s*(?:#|no\.?|number|code|id)?\s*:?\s*#?[A-Za-z0-9-]*\d[A-Za-z0-9-]*/gi, "")
+    .replace(/#\s*[A-Za-z0-9-]*\d[A-Za-z0-9-]*|\b(?=[A-Za-z0-9-]*\d)(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9-]{5,}\b|\b\d{5,}\b/g, "")
+    .replace(/\(\s*\)|\[\s*\]/g, "").replace(/\s*[-–|:,]\s*(?=[-–|:,]|$)/g, "").replace(/\s{2,}/g, " ").trim();
+}
+
 function appointment(text: string, subject: string, source: string, sentAt: number, home: string): Segment | undefined {
   const all = subject + " " + text;
   if (!/\bappointments?\b|\b(?:your )?visit (?:is )?(?:confirmed|booked|scheduled)\b|\bservice (?:appointment|booking)\b/i.test(all)) return;
@@ -322,7 +330,7 @@ function appointment(text: string, subject: string, source: string, sentAt: numb
   }).find((one) => one.minutes !== undefined);
   if (!when || when.minutes === undefined) return;
   const who = trimName(new RegExp(`\\b[Aa]ppointment (?:with|at)\\s+(?:the\\s+)?${NAME}`).exec(subject + ". " + text)?.[1]);
-  const title = who ? `Appointment with ${who}` : subject.replace(/^(?:re|fwd?):\s*/i, "").replace(/\s*(?:is )?(?:confirmed|booked)\.?$/i, "").slice(0, 80) || "Appointment";
+  const title = who ? `Appointment with ${who}` : withoutReferences(subject.replace(/^(?:re|fwd?):\s*/i, "").replace(/\s*(?:is )?(?:confirmed|booked)\.?$/i, "")).slice(0, 80) || "Appointment";
   const place = /\b(?:location|address|where|clinic|office)\s*:\s*([^;\n]{3,100}?)(?=\s+(?:date|time|when|phone|please|to cancel)\b|[;\n]|\.\s|$)/i.exec(text)?.[1]?.trim();
   const zone = statedZone(text, when.clockEnd) ?? home;
   const start = instant(when.day.value, when.minutes, zone);

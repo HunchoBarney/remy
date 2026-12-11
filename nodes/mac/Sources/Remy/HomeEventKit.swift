@@ -254,11 +254,18 @@ final class HomeEventKit {
         if kind == "event" {
             guard let event = occurrence(item, in: store) else { return nil }
             return [event.title ?? "", String(ms(event.startDate)), String(ms(event.endDate)), String(event.isAllDay), event.location ?? "",
-                    event.notes ?? "", event.calendar.calendarIdentifier].joined(separator: "\u{1F}")
+                    event.notes ?? "", event.url?.absoluteString ?? "", event.calendar.calendarIdentifier, String(event.availability.rawValue),
+                    alarms(event), String(event.attendees?.count ?? 0), String(event.recurrenceRules?.count ?? 0)].joined(separator: "\u{1F}")
         }
         guard let reminder = store.calendarItem(withIdentifier: String(item.dropFirst(Self.prefix.count))) as? EKReminder else { return nil }
         let due = reminder.dueDateComponents.flatMap { Calendar.current.date(from: $0) }.map { String(ms($0)) } ?? ""
-        return [reminder.title ?? "", due, reminder.notes ?? "", String(reminder.isCompleted), reminder.calendar.calendarIdentifier].joined(separator: "\u{1F}")
+        let parts = reminder.dueDateComponents.map { [$0.hour, $0.minute].map { $0.map(String.init) ?? "-" }.joined(separator: ":") } ?? ""
+        return [reminder.title ?? "", due, parts, reminder.notes ?? "", String(reminder.isCompleted), reminder.calendar.calendarIdentifier,
+                String(reminder.priority), reminder.url?.absoluteString ?? "", alarms(reminder), String(reminder.recurrenceRules?.count ?? 0)].joined(separator: "\u{1F}")
+    }
+
+    private func alarms(_ item: EKCalendarItem) -> String {
+        (item.alarms ?? []).map { alarm in alarm.absoluteDate.map { "@" + String(ms($0)) } ?? String(alarm.relativeOffset) }.joined(separator: ",")
     }
 
     /// Removes a reminder Remy added, for a card's Undo.

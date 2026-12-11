@@ -101,7 +101,8 @@ export function destinations(card: TypedCard, chosen: Set<string>, where: { cale
   const steps = card.steps.filter((one) => chosen.has(one.id))
   const calendar = steps.some((one) => one.kind === "event") ? pickCalendar(where.calendars) : undefined
   const list = steps.some((one) => one.kind === "task") ? pickList(where.lists) : undefined
-  return [calendar && calendar.name + " calendar", list && list.name + " list"].filter((one): one is string => Boolean(one))
+  const named = (name: string, kind: string, account?: string) => name + " " + kind + (account && account !== name ? " (" + account + ")" : "")
+  return [calendar && named(calendar.name, "calendar", calendar.account), list && named(list.name, "list", list.account)].filter((one): one is string => Boolean(one))
 }
 
 function item(target: string, kind: "event" | "task", title: string, made: CardMade): MadeItem {

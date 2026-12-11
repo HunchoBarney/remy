@@ -83,7 +83,7 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
   const undo = async (what = applied) => {
     if (!what || busy) return
     setBusy("undoing")
-    const { undone, failed, removed } = await undoCard(client, what, Date.now(), account)
+    const { undone, failed, removed } = await undoCard(client, what, Date.now(), client.state.settings?.epoch)
     setBusy(undefined)
     const next = afterUndo(what, removed)
     if (failed) toast.error(plural(failed, "item") + " couldn't be removed", { description: "Remove it from Calendar or Reminders." })

@@ -35,7 +35,7 @@ export interface Ask { prompt: string; app: string; kind?: "other"; action: AppA
 export const CARD_UNDO_MS = 24 * 60 * 60 * 1000;
 
 /** What a card added, as it was made: Undo refuses once any of it has changed. */
-export interface CardMadeItem { title: string; start?: number; end?: number; due?: number | null; place?: string | null; notes?: string | null; version?: string }
+export interface CardMadeItem { title: string; start?: number; end?: number; due?: number | null; place?: string | null; notes?: string | null; row?: string }
 
 /** What a card's write answered, kept by its key so a retry after a lost reply gets the same answer instead of a second add. */
 export interface CardReceipt { activity: string; existing?: true; verified: boolean; undo: boolean }
@@ -276,7 +276,7 @@ export const CALENDAR_APPS: Record<string, {
   name: string;
   calendars(run: Execute): Promise<Listed[]>;
   events(run: Execute, calendar: string, from: number, to: number, timeZone: string, evidence?: (page: ReturnType<typeof googleCalendarPage>) => void): Promise<Omit<CalEvent, "calendar">[]>;
-  create(run: Execute, calendar: string, event: CalEvent, timeZone: string): Promise<{ url?: string; id?: string; version?: string }>;
+  create(run: Execute, calendar: string, event: CalEvent, timeZone: string): Promise<{ url?: string; id?: string }>;
   update(run: Execute, calendar: string, id: string, event: CalEvent, timeZone: string, before?: CalEvent): Promise<{ url?: string }>;
   remove(calendar: string, id: string): AppAction;
 }> = {
@@ -321,7 +321,7 @@ export const CALENDAR_APPS: Record<string, {
         timezone: timeZone, create_meeting_room: false, send_updates: "none", ...optional({ location: event.place, description: event.notes }),
       }) as any;
       const written = data?.response_data ?? data;
-      return { url: written?.htmlLink, ...(written?.id ? { id: String(written.id) } : {}), ...(written?.etag ? { version: String(written.etag) } : {}) };
+      return { url: written?.htmlLink, ...(written?.id ? { id: String(written.id) } : {}) };
     },
     async update(run, calendar, id, event, timeZone, before) {
       const data = await run("GOOGLECALENDAR_PATCH_EVENT", {
@@ -431,8 +431,6 @@ function checked(event: unknown): CalEvent {
 /** Remy's own calendar plus the connected calendar apps. Each app's reads are cached, and dropped on any write to that app. */
 export class Calendar {
   readonly cache: PlanCache;
-  /** Each new provider event's version from its create, by receipt id, for a card's Undo to bind to. */
-  private readonly versions = new Map<string, string>();
   /** Events whose RSVP is being written, so a second tap can't answer twice. */
   private readonly answering = new Set<string>();
 
@@ -676,7 +674,6 @@ export class Calendar {
     this.cache.drop(eventKey(app, route));
     console.log(JSON.stringify({ event: "calendar_write", app, op: "create" }));
     const item = activity({ app, text: said, undoable: false, ...proof(written.url) });
-    if (written.version) this.versions.set(item.id, written.version);
     if (written.id) this.undos.keep(item.id, { ...CALENDAR_APPS[app].remove(calendar, written.id), ...(route ? { tool: REMY_DELETE_GOOGLE_EVENT, account: route.account } : {}) });
     return item;
   }
@@ -742,30 +739,18 @@ export class Calendar {
   }
 
   /** Deletes one of Remy's own events; false if it had gone. */
-  /** The provider's version of the event behind this receipt, taken once, right after its create. */
-  version(activity: string): string | undefined {
-    const version = this.versions.get(activity);
-    this.versions.delete(activity);
-    return version;
+  /** One of Remy's own events exactly as stored, every column, for a card's Undo to compare against. */
+  ownRow(id: string): string | undefined {
+    const row = this.sql.exec("SELECT * FROM remy_events WHERE id = ?", id).toArray()[0];
+    return row ? JSON.stringify(row) : undefined;
   }
 
-  /** Whether an event a card added is still exactly as it made it, read fresh from its calendar; a Google event by its etag. */
-  async unchanged(action: AppAction, made: CardMadeItem, timeZone: string, google?: GoogleCalendarRoute): Promise<boolean | undefined> {
-    const same = (found: { title?: string; start?: number; end?: number; place?: string | null; notes?: string | null } | undefined) => Boolean(found)
-      && found!.title?.trim() === made.title.trim() && found!.start === made.start && found!.end === made.end && (found!.place ?? null) === (made.place ?? null);
-    if (action.tool === REMY_DELETE_EVENT) {
-      const row = this.sql.exec("SELECT title, start_at, end_at, place, notes FROM remy_events WHERE id = ?", String(action.arguments.id)).toArray()[0];
-      return same(row && { title: String(row.title), start: Number(row.start_at), end: Number(row.end_at), place: row.place === null ? null : String(row.place) })
-        && (row!.notes ?? null) === (made.notes ?? null);
-    }
-    if (action.tool !== REMY_DELETE_GOOGLE_EVENT || !google || JSON.stringify(google.account) !== JSON.stringify(action.account)) return false;
-    if (!made.version) return false;
-    let rows: Record<string, any>[] | undefined;
-    const found = await CALENDAR_APPS.googlecalendar.events(google.run, String(action.arguments.calendar_id), made.start!, made.end! + 1, timeZone, (page) => { rows = page.rows; })
-      .catch(() => undefined);
-    if (!found || !rows) return undefined;
-    const row = rows.find((event) => event.id === action.arguments.event_id);
-    return Boolean(row) && row!.etag === made.version;
+  /**
+   * Whether an event a card added is still exactly as it made it. Only Remy's own events can be checked in full;
+   * a provider's event can't be deleted on the condition that it's unchanged, so a card never offers to undo one.
+   */
+  unchanged(action: AppAction, made: CardMadeItem): boolean {
+    return action.tool === REMY_DELETE_EVENT && made.row !== undefined && this.ownRow(String(action.arguments.id)) === made.row;
   }
 
   deleteOwn(id: string): boolean {

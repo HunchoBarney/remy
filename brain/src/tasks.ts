@@ -325,10 +325,14 @@ export class Tasks {
   }
 
   /** Whether one of Remy's own tasks is still open and exactly as a card added it. */
-  unchanged(id: string, made: { title: string; due?: number | null; notes?: string | null }): boolean {
-    const row = this.sql.exec("SELECT title, due, notes, done_at FROM remy_tasks WHERE id = ?", id).toArray()[0];
-    return Boolean(row) && row.done_at === null && String(row.title) === made.title && (row.due === null ? null : Number(row.due)) === (made.due ?? null)
-      && (row.notes ?? null) === (made.notes || null);
+  unchanged(id: string, made: { row?: string }): boolean {
+    return made.row !== undefined && this.ownRow(id) === made.row;
+  }
+
+  /** One of Remy's own tasks exactly as stored, every column, for a card's Undo to compare against. */
+  ownRow(id: string): string | undefined {
+    const row = this.sql.exec("SELECT * FROM remy_tasks WHERE id = ?", id).toArray()[0];
+    return row ? JSON.stringify(row) : undefined;
   }
 
   /** Deletes one of Remy's own tasks; false if it had gone. */
