@@ -24,9 +24,8 @@ import type { View } from "@/shell"
 
 export function useUndo() {
   const client = useClient()
-  return (item: ActivityItem) => {
-    client.send({ type: "undo", activity: item.id }, `undo-${item.id}`)
-    toast(`Undid “${item.text}”`, { description: item.app })
+  return async (item: ActivityItem) => {
+    if (await client.undo(item.id)) toast(`Undid “${item.text}”`, { description: item.app })
   }
 }
 
@@ -116,12 +115,12 @@ function useDay() {
 
 function Working({ live }: { live: ReturnType<typeof useDay>["live"] }) {
   const client = useClient()
-  const { runs } = useRemyState()
+  const { runs, writing } = useRemyState()
   if (!live.length) return null
   const running = live.filter((r) => r.state !== "done")
   const dense = running.length > 3
   return (
-    <Section title="Working on" action={running.length > 1 ? <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => client.send({ type: "stop" }, "stop-all")}>Stop all</Button> : undefined}>
+    <Section title="Working on" action={running.length > 1 ? <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" disabled={writing["stop-all"]} onClick={() => client.stopRun()}>Stop all</Button> : undefined}>
       <div className={cn("px-3", dense ? "space-y-1.5" : "space-y-2")}>
         <AnimatePresence initial={false} mode="popLayout">
           {live.map((run) => (
@@ -137,8 +136,17 @@ function Working({ live }: { live: ReturnType<typeof useDay>["live"] }) {
 
 const HOUR_PX = 44
 
+/** The hours the day timeline spans: 7 AM to 11 PM, widened to the whole hour of any event that starts earlier or ends later. */
+export function timelineHours(timed: Pick<CalEvent, "start" | "end">[], dayStart: number) {
+  const hour = (ms: number) => Math.min(24, Math.max(0, (ms - dayStart) / 3_600_000))
+  return {
+    first: Math.min(7, ...timed.map((e) => Math.floor(hour(e.start)))),
+    last: Math.max(23, ...timed.map((e) => Math.ceil(hour(e.end)))),
+  }
+}
+
 /** Today's hours: today's hours with each event placed at its time and a line at now. */
-function DayTimeline() {
+export function DayTimeline() {
   const { calendar, agenda, loaded } = useRemyState()
   const scroller = useRef<HTMLDivElement>(null)
   const now = currentTime()
@@ -149,7 +157,7 @@ function DayTimeline() {
   const events = timelineEvents(calendar, agenda, start.getTime(), end)
   const allDay = events.filter((e) => e.all_day)
   const timed = events.filter((e) => !e.all_day).sort((a, b) => a.start - b.start)
-  const first = 7, last = 23
+  const { first, last } = timelineHours(timed, start.getTime())
   const y = (ms: number) => ((ms - start.getTime()) / 3_600_000 - first) * HOUR_PX
   const placed: { e: CalEvent; lane: number; width: number }[] = []
   for (let i = 0; i < timed.length;) {
@@ -172,9 +180,9 @@ function DayTimeline() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {allDay.length > 0 && (
-        <div className="mb-2 space-y-1 pl-11">
+        <div className="mb-2 max-h-[88px] shrink-0 space-y-1 overflow-y-auto pl-11" aria-label="All day">
           {allDay.map((e) => (
-            <PressRow key={e.id} label={e.title} detail={{ kind: "event", id: e.id }} className="px-2 py-1 text-small font-medium" style={{ background: `color-mix(in oklab, ${colors.get(e.calendar) ?? "#507EEC"} 14%, transparent)` }}>{e.title}</PressRow>
+            <PressRow key={e.id} label={e.title} detail={{ kind: "event", id: e.id }} className="px-2 py-1 text-small font-medium" style={{ background: `color-mix(in oklab, ${colors.get(e.calendar) ?? "#507EEC"} 14%, transparent)` }}><span className="min-w-0 flex-1 truncate" title={e.title}>{e.title}</span></PressRow>
           ))}
         </div>
       )}

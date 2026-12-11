@@ -1,4 +1,5 @@
 import type { ScanRead } from "./bulk.ts";
+import type { MailKind } from "./mail-kind.ts";
 
 export type MailProvider = "gmail" | "outlook";
 
@@ -21,6 +22,8 @@ export interface IncomingMail {
   text: string;
   at: number;
   canReply: boolean;
+  /** What mailKind decided it is; only mail that earns a place in Needs you becomes an IncomingMail. */
+  kind?: MailKind;
   labels?: string[];
   account?: string;
   multi?: true;
