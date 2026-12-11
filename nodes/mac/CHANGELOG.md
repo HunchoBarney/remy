@@ -32,6 +32,7 @@
 - Travel, event, appointment and bill emails now show as typed cards in Home. A trip becomes one card covering its flights, hotel, car and confirmations. **Add N items** puts the checked steps on your calendar and in Reminders in one go, skips anything that's already there, and reads each new item back before saying it was added. Undo takes back exactly what the card added, for 24 hours. (#393; KAR-376, KAR-319)
 - If Stop reaches Remy before it hands a message to the sending service, Remy cancels the pending send. A later “yes” can’t revive it. This needs the Brain update. (#414; KAR-531)
 - If a spoken “yes” isn’t tied to a specific question, your Mac no longer saves it to send or repeat when it reconnects. (#415; KAR-532)
+- For approvals handled by the Brain, Remy checks which question was open when you started answering. If there wasn’t exactly one, or if it changed or expired, your “yes” won’t approve anything. (#416; KAR-532)
 - Fixes a timing problem in the app-connection tests that failed on slower Macs. (#373; KAR-499)
 - Fixes a build failure with Xcode 26.3. (#395)
 - Fixes voice-timing tests that failed when the Mac was busy. (#406, #407; KAR-471)
@@ -39,7 +40,7 @@
 ### Known limits
 
 - None of these changes has been checked yet in the signed app with the real microphone.
-- Even without a disconnect, if Remy changes questions between the moment you start saying “yes” and the moment it receives your answer, that “yes” can still count for the newer question. (KAR-532)
+- The new approval check needs both Mac 0.1.8 and the updated Brain. Until your Mac connects to that Brain, it refuses spoken approvals it can’t verify. Ordinary voice requests still work. Older Macs keep their previous behavior. This doesn’t change approvals handled locally in Messages. (#416; KAR-532)
 - In Messages, a yes said just before Remy's question reaches the Mac can still count as approval. This happens when Live delivers that yes a few seconds late and a short sound (up to about 1.5 s) follows the question. A real Messages send hasn't been checked yet. (#371; KAR-479)
 - Remy reads Focus from a system file that needs Full Disk Access. Without it, Remy never speaks a heads-up, though notifications still follow Focus. Alerts and spoken items also need the 0.1.8 Brain deploy. (#386; KAR-500)
 - **Move & Open** from a quarantined, unnotarized download after **Open Anyway** hasn't been checked end to end. (KAR-343)
