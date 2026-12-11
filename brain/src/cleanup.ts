@@ -307,7 +307,8 @@ async function fullScan(run: ScanRead, options: { signal?: AbortSignal; progress
   const listedChains = categories.flat();
   const stopped = stoppedOf(listedChains);
   const scan: Scan = { ...(inbox ? { inbox } : {}), scanned: new Set([...where.keys(), ...markedIds, ...ids(oldPrimary)]).size, ...(stopped ? { stopped } : {}),
-    ...([...threads, sent].some((chain) => chain.stopped === "error" || chain.stopped === "time") ? { sentIncomplete: true } : {}),
+    ...([...threads, sent].some((chain) => chain.stopped === "error" || chain.stopped === "time")
+      || [...listedChains, ...threads].some((chain) => chain.items.some((message) => !message.threadId)) ? { sentIncomplete: true } : {}),
     ...(stoppedOf([...marked, ...personal, ...knownChains, ...reads]) ? { keepIncomplete: true } : {}),
     sampled: true, kinds: empty(), people: 0, marked: markedIds.size, ms: 0,
     inboxPages: listedChains.reduce((sum, chain) => sum + chain.pages, 0), inboxMs: listMs, sentMs: Math.max(sent.ms, ...threads.map((chain) => chain.ms)), classifyMs: 0 };

@@ -91,6 +91,17 @@ const SMALL = [
 ];
 const SENT = [{ to: "Priya Shah <priya@acme.com>, lee@example.com" }];
 
+test("a full scan whose ID lists come back without thread IDs can't tell which conversations he answered, so it offers nothing", async () => {
+  const fake = gmail(SMALL, { sent: SENT });
+  const threadless = async (tool: string, args: any) => {
+    const page = await fake.run(tool, args) as any;
+    return args?.ids_only ? { ...page, messages: page.messages.map(({ id }: { id: string }) => ({ id })) } : page;
+  };
+  const scan = await scanInbox(threadless, { now: NOW });
+  assert.equal(scan.sentIncomplete, true);
+  assert.equal((await scanInbox(fake.run, { now: NOW })).sentIncomplete, undefined);
+});
+
 test("people are who he wrote to or personal mailboxes that aren't machines; senders group by their domain", () => {
   const known = new Set(["priya@acme.com"]);
   assert.equal(isPerson("priya@acme.com", known), true);
