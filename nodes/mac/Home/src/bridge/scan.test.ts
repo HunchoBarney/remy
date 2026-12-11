@@ -42,6 +42,18 @@ describe("connection scan", () => {
     expect(client.state.errors.scan).toContain("no longer available")
   })
 
+  it("sends one retry for a double press, and allows another once the brain answers", () => {
+    const { client, push, outbound } = harness()
+    push({ type: "scan", ...frame({ state: "failed", retry: true }) })
+    client.retryScan()
+    client.retryScan()
+    const retries = outbound.filter((m) => m.type === "scan.retry")
+    expect(retries).toHaveLength(1)
+    push({ type: "error", id: retries[0].id, error: "Remy couldn't reach your Mac. Try again in a moment." })
+    client.retryScan()
+    expect(outbound.filter((m) => m.type === "scan.retry")).toHaveLength(2)
+  })
+
   it("drops a scan the brain no longer holds, such as after its app is disconnected mid-scan", () => {
     const { client, push, outbound } = harness()
     push({ type: "features", types: ["scan.connect"] })

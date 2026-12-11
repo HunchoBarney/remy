@@ -520,7 +520,7 @@ export class RemyClient {
   /** Runs a partial or failed connection scan again. */
   retryScan() {
     const scan = this.state.scan
-    if (scan?.retry) this.send({ type: "scan.retry", scan: scan.scan }, "scan")
+    if (scan?.retry) this.once({ type: "scan.retry", scan: scan.scan }, "scan")
   }
 
   /** Asks the brain for this month's plan usage, when it says it can answer. */
