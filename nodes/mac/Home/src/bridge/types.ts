@@ -99,10 +99,12 @@ export type TvPairState = "connecting" | "needs_debugging" | "waiting_for_allow"
 export interface Account { name: string; home: string; mac: string }
 /** The installed build and the last update check. */
 export interface AppVersion { version: string; build: string }
-export type SettingKey = "login" | "crash_reports" | "floating" | "menu_events"
+export type SettingKey = "login" | "crash_reports" | "floating" | "menu_events" | "alerts_notify" | "alerts_speak" | "alerts_quiet_nights"
+/** Important offers reaching him outside Home: notifications, one spoken line, quiet nights. permission is macOS's answer for notifications. */
+export interface OfferAlertSettings { notify: boolean; speak: boolean; quiet_nights: boolean; permission: "on" | "off" | "ask"; focus_readable: boolean }
 /** login is "approval" while macOS still waits for the person's OK in Login Items, and "unavailable" when this copy can't be added. */
 /** The epoch names the Home this Mac is signed in to now; a card write carries the one its yes was given in. */
-export interface Settings { epoch?: string; hotkey: string; apps: AppPermission[]; wake?: { on: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean }
+export interface Settings { epoch?: string; hotkey: string; apps: AppPermission[]; wake?: { on: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean; alerts?: OfferAlertSettings }
 export type PlanId = "trial" | "standard" | "pro" | "max"
 export type BillingPlan = "remy" | "pro" | "max"
 export type BillingAction = "checkout" | "portal" | "site"

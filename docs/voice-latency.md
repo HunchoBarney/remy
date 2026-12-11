@@ -7,6 +7,7 @@ Each spoken turn writes one content-free timeline, with every mark in ms after h
 - **The files.** One JSON line per turn goes to `~/Library/Logs/Remy/voice-timing.jsonl`. `~/Library/Logs/Remy/voice-timing.txt` is rewritten after every turn: it shows how many of the last 40 turns he heard within the target, each mark's p50 and p90, and the turns newest first.
 - **The unified log.** The same line goes there as `voice_timing`: `log stream --predicate 'subsystem == "com.karanvirkang.remy" AND eventMessage BEGINSWITH "voice_timing"'`.
 - **No content.** Nothing he said is in either file. A timeline holds only marks, a path, and the request's random id.
+- **The brain's side in production.** Each answered request also logs one `brain_turn` line to Workers Logs: its stage marks, memory time, model calls by kind with each call's time and cached tokens, and each tool step's kind, time and result. Every string in it comes from a fixed vocabulary the brain owns: no request id, nothing he said, no app, device, home or install (`brain/src/turn-timing.ts`). The Directory logs it, because console output from the Home's hibernatable WebSocket handlers never reaches Workers Logs (cloudflare/workerd#2089). Query it with `event = "brain_turn"` in the remy-brain Worker's observability.
 
 | mark | when | source |
 |---|---|---|

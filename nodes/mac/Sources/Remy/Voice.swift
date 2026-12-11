@@ -112,7 +112,8 @@ final class Voice {
     private var spoke: [Int] = []
     private var speech: [Range<Int>] = []
     private var captureStart: TimeInterval?
-    private var working: Set<String> = []
+    /// Requests Live handed over whose spoken answer hasn't come back yet.
+    var working: Set<String> = []
     /// Whether this wake's Live connection was already retried once after failing to start.
     private var retriedStart = false
     /// When the person last spoke to Remy (a wake or a request) or Remy last
@@ -364,6 +365,9 @@ final class Voice {
         session?.send(LiveAppend(kind: quiet ? .thinking : .commentary, content: text, delegationID: delegated ? id : nil))
     }
 
+    /// A conversation is open or a request is being heard: Remy mustn't talk over it with something else.
+    var conversing: Bool { session != nil || onMac != nil }
+
     /// "Talk to Remy" in Home: as if the wake word was just heard. A
     /// conversation already open keeps going.
     func listenNow() -> Bool {
@@ -380,6 +384,30 @@ final class Voice {
         guard let session else { return }
         Self.log.notice("live_sleep")
         ended(closing: session)
+    }
+
+    /// Where a briefing goes: its items, said on this Mac with Live asleep, or, while another request's spoken answer is still
+    /// to come or he is mid-request on the Mac, only the reply's pointer to Home, which Live says after that answer. The items
+    /// never reach Live (docs/node-protocol.md).
+    enum Briefing: Equatable {
+        case local(String)
+        case live(String)
+
+        init(items: String, pointer: String, busy: Bool) {
+            self = busy ? .live(pointer) : .local(items)
+        }
+    }
+
+    /// Says the brain's on-device briefing: `local` speaks the items, or Live says the pointer when they'd cut in (`Briefing`).
+    func briefing(_ items: String, pointer: String, local: (String) -> Void) {
+        switch Briefing(items: items, pointer: pointer, busy: !working.isEmpty || requests.waiting || onMac != nil) {
+        case .live(let line):
+            lastActivity = ProcessInfo.processInfo.systemUptime
+            session?.send(LiveAppend(kind: .commentary, content: line, delegationID: nil))
+        case .local(let line):
+            sleep()
+            local(line)
+        }
     }
 
     func cancelRequest(_ id: String) {
