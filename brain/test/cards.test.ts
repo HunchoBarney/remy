@@ -345,6 +345,16 @@ test("a place keeps its street number and postal code but not a code in another 
   assert.equal(shownPlace("Rivera Dental, Boise ID 83702"), undefined);
   assert.equal(shownPlace("Studio, ON K4P 7M2"), undefined);
   assert.equal(shownPlace("Studio, London SW1A 2AA"), undefined);
+  assert.equal(shownPlace("12 Elm St, keys in the glovebox."), undefined);
+  assert.equal(shownPlace("12 Elm St, keys under the mat."), undefined);
+  assert.equal(shownPlace("12 Elm St, spare under the blue planter"), undefined);
+  assert.equal(shownPlace("Rear studio, push hard"), undefined);
+  assert.equal(shownPlace("12 Elm St, VIC 3412"), undefined);
+  assert.equal(shownPlace("Hotel Juniper Bay"), "Hotel Juniper Bay");
+  assert.equal(shownPlace("Walt Disney World"), "Walt Disney World");
+  assert.equal(shownPlace("Musée du Louvre"), "Musée du Louvre");
+  assert.equal(shownPlace("Gare de Lyon"), "Gare de Lyon");
+  assert.equal(shownPlace("Orpheum Theatre"), "Orpheum Theatre");
   assert.equal(shownPlace("1 Martin Pl, Sydney NSW 2000"), "1 Martin Pl, Sydney NSW 2000");
   assert.equal(shownPlace("10 Downing St, London SW1A 2AA"), "10 Downing St, London SW1A 2AA");
   assert.equal(shownPlace("200 Bay St, Toronto, ON M5J 2J2"), "200 Bay St, Toronto, ON M5J 2J2");

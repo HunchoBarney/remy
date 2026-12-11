@@ -22,6 +22,8 @@ const SUFFIX = cased(["St", "Street", "Ave", "Avenue", "Rd", "Road", "Blvd", "Bo
 const UNIT_WORD = cased(["Suite", "Ste", "Unit", "Apt", "Apartment", "Floor", "Fl", "Room", "Rm", "Building", "Bldg"]);
 /** A street address as one comma part: a number, up to four capitalised name words, a street suffix, and an optional unit. */
 const STREET = new RegExp(String.raw`^\d{1,6}[A-Za-z]?(?:-\d{1,4})?\s+(?:(?:\p{Lu}[\p{L}.'-]*|\d{1,3}(?:st|nd|rd|th))\s+){1,4}(?:${SUFFIX})\.?(?:\s+[NSEW]{1,2})?(?:\s+(?:${UNIT_WORD})\.?\s+[A-Za-z]?\d{1,4}[A-Za-z]?)?$`, "u");
+/** A word of a place's name: capitalised, a connector, or a bracketed code such as "(SFO)". Instructions in ordinary words are not names. */
+const NAME_WORD = /^(?:\p{Lu}[\p{L}.'’&\/-]*|\([A-Z]{2,4}\)|of|the|and|at|de|la|le|du|des|del|da|di|van|von|on|in|by|&|-)$/u;
 const CITY = String.raw`\p{Lu}[\p{L} .'-]*\s`;
 /** Each US state's three-digit ZIP prefixes, so a number shaped like a ZIP, such as "ID 84213", is not taken for one. */
 const ZIP3: Record<string, [number, number][]> = {
@@ -48,14 +50,14 @@ function postal(parts: string[], i: number): boolean {
   const us = /^([A-Z]{2})\s+(\d{3})\d{2}(?:-\d{4})?$/.exec(part);
   if (us) return city && (ZIP3[us[1]]?.some(([lo, hi]) => Number(us[2]) >= lo && Number(us[2]) <= hi) ?? false);
   if (/^(?:AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\s+[A-Z]\d[A-Z]\s?\d[A-Z]\d$/.test(part)) return city;
-  const au = new RegExp(String.raw`^(?:${CITY})?(NSW|ACT|VIC|QLD|SA|WA|TAS|NT)\s+(\d)\d{3}$`, "u").exec(part);
+  const au = new RegExp(String.raw`^${CITY}(NSW|ACT|VIC|QLD|SA|WA|TAS|NT)\s+(\d)\d{3}$`, "u").exec(part);
   if (au) return POSTCODE_FIRST[au[1]].includes(au[2]);
   return new RegExp(String.raw`^${CITY}[A-Z]{1,2}\d[A-Z\d]?\s\d[A-Z]{2}$`, "u").test(part);
 }
 
 /**
  * A place from an email as a calendar may show it: a plain name or street address only. Anything carrying entry or access
- * instructions, codes, meeting links or phone numbers stays on the card and is never written. A comma-separated part may hold
+ * instructions, codes, meeting links or phone numbers stays on the card and is never written. A part without digits must read as a name. A comma-separated part may hold
  * digits only when the whole part is a street address, a unit or suite, or the postal code of that address.
  */
 export function shownPlace(place: string | undefined): string | undefined {
@@ -64,7 +66,7 @@ export function shownPlace(place: string | undefined): string | undefined {
   if (/\b(?:code|pin|password|passcode|buzz(?:er)?|gate|door|entry|enter|entrance|access|key|keypad|lock ?box|intercom|ring|call|text|phone|tel|ext)\b|[#*]\s*\d|\(\d{3}\)/i.test(line)) return;
   if (!/^[\p{L}0-9 .,'&()\/-]+$/u.test(line) || !shownName(line.replace(/[0-9]/g, ""), 100)) return;
   const parts = line.split(",").map((part) => part.trim());
-  if (parts.some((part, i) => /[0-9]/.test(part) && !STREET.test(part) && !UNIT_PART.test(part) && !postal(parts, i))) return;
+  if (parts.some((part, i) => /[0-9]/.test(part) ? !STREET.test(part) && !UNIT_PART.test(part) && !postal(parts, i) : !part.split(/\s+/).every((word) => NAME_WORD.test(word)))) return;
   return line;
 }
 
