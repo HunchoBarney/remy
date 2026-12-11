@@ -25,7 +25,8 @@ struct StaySignedInTests {
         let keychain = FakeKeychain()
         let minted = Count()
         let register: @MainActor () async throws -> String = {
-            try await Services.register(mint: { minted.value += 1; return "token-\(minted.value)" }, save: { keychain.items["install-token"] = $0; return keychain.saves })
+            try await Services.register(mint: { minted.value += 1; return "token-\(minted.value)" }, save: { keychain.items["install-token"] = $0; return keychain.saves },
+                                        stored: { keychain.lookup("install-token") })
         }
         let first = try await Services.installToken(stored: { keychain.lookup("install-token") }, register: register)
         let relaunched = try await Services.installToken(stored: { keychain.lookup("install-token") }, register: register)
@@ -52,10 +53,49 @@ struct StaySignedInTests {
 
     @Test func aTokenThatWasntSavedIsNeverUsed() async {
         var refused = false
-        do { _ = try await Services.register(mint: { "fresh" }, save: { _ in false }) } catch { refused = error is VoiceError }
+        do { _ = try await Services.register(mint: { "fresh" }, save: { _ in false }, stored: { .missing }) } catch { refused = error is VoiceError }
         #expect(refused)
-        let saved = try? await Services.register(mint: { "fresh" }, save: { _ in true })
+        refused = false
+        do { _ = try await Services.register(mint: { "fresh" }, save: { _ in false }, stored: { .unreadable }) } catch { refused = error is VoiceError }
+        #expect(refused)
+        let saved = try? await Services.register(mint: { "fresh" }, save: { _ in true }, stored: { .missing })
         #expect(saved == "fresh")
+    }
+
+    /// Security on remy#378: registering only ever creates the item. A sign-in another writer saved while this one was
+    /// minting is kept and used, never overwritten by the new token.
+    @Test func registeringNeverOverwritesASavedSignIn() async throws {
+        let keychain = FakeKeychain()
+        let createOnly: @MainActor (String) -> Bool = { token in
+            guard keychain.items["install-token"] == nil else { return false }
+            keychain.items["install-token"] = token
+            return true
+        }
+        let token = try await Services.register(mint: { keychain.items["install-token"] = "signed-in"; return "fresh" }, save: createOnly,
+                                                stored: { keychain.lookup("install-token") })
+        #expect(token == "signed-in")
+        #expect(keychain.items["install-token"] == "signed-in")
+    }
+
+    /// Security on remy#378: an item the Keychain hands back but that holds nothing usable (empty, not UTF-8) is still
+    /// this Mac's sign-in slot. It must not count as missing, or launch would mint a new install and sign the Mac out.
+    @Test func anItemThatIsThereButUnusableNeverStartsANewInstall() async {
+        for data in [Data(), Data([0xFF, 0xFE, 0xC3]), nil] as [Data?] {
+            let registered = Count()
+            let register: @MainActor () async throws -> String = { registered.value += 1; return "replacement" }
+            var refused = false
+            do { _ = try await Services.installToken(stored: { Keychain.lookup(status: errSecSuccess, data: data) }, register: register) }
+            catch { refused = error is VoiceError }
+            #expect(refused, "\(String(describing: data))")
+            #expect(registered.value == 0, "\(String(describing: data))")
+        }
+        let registered = Count()
+        let register: @MainActor () async throws -> String = { registered.value += 1; return "replacement" }
+        var refused = false
+        do { _ = try await Services.installToken(stored: { Keychain.toolLookup(exit: 0, output: Data("\n".utf8)) }, register: register) }
+        catch { refused = error is VoiceError }
+        #expect(refused)
+        #expect(registered.value == 0)
     }
 
     @Test func callersAtLaunchShareOneRegistration() async throws {
@@ -74,12 +114,15 @@ struct StaySignedInTests {
 
     @Test func onlyNotFoundMeansMissing() {
         #expect(Keychain.lookup(status: errSecSuccess, data: Data("t".utf8)) == .found("t"))
-        #expect(Keychain.lookup(status: errSecSuccess, data: nil) == .missing)
+        #expect(Keychain.lookup(status: errSecSuccess, data: nil) == .unreadable)
+        #expect(Keychain.lookup(status: errSecSuccess, data: Data()) == .unreadable)
+        #expect(Keychain.lookup(status: errSecSuccess, data: Data([0xFF, 0xFE])) == .unreadable)
         #expect(Keychain.lookup(status: errSecItemNotFound, data: nil) == .missing)
         for status in [errSecInteractionNotAllowed, errSecAuthFailed, errSecUserCanceled, errSecNotAvailable, errSecMissingEntitlement] {
             #expect(Keychain.lookup(status: status, data: nil) == .unreadable, "\(status)")
         }
         #expect(Keychain.toolLookup(exit: 0, output: Data("t\n".utf8)) == .found("t"))
+        #expect(Keychain.toolLookup(exit: 0, output: Data("\n".utf8)) == .unreadable)
         #expect(Keychain.toolLookup(exit: 44, output: Data()) == .missing)
         for exit in [nil, 1, 36, 51, 128] as [Int32?] {
             #expect(Keychain.toolLookup(exit: exit, output: Data()) == .unreadable, "\(String(describing: exit))")

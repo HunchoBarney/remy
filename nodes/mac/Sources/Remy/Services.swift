@@ -45,14 +45,19 @@ enum Services {
     }
 
     @MainActor private static func register() async throws -> String {
-        try await register(mint: { try await mintToken() }, save: { Keychain.write(installAccount, $0) })
+        try await register(mint: { try await mintToken() }, save: { Keychain.write(installAccount, $0, replacing: false) },
+                           stored: { Keychain.lookup(installAccount) })
     }
 
     /// A token that didn't reach the Keychain is never used: a sign-in made with it would be gone at the next launch.
-    @MainActor static func register(mint: @MainActor () async throws -> String, save: @MainActor (String) -> Bool) async throws -> String {
+    /// The save only creates the item, never overwrites one: if another writer saved a sign-in while this one was minted,
+    /// that saved sign-in is this Mac's and the new token is dropped.
+    @MainActor static func register(mint: @MainActor () async throws -> String, save: @MainActor (String) -> Bool,
+                                    stored: @MainActor () -> Keychain.Lookup) async throws -> String {
         let token = try await mint()
-        guard save(token) else { throw VoiceError("Remy couldn't save its sign-in to the Keychain. It'll try again.") }
-        return token
+        if save(token) { return token }
+        if case .found(let saved) = stored() { return saved }
+        throw VoiceError("Remy couldn't save its sign-in to the Keychain. It'll try again.")
     }
 
     /// A new jarvis-keys install token, not yet this Mac's: a re-link (`Relink`) signs it in before it takes over.
