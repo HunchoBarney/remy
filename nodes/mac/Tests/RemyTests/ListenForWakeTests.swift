@@ -46,11 +46,12 @@ struct ListenForWakeTests {
         for _ in 0..<2_000 where !heard.confirmed {
             try await Task.sleep(for: .milliseconds(5))
         }
-        #expect(detector.isListening)
+        #expect(detector.isReady)
         #expect(heard.events.first == .hit)
         #expect(heard.confirmed, "heard: \(heard.events)")
         detector.stop()
         #expect(!detector.isListening)
+        #expect(!detector.isReady)
     }
 
     /// Stopping and starting again still forgets what was heard before.

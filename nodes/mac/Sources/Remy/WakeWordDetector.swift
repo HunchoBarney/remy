@@ -379,6 +379,8 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
     private let spotted = OSAllocatedUnfairLock(initialState: ProcessInfo.processInfo.systemUptime)
     /// Its model is loading, which can take a while on a busy Mac.
     private let loading = OSAllocatedUnfairLock(initialState: false)
+    /// Started, with its model loaded.
+    private let ready = OSAllocatedUnfairLock(initialState: false)
     private let available: @Sendable () -> Bool
     private let makeSpotter: @Sendable (String) throws -> WakePhraseSpotter
     private var spotter: WakePhraseSpotter?
@@ -405,6 +407,7 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
         guard available() else { throw VoiceError("The wake-word engine is missing from this build.") }
         spotted.withLock { $0 = ProcessInfo.processInfo.systemUptime }
         listening.withLock { $0 = true }
+        ready.withLock { $0 = false }
         queue.async {
             do {
                 if let spotter = self.spotter, self.spotterName == name { spotter.reset() }
@@ -420,6 +423,7 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
                 self.converter = nil
                 self.heard = heard
                 self.spotted.withLock { $0 = ProcessInfo.processInfo.systemUptime }
+                self.ready.withLock { $0 = true }
             } catch {
                 Self.log.error("wake word unavailable: \(error.localizedDescription, privacy: .private)")
                 Task { @MainActor in onFailure("Remy couldn't load the wake-word engine. Starting it again.") }
@@ -432,6 +436,9 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
     /// Started and not stopped since. A microphone restart leaves it so:
     /// the same recognizers keep hearing across the gap (KAR-505).
     var isListening: Bool { listening.withLock { $0 } }
+
+    /// Listening with its model loaded: a restart that replaced it worked.
+    var isReady: Bool { isListening && ready.withLock { $0 } }
 
     /// When the engine last looked at a buffer (or was started); infinitely
     /// far ahead while it isn't listening or its model is loading, so a slow
@@ -450,6 +457,7 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
 
     func stop() {
         listening.withLock { $0 = false }
+        ready.withLock { $0 = false }
         queue.async { self.heard = nil }
     }
 

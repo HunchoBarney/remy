@@ -125,11 +125,14 @@ final class Voice {
     private var deafChecks = 0
     /// The soonest the watchdog may restart the microphone or wake engine again.
     private var nextRecovery: TimeInterval = 0
-    /// Restarts in a row that failed; each waits twice as long, up to `recoverEvery`.
+    /// Restarts in a row that failed; each waits twice as long, up to
+    /// `recoverEvery`, until the microphone runs and the wake engine is loaded.
     private var failedRestarts = 0
+    /// The microphone couldn't start; the watchdog starts it again.
+    private var micFailed = false
     /// The wake engine couldn't load; the watchdog loads a new one.
     private var wakeFailed = false
-    /// An error is showing that a successful restart clears.
+    /// A failure is showing, cleared once the microphone runs and the wake engine is loaded.
     private var faulted = false
     private static let recoverEvery: TimeInterval = 30
     /// The current speech turn and pending delegations, written as `turn` rows.
@@ -147,6 +150,7 @@ final class Voice {
         guard !armed else { return }
         health.withLock { $0 = MicHealth(now: ProcessInfo.processInfo.systemUptime) }
         failedRestarts = 0
+        micFailed = false
         wakeFailed = false
         faulted = false
         hearInput()
@@ -178,8 +182,13 @@ final class Voice {
                     self.recoverMicrophone(problem.rawValue, silence: problem == .digitalSilence)
                 } else if self.wakeFailed || now - self.wakeWord.spottedAt > Self.wakeStalledFor {
                     self.recoverMicrophone(self.wakeFailed ? "wake_failed" : "wake_stalled", newEngine: true)
-                } else if self.faulted {
+                } else if self.micFailed {
                     self.recoverMicrophone("restart_failed")
+                } else if self.faulted, self.wakeWord.isReady {
+                    self.faulted = false
+                    self.failedRestarts = 0
+                    Self.log.notice("voice_recovered")
+                    self.onState?(.idle)
                 }
             }
         }
@@ -716,6 +725,7 @@ final class Voice {
     private func recoverMicrophone(_ reason: String, silence: Bool = false, newEngine: Bool = false) {
         let now = ProcessInfo.processInfo.systemUptime
         guard armed, session == nil, onMac == nil, now >= nextRecovery else { return }
+        let newEngine = newEngine || wakeFailed
         nextRecovery = now + Self.recoverEvery
         deafChecks = 0
         let fallback = silence && microphone.fallBackToBuiltIn()
@@ -737,24 +747,26 @@ final class Voice {
         } catch {
             return microphoneFailed(error)
         }
+        micFailed = false
         Self.log.notice("mic_recovered seconds=\(self.since(now), privacy: .public)")
-        failedRestarts = 0
-        if faulted {
-            faulted = false
-            onState?(.idle)
-        }
     }
 
     /// Listen stays on: the watchdog tries again after 2, 4, 8 and 16 s,
     /// then every 30 s, and the error clears once a restart works.
     private func microphoneFailed(_ error: Error) {
         Self.log.error("microphone_restart_failed \(error.localizedDescription, privacy: .private)")
+        micFailed = true
         restartFailed("The microphone stopped. Remy is starting it again.")
+    }
+
+    /// 2, 4, 8, 16 s, then every 30 s.
+    static func retryDelay(afterFailures failures: Int) -> TimeInterval {
+        min(recoverEvery, 2 * pow(2, Double(max(failures, 1) - 1)))
     }
 
     private func restartFailed(_ message: String) {
         failedRestarts += 1
-        nextRecovery = ProcessInfo.processInfo.systemUptime + min(Self.recoverEvery, 2 * pow(2, Double(failedRestarts - 1)))
+        nextRecovery = ProcessInfo.processInfo.systemUptime + Self.retryDelay(afterFailures: failedRestarts)
         RequestLog.shared.write("voice_restart_failed", ["attempt": failedRestarts])
         faulted = true
         onState?(.error(message))
