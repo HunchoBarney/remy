@@ -112,33 +112,63 @@ struct TVPairingTests {
 
     @Test func discoveryTimeoutKeepsTheTVsFoundBeforeItWithoutPairing() async {
         let tv = living
-        let finder = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+        let origin = ContinuousClock.now
+        let now = OSAllocatedUnfairLock(initialState: origin)
+        let timers = OSAllocatedUnfairLock<[CheckedContinuation<Void, Never>]>(initialState: [])
+        let finders = OSAllocatedUnfairLock<[(@Sendable () -> Void, @Sendable () -> Void)]>(initialState: [])
+        let seconds = Duration.seconds(12)
         let pairing = TVPairing(find: { found in
-            found(tv)
-            return await withCheckedContinuation { (done: CheckedContinuation<[TVFound], Never>) in
-                finder.withLock { finish in finish = { done.resume(returning: [tv]) } }
+            await withCheckedContinuation { (done: CheckedContinuation<[TVFound], Never>) in
+                finders.withLock { callbacks in
+                    callbacks.append(({ found(tv) }, { done.resume(returning: [tv]) }))
+                }
             }
         }, probe: { _ in
             Issue.record("a scan that timed out must not probe on its own")
             return nil
         }, pair: { _, _, _ in Issue.record("a scan that timed out must not pair on its own") },
-            scanTimeout: .milliseconds(250))
+            scanTimeout: seconds, scanClock: .init(now: { now.withLock { $0 } }, sleepUntil: { _ in
+                await withCheckedContinuation { waiter in timers.withLock { $0.append(waiter) } }
+            }))
         var states: [TVPairing.State] = []
         pairing.onChange = { states.append($0) }
+        defer {
+            pairing.cancel()
+            for (_, finish) in finders.withLock({ callbacks in
+                defer { callbacks.removeAll() }
+                return callbacks
+            }) { finish() }
+            for timer in timers.withLock({ waiters in
+                defer { waiters.removeAll() }
+                return waiters
+            }) { timer.resume() }
+        }
+
         pairing.start()
-        #expect(await until(pairing) { $0 == .found([tv]) })
+        guard await until(pairing, { _ in
+            finders.withLock { !$0.isEmpty } && timers.withLock { !$0.isEmpty }
+        }) else { Issue.record("finder and timer didn't suspend"); return }
+        let (partial, finish) = finders.withLock { $0.removeFirst() }
+        partial()
+        guard await until(pairing, { $0 == .searching([tv]) }) else {
+            finish()
+            Issue.record("the partial result before the deadline wasn't listed")
+            return
+        }
+        now.withLock { $0 = origin.advanced(by: seconds) }
+        timers.withLock { $0.removeFirst() }.resume()
+        guard await until(pairing, { $0 == .found([tv]) }) else {
+            finish()
+            Issue.record("the deadline must keep the TVs already found")
+            return
+        }
         #expect(states == [.searching([]), .searching([tv]), .found([tv])])
         let message = TVPairing.homeMessage(pairing.state)
         #expect(message?["done"] as? Bool == true)
         #expect((message?["tvs"] as? [[String: Any]])?.compactMap { $0["host"] as? String } == [tv.host])
-        let beforeLateResult = states
-        let complete = finder.withLock { finish in
-            defer { finish = nil }
-            return finish
-        }
-        complete?()
+        finish()
         try? await Task.sleep(for: .milliseconds(30))
-        #expect(states == beforeLateResult)
+        #expect(states == [.searching([]), .searching([tv]), .found([tv])])
     }
 
     @Test(arguments: [false, true])
