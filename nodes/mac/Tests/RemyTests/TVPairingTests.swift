@@ -80,6 +80,102 @@ struct TVPairingTests {
         #expect(await until(none) { $0 == .notFound })
     }
 
+    @Test func discoveryTimeoutIgnoresLateResultsAndDoesNotPair() async {
+        let tv = living
+        let finder = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+        let pairing = TVPairing(find: { found in
+            await withCheckedContinuation { (done: CheckedContinuation<[TVFound], Never>) in
+                finder.withLock { finish in
+                    finish = { found(tv); done.resume(returning: [tv]) }
+                }
+            }
+        }, probe: { _ in
+            Issue.record("a device from an expired scan must not be probed")
+            return nil
+        }, pair: { _, _, _ in Issue.record("an expired scan must not start pairing") },
+            scanTimeout: .milliseconds(250))
+        var states: [TVPairing.State] = []
+        pairing.onChange = { states.append($0) }
+        pairing.start()
+        #expect(await until(pairing) { _ in finder.withLock { $0 != nil } })
+        #expect(await until(pairing) { $0 == .notFound })
+        #expect(TVPairing.homeMessage(pairing.state)?["done"] as? Bool == true)
+        let beforeLateResult = states
+        let complete = finder.withLock { finish in
+            defer { finish = nil }
+            return finish
+        }
+        complete?()
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(states == beforeLateResult)
+    }
+
+    @Test(arguments: [false, true])
+    func finderCannotSelectADeviceAtTheDeadlineBeforeTheTimerRuns(partialFirst: Bool) async {
+        let tv = living
+        let origin = ContinuousClock.now
+        let now = OSAllocatedUnfairLock(initialState: origin)
+        let timers = OSAllocatedUnfairLock<[CheckedContinuation<Void, Never>]>(initialState: [])
+        let finders = OSAllocatedUnfairLock<[(@Sendable () -> Void, @Sendable () -> Void)]>(initialState: [])
+        let seconds = Duration.seconds(12)
+        let pairing = TVPairing(find: { found in
+            await withCheckedContinuation { (done: CheckedContinuation<[TVFound], Never>) in
+                finders.withLock { callbacks in
+                    callbacks.append(({ found(tv) }, { done.resume(returning: [tv]) }))
+                }
+            }
+        }, probe: { _ in
+            Issue.record("an expired discovery result must not start a probe")
+            return nil
+        }, pair: { _, _, _ in Issue.record("an expired discovery result must not start pairing") },
+            scanTimeout: seconds, scanClock: .init(now: { now.withLock { $0 } }, sleepUntil: { _ in
+                await withCheckedContinuation { waiter in timers.withLock { $0.append(waiter) } }
+            }))
+        var states: [TVPairing.State] = []
+        pairing.onChange = { states.append($0) }
+        defer {
+            pairing.cancel()
+            for (_, finish) in finders.withLock({ callbacks in
+                defer { callbacks.removeAll() }
+                return callbacks
+            }) { finish() }
+            for timer in timers.withLock({ waiters in
+                defer { waiters.removeAll() }
+                return waiters
+            }) { timer.resume() }
+        }
+
+        pairing.start()
+        guard await until(pairing, { _ in
+            finders.withLock { !$0.isEmpty } && timers.withLock { !$0.isEmpty }
+        }) else { Issue.record("finder and timer didn't suspend"); return }
+        now.withLock { $0 = origin.advanced(by: seconds) }
+        let (partial, finish) = finders.withLock { $0.removeFirst() }
+        if partialFirst { partial() }
+        else { finish() }
+        guard await until(pairing, { $0 == .notFound }) else {
+            if partialFirst { finish() }
+            Issue.record("the finder must settle expiry before the timer wakes")
+            return
+        }
+        #expect(states == [.searching([]), .notFound])
+
+        pairing.start()
+        guard await until(pairing, { _ in
+            finders.withLock { $0.count == 1 } && timers.withLock { $0.count == 2 }
+        }) else {
+            if partialFirst { finish() }
+            Issue.record("successor finder and timer didn't suspend")
+            return
+        }
+        if partialFirst { finish() }
+        else { partial() }
+        timers.withLock { $0.removeFirst() }.resume()
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(states == [.searching([]), .notFound, .idle, .searching([])])
+        #expect(pairing.state == .searching([]))
+    }
+
     @Test func aNewLGPairingReplacesTheOldConnectedStateBeforeItsPrompt() async {
         let roku = TVFound(name: "Roku", host: "192.168.1.60", brand: .roku)
         let lg = TVFound(name: "LG TV", host: "192.168.1.63", brand: .lg)
