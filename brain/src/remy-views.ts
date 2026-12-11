@@ -19,8 +19,10 @@ export function remyViewRequest(text: string): { view: RemyView; explicitRemy: b
   if (prefixed) return { view: (prefixed[1] ?? prefixed[2] ?? "home") as RemyView, explicitRemy: prefixed[2] === undefined };
   const suffixed = /^(?:the )?(home|settings|chat|activity)(?: (?:view|tab|window|page))? (?:in|of|for) remy$/.exec(target);
   if (suffixed) return { view: suffixed[1] as RemyView, explicitRemy: true };
+  const shown = /^(?:the )?(home|settings|chat|activity)(?: (?:view|tab|window|page))?$/.exec(target);
+  if (shown && /^show(?: me)?$/.test(verb)) return { view: shown[1] as RemyView, explicitRemy: false };
   const bare = /^(settings|chat|activity)$/.exec(target);
-  if (bare && /^(?:open(?: up)?|show(?: me)?)$/.test(verb)) return { view: bare[1] as RemyView, explicitRemy: false };
+  if (bare && /^open(?: up)?$/.test(verb)) return { view: bare[1] as RemyView, explicitRemy: false };
 }
 
 export function isRemyViewAlias(app: unknown): boolean {

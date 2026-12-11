@@ -109,6 +109,17 @@ test("Mac hello enables standalone native view requests before any model, even w
   assert.equal(models.length, 0);
 });
 
+test("show Home opens Remy's own Home natively, never an app called Home (KAR-424)", async () => {
+  const { connect, models } = fixture();
+  const mac = await connect("mac-1");
+  for (const text of ["show Home", "Show me the Home page.", "Hey Remy, show me Home"]) {
+    const reply = await mac.request(text);
+    assert.deepEqual(mac.calls.pop(), ["remy_show_view", { view: "home" }], text);
+    assert.deepEqual([reply.state, reply.text], ["done", "Opened Remy Home."], text);
+  }
+  assert.deepEqual([mac.calls, models.length], [[], 0]);
+});
+
 test("native verification failure or uncertainty never falls back to another tool or a model", async () => {
   const { connect, models } = fixture();
   const mac = await connect("mac-1");
