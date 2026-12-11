@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client"
 import { MotionConfig } from "motion/react"
 import { afterEach, describe, expect, it } from "vitest"
 import { RemyClient } from "@/bridge/client"
-import type { Inbound, Suggestion } from "@/bridge/types"
+import type { FeedItem, Inbound, Suggestion } from "@/bridge/types"
 import { openDetail, useDetail } from "@/lib/detail"
 import { RemyProvider } from "@/state"
 import { DetailHost } from "./details"
@@ -38,5 +38,22 @@ describe("an open card whose item leaves the list (KAR-502)", () => {
     expect(el.querySelector("[data-testid=probe]")!.getAttribute("data-open")).toBe("s-deck")
     act(() => push({ type: "suggestions", suggestions: [] }))
     expect(el.querySelector("[data-testid=probe]")!.getAttribute("data-open")).toBe("")
+  })
+})
+
+describe("a reply Remy can't send from Home (KAR-521)", () => {
+  it("keeps the way to open it in its app when its yes is to reply there", () => {
+    let push: (m: Inbound) => void = () => {}
+    const client = new RemyClient({ send: () => {}, subscribe: (l) => { push = l; return () => {} } })
+    client.start()
+    const el = document.createElement("div")
+    document.body.append(el)
+    const root = createRoot(el)
+    act(() => root.render(<MotionConfig reducedMotion="always"><RemyProvider client={client}><DetailHost container={document.body} go={() => {}} /></RemyProvider></MotionConfig>))
+    unmounts.push(() => { act(() => root.unmount()); el.remove() })
+    const mail: FeedItem = { id: "outlook:m1", app: "outlook", kind: "reply", from: { name: "Lin Park", handle: "lin@contoso.example" }, title: "Budget", snippet: "Can you check the budget?", at: 1, why: "Asks “Can you check the budget?”", yes: { kind: "open", label: "Reply in Outlook" } }
+    act(() => push({ type: "feed", items: [mail] }))
+    act(() => openDetail({ kind: "feed", id: "outlook:m1" }))
+    expect([...document.body.querySelectorAll("button")].some((b) => /^Open in /.test(b.textContent?.trim() ?? ""))).toBe(true)
   })
 })

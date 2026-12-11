@@ -68,7 +68,8 @@ export function sentences(text: unknown): string[] {
   const body = plain(ownMail(text)).split(/\n(?:--|__)\s*\n|\nSent from my /)[0].replace(/([^.!?。！？:;,\n])\n(?=\p{Ll})/gu, "$1 ");
   return body.split(/\n+|(?<=[.!?…])\s+(?=["“‘(]?[\p{Lu}\p{N}@#$€£])|(?<=[。！？])/u)
     .map((one) => one.trim())
-    .filter((one) => one && !GREETING.test(one) && !SIGNOFF.test(one) && !/^>/.test(one) && /[\p{L}\p{N}]/u.test(one));
+    .map((one) => (GREETING.test(one) || SIGNOFF.test(one)) && ASK.test(one) ? one.replace(/^[^,!:]{1,40}[,!:]\s+(?=\S)/, "") : one)
+    .filter((one) => one && !((GREETING.test(one) || SIGNOFF.test(one)) && !ASK.test(one)) && !/^>/.test(one) && /[\p{L}\p{N}]/u.test(one));
 }
 
 /** Whether a sentence asks the reader for something: a question or a request. */
@@ -79,7 +80,7 @@ const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const DAYWORD = String.raw`(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?`;
 const MONTHWORD = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?`;
-const DEADLINE = new RegExp(String.raw`\b(?:by|before|until|till|no later than|due(?: on| by)?|deadline(?: is)?:?)\s+(?:the\s+)?(?:(?:eod|cob|end of (?:the )?day)\s+(today|tomorrow|${DAYWORD})\b|(today|tonight|tomorrow|eod|cob|end of (?:the )?day|end of (?:the )?week)|(?:(this|next)\s+)?(${DAYWORD})\b(?:,?\s+(${MONTHWORD})\s+(\d{1,2})(?:st|nd|rd|th)?)?|(${MONTHWORD})\s+(\d{1,2})(?:st|nd|rd|th)?\b|(\d{1,2})\/(\d{1,2})\b)(?:,?\s*(?:at\s+)?(?:(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|(noon)))?`, "i");
+const DEADLINE = new RegExp(String.raw`\b(?:by|before|no later than|due(?: on| by)?|deadline(?: is)?:?)\s+(?:the\s+)?(?:(?:eod|cob|end of (?:the )?day)\s+(today|tomorrow|${DAYWORD})\b|(today|tonight|tomorrow|eod|cob|end of (?:the )?day|end of (?:the )?week)|(?:(this|next)\s+)?(${DAYWORD})\b(?:,?\s+(${MONTHWORD})\s+(\d{1,2})(?:st|nd|rd|th)?)?|(${MONTHWORD})\s+(\d{1,2})(?:st|nd|rd|th)?\b|(\d{1,2})\/(\d{1,2})\b)(?:,?\s*(?:at\s+)?(?:(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|(noon)))?`, "i");
 
 /** A deadline the text names ("sign by Monday", "due Dec 15 at 5pm"), as epoch ms in `timeZone`, read from when it was written. */
 export function deadline(text: string, written: number, timeZone: string): number | undefined {
@@ -194,7 +195,7 @@ export function explain(item: FeedItem, body: string | undefined, now: number, t
   const lines = fromSource && raw ? sourceLines(raw) : [];
   const title = !fromSource || item.kind === "promised" ? plain(item.title) || item.title
     : subject(item.title) ?? (item.kind === "mention" ? item.title : said?.text) ?? "No subject";
-  const named = item.due_at === undefined && (item.kind === "reply" || item.kind === "mention") && raw
+  const named = item.due_at === undefined && (item.kind === "reply" || item.kind === "mention") && item.reply_expected !== false && raw
     ? deadline(lines.join(" ") || plain(raw), item.sent_at ?? item.at, timeZone) : undefined;
   const who = first(item.from);
   const state = plain(item.snippet);

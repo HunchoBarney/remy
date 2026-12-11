@@ -585,7 +585,7 @@ export const SOURCES: Record<string, {
           id: `googlecalendar:${event.id}`, app: "googlecalendar", kind: "invite",
           from: event.organizer ? sender({ name: String(event.organizer.displayName || event.organizer.email), handle: event.organizer.email }) : undefined,
           title: line(event.summary, 200) ?? "(no title)", at: time(event.created, now),
-          due_at: allDay ? endOfDay(String(event.start.date), timeZone) - DAY + 1000 : time(event.start?.dateTime ?? event.start?.date, now), ...(allDay ? { all_day: true as const } : {}),
+          due_at: allDay ? endOfDay(new Date(Date.parse(`${event.start.date}T00:00:00Z`) - DAY).toISOString().slice(0, 10), timeZone) + 1000 : time(event.start?.dateTime ?? event.start?.date, now), ...(allDay ? { all_day: true as const } : {}),
           url: event.htmlLink, ref: { event: String(event.id), calendar: "primary" }, ...(clash ? { clash: line(clash.summary, 80) ?? "(no title)" } : {}),
         };
       });

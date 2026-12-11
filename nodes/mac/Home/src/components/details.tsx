@@ -144,7 +144,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
           ) : yes.kind === "open" ? (
             <Button size="sm" className="rounded-full px-3.5" onClick={openApp}>{yes.label} <ArrowUpRight /></Button>
           ) : null}
-          {!item.maybe_sent && yes.kind !== "open" && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={openApp}>Open in {name} <ArrowUpRight /></Button>}
+          {!item.maybe_sent && !(yes.kind === "open" && !replyable) && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={openApp}>Open in {name} <ArrowUpRight /></Button>}
           <More>
             <DropdownMenuItem onSelect={async () => { if (await act("done")) toast("Cleared from Inbox") }}>Mark done</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => act("snooze", { until: tonight.getTime() })}>Snooze until 6 PM</DropdownMenuItem>

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { arrange, type FeedItem } from "../src/feed.ts";
-import { clip, deadline, explain, plain, quote, sourceLines, subject } from "../src/feed-line.ts";
+import { arrange, type FeedItem, SOURCES } from "../src/feed.ts";
+import { clip, deadline, explain, plain, quote, sentences, sourceLines, subject } from "../src/feed-line.ts";
+const HOUR_MS = 60 * 60 * 1000;
 import { ITEMS, NOW, TZ } from "./fixtures/needs-you.ts";
 
 const rows = arrange(ITEMS.map(({ body, ...item }) => ({ ...item, ...explain(item, body, NOW, TZ) })), NOW, TZ);
@@ -103,4 +104,31 @@ test("feed.detail lines come from the latest message in the thread, not the whol
   const detail = await feed.detail({ ...item, ref: { thread: "t1", message: "m1" } }, run);
   assert.deepEqual(detail.lines, ["Does 3 pm Friday work for you?"]);
   assert.equal(detail.yes?.label, "Reply to Alex");
+});
+
+test("an all-day invite starts at midnight of its own day, also on the day the clocks spring forward", async () => {
+  const day = (date: string) => ({ id: date, summary: "Offsite", start: { date }, end: { date }, organizer: { email: "lee@example.com" }, attendees: [{ email: "me@example.com", self: true, responseStatus: "needsAction" }] });
+  const now = Date.parse("2027-03-10T18:00:00Z");
+  const read = await SOURCES.googlecalendar.read(async () => ({ items: [day("2027-03-14"), day("2027-03-16")] }), now, async (_key, find) => find(), TZ);
+  assert.deepEqual((Array.isArray(read) ? read : read.items).map((item) => pt(item.due_at)), ["Sun, Mar 14, 12:00 AM", "Tue, Mar 16, 12:00 AM"]);
+});
+
+test("an absence or a notice is not a deadline: \"until\" names none, and mail that needs no reply gets no due chip", () => {
+  const written = Date.parse("2026-12-09T18:00:00Z");
+  assert.equal(deadline("I'm out of office until Monday, can you cover?", written, TZ), undefined);
+  assert.equal(deadline("Thanks for waiting until today.", written, TZ), undefined);
+  const notice: FeedItem = { id: "gmail:ship", app: "gmail", kind: "reply", reply_expected: false, from: { name: "Shop" }, title: "Your order", at: written };
+  assert.equal(explain(notice, "Your order arrives by Friday.", written, TZ).due_at, undefined);
+  assert.equal(pt(explain({ ...notice, reply_expected: true }, "Can you sign by Friday?", written, TZ).due_at), "Fri, Dec 11, 11:59 PM");
+});
+
+test("a request that shares its sentence with a greeting or a thanks is still the row's quote", () => {
+  const at = Date.parse("2026-12-09T18:00:00Z");
+  const mail: FeedItem = { id: "gmail:short", app: "gmail", kind: "reply", from: { name: "Dana Whitfield" }, title: "Lease", at };
+  const why = (body: string) => explain(mail, body, at + HOUR_MS, TZ).why;
+  assert.equal(why("Hi Karan, please sign by Monday."), "Asks “Please sign by Monday.”");
+  assert.equal(why("Thanks, please approve by Friday."), "Asks “Please approve by Friday.”");
+  assert.equal(why("Thanks for the update, can you send the file?"), "Asks “Can you send the file?”");
+  assert.equal(why("Best time to call you tomorrow?"), "Asks “Best time to call you tomorrow?”");
+  assert.deepEqual(sentences("Hi Karan,\nThanks!\nBest,"), []);
 });
