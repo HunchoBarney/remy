@@ -285,6 +285,13 @@ test("a place keeps its street number and postal code but not a code in another 
   assert.equal(shownPlace("12 Elm St Unit 3, keypad 4471"), undefined);
   assert.equal(shownPlace("12 Elm St, ring 4471"), undefined);
   assert.equal(shownPlace("12 Elm St, side entrance 4471"), undefined);
+  assert.equal(shownPlace("doxy.me/drrivera"), undefined);
+  assert.equal(shownPlace("meet.google.com/abc-defg-hij"), undefined);
+  assert.equal(shownPlace("zoom.us/my/drrivera"), undefined);
+  assert.equal(shownPlace("12 Elm St, copay 45.00 USD due at visit"), undefined);
+  assert.equal(shownPlace("１２ Elm St, ４４７１"), undefined);
+  assert.equal(shownPlace("St. Mary Clinic, 412 Pine St"), "St. Mary Clinic, 412 Pine St");
+  assert.equal(shownName("Massage booked - wifi password Sunflower"), false);
   assert.equal(shownPlace("12 Elm St, 4471"), undefined);
   assert.equal(shownPlace("1600 Amphitheatre Pkwy, Mountain View, CA 94043"), "1600 Amphitheatre Pkwy, Mountain View, CA 94043");
   assert.equal(shownPlace("1 Martin Pl, Sydney NSW 2000"), "1 Martin Pl, Sydney NSW 2000");

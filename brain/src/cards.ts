@@ -23,7 +23,7 @@ export function shownPlace(place: string | undefined): string | undefined {
   const line = place?.trim();
   if (!line || line.length > 100) return;
   if (/\b(?:code|pin|password|passcode|buzz(?:er)?|gate|door|entry|enter|entrance|access|key|keypad|lock ?box|intercom|ring|call|text|phone|tel|ext)\b|[#*]\s*\d|\d{6,}|\(\d{3}\)|\d{3}[-. ]\d{4}/i.test(line)) return;
-  if (!/^[\p{L}\p{N} .,'&()\/-]+$/u.test(line)) return;
+  if (!/^[\p{L}0-9 .,'&()\/-]+$/u.test(line) || !shownName(line.replace(/[0-9]/g, ''), 100)) return;
   if (/\d{4,}/.test(line.replace(/^\d+[A-Za-z]?\b/, "").replace(/\b[A-Z]{2,3}\s+\d{4,5}\b/g, ""))) return;
   return line;
 }
@@ -32,8 +32,8 @@ export function shownPlace(place: string | undefined): string | undefined {
  * Whether a name from an email (a provider, a hotel, an event, an appointment) may go in a shared calendar or list as written:
  * no figures, money, codes, addresses, links, contact or account words. Anything else is written as its generic kind.
  */
-export function shownName(name: string): boolean {
-  return name.length <= 60 && !/[$€£¥₹#@]|:\/\/|\bwww\.|\.[a-z]{2,}\b|\d|\b(?:balance|owed|owing|amount|overdue|past due|account|acct|statement|invoice|ref|usd|cad|eur|gbp|copay|co-pay|fee|deposit|charge|paid|order|confirmation|booking|reservation number|section|seat|row|code|pin|gate|door|keypad|lock ?box|call|phone|text)\b/i.test(name);
+export function shownName(name: string, longest = 60): boolean {
+  return name.length <= longest && !/[$€£¥₹#@]|:\/\/|\bwww\.|\.[a-z]{2,}\b|\d|\b(?:balance|owed|owing|amount|overdue|past due|account|acct|statement|invoice|ref|usd|cad|eur|gbp|copay|co-pay|fee|deposit|charge|paid|order|confirmation|booking|reservation number|section|seat|row|code|pin|password|passcode|wifi|wi-fi|gate|door|keypad|lock ?box|call|phone|text|due)\b/i.test(name);
 }
 
 function shown(name: string | undefined, generic: string): string {
@@ -186,7 +186,7 @@ export function tripCard(trip: Segment[], now: number, home: string, sourced: Ma
   const documents = cited.filter((one) => one !== weather && /\b(?:passport|visa|eTA|ESTA|entry|ID|identification|documents?)\b/i.test(one.text));
   if (documents.length) {
     steps.push({ id: stepId("docs", start), kind: "task", label: "Documents to check", checked: true, detail: documents.map((one) => one.text).join(" "),
-      task: { title: "Check travel documents", due: Math.max(now + HOUR, start - 7 * DAY), notes: documents.map((one) => `• ${one.text}`).join("\n"), exact: { notes: documents.map((one) => `• ${one.text} (${one.sources[0].url})`).join("\n") } },
+      task: { title: "Check travel documents", due: Math.max(now + HOUR, start - 7 * DAY), exact: { notes: documents.map((one) => `• ${one.text} (${one.sources[0].url})`).join("\n") } },
       sources: documents.flatMap((one) => one.sources.slice(0, 1)) });
   }
   if (!steps.length) return;
