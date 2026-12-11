@@ -4895,8 +4895,7 @@ export class Home extends DurableObject<Env> {
     return write;
   }
 
-  /** Answers a request without starting a run: what was said and the reply go to the chat and the conversation. */
-  /** `local`: extra reply fields only the asking device sees, never the transcript or history (a Mac's on-device speech). */
+  /** Answers a request without starting a run: what was said and the reply go to the chat and the conversation. `local`: extra reply fields only the asking device sees, never the transcript or history (a Mac's on-device speech). */
   private async say(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, reply: string, modelHistory = true, quiet = false, local?: Record<string, unknown>): Promise<void> {
     ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "you", via, text }) }));
     ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "remy", text: reply }) }));

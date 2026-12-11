@@ -240,13 +240,13 @@ export class MailActions {
 }
 
 const requests: Record<MailAction, string> = {
-  calendar: "Prepare calendar entries only for the scheduled event or confirmed itinerary in it. Check the calendar for duplicates. Use the stated dates, local times and time zones; ask about any essential detail that is missing. Show me the entries and ask before any calendar write. Don't invite or message anyone.",
+  calendar: "Add calendar entries only for the scheduled event or confirmed itinerary in it. Check the calendar for duplicates and don't add one that's already there. Use the stated dates, local times and time zones; ask only about an essential detail that is missing. My press of this button is my yes: add them without asking me again, then say what you added. Don't invite or message anyone.",
   rsvp: "Find the matching invite in my calendar or the RSVP method in the email. Ask me whether to accept, decline, or say maybe; don't pick for me. Ask for my confirmation before updating the calendar or sending anything. Don't open third-party links.",
-  reminder: "Prepare a reminder for its stated due date using my reminders, not a payment or renewal. Ask me before saving it. Don't send anything.",
+  reminder: "Add one reminder for its stated due date using my reminders, not a payment or renewal. My press of this button is my yes: add it without asking me again, then say what you added. Don't send anything.",
   tracking: "Just show the carrier, tracking number and expected arrival from the email if present. Don't open links, contact anyone or change anything.",
   availability: "Read my calendar for the requested window and propose up to three free times, with the time zone. If no window is stated, use the next working week. Don't create an event, draft a reply or send anything.",
   draft_reply: "Show me a short reply to the actual question or request. This is a preview in chat only: don't save a draft or send anything.",
-  check_in_reminder: "Prepare a reminder to check in at the time provided. Ask me before saving it. Don't check in online or send anything.",
+  check_in_reminder: "Add one reminder to check in at the time provided. My press of this button is my yes: add it without asking me again, then say what you added. Don't check in online or send anything.",
   travel_profile: "Set passport country for the trip.",
 };
 

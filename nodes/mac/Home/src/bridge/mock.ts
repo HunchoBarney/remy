@@ -777,13 +777,11 @@ export class MockBrain implements Bridge {
           const at = clock()
           this.emit({ type: "turn", turn: { id: message.id, conversation: "c-live", at, who: "you", via: "typed", text: offered.label } }, 60)
           if (offered.kind === "calendar" || offered.kind === "reminder" || offered.kind === "check_in_reminder") {
-            const prompt = offered.kind === "check_in_reminder" ? "Remind you when online check-in opens Dec 10 at 9:10 am Pacific?"
-              : offered.kind === "reminder" ? "Set a reminder for the internet bill due Dec 17?"
-              : s.id === "mail-preview-invite" ? "Add the winter studio open house to Calendar for Dec 12, 5–7 pm?"
-              : "Add the Dec 11 outbound and Dec 14 return flights to Calendar?"
-            const confirm: Confirm = { id: `mail-preview-${message.id}`, prompt, app: offered.kind === "calendar" ? "Calendar" : "Reminders", kind: "other", expires_at: at + 5 * MIN }
-            d.confirms.push(confirm)
-            this.emit({ type: "confirm", ...confirm }, 420)
+            const text = offered.kind === "check_in_reminder" ? "Done. I’ll remind you when online check-in opens Dec 10 at 9:10 am Pacific."
+              : offered.kind === "reminder" ? "Done. I added a reminder for the internet bill, due Dec 17."
+              : s.id === "mail-preview-invite" ? "Added the winter studio open house to your calendar, Dec 12, 5–7 pm."
+              : "Added both flights to your calendar: Dec 11 outbound and Dec 14 return."
+            this.emit({ type: "turn", turn: { id: `${message.id}:remy`, conversation: "c-live", at: at + 420, who: "remy", text } }, 420)
           } else {
             const text = {
               rsvp: "Would you like to accept, decline, or say maybe to the winter studio open house?",
