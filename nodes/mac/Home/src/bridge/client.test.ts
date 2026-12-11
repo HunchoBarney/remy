@@ -60,6 +60,52 @@ describe("RemyClient", () => {
     expect(client.state.composerDraft).toBe("")
   })
 
+  it("preserves an Ask Remy draft edited back to the submitted value", async () => {
+    const { client, push, outbound } = harness()
+    client.setComposerDraft("First")
+    const pending = client.submitDraft()
+    const id = outbound.at(-1)!.id
+    client.setComposerDraft("Second")
+    client.setComposerDraft("First")
+    push({ type: "ok", id })
+    await pending
+    expect(client.state.composerDraft).toBe("First")
+  })
+
+  it("preserves the draft when composition starts while awaiting acceptance", async () => {
+    const { client, push, outbound } = harness()
+    client.setComposerDraft("First")
+    const pending = client.submitDraft()
+    client.beginComposerDraftEdit()
+    push({ type: "ok", id: outbound.at(-1)!.id })
+    await pending
+    expect(client.state.composerDraft).toBe("First")
+  })
+
+  it("keeps voice previews out of the submitted draft and its edit history", async () => {
+    const { client, push, outbound } = harness()
+    client.setComposerDraft("Saved draft")
+    const pending = client.submitDraft()
+    const id = outbound.at(-1)!.id
+    push({ type: "voice", state: "listening", partial: "Spoken preview" })
+    expect(client.state.voice.partial).toBe("Spoken preview")
+    expect(client.state.composerDraft).toBe("Saved draft")
+    push({ type: "ok", id })
+    await pending
+    expect(client.state.composerDraft).toBe("")
+    expect(client.state.voice.partial).toBe("Spoken preview")
+  })
+
+  it("never clears a draft when accepting an explicit composer prompt", async () => {
+    const { client, push, outbound } = harness()
+    client.setComposerDraft("Repeat this")
+    const pending = client.submitDraft("Repeat this")
+    expect(outbound.at(-1)).toMatchObject({ type: "request", text: "Repeat this", via: "typed", receipt: true })
+    push({ type: "ok", id: outbound.at(-1)!.id })
+    await pending
+    expect(client.state.composerDraft).toBe("Repeat this")
+  })
+
   it("clears only confirmed edits and keeps stale snapshots from undoing send outcomes", async () => {
     const { client, push, outbound } = harness()
     const items = ["sent", "failed", "unsure"].map(reply)
