@@ -5398,6 +5398,7 @@ export class Home extends DurableObject<Env> {
     let state: "done" | "confirm" | "error" = "done";
     let failure: string | undefined;
     let stopped = false;
+    let listedSteps = 0;
     let unsure = false;
     let legacyRearmed = false;
     const context = mailScope ? [] : history;
@@ -5420,7 +5421,7 @@ export class Home extends DurableObject<Env> {
           if (turn.macProof.write && !turn.consent && !turn.abort.signal.aborted && !turn.uncertain) {
             return MAC_UNCONFIRMED;
           }
-          if (turn.consent || turn.abort.signal.aborted || (!turn.screenFailed && (retried || turn.actions.length || !transient(error)))) throw error;
+          if (turn.consent || turn.abort.signal.aborted || (!turn.screenFailed && (retried || turn.actions.length > listedSteps || !transient(error)))) throw error;
         }
       }
       if (turn.screenFailed && turn.finalText === undefined && !turn.uncertain && !turn.macProof.write) {
@@ -5434,6 +5435,7 @@ export class Home extends DurableObject<Env> {
     try {
       if (mailScope?.app === "outlook") turn.outlookSource = await this.outlookMessageFor(attachment.home, mailScope, turn.abort.signal, canDispatch);
       const listed = windows && await windows.catch(() => undefined);
+      if (windows) listedSteps = turn.actions.length;
       const notes = [
         facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text), windowNote(text), listed?.ok && listed.text ? windowsNote(link.device, listed.text) : "", gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : "", task ?? "",
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
@@ -5578,7 +5580,7 @@ export class Home extends DurableObject<Env> {
         }));
         const code = (error as { code?: unknown } | null | undefined)?.code;
         failure = typeof code === "string" && limitReply(error) ? code : error instanceof ComposioError ? "app_error" : errorClass(error, "run_failed");
-        reply = limitReply(error) ?? (turn.screenless && turn.screenFailed ? screenTrouble(turn.screenFailed) : failedReply(error, turn.actions.length > 0));
+        reply = limitReply(error) ?? (turn.screenless && turn.screenFailed ? screenTrouble(turn.screenFailed) : failedReply(error, turn.actions.length > listedSteps));
         state = "error";
       }
     } finally {

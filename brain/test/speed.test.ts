@@ -16,7 +16,7 @@ const says = (text: string) => Response.json({ id: "r", object: "response", stat
   output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] }] });
 
 /** A home whose Supermemory search waits for `search` to settle, with a Mac that answers list_windows at once. */
-function home(search: Promise<void>) {
+function home(search: Promise<void>, answer: (call: number) => Response = () => says("Which one?")) {
   const stored = new Map<string, unknown>();
   const sockets: unknown[] = [];
   const work: Promise<unknown>[] = [];
@@ -44,7 +44,7 @@ function home(search: Promise<void>) {
     const body = await request.json() as { input: { role?: string; content?: unknown }[] };
     inputs.push(JSON.stringify(body.input));
     events.push(JSON.stringify(body.input).includes("Fixture memory.") ? "model with memory" : "model");
-    return says("Which one?");
+    return answer(inputs.length);
   } };
   const original = globalThis.fetch;
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
@@ -115,4 +115,18 @@ test("KAR-523: a request that names an open app gets the Mac's windows before it
   assert.match(inputs[0], /Capy \(pid 501\)/);
   assert.equal(sent.filter((frame) => frame.type === "call").length, 1);
   assert.doesNotMatch(inputs.at(-1)!, /The Mac's windows right now/);
+});
+
+test("KAR-523: the up-front window listing isn't a step the run took, so a model hiccup on the first call is still retried", async () => {
+  const search = Promise.withResolvers<void>();
+  search.resolve();
+  const { say, events, sent, restore } = home(search.promise, (call) => call === 1 ? new Response("bad gateway", { status: 502 }) : says("Which one?"));
+  try {
+    await say({ type: "hello", device: "mac", tools: TOOLS });
+    await say({ type: "request", id: "press", text: "In Capy, press New issue", apps: ["Capy", "Safari"], via: "voice", final: true });
+  } finally {
+    restore();
+  }
+  assert.deepEqual(events.filter((event) => event.startsWith("call ") || event.startsWith("model")), ["call list_windows", "model with memory", "model with memory"]);
+  assert.equal(sent.find((frame) => frame.type === "reply" && frame.id === "press")?.text, "Which one?");
 });
