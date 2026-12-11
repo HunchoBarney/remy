@@ -194,6 +194,24 @@ async function mailFixture(t: TestContext, dispatched?: () => Promise<void>) {
 }
 
 for (const run of [undefined, "a"]) {
+  test(`KAR-531: stop ${run ?? "all"} during admission never echoes unchecked private text`, async (t) => {
+    const { ws, holdAdmission, frame, drain, restart, connect, stored } = await mailFixture(t);
+    const { checking, release } = holdAdmission();
+    const request = frame(ws, "request", { id: "a", via: "typed", text: "Remember my passport country is Canada, passport number TEST12345" });
+    await checking;
+    await frame(ws, "stop", { run });
+    release();
+    await request;
+    await drain();
+    assert.equal(ws.last("reply")?.id, "a");
+    restart();
+    const other = await connect("other-device", { kind: "mac" });
+    await frame(other, "history.get", { id: "history" });
+    await drain();
+    assert.ok(other.last("history"));
+    assert.doesNotMatch(JSON.stringify([ws.sent, other.sent, stored.get("history")]), /TEST12345/);
+  });
+
   test(`KAR-531: stop ${run ?? "all"} during initial admission leaves no approval`, async (t) => {
     const { ws, holdAdmission, say, frame, sent } = await mailFixture(t);
     const { checking, release } = holdAdmission();
@@ -269,6 +287,65 @@ test("KAR-531: stopping the original send also stops a delayed answer from askin
   await say("late", "Yes");
   assert.deepEqual(sent, []);
   assert.equal(ws.sent.filter((message) => message.type === "confirm").length, 1);
+});
+
+test("KAR-531: Stop by original ID still works if the answer negotiated receipts on reconnect", async (t) => {
+  const { ask, mac, frame, env, hooks, sent, drain } = await mailFixture(t);
+  const id = await ask();
+  env.REQUEST_RECEIPTS = "on";
+  const resumed = await mac();
+  assert.equal(resumed.last("confirm")?.id, id);
+  const request = crypto.randomUUID();
+  await frame(resumed, "request.reserve", { request });
+  assert.equal(receipt(resumed).state, "reserved");
+  const preparing = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  hooks.get = async (key) => {
+    if (key !== "composioSessionAll") return;
+    preparing.resolve();
+    await ready.promise;
+  };
+  await frame(resumed, "request", { id: request, text: "Yes", via: "voice", final: true, quiet: true });
+  await preparing.promise;
+  await frame(resumed, "stop", { run: "a" });
+  ready.resolve();
+  await drain();
+  assert.deepEqual(sent, []);
+});
+
+test("KAR-531: Stop by original ID after Mac Mail sends stops the follow-up step", async (t) => {
+  const { ws, say, frame, hooks, models } = await mailFixture(t);
+  const continuing = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  hooks.model = async () => {
+    const n = models();
+    if (n > 1) {
+      continuing.resolve();
+      await ready.promise;
+    }
+    const args = n === 1 ? { action: "send", draft_id: 1 } : { action: "add", title: "milk", final: true };
+    return modelReply([{ type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: n === 1 ? "mail" : "reminders",
+      status: "completed", arguments: JSON.stringify(args) }], n);
+  };
+  const send = ws.send.bind(ws);
+  ws.send = (raw) => {
+    send(raw);
+    const call = JSON.parse(raw);
+    if (call.type !== "call") return;
+    const result = call.tool === "add_reminder" ? { ok: true, text: "Added." }
+      : call.args.approval === "draft" ? { ok: true, text: "Sent." }
+      : { ok: false, consent: "Send the email to Ada?", consent_tier: "spoken", consent_token: "draft" };
+    queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+  };
+  await say("a", "Send the draft then remind me to get milk");
+  assert.equal(ws.last("reply")?.state, "confirm");
+  const answer = say("approve", "Yes");
+  await continuing.promise;
+  await frame(ws, "stop", { run: "a" });
+  ready.resolve();
+  await answer;
+  assert.deepEqual(ws.sent.filter((m) => m.type === "call").map((m) => [m.tool, m.args.approval]), [["mail_send", undefined], ["mail_send", "draft"]]);
+  assert.match(ws.last("reply")!.text, /sent/i);
 });
 
 test("KAR-531: Stop while the run is finishing cannot leave behind a live send card", async (t) => {
@@ -361,6 +438,24 @@ for (const source of ["card", "voice"]) test(`KAR-531: Stop after ${source} disp
   await frame(ws, "confirm.answer", { id, yes: true, source: "tap" });
   await drain();
   assert.deepEqual(sent, ["Ada@example.test"]);
+});
+
+test("KAR-531: a successful send acknowledged after Stop still reports success", async (t) => {
+  const dispatched = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  const { ws, ask, frame, sent, say } = await mailFixture(t, async () => {
+    dispatched.resolve();
+    await ready.promise;
+  });
+  await ask();
+  const answer = say("approve", "Yes");
+  await dispatched.promise;
+  await frame(ws, "stop", { run: "a" });
+  ready.resolve();
+  await answer;
+  assert.deepEqual(sent, ["Ada@example.test"]);
+  assert.deepEqual(ws.last("reply")?.actions, ["GMAIL_SEND_EMAIL: done"]);
+  assert.match(ws.last("reply")!.text, /sent/i);
 });
 
 for (const control of ["Stop", "Cancel", "expiry"]) {

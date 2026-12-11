@@ -5141,7 +5141,10 @@ export class Home extends DurableObject<Env> {
       return;
     }
     if (clarificationScope && !sameClarificationScope(clarificationScope, this.clarificationScope(ws))) return;
-    if (ingress?.admission?.live() === false) return void await this.say(ws, id, text, via, "Okay, I stopped.", false);
+    const stoppedBeforeRun = (): undefined => {
+      if (!(ws.readyState >= 2)) ws.send(JSON.stringify({ type: "reply", id, text: "Okay, I stopped.", state: "done", ms: 0, actions: [], history: false }));
+    };
+    if (ingress?.admission?.live() === false) return stoppedBeforeRun();
     if (clarification && !clarification.recipient) {
       return void await this.say(ws, id, text, via, "I won't delete anything from this reply. To continue, say delete and the exact item name as a new request.", false);
     }
@@ -5324,7 +5327,7 @@ export class Home extends DurableObject<Env> {
     const link = await this.link(ws, id, started, concurrent ? tag : undefined);
     if (ingress?.admission?.live() === false) {
       link.close();
-      return void await this.say(ws, id, text, via, "Okay, I stopped.", false);
+      return stoppedBeforeRun();
     }
     if ((clarificationScope && !sameClarificationScope(clarificationScope, this.clarificationScope(requester))) || !this.receiptOpen(id) || work?.abort.signal.aborted || (resuming && (this.pendingConfirm !== offered || !this.cleanupLive() || !this.receiptSocket(requester)))) {
       link.close();
@@ -5401,14 +5404,15 @@ export class Home extends DurableObject<Env> {
     if (replay) replay.busy = true;
     mailScope ??= replay?.mac?.mailScope;
     let approvedBudget = replay ? this.pendingRun?.budget : undefined;
-    let approvalFor: string | undefined;
+    const original = this.pendingRun && !isReceiptRun(this.pendingRun.id) ? this.pendingRun.id : undefined;
+    let approvalFor = replay ? original : undefined;
     if (mine && this.pendingConfirm && !replay) {
       const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS;
       const outcome = expired || freshScreen ? "expired" : cleanupPending ? approvedCleanup ? "yes" : "no" : !affirmative(text) ? "no" : unkeyed ? "refused" : "yes";
       const answered = this.pendingConfirm.id;
       if (outcome === "yes") {
         approvedBudget = this.pendingRun?.budget;
-        if (!work && this.pendingAction) approvalFor = this.pendingRun?.id;
+        if (this.pendingAction) approvalFor = original;
       }
       if (this.pendingRun && isReceiptRun(this.pendingRun.id) && !(resuming && outcome === "yes")) this.clearConfirm();
       else if (cleanupPending) this.clearConfirm(resuming);
@@ -5837,6 +5841,10 @@ export class Home extends DurableObject<Env> {
     if (unconfirmed && (!stopped || approvalFor)) {
       state = "error";
       reply = turn.unconfirmed ?? "I didn't confirm whether a step went through. Check what already happened before trying again.";
+    } else if (stopped && approvalFor && asked) {
+      const sent = remoteSendEffect(asked.tool) && turn.steps.some((step) => step.tool === asked.tool && step.ok);
+      const macSent = turn.releasedMac?.result.ok && !turn.releasedMac.result.unsure && ["mail_send", "messages_send"].includes(String(asked.arguments.tool));
+      if (sent || macSent) reply = "Sent.";
     }
     if (reply === MAC_UNCONFIRMED) {
       state = "error";
