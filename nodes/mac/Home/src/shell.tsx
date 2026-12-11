@@ -9,6 +9,7 @@ import { Kbd } from "@/components/ui/kbd"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
 import { RemyMark } from "@/components/remy-mark"
 import { StatusLine, StatusMark } from "@/components/status-line"
+import { BrokenApps, OfflineNotice } from "@/components/connection-notice"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Home } from "@/views/home"
 import { CalendarView } from "@/views/calendar"
@@ -164,7 +165,7 @@ const titles: Record<View, string> = { home: "Home", calendar: "Calendar", tasks
 
 export function Shell({ native }: { native: boolean }) {
   const client = useClient()
-  const { learning, connection, loaded, link, quick, settings, paused } = useRemyState()
+  const { learning, link, quick, settings, paused } = useRemyState()
   const { resolvedTheme, setTheme } = useTheme()
   const [view, setView] = useState<View>("home")
   const [nativeViewRevision, setNativeViewRevision] = useState<number>()
@@ -256,17 +257,8 @@ export function Shell({ native }: { native: boolean }) {
             <Search className="size-3.5" /> Search <Kbd>⌘K</Kbd>
           </Button>
         </motion.div>
-        <AnimatePresence initial={false}>
-          {connection === "offline" && loaded.node && (
-            <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }} className="overflow-hidden">
-              <div className="mx-5 mb-2 flex items-center gap-3 rounded-xl bg-muted px-3.5 py-2.5 text-[12.5px]">
-                <WifiOff className="size-4 shrink-0 text-muted-foreground" />
-                <p className="flex-1"><span className="font-medium">Remy can't reach its home.</span></p>
-                <Button size="xs" variant="outline" className="rounded-full" onClick={() => client.start()}>Try again</Button>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        <OfflineNotice />
+        {(view === "home" || view === "inbox") && <BrokenApps />}
         <div className="relative min-h-0 flex-1">
             <div
               key={view}

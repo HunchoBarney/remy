@@ -118,6 +118,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onStatus = { [weak self] state in self?.show(state) }
         brain.onActionCompleted = { [weak self] request, action in self?.handsFreeTouches.action(action, for: request) }
         place.onChange = { [weak self] place in self?.reportPlace(place) }
+        brain.onRetry = { [weak self] date in self?.home.retrying(at: date) }
         brain.onConnected = { [weak self] up in
             if up {
                 self?.hasConnected = true
@@ -969,7 +970,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Self.log.notice("lane \(String(describing: command), privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
         RequestLog.shared.write("lane", ["id": id, "text": text, "command": String(describing: command), "ok": result.ok, "ms": ms,
                                          "result": result.text ?? result.error ?? ""])
-        let said = result.ok ? (result.text ?? "Done.") : "That didn't work: \(result.error ?? "unknown error")"
+        let said = result.ok ? (result.text ?? "Done.") : result.error ?? "Remy couldn't finish that on this Mac and didn't get a reason. Try again."
         if shown, !Task.isCancelled {
             laneTasks[id] = nil
             home.replied(id: id, text: said, state: result.ok ? "done" : "error", onMac: true)

@@ -7,6 +7,27 @@ const SOURCES = ["outlook", "gmail", "googlecalendar"] as const;
 export type ConnectScanSource = MailProvider | "googlecalendar";
 const key = (source: ConnectScanSource) => source === "outlook" ? KEY : KEY + ":" + source;
 
+/** The kinds of find the first-run picker shows as tiles (KAR-503); a scan counts its offers by these. */
+export const SCAN_TYPES = ["travel", "event", "bill", "renewal", "delivery", "appointment", "invite", "reply", "promise"] as const;
+export type ScanType = typeof SCAN_TYPES[number];
+
+/** The picker type an offer's rule stands for: `calendar.connect` is an invite, `gmail.reply` a reply, and a per-type rule `<app>.<type>` its type. */
+export function scanType(rule: string): ScanType | undefined {
+  if (rule === "calendar.connect") return "invite";
+  const last = rule.slice(rule.lastIndexOf(".") + 1);
+  return (SCAN_TYPES as readonly string[]).includes(last) ? last as ScanType : undefined;
+}
+
+/** How many of these offers there are of each picker type, leaving out offers of no type. */
+export function countByType(rules: readonly string[]): Partial<Record<ScanType, number>> {
+  const counts: Partial<Record<ScanType, number>> = {};
+  for (const rule of rules) {
+    const type = scanType(rule);
+    if (type) counts[type] = (counts[type] ?? 0) + 1;
+  }
+  return counts;
+}
+
 export interface MailScanFrame {
   type: "scan";
   scan: string;
@@ -20,12 +41,15 @@ export interface MailScanFrame {
   first_offer_at?: number;
   deadline_at: number;
   retry?: true;
+  /** Settled frames only: the offers found, by picker type, for types with any. */
+  found_by?: Partial<Record<ScanType, number>>;
 }
 
 interface ScanResult {
   read: number;
   found: number;
   incomplete: boolean;
+  foundBy?: Partial<Record<ScanType, number>>;
 }
 type ScanRecord = MailScanFrame & { generation?: string };
 
@@ -105,9 +129,10 @@ export class MailConnectScan {
           timer = setTimeout(() => deadline.abort(), Math.max(0, frame.deadline_at - this.now()));
         })]).catch((): ScanResult => ({ read: 0, found: 0, incomplete: true }));
         if (stop.signal.aborted) return;
-        const { read, found, incomplete } = result;
+        const { read, found, incomplete, foundBy } = result;
         const settled: MailScanFrame = { ...frame, state: !incomplete ? "done" : read || found ? "partial" : "failed",
-          read, found, ...(found ? { first_offer_at: this.now() } : {}), ...(incomplete ? { retry: true } : {}) };
+          read, found, ...(found ? { first_offer_at: this.now() } : {}), ...(incomplete ? { retry: true } : {}),
+          ...(found && foundBy && Object.keys(foundBy).length ? { found_by: foundBy } : {}) };
         await this.storage.put(key(source), generation === undefined ? settled : { ...settled, generation } satisfies ScanRecord);
         if (stop.signal.aborted) return;
         const active = this.running.get(source);

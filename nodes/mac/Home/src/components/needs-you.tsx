@@ -19,8 +19,9 @@ import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
 import { AppLogo } from "./app-logo"
-import { ConfirmCard, Empty, Section } from "./cards"
+import { ConfirmCard, Empty, Section, ShowMore } from "./cards"
 import { InlineError } from "./inline-error"
+import { emptyReason } from "./connection-notice"
 import { PressRow, RowActions } from "./press-row"
 import { openDetail } from "@/lib/detail"
 import { logoOf, PersonAvatar } from "./person"
@@ -327,17 +328,17 @@ const theirs = (f: FeedItem) => f.kind === "waiting" || f.kind === "promised"
 
 export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, full, cards }: { title?: string; limit?: number; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean }) {
   const client = useClient()
-  const { feed, apps, confirms, loaded, partial, connection, errors, writing, replyEdits } = useRemyState()
+  const { feed, apps, confirms, loaded, partial, connection, errors, writing, replyEdits, paused } = useRemyState()
   const byApp = new Map(apps.map((a) => [a.slug, a]))
-  const stale = apps.filter((a) => a.status !== "connected")
   const [tab, setTab] = useState<"you" | "waiting">("you")
+  const [more, setMore] = useState(false)
   const ranked = feed.filter((f) => full || (f.kind !== "due" && f.kind !== "invite")).sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
   const waiting = ranked.filter(theirs)
   const items = tab === "waiting" && waiting.length ? waiting : ranked.filter((f) => !theirs(f))
   const bundle = items.filter((f) => f.bundle)
   const main = items.filter((f) => !f.bundle)
   const top = cards ? main.slice(0, 2) : []
-  const rows = main.slice(top.length, limit)
+  const rows = main.slice(top.length, more ? main.length : limit)
   const count = ranked.filter((f) => !theirs(f)).length + confirms.length
   const empty = items.length === 0 && confirms.length === 0
   const checkingApps = Boolean(onConnect) && empty && !loaded.apps
@@ -390,7 +391,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
           </AnimatePresence>
         )}
         {connection === "offline" && empty ? (
-          <Empty>Offline</Empty>
+          <Empty>{emptyReason({ apps, connection, paused })}</Empty>
         ) : !loaded.feed || checkingApps ? (
           !errors["load-feed"] && !(checkingApps && errors["load-apps"]) && <div className="space-y-1 px-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-[62px] rounded-row" />)}</div>
         ) : empty ? (
@@ -399,7 +400,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
               <p className="text-small text-muted-foreground">No connected apps</p>
               <Button size="xs" variant="outline" className="rounded-full" onClick={onConnect}>Connect an app</Button>
             </div>
-          ) : <Empty>{tab === "waiting" ? "Nothing waiting on others" : "Nothing is waiting on you"}</Empty>
+          ) : <Empty>{tab === "waiting" ? "Nothing waiting on others" : emptyReason({ apps, connection, paused })}</Empty>
         ) : (
           <div>
             {top.length > 0 && (
@@ -421,25 +422,23 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
               ))}
             </AnimatePresence>
             {bundle.length > 0 && <Bundle items={bundle} byApp={byApp} />}
-            {main.length > limit && onSeeAll && <Button size="xs" variant="ghost" className="ml-1.5 rounded-full text-muted-foreground" onClick={onSeeAll}>{main.length - limit} more in Inbox</Button>}
+            {main.length > limit && (
+              <div className="ml-1.5 flex items-center gap-1">
+                <ShowMore hidden={main.length - limit} open={more} onToggle={() => setMore(!more)} />
+                {more && onSeeAll && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={onSeeAll}>Open Inbox</Button>}
+              </div>
+            )}
           </div>
         )}
         {connection !== "offline" && <InlineError message={errors["load-feed"]} onRetry={() => client.refreshFeed()} />}
         {connection !== "offline" && checkingApps && <InlineError message={errors["load-apps"]} onRetry={() => client.loadApps()} />}
-        {full && (partial.length > 0 || stale.length > 0) && (
+        {full && partial.length > 0 && (
           <div className="space-y-1 pt-1">
             {partial.map((slug) => (
               <div key={slug} className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-muted-foreground">
                 <CloudOff className="size-3.5 shrink-0" />
                 <span className="flex-1">Couldn't check <span className="font-medium text-foreground">{byApp.get(slug)?.name ?? slug}</span></span>
                 <Button size="xs" variant="ghost" className="h-6 rounded-full px-2.5" onClick={() => client.refreshFeed()}>Try again</Button>
-              </div>
-            ))}
-            {stale.map((a) => (
-              <div key={a.slug} className="flex items-center gap-2 rounded-lg bg-muted/60 px-2.5 py-1.5 text-[12px]">
-                <AppLogo src={a.logo} name={a.name} className="size-4" />
-                <span className="flex-1 text-muted-foreground"><span className="font-medium text-foreground">{a.name}</span> signed you out, so Remy can't check it</span>
-                <Button size="xs" variant="outline" className="h-6 rounded-full px-2.5" onClick={() => client.send({ type: "apps.connect", slug: a.slug }, `connect-${a.slug}`)}>Reconnect</Button>
               </div>
             ))}
           </div>
