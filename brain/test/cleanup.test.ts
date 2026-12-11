@@ -1518,7 +1518,7 @@ test("a newsletter is still looked at for an unsubscribe when more than a dozen 
   assert.deepEqual(found.targets.map((target) => target.name), ["Morning Brew"]);
 });
 
-test("an unsubscribe reads the headers of a sender's newsletter, never of its social or update mail", async () => {
+test("an unsubscribe reads the headers of a sender's newsletter, never of its social or update mail, and names that newsletter", async () => {
   const messages = [
     mail("brand-social", "Brand Community <community@brand.com>", ["CATEGORY_SOCIAL", "UNREAD"], 1),
     mail("brand-promo", "Brand Deals <deals@brand.com>", ["CATEGORY_PROMOTIONS", "UNREAD"], 2),
@@ -1533,12 +1533,12 @@ test("an unsubscribe reads the headers of a sender's newsletter, never of its so
     return { payload: { headers: [{ name: "List-Unsubscribe", value: list }, { name: "List-Unsubscribe-Post", value: "List-Unsubscribe=One-Click" }] } };
   };
   const scan = await scanInbox(run, { now: NOW });
-  assert.equal(scan.kinds.promotions.senders.get("brand.com")?.sample, "brand-promo");
-  assert.equal(scan.kinds.social.senders.get("brand.com")?.sample, "brand-social");
+  assert.deepEqual(scan.kinds.promotions.senders.get("brand.com")?.sample, { id: "brand-promo", name: "Brand Deals" });
+  assert.deepEqual(scan.kinds.social.senders.get("brand.com")?.sample, { id: "brand-social", name: "Brand Community" });
   const found = await unsubscribeTargets(run, scan);
   assert.deepEqual(fetched, ["brand-promo"]);
-  assert.match(JSON.stringify(found.targets), /deals\.brand\.com/);
-  assert.doesNotMatch(JSON.stringify(found.targets), /community\.brand\.com/);
+  assert.deepEqual(found.targets.map((target) => [target.name, JSON.stringify(target).match(/https:\/\/[a-z.]+brand\.com[^"]*/)?.[0]]), [["Brand Deals", "https://deals.brand.com/u/1"]]);
+  assert.doesNotMatch(JSON.stringify(found), /Brand Community|community\.brand\.com/);
 });
 
 test("a newsletter sender only search counted, with none of its emails read, isn't offered for an unsubscribe", async () => {

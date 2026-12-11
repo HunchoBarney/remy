@@ -32,7 +32,7 @@ export const KINDS: Kind[] = ["promotions", "social", "updates", "forums", "old"
 export const DEFAULT_KINDS: Kind[] = ["promotions", "social", "updates", "forums"];
 
 /** Where a sender sends from, and how many of a kind it sent under each display name. */
-interface Sender { names: Map<string, number>; count: number; /** One of its messages of this kind, the newest, for its headers; none when only search counted it. */ sample?: string }
+interface Sender { names: Map<string, number>; count: number; /** One of its messages of this kind, the newest, and the name it came from, for its headers; none when only search counted it. */ sample?: { id: string; name: string } }
 interface Bucket { ids: string[]; unread: string[]; senders: Map<string, Sender> }
 
 export interface Scan {
@@ -414,7 +414,7 @@ async function fullScan(run: ScanRead, options: { signal?: AbortSignal; progress
   if (eligible) options.progress?.(`Found ${counted(eligible, "email")} to clear${inbox ? ` in ${fmt(inbox.total)}` : ""}; naming the biggest senders`);
 
   const naming = Date.now();
-  const sites = new Map<string, { hosts: Set<string>; names: Map<string, number>; weight: number; letters: number; samples: Map<typeof CLUTTER[number], string> }>();
+  const sites = new Map<string, { hosts: Set<string>; names: Map<string, number>; weight: number; letters: number; samples: Map<typeof CLUTTER[number], { id: string; name: string }> }>();
   samples.forEach((chain, window) => {
     const found = chain.items.filter((message) => offered(messageId(message) ?? "")?.window === window);
     for (const message of found) {
@@ -424,9 +424,9 @@ async function fullScan(run: ScanRead, options: { signal?: AbortSignal; progress
       const domain = site(from!.handle!);
       const entry = sites.get(domain) ?? { hosts: new Set<string>(), names: new Map<string, number>(), weight: 0, letters: 0, samples: new Map() };
       const { kind } = offered(messageId(message)!)!;
-      if (!entry.samples.has(kind)) entry.samples.set(kind, messageId(message)!);
-      entry.hosts.add(host);
       const name = spokenName(from!.name, domain);
+      if (!entry.samples.has(kind)) entry.samples.set(kind, { id: messageId(message)!, name });
+      entry.hosts.add(host);
       entry.names.set(name, (entry.names.get(name) ?? 0) + 1);
       entry.weight += perWindow[window] / found.length;
       if (NEWSLETTERS.includes(kind)) entry.letters += perWindow[window] / found.length;
@@ -500,8 +500,8 @@ function sort(scan: Scan, message: Record<string, any>, id: string, known: Set<s
   bucket.ids.push(id);
   if (labels.has("UNREAD")) bucket.unread.push(id);
   const domain = site(from!.handle!);
-  const sender = bucket.senders.get(domain) ?? { names: new Map(), count: 0, sample: id };
   const name = spokenName(from?.name, domain);
+  const sender = bucket.senders.get(domain) ?? { names: new Map(), count: 0, sample: { id, name } };
   sender.names.set(name, (sender.names.get(name) ?? 0) + 1);
   sender.count++;
   bucket.senders.set(domain, sender);
@@ -704,9 +704,9 @@ export async function unsubscribeTargets(run: Execute, scan: Scan, top = UNSUBSC
   }
   const biggest = [...senders.entries()].flatMap(([domain, sender]) => sender.sample ? [[domain, { ...sender, sample: sender.sample }] as const] : [])
     .sort((a, b) => b[1].count - a[1].count).slice(0, top);
-  const read = await Promise.all(biggest.map(([domain, sender]) => run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: sender.sample, format: "metadata" })
+  const read = await Promise.all(biggest.map(([domain, sender]) => run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: sender.sample.id, format: "metadata" })
     .then((message) => unsubscribeOf(message, domain)).catch(() => undefined)
-    .then((how) => ({ name: [...sender.names].sort((a, b) => b[1] - a[1])[0]?.[0] ?? spokenName(undefined, domain), count: sender.count, how }))));
+    .then((how) => ({ name: sender.sample.name, count: sender.count, how }))));
   return {
     targets: read.filter((sender) => sender.how).map((sender) => ({ name: sender.name, count: sender.count, ...sender.how! })),
     without: read.filter((sender) => !sender.how).map((sender) => sender.name),
