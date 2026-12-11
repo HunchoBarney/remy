@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { arrange, type FeedItem } from "../src/feed.ts";
+import { arrange, type FeedItem, SOURCES } from "../src/feed.ts";
 import { clip, deadline, explain, plain, quote, sourceLines, subject } from "../src/feed-line.ts";
 import { ITEMS, NOW, TZ } from "./fixtures/needs-you.ts";
 
@@ -103,4 +103,11 @@ test("feed.detail lines come from the latest message in the thread, not the whol
   const detail = await feed.detail({ ...item, ref: { thread: "t1", message: "m1" } }, run);
   assert.deepEqual(detail.lines, ["Does 3 pm Friday work for you?"]);
   assert.equal(detail.yes?.label, "Reply to Alex");
+});
+
+test("an all-day invite starts at midnight of its own day, also on the day the clocks spring forward", async () => {
+  const day = (date: string) => ({ id: date, summary: "Offsite", start: { date }, end: { date }, organizer: { email: "lee@example.com" }, attendees: [{ email: "me@example.com", self: true, responseStatus: "needsAction" }] });
+  const now = Date.parse("2027-03-10T18:00:00Z");
+  const read = await SOURCES.googlecalendar.read(async () => ({ items: [day("2027-03-14"), day("2027-03-16")] }), now, async (_key, find) => find(), TZ);
+  assert.deepEqual((Array.isArray(read) ? read : read.items).map((item) => pt(item.due_at)), ["Sun, Mar 14, 12:00 AM", "Tue, Mar 16, 12:00 AM"]);
 });
