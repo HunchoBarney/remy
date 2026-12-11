@@ -923,12 +923,84 @@ final class NodeTools {
         return true
     }
 
-    /// Back in the working window's history (a browser's Back).
+    /// Back in the working window's history (a browser's Back), said only
+    /// once the window reads a different view (BackCheck).
     func goBack() async throws -> NodeResult {
         guard let window = Self.taskWindow(preferring: workingPID) else { return .failed("There's no window to go back in.") }
-        _ = try await cuaCall("press_key", ["pid": .number(Double(window.pid)), "window_id": .number(Double(window.windowID)),
-                                            "key": .string("["), "modifiers": .array([.string("cmd")]), "session": .string(session)])
-        return NodeResult(text: "Went back.")
+        let (pid, windowID) = (window.pid, window.windowID)
+        let app = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "the app"
+        let outcome = try await BackCheck.goBack(
+            read: { await Self.backView(pid: pid, windowID: windowID) },
+            press: {
+                _ = try await self.cuaCall("press_key", ["pid": .number(Double(pid)), "window_id": .number(Double(windowID)),
+                                                         "key": .string("["), "modifiers": .array([.string("cmd")]), "session": .string(self.session)])
+            },
+            pressOther: { Self.pressBackButton(pid: pid, windowID: windowID) })
+        return BackCheck.result(outcome, app: app)
+    }
+
+    /// The accessibility window of `windowID`: the one of its app's windows at the window's frame on screen.
+    private static func axWindow(pid: Int32, windowID: Int) -> AXUIElement? {
+        guard let id = CGWindowID(exactly: windowID),
+              let row = (CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[CFString: Any]])?.first,
+              row[kCGWindowOwnerPID] as? Int32 == pid, let bounds = row[kCGWindowBounds] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var windows: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) == .success else { return nil }
+        let matched = (windows as? [AXUIElement] ?? []).filter { window in
+            Panes.frame(of: window).map {
+                abs($0.minX - frame.minX) < 2 && abs($0.minY - frame.minY) < 2 && abs($0.width - frame.width) < 2 && abs($0.height - frame.height) < 2
+            } == true
+        }
+        return matched.count == 1 ? matched[0] : nil
+    }
+
+    /// What `windowID` shows for BackCheck. An Electron or Chromium app may
+    /// build its web area only once asked, so a window without one is read
+    /// again shortly after asking.
+    private static func backView(pid: Int32, windowID: Int) async -> BackCheck.View? {
+        func read() -> BackCheck.View? {
+            guard let window = axWindow(pid: pid, windowID: windowID) else { return nil }
+            let area = webArea(in: window)
+            func text(_ element: AXUIElement?, _ key: String) -> String? {
+                element.flatMap { attribute($0, key) }.flatMap { $0.isEmpty ? nil : $0 }
+            }
+            return BackCheck.View(title: text(window, kAXTitleAttribute), page: area.flatMap(url(of:))?.absoluteString,
+                                  pageTitle: text(area, kAXTitleAttribute))
+        }
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
+        let asked = exposeWebContent(of: app)
+        let view = read()
+        guard asked, view != nil, view?.page == nil else { return view }
+        try? await Task.sleep(for: .milliseconds(250))
+        return read()
+    }
+
+    /// Presses the window's one enabled button labelled Back, the app's own
+    /// Back control. False, pressing nothing, when it has none or several, or
+    /// the window is too large to search in time.
+    private static func pressBackButton(pid: Int32, windowID: Int) -> Bool {
+        guard let window = axWindow(pid: pid, windowID: windowID) else { return false }
+        let deadline = ContinuousClock.now + .milliseconds(750)
+        var queue = [window], next = 0
+        var found: [AXUIElement] = []
+        while next < queue.count {
+            guard next < 4000, ContinuousClock.now < deadline else { return false }
+            let element = queue[next]
+            next += 1
+            if attribute(element, kAXRoleAttribute) == kAXButtonRole,
+               BackCheck.isBackLabel(attribute(element, kAXTitleAttribute)) || BackCheck.isBackLabel(attribute(element, kAXDescriptionAttribute)) {
+                var enabled: CFTypeRef?
+                if AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &enabled) == .success, (enabled as? Bool) == true {
+                    found.append(element)
+                }
+            }
+            queue += children(of: element)
+        }
+        guard found.count == 1 else { return false }
+        return AXUIElementPerformAction(found[0], kAXPressAction as CFString) == .success
     }
 
     /// The computer tool's key names in cua-driver's vocabulary.
@@ -1159,10 +1231,7 @@ final class NodeTools {
         try claim(pid)
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
-        let chromium = front.bundleIdentifier.map {
-            $0.hasPrefix("com.google.Chrome") || ["company.thebrowser.Browser", "com.brave.Browser", "com.microsoft.edgemac"].contains($0)
-        } == true
-        AXUIElementSetAttributeValue(app, (chromium ? "AXEnhancedUserInterface" : "AXManualAccessibility") as CFString, kCFBooleanTrue)
+        Self.exposeWebContent(of: front)
         func frontWindow() -> AXUIElement? {
             var value: CFTypeRef?
             guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success,
@@ -2054,20 +2123,35 @@ final class NodeTools {
             AXUIElementCopyAttributeValue(root, kAXMainWindowAttribute as CFString, &window)
         }
         guard let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
-        func find(_ element: AXUIElement, _ depth: Int) -> URL? {
-            if attribute(element, kAXRoleAttribute) == "AXWebArea" {
-                var value: CFTypeRef?
-                guard AXUIElementCopyAttributeValue(element, kAXURLAttribute as CFString, &value) == .success else { return nil }
-                return value as? URL ?? (value as? String).flatMap(URL.init(string:))
-            }
-            var children: CFTypeRef?
-            guard depth < 10, AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &children) == .success else { return nil }
-            for child in children as? [AXUIElement] ?? [] {
-                if let url = find(child, depth + 1) { return url }
-            }
-            return nil
+        return webArea(in: window as! AXUIElement).flatMap(url(of:))
+    }
+
+    /// A window's first web area, within ten levels.
+    private static func webArea(in element: AXUIElement, depth: Int = 0) -> AXUIElement? {
+        if attribute(element, kAXRoleAttribute) == "AXWebArea" { return element }
+        guard depth < 10 else { return nil }
+        for child in children(of: element) {
+            if let area = webArea(in: child, depth: depth + 1) { return area }
         }
-        return find(window as! AXUIElement, 0)
+        return nil
+    }
+
+    private static func url(of webArea: AXUIElement) -> URL? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(webArea, kAXURLAttribute as CFString, &value) == .success else { return nil }
+        return value as? URL ?? (value as? String).flatMap(URL.init(string:))
+    }
+
+    /// Asks a Chromium browser or an Electron app to build its accessibility
+    /// tree for web content; true when the app took the request.
+    @discardableResult
+    private static func exposeWebContent(of app: NSRunningApplication) -> Bool {
+        let chromium = app.bundleIdentifier.map {
+            $0.hasPrefix("com.google.Chrome") || ["company.thebrowser.Browser", "com.brave.Browser", "com.microsoft.edgemac"].contains($0)
+        } == true
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(element, 0.12)
+        return AXUIElementSetAttributeValue(element, (chromium ? "AXEnhancedUserInterface" : "AXManualAccessibility") as CFString, kCFBooleanTrue) == .success
     }
 
     /// The running browser a URL goes to: the asked app when he named one,
