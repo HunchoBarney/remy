@@ -239,6 +239,38 @@ struct AgentRunsTests {
         await link.ending?.value
     }
 
+    @Test func aRunStartedAfterAStopGivesUpRatherThanStartAfterTheBrainHasGivenUpOnIt() async {
+        #expect(BrainLink.endingPatience + InputTurns.patience < .seconds(30))
+        let link = BrainLink(tools: NodeTools())
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let (entries, entered) = AsyncStream<Void>.makeStream()
+        let batch = Task {
+            await link.dispatchCall("run_steps", [:], run: "typing", slot: 0, label: "Notes") { _, _, _ in
+                entered.yield()
+                for await _ in gate { break }
+                return NodeResult(text: "run_steps: 3/3 steps ok")
+            }
+        }
+        var entry = entries.makeAsyncIterator()
+        _ = await entry.next()
+        link.stopRun("typing")
+        let freshRan = Box(false)
+        let fresh = Task {
+            await link.dispatchCall("type_text", [:], run: "fresh", slot: 0, label: "Notes", endingPatience: .milliseconds(100)) { _, _, _ in
+                freshRan.value = true
+                return NodeResult(text: "typed")
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(300))
+        open.yield()
+        _ = await batch.value
+        let result = await fresh.value
+        #expect(!result.ok)
+        #expect(!freshRan.value)
+        link.stopRun()
+        await link.ending?.value
+    }
+
     @Test func anotherRunsAppIsRefusedNamingTheRunThatHoldsIt() throws {
         let desk = NodeTools(run: AgentRun(id: "desk-app", label: "Desk", slot: 0))
         let table = NodeTools(run: AgentRun(id: "table-app", label: "Table", slot: 1))

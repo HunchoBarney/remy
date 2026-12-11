@@ -77,6 +77,10 @@ final class BrainLink {
     /// that starts meanwhile waits for them, since it usually carries on an ended run's slot and colour, so two cursors
     /// of one colour never show at once; runs already going never wait for another run's end.
     private(set) var ending: Task<Void, Never>?
+    /// How long a call waits for the runs that were ending when its run started before it gives up instead of starting:
+    /// with `InputTurns.patience` after it, a step still starts inside the brain's 30 s call timeout, never after the
+    /// brain has given up on it.
+    static let endingPatience: Duration = .seconds(10)
     /// What each run's calls wait for: the runs that were ending when it started.
     private var startedAfter: [String: Task<Void, Never>] = [:]
     /// Ended runs that stopped on a question to the person, by request id, until his yes starts the run that answers it.
@@ -652,14 +656,19 @@ final class BrainLink {
     }
 
     func dispatchCall(_ tool: String, _ args: [String: JSONValue], run: String?, slot: Int, label: String, localRequest: String? = nil,
+                      endingPatience: Duration = BrainLink.endingPatience,
                       execute: (NodeTools, String, [String: JSONValue]) async -> NodeResult = { await $0.run($1, $2) }) async -> NodeResult {
         if let run, ended.contains(run) { return .failed("This request was stopped or ended.") }
+        let arrived = ContinuousClock.now
         let callSocket = socket
         let target = run.map { runs[$0] ?? start($0, slot: slot, label: label) } ?? tools
         if let acting { onStatus?(.acting(device: acting.device, app: target.targetApp(tool, args) ?? "", step: acting.step)) }
         await (run.map { startedAfter[$0] } ?? ending)?.value
         guard socket === callSocket, !Task.isCancelled else { return .failed("The brain disconnected.") }
         if let run, runs[run] !== target { return .failed("This request was stopped or ended.") }
+        if ContinuousClock.now - arrived > endingPatience {
+            return .failed("Another Remy agent was still finishing a step it had started, so this step didn't start. Try it again.")
+        }
         let result = await target.counting { await execute(target, tool, args) }
         if socket === callSocket, !Task.isCancelled,
            let action = HandsFreeTouchWindow.completedTool(tool, computerKind: args["action"]?["type"]?.string,
