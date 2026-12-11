@@ -134,34 +134,35 @@ final class MessagesVoiceLane {
 
     static let unheard = "I didn’t send it, because my voice isn’t playing on this Mac. Ask me again when you can hear me."
 
-    /// Whether what Remy said holds this one question: what the text says and who it's for, together. Live says it in its
-    /// own words, so the words around them may differ: the body, word for word, with the name, word for word, at most
-    /// three words before or after it.
-    static func heard(body: String, name: String, in said: String) -> Bool {
-        let body = words(body), name = words(name), said = words(said)
-        guard !body.isEmpty, !name.isEmpty, said.count >= body.count else { return false }
-        return (0...(said.count - body.count)).contains { at in
-            guard Array(said[at..<(at + body.count)]) == body else { return false }
-            let before = Array(said[max(0, at - nearby - name.count)..<at])
-            let after = Array(said[(at + body.count)..<min(said.count, at + body.count + nearby + name.count)])
-            return contains(before, name) || contains(after, name)
-        }
+    /// Whether Live's last words before the yes were this one question, word for word, as a sentence of its own: another
+    /// sentence may come before it, but nothing after it and nothing else in its sentence (“I won't send …” isn't it).
+    static func heard(_ question: String, in said: String) -> Bool {
+        let asked = words(question).map(\.word), spoken = words(said)
+        guard !asked.isEmpty, spoken.count >= asked.count, spoken.suffix(asked.count).map(\.word) == asked else { return false }
+        let before = said[..<spoken[spoken.count - asked.count].range.lowerBound]
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”'‘’")))
+        return before.last.map { ".!?:".contains($0) } ?? true
     }
-
-    /// How many words may sit between the body and the name: “to”, “in Messages to”, “for”.
-    private static let nearby = 3
 
     private static func heard(_ waiting: Draft, in said: String) -> Bool {
-        heard(body: waiting.body, name: waiting.chat.name, in: said)
+        heard(waiting.question, in: said)
     }
 
-    private static func contains(_ words: [String], _ run: [String]) -> Bool {
-        words.count >= run.count && (0...(words.count - run.count)).contains { Array(words[$0..<($0 + run.count)]) == run }
-    }
-
-    /// Letters and digits only, lowercased, in order.
-    private static func words(_ text: String) -> [String] {
-        text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    /// Its runs of letters and digits, lowercased, and where each is.
+    private static func words(_ text: String) -> [(word: String, range: Range<String.Index>)] {
+        var words: [(word: String, range: Range<String.Index>)] = []
+        var at = text.startIndex
+        while at < text.endIndex {
+            guard text[at].isLetter || text[at].isNumber else {
+                at = text.index(after: at)
+                continue
+            }
+            var end = at
+            while end < text.endIndex, text[end].isLetter || text[end].isNumber { end = text.index(after: end) }
+            words.append((text[at..<end].lowercased(), at..<end))
+            at = end
+        }
+        return words
     }
 
     private func prepare(_ request: MessagesRequest, run: String, generation mine: Int) async -> String? {

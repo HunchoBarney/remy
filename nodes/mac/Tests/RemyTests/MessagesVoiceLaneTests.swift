@@ -126,12 +126,16 @@ struct MessagesVoiceLaneTests {
         #expect(await say(unasked, "Yes", run: "yes") == "I didn’t send it. Ask me again when you’re ready.", "no conversation to ask in")
         #expect(sent == 0)
         let body = "Blue lantern, wait for the second bell."
-        #expect(MessagesVoiceLane.heard(body: body, name: "Harbor", in: "Sure. Send “blue lantern wait for the second bell” to Harbor in Messages?"))
-        #expect(MessagesVoiceLane.heard(body: body, name: "Harbor", in: "Should I text Harbor: “Blue lantern, wait for the second bell”?"),
-                "Live's own words around the body and name")
-        #expect(!MessagesVoiceLane.heard(body: "hi", name: "Harbor", in: "Send “high” to Harbor in Messages?"), "whole words only")
-        #expect(!MessagesVoiceLane.heard(body: body, name: "Harbor", in: "Blue lantern, wait for the second bell. Okay. Should that go to someone? Maybe Harbor"),
-                "the name has to be said with the body")
+        let question = "Send “\(body)” to Harbor in Messages?"
+        #expect(MessagesVoiceLane.heard(question, in: question))
+        #expect(MessagesVoiceLane.heard(question, in: "Sure. Send “blue lantern wait for the second bell” to Harbor in Messages"))
+        #expect(MessagesVoiceLane.heard("Send “See you? Bye.” to Harbor in Messages?", in: "Okay. Send “See you? Bye.” to Harbor in Messages?"),
+                "a body with its own sentences")
+        #expect(!MessagesVoiceLane.heard(question, in: "Should I text Harbor: “Blue lantern, wait for the second bell”?"), "a paraphrase")
+        #expect(!MessagesVoiceLane.heard(question, in: "I won’t send “Blue lantern, wait for the second bell.” to Harbor in Messages."),
+                "inside another sentence")
+        #expect(!MessagesVoiceLane.heard(question, in: "\(question) Actually, never mind."), "not Live's last words")
+        #expect(!MessagesVoiceLane.heard("Send “hi” to Harbor in Messages?", in: "Send “high” to Harbor in Messages?"), "whole words only")
     }
 
     /// JARA-116: Stop, or a newer request, after the writer starts but before osascript launches sends nothing.
