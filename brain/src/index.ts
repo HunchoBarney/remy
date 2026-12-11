@@ -54,6 +54,7 @@ import { simpleAnswer, simpleLane } from "./simple.ts";
 import { appOf, errorClass, isRequestId, type Milestone, recording, RequestStats, type TurnFilter, TurnLog, type TurnRow, turnRow, type TurnSummary } from "./requests.ts";
 import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY, RequestReceipts, isReceiptRun, validReceiptID, type ReceiptOutcome } from "./request-receipts.ts";
 import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequest, remyViewTitle } from "./remy-views.ts";
+import { type BrainTiming, brainTiming, timingLine } from "./turn-timing.ts";
 import { checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCheck } from "./done.ts";
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
 import { needsDeleteTarget } from "./destructive-request.ts";
@@ -865,7 +866,9 @@ export class Directory extends DurableObject<Env> {
     this.requests.working(home, request, app);
   }
 
-  async requestRecorded(home: string, row: TurnSummary): Promise<void> {
+  async requestRecorded(home: string, row: TurnSummary, timing?: unknown): Promise<void> {
+    const line = timingLine(timing);
+    if (line) console.log(JSON.stringify({ event: "brain_turn", ...line }));
     this.requests.recorded(home, row);
     await this.scheduleDirectoryAlarm(PRUNE_EVERY_MS);
   }
@@ -1686,11 +1689,11 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Keeps one request's row here and counts it in the Directory. */
-  private recordTurn(home: string | undefined, row: TurnRow): void {
+  private recordTurn(home: string | undefined, row: TurnRow, timing?: BrainTiming): void {
     if (this.wiped || !isRequestId(row.id)) return;
     this.turns.add(row);
     this.ctx.waitUntil(this.schedule().catch(() => {}));
-    if (home) this.tell((directory) => directory.requestRecorded(home, { ...row, steps: row.steps.length }));
+    if (home) this.tell((directory) => directory.requestRecorded(home, { ...row, steps: row.steps.length }, timing));
   }
 
   /**
@@ -5358,7 +5361,7 @@ export class Home extends DurableObject<Env> {
       },
     };
     const clientFor = (family: CacheFamily) => keysClient(this.env, attachment.install, model, undefined, callBudget,
-      this.promptCache.for(attachment.install ? attachment.node : undefined, family));
+      this.promptCache.for(attachment.install ? attachment.node : undefined, family), { family });
     const weatherPlace = turn.location && "lat" in turn.location ? turn.location : undefined;
     const weatherZone = weatherPlace?.tz ?? timeZone;
     const forecast = weatherPlace && WEATHER.test(text) ? this.weather.get(weatherPlace, weatherZone).then(({ forecast }) => forecast) : undefined;
@@ -5749,14 +5752,16 @@ export class Home extends DurableObject<Env> {
       event: "answered", request: id, ms, state, steps: turn.actions.length, agent: turn.agent, running: others.length, ...(lane ? { lane, handed_off: !simple } : {}),
       memory_ms: memoryMs, model_calls: model.calls, model_ms: model.ms, tiered_calls: model.tiered, tool_ms: turn.toolMs, model_usage: model.usage,
     }));
+    const marks = replyMarks(started, { context_ms: contextReady, first_model_ms: model.first, first_call_ms: run.dispatched });
     this.recordTurn(attachment.home, state === "error" ? turnRow(id, started, turn.steps, "failed", failure, cents)
-      : stopped ? turnRow(id, started, turn.steps, "stopped", "user_stopped", cents) : turnRow(id, started, turn.steps, "ok", undefined, cents));
+      : stopped ? turnRow(id, started, turn.steps, "stopped", "user_stopped", cents) : turnRow(id, started, turn.steps, "ok", undefined, cents),
+    brainTiming(id, { state, failure, stopped, lane, openItem: turn.openItem }, marks, ms, memoryMs, model, turn.steps, turn.toolMs));
     if (attachment.registered === "ios" && state !== "confirm" && !run.quiet && !turn.private && !turn.abort.signal.aborted) this.ctx.waitUntil(this.notify(attachment, replyPush(id, reply)));
     if (changes.length) link.finish(changes);
     if (isReceiptRun(id) && state === "confirm" && this.pendingConfirm !== confirm) return;
     if (!this.wiped && !deleted && !stopped && !unconfirmed && !turn.consent && turn.openItem?.inspected && !turn.openItem.verified && !turn.openItem.write
       && (state === "done" || failure === "open_item_unconfirmed")) desktopOpen?.keep?.(said.id);
-    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, marks: replyMarks(started, { context_ms: contextReady, first_model_ms: model.first, first_call_ms: run.dispatched }), ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}), ...(run.quiet || presentedClarification ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}), ...(turn.location ? { location_context: true } : {}) }));
+    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, marks, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}), ...(run.quiet || presentedClarification ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}), ...(turn.location ? { location_context: true } : {}) }));
     if (plan) await this.planned(attachment.home!, state !== "error" && !turn.abort.signal.aborted && (background || turn.actions.length >= TASK_STEPS), attachment.install);
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
