@@ -375,7 +375,7 @@ final class BrainLink {
         let lower = text.lowercased()
         let words = lower.replacingOccurrences(of: #"[^a-z' ]"#, with: " ", options: .regularExpression)
         if LocalConsent.isYes(words) { return true }
-        let reply = lower.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let reply = lower.split { $0.isWhitespace || $0 == "\u{FEFF}" }.joined(separator: " ")
             .replacingOccurrences(of: #"[.!]+$"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"(?:,? (?:please|thanks|thank you))+$"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)

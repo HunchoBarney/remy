@@ -185,7 +185,7 @@ struct BrainLinkReceiptsTests {
     @Test(arguments: ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "do it", "confirm", "approve", "I approve",
                       "send it", "pay", "delete it", "please do", "absolutely", "sounds good", "run it", "call", "allow",
                       "yes that's right", "yes 2", "Go ahead, do it, please, thank you.", "archive them", "and archive them",
-                      "go ahead and archive those", "Yes, archive all these 12,974 emails and mark them as read."])
+                      "archive\u{FEFF}them", "go ahead and archive those", "Yes, archive all these 12,974 emails and mark them as read."])
     func noSpokenApprovalIsHeld(text: String) {
         let (link, wire) = link(receipts: false, connect: false)
         say(link, text)
