@@ -283,4 +283,21 @@ struct EndOfSpeechTests {
         #expect(sent == expected)
         #expect(queue.consume(LiveTranscriptDelta(text: " late", startMs: startMs + 400, endMs: startMs + 600), at: at(4100)), "a late fragment of a sent delegation")
     }
+
+    /// A short command waits for the words of a delegation it took in, whether they join it or go out on their own.
+    @Test(arguments: [
+        ([Int](), ["Open Safari and open a new tab"]),
+        ([1050], ["Open Safari", "Open Mail and open a new tab"]),
+    ])
+    func aShortCommandWaitsForTheWordsOfADelegationItTookIn(liveSpoke: [Int], expected: [String]) {
+        let queue = VoiceRequestQueue()
+        var sent: [String] = []
+        queue.append(request("Open Safari", endMs: 500, offsetMs: 700))
+        #expect(queue.absorb("second", offsetMs: 2500, fragments: [], liveSpoke: liveSpoke, at: at(1000)))
+        if !liveSpoke.isEmpty { #expect(queue.consume(LiveTranscriptDelta(text: " Open Mail", startMs: 1100, endMs: 1500), at: at(1100))) }
+        #expect(queue.dispatch("first", at: at(1200), quiet: .zero) { _, text, _ in sent.append(text) } != nil, "its words may still trail")
+        #expect(queue.consume(LiveTranscriptDelta(text: " and open a new tab", startMs: 1600, endMs: 2300), at: at(1400)))
+        queue.dispatch("first", at: at(2000), quiet: quiet(600)) { _, text, _ in sent.append(text) }
+        #expect(sent == expected)
+    }
 }

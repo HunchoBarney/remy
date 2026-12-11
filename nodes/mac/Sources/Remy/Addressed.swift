@@ -180,7 +180,7 @@ struct VoiceRequest {
         if superseded { return true }
         let quiet = quiet ?? .seconds(3600)
         let dictation = isDictation
-        if !dictation && continuation.isEmpty && tailAt == nil {
+        if !dictation && continued.isEmpty && tailAt == nil {
             return quiet >= EndOfSpeech.commandPause || now - readyAt >= EndOfSpeech.transcriptLag
         }
         let own = max(heardAt ?? readyAt, readyAt)
