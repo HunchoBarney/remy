@@ -184,7 +184,8 @@ struct BrainLinkReceiptsTests {
 
     @Test(arguments: ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "do it", "confirm", "approve", "I approve",
                       "send it", "pay", "delete it", "please do", "absolutely", "sounds good", "run it", "call", "allow",
-                      "yes that's right", "yes 2", "archive them", "go ahead and archive those", "Yes, archive all these 12,974 emails and mark them as read."])
+                      "yes that's right", "yes 2", "Go ahead, do it, please, thank you.", "archive them", "and archive them",
+                      "go ahead and archive those", "Yes, archive all these 12,974 emails and mark them as read."])
     func noSpokenApprovalIsHeld(text: String) {
         let (link, wire) = link(receipts: false, connect: false)
         say(link, text)
@@ -264,6 +265,22 @@ struct BrainLinkReceiptsTests {
         if pipelined { #expect(wire.replies.first?.text.hasPrefix(Self.warning) == true) }
     }
 
+    @Test func aDroppedAddressedYesStillUsesClarificationReconciliation() throws {
+        let (link, wire) = link(receipts: true, connect: false)
+        link.offerClarification = true
+        let echo = Self.pipelining + [ClarificationPrompt.capability]
+        features(link, echo)
+        let selection = ClarificationPrompt.Selection(id: UUID().uuidString, revision: 1)
+        link.answerClarification(id: "reply", selection: selection, text: "yes", quiet: true)
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        link.disconnect(message: "lost", reconnecting: true)
+        features(link, echo)
+        link.handle(receipt(request, "unsent"))
+        #expect(wire.types == ["request.reserve", "request", "request.status"])
+        #expect(wire.replies.map(\.text) == ["That clarification is no longer connected."])
+    }
+
     @Test func aRequestThatNeverReachedASocketSettlesAsNotSent() {
         let timer = Timer()
         let (link, wire) = link(receipts: false, connect: false, timer: timer)
@@ -333,6 +350,17 @@ struct BrainLinkReceiptsTests {
         #expect(wire.last("request")?["id"] as? String == request)
         #expect(wire.last("request")?["text"] as? String == "send the report")
         #expect(wire.replies.isEmpty)
+    }
+
+    @Test func anUnsentReceiptCannotOverrideAnAcceptedRun() throws {
+        let (link, wire, request) = try dropped(accepted: true)
+        open(link, receipts: true)
+        link.handle(receipt(request, "unsent"))
+        #expect(wire.types == ["request.status"])
+        #expect(wire.replies.isEmpty)
+        link.handle(receipt(request, "completed", ["run": .string("rr_1"), "outcome": .string("done")]))
+        #expect(wire.replies.map(\.state) == ["done"])
+        #expect(wire.last("request.result_ack")?["request"] as? String == request)
     }
 
     @Test func anUnknownOutcomeKeepsTheWarningAndNeverResends() throws {
