@@ -38,7 +38,7 @@ const SOON = 15 * MIN
 /** Travel is asked for an event starting within this long, then again every 5 minutes for traffic. */
 const TRAVEL_AHEAD = 3 * 60 * MIN
 const TRAVEL_EVERY = 5 * MIN
-const ONLINE = /^(zoom|google meet|meet|microsoft teams|teams|webex|facetime|skype|slack huddle|phone( call)?|call|online|virtual|remote|tbd|tba)\b/i
+const ONLINE = /^(zoom|google meet|meet|microsoft teams|teams|webex|facetime|skype|slack huddle|phone( call)?|call|online|virtual|remote|tbd|tba|n\/?a)\b/i
 
 /** A place someone drives to: not a link, a dial-in or a video call. */
 export const drivable = (place?: string) => {

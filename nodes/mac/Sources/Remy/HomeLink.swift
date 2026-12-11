@@ -424,6 +424,7 @@ final class HomeLink {
             let start = Date(timeIntervalSince1970: ((message["start"] as? NSNumber)?.doubleValue ?? 0) / 1000)
             guard !paused else { return window.send(TravelTime.frame(.noLocation, id: id, event: event)) }
             Task {
+                guard !paused else { return window.send(TravelTime.frame(.noLocation, id: id, event: event)) }
                 let outcome = await travelTime.estimate(place: place, start: start)
                 window.send(TravelTime.frame(outcome, id: id, event: event))
             }

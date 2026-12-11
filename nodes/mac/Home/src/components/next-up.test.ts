@@ -87,7 +87,7 @@ describe("Next up", () => {
   it("only asks for a drive to a real place", () => {
     expect(drivable("Bright Smile Dental, 450 Sutter St")).toBe(true)
     expect(drivable("Meeting room 4B")).toBe(true)
-    for (const place of ["Zoom", "Google Meet", "https://meet.google.com/abc", "Microsoft Teams Meeting", "Phone call", "TBD", undefined, " "]) expect(drivable(place)).toBe(false)
+    for (const place of ["Zoom", "Google Meet", "https://meet.google.com/abc", "Microsoft Teams Meeting", "Phone call", "TBD", "N/A", "n/a", undefined, " "]) expect(drivable(place)).toBe(false)
   })
 
   it("names who the meeting is with", () => {
