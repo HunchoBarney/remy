@@ -27,7 +27,7 @@ struct OfferAlertsTests {
         alerts.paused = { paused }
         alerts.post = { alert, quiet in harness.posted.append((alert, quiet)) }
         alerts.speak = { harness.said.append($0) }
-        alerts.now = { Date(timeIntervalSince1970: 1_797_000_000) }
+        alerts.now = { Calendar.current.date(bySettingHour: 14, minute: 0, second: 0, of: Date(timeIntervalSince1970: 1_797_000_000))! }
         return (alerts, harness)
     }
 
