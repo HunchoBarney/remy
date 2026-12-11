@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { arrange, type FeedItem, SOURCES } from "../src/feed.ts";
-import { clip, deadline, explain, plain, quote, sourceLines, subject } from "../src/feed-line.ts";
+import { clip, deadline, explain, plain, quote, sentences, sourceLines, subject } from "../src/feed-line.ts";
+const HOUR_MS = 60 * 60 * 1000;
 import { ITEMS, NOW, TZ } from "./fixtures/needs-you.ts";
 
 const rows = arrange(ITEMS.map(({ body, ...item }) => ({ ...item, ...explain(item, body, NOW, TZ) })), NOW, TZ);
@@ -119,4 +120,15 @@ test("an absence or a notice is not a deadline: \"until\" names none, and mail t
   const notice: FeedItem = { id: "gmail:ship", app: "gmail", kind: "reply", reply_expected: false, from: { name: "Shop" }, title: "Your order", at: written };
   assert.equal(explain(notice, "Your order arrives by Friday.", written, TZ).due_at, undefined);
   assert.equal(pt(explain({ ...notice, reply_expected: true }, "Can you sign by Friday?", written, TZ).due_at), "Fri, Dec 11, 11:59 PM");
+});
+
+test("a request that shares its sentence with a greeting or a thanks is still the row's quote", () => {
+  const at = Date.parse("2026-12-09T18:00:00Z");
+  const mail: FeedItem = { id: "gmail:short", app: "gmail", kind: "reply", from: { name: "Dana Whitfield" }, title: "Lease", at };
+  const why = (body: string) => explain(mail, body, at + HOUR_MS, TZ).why;
+  assert.equal(why("Hi Karan, please sign by Monday."), "Asks “Please sign by Monday.”");
+  assert.equal(why("Thanks, please approve by Friday."), "Asks “Please approve by Friday.”");
+  assert.equal(why("Thanks for the update, can you send the file?"), "Asks “Can you send the file?”");
+  assert.equal(why("Best time to call you tomorrow?"), "Asks “Best time to call you tomorrow?”");
+  assert.deepEqual(sentences("Hi Karan,\nThanks!\nBest,"), []);
 });

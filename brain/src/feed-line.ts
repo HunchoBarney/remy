@@ -68,7 +68,8 @@ export function sentences(text: unknown): string[] {
   const body = plain(ownMail(text)).split(/\n(?:--|__)\s*\n|\nSent from my /)[0].replace(/([^.!?。！？:;,\n])\n(?=\p{Ll})/gu, "$1 ");
   return body.split(/\n+|(?<=[.!?…])\s+(?=["“‘(]?[\p{Lu}\p{N}@#$€£])|(?<=[。！？])/u)
     .map((one) => one.trim())
-    .filter((one) => one && !GREETING.test(one) && !SIGNOFF.test(one) && !/^>/.test(one) && /[\p{L}\p{N}]/u.test(one));
+    .map((one) => (GREETING.test(one) || SIGNOFF.test(one)) && ASK.test(one) ? one.replace(/^[^,!:]{1,40}[,!:]\s+(?=\S)/, "") : one)
+    .filter((one) => one && !((GREETING.test(one) || SIGNOFF.test(one)) && !ASK.test(one)) && !/^>/.test(one) && /[\p{L}\p{N}]/u.test(one));
 }
 
 /** Whether a sentence asks the reader for something: a question or a request. */
