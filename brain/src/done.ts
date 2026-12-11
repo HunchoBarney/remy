@@ -203,8 +203,11 @@ export interface Verdict {
   evidence: string;
 }
 
-/** Looks at the written window and judges it; undefined when there is nothing it can look at. */
-export type Check = (write: Write) => Promise<Verdict | undefined>;
+/**
+ * Looks at the written window and judges it; undefined when there is nothing it can look at. With `batchOnly` it judges
+ * only an open-item click's own full end observation, and reads nothing.
+ */
+export type Check = (write: Write, batchOnly?: boolean) => Promise<Verdict | undefined>;
 
 /** What the agent run returns that the gate needs: its reply and the conversation to continue from. */
 export interface Ran {
@@ -229,6 +232,7 @@ export function claimsDone(reply: string): boolean {
  * "not done" could do it twice, so a miss is spoken as not confirmed.
  */
 export async function checkedRun(turn: Turn, run: (input: AgentInputItem[]) => Promise<Ran>, input: AgentInputItem[], check: Check): Promise<string> {
+  turn.batchCheck = check;
   let result = await run(input);
   if (turn.uncertain) return String(result.finalOutput ?? "");
   if (turn.openItem) {
@@ -295,7 +299,34 @@ const SCREEN_CHECK = CHECK + " Require positive evidence of every requested outc
 
 /** The cheap check: a fresh read of the window the write went to (its outline, or a screenshot for the computer tool), and one low-effort call. */
 export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: string): Check {
-  return async (write) => {
+  /** An open-item click's end observation, judged once: the same text is never sent to the judge twice. */
+  let batch: { text: string; verdict?: Verdict; error?: unknown } | undefined;
+  const judgeBatch = async (text: string) => {
+    if (batch?.text === text) {
+      if (batch.error !== undefined) throw batch.error;
+      return batch.verdict;
+    }
+    try {
+      const verdict = await judge({ text }, turn.node.device, true);
+      batch = { text, verdict };
+      return verdict;
+    } catch (error) {
+      if (!turn.abort.signal.aborted) batch = { text, error };
+      throw error;
+    }
+  };
+  return async (write, batchOnly = false) => {
+    if (batchOnly) {
+      const observation = !turn.consequential && turn.openItemObservation(write);
+      if (!observation) return undefined;
+      try {
+        const verdict = await judgeBatch(observation);
+        return verdict?.achieved && turn.openItemObservation(write) === observation ? verdict : undefined;
+      } catch (error) {
+        if (turn.abort.signal.aborted) throw error;
+        return undefined;
+      }
+    }
     try {
       const mac = turn.macProof.write;
       if (write === mac && mac.scope) {
@@ -312,7 +343,7 @@ export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: str
       const observation = !turn.consequential && turn.openItemObservation(write);
       if (observation) {
         try {
-          const verdict = await judge({ text: observation }, turn.node.device, true);
+          const verdict = await judgeBatch(observation);
           if (verdict?.achieved && turn.openItemObservation(write) === observation) return verdict;
         } catch (error) {
           if (turn.abort.signal.aborted || !transient(error)) throw error;
