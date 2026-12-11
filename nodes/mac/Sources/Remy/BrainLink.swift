@@ -73,16 +73,10 @@ final class BrainLink {
     private var sessions: Set<String> = []
     /// Runs that ended here, so a late status from one never ends the run that took its slot.
     private var ended: Set<String> = []
-    /// Runs still ending: each waits for the step it was on, then frees its apps and ends its cua-driver session. A run
-    /// that starts meanwhile waits for them, since it usually carries on an ended run's slot and colour, so two cursors
-    /// of one colour never show at once; runs already going never wait for another run's end.
+    /// Runs still ending: each waits for the step it was on, then frees its apps and ends its cua-driver session. No
+    /// agent run waits for this: an app a stopped run may still be acting in stays claimed until then, so another run
+    /// hears that app is busy (and the brain waits for it) while it works in any other app at once.
     private(set) var ending: Task<Void, Never>?
-    /// How long a call waits for the runs that were ending when its run started before it gives up instead of starting:
-    /// with `InputTurns.patience` after it, a step still starts inside the brain's 30 s call timeout, never after the
-    /// brain has given up on it.
-    static let endingPatience: Duration = .seconds(10)
-    /// What each run's calls wait for: the runs that were ending when it started.
-    private var startedAfter: [String: Task<Void, Never>] = [:]
     /// Ended runs that stopped on a question to the person, by request id, until his yes starts the run that answers it.
     private var askers: [String: (tools: NodeTools, at: ContinuousClock.Instant)] = [:]
     /// Requests that never reached a socket, by id: they go out once the next connection has said what it supports,
@@ -659,19 +653,14 @@ final class BrainLink {
     }
 
     func dispatchCall(_ tool: String, _ args: [String: JSONValue], run: String?, slot: Int, label: String, localRequest: String? = nil,
-                      endingPatience: Duration = BrainLink.endingPatience,
                       execute: (NodeTools, String, [String: JSONValue]) async -> NodeResult = { await $0.run($1, $2) }) async -> NodeResult {
         if let run, ended.contains(run) { return .failed("This request was stopped or ended.") }
-        let arrived = ContinuousClock.now
         let callSocket = socket
         let target = run.map { runs[$0] ?? start($0, slot: slot, label: label) } ?? tools
         if let acting { onStatus?(.acting(device: acting.device, app: target.targetApp(tool, args) ?? "", step: acting.step)) }
-        await (run.map { startedAfter[$0] } ?? ending)?.value
+        if run == nil { await ending?.value }
         guard socket === callSocket, !Task.isCancelled else { return .failed("The brain disconnected.") }
         if let run, runs[run] !== target { return .failed("This request was stopped or ended.") }
-        if ContinuousClock.now - arrived > endingPatience {
-            return .failed("Another Remy agent was still finishing a step it had started, so this step didn't start. Try it again.")
-        }
         let result = await target.counting { await execute(target, tool, args) }
         if socket === callSocket, !Task.isCancelled,
            let action = HandsFreeTouchWindow.completedTool(tool, computerKind: args["action"]?["type"]?.string,
@@ -689,7 +678,6 @@ final class BrainLink {
         made.showRemyView = tools.showRemyView
         sessions.insert(made.run!.session)
         runs[run] = made
-        startedAfter[run] = ending
         if let asker = made.consent.asker(ofYes: run), let asked = askers.removeValue(forKey: asker) { asked.tools.handOff(to: made) }
         return made
     }
@@ -698,7 +686,6 @@ final class BrainLink {
     private func finish(_ run: String, keepQuestion: Bool = true) {
         ended.insert(run)
         if !keepQuestion { askers[run] = nil }
-        startedAfter[run] = nil
         guard let tools = runs.removeValue(forKey: run) else { return }
         tools.invalidate()
         let now = ContinuousClock.now

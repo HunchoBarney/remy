@@ -219,56 +219,36 @@ struct AgentRunsTests {
 
         let other = await link.dispatchCall("test", [:], run: "going", slot: 1, label: "Desk") { _, _, _ in NodeResult(text: "not held up") }
         #expect(other.text == "not held up")
-        let freshRan = Box(false)
-        let fresh = Task {
-            await link.dispatchCall("test", [:], run: "fresh", slot: 0, label: "Notes") { _, _, _ in
-                freshRan.value = true
-                return NodeResult(text: "ok")
+        let fresh = await link.dispatchCall("test", [:], run: "fresh", slot: 0, label: "Notes") { target, _, _ in
+            do {
+                try target.claim(61)
+                return NodeResult(text: "walked in")
+            } catch {
+                return .failed("busy")
             }
         }
-        for _ in 0..<50 { await Task.yield() }
-        #expect(!freshRan.value)
+        #expect(fresh.error == "busy")
+        let elsewhere = await link.dispatchCall("test", [:], run: "fresh", slot: 0, label: "Notes") { _, _, _ in NodeResult(text: "another app at once") }
+        #expect(elsewhere.ok)
 
         open.yield()
         _ = await batch.value
         await link.ending?.value
         #expect(AppLocks.owner(of: 61) == nil)
-        #expect(await fresh.value.ok)
-        #expect(freshRan.value)
         link.stopRun()
         await link.ending?.value
     }
 
-    @Test func aRunStartedAfterAStopGivesUpRatherThanStartAfterTheBrainHasGivenUpOnIt() async {
-        #expect(BrainLink.endingPatience + InputTurns.patience < .seconds(30))
-        let link = BrainLink(tools: NodeTools())
-        let (gate, open) = AsyncStream<Void>.makeStream()
-        let (entries, entered) = AsyncStream<Void>.makeStream()
-        let batch = Task {
-            await link.dispatchCall("run_steps", [:], run: "typing-late", slot: 0, label: "Notes") { _, _, _ in
-                entered.yield()
-                for await _ in gate { break }
-                return NodeResult(text: "run_steps: 3/3 steps ok")
-            }
-        }
-        var entry = entries.makeAsyncIterator()
-        _ = await entry.next()
-        link.stopRun("typing-late")
-        let freshRan = Box(false)
-        let fresh = Task {
-            await link.dispatchCall("type_text", [:], run: "fresh-late", slot: 0, label: "Notes", endingPatience: .milliseconds(100)) { _, _, _ in
-                freshRan.value = true
-                return NodeResult(text: "typed")
-            }
-        }
-        try? await Task.sleep(for: .milliseconds(300))
-        open.yield()
-        _ = await batch.value
-        let result = await fresh.value
-        #expect(!result.ok)
-        #expect(!freshRan.value)
-        link.stopRun()
-        await link.ending?.value
+    @Test func aBatchWhoseReplyNeverCameKeepsItsAppsUntilCuaDriverHasStoppedActingOnIt() async {
+        #expect(NodeTools.batchBound >= .seconds(70))
+        let tools = NodeTools(run: AgentRun(id: "timed-out-batch", label: "Notes", slot: 2))
+        try? tools.claim(62)
+        tools.batchEnds = ContinuousClock.now + .milliseconds(400)
+        let teardown = Task { await tools.finishRun() }
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(AppLocks.owner(of: 62) == "timed-out-batch")
+        await teardown.value
+        #expect(AppLocks.owner(of: 62) == nil)
     }
 
     @Test func aStopFromTheBrainEndsAQueuedStepBeforeItStarts() async {

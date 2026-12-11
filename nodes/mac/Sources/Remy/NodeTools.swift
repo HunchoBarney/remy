@@ -868,10 +868,18 @@ final class NodeTools {
     /// How long a stopped run waits for the step it was on: cua-driver's own call timeout and a little more.
     static let stepGrace: Duration = .seconds(35)
 
+    /// How long a run_steps batch can go on in cua-driver after it's sent: the driver starts steps for up to 60 s
+    /// (MAX_BATCH_MS in batch_tools.rs, 0.38 to 0.75) and the last one may take its 10 s timeout and delay. It ignores
+    /// MCP cancellation and our 30 s call timeout, and checks end_session only when a request comes in.
+    static let batchBound: Duration = .seconds(75)
+    /// When a batch whose reply never came may still be acting, until then.
+    var batchEnds: ContinuousClock.Instant?
+
     /// This agent run is over: nothing new starts, and once the step it was on is done its windows are free, its
     /// cursor leaves the screen, and its cua-driver connection closes. cua-driver 0.38 can't cancel a run_steps batch
     /// it has started, so until that batch ends the run keeps its apps, and no other agent walks into a window it is
-    /// still typing in, and keeps its cursor, so the screen shows it finishing.
+    /// still typing in, and keeps its cursor, so the screen shows it finishing. A batch whose reply never came (our call
+    /// timed out) keeps them until `batchBound` after it was sent, when cua-driver has stopped acting on it.
     func finishRun() async {
         guard let run else { return }
         finished = true
@@ -884,6 +892,7 @@ final class NodeTools {
             await withCheckedContinuation { settled.append($0) }
             grace.cancel()
         }
+        if let batchEnds, ContinuousClock.now < batchEnds { try? await Task.sleep(until: batchEnds, clock: .continuous) }
         AppLocks.release(run.id)
         guard let connection else { return }
         _ = try? await connection.callResult("end_session", arguments: ["session": .string(session)], timeout: 5)
@@ -1765,9 +1774,13 @@ final class NodeTools {
         if let pid = args["pid"]?.integer { workingPID = Int32(pid) }
         if tool == "get_window_state" && !CGPreflightScreenCaptureAccess() { args["include_screenshot"] = .bool(false) }
         let result: CuaToolResult
+        let driver = try await cua()
+        if tool == "run_steps" { batchEnds = ContinuousClock.now + Self.batchBound }
         do {
-            result = try await cua().callResult(tool, arguments: args)
+            result = try await driver.callResult(tool, arguments: args)
+            if tool == "run_steps" { batchEnds = nil }
         } catch let error as DriverConnectionError {
+            if tool == "run_steps", error != .timedOut, error != .closed { batchEnds = nil }
             guard tool == "type_text", case .toolRefused(_, "background_unavailable", _) = error,
                   let typed = try await typeAtField(args) else { throw error }
             return typed
