@@ -196,12 +196,12 @@ final class NodeTools {
     }
 
     /// A target Remy can't resolve the way cua-driver will, so it may be in any app, Messages included: a window named
-    /// only by its title (cua-driver's "window": "<title>", or a title) with no pid, app, window_id or element token, or a
+    /// only by its title (cua-driver's "window": "<title>", or a title) with no pid, app or window_id, or a
     /// pid or window_id that isn't a plain number (cua-driver reads "123" as 123).
     static func namesUnresolvedTarget(_ specs: [[String: JSONValue]]) -> Bool {
         specs.contains { spec in
             let titled = spec["window"]?.string != nil || spec["title"] != nil
-            let unnamed = ["pid", "app", "window_id", "element_token"].allSatisfy { spec[$0] == nil || spec[$0] == .null }
+            let unnamed = ["pid", "app", "window_id"].allSatisfy { spec[$0] == nil || spec[$0] == .null }
             let loose = ["pid", "window_id"].contains { key in spec[key].map { $0 != .null && $0.integer == nil } ?? false }
             return titled && unnamed || loose
         }

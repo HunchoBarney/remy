@@ -72,6 +72,17 @@ final class MessagesSendGrant: @unchecked Sendable {
     }
 }
 
+/// The time a readback is judged by: how long since it began, and a sleep. Tests swap in time they move themselves.
+struct ReadbackClock: Sendable {
+    let now: @Sendable () -> Duration
+    let sleep: @Sendable (Duration) async throws -> Void
+
+    static var continuous: ReadbackClock {
+        let origin = ContinuousClock.now
+        return ReadbackClock(now: { ContinuousClock.now - origin }, sleep: { try await Task.sleep(for: $0) })
+    }
+}
+
 /// One send, read back (KAR-479). It marks Messages' newest row, sends once, then looks for exactly one new outgoing row
 /// in the chat with exactly the approved text, watching the whole `window`. A look that first finds that row, marked
 /// sent, has to finish inside the window, and a look that starts after both the window and `settle` since then has to
@@ -83,9 +94,9 @@ struct MessagesDelivery {
     var poll: Duration = .milliseconds(200)
 
     /// `send` says whether it sent: it may find its grant revoked at the last moment and not. `clock` times the window.
-    func deliver<C: Clock<Duration>>(_ body: String, to route: MessagesReadback.Route, reader: MessagesReadback,
-                                     clock: C = ContinuousClock(), isCurrent: @Sendable () -> Bool,
-                                     send: @Sendable () async -> Bool) async -> MessagesOutcome {
+    func deliver(_ body: String, to route: MessagesReadback.Route, reader: MessagesReadback,
+                 clock: ReadbackClock = .continuous, isCurrent: @Sendable () -> Bool,
+                 send: @Sendable () async -> Bool) async -> MessagesOutcome {
         let mark: MessagesReadback.Mark
         let from = Self.stamp(Date()) - 1_000_000_000
         let through = from + Self.nanoseconds(window + settle) + 3_000_000_000
@@ -102,8 +113,8 @@ struct MessagesDelivery {
     }
 
     /// The send and its readback, given `look`: one read of the chat's rows after the mark.
-    func deliver<C: Clock<Duration>>(clock: C = ContinuousClock(), isCurrent: @Sendable () -> Bool, send: @Sendable () async -> Bool,
-                                     look: @Sendable () throws -> MessagesReadback.Snapshot) async -> MessagesOutcome {
+    func deliver(clock: ReadbackClock = .continuous, isCurrent: @Sendable () -> Bool, send: @Sendable () async -> Bool,
+                 look: @Sendable () throws -> MessagesReadback.Snapshot) async -> MessagesOutcome {
         do {
             guard try look() == .none else { return .notSent }
         } catch MessagesReadback.Failure.accessDenied {
@@ -112,21 +123,21 @@ struct MessagesDelivery {
             return .notSent
         }
         guard isCurrent(), !Task.isCancelled else { return .notSent }
-        let deadline = clock.now.advanced(by: window)
+        let deadline = clock.now() + window
         guard await send() else { return .notSent }
-        var seen: (row: Int64, at: C.Instant)?
+        var seen: (row: Int64, at: Duration)?
         do {
             while true {
                 guard isCurrent(), !Task.isCancelled else { return .unconfirmed }
-                let started = clock.now
+                let started = clock.now()
                 let found = try look()
-                let finished = clock.now
+                let finished = clock.now()
                 switch found {
                 case .uncertain: return .unconfirmed
                 case .one(let row):
                     if let seen {
                         guard seen.row == row else { return .unconfirmed }
-                        if started >= deadline, seen.at.duration(to: started) >= settle {
+                        if started >= deadline, started - seen.at >= settle {
                             return isCurrent() && !Task.isCancelled ? .confirmed : .unconfirmed
                         }
                     } else {
@@ -136,9 +147,8 @@ struct MessagesDelivery {
                 case .none, .pending:
                     guard seen == nil, finished < deadline else { return .unconfirmed }
                 }
-                let until = seen.map { max(deadline, $0.at.advanced(by: settle)) } ?? deadline
-                let now = clock.now
-                try await clock.sleep(until: now.advanced(by: min(poll, max(.zero, now.duration(to: until)))), tolerance: nil)
+                let until = seen.map { max(deadline, $0.at + settle) } ?? deadline
+                try await clock.sleep(min(poll, max(.zero, until - clock.now())))
             }
         } catch {
             return .unconfirmed

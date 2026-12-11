@@ -53,7 +53,7 @@ final class MessagesVoiceLane {
     private let send: (_ body: String, _ chat: String, _ claim: @escaping @Sendable () -> Bool) async -> Void
     var delivery = MessagesDelivery()
     /// Times the readback window.
-    var clock: any Clock<Duration> = ContinuousClock()
+    var clock: ReadbackClock = .continuous
     /// Where Remy's speech is now; nil when no conversation is open to say a question in.
     var speechMark: () -> SpeechMark? = { nil }
     /// What Remy said after `mark` and before request `run` began, when both are in that conversation and Remy wasn't

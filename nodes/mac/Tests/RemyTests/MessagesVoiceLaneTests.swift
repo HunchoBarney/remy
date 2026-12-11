@@ -39,7 +39,7 @@ struct MessagesVoiceLaneTests {
             sent(body)
         }
         lane.delivery = MessagesReadbackTests.quick
-        lane.clock = fixture.clock
+        lane.clock = fixture.clock.readback
         live.wire(lane)
         return lane
     }
@@ -151,7 +151,7 @@ struct MessagesVoiceLaneTests {
                 if claim() { sent += 1 }
             }
             lane.delivery = MessagesReadbackTests.quick
-            lane.clock = fixture.clock
+            lane.clock = fixture.clock.readback
             live.wire(lane)
             _ = await say(lane, "Text Harbor saying hi", run: "ask")
             #expect(await say(lane, "Yes", run: "yes") == MessagesOutcome.notSent.spoken)
@@ -201,7 +201,7 @@ struct MessagesVoiceLaneTests {
                 return .chat(harbor)
             }) { _, _, claim in if claim() { sent += 1 } }
             lane.delivery = MessagesReadbackTests.quick
-            lane.clock = fixture.clock
+            lane.clock = fixture.clock.readback
             live.wire(lane)
             let work = try #require(lane.take("Text Harbor saying hi", run: "ask", quiet: true))
             let asking = Task { await work() }
@@ -259,7 +259,7 @@ struct MessagesVoiceLaneTests {
             return .chat(chat)
         }) { _, _, claim in if claim() { sent += 1 } }
         lane.delivery = MessagesReadbackTests.quick
-        lane.clock = fixture.clock
+        lane.clock = fixture.clock.readback
         let ask = try #require(lane.take("Text Harbor saying hi", run: "ask", quiet: true))
         let asked = Task { await ask() }
         await Task.yield()
