@@ -112,6 +112,9 @@ final class BrainLink {
     /// Whether this connection's `features` arrived, and whether they echoed `receiptsCapability`.
     var offerClarification = false
     private var clarificationReplies = false
+    private var voiceConfirmations = false
+    private var spokenQuestions = SpokenConfirmations()
+    var voiceNow: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var onClarificationPrompt: ((ClarificationPrompt) -> Void)?
     var onClarificationRetired: ((ClarificationPrompt.Selection?) -> Void)?
     private var negotiated = false
@@ -141,6 +144,7 @@ final class BrainLink {
     private struct Receipt {
         let request: String
         var frame: [String: Any]?
+        var confirmation: SpokenConfirmations.Capture?
         var run: String?
         var pending = true
         var lost = false
@@ -235,6 +239,8 @@ final class BrainLink {
         readsUnsure = false
         negotiated = false
         clarificationReplies = false
+        voiceConfirmations = false
+        spokenQuestions = SpokenConfirmations()
         onClarificationRetired?(nil)
         receipts = false
         pipelined = false
@@ -273,17 +279,8 @@ final class BrainLink {
         Self.log.notice("request id=\(id, privacy: .public)")
         RequestLog.shared.write("request", ["id": id, "text": text, "aside_chars": aside.count])
         recordRequest(id)
-        var message: [String: Any] = ["type": "request", "id": id, "text": text, "apps": AppNames.running.compactMap(\.localizedName)]
-        message["via"] = speech == nil ? "typed" : "voice"
+        var message: [String: Any] = ["apps": AppNames.running.compactMap(\.localizedName)]
         if receipt { message["receipt"] = true }
-        switch speech {
-        case .final(let quiet):
-            LocalConsent.shared.heard(text, run: id, spoken: true, quiet: quiet)
-            message["quiet"] = quiet
-            message["final"] = true
-        case nil:
-            LocalConsent.shared.heard(text, run: id)
-        }
         if let lookingAt { message["looking_at"] = lookingAt }
         if !aside.isEmpty { message["aside"] = aside }
         let local = MacPlace.usesLocation(text)
@@ -291,11 +288,34 @@ final class BrainLink {
             message["place"] = MacPlace.shared.cached?.json as Any? ?? NSNull()
             message["time_zone"] = TimeZone.autoupdatingCurrent.identifier
         }
-        submit(id, message)
-        if local, connected {
-            if case .final(quiet: false) = speech { return }
-            MacPlace.shared.requestPermission()
+        switch speech {
+        case .final(let quiet, let confirmation):
+            submitVoice(id, text: text, quiet: quiet, confirmation: confirmation, fields: message)
+            if !quiet { return }
+        case nil:
+            LocalConsent.shared.heard(text, run: id)
+            submit(id, message.merging(["type": "request", "id": id, "text": text, "via": "typed"]) { $1 })
         }
+        if local, connected { MacPlace.shared.requestPermission() }
+    }
+
+    func captureConfirmation(began: TimeInterval?) -> SpokenConfirmations.Capture? {
+        guard connected, negotiated, voiceConfirmations else { return nil }
+        return spokenQuestions.capture(began: began, now: voiceNow())
+    }
+
+    func submitVoice(_ id: String, text: String, quiet: Bool, confirmation: SpokenConfirmations.Capture?, fields: [String: Any] = [:]) {
+        var frame = fields.merging(["type": "request", "id": id, "text": text, "via": "voice", "quiet": quiet, "final": true]) { $1 }
+        var answer: SpokenConfirmations.Capture?
+        if Self.spokenApproval(frame) {
+            guard connected, negotiated else { return settle(id, Self.notSentMessage) }
+            guard voiceConfirmations else { return settle(id, Self.unconfirmedMessage) }
+            guard let confirmation, captureConfirmation(began: confirmation.began) == confirmation else { return settle(id, Self.untakenMessage) }
+            frame["voice_confirmation"] = confirmation.id
+            answer = confirmation
+        }
+        tools.consent.heard(text, run: id, spoken: true, quiet: quiet)
+        submit(id, frame, confirmation: answer)
     }
 
     /// A one-time re-link code from the brain for this keyless install (`Relink`), bound to the key this socket proved;
@@ -342,7 +362,7 @@ final class BrainLink {
 
     /// A spoken request on a connection that also echoed `pipelineCapability` reserves and goes out in one frame,
     /// except a clarification answer, which the brain accepts only under a reservation it already holds.
-    func submit(_ id: String, _ message: [String: Any]) {
+    func submit(_ id: String, _ message: [String: Any], confirmation: SpokenConfirmations.Capture? = nil) {
         guard connected, negotiated else {
             if Self.spokenApproval(message) { return settle(id, Self.notSentMessage) }
             return hold(id, message)
@@ -363,7 +383,7 @@ final class BrainLink {
             receiptOf[id] = Receipt(request: request, frame: reserving, sent: true, pipelined: true)
             send(reserving)
         } else {
-            receiptOf[id] = Receipt(request: request, frame: frame)
+            receiptOf[id] = Receipt(request: request, frame: frame, confirmation: confirmation)
             send(["type": "request.reserve", "request": request])
         }
         expectReceipt(id)
@@ -479,6 +499,9 @@ final class BrainLink {
         case "reserved":
             guard receipt.pending || receipt.lost, !receipt.sent, !receipt.stopping, let frame = receipt.frame else { return }
             if receipt.lost, frame["clarification"] != nil { return settle(id, "That clarification is no longer connected.") }
+            if let confirmation = receipt.confirmation, captureConfirmation(began: confirmation.began) != confirmation {
+                return settle(id, Self.untakenMessage)
+            }
             receipt.pending = false
             receipt.lost = false
             receipt.sent = true
@@ -606,7 +629,7 @@ final class BrainLink {
                                             "tv": tv.enabled, "tv_paired": tv.host != nil || tv.service != nil,
                                             "capabilities": Self.capabilities(requiresReceipts: requiresReceipts)
                                                 + (offerClarification ? [ClarificationPrompt.capability] : [])
-                                                + [Self.offerAlertsCapability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])]
+                                                + [Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])]
                 if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
                 send(hello)
                 let ponged = OSAllocatedUnfairLock(initialState: true)
@@ -781,6 +804,7 @@ final class BrainLink {
             negotiated = true
             receipts = types.contains(Self.receiptsCapability) && (!requiresReceipts || types.contains(Self.requiredReceiptsCapability))
             pipelined = receipts && types.contains(Self.pipelineCapability)
+            voiceConfirmations = types.contains(SpokenConfirmations.capability)
             clarificationReplies = offerClarification && receipts && types.contains(ClarificationPrompt.capability)
             if !clarificationReplies { onClarificationRetired?(nil) }
             onFeatures?(types)
@@ -801,8 +825,9 @@ final class BrainLink {
             }
         case "request.receipt":
             received(message)
-        case "confirm.cleared":
-            if message["outcome"]?.string != "yes" { LocalConsent.shared.clear() }
+        case "confirm", "confirm.cleared":
+            if voiceConfirmations { spokenQuestions.receive(message, at: voiceNow()) }
+            if message["type"]?.string == "confirm.cleared", message["outcome"]?.string != "yes" { tools.consent.clear() }
             onHome?(message)
         default:
             onHome?(message)

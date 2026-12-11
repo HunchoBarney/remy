@@ -783,6 +783,24 @@ test("ambiguous and untrusted replies keep the question; a trusted spoken do it 
   assert.equal(home.sent.filter((message) => message.type === "confirm.cleared" && message.outcome === "yes").length, 1);
 });
 
+test("KAR-532: an archive reply must identify this plan and still pass the quiet-room check", async () => {
+  const fake = gmail(SMALL);
+  const home = cleanupHome(fake);
+  await home.say({ type: "hello", device: "mac", tools: [], capabilities: ["voice.confirmation.v1"] });
+  await home.say({ type: "request", id: "plan", text: "clean up my Gmail", via: "typed" });
+  const card = home.sent.find((m) => m.type === "confirm");
+  const before = fake.executed.length;
+  const voice = { type: "request", via: "voice", final: true, quiet: true, text: "Go ahead and archive those" };
+  await home.say({ ...voice, id: "missing" });
+  await home.say({ ...voice, id: "wrong", voice_confirmation: "previous" });
+  await home.say({ ...voice, id: "room", voice_confirmation: card.id, quiet: false });
+  assert.match(home.sent.find((m) => m.type === "reply" && m.id === "room").text, /confirmation card/);
+  assert.equal(home.sent.some((m) => m.type === "confirm.cleared"), false);
+  assert.equal(fake.executed.length, before);
+  await home.say({ ...voice, id: "fresh", voice_confirmation: card.id });
+  assert.deepEqual(effects(fake.executed.slice(before)), { writes: 1, rereads: 0 });
+});
+
 test("existing affirmative replies approve the saved cleanup without asking the model", async () => {
   const fake = gmail(SMALL);
   const home = cleanupHome(fake, { reask: true });

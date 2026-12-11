@@ -200,6 +200,10 @@ struct VoiceRequest {
         Addressed.request(fragments, offsetMs: offsetMs, liveSpoke: spokenThrough).startMs.flatMap { openWhenHeard[$0] }?.intersection(delegated) ?? []
     }
 
+    func confirmation(in heard: [Int: SpokenConfirmations.Capture]) -> SpokenConfirmations.Capture? {
+        Addressed.request(fragments, offsetMs: offsetMs, liveSpoke: spokenThrough).startMs.flatMap { heard[$0] }
+    }
+
     func finalized(at now: ContinuousClock.Instant) -> (request: String, aside: String)? {
         now >= readyAt ? split : nil
     }

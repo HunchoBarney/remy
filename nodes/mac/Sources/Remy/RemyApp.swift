@@ -196,6 +196,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.home.requested(id: id, text: answer)
             self.brain.answerClarification(id: id, selection: selection, text: answer, quiet: quiet)
         }
+        voice.captureConfirmation = { [weak self] in self?.brain.captureConfirmation(began: $0) }
         voice.onRequest = { [weak self] id, text, aside, trust in self?.request(id: id, text: text, aside: aside, trust: trust) }
         voice.canRestoreMinimizedWindow = { [weak self] in self?.restorableWindow != nil }
         voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) ?? .retryInLive }
@@ -876,7 +877,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         handsFreeTouches.request(id)
-        if case .final(let quiet)? = speech, let work = messages.take(text, run: id, quiet: quiet) {
+        if case .final(let quiet, _)? = speech, let work = messages.take(text, run: id, quiet: quiet) {
             textOnMac(id: id, work)
             return
         }
