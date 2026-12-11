@@ -31,11 +31,22 @@ enum Keychain {
         return (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String
     }()
 
+    /// What the Keychain holds for an item. `unreadable` is the Keychain failing to answer (locked after sleep, an
+    /// access prompt that was denied, `security` not running), which says nothing about whether the item exists.
+    enum Lookup: Equatable { case found(String), missing, unreadable }
+
     static func read(_ account: String) -> String? {
-        guard teamID != nil else { return toolRead(account) }
+        if case .found(let value) = lookup(account) { return value }
+        return nil
+    }
+
+    static func lookup(_ account: String) -> Lookup {
+        guard teamID != nil else { return toolLookup(account) }
         return itemLock.withLock {
-            if let value = itemRead(account) { return value }
-            guard let legacy = toolRead(account) else { return nil }
+            let item = itemLookup(account)
+            guard item == .missing else { return item }
+            let legacyLookup = toolLookup(account)
+            guard case .found(let legacy) = legacyLookup else { return legacyLookup }
             let enabled = Bundle.main.object(forInfoDictionaryKey: "RemyMigrateLegacyKeychain") as? Bool == true
             migrateLegacy(legacy, teamID: teamID, enabled: enabled, withoutUI: withoutKeychainUI, add: {
                 itemAdd(account, Data($0.utf8))
@@ -44,7 +55,7 @@ enum Keychain {
             }, removeLegacy: {
                 _ = run(["delete-generic-password", "-s", toolService, "-a", account])
             })
-            return legacy
+            return .found(legacy)
         }
     }
 
@@ -97,13 +108,40 @@ enum Keychain {
     }
 
     private static func itemRead(_ account: String) -> String? {
+        if case .found(let value) = itemLookup(account) { return value }
+        return nil
+    }
+
+    private static func itemLookup(_ account: String) -> Lookup {
         var query = itemQuery(account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data, let value = String(data: data, encoding: .utf8), !value.isEmpty else { return nil }
-        return value
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        return lookup(status: status, data: result as? Data)
+    }
+
+    /// A SecItem answer as a `Lookup`: only errSecItemNotFound means the item isn't there.
+    static func lookup(status: OSStatus, data: Data?) -> Lookup {
+        switch status {
+        case errSecSuccess:
+            guard let data, let value = String(data: data, encoding: .utf8), !value.isEmpty else { return .missing }
+            return .found(value)
+        case errSecItemNotFound: return .missing
+        default: return .unreadable
+        }
+    }
+
+    /// `security find-generic-password` exits 44 (errSecItemNotFound's low byte) for a missing item; any other failure,
+    /// or the tool not running at all, leaves the item's existence unknown.
+    static func toolLookup(exit: Int32?, output: Data) -> Lookup {
+        switch exit {
+        case 0:
+            let value = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .newlines)
+            return value.isEmpty ? .missing : .found(value)
+        case 44: return .missing
+        default: return .unreadable
+        }
     }
 
     private static func itemWrite(_ account: String, _ value: String, replacing: Bool) -> Bool {
@@ -132,9 +170,13 @@ enum Keychain {
     }
 
     private static func toolRead(_ account: String) -> String? {
-        guard let (status, out) = run(["find-generic-password", "-s", toolService, "-a", account, "-w"]), status == 0 else { return nil }
-        let value = String(decoding: out, as: UTF8.self).trimmingCharacters(in: .newlines)
-        return value.isEmpty ? nil : value
+        if case .found(let value) = toolLookup(account) { return value }
+        return nil
+    }
+
+    private static func toolLookup(_ account: String) -> Lookup {
+        let answer = run(["find-generic-password", "-s", toolService, "-a", account, "-w"])
+        return toolLookup(exit: answer?.0, output: answer?.1 ?? Data())
     }
 
     /// The value goes in on stdin through `security -i`, never on a command line.
