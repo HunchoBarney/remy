@@ -225,10 +225,8 @@ async function batches(run: Execute, step: BulkStep, ids: Id[], options: { signa
     for (let attempt = 0; ; attempt++) {
       let steps: Id[][] | undefined;
       if (options.prepare) {
-        const checked = await options.prepare(batch).catch((error) => {
-          if (options.signal?.aborted) throw error;
-          return undefined;
-        });
+        const checked = await options.prepare(batch).catch(() => undefined);
+        if (options.signal?.aborted) break;
         if (!checked) return { done, sent, refused, unsure, skipped, unchecked: ids.length - at, failure: new Error("unchecked"), stopped: true };
         skipped += batch.length - checked.ids.length;
         batch = checked.ids;

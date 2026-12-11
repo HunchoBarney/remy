@@ -1455,3 +1455,25 @@ test("a top-up that can't read everything he sent since the last read is refused
   store.forget();
   assert.equal(store.read("acct"), undefined);
 });
+
+test("a Stop while a later batch is being rechecked keeps the Undo for the batches already archived", async () => {
+  const stop = new AbortController();
+  const ids = Array.from({ length: 3_000 }, (_, i) => `m${i}`);
+  const sent: string[][] = [];
+  let checks = 0;
+  const done = await runBulk(async (_tool, args) => { sent.push(args.messageIds); return {}; }, archive(ids, ids.slice(0, 10), "acct"), {
+    signal: stop.signal,
+    prepare: async (batch) => {
+      if (++checks === 2) {
+        stop.abort();
+        throw new DOMException("stopped", "AbortError");
+      }
+      return { ids: batch, steps: [[], batch.filter((id) => ids.slice(0, 10).includes(String(id)))] };
+    },
+  });
+  assert.deepEqual(sent.map((batch) => batch.length), [1_000]);
+  assert.equal(done.done, 1_000);
+  const steps = done.restore?.arguments.steps as { ids: string[] }[];
+  assert.deepEqual(steps.map((step) => step.ids.length), [1_000, 10]);
+  assert.match(done.text, /Say undo to take it back\.$/);
+});
