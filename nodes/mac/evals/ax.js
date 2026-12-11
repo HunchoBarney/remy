@@ -83,16 +83,18 @@ function run(argv) {
       if (pid !== a.notePid && (bundle !== a.browser || (a.browserPid && a.browserPid !== pid))) return '"not-mine"';
       const list = ObjC.castRefToObject($.CGWindowListCopyWindowInfo(
         $.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, $.kCGNullWindowID));
+      const windows = [];
       for (let i = 0; i < list.count; i++) {
         const row = list.objectAtIndex(i);
         const get = (k) => ObjC.unwrap(row.objectForKey(k));
         if (get('kCGWindowOwnerPID') !== pid || get('kCGWindowLayer') !== 0) continue;
-        if ($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier !== pid) return 'null';
-        const window = get('kCGWindowNumber');
-        if (pid === a.notePid ? window !== a.noteWindow : a.browserWindow && window !== a.browserWindow) return '"not-mine"';
-        return JSON.stringify({ pid, window, kind: pid === a.notePid ? 'note' : 'browser' });
+        windows.push(get('kCGWindowNumber'));
       }
-      return 'null';
+      if ($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier !== pid) return 'null';
+      if (windows.length !== 1 || !Number.isSafeInteger(windows[0]) || windows[0] <= 0) return 'null';
+      const window = windows[0];
+      if (pid === a.notePid ? window !== a.noteWindow : a.browserWindow && window !== a.browserWindow) return '"not-mine"';
+      return JSON.stringify({ pid, window, kind: pid === a.notePid ? 'note' : 'browser' });
     }
     case 'running': return JSON.stringify(!!appFor(a.bundle));
     case 'activate': { const app = appFor(a.bundle); return JSON.stringify(app ? app.activateWithOptions($.NSApplicationActivateAllWindows) : false); }

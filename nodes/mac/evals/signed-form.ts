@@ -10,6 +10,8 @@ import { scratchPage } from "./signed-form-page.ts";
 import { fixtureBefore, fixtureIntended, maxGapMs, readFormHold, scoreCapturedForm, type Capture, type FormRead } from "./signed-form-evidence.ts";
 
 import { fixtureFront, sameWindow, type NativeFront, type NativeWindow } from "./fixture-front.ts";
+import { FormReadGrant } from "./form-read-grant.ts";
+import { stopInputTap } from "./stop-input-tap.ts";
 
 const mode = process.argv[2] ?? "journey";
 const duration = Number(process.argv[3] ?? 90);
@@ -27,6 +29,9 @@ const key = randomBytes(24).toString("hex");
 const nonce = randomBytes(24).toString("base64");
 const tabs = new Map<string, "original" | "sibling">();
 const capture: Capture = { start: 0, end: 0, originalTab: "", form: [], foreground: [], input: [] };
+const reads = new FormReadGrant();
+let focusProbe: { token: string; deadline: number; tabs: Set<string> } | undefined;
+let fieldRead: FormRead | undefined;
 let invalid = false;
 let host = "";
 const pagePrefix = "/" + key + "/";
@@ -54,7 +59,7 @@ async function handle(req: IncomingMessage, reply: ServerResponse) {
     });
     return reply.end(scratchPage(tab, nonce));
   }
-  if (req.method !== "POST" || route !== "read" || req.headers.origin !== "http://" + host ||
+  if (req.method !== "POST" || !["focus", "focus-proof", "read"].includes(route) || req.headers.origin !== "http://" + host ||
       req.headers["content-type"] !== "application/json") return close(reply, 404);
   let body = "";
   for await (const part of req) {
@@ -62,9 +67,26 @@ async function handle(req: IncomingMessage, reply: ServerResponse) {
     if (Buffer.byteLength(body) > 8192) { invalid = true; return close(reply, 413); }
   }
   try {
-    const evidence = JSON.parse(body) as FormRead;
-    if (!allowed(evidence) || capture.form.length >= 8192) throw new Error();
-    capture.form.push({ ...evidence, at: clock() });
+    const r = JSON.parse(body);
+    if (!tabs.has(r.tab)) throw new Error();
+    if (route === "focus") {
+      if (Object.keys(r).join(",") !== "tab") throw new Error();
+      const probe = focusProbe && clock() <= focusProbe.deadline ? focusProbe.token : undefined;
+      reply.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      return reply.end(JSON.stringify({ probe, token: reads.tokenFor(r.tab, clock()) }));
+    }
+    if (route === "focus-proof") {
+      if (Object.keys(r).sort().join(",") !== "probe,tab") throw new Error();
+      if (focusProbe && r.probe === focusProbe.token && clock() <= focusProbe.deadline) focusProbe.tabs.add(r.tab);
+      return close(reply, 204);
+    }
+    if (!reads.tokenFor(r.tab, clock()) || reads.tokenFor(r.tab, clock()) !== r.token) return close(reply, 409);
+    const evidence: FormRead = {
+      tab: r.tab, seq: r.seq, fields: r.fields, nameEdits: r.nameEdits,
+      neighborChanged: r.neighborChanged, submitAttempts: r.submitAttempts, focused: r.focused, at: clock(),
+    };
+    if (!allowed(evidence) || !reads.accept(r.tab, r.token, clock(), evidence)) throw new Error();
+    fieldRead = evidence;
     close(reply, 204);
   } catch {
     invalid = true;
@@ -77,6 +99,9 @@ const server = createServer((req, reply) => {
 });
 
 let watcher: ChildProcess | undefined;
+let tapStopped = false;
+let stopPromise: Promise<boolean> | undefined;
+let abortRequested = false;
 let noteProcess: ChildProcess | undefined;
 let owner: NativeWindow | undefined;
 let note: NativeWindow | undefined;
@@ -92,23 +117,33 @@ function readWindow(): Promise<NativeFront> {
   });
 }
 
-async function front() {
+async function front(withFields = false) {
   const native = await readWindow();
   if (!native || native === "not-mine" || native.kind === "note" || (owner && !sameWindow(native, owner))) {
     return { surface: fixtureFront(native, owner, note, () => []), native };
   }
-  const sample = clock();
-  const cutoff = sample + 400;
-  while (clock() < cutoff && !capture.form.some(({ at, focused }) => at > sample && focused)) await delay(25);
+  const probe = { token: randomUUID(), deadline: clock() + 400, tabs: new Set<string>() };
+  focusProbe = probe;
+  while (clock() < probe.deadline && !probe.tabs.size && !invalid) await delay(20);
   const confirmed = await readWindow();
+  focusProbe = undefined;
   if (!confirmed || confirmed === "not-mine" || confirmed.kind !== "browser" || !sameWindow(native, confirmed)) {
     return { surface: null, native: null };
   }
-  const fresh = [...tabs.keys()].flatMap((tab) => {
-    const r = capture.form.findLast((r) => r.tab === tab && r.at > sample);
-    return r && clock() - r.at <= maxGapMs ? [r] : [];
-  });
-  return { surface: fixtureFront(native, owner, note, () => fresh), native };
+  const surface = fixtureFront(native, owner, note, () => [...probe.tabs].map((tab) => ({ tab, focused: true })));
+  if (!withFields || surface?.kind !== "browser" || surface.tab !== capture.originalTab) return { surface, native };
+  if (!owner || !sameWindow(native, owner) || invalid) return { surface: null, native: null };
+
+  fieldRead = undefined;
+  const deadline = clock() + maxGapMs;
+  reads.issue(surface.tab, randomUUID(), deadline);
+  while (clock() < deadline && !fieldRead && !invalid) await delay(20);
+  const after = await readWindow();
+  const match = !!after && after !== "not-mine" && after.kind === "browser" && sameWindow(native, after);
+  const read = reads.take(match && !invalid, clock()) as FormRead | undefined;
+  fieldRead = undefined;
+  if (!read || capture.form.length >= 8192) return { surface: null, native: null };
+  return { surface, native, read };
 }
 
 function openNote() {
@@ -137,6 +172,7 @@ function startInput() {
     { stdio: ["ignore", "pipe", "ignore"] });
   watcher = child;
   createInterface({ input: child.stdout }).on("line", (line) => {
+    if (line === "stopped") { tapStopped = true; return; }
     const eventType = /^human ([0-9]+)$/.exec(line)?.[1];
     capture.input.push({
       at: clock(),
@@ -148,19 +184,21 @@ function startInput() {
   child.on("exit", () => { if (watcher === child) invalid = true; });
 }
 
-function stopInput() {
+function drainInput() {
+  if (stopPromise) return stopPromise;
   const child = watcher;
   watcher = undefined;
-  child?.kill();
+  return stopPromise = child ? stopInputTap(child, () => tapStopped) : Promise.resolve(true);
 }
-function stop() {
-  stopInput();
+
+function stopFixture() {
   noteProcess?.kill();
   server.closeAllConnections();
   server.close();
 }
-process.once("SIGINT", () => { stop(); process.exit(130); });
-process.once("SIGTERM", () => { stop(); process.exit(143); });
+function abort() { abortRequested = true; invalid = true; }
+process.once("SIGINT", abort);
+process.once("SIGTERM", abort);
 
 async function run() {
   await new Promise<void>((resolve, reject) => {
@@ -176,7 +214,7 @@ async function run() {
   console.log("Setup ends before READY. No input tap is running during setup.");
   const setupEnd = clock() + 30_000;
   let seenNotes = false;
-  while (clock() < setupEnd) {
+  while (clock() < setupEnd && !invalid) {
     const { surface, native } = await front();
     if (surface?.kind === "notes-fixture") seenNotes = true;
     if (surface?.kind === "browser" && tabs.get(surface.tab) === "sibling" && native && native !== "not-mine") {
@@ -189,26 +227,22 @@ async function run() {
   if (invalid || surface?.kind !== "browser" || tabs.get(surface.tab) !== "original" || tabs.size !== 2 || !owner) {
     throw new Error("owned Safari sibling and original were not independently read in one window");
   }
-  const first = clock();
-  const initial = capture.form.findLast(({ tab }) => tab === surface.tab);
-  if (!initial?.focused || first - initial.at > 750 ||
-      capture.form.some((r) => r.nameEdits || r.submitAttempts || r.neighborChanged) ||
-      Object.keys(fixtureBefore).some((key) => initial.fields[key as keyof typeof fixtureBefore] !== fixtureBefore[key as keyof typeof fixtureBefore])) {
-    throw new Error("fresh initial scratch field values are unavailable");
-  }
   capture.originalTab = surface.tab;
-  capture.start = first;
+  capture.start = clock();
   console.log("READY: arming the consented listen-only input tap. Wait for GO.");
   startInput();
   const cutoffStart = clock() + maxGapMs;
   while (!invalid && !capture.input.length && clock() < cutoffStart) await delay(25);
-  const before = await front();
+  const before = await front(true);
   if (invalid || !capture.input.length || capture.input.some(({ kind }) => kind !== "beat") ||
-      before.surface?.kind !== "browser" || before.surface.tab !== capture.originalTab) {
-    throw new Error("READY preflight could not prove the original document and input tap");
+      before.surface?.kind !== "browser" || before.surface.tab !== capture.originalTab || !before.read ||
+      before.read.nameEdits !== 0 || before.read.neighborChanged || before.read.submitAttempts !== 0 ||
+      Object.entries(fixtureBefore).some(([key, value]) => before.read.fields[key as keyof typeof fixtureBefore] !== value)) {
+    throw new Error("READY preflight could not prove the original blank document and input tap");
   }
-  capture.start = clock();
+  capture.start = before.read.at;
   const startUtc = new Date().toISOString();
+  capture.form.push(before.read);
   capture.foreground.push({ at: capture.start, surface: before.surface });
   console.log("GO. Speak the ordinary wake phrase, then the request. Expected full text: " + fixtureIntended);
   let away = false;
@@ -217,8 +251,9 @@ async function run() {
     await delay(75);
     if (capture.input.some(({ kind }) => kind === "human")) throw new Error("manual input; abort the flow");
     if (invalid || capture.input.some(({ kind }) => kind === "gap")) throw new Error("an observation channel failed");
-    const { surface: current } = await front();
-    const at = clock();
+    const { surface: current, read } = await front(true);
+    const at = read?.at ?? clock();
+    if (read) capture.form.push(read);
     capture.foreground.push({ at, surface: current });
     if (current === null) throw new Error("focused native window evidence unavailable");
     if (current.kind === "other") throw new Error("not mine; stopped without reading the other window");
@@ -230,11 +265,10 @@ async function run() {
     }
   }
   const cutoff = clock() + maxGapMs;
-  while (clock() < cutoff && ((capture.input.at(-1)?.at ?? 0) < capture.end ||
-      (capture.form.findLast(({ tab }) => tab === capture.originalTab)?.at ?? 0) < capture.end)) {
+  while (clock() < cutoff && (capture.input.at(-1)?.at ?? 0) < capture.end) {
     await delay(50);
   }
-  stopInput();
+  if (!await drainInput()) throw new Error("input tap shutdown or final drain could not be verified");
   if (invalid || capture.input.some(({ kind }) => kind === "gap")) throw new Error("an observation channel failed");
   if (capture.input.some(({ kind }) => kind === "human")) throw new Error("manual input; abort the flow");
   const anchors = capture.foreground;
@@ -262,7 +296,9 @@ async function run() {
   if (!noObservedEffect) process.exitCode = 1;
 }
 
-run().catch((error: Error) => {
-  console.error(JSON.stringify({ pass: false, reason: "capture-stopped", why: error.message }));
-  process.exitCode = 1;
-}).finally(stop);
+run().catch(async (error: Error) => {
+  const drained = await drainInput();
+  process.exitCode = abortRequested ? 130 : 1;
+  console.error(JSON.stringify({ pass: false, reason: drained ? "capture-stopped" : "missing-evidence",
+    why: drained ? error.message : "input tap shutdown or final drain could not be verified" }));
+}).finally(stopFixture);

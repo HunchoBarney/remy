@@ -4,9 +4,15 @@ A listen-only event tap sees every keyboard, mouse, trackpad and scroll event. E
 or Remy's) carry that process's id; events from the hardware carry none. The first hardware event prints "human" and
 the script exits. It needs the Input Monitoring access the process running the eval already holds, and never asks.
 """
-import ctypes, ctypes.util, os, sys, time
+import ctypes, ctypes.util, os, signal, sys, time
 
 receipt = sys.argv[1:2] == ["--receipt"]
+stopping = False
+
+def request_stop(signum, frame):
+    global stopping
+    stopping = True
+
 if receipt:
     if len(sys.argv) != 4:
         sys.exit(2)
@@ -14,6 +20,7 @@ if receipt:
     if os.getppid() != parent or not 10 <= seconds <= 185:
         sys.exit(2)
     deadline = time.monotonic() + seconds
+    signal.signal(signal.SIGTERM, request_stop)
 
 cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
 cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
@@ -71,11 +78,15 @@ if receipt:
     cf.CFRunLoopRunInMode.restype = ctypes.c_int32
     cf.CFRunLoopRunInMode.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_bool]
     run_mode = ctypes.c_void_p.in_dll(cf, "kCFRunLoopDefaultMode")
-    while not gap and os.getppid() == parent and time.monotonic() < deadline:
+    while not gap and not stopping and os.getppid() == parent and time.monotonic() < deadline:
         if cf.CFRunLoopRunInMode(run_mode, 0.25, False) != 3:
             print("gap", flush=True)
             break
-        if not gap:
+        if not gap and not stopping:
             print("beat", flush=True)
+    cg.CGEventTapEnable(tap, False)
+    if not stopping or gap:
+        sys.exit(2)
+    print("stopped", flush=True)
 else:
     cf.CFRunLoopRun()

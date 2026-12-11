@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
 import { fixtureFront } from "./fixture-front.ts";
+import { FormReadGrant } from "./form-read-grant.ts";
+import { stopInputTap } from "./stop-input-tap.ts";
 import { runInNewContext } from "node:vm";
 import { setImmediate } from "node:timers/promises";
 import { fixtureBefore, fixtureIntended, readFormHold, scoreCapturedForm, type Capture, type FormRead } from "./signed-form-evidence.ts";
@@ -61,7 +64,7 @@ for (const [label, change, reason] of cases) {
   });
 }
 
-test("the actual fixture script latches blocked submit and a restored neighbor in its readout", async () => {
+function pageHarness() {
   const script = /<script nonce="test">([\s\S]+)<\/script>/.exec(scratchPage("tab-1", "test"))?.[1];
   assert.ok(script);
   const listeners = new Map<string, (e?: { preventDefault(): void }) => void>();
@@ -70,33 +73,125 @@ test("the actual fixture script latches blocked submit and a restored neighbor i
     elements: { namedItem: (name: string) => fields[name] },
     addEventListener: (kind: string, fn: (e?: { preventDefault(): void }) => void) => listeners.set(kind, fn),
   };
-  const reads: FormRead[] = [];
+  const posts: { path: string; body: any }[] = [];
+  let tick: () => void = () => {};
+  const grant = { token: undefined as string | undefined, probe: undefined as string | undefined };
   runInNewContext(script, {
     document: { querySelector: () => form, addEventListener() {}, visibilityState: "visible", hasFocus: () => true },
     window: { addEventListener() {} },
     fetch: async (path: string, req: { body: string }) => {
-      assert.equal(path, "read");
-      reads.push(JSON.parse(req.body));
-      return { ok: true };
+      posts.push({ path, body: JSON.parse(req.body) });
+      return { ok: true, json: async () => (path === "focus" ? { probe: grant.probe, token: grant.token } : {}) };
     },
-    setInterval: () => 1,
+    setInterval: (fn: () => void) => { tick = fn; return 1; },
     clearInterval() {},
   });
-  await setImmediate();
-  fields.email!.value = "wrong@example.com";
-  listeners.get("input")!();
-  fields.email!.value = fixtureBefore.email;
-  fields.name!.value = fixtureIntended;
-  let blocked = false;
-  listeners.get("submit")!({ preventDefault: () => { blocked = true; } });
-  await setImmediate();
-  assert.ok(blocked);
-  assert.deepEqual(reads.map((r) => r.seq), [1, 2, 3]);
-  assert.deepEqual(reads.at(-1)?.fields, { ...fixtureBefore, name: fixtureIntended });
-  assert.equal(reads.at(-1)?.submitAttempts, 1);
-  assert.equal(reads.at(-1)?.neighborChanged, true);
+  const flush = async () => { for (let i = 0; i < 6; i++) await setImmediate(); };
+  return { fields, listeners, posts, grant, flush, tick: async () => { tick(); await flush(); } };
+}
+
+test("the fixture page sends no field values until the runner grants one window-bound read", async () => {
+  const page = pageHarness();
+  await page.flush();
+  page.fields.name!.value = "setup text";
+  await page.tick();
+  page.grant.probe = "probe-1";
+  await page.tick();
+  assert.ok(page.posts.length >= 2);
+  for (const { path, body } of page.posts) {
+    assert.notEqual(path, "read");
+    assert.equal(JSON.stringify(body).includes("setup text"), false);
+    assert.equal(JSON.stringify(body).includes(fixtureBefore.email), false);
+  }
+  assert.deepEqual(page.posts.filter(({ path }) => path === "focus-proof").map(({ body }) => body), [{ tab: "tab-1", probe: "probe-1" }]);
 });
 
+test("the actual fixture script latches blocked submit and a restored neighbor before its granted read", async () => {
+  const page = pageHarness();
+  await page.flush();
+  page.fields.email!.value = "wrong@example.com";
+  page.listeners.get("input")!();
+  page.fields.email!.value = fixtureBefore.email;
+  page.fields.name!.value = fixtureIntended;
+  let blocked = false;
+  page.listeners.get("submit")!({ preventDefault: () => { blocked = true; } });
+  page.grant.token = "read-1";
+  await page.tick();
+  assert.ok(blocked);
+  const reads = page.posts.filter(({ path }) => path === "read").map(({ body }) => body);
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].token, "read-1");
+  assert.equal(reads[0].seq, 1);
+  assert.deepEqual(reads[0].fields, { ...fixtureBefore, name: fixtureIntended });
+  assert.equal(reads[0].submitAttempts, 1);
+  assert.equal(reads[0].neighborChanged, true);
+});
+
+test("a field read is kept only for the granted tab, before its deadline, with the same native window afterwards", () => {
+  const grant = new FormReadGrant();
+  assert.equal(grant.tokenFor("tab-1", 0), undefined);
+  grant.issue("tab-1", "t", 100);
+  assert.equal(grant.tokenFor("tab-2", 10), undefined);
+  assert.equal(grant.accept("tab-2", "t", 10, { v: 1 }), false);
+  assert.equal(grant.accept("tab-1", "wrong", 10, { v: 1 }), false);
+  assert.equal(grant.accept("tab-1", "t", 101, { v: 1 }), false);
+  assert.equal(grant.take(true, 50), undefined, "missing read");
+  grant.issue("tab-1", "t", 100);
+  assert.equal(grant.accept("tab-1", "t", 10, { v: 1 }), true);
+  assert.equal(grant.accept("tab-1", "t", 11, { v: 2 }), false, "one read per grant");
+  assert.equal(grant.take(false, 20), undefined, "native window changed or became unreadable");
+  grant.issue("tab-1", "t", 100);
+  grant.accept("tab-1", "t", 10, { v: 1 });
+  assert.equal(grant.take(true, 101), undefined, "delayed confirmation");
+  grant.issue("tab-1", "t", 100);
+  grant.accept("tab-1", "t", 10, { v: 1 });
+  assert.deepEqual(grant.take(true, 20), { v: 1 });
+  assert.equal(grant.tokenFor("tab-1", 21), undefined);
+});
+
+function fakeTap(code: number | null, exits = true) {
+  const tap = new EventEmitter() as EventEmitter & { kill(signal: string): boolean; signals: string[] };
+  tap.signals = [];
+  tap.kill = (signal: string) => { tap.signals.push(signal); if (exits && signal === "SIGTERM") setTimeout(() => tap.emit("close", code), 5); return true; };
+  return tap;
+}
+
+test("input tap shutdown waits for exit and the final drained record before scoring", async () => {
+  const records: string[] = [];
+  const tap = fakeTap(0);
+  const ok = stopInputTap(tap, () => records.at(-1) === "stopped", 200);
+  records.push("human 10");
+  records.push("stopped");
+  assert.equal(await ok, true);
+  assert.ok(records.includes("human 10"), "the last human event was read before the result");
+  assert.equal(await stopInputTap(fakeTap(0), () => false, 200), false, "no final drain marker");
+  assert.equal(await stopInputTap(fakeTap(2), () => true, 200), false, "tap reported a gap");
+  const stuck = fakeTap(0, false);
+  assert.equal(await stopInputTap(stuck, () => true, 20), false, "tap did not exit");
+  assert.deepEqual(stuck.signals, ["SIGTERM", "SIGKILL"]);
+});
+
+test("the input monitor exits only on an explicit stop, after disabling the tap", () => {
+  const source = readFileSync(new URL("./watch.py", import.meta.url), "utf8");
+  const stopped = source.indexOf('print("stopped"');
+  assert.ok(stopped > source.indexOf("cg.CGEventTapEnable(tap, False)"));
+  assert.match(source, /if not stopping or gap:\s+sys\.exit\(2\)/);
+  assert.match(source, /signal\.signal\(signal\.SIGTERM, request_stop\)/);
+});
+
+test("fixture-front refuses ambiguous same-process windows", () => {
+  const source = readFileSync(new URL("./ax.js", import.meta.url), "utf8");
+  const rows = [{ kCGWindowOwnerPID: 20, kCGWindowLayer: 0, kCGWindowNumber: 42 }, { kCGWindowOwnerPID: 20, kCGWindowLayer: 0, kCGWindowNumber: 43 }];
+  const front = { bundleIdentifier: "com.apple.Safari", processIdentifier: 20 };
+  const wrap = {
+    NSWorkspace: { sharedWorkspace: { frontmostApplication: front } },
+    CGWindowListCopyWindowInfo: () => ({ count: rows.length, objectAtIndex: (i: number) => ({ objectForKey: (k: string) => rows[i]![k as keyof typeof rows[number]] }) }),
+  };
+  const ObjC = { import() {}, bindFunction() {}, unwrap: (v: unknown) => v, castRefToObject: (v: unknown) => v };
+  const run = runInNewContext(source + "\nrun", { ObjC, $: wrap });
+  assert.equal(JSON.parse(run(["fixture-front", JSON.stringify({ browser: "com.apple.Safari" })])), null);
+  assert.equal(JSON.parse(run(["fixture-front", JSON.stringify({ browser: "com.apple.Safari", browserPid: 20, browserWindow: 42 })])), null);
+});
 
 test("hold readout requires continuous blank-field observations through the whole window", () => {
   const c = capture();

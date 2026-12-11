@@ -1,0 +1,27 @@
+export class FormReadGrant {
+  private active?: { tab: string; token: string; deadline: number };
+  private candidate?: object;
+
+  issue(tab: string, token: string, deadline: number) {
+    this.active = { tab, token, deadline };
+    this.candidate = undefined;
+  }
+
+  tokenFor(tab: string, now: number) {
+    const active = this.active;
+    return active && active.tab === tab && now <= active.deadline && !this.candidate ? active.token : undefined;
+  }
+
+  accept(tab: string, token: string, now: number, value: object) {
+    if (this.tokenFor(tab, now) !== token || !token) return false;
+    this.candidate = value;
+    return true;
+  }
+
+  take(confirmed: boolean, now: number) {
+    const result = confirmed && this.active && now <= this.active.deadline ? this.candidate : undefined;
+    this.active = undefined;
+    this.candidate = undefined;
+    return result;
+  }
+}
