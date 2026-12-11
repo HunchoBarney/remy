@@ -1303,14 +1303,16 @@ final class NodeTools {
             return true
         }
         func untouched() async -> Bool {
-            for _ in 0..<3 {
+            for _ in 0..<5 {
                 guard unchanged() else { return false }
-                try? await Task.sleep(for: .milliseconds(150))
+                try? await Task.sleep(for: .milliseconds(200))
             }
             guard unchanged() else { return false }
             if before != nil, native || beforeImage == nil { return true }
-            guard let old = await shownBefore(), let new = await shownNow() else { return false }
-            return FocusedTyping.words(old.joined(separator: " ")) == FocusedTyping.words(new.joined(separator: " "))
+            guard !FocusedTyping.words(text).isEmpty, let old = await shownBefore(), let new = await shownNow(), unchanged() else {
+                return false
+            }
+            return FocusedTyping.shown(old) == FocusedTyping.shown(new)
         }
 
         let source = CGPreflightPostEventAccess() ? CGEventSource(stateID: .privateState) : nil
@@ -1367,6 +1369,10 @@ final class NodeTools {
                     return .unavailable
                 }
             }
+            if case .unavailable = menu {
+                refusal = "I couldn't find a usable Paste in \(appName), so I didn't paste into \(place)."
+                return .unavailable
+            }
             guard let clipboard = FocusedTypingClipboard(.general) else {
                 refusal = "The clipboard holds something I can't safely put back, such as a password, so I didn't paste into \(place)."
                 return .unavailable
@@ -1378,16 +1384,18 @@ final class NodeTools {
                 }
             }
             guard eligible(), clipboard.install(text) else { return .unavailable }
-            if case .item(let item) = menu, Self.pasteEnabled(item) {
+            switch menu {
+            case .item(let item):
                 guard !terminal || Self.idleTerminal(front.bundleIdentifier, pid: pid) else { return .unavailable }
-                guard eligible(true), clipboard.ownsClipboard, inputUnchanged() else { return .unavailable }
+                guard Self.pasteEnabled(item), eligible(true), clipboard.ownsClipboard, inputUnchanged() else { return .unavailable }
                 methods.append("edit_paste")
                 _ = AXUIElementPerformAction(item, kAXPressAction as CFString)
-            } else {
+            case .missing:
                 guard !terminal, let source, let chord = Self.pasteChord(source), eligible(true), clipboard.ownsClipboard,
                       inputUnchanged() else { return .unavailable }
                 methods.append("cmd_v")
                 chord.forEach { $0.postToPid(pid) }
+            case .unavailable: return .unavailable
             }
             let pasted = ContinuousClock.now
             if eligible(), await verifies(text), eligible() { return .verified }

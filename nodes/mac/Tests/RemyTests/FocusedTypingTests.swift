@@ -55,8 +55,10 @@ struct FocusedTypingTests {
     @Test func screenReadbackNeedsEveryTypedWordInOrderOneMoreTime() {
         #expect(FocusedTyping.seen("one two", before: [], after: ["one two"]))
         #expect(FocusedTyping.seen("one two three", before: ["Message #general"], after: ["one two", "three"]), "a wrapped composer")
-        #expect(FocusedTyping.seen("Café, ok?", before: [], after: ["cafe ok"]))
+        #expect(FocusedTyping.seen("Café, it’s ok?", before: [], after: ["cafe, it's", "OK?"]))
         #expect(FocusedTyping.seen("hi there", before: ["hi there"], after: ["hi there hi there"]))
+        #expect(!FocusedTyping.seen("Café, ok?", before: [], after: ["cafe ok"]), "punctuation changed")
+        #expect(!FocusedTyping.seen("hi there", before: [], after: ["hi there hi there"]), "typed twice")
         #expect(!FocusedTyping.seen("one two", before: [], after: ["one"]))
         #expect(!FocusedTyping.seen("one two", before: [], after: ["two one"]))
         #expect(!FocusedTyping.seen("one two", before: [], after: ["one tw0"]))
@@ -253,6 +255,23 @@ struct FocusedTypingTests {
         #expect(items[0].string(forType: .html) == "<b>Copied</b> from a web page")
         #expect(items[0].data(forType: custom) == Data([1, 2, 3]))
         #expect(items[1].data(forType: .png) == Data([0x89, 0x50, 0x4E, 0x47]))
+    }
+
+    @MainActor @Test func pasteLeavesUnknownOrRichOnlyClipboardsAlone() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let unknown = NSPasteboardItem()
+        #expect(unknown.setString("Scratch text", forType: .string))
+        #expect(unknown.setData(Data([7]), forType: NSPasteboard.PasteboardType("com.example.private-format")))
+        board.clearContents()
+        #expect(board.writeObjects([unknown]))
+        #expect(FocusedTypingClipboard(board) == nil)
+        let richOnly = NSPasteboardItem()
+        #expect(richOnly.setString("<p>password: example</p>", forType: .html))
+        board.clearContents()
+        #expect(board.writeObjects([richOnly]))
+        #expect(FocusedTypingClipboard(board) == nil)
+        #expect(board.string(forType: .html) == "<p>password: example</p>")
     }
 
     @MainActor @Test func refusesAnAlreadyConcealedClipboard() {

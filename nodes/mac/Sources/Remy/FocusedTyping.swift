@@ -102,17 +102,36 @@ enum FocusedTyping {
             .split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
     }
 
-    /// The screen shows the typed words, in order, one more time than before: a composer that wraps,
-    /// grows or loses its placeholder still counts; a missing, misspelled or reordered word does not.
+    /// Screen text as OCR reads it, compared without case, accents, curly quotes, dash styles or line wrapping.
+    static func shown(_ lines: [String]) -> String {
+        let folded = lines.joined(separator: " ")
+            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        let plain = String(folded.map { character -> Character in
+            switch character {
+            case "‘", "’", "‚", "′": "'"
+            case "“", "”", "„", "″": "\""
+            case "–", "—", "−": "-"
+            default: character
+            }
+        })
+        return plain.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// The field shows exactly the typed text, punctuation included, exactly once more than before.
     static func seen(_ text: String, before: [String], after: [String]) -> Bool {
-        let typed = words(text)
-        guard !typed.isEmpty else { return false }
+        let typed = shown([text])
+        guard !words(text).isEmpty else { return false }
         func count(_ lines: [String]) -> Int {
-            let all = words(lines.joined(separator: " "))
-            guard all.count >= typed.count else { return 0 }
-            return (0...(all.count - typed.count)).filter { Array(all[$0..<$0 + typed.count]) == typed }.count
+            let all = shown(lines)
+            var found = 0
+            var from = all.startIndex
+            while let range = all.range(of: typed, range: from..<all.endIndex) {
+                found += 1
+                from = all.index(after: range.lowerBound)
+            }
+            return found
         }
-        return count(after) > count(before)
+        return count(after) == count(before) + 1
     }
 
     static func inserted(_ text: String, before: String?, after: String?, selection: NSRange? = nil) -> Bool {
