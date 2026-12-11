@@ -1,0 +1,203 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot } from "react-dom/client"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { RemyClient } from "./client"
+import { SNAPSHOT_KEY, SNAPSHOT_MAX_AGE_MS } from "./snapshot"
+import type { Bridge, FeedItem, Inbound, Outbound } from "./types"
+import { RemyProvider } from "@/state"
+import { Fresh, StaleLine, STALE_LINE_DELAY_MS } from "@/components/stale"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+// happy-dom cancels Web Animations by rejecting their promise, which Motion leaves unhandled; let Motion animate in JS instead.
+delete (Element.prototype as Partial<Element>).animate
+
+const today = () => new Date().setHours(0, 0, 0, 0)
+const item = (id: string, title = id): FeedItem => ({ id, app: "gmail", kind: "reply", title, at: Date.now(), from: { name: "Jo" } })
+
+function open() {
+  let push: (message: Inbound) => void = () => {}
+  const sent: Outbound[] = []
+  const bridge: Bridge = { send: (message) => sent.push(message), subscribe: (listener) => { push = listener; return () => {} } }
+  const client = new RemyClient(bridge)
+  client.start()
+  return { client, sent, push: (message: object) => act(() => push(message as Inbound)) }
+}
+
+/** One open that the brain answered in full, saved for the next. */
+function firstOpen() {
+  const { client, push } = open()
+  push({ type: "connection", state: "online" })
+  push({ type: "feed", items: [item("a", "Lunch Friday?"), { ...item("b", "Invoice"), thread: [{ from: "Jo", text: "The whole thread", at: 1 }] }] })
+  push({ type: "suggestions", suggestions: [{ id: "s1", kind: "offer", title: "Block 2–4 PM", at: Date.now() }], used: 1 })
+  push({ type: "tasks", part: "mac", lists: [{ id: "mac-l", name: "Reminders", source: "mac", writable: true }], tasks: [{ id: "m1", list: "mac-l", title: "Call Mom", done: false }] })
+  push({ type: "tasks", part: "brain", lists: [{ id: "b-l", name: "Todoist", source: "todoist", writable: true }], tasks: [{ id: "t1", list: "b-l", title: "File taxes", done: false }] })
+  push({ type: "calendar", part: "brain", from: today(), to: today() + 3 * 86_400_000, calendars: [{ id: "c", name: "Work", source: "googlecalendar", color: "#507EEC", writable: true, shown: true }], events: [{ id: "e1", calendar: "c", title: "Standup", start: today() + 9 * 3_600_000, end: today() + 9.5 * 3_600_000 }] })
+  push({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] })
+  vi.advanceTimersByTime(1000)
+  client.dispose()
+  return client
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  localStorage.clear()
+})
+const unmounts: (() => void)[] = []
+afterEach(() => {
+  unmounts.splice(0).forEach((unmount) => unmount())
+  vi.useRealTimers()
+})
+
+describe("Home opens with the last Home it showed (KAR-525)", () => {
+  it("shows every part at once on the next open, marked stale with when the brain last sent it", () => {
+    const saved = Date.now()
+    firstOpen()
+    vi.advanceTimersByTime(120_000)
+    const { client } = open()
+    const s = client.state
+    expect(s.feed.map((f) => f.title)).toEqual(["Lunch Friday?", "Invoice"])
+    expect(s.suggestions.map((x) => x.id)).toEqual(["s1"])
+    expect(s.tasks?.tasks.map((t) => t.title)).toEqual(["Call Mom", "File taxes"])
+    expect(s.calendar?.events.map((e) => e.title)).toEqual(["Standup"])
+    expect(s.calendar?.loading).toBe(false)
+    expect(s.apps.map((a) => a.slug)).toEqual(["gmail"])
+    expect(s.loaded).toMatchObject({ feed: true, tasks: true, apps: true })
+    expect(Object.keys(s.stale).sort()).toEqual(["apps", "calendar", "feed", "suggestions", "tasks"])
+    expect(s.stale.feed).toBeGreaterThanOrEqual(saved)
+    expect(s.stale.feed).toBeLessThan(saved + 1000)
+  })
+
+  it("keeps no mail thread, attachment list or send receipt on disk", () => {
+    firstOpen()
+    const raw = localStorage.getItem(SNAPSHOT_KEY)!
+    expect(raw).toContain("Invoice")
+    expect(raw).not.toContain("The whole thread")
+  })
+
+  it("replaces each part in place as the brain sends it, and drops what has gone", () => {
+    firstOpen()
+    const { client, push } = open()
+    push({ type: "connection", state: "online" })
+    push({ type: "feed", id: "x", items: [item("a", "Lunch Friday?"), item("c", "New one")] })
+    expect(client.state.feed.map((f) => f.id)).toEqual(["a", "c"])
+    expect(client.state.stale.feed).toBeUndefined()
+    expect(client.state.stale.tasks).toBeDefined()
+  })
+
+  it("keeps the saved brain half of the to-dos until the brain sends its own, so the Mac's half never empties the list", () => {
+    firstOpen()
+    const { client, push } = open()
+    push({ type: "tasks", part: "mac", lists: [{ id: "mac-l", name: "Reminders", source: "mac", writable: true }], tasks: [{ id: "m1", list: "mac-l", title: "Call Mom", done: true }] })
+    expect(client.state.tasks?.tasks.map((t) => [t.title, t.done])).toEqual([["Call Mom", true], ["File taxes", false]])
+    expect(client.state.stale.tasks).toBeDefined()
+    push({ type: "tasks", part: "brain", lists: [], tasks: [] })
+    expect(client.state.tasks?.tasks.map((t) => t.title)).toEqual(["Call Mom"])
+    expect(client.state.stale.tasks).toBeUndefined()
+  })
+
+  it("asks for drafts only for saved items the brain still has, once it has said so", async () => {
+    firstOpen()
+    const { client, sent, push } = open()
+    push({ type: "connection", state: "online" })
+    void client.write({ type: "feed.draft", items: ["a", "b"] }, "auto-drafts", "feed")
+    expect(sent.filter((m) => m.type === "feed.draft")).toEqual([])
+    push({ type: "feed", items: [item("a")] })
+    expect(sent.filter((m) => m.type === "feed.draft").map((m) => (m as { items: string[] }).items)).toEqual([["a"]])
+  })
+
+  it("never shows a part older than three days, or yesterday's calendar", () => {
+    firstOpen()
+    vi.advanceTimersByTime(SNAPSHOT_MAX_AGE_MS + 1000)
+    expect(open().client.state.feed).toEqual([])
+    localStorage.clear()
+    firstOpen()
+    vi.setSystemTime(today() + 86_400_000 + 3_600_000)
+    const { client } = open()
+    expect(client.state.calendar).toBeNull()
+    expect(client.state.feed.length).toBe(2)
+  })
+
+  it("forgets the saved Home and what it put on screen when the Mac signs out", () => {
+    firstOpen()
+    const { client, push } = open()
+    push({ type: "snapshot.clear" })
+    vi.advanceTimersByTime(1000)
+    expect(client.state.feed).toEqual([])
+    expect(client.state.tasks).toBeNull()
+    expect(client.state.stale).toEqual({})
+    expect(open().client.state.feed).toEqual([])
+  })
+
+  it("an open with nothing saved starts empty, as before", () => {
+    const { client } = open()
+    expect(client.state.feed).toEqual([])
+    expect(client.state.stale).toEqual({})
+    expect(client.state.loaded.feed).toBe(false)
+  })
+})
+
+describe("stale rows on screen (KAR-525)", () => {
+  function mount(client: RemyClient) {
+    const pressed: string[] = []
+    const el = document.createElement("div")
+    document.body.append(el)
+    const root = createRoot(el)
+    unmounts.push(() => { act(() => root.unmount()); el.remove() })
+    act(() => root.render(
+      <RemyProvider client={client}>
+        <Fresh parts={["feed"]}>
+          <button onClick={() => pressed.push("row")}>Reply</button>
+          <div data-live><button onClick={() => pressed.push("yes")}>Yes</button></div>
+        </Fresh>
+        <StaleLine parts={["feed"]} />
+      </RemyProvider>,
+    ))
+    const button = (name: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === name)!
+    return { el, pressed, button }
+  }
+
+  it("holds a press on a saved row until the brain sends the feed, but never a live yes card", () => {
+    firstOpen()
+    const { client, push } = open()
+    const { pressed, button } = mount(client)
+    act(() => button("Reply").click())
+    act(() => button("Yes").click())
+    expect(pressed).toEqual(["yes"])
+    push({ type: "feed", items: [item("a")] })
+    act(() => button("Reply").click())
+    expect(pressed).toEqual(["yes", "row"])
+  })
+
+  it("says nothing when the refresh lands quickly", () => {
+    firstOpen()
+    vi.advanceTimersByTime(120_000)
+    const quick = open()
+    const a = mount(quick.client)
+    quick.push({ type: "connection", state: "online" })
+    act(() => vi.advanceTimersByTime(STALE_LINE_DELAY_MS - 100))
+    quick.push({ type: "feed", items: [item("a")] })
+    act(() => vi.advanceTimersByTime(1000))
+    expect(a.el.querySelector("[data-stale]")).toBeNull()
+  })
+
+  it("says how old the Home is when the refresh is slow", () => {
+    firstOpen()
+    vi.advanceTimersByTime(120_000)
+    const slow = open()
+    const b = mount(slow.client)
+    slow.push({ type: "connection", state: "online" })
+    act(() => vi.advanceTimersByTime(STALE_LINE_DELAY_MS + 50))
+    expect(b.el.querySelector("[data-stale]")?.textContent).toBe("Updated 2 min ago · refreshing")
+    slow.push({ type: "connection", state: "offline" })
+    expect(b.el.querySelector("[data-stale]")?.textContent).toBe("Updated 2 min ago")
+  })
+
+  it("says it at once when a saved row is pressed", () => {
+    firstOpen()
+    const { client } = open()
+    const { el, button } = mount(client)
+    act(() => button("Reply").click())
+    expect(el.querySelector("[data-stale]")?.textContent).toMatch(/^Updated just now/)
+  })
+})

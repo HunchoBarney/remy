@@ -3,7 +3,11 @@ import Testing
 
 @MainActor
 struct HomeLinkTests {
-    private func home() -> HomeLink { HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent()))) }
+    private func home() -> HomeLink {
+        let home = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent())))
+        home.window.forgetStoredPage = {}
+        return home
+    }
 
     @Test func nativeShowCallsOnlyKnownViewsAndReturnsTheWindowVerdict() async {
         let tools = NodeTools(consent: LocalConsent())
@@ -122,6 +126,15 @@ struct HomeLinkTests {
         #expect(home.activity.first?["at"] as? Double == 201)
         home.accountChanged()
         #expect(home.activity.isEmpty)
+    }
+
+    @Test func forgetsTheSavedHomeOnAccountChange() {
+        let home = home()
+        home.held = { true }
+        var forgotten = 0
+        home.window.forgetStoredPage = { forgotten += 1 }
+        home.accountChanged()
+        #expect(forgotten == 1)
     }
 
     @Test func aCommandThatWorkedOnTheMacShowsOnce() {

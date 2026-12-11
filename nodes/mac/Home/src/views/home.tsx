@@ -14,6 +14,7 @@ import { WeatherChip } from "@/components/weather"
 import { SourceIcon } from "@/components/source-icon"
 import { RemyMark } from "@/components/remy-mark"
 import { Proactive } from "@/components/proactive"
+import { Fresh, StaleLine } from "@/components/stale"
 import { PressRow, RowActions } from "@/components/press-row"
 import type { ActivityItem, AgendaItem, CalEvent, Task } from "@/bridge/types"
 import { clock as timeOf, dayLabel } from "@/lib/format"
@@ -196,7 +197,7 @@ export function DayTimeline() {
               <span className="h-px flex-1 bg-border/70" />
             </div>
           ))}
-          {!loaded.node && <Skeleton className="absolute right-1 left-11 h-16 rounded-row" style={{ top: y(now) }} />}
+          {!loaded.node && !calendar?.events.length && <Skeleton className="absolute right-1 left-11 h-16 rounded-row" style={{ top: y(now) }} />}
           {blocks.map((block) => {
             if (block.kind === "more") {
               const top = Math.max(0, y(block.start))
@@ -274,6 +275,8 @@ function Starters({ go }: { go: (view: View) => void }) {
   )
 }
 
+const homeParts = ["feed", "suggestions", "tasks", "calendar"] as const
+
 /** Home: the day on the left as a timeline, what needs you on the right as cards. */
 export function Home({ go }: { go: (view: View) => void }) {
   const d = useDay()
@@ -285,9 +288,11 @@ export function Home({ go }: { go: (view: View) => void }) {
           <h1 className="text-display font-semibold whitespace-nowrap">{new Date(d.t).toLocaleDateString("en-US", { month: "long", day: "numeric" })}</h1>
           <div className="-ml-1 mt-1.5"><WeatherChip agenda={d.agenda} evening={d.evening} /></div>
         </header>
-        <NextUp />
-        <DayTimeline />
-        <ToDo go={go} />
+        <Fresh parts={["calendar"]}>
+          <NextUp />
+          <DayTimeline />
+        </Fresh>
+        <Fresh parts={["tasks"]}><ToDo go={go} /></Fresh>
       </aside>
       <div className="@container/home min-h-0 overflow-y-auto px-6 pt-1 pb-12">
         <Composer />
@@ -295,9 +300,10 @@ export function Home({ go }: { go: (view: View) => void }) {
         <Starters go={go} />
         <div className="mt-5 -mx-3 space-y-4">
           <Working live={d.live} />
-          {d.needsConnect ? <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div> : <NeedsYou cards limit={5} onSeeAll={() => go("inbox")} />}
-          <Proactive cards limit={3} onChat={() => go("chat")} />
+          <Fresh parts={["feed", "apps"]}>{d.needsConnect ? <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div> : <NeedsYou cards limit={5} onSeeAll={() => go("inbox")} />}</Fresh>
+          <Fresh parts={["suggestions"]}><Proactive cards limit={3} onChat={() => go("chat")} /></Fresh>
         </div>
+        <StaleLine parts={homeParts} />
       </div>
     </div>
   )

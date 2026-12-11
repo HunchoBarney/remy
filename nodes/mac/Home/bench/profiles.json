@@ -1,0 +1,31 @@
+{
+  "_note": "Milliseconds a reply waits after its request. 'mac' is everything the Mac app answers itself (hello's connection, settings, agenda, activity). Read latencies under 'local' are placeholders until measured on a local workerd Brain.",
+  "local": {
+    "mac": 2,
+    "reads": {
+      "history.get": 20,
+      "memory.list": 20,
+      "apps.list": 20,
+      "devices.list": 20,
+      "feed.get": 20,
+      "suggestions.get": 20,
+      "tasks.get": 20,
+      "calendar.get": 20,
+      "weather.get": 20
+    }
+  },
+  "preview": {
+    "mac": 2,
+    "reads": {
+      "history.get": 380,
+      "memory.list": 300,
+      "apps.list": 300,
+      "devices.list": 200,
+      "feed.get": 700,
+      "suggestions.get": 900,
+      "tasks.get": 420,
+      "calendar.get": 320,
+      "weather.get": 140
+    }
+  }
+}

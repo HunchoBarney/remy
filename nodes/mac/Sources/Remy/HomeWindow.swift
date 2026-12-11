@@ -89,6 +89,19 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         webView.evaluateJavaScript("window.remy?.receive(\(json))")
     }
 
+    /// Wipes what the page keeps between opens: the saved Home and the last
+    /// forecast. Tests replace it.
+    var forgetStoredPage: @MainActor () -> Void = {
+        WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeLocalStorage], modifiedSince: .distantPast) {}
+    }
+
+    /// Signed out or another account: nothing the page saved from the old home
+    /// shows, now or on the next open.
+    func forgetSavedHome() {
+        send(["type": "snapshot.clear"])
+        forgetStoredPage()
+    }
+
     /// Moves the window from the page's title areas, with the mouse-down the
     /// page just saw.
     func drag() {

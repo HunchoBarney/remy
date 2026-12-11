@@ -15,6 +15,7 @@ import type { Task, TaskList } from "@/bridge/types"
 import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
+import { Fresh, StaleLine } from "@/components/stale"
 
 const DAY = 86_400_000
 const startOf = (ms: number) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime() }
@@ -179,7 +180,7 @@ export function Tasks() {
         </ToggleGroup>
       </div>
 
-      <div className="mt-4">
+      <Fresh parts={["tasks"]}><div className="mt-4">
         {!data ? (
           <div className="space-y-1.5">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-11 rounded-lg" />)}</div>
         ) : groups.length === 0 ? (
@@ -200,7 +201,8 @@ export function Tasks() {
             </section>
           ))
         )}
-      </div>
+      </div></Fresh>
+      <StaleLine parts={["tasks"]} />
     </div>
   )
 }

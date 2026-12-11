@@ -476,6 +476,7 @@ final class HomeLink {
 
     /// Signed out: nothing from the home it left (its chats, runs and their screenshots, its place) shows again.
     private func forgetHome() {
+        window.forgetSavedHome()
         homeSession += 1
         signedIn = nil
         sessionChat = []

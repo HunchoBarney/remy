@@ -1,0 +1,51 @@
+import { MockBrain } from "@/bridge/mock"
+import type { Inbound, Outbound } from "@/bridge/types"
+
+/**
+ * The benchmark's stand-in for the Mac and its brain: the preview's MockBrain, reached the way the Mac app reaches
+ * Home (window.webkit.messageHandlers.remy in, window.remy.receive out), with its timings replaced by a profile.
+ * A read's reply waits reads[type] ms; everything the Mac says on its own (hello's answers) waits mac ms.
+ */
+type Profile = { mac: number; reads: Record<string, number> }
+type Log = { t: number; dir: "out" | "in"; type: string; id?: string }
+
+declare global {
+  interface Window {
+    __bench: { profile: Profile; log: Log[]; push(message: Inbound): void; brain: MockBrain }
+  }
+}
+
+const profile: Profile = (window as unknown as { __benchProfile: Profile }).__benchProfile
+const log: Log[] = []
+const brain = new MockBrain()
+const asked = new Map<string, string>()
+const proto = MockBrain.prototype as unknown as { emit(message: Inbound, delay?: number): void }
+const emit = proto.emit
+proto.emit = function (this: MockBrain, message: Inbound, delay?: number) {
+  const id = "id" in message ? (message.id as string | undefined) : undefined
+  const read = id ? asked.get(id) : undefined
+  if (id) asked.delete(id)
+  emit.call(this, message, read ? profile.reads[read] ?? profile.mac : delay === undefined || delay < 300 ? profile.mac : delay)
+}
+
+const deliver = (message: Inbound) => {
+  log.push({ t: performance.now(), dir: "in", type: message.type, id: "id" in message ? (message.id as string) : undefined })
+  window.remy?.receive(message)
+}
+brain.subscribe(deliver)
+
+window.webkit = {
+  messageHandlers: {
+    remy: {
+      postMessage(message: unknown) {
+        const m = message as Outbound & { id?: string }
+        log.push({ t: performance.now(), dir: "out", type: m.type, id: m.id })
+        if (m.type === ("view.rendered" as string)) return
+        if (m.id && m.type in profile.reads) asked.set(m.id, m.type)
+        void brain.send(m)
+      },
+    },
+  },
+}
+
+window.__bench = { profile, log, push: deliver, brain }

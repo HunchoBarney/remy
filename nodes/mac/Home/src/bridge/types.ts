@@ -150,6 +150,8 @@ export type BrainIn =
 
 export type NodeIn =
   | { type: "connection"; state: Connection }
+  /** The Mac signed out or changed account: the saved Home goes, with everything from it on screen. */
+  | { type: "snapshot.clear" }
   | { type: "voice"; state: VoiceState; level?: number; partial?: string }
   | { type: "agenda"; items: AgendaItem[] }
   | { type: "activity"; items: ActivityItem[] }
