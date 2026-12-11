@@ -702,6 +702,40 @@ test("feed.draft ignores marketing ids from an old Home, but still drafts a real
   assert.deepEqual(sent.find((reply) => reply.id === "no-reply").items.map((item: FeedItem) => item.id), [`gmail:${gmailFixtureKey}:m1`]);
 });
 
+test("KAR-323: a bill from an automated sender is never drafted, even when asked to draft all or a model said a reply was expected", async (t) => {
+  const person = { ...(DATA.GMAIL_FETCH_EMAILS as any).messages[0] };
+  const bill = { ...person, messageId: "bill", threadId: "t-bill", sender: "Bay Electric <billing@bayelectric.test>", subject: "Invoice #1043 from Bay Electric",
+    preview: { body: "Invoice for panel upgrade: $1,850.00. Due on receipt." }, payload: { headers: [{ name: "From", value: "Bay Electric <billing@bayelectric.test>" }] } };
+  const fake = mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/tool_router/session")) return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.endsWith("/connected_accounts")) return Response.json({ items: [{ id: "ca", toolkit: { slug: "gmail" }, status: "ACTIVE" }] });
+    if (path.endsWith("/toolkits")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }] });
+    const { arguments: args } = JSON.parse(String(init?.body));
+    return Response.json({ result_type: "completed", data: { messages: String(args.query).startsWith("in:inbox") ? [person, bill] : [] } });
+  });
+  t.after(() => fake.mock.restore());
+  const asked: any[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    asked.push(await request.json());
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: JSON.stringify({ drafts: ["Yes, still on!"] }), annotations: [] }] }] });
+  } };
+  for (const capabilities of [["mail.actions.v1"], []]) {
+    asked.length = 0;
+    const { sql, say, sent } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+    await say({ type: "hello", device: "mac", tools: [], capabilities });
+    sql.exec("INSERT INTO mail_intents (id, at, value) VALUES (?, ?, ?)", `gmail:${gmailFixtureKey}:bill`, NOW - HOUR, JSON.stringify({ reply_expected: true }));
+    await say({ type: "feed.draft", id: "load", items: [] });
+    await say({ type: "feed.draft", id: "all", items: [`gmail:${gmailFixtureKey}:m1`, `gmail:${gmailFixtureKey}:bill`], explicit: true });
+    assert.equal(asked.length, 1, capabilities.join() || "an old Home");
+    assert.deepEqual(JSON.parse(unwrapped(asked[0].input)).map((item: { subject: string }) => item.subject), ["Dinner Friday?"]);
+    const shown = sent.find((reply) => reply.id === "all").items as FeedItem[];
+    assert.equal(shown.find((item) => item.id.endsWith(":bill"))?.draft, undefined);
+    assert.equal(shown.find((item) => item.id.endsWith(":bill"))?.reply_expected ?? false, false);
+  }
+});
+
 test("KAR-381: an opened catch-up costs one model call for 30 minutes and never writes their messages to storage", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const { candidates } = await import("../src/suggest.ts");
@@ -3668,7 +3702,7 @@ test("KAR-432: read flight confirmations enter the scoped mail intake without be
   const { items } = await feed.get(["gmail"], run, undefined, "UTC", true, undefined, gmail);
   assert.deepEqual(items.map(({ id, kind }) => [id.split(":").at(-1), kind]), [["question", "reply"]]);
   assert.deepEqual(feed.newMail(gmail).map(({ id, canReply, account }) => [id.split(":").at(-1), canReply, account]),
-    [["question", true, "fixture"], ["flight", false, "fixture"]]);
+    [["question", false, "fixture"], ["flight", false, "fixture"]]);
 });
 
 test("KAR-432: Gmail reconnect pushes one sourced flight offer to a capable Home", async (t) => {

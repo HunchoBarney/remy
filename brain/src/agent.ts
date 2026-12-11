@@ -44,6 +44,10 @@ export interface NodeResult {
   busy?: { app: string; run: string };
   /** cua-driver's own verdict on a write: "confirmed" when it read the change back. */
   effect?: string;
+  /** For focused typing on a Mac: what the readback showed when it wasn't the requested text ("typing_twice", "typing_altered"). */
+  result_code?: string;
+  /** For focused typing on a Mac: the readback that confirmed the text, the field's accessibility value or the screen. */
+  typing_verification?: string;
 }
 
 /** A tool a node offers beyond the fixed set, as it described it at hello (cua-driver's own tools). */
@@ -324,7 +328,8 @@ export class Turn {
     }
     this.toolMs += Date.now() - started;
     const app = appOf(tool, args, this.openApps);
-    this.steps.push({ tool, ...(app ? { app } : {}), ms: Date.now() - started, ok: result.ok, ...(result.ok ? {} : { error: result.unsure ? "unconfirmed" : result.busy ? "app_busy" : errorClass(result.error, "tool_failed") }) });
+    const verified = result.ok && (result.typing_verification === "ax" || result.typing_verification === "ocr") ? result.typing_verification : undefined;
+    this.steps.push({ tool, ...(app ? { app } : {}), ms: Date.now() - started, ok: result.ok, ...(verified ? { verified } : {}), ...(result.ok ? {} : { error: result.unsure ? "unconfirmed" : result.busy ? "app_busy" : errorClass(result.error, "tool_failed") }) });
     if (app) this.working?.(app);
     if (result.consent) {
       this.consent = result.consent;

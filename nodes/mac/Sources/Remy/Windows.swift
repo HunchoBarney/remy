@@ -28,7 +28,7 @@ enum Windows {
     static func run(_ args: [String: JSONValue], onMinimized: ((MinimizedWindow) -> Void)? = nil, live: () -> Bool = { true },
                     confirm: (String, LocalConsent.Tier) -> NodeResult?) async -> NodeResult {
         let action = (args["action"]?.string ?? "").lowercased()
-        if action == "quit_app" { return quit(args["app"]?.string, confirm: confirm) }
+        if action == "quit_app" { return await quit(args["app"]?.string, confirm: confirm) }
         let app: NSRunningApplication
         switch application(named: args["app"]?.string) {
         case .success(let found): app = found
@@ -36,8 +36,18 @@ enum Windows {
         }
         let name = app.localizedName ?? "The app"
         switch action {
-        case "hide_app": return app.hide() ? NodeResult(text: "Hid \(name).") : .failed("\(name) didn't hide.")
-        case "show_app": return app.activate() ? NodeResult(text: "\(name) is in front.") : .failed("\(name) didn't come forward.")
+        case "hide_app":
+            guard app.hide() else { return .failed("\(name) didn't hide.") }
+            guard await DoneCheck.settles({ app.isHidden }) else { return .unsure("I asked \(name) to hide, but it still shows, so I can't confirm it did.") }
+            return NodeResult(text: "Hid \(name).")
+        case "show_app":
+            if app.isHidden { app.unhide() }
+            guard app.activate() else { return .failed("\(name) didn't come forward.") }
+            guard await DoneCheck.settles({ DoneCheck.front?.pid == app.processIdentifier }) else {
+                return .unsure("I asked \(name) to come forward, but \(DoneCheck.front?.name ?? "another app") is still in front, so I can't confirm it did.")
+            }
+            let showing = await DoneCheck.settles(within: .milliseconds(700), { DoneCheck.showsWindow(app.processIdentifier) })
+            return NodeResult(text: showing ? "\(name) is in front." : "\(name) is in front, but it has no window showing.")
         default: break
         }
         if action == "minimize" {
@@ -110,10 +120,16 @@ enum Windows {
             guard AXUIElementSetAttributeValue(window, "AXFullScreen" as CFString, on as CFBoolean) == .success else {
                 return .failed("\(name) can't go \(on ? "full screen" : "out of full screen").")
             }
+            guard await DoneCheck.settles(within: .seconds(2), { value(window, "AXFullScreen") as? Bool == on }) else {
+                return .unsure("I asked \(name) to \(on ? "go full screen" : "leave full screen"), but its window doesn't read that way, so I can't confirm it did.")
+            }
             return NodeResult(text: on ? "\(name) is full screen." : "\(name) left full screen.")
         case "restore":
             guard AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, false as CFBoolean) == .success else {
                 return .failed("\(name)'s window didn't restore.")
+            }
+            guard await DoneCheck.settles({ value(window, kAXMinimizedAttribute) as? Bool == false }) else {
+                return .unsure("I asked \(name)'s window to restore, but it still reads as minimized, so I can't confirm it did.")
             }
             return NodeResult(text: "Restored \(name).")
         case "close":
@@ -121,6 +137,9 @@ enum Windows {
             guard AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &button) == .success, let button,
                   AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success else {
                 return .failed("\(name)'s window has no close button I can press.")
+            }
+            guard await DoneCheck.settles({ closed(window, of: app) }) else {
+                return .unsure("I pressed \(name)'s close button, but the window is still open (it may be asking to save), so I can't confirm it closed.")
             }
             return NodeResult(text: "Closed \(name)'s window.")
         default:
@@ -180,7 +199,7 @@ enum Windows {
     /// Quits only the app with exactly that name, else the front app. A near
     /// name is answered with the candidates so the brain asks which one.
     /// Asks first, for a tap, only when quitting would throw away unsaved changes (owner, KAR-353: app control needs no approval).
-    private static func quit(_ name: String?, confirm: (String, LocalConsent.Tier) -> NodeResult?) -> NodeResult {
+    private static func quit(_ name: String?, confirm: (String, LocalConsent.Tier) -> NodeResult?) async -> NodeResult {
         let me = ProcessInfo.processInfo.processIdentifier
         let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != me }
         let app: NSRunningApplication
@@ -198,7 +217,11 @@ enum Windows {
         }
         let label = app.localizedName ?? "The app"
         if hasUnsavedChanges(app), let stop = confirm("\(label) has unsaved changes. Quit it anyway?", .tap) { return stop }
-        return app.terminate() ? NodeResult(text: "Asked \(label) to quit.") : .failed("\(label) didn't quit.")
+        guard app.terminate() else { return .failed("\(label) didn't quit.") }
+        guard await DoneCheck.settles(within: .seconds(3), { app.isTerminated }) else {
+            return .unsure("I asked \(label) to quit, but it's still open (it may be asking to save), so I can't confirm it quit.")
+        }
+        return NodeResult(text: "Quit \(label).")
     }
 
     /// Whether any of the app's windows shows a document with unsaved edits.
@@ -243,6 +266,16 @@ enum Windows {
         }
         let windows = value(element, kAXWindowsAttribute) as? [AXUIElement] ?? []
         return windows.first(where: usable) ?? (minimized ? nil : windows.first { (value($0, kAXMinimizedAttribute) as? Bool) != true })
+    }
+
+    /// Whether a window is gone after Close: it no longer answers, or isn't among its app's windows.
+    private static func closed(_ window: AXUIElement, of app: NSRunningApplication) -> Bool {
+        var role: CFTypeRef?
+        if app.isTerminated || AXUIElementCopyAttributeValue(window, kAXRoleAttribute as CFString, &role) == .invalidUIElement { return true }
+        var list: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute as CFString, &list) == .success,
+              let windows = list as? [AXUIElement] else { return false }
+        return !windows.contains { CFEqual($0, window) }
     }
 
     /// The window Close means, as on main: the focused one whatever its kind (a floating panel he's in closes, not the

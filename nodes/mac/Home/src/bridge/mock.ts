@@ -1,9 +1,10 @@
 import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
 import { mockMailOffers } from "./mock-mail"
+import { worstCase } from "./mock-worst"
 import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
 
-export type MockMode = "live" | "empty" | "loading" | "offline"
+export type MockMode = "live" | "empty" | "loading" | "offline" | "worst"
 
 /** A Pro home this month at the given share of its budget, with Live minutes a little behind; ?plan=trial makes it a trial with 5 days left. */
 function planUsage(percent: number, month = new Date(clock()).toISOString().slice(0, 7)): PlanUsage {
@@ -549,6 +550,7 @@ export class MockBrain implements Bridge {
       this.data.settings = { ...this.data.settings, tv: { on: false }, login: "approval", apps: this.data.settings.apps.map((a) => ({ ...a, granted: a.app === "Microphone" || a.app === "Accessibility" })) }
       this.data = { ...this.data, facts: [], older: [], turns: [], agenda: [], activity: [], runs: [], confirms: [], suggestions: [], quick: [], apps: [], feed: [], calendars: this.data.calendars.filter((c) => c.source === "remy"), events: [], lists: this.data.lists.filter((l) => l.source === "remy").map((l) => ({ ...l, default: true })), tasks: [] }
     }
+    if (mode === "worst") this.data = worstCase(this.data, clock())
     if (mailScene) {
       this.data = { ...this.data, turns: [], older: [], runs: [], confirms: [], feed: [], suggestions: mockMailOffers(mailScene, clock()) }
     }

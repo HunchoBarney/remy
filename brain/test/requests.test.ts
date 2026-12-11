@@ -18,6 +18,17 @@ const ADMIN = "binding";
 const A = "acct_00000000000000000001";
 const B = "acct_00000000000000000002";
 
+test("KAR-423: a focused typing step records whether the field's value or the screen confirmed it", async () => {
+  for (const [verification, ok, expected] of [["ax", true, "ax"], ["ocr", true, "ocr"], ["none", true, undefined], ["ocr", false, undefined]] as const) {
+    const turn = new Turn({ device: "mac", tools: [], screen: true, status() {}, call: async () => ok
+      ? { ok: true, text: "Typed in Slack and read it back.", typing_verification: verification }
+      : { ok: false, unsure: true, error: "x", typing_verification: verification } }, "type hello");
+    await turn.call("type_focused", { text: "hello" }, "Typing");
+    assert.equal(turn.steps[0].verified, expected);
+    assert.ok(!JSON.stringify(turn.steps).includes("hello"));
+  }
+});
+
 test("a step keeps the tool, app, time and an error class, never the arguments or the words", async () => {
   const turn = new Turn({ device: "mac", tools: [], screen: true, status() {}, call: async () => ({ ok: false, error: "Element not found: the Send button to Sam" }) }, "text Sam hi");
   await turn.call("click", { app: "Messages", element_token: "e12", text: "hi Sam" }, "Clicking Send");
