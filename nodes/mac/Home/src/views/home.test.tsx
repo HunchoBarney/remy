@@ -56,3 +56,30 @@ describe("Home's day timeline (KAR-502)", () => {
     expect(title.title).toBe(long)
   })
 })
+
+describe("Columns for overlapping meetings (KAR-502)", () => {
+  const long = "Re: Fwd: INV-2026-000184736-northwind-industries-holdings-quarterly-reconciliation-final-v12-SIGNED.pdf"
+  const crowd = () => [
+    { id: "allday", calendar: "cal", title: "Out of office: Jo", start: at(0), end: at(24), all_day: true },
+    ...["a", "b", "c", "d", "e"].map((id, i) => ({ id, calendar: "cal", title: i === 0 ? long : `Meeting ${id}`, start: at(10), end: at(11, 30) })),
+  ]
+
+  it("draws five at once as two columns and a +3 beside the all-day strip, with long titles cut to one line", () => {
+    const el = mountDay(crowd())
+    expect(el.querySelector('[aria-label="All day"]')!.textContent).toContain("Out of office: Jo")
+    expect(el.querySelectorAll('[aria-label$=" at 10:00 AM"]')).toHaveLength(2)
+    const more = el.querySelector<HTMLButtonElement>('[aria-label="3 more meetings"]')!
+    expect(more.textContent).toBe("+3")
+    const title = [...el.querySelectorAll<HTMLElement>("span")].find((s) => s.textContent === long)!
+    expect(title.className).toContain("truncate")
+    expect(title.title).toBe(long)
+  })
+
+  it("lists the folded meetings from +3, and keeps that list still under Reduce Motion", () => {
+    const el = mountDay(crowd())
+    act(() => el.querySelector<HTMLButtonElement>('[aria-label="3 more meetings"]')!.click())
+    const list = document.querySelector<HTMLElement>('[aria-label="More meetings"]')!
+    expect([...list.querySelectorAll("[role=button]")].map((r) => r.getAttribute("aria-label"))).toEqual(["Meeting c at 10:00 AM", "Meeting d at 10:00 AM", "Meeting e at 10:00 AM"])
+    expect(list.className).toContain("motion-reduce:animate-none")
+  })
+})

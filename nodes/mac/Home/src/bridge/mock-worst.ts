@@ -62,6 +62,9 @@ export function worstCase<T extends Worst>(data: T, now: number): T {
     { id: "e-worst-early", calendar: cal, title: "Flight to JFK (UA 1542)", start: at(5, 10), end: at(6, 40) },
     { id: "e-worst-late", calendar: cal, title: "Late call with the Sydney office", start: at(23, 15), end: at(23, 55) },
     { id: "e-worst-short", calendar: cal, title: "5-minute check-in", start: at(14), end: at(14, 5) },
+    { id: "e-worst-three-1", calendar: cal, title: "Design crit: onboarding", start: at(15), end: at(16) },
+    { id: "e-worst-three-2", calendar: cal, title: "Hiring sync", start: at(15, 15), end: at(16) },
+    { id: "e-worst-three-3", calendar: cal, title: "Call with Lena about the wedding flights", start: at(15, 30), end: at(16, 15) },
     ...Array.from({ length: 4 }, (_, i) => ({ id: `e-worst-allday-${i}`, calendar: cal, title: i ? `Out of office: ${names[i]}` : subject, start: at(0), end: at(24), all_day: true })),
   ]
   const url = "https://www.dmv.ca.gov/portal/vehicle-registration/vehicle-registration-renewal/registration-renewal-fees-and-penalties-calculator?vin=1HGCM82633A004352&plate=8ABC123&utm_source=remy"
