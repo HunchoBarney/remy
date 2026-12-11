@@ -189,6 +189,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         voice.onRequest = { [weak self] id, text, aside, trust in self?.request(id: id, text: text, aside: aside, trust: trust) }
         voice.canRestoreMinimizedWindow = { [weak self] in self?.restorableWindow != nil }
         voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) ?? .retryInLive }
+        voice.takesOnMac = { [weak self] text in
+            guard let self, let command = LaneCommand.match(text, scrolling: self.tools.scrolling, canRestoreMinimized: self.restorableWindow != nil,
+                                                             app: self.appNamed) else { return false }
+            if case .keepScrolling = command { return false }
+            return true
+        }
         voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
         voice.onState = { [weak self] state in
             guard let self else { return }
