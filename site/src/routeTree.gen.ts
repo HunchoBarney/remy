@@ -14,6 +14,7 @@ import { Route as SiteRouteImport } from './routes/_site'
 import { Route as BillingRouteImport } from './routes/billing'
 import { Route as SiteAcceptableUseRouteImport } from './routes/_site/acceptable-use'
 import { Route as SiteDevicesRouteImport } from './routes/_site/devices'
+import { Route as SiteDocsRouteImport } from './routes/_site/docs'
 import { Route as SiteDownloadRouteImport } from './routes/_site/download'
 import { Route as SiteFaqRouteImport } from './routes/_site/faq'
 import { Route as SiteFeaturesRouteImport } from './routes/_site/features'
@@ -25,6 +26,8 @@ import { Route as SiteTermsRouteImport } from './routes/_site/terms'
 import { Route as SiteWhatsIncludedRouteImport } from './routes/_site/whats-included'
 import { Route as ApiStagingBillingRouteImport } from './routes/api/staging-billing'
 import { Route as ApiWaitlistRouteImport } from './routes/api/waitlist'
+import { Route as SiteDocsIndexRouteImport } from './routes/_site/docs.index'
+import { Route as SiteDocsSlugRouteImport } from './routes/_site/docs.$slug'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -48,6 +51,11 @@ const SiteAcceptableUseRoute = SiteAcceptableUseRouteImport.update({
 const SiteDevicesRoute = SiteDevicesRouteImport.update({
   id: '/devices',
   path: '/devices',
+  getParentRoute: () => SiteRoute,
+} as any)
+const SiteDocsRoute = SiteDocsRouteImport.update({
+  id: '/docs',
+  path: '/docs',
   getParentRoute: () => SiteRoute,
 } as any)
 const SiteDownloadRoute = SiteDownloadRouteImport.update({
@@ -105,12 +113,23 @@ const ApiWaitlistRoute = ApiWaitlistRouteImport.update({
   path: '/api/waitlist',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SiteDocsIndexRoute = SiteDocsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => SiteDocsRoute,
+} as any)
+const SiteDocsSlugRoute = SiteDocsSlugRouteImport.update({
+  id: '/$slug',
+  path: '/$slug',
+  getParentRoute: () => SiteDocsRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/billing': typeof BillingRoute
   '/acceptable-use': typeof SiteAcceptableUseRoute
   '/devices': typeof SiteDevicesRoute
+  '/docs': typeof SiteDocsRouteWithChildren
   '/download': typeof SiteDownloadRoute
   '/faq': typeof SiteFaqRoute
   '/features': typeof SiteFeaturesRoute
@@ -122,6 +141,8 @@ export interface FileRoutesByFullPath {
   '/whats-included': typeof SiteWhatsIncludedRoute
   '/api/staging-billing': typeof ApiStagingBillingRoute
   '/api/waitlist': typeof ApiWaitlistRoute
+  '/docs/$slug': typeof SiteDocsSlugRoute
+  '/docs/': typeof SiteDocsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -139,6 +160,8 @@ export interface FileRoutesByTo {
   '/whats-included': typeof SiteWhatsIncludedRoute
   '/api/staging-billing': typeof ApiStagingBillingRoute
   '/api/waitlist': typeof ApiWaitlistRoute
+  '/docs/$slug': typeof SiteDocsSlugRoute
+  '/docs': typeof SiteDocsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -147,6 +170,7 @@ export interface FileRoutesById {
   '/billing': typeof BillingRoute
   '/_site/acceptable-use': typeof SiteAcceptableUseRoute
   '/_site/devices': typeof SiteDevicesRoute
+  '/_site/docs': typeof SiteDocsRouteWithChildren
   '/_site/download': typeof SiteDownloadRoute
   '/_site/faq': typeof SiteFaqRoute
   '/_site/features': typeof SiteFeaturesRoute
@@ -158,6 +182,8 @@ export interface FileRoutesById {
   '/_site/whats-included': typeof SiteWhatsIncludedRoute
   '/api/staging-billing': typeof ApiStagingBillingRoute
   '/api/waitlist': typeof ApiWaitlistRoute
+  '/_site/docs/$slug': typeof SiteDocsSlugRoute
+  '/_site/docs/': typeof SiteDocsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -166,6 +192,7 @@ export interface FileRouteTypes {
     | '/billing'
     | '/acceptable-use'
     | '/devices'
+    | '/docs'
     | '/download'
     | '/faq'
     | '/features'
@@ -177,6 +204,8 @@ export interface FileRouteTypes {
     | '/whats-included'
     | '/api/staging-billing'
     | '/api/waitlist'
+    | '/docs/$slug'
+    | '/docs/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -194,6 +223,8 @@ export interface FileRouteTypes {
     | '/whats-included'
     | '/api/staging-billing'
     | '/api/waitlist'
+    | '/docs/$slug'
+    | '/docs'
   id:
     | '__root__'
     | '/'
@@ -201,6 +232,7 @@ export interface FileRouteTypes {
     | '/billing'
     | '/_site/acceptable-use'
     | '/_site/devices'
+    | '/_site/docs'
     | '/_site/download'
     | '/_site/faq'
     | '/_site/features'
@@ -212,6 +244,8 @@ export interface FileRouteTypes {
     | '/_site/whats-included'
     | '/api/staging-billing'
     | '/api/waitlist'
+    | '/_site/docs/$slug'
+    | '/_site/docs/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -257,6 +291,13 @@ declare module '@tanstack/react-router' {
       path: '/devices'
       fullPath: '/devices'
       preLoaderRoute: typeof SiteDevicesRouteImport
+      parentRoute: typeof SiteRoute
+    }
+    '/_site/docs': {
+      id: '/_site/docs'
+      path: '/docs'
+      fullPath: '/docs'
+      preLoaderRoute: typeof SiteDocsRouteImport
       parentRoute: typeof SiteRoute
     }
     '/_site/download': {
@@ -336,12 +377,41 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiWaitlistRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_site/docs/': {
+      id: '/_site/docs/'
+      path: '/'
+      fullPath: '/docs/'
+      preLoaderRoute: typeof SiteDocsIndexRouteImport
+      parentRoute: typeof SiteDocsRoute
+    }
+    '/_site/docs/$slug': {
+      id: '/_site/docs/$slug'
+      path: '/$slug'
+      fullPath: '/docs/$slug'
+      preLoaderRoute: typeof SiteDocsSlugRouteImport
+      parentRoute: typeof SiteDocsRoute
+    }
   }
 }
+
+interface SiteDocsRouteChildren {
+  SiteDocsSlugRoute: typeof SiteDocsSlugRoute
+  SiteDocsIndexRoute: typeof SiteDocsIndexRoute
+}
+
+const SiteDocsRouteChildren: SiteDocsRouteChildren = {
+  SiteDocsSlugRoute: SiteDocsSlugRoute,
+  SiteDocsIndexRoute: SiteDocsIndexRoute,
+}
+
+const SiteDocsRouteWithChildren = SiteDocsRoute._addFileChildren(
+  SiteDocsRouteChildren,
+)
 
 interface SiteRouteChildren {
   SiteAcceptableUseRoute: typeof SiteAcceptableUseRoute
   SiteDevicesRoute: typeof SiteDevicesRoute
+  SiteDocsRoute: typeof SiteDocsRouteWithChildren
   SiteDownloadRoute: typeof SiteDownloadRoute
   SiteFaqRoute: typeof SiteFaqRoute
   SiteFeaturesRoute: typeof SiteFeaturesRoute
@@ -356,6 +426,7 @@ interface SiteRouteChildren {
 const SiteRouteChildren: SiteRouteChildren = {
   SiteAcceptableUseRoute: SiteAcceptableUseRoute,
   SiteDevicesRoute: SiteDevicesRoute,
+  SiteDocsRoute: SiteDocsRouteWithChildren,
   SiteDownloadRoute: SiteDownloadRoute,
   SiteFaqRoute: SiteFaqRoute,
   SiteFeaturesRoute: SiteFeaturesRoute,
