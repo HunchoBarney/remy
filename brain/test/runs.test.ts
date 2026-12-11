@@ -81,6 +81,19 @@ test("a stop names the run that shares the most words with it, not every run sha
   assert.deepEqual(control("how's the packing list going?", lists), { kind: "status", runs: ["packing"] });
 });
 
+test("a stop that names two runs stops both, even when one shares more words with it", () => {
+  const going = [
+    { id: "grocery", request: "open TextEdit and write a grocery list: eggs, milk, bread and coffee", label: "Grocery list", started: 1 },
+    { id: "calendar", request: "find a free slot on my calendar next week", label: "Calendar", started: 2 },
+    { id: "packing", request: "also make a packing list for Disney World in Notes", label: "Packing list", started: 3 },
+  ];
+  assert.deepEqual(control("stop the grocery list and the calendar", going), { kind: "stop", runs: ["calendar", "grocery"] });
+  assert.deepEqual(control("cancel the grocery list, the calendar", going), { kind: "stop", runs: ["calendar", "grocery"] });
+  assert.deepEqual(control("stop the grocery and packing lists", going), { kind: "stop", runs: ["packing", "grocery"] });
+  assert.deepEqual(control("stop the packing list", going), { kind: "stop", runs: ["packing"] });
+  assert.deepEqual(control("how are the grocery list and the calendar going?", going), { kind: "status", runs: ["calendar", "grocery"] });
+});
+
 test("a stop about something no run is doing is a new request", () => {
   assert.equal(control("stop the music", runs), undefined);
   assert.equal(control("cancel all my meetings tomorrow", runs), undefined);

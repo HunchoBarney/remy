@@ -122,15 +122,19 @@ const ADDRESS_FILLER = new Set([...FILLER, ...VERBS, "stop", "cancel", "kill", "
   "is", "are", "was", "s", "status", "progress", "update", "news", "luck", "far", "done", "yet", "task", "job", "run", "thing"]);
 
 /**
- * The runs whose request shares the most meaningful words with `phrase`, newest first: "the packing list" is the
- * packing list run, not the grocery list too, while "the lists" is both.
+ * The runs each part of `phrase` names, newest first: a part names the runs whose request shares the most meaningful
+ * words with it, so "the packing list" is the packing list run, not the grocery list too, "the lists" is both, and
+ * "the grocery list and the calendar" is the grocery list run and the calendar run.
  */
 function addressed(phrase: string, runs: Addressable[]): string[] {
-  const wanted = new Set(words(phrase).filter((word) => !ADDRESS_FILLER.has(word)).map(stem));
-  if (!wanted.size) return [];
-  const shared = runs.map((run) => ({ id: run.id, count: new Set(words(`${run.request} ${run.label}`).map(stem).filter((word) => wanted.has(word))).size }));
-  const most = Math.max(0, ...shared.map((run) => run.count));
-  return most ? shared.filter((run) => run.count === most).map((run) => run.id) : [];
+  const named = new Set(phrase.split(/,|&|\band\b|\bplus\b/i).flatMap((part) => {
+    const wanted = new Set(words(part).filter((word) => !ADDRESS_FILLER.has(word)).map(stem));
+    if (!wanted.size) return [];
+    const shared = runs.map((run) => ({ id: run.id, count: new Set(words(`${run.request} ${run.label}`).map(stem).filter((word) => wanted.has(word))).size }));
+    const most = Math.max(0, ...shared.map((run) => run.count));
+    return most ? shared.filter((run) => run.count === most).map((run) => run.id) : [];
+  }));
+  return runs.filter((run) => named.has(run.id)).map((run) => run.id);
 }
 
 /**
