@@ -566,6 +566,16 @@ final class Voice {
         case .delegation(let delegation):
             guard let session else { return }
             let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
+            if requests.absorb(delegation.id, offsetMs: delegation.offsetMs, fragments: mine, liveSpoke: spoke) {
+                lastActivity = now
+                heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
+                spoke.removeAll { $0 <= delegation.offsetMs }
+                Self.log.notice("live_delegation_continued")
+                turns.continued()
+                session.send(LiveAppend(kind: .thinking, content: "The person was still finishing their previous request. This continues it; its answer comes with that one.",
+                                        delegationID: delegation.id))
+                return
+            }
             let readyAt = ContinuousClock.now + .milliseconds(Int(Self.trailing * 1000))
             guard requests.append(VoiceRequest(id: delegation.id, offsetMs: delegation.offsetMs, fragments: mine,
                                                spokenThrough: spoke, readyAt: readyAt)) else { return }
@@ -598,17 +608,25 @@ final class Voice {
     }
 
     private func finishRequest(_ id: String) {
-        requests.dispatch(id, at: .now) { request, text, aside in
-            LocalConsent.shared.speechBegan(run: id, openAtStart: request.openAtStart(openWhenHeard, delegated: openAtDelegation.removeValue(forKey: id) ?? []))
+        let quiet = Duration.milliseconds(Int(microphone.relay.stats.quiet * 1000))
+        let next = requests.dispatch(id, at: .now, quiet: quiet) { request, text, aside in
+            LocalConsent.shared.speechBegan(run: request.id, openAtStart: request.openAtStart(openWhenHeard, delegated: openAtDelegation.removeValue(forKey: request.id) ?? []))
             openWhenHeard = openWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
-            let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.fragments, speech)
-            working.insert(id)
+            let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.heard, speech)
+            working.insert(request.id)
             guard !text.isEmpty else {
-                reply(to: id, text: "I didn't catch that. Say it again?")
+                reply(to: request.id, text: "I didn't catch that. Say it again?")
                 return
             }
-            turns.requested(id, at: ProcessInfo.processInfo.systemUptime)
-            onRequest?(id, text, aside, .final(quiet: quiet))
+            turns.continued()
+            turns.requested(request.id, at: ProcessInfo.processInfo.systemUptime)
+            onRequest?(request.id, text, aside, .final(quiet: quiet))
+        }
+        guard let next, let session else { return }
+        Task { [weak self, weak session] in
+            do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
+            guard let self, let session, self.session === session else { return }
+            self.finishRequest(id)
         }
     }
 
@@ -618,7 +636,7 @@ final class Voice {
     /// "Hey Remy" needs no new connection, unless it heard speech that wasn't
     /// for Remy in the meantime (a TV, people talking): then it closes now.
     private func closeIfIdle() {
-        guard let session, onMac == nil, working.isEmpty, !awaitingConfirm, holdOpen?() != true else { return }
+        guard let session, onMac == nil, working.isEmpty, !requests.waiting, !awaitingConfirm, holdOpen?() != true else { return }
         let quiet = ProcessInfo.processInfo.systemUptime - lastActivity
         if quiet > Self.standbyFor {
             Self.log.notice("live_idle_close")
