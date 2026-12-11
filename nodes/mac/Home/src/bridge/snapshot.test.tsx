@@ -268,6 +268,17 @@ describe("the saved Home belongs to the signed-in home on this Mac (KAR-525, Sec
     expect(localStorage.getItem(SNAPSHOT_KEY)).toBeNull()
   })
 
+  it("keeps nothing more on disk from a page that forgot its saved Home, though the brain sends again", () => {
+    native("home-a")
+    firstOpen()
+    const { client, push } = open()
+    push({ type: "snapshot.clear" })
+    push({ type: "feed", items: [item("c", "After sign-out")] })
+    vi.advanceTimersByTime(1000)
+    client.dispose()
+    expect(localStorage.getItem(SNAPSHOT_KEY)).toBeNull()
+  })
+
   it("saves nothing without a key", () => {
     native(null)
     firstOpen()
