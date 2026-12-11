@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import type { NodeTool } from "../src/agent.ts";
 import { sha256 } from "../src/homes.ts";
-import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY } from "../src/request-receipts.ts";
+import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY } from "../src/request-receipts.ts";
 import { memorySql } from "./sqlite.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
@@ -15,6 +15,7 @@ registerHooks({
 const { Home } = await import("../src/index.ts");
 const CAP = REQUEST_RECEIPTS_CAPABILITY;
 const REQUIRED = REQUEST_RECEIPTS_REQUIRED_CAPABILITY;
+const PIPELINE = REQUEST_RECEIPTS_PIPELINE_CAPABILITY;
 const KEY = "fake-registered-key";
 
 class Socket {
@@ -941,4 +942,59 @@ test("KAR-475: the local Mac receipt pair takes only hello, Stop and its refused
   await hello;
   assert.equal(held.attachment.requestReceipts, true);
   assert.ok(held.last("features")!.types.includes(REQUIRED));
+});
+
+test("KAR-512: a pipelined request reserves and submits in one frame only where the brain echoed pipelining", async (t) => {
+  const { connect, frame, drain, access } = fixture(t);
+  const answered: string[] = [];
+  const hold = Promise.withResolvers<void>();
+  access().answer = async (_ws: unknown, id: string) => { answered.push(id); await hold.promise; };
+  const ws = await connect("pipelined-mac", { kind: "mac", capabilities: [PIPELINE] });
+  assert.ok(ws.last("features")!.types.includes(PIPELINE));
+  const request = crypto.randomUUID();
+  await frame(ws, "request", { id: request, text: "open Notes", via: "voice", reserve: true });
+  const accepted = receipt(ws);
+  assert.equal(accepted.request, request);
+  assert.equal(accepted.state, "accepted");
+  assert.equal(ws.sent.filter((f) => f.type === "request.receipt" && f.state === "reserved").length, 0);
+  await frame(ws, "request", { id: request, text: "open Notes", via: "voice", reserve: true });
+  assert.deepEqual(receipt(ws), { type: "request.receipt", request, state: "accepted", run: accepted.run });
+  hold.resolve();
+  await drain();
+  assert.deepEqual(answered, [accepted.run]);
+
+  const plain = await connect("ordinary-mac", { kind: "mac" });
+  assert.ok(!plain.last("features")!.types.includes(PIPELINE));
+  const other = crypto.randomUUID();
+  await frame(plain, "request", { id: other, text: "open Notes", via: "voice", reserve: true });
+  assert.equal(receipt(plain).state, "unknown");
+  const keyless = await connect("keyless-mac", { kind: "mac", keyed: false, capabilities: [PIPELINE] });
+  assert.ok(!keyless.last("features")!.types.includes(PIPELINE));
+  await drain();
+  assert.deepEqual(answered, [accepted.run]);
+});
+
+test("KAR-512: a Stop sent right behind a pipelined request stops its run before any model call", async (t) => {
+  const { connect, frame, drain, hooks, models, sql } = fixture(t);
+  const ws = await connect("pipelined-mac", { kind: "mac", capabilities: [PIPELINE] });
+  const request = crypto.randomUUID();
+  const readingTools = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  hooks.get = async (key) => {
+    if (!key.startsWith("nodeTools:")) return;
+    readingTools.resolve();
+    await ready.promise;
+  };
+  await Promise.all([
+    frame(ws, "request", { id: request, text: "open Notes", via: "voice", reserve: true }),
+    frame(ws, "request.stop", { request }),
+  ]);
+  const receipts = ws.sent.filter((f) => f.type === "request.receipt" && f.request === request);
+  assert.deepEqual(receipts.map((f) => f.state), ["accepted", "completed"]);
+  assert.equal(receipts[1].outcome, "stopped");
+  ready.resolve();
+  await drain();
+  assert.equal(models(), 0);
+  assert.equal(ws.last("call"), undefined);
+  assert.deepEqual(sql.exec("SELECT dispatched, outcome, stop_requested FROM request_receipts WHERE id = ?", request).toArray().map((row) => ({ ...row })), [{ dispatched: 0, outcome: "stopped", stop_requested: 1 }]);
 });
