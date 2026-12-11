@@ -39,6 +39,7 @@ jobs:
       swift: ${{ steps.filter.outputs.swift }}
       jarvis-keys: ${{ steps.filter.outputs.jarvis-keys }}
       release-version: ${{ steps.filter.outputs.release-version }}
+      windows: ${{ steps.filter.outputs.windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,6 +83,9 @@ jobs:
               - '.github/workflows/ci.yml'
             jarvis-keys:
               - 'jarvis-keys/**'
+              - '.github/workflows/ci.yml'
+            windows:
+              - 'nodes/windows/**'
               - '.github/workflows/ci.yml'
             release-version:
               - 'nodes/mac/Info.plist'
@@ -238,6 +242,82 @@ jobs:
         run: corepack pnpm typecheck
       - name: Vitest
         run: corepack pnpm test
+
+  windows:
+    name: windows
+    needs: changes
+    if: >-
+      needs.changes.outputs.windows == 'true' && (
+        (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+      )
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: powershell
+        working-directory: nodes/windows
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONFAULTHANDLER: '1'
+      REMY_DESKTOP_TESTS: '0'
+      REMY_TPM_TESTS: '0'
+      UV_NO_CACHE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check Windows speech fixture prerequisites
+        run: |
+          Add-Type -AssemblyName System.Speech
+          $speech = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          try {
+            $speech.SetOutputToNull()
+            $voices = $speech.GetInstalledVoices() | Where-Object Enabled | ForEach-Object { $_.VoiceInfo.Name }
+            foreach ($required in 'Microsoft David Desktop', 'Microsoft Zira Desktop') {
+              if ($voices -notcontains $required) { throw "The Windows test image is missing the required speech fixture voice: $required." }
+            }
+          } finally {
+            $speech.Dispose()
+          }
+      - name: Install pinned uv
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $zip = Join-Path $env:RUNNER_TEMP 'uv-0.12.9.zip'
+          $dest = Join-Path $env:RUNNER_TEMP 'uv-0.12.9'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/astral-sh/uv/releases/download/0.12.9/uv-x86_64-pc-windows-msvc.zip' -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne 'ddbfcee1ac615a0499f6aa97b5ec8ebdf3ee4a7714a48055ec2ba0030e3cf810') {
+            throw 'The uv archive failed its SHA-256 check.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dest
+          $bin = (Get-ChildItem -Path $dest -Recurse -Filter 'uv.exe' | Select-Object -First 1).DirectoryName
+          if (-not $bin) { throw 'The verified archive did not contain uv.exe.' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin -Encoding utf8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Value @(
+            "UV_PYTHON_INSTALL_DIR=$(Join-Path $env:RUNNER_TEMP 'remy-windows-python')",
+            "UV_PROJECT_ENVIRONMENT=$(Join-Path $env:RUNNER_TEMP 'remy-windows-venv')"
+          )
+      - name: Install locked dependencies
+        run: uv sync --locked --python 3.12.13 --managed-python
+      - name: Run isolated Windows tests
+        run: |
+          $sandbox = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "remy-windows-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT")
+          try {
+            $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path (Join-Path $sandbox.FullName 'local')).FullName
+            $env:APPDATA = (New-Item -ItemType Directory -Path (Join-Path $sandbox.FullName 'roaming')).FullName
+            $env:TEMP = (New-Item -ItemType Directory -Path (Join-Path $sandbox.FullName 'temp')).FullName
+            $env:TMP = $env:TEMP
+            $env:REMY_VOSK_MODEL = Join-Path $sandbox.FullName 'vosk'
+            $env:REMY_TEST_VOSK_MODEL = $env:REMY_VOSK_MODEL
+            uv run --locked --offline python -m remy_windows voice-fetch
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            uv run --locked --offline pytest -q -rs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -LiteralPath $sandbox.FullName -Recurse -Force
+          }
 
   swift:
     name: swift
