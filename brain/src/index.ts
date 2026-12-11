@@ -2176,6 +2176,11 @@ export class Home extends DurableObject<Env> {
     return turn;
   }
 
+  /** Resolves once every receipt frame this connection has sent so far is handled, so a pipelined run starts only after a Stop sent behind it. */
+  private async receiptsHandled(conn: string): Promise<void> {
+    for (let tail = this.receiptOrder.get(conn); tail; tail = this.receiptOrder.get(conn)) await tail;
+  }
+
   private async handleMessage(ws: WebSocket, message: Inbound): Promise<void> {
     if (message.type !== "result" && message.type !== "asking" && message.type !== "stop" && !(await this.admitted(ws))) return;
     if (this.localPair(ws) && attached(ws).requestReceipts !== true && !["hello", "stop", "request.stop", "request"].includes(message.type)) return;
@@ -2393,11 +2398,12 @@ export class Home extends DurableObject<Env> {
         }
         let id = message.id;
         let work: ReceiptWork | undefined;
+        const pipelined = negotiated && message.reserve === true && attachment.receiptsPipeline === true;
         if (negotiated) {
           const source = await this.receiptAdmission(ws);
           if (!source || !this.receiptSocket(ws)) break;
           const request = message.id.toLowerCase();
-          if (message.reserve === true && attachment.receiptsPipeline) this.requestReceipts.reserve(source.install, source.generation, request);
+          if (pipelined) this.requestReceipts.reserve(source.install, source.generation, request);
           const run = this.requestReceipts.submit(source.install, source.generation, request);
           if (!run) {
             const status = this.requestReceipts.status(source.install, source.generation, request, (run) => this.receiptLive(run));
@@ -2429,7 +2435,8 @@ export class Home extends DurableObject<Env> {
         const apps = Array.isArray(message.apps) ? message.apps.filter((app): app is string => typeof app === "string") : [];
         const desktopOpen = !this.wiped && attachment.kind === "mac" && attachment.node && typeof message.text === "string"
           ? this.admitOpen(attachment.node, id, message.text, apps) : undefined;
-        this.ctx.waitUntil(this.answer(ws, id, message.text, apps, message.via, message.looking_at, aside, trustedSpeech(message), devicePlace, undefined, work, message.final === true, undefined, undefined, undefined, desktopOpen).then((outcome) => {
+        const start = pipelined && attachment.conn ? this.receiptsHandled(attachment.conn) : Promise.resolve();
+        this.ctx.waitUntil(start.then(() => this.answer(ws, id, message.text, apps, message.via, message.looking_at, aside, trustedSpeech(message), devicePlace, undefined, work, message.final === true, undefined, undefined, undefined, desktopOpen)).then((outcome) => {
           if (!answering || !outcome || outcome.state === "error" || outcome.deleted) return;
           const before = JSON.stringify(this.quick.items());
           this.quick.record(message.text, outcome.state === "confirm");

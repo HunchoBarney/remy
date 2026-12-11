@@ -112,6 +112,8 @@ final class BrainLink {
     private var reviewable: [(id: String, run: String)] = []
     /// How long a request the socket dropped under waits for the next connection to say what became of it.
     var reconcileFor: Duration = .seconds(60)
+    /// How long after he said it a pipelined request may still go out again on a new connection; well inside the brain's 24-hour dedupe.
+    var pipelineResendWindow: Duration = .seconds(600)
     typealias ReceiptTimeout = @MainActor @Sendable () -> Void
     typealias ReceiptTimer = @MainActor @Sendable (Duration, @escaping ReceiptTimeout) -> Void
     private let scheduleReceiptTimer: ReceiptTimer
@@ -386,7 +388,8 @@ final class BrainLink {
                 close(id, Self.disconnectedMessage)
                 continue
             }
-            if pipelined, receipt.pipelined, receipt.run == nil, !receipt.stopping, let frame = receipt.frame {
+            if pipelined, receipt.pipelined, receipt.run == nil, !receipt.stopping, let frame = receipt.frame,
+               let said = sentAt[id], ContinuousClock.now - said < pipelineResendWindow {
                 receipt.lost = false
                 receiptOf[id] = receipt
                 send(frame)

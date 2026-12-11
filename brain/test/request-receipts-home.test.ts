@@ -998,3 +998,29 @@ test("KAR-512: a Stop sent right behind a pipelined request stops its run before
   assert.equal(ws.last("call"), undefined);
   assert.deepEqual(sql.exec("SELECT dispatched, outcome, stop_requested FROM request_receipts WHERE id = ?", request).toArray().map((row) => ({ ...row })), [{ dispatched: 0, outcome: "stopped", stop_requested: 1 }]);
 });
+
+test("KAR-512: a pipelined run starts only after a Stop behind it clears its slow admission", async (t) => {
+  const { connect, frame, drain, hooks, models, sql } = fixture(t);
+  const ws = await connect("pipelined-mac", { kind: "mac", capabilities: [PIPELINE] });
+  const request = crypto.randomUUID();
+  const key = hooks.key;
+  const admitting = Promise.withResolvers<void>();
+  let keys = 0;
+  hooks.key = async (hash) => {
+    if (keys++ > 0) await admitting.promise;
+    return key(hash);
+  };
+  const sent = frame(ws, "request", { id: request, text: "open Notes", via: "voice", reserve: true });
+  const stopped = frame(ws, "request.stop", { request });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(ws.sent.filter((f) => f.type === "request.receipt").map((f) => f.state), ["accepted"]);
+  assert.equal(models(), 0);
+  admitting.resolve();
+  await Promise.all([sent, stopped]);
+  await drain();
+  const receipts = ws.sent.filter((f) => f.type === "request.receipt" && f.request === request);
+  assert.deepEqual(receipts.map((f) => [f.state, f.outcome]), [["accepted", undefined], ["completed", "stopped"]]);
+  assert.equal(models(), 0);
+  assert.equal(ws.last("call"), undefined);
+  assert.deepEqual(sql.exec("SELECT dispatched, outcome FROM request_receipts WHERE id = ?", request).toArray().map((row) => ({ ...row })), [{ dispatched: 0, outcome: "stopped" }]);
+});

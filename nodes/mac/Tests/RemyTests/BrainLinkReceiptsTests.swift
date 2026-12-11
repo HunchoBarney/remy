@@ -468,6 +468,18 @@ struct BrainLinkReceiptsTests {
         #expect(wire.types == ["request"])
     }
 
+    @Test func aPipelinedRequestPastTheResendWindowOnlyAsksAfterAReconnect() throws {
+        let (link, wire) = pipelinedLink()
+        link.pipelineResendWindow = .zero
+        ask(link, "a", "send the report", voice: true)
+        let request = try #require(wire.last("request")?["id"] as? String)
+        link.disconnect(message: "lost", reconnecting: true)
+        wire.frames.removeAll()
+        features(link, Self.pipelining)
+        #expect(wire.types == ["request.status"])
+        #expect(wire.last("request.status")?["request"] as? String == request)
+    }
+
     @Test func afterAReconnectAnAcceptedPipelinedRequestOrOneWithoutTheEchoOnlyAsks() throws {
         let (link, wire) = pipelinedLink()
         ask(link, "a", "send the report", voice: true)
