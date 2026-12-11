@@ -431,7 +431,7 @@ final class NodeTools {
     /// KAR-455: a press that deletes is bound to the one item it acts on, read fresh at the press, and the question names
     /// it. His yes covers that item only (its name and its place or address): a replay that reads another item asks
     /// again. No single item, an item other than the one he named, or a delete inside a batch stops before dispatch.
-    private func deleteCheck(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?,
+    func deleteCheck(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?,
                              pressed: AXUIElement?, batched: Bool) -> NodeResult? {
         let control = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let that = control.isEmpty ? "that" : "\u{201C}\(control)\u{201D}"

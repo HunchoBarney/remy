@@ -204,6 +204,24 @@ struct DestructiveTargetTests {
         #expect(!DestructiveTarget.singleObject(URL(string: "https://drive.google.com/drive/my-drive")!))
     }
 
+    /// F4: cua-driver presses or focuses a token's stored element, which can be another row once the list moved, so a
+    /// delete by token is only pressed by Remy on the control at the token's place now, and a key or double-click by token stops.
+    @MainActor @Test func aDeleteByElementTokenStopsUnlessTheControlAtItsPlaceIsStillTheOneRead() {
+        let tools = NodeTools(consent: LocalConsent())
+        let frame: JSONValue = .object(["x": .number(40), "y": .number(120), "w": .number(60), "h": .number(20)])
+        tools.remember(.object(["snapshot_id": .string("d9"), "elements": .array([
+            .object(["element_token": .string("d9:1"), "title": .string("Delete"), "frame": frame]),
+        ])]), pid: 999_994, window: 44)
+        let check = { (tool: String, args: [String: JSONValue]) in
+            tools.deleteCheck(tool, args.merging(["element_token": .string("d9:1"), "window_id": .number(44)]) { $1 }, label: "Delete",
+                              pid: 999_994, approval: nil, pressed: nil, batched: false)?.error ?? ""
+        }
+        #expect(check("hotkey", ["keys": .array([.string("cmd"), .string("delete")])]).contains("element token"))
+        #expect(check("press_key", ["key": .string("return")]).contains("element token"))
+        #expect(check("double_click", [:]).contains("double-click"))
+        #expect(check("click", [:]).contains("isn't the control the last read showed there"), "no app answers at its place: nothing is pressed")
+    }
+
     @Test func whatHeSaidEitherPointsOrMustNameTheItem() {
         #expect(DestructiveTarget.pointsOnly("Hey Remy, delete this email"))
         #expect(DestructiveTarget.pointsOnly(nil))
