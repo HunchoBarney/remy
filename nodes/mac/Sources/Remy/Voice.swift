@@ -123,7 +123,15 @@ final class Voice {
     private var earlyLive = EarlyLive()
     /// Wake checks in a row that heard no words at all.
     private var deafChecks = 0
-    private var recoveredAt: TimeInterval = 0
+    /// The soonest the watchdog may restart the microphone or wake engine again.
+    private var nextRecovery: TimeInterval = 0
+    /// Restarts in a row that failed; each waits twice as long, up to `recoverEvery`.
+    private var failedRestarts = 0
+    /// The wake engine couldn't load; the watchdog loads a new one.
+    private var wakeFailed = false
+    /// An error is showing that a successful restart clears.
+    private var faulted = false
+    private static let recoverEvery: TimeInterval = 30
     /// The current speech turn and pending delegations, written as `turn` rows.
     private var turns = TurnLog()
     /// Apple's transcriber has its permission and model on this Mac.
@@ -138,6 +146,9 @@ final class Voice {
     func arm(allowSpeechAuthorization: Bool = false) throws {
         guard !armed else { return }
         health.withLock { $0 = MicHealth(now: ProcessInfo.processInfo.systemUptime) }
+        failedRestarts = 0
+        wakeFailed = false
+        faulted = false
         hearInput()
         do {
             try microphone.start()
@@ -165,8 +176,10 @@ final class Voice {
                 let now = ProcessInfo.processInfo.systemUptime
                 if let problem = self.health.withLock({ $0.problem(at: now) }) {
                     self.recoverMicrophone(problem.rawValue, silence: problem == .digitalSilence)
-                } else if now - self.wakeWord.spottedAt > Self.wakeStalledFor {
-                    self.recoverMicrophone("wake_stalled", newEngine: true)
+                } else if self.wakeFailed || now - self.wakeWord.spottedAt > Self.wakeStalledFor {
+                    self.recoverMicrophone(self.wakeFailed ? "wake_failed" : "wake_stalled", newEngine: true)
+                } else if self.faulted {
+                    self.recoverMicrophone("restart_failed")
                 }
             }
         }
@@ -291,8 +304,8 @@ final class Voice {
         let revision = wakeRevision
         try wakeWord.start(name: Self.name, onFailure: { [weak self] reason in
             guard let self, self.armLifetime.accepts(generation), self.wakeRevision == revision else { return }
-            self.disarm()
-            self.onState?(.error(reason))
+            self.wakeFailed = true
+            self.restartFailed(reason)
         }) { [weak self] event in
             guard let self, self.armLifetime.accepts(generation), self.wakeRevision == revision else { return }
             switch event {
@@ -671,9 +684,10 @@ final class Voice {
     }
 
     /// Starting the billed session at the checker's early hit instead of its
-    /// confirm, about 0.7 s sooner (KAR-396). Off unless `voice.earlyLive` is
-    /// set on this Mac; an unconfirmed early session closes within 2 s, and
-    /// at most 20 start early in an hour. A Mac set to hear exact commands
+    /// confirm, about 0.7 s sooner (KAR-396). On unless `voice.earlyLive` is
+    /// set to false on this Mac (approved by the owner, Nov 30; KAR-505); an
+    /// unconfirmed early session closes within 2 s, and at most 20 start
+    /// early in an hour. A Mac set to hear exact commands
     /// itself (voice.onMac) never starts early, even before its speech model
     /// is ready: its wake waits to see whether the request needs Live at all.
     struct EarlyLive {
@@ -683,7 +697,7 @@ final class Voice {
         private(set) var starts: [TimeInterval] = []
 
         mutating func allow(at now: TimeInterval, _ defaults: UserDefaults = .standard) -> Bool {
-            guard defaults.bool(forKey: Self.key), !defaults.bool(forKey: StreamingMacTranscript.flag) else { return false }
+            guard defaults.object(forKey: Self.key) as? Bool ?? true, !defaults.bool(forKey: StreamingMacTranscript.flag) else { return false }
             starts.removeAll { now - $0 >= 3600 }
             guard starts.count < Self.perHour else { return false }
             starts.append(now)
@@ -693,13 +707,16 @@ final class Voice {
 
     /// The microphone stopped delivering audio, delivers only exact zeros,
     /// or delivers audio the wake check hears no words in twice in a row, or
-    /// the wake engine stopped looking at it: start it over, at most every
-    /// 30 s. Zeros from a Bluetooth or other non-built-in mic move Standby
-    /// to the built-in mic until the input changes (KAR-395).
+    /// the wake engine stopped looking at it or couldn't load: start it over,
+    /// at most every 30 s. Zeros from a Bluetooth or other non-built-in mic
+    /// move Standby to the built-in mic until the input changes (KAR-395).
+    /// Only a stuck or failed wake engine is replaced; otherwise the same
+    /// recognizers keep listening across the microphone's restart, so a
+    /// "Hey Remy" begun before it still completes after it (KAR-505).
     private func recoverMicrophone(_ reason: String, silence: Bool = false, newEngine: Bool = false) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard armed, session == nil, onMac == nil, now - recoveredAt > 30 else { return }
-        recoveredAt = now
+        guard armed, session == nil, onMac == nil, now >= nextRecovery else { return }
+        nextRecovery = now + Self.recoverEvery
         deafChecks = 0
         let fallback = silence && microphone.fallBackToBuiltIn()
         Self.log.notice("mic_recover reason=\(reason, privacy: .public) fallback=\(fallback, privacy: .public)")
@@ -711,20 +728,36 @@ final class Voice {
         if newEngine {
             wakeWord.stop()
             wakeWord = VoskWakeWordDetector()
+            wakeFailed = false
             hearInput()
         }
         do {
             try microphone.start()
-            try listenForWake()
+            if !wakeWord.isListening { try listenForWake() }
         } catch {
-            microphoneFailed(error)
+            return microphoneFailed(error)
+        }
+        Self.log.notice("mic_recovered seconds=\(self.since(now), privacy: .public)")
+        failedRestarts = 0
+        if faulted {
+            faulted = false
+            onState?(.idle)
         }
     }
 
+    /// Listen stays on: the watchdog tries again after 2, 4, 8 and 16 s,
+    /// then every 30 s, and the error clears once a restart works.
     private func microphoneFailed(_ error: Error) {
         Self.log.error("microphone_restart_failed \(error.localizedDescription, privacy: .private)")
-        disarm()
-        onState?(.error("The microphone stopped. Try Talk to Remy again."))
+        restartFailed("The microphone stopped. Remy is starting it again.")
+    }
+
+    private func restartFailed(_ message: String) {
+        failedRestarts += 1
+        nextRecovery = ProcessInfo.processInfo.systemUptime + min(Self.recoverEvery, 2 * pow(2, Double(failedRestarts - 1)))
+        RequestLog.shared.write("voice_restart_failed", ["attempt": failedRestarts])
+        faulted = true
+        onState?(.error(message))
     }
 
     /// Whole words only, so "not talking to your sister" isn't a dismissal.

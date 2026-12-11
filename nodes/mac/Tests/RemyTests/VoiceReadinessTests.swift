@@ -18,18 +18,22 @@ struct VoiceReadinessTests {
         #expect(!voice.listenNow())
     }
 
-    @Test func earlyLiveStaysOffUnlessSetAndStartsAtMostTwentyAnHour() {
+    @Test func earlyLiveIsOnUnlessTurnedOffAndStartsAtMostTwentyAnHour() {
         let defaults = UserDefaults(suiteName: "remy.earlyLive.\(UUID().uuidString)")!
         var early = Voice.EarlyLive()
-        let off = early.allow(at: 0, defaults)
-        #expect(!off)
-        defaults.set(true, forKey: Voice.EarlyLive.key)
         let hour = (0..<Voice.EarlyLive.perHour).map { early.allow(at: Double($0) * 60, defaults) }
-        #expect(hour.allSatisfy { $0 })
+        #expect(hour.allSatisfy { $0 }, "early start is on with nothing set")
         let capped = early.allow(at: 1_200, defaults)
         #expect(!capped)
         let nextHour = early.allow(at: 3_600, defaults)
         #expect(nextHour)
+        #expect(Voice.EarlyLive.unconfirmedFor <= 2)
+
+        defaults.set(false, forKey: Voice.EarlyLive.key)
+        var off = Voice.EarlyLive()
+        let started = off.allow(at: 0, defaults)
+        #expect(!started)
+        #expect(off.starts.isEmpty)
     }
 
     @Test func earlyLiveNeverStartsOnAMacSetToHearCommandsItself() {
