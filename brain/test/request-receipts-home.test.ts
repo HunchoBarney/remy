@@ -804,3 +804,23 @@ test("KAR-475: the local Mac receipt pair admits only its own install, home and 
   assert.equal(late.last("ready"), undefined);
   assert.equal(late.last("features"), undefined);
 });
+
+test("KAR-475: the local Mac receipt pair refuses a plain request sent before its hello", async (t) => {
+  const { frame, hooks, access, env, drain, models } = fixture(t);
+  const account = "acct_0123456789abcdef0123";
+  hooks.bound = account;
+  env.ENVIRONMENT = "local";
+  env.LOCAL_MAC_RECEIPT_PAIR = `${await sha256("paired-mac")}:${account}`;
+  let answered = 0;
+  access().answer = async () => { answered++; };
+  const response = await access().fetch(new Request("https://home.test", { headers: {
+    Upgrade: "websocket", "x-remy-billing": "paired-mac", "x-remy-home": account, "x-remy-device-keyed": "1", "x-remy-device-registered-key": KEY,
+  } })) as Response;
+  assert.equal(response.status, 101);
+  const early = access().ctx.getWebSockets().at(-1);
+  await frame(early, "request", { id: "plain-1", text: "open Notes" });
+  await drain();
+  assert.equal(answered, 0);
+  assert.match(early.last("reply")!.text, /wasn't sent/);
+  assert.equal(models(), 0);
+});

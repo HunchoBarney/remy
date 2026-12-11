@@ -1523,7 +1523,8 @@ export class Home extends DurableObject<Env> {
     const node = install ? await sha256(install) : undefined;
     if (node && await this.ctx.storage.get(`retiredNode:${node}`)) return new Response("Install moved\n", { status: 403 });
     const home = request.headers.get(HOME);
-    if (node && localMacReceiptHome(this.env, node)) {
+    const scoped = node !== undefined && localMacReceiptHome(this.env, node) !== undefined;
+    if (scoped) {
       const key = home ? await this.directory().localMacReceiptKey(node, home).catch(() => null) : null;
       if (!key || request.headers.get(KEYED) !== "1" || request.headers.get(REGISTERED_KEY) !== key) {
         return new Response("device_proof_invalid", { status: 401 });
@@ -1539,7 +1540,7 @@ export class Home extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server);
     const place = request.headers.get(PLACE);
     const ipPlace = place ? checkedPlace(JSON.parse(decodeURIComponent(place)), "ip") : undefined;
-    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now(), receiptGeneration, keyed: request.headers.get(KEYED) === "1", registeredKey: request.headers.get(REGISTERED_KEY) ?? undefined, proven: request.headers.get(PROVEN) ?? undefined, ...(ipPlace ? { ipPlace } : {}) } satisfies Partial<Attachment>);
+    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now(), receiptGeneration, keyed: request.headers.get(KEYED) === "1", registeredKey: request.headers.get(REGISTERED_KEY) ?? undefined, proven: request.headers.get(PROVEN) ?? undefined, ...(scoped ? { receiptsRequired: true } : {}), ...(ipPlace ? { ipPlace } : {}) } satisfies Partial<Attachment>);
     if (home) await this.ctx.storage.put("homeName", home);
     if (home === OWNER) await this.ctx.storage.delete("nodeTokenHash");
     if (await this.ctx.storage.get("placeMac")) await this.ctx.storage.delete("placeMac");
