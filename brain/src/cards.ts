@@ -14,32 +14,14 @@ export interface CardFact { label: string; value: string; quote?: string; url?: 
  */
 export interface CardEvent { title: string; start: number; end: number; all_day?: boolean; place?: string; notes?: string }
 export interface CardTask { title: string; due?: number; due_all_day?: boolean; notes?: string; exact?: { title?: string; notes?: string } }
-const UNIT = String.raw`(?:suite|ste|unit|apt|apartment|floor|fl|room|rm|building|bldg)\.?\s+[A-Za-z]?\d{1,4}[A-Za-z]?`;
-const UNIT_PART = new RegExp(`^${UNIT}$`, "i");
-const cased = (words: string[]) => words.flatMap((word) => [word, word.toUpperCase()]).join("|");
-const SUFFIX = cased(["St", "Street", "Ave", "Avenue", "Rd", "Road", "Blvd", "Boulevard", "Dr", "Drive", "Ln", "Lane", "Way", "Pl", "Place", "Ct", "Court", "Pkwy", "Parkway",
-  "Hwy", "Highway", "Ter", "Terrace", "Cir", "Circle", "Sq", "Square", "Trl", "Trail", "Mews", "Close", "Crescent", "Cres", "Plaza", "Loop", "Pike"]);
-const UNIT_WORD = cased(["Suite", "Ste", "Unit", "Apt", "Apartment", "Floor", "Fl", "Room", "Rm", "Building", "Bldg"]);
-/** Words that join a sentence, not a street name, in any casing: "4521 OPENS THE CLOSE" is an instruction, not an address. */
-const FUNCTION_WORD = /^(?:the|a|an|at|to|then|in|on|by|for|via|with|from|and|or|of|under|behind|inside|near|into|onto|is|are)$/i;
-/** A street address as one comma part: a number, up to four capitalised name words, a street suffix, and an optional unit. */
-const STREET = new RegExp(String.raw`^\d{1,6}[A-Za-z]?(?:-\d{1,4})?\s+(?:(?:\p{Lu}[\p{L}.'-]*|\d{1,3}(?:st|nd|rd|th))\s+){1,4}(?:${SUFFIX})\.?(?:\s+[NSEW]{1,2})?(?:\s+(?:${UNIT_WORD})\.?\s+[A-Za-z]?\d{1,4}[A-Za-z]?)?$`, "u");
 /**
- * The street address in a place from an email, as a calendar that may be shared can show it: the street (a number, a capitalised
- * name and a street suffix) and a unit beside it, or a known airport by its code. A venue name, city or other words stay on the card, and a place
- * with entry or access words, codes, meeting links, phones or amounts writes nothing.
+ * A place from an email as a calendar that may be shared can show it: only a known airport, named from the catalog by its code.
+ * Mail text is never written as a location, since no reading of it can tell an address from an instruction, code or fee; the
+ * full place stays on the card.
  */
 export function shownPlace(place: string | undefined): string | undefined {
-  const line = place?.trim();
-  if (!line || line.length > 100) return;
-  if (/\b(?:code|pin|password|passcode|buzz(?:er)?|gate|door|entry|enter|entrance|access|key|keypad|lock ?box|intercom|ring|call|text|phone|tel|ext)\b|[#*]\s*\d|\(\d{3}\)/i.test(line)) return;
-  if (!/^[\p{L}0-9 .,'&()\/-]+$/u.test(line) || !shownName(line.replace(/[0-9]/g, ""), 100)) return;
-  const parts = line.split(",").map((part) => part.trim().replace(/\.$/, ""));
-  const at = parts.findIndex((part) => STREET.test(part) && !part.split(/\s+/).slice(1, -1).some((word) => FUNCTION_WORD.test(word)));
-  const airport = /\(([A-Z]{3})\)/.exec(line)?.[1];
-  if (at < 0) return airport && AIRPORTS[airport] ? `${AIRPORTS[airport][1]} (${airport})` : undefined;
-  const unit = (part: string | undefined) => part !== undefined && UNIT_PART.test(part);
-  return [...(unit(parts[at - 1]) ? [parts[at - 1]] : []), parts[at], ...(unit(parts[at + 1]) ? [parts[at + 1]] : [])].join(", ");
+  const code = place && /\(([A-Z]{3})\)/.exec(place)?.[1];
+  return code && AIRPORTS[code] ? `${AIRPORTS[code][1]} (${code})` : undefined;
 }
 
 /**
