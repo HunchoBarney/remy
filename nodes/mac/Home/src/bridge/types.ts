@@ -43,11 +43,12 @@ export type FeedKind = "reply" | "mention" | "review" | "assigned" | "due" | "in
 export interface FeedItem { id: string; app: string; kind: FeedKind; from?: Person & { id?: string }; title: string; snippet?: string; at: number; due_at?: number; url?: string; why?: string; draft?: string; reply_expected?: boolean | null; maybe_sent?: boolean; sent_at?: number; rank?: number; chip?: string; bundle?: boolean; thread?: Message[]; files?: FileRef[]; history?: Related[] }
 export interface Place { city: string; region?: string; country: string; lat: number; lon: number; tz?: string; source?: "mac" | "ip" | "set" }
 export interface Fact { id: string; kind: FactKind; text: string; at: number; source: "saved" | "learned" }
-export interface Confirm { id: string; prompt: string; app?: string; kind: ConfirmKind; expires_at: number }
+/** breakdown: a bulk change's biggest groups with their counts, such as a Gmail cleanup's senders. */
+export interface Confirm { id: string; prompt: string; app?: string; kind: ConfirmKind; expires_at: number; breakdown?: { label: string; count: number }[] }
 /** label is the word voice uses for a run ("stop the desk one"); slot (0–7) is its cursor colour on the Mac, an index into agentColors. */
 export interface Run { id: string; title: string; label?: string; slot?: number; app: string; device: string; device_id?: string; step?: string; state: RunState; progress?: number; started_at?: number; stuck?: string; frame?: string; stage?: { n: number; of: number }; changes?: { app: string; text: string; activity?: string }[]; undoRetryable?: boolean }
 export interface AgendaItem { id: string; at: number; end?: number; title: string; kind: "event" | "reminder"; calendar?: string; place?: string; link?: string }
-export interface ActivityItem { id: string; at: number; app: string; text: string; undoable: boolean; undone?: boolean; afterYes?: boolean; proof?: { label: string; url: string }; verified?: boolean }
+export interface ActivityItem { id: string; at: number; app: string; text: string; undoable: boolean; run?: string; undone?: boolean; afterYes?: boolean; proof?: { label: string; url: string }; verified?: boolean }
 export type SuggestionKind = "nudge" | "follow_up" | "offer" | "brief"
 export type MailActionKind = "calendar" | "rsvp" | "reminder" | "tracking" | "availability" | "draft_reply" | "check_in_reminder" | "travel_profile"
 export interface Suggestion { id: string; kind: SuggestionKind; title: string; detail?: string; detail_sources?: Source[]; why?: string; at: number; expires_at?: number; offer?: { label: string; request: string }; mail_actions?: { kind: MailActionKind; label: string }[]; mail_checklist?: string[]; mail_facts?: { text: string; sources: Pick<Source, "url">[] }[]; items?: { app: string; title: string; why: string; url?: string; due_at?: number }[]; rule?: { id: string; label: string }; source?: Message[]; files?: FileRef[]; draft?: Draft; related?: Related[]; event?: string; place?: { name: string; lat: number; lon: number }; catchup?: true; card?: TypedCard }
@@ -212,7 +213,7 @@ export type BrainOut =
   | { type: "task.errand"; id: string; task: TaskRef }
   | { type: "task.help"; id: string; task: TaskRef; step?: boolean }
   | { type: "suggestion.feedback"; id: string; suggestion: string; less: "kind" | "rule" | null }
-  | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true }
+  | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true; activity?: string }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
   | { type: "weather.get"; id: string }
   | { type: "scan.status"; id: string }

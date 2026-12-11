@@ -72,10 +72,12 @@ final class MessagesSendGrant: @unchecked Sendable {
     }
 }
 
-/// The time a readback is judged by: how long since it began, and a sleep. Tests swap in time they move themselves.
+/// The time a readback is judged by: how long since it began, a sleep, and the date its rows must fall around. Tests swap
+/// in time they move themselves.
 struct ReadbackClock: Sendable {
     let now: @Sendable () -> Duration
     let sleep: @Sendable (Duration) async throws -> Void
+    var date: @Sendable () -> Date = { Date() }
 
     static var continuous: ReadbackClock {
         let origin = ContinuousClock.now
@@ -98,7 +100,7 @@ struct MessagesDelivery {
                  clock: ReadbackClock = .continuous, isCurrent: @Sendable () -> Bool,
                  send: @Sendable () async -> Bool) async -> MessagesOutcome {
         let mark: MessagesReadback.Mark
-        let from = Self.stamp(Date()) - 1_000_000_000
+        let from = Self.stamp(clock.date()) - 1_000_000_000
         let through = from + Self.nanoseconds(window + settle) + 3_000_000_000
         do {
             mark = try reader.watermark(route)

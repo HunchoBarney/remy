@@ -222,7 +222,7 @@ export function ScanStatus() {
 export function Proactive({ limit = 3, cards, onChat }: { limit?: number; cards?: boolean; onChat: () => void }) {
   const { suggestions, proactive } = useRemyState()
   const [all, setAll] = useState(false)
-  const sourced = suggestions.filter((s) => s.mail_actions !== undefined || s.kind === "brief" || originOf(s))
+  const sourced = suggestions.filter((s) => s.mail_actions !== undefined || s.kind === "brief" || s.rule?.id === "gmail.cleanup" || originOf(s))
   if ((proactive && !proactive.on) || !sourced.length) return null
   const shown = all ? sourced : sourced.slice(0, limit)
   return (
