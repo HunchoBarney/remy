@@ -50,7 +50,7 @@ function TaskRow({ t, source, onToggle }: { t: Task; source: string; onToggle: (
 /** The next three to-dos with a due date, overdue first, whether or not any is due today. One checked off here stays, struck through, so it can be unchecked. */
 function ToDo({ go }: { go: (view: View) => void }) {
   const client = useClient()
-  const { tasks } = useRemyState()
+  const { tasks, connection } = useRemyState()
   const [checked, setChecked] = useState<string[]>([])
   const lists = new Map((tasks?.lists ?? []).map((l) => [l.id, l]))
   const { rows, shown, open } = nextToDos(tasks?.tasks ?? [], checked)
@@ -61,6 +61,7 @@ function ToDo({ go }: { go: (view: View) => void }) {
   const later = open - shown
   const more = <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => go("tasks")}>{later > 0 ? <><span className="tabular">{later}</span> more</> : "Tasks"} <ArrowRight /></Button>
   const wrap = "-mx-3 mt-3 max-h-[38%] min-h-0 overflow-y-auto border-t pt-3"
+  if (!tasks && connection === "offline") return <div className={wrap}><Section title="To do" action={more}><p className="px-3 py-1 text-small text-muted-foreground">Your to-dos show here once Remy reconnects.</p></Section></div>
   if (!tasks) return <div className={wrap}><Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>
   return (
     <div className={wrap}>
