@@ -7,7 +7,7 @@ import { FormReadGrant } from "./form-read-grant.ts";
 import { stopInputTap } from "./stop-input-tap.ts";
 import { runInNewContext } from "node:vm";
 import { setImmediate } from "node:timers/promises";
-import { fixtureBefore, fixtureIntended, readFormHold, scoreCapturedForm, type Capture, type FormRead } from "./signed-form-evidence.ts";
+import { fixtureBefore, fixtureIntended, readFormHold, scoreCapturedForm, siblingReceipt, type Capture, type FormRead } from "./signed-form-evidence.ts";
 import { scratchPage } from "./signed-form-page.ts";
 
 const original = { kind: "browser", tab: "tab-1" } as const;
@@ -324,4 +324,13 @@ test("a forced tap stop reports only after the child closes, and never as stoppe
   const result = await stopInputTap(tap, () => true, 10, 500);
   assert.equal(closed, true, "resolved before the child closed");
   assert.equal(result, "ended-unverified");
+});
+
+
+test("a clean sibling receipt is never labelled as unchanged through the end", () => {
+  assert.equal(siblingReceipt(undefined, 100), "unobserved");
+  assert.equal(siblingReceipt({ at: 4100, dirty: true }, 100), "changed");
+  const late = siblingReceipt({ at: 4100, dirty: false }, 100);
+  assert.equal(late, "clean-at-sample-received-ms-4000-unknown-to-end");
+  assert.doesNotMatch(late, /through|unchanged/);
 });

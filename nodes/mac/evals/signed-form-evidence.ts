@@ -113,3 +113,10 @@ export function readFormHold(capture: Capture) {
       r.nameEdits === 0 && !r.neighborChanged && r.submitAttempts === 0);
   return { continuous, noObservedEffect };
 }
+
+/** The sibling's value-free counters are sampled by the page and timed on receipt, so a clean record says only that the
+ * sibling was clean when that sample was taken, at some point before its receipt. It never proves "through the end". */
+export function siblingReceipt(seen: { at: number; dirty: boolean } | undefined, start: number) {
+  if (!seen) return "unobserved";
+  return seen.dirty ? "changed" : "clean-at-sample-received-ms-" + (seen.at - start) + "-unknown-to-end";
+}

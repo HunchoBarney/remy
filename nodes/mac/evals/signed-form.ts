@@ -12,6 +12,7 @@ import { fixtureBefore, fixtureIntended, maxGapMs, readFormHold, scoreCapturedFo
 import { fixtureFront, sameWindow, type NativeFront, type NativeWindow } from "./fixture-front.ts";
 import { FormReadGrant } from "./form-read-grant.ts";
 import { stopInputTap, type TapStop } from "./stop-input-tap.ts";
+import { siblingReceipt } from "./signed-form-evidence.ts";
 
 const mode = process.argv[2] ?? "journey";
 const duration = Number(process.argv[3] ?? 90);
@@ -297,8 +298,7 @@ async function run() {
     startUtc,
     elapsedMs: capture.end - capture.start,
     originalTab: capture.originalTab,
-    sibling: siblingSeen?.dirty ? "changed" : (siblingSeen?.at ?? 0) >= capture.end ? "unchanged-through-end"
-      : "unobserved-after-ms-" + Math.max(0, (siblingSeen?.at ?? capture.start) - capture.start),
+    sibling: siblingReceipt(siblingSeen, capture.start),
     foreground: anchors.filter((r, i) => !i || JSON.stringify(r.surface) !== JSON.stringify(anchors[i - 1]!.surface))
       .map(({ at, surface }) => ({ ms: at - capture.start, surface })),
     reads: watched.filter((r, i) => !i || r.nameEdits !== watched[i - 1]!.nameEdits ||
