@@ -198,7 +198,7 @@ export function DayTimeline() {
                       +{block.events.length}
                     </button>
                   </PopoverTrigger>
-                  <PopoverContent align="start" side="right" aria-label="More meetings" className="w-64 gap-0 p-1.5 motion-reduce:animate-none">
+                  <PopoverContent align="start" side="right" aria-label="More meetings" className="max-h-(--radix-popover-content-available-height) w-64 gap-0 overflow-y-auto p-1.5 motion-reduce:animate-none">
                     {block.events.map((e) => (
                       <PressRow key={e.id} label={`${e.title} at ${timeOf(e.start)}`} onPress={() => { setMore(null); openDetail({ kind: "event", id: e.id }) }} className="items-center gap-2 px-2 py-1.5">
                         <span className="size-2 shrink-0 rounded-full" style={{ background: colors.get(e.calendar) ?? "#507EEC" }} />

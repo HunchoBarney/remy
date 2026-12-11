@@ -81,5 +81,7 @@ describe("Columns for overlapping meetings (KAR-502)", () => {
     const list = document.querySelector<HTMLElement>('[aria-label="More meetings"]')!
     expect([...list.querySelectorAll("[role=button]")].map((r) => r.getAttribute("aria-label"))).toEqual(["Meeting c at 10:00 AM", "Meeting d at 10:00 AM", "Meeting e at 10:00 AM"])
     expect(list.className).toContain("motion-reduce:animate-none")
+    expect(list.className).toContain("max-h-(--radix-popover-content-available-height)")
+    expect(list.className).toContain("overflow-y-auto")
   })
 })
