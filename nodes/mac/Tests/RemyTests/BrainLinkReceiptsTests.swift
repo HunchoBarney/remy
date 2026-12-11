@@ -52,10 +52,11 @@ struct BrainLinkReceiptsTests {
         link.handle(.object(["type": .string("features"), "types": .array(types)]))
     }
 
-    func ask(_ link: BrainLink, _ id: String, _ text: String, typed: Bool = false) {
+    func ask(_ link: BrainLink, _ id: String, _ text: String, typed: Bool = false, voice: Bool = false) {
         link.recordRequest(id)
         var message: [String: Any] = ["type": "request", "id": id, "text": text]
         if typed { message["receipt"] = true }
+        if voice { message["via"] = "voice" }
         link.submit(id, message)
     }
 
@@ -81,7 +82,8 @@ struct BrainLinkReceiptsTests {
 
     @Test func theOrdinaryHelloIsUnchangedAndOnlyTheRequiredProfileOffersItsCapability() {
         let ordinary = [BrainLink.receiptsCapability, BrainLink.windowLayoutCapability, BrainLink.mailActionsCapability,
-                        BrainLink.consentTiersCapability, BrainLink.remyViewsCapability, BrainLink.typingVerifyCapability, BrainLink.scanProgressCapability]
+                        BrainLink.consentTiersCapability, BrainLink.remyViewsCapability, BrainLink.typingVerifyCapability, BrainLink.scanProgressCapability,
+                        BrainLink.pipelineCapability]
         #expect(BrainLink.capabilities(requiresReceipts: false) == ordinary)
         #expect(BrainLink.capabilities(requiresReceipts: true) == ordinary + [BrainLink.requiredReceiptsCapability])
         #expect(!Services.requiresReceipts)
@@ -391,5 +393,133 @@ struct BrainLinkReceiptsTests {
         #expect(wire.replies.isEmpty)
         link.handle(.object(["type": .string("reply"), "id": .string("rr_1"), "text": .string("Sent."), "state": .string("done")]))
         #expect(wire.replies.map(\.id) == ["a"])
+    }
+
+    static let pipelining = [BrainLink.receiptsCapability, BrainLink.pipelineCapability]
+
+    func pipelinedLink(timer: Timer? = nil) -> (BrainLink, Wire) {
+        let (link, wire) = link(receipts: true, connect: false, timer: timer)
+        features(link, Self.pipelining)
+        return (link, wire)
+    }
+
+    @Test func aSpokenRequestReservesAndGoesOutInOneFrameOnlyWhereTheBrainEchoedPipelining() throws {
+        let (link, wire) = pipelinedLink()
+        ask(link, "a", "open Notes", voice: true)
+        #expect(wire.types == ["request"])
+        let frame = try #require(wire.last("request"))
+        let request = try #require(frame["id"] as? String)
+        #expect(UUID(uuidString: request) != nil)
+        #expect(frame["reserve"] as? Bool == true)
+        #expect(frame["text"] as? String == "open Notes")
+        link.handle(receipt(request, "reserved"))
+        #expect(wire.types == ["request"])
+        link.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        link.handle(.object(["type": .string("reply"), "id": .string("rr_1"), "text": .string("Opened Notes."), "state": .string("done")]))
+        #expect(wire.replies.map(\.id) == ["a"])
+        #expect(wire.last("request.result_ack")?["request"] as? String == request)
+
+        ask(link, "b", "open Notes", typed: true)
+        #expect(wire.types.last == "request.reserve")
+        let (plain, plainWire) = self.link(receipts: true)
+        ask(plain, "c", "open Notes", voice: true)
+        #expect(plainWire.types == ["request.reserve"])
+        let (unreceipted, unreceiptedWire) = self.link(receipts: false, connect: false)
+        features(unreceipted, [BrainLink.pipelineCapability])
+        ask(unreceipted, "d", "open Notes", voice: true)
+        #expect(unreceiptedWire.types == ["request"])
+        #expect(unreceiptedWire.last("request")?["reserve"] == nil)
+        #expect(unreceiptedWire.last("request")?["id"] as? String == "d")
+    }
+
+    @Test func aSpokenClarificationAnswerStillReservesFirst() {
+        let (link, wire) = pipelinedLink()
+        link.recordRequest("a")
+        link.submit("a", ["type": "request", "text": "the first one", "via": "voice", "final": true, "clarification": ["id": "c1", "revision": 1]])
+        #expect(wire.types == ["request.reserve"])
+    }
+
+    @Test func aPipelinedRequestTheBrainHasNoRecordOfChangedNothingAndIsNotResent() throws {
+        let (link, wire) = pipelinedLink()
+        ask(link, "a", "open Notes", voice: true)
+        let request = try #require(wire.last("request")?["id"] as? String)
+        link.handle(receipt(request, "unknown"))
+        #expect(wire.replies.map(\.state) == ["error"])
+        #expect(wire.replies.first?.text.contains("nothing changed") == true)
+        #expect(wire.types == ["request"])
+    }
+
+    @Test func aPipelinedRequestTheBrainRanButLostSaysCheckFirst() throws {
+        let (link, wire) = pipelinedLink()
+        ask(link, "a", "open Notes", voice: true)
+        let request = try #require(wire.last("request")?["id"] as? String)
+        link.handle(receipt(request, "unknown", ["run": .string("rr_1")]))
+        #expect(wire.replies.first?.text.contains("Check what happened") == true)
+    }
+
+    @Test func afterAReconnectAPipelinedRequestGoesOutAgainUnderTheSameUUIDAndUnknownKeepsTheWarning() throws {
+        let (link, wire) = pipelinedLink()
+        ask(link, "a", "send the report", voice: true)
+        let request = try #require(wire.last("request")?["id"] as? String)
+        link.disconnect(message: "lost", reconnecting: true)
+        #expect(wire.replies.isEmpty)
+        wire.frames.removeAll()
+        features(link, Self.pipelining)
+        #expect(wire.types == ["request"])
+        #expect(wire.last("request")?["id"] as? String == request)
+        #expect(wire.last("request")?["reserve"] as? Bool == true)
+        #expect(wire.last("request")?["text"] as? String == "send the report")
+        link.handle(receipt(request, "unknown"))
+        #expect(wire.replies.count == 1)
+        #expect(wire.replies.first?.text.hasPrefix(Self.warning) == true)
+        #expect(wire.types == ["request"])
+    }
+
+    @Test func aPipelinedRequestPastTheResendWindowOnlyAsksAfterAReconnect() throws {
+        let (link, wire) = pipelinedLink()
+        link.pipelineResendWindow = .zero
+        ask(link, "a", "send the report", voice: true)
+        let request = try #require(wire.last("request")?["id"] as? String)
+        link.disconnect(message: "lost", reconnecting: true)
+        wire.frames.removeAll()
+        features(link, Self.pipelining)
+        #expect(wire.types == ["request.status"])
+        #expect(wire.last("request.status")?["request"] as? String == request)
+    }
+
+    @Test func afterAReconnectAnAcceptedPipelinedRequestOrOneWithoutTheEchoOnlyAsks() throws {
+        let (link, wire) = pipelinedLink()
+        ask(link, "a", "send the report", voice: true)
+        let first = try #require(wire.last("request")?["id"] as? String)
+        link.handle(receipt(first, "accepted", ["run": .string("rr_1")]))
+        ask(link, "b", "open Notes", voice: true)
+        let second = try #require(wire.last("request")?["id"] as? String)
+        link.disconnect(message: "lost", reconnecting: true)
+        wire.frames.removeAll()
+        open(link, receipts: true)
+        #expect(wire.types == ["request.status", "request.status"])
+        #expect(Set(wire.frames.compactMap { $0["request"] as? String }) == [first, second])
+        link.handle(receipt(second, "unknown"))
+        #expect(wire.replies.first?.text.hasPrefix(Self.warning) == true)
+    }
+
+    @Test func aStopRightBehindAPipelinedRequestGoesByItsUUIDAndTheTextNeverFollows() throws {
+        let (link, wire) = pipelinedLink()
+        ask(link, "a", "open Notes", voice: true)
+        let request = try #require(wire.last("request")?["id"] as? String)
+        link.stopRun("a")
+        #expect(wire.types == ["request", "request.stop"])
+        #expect(wire.last("request.stop")?["request"] as? String == request)
+        link.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        link.handle(receipt(request, "completed", ["run": .string("rr_1"), "outcome": .string("stopped"), "stop_requested": .bool(true)]))
+        #expect(wire.replies.map(\.text) == ["Okay, I stopped."])
+        #expect(wire.types.filter { $0 == "request" }.count == 1)
+
+        ask(link, "b", "open Notes", voice: true)
+        let refused = try #require(wire.last("request")?["id"] as? String)
+        link.stopRun("b")
+        link.handle(receipt(refused, "unknown"))
+        #expect(wire.replies.last?.text == "Okay, I stopped.")
+        #expect(wire.replies.last?.state == "done")
     }
 }
