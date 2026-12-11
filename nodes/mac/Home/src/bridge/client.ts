@@ -66,7 +66,7 @@ export interface RemyState {
   features: string[]
   errors: Record<string, string>
   writing: Record<string, boolean>
-  composerDraft: string
+  readonly composerDraft: string
   replyEdits: Record<string, string>
   /** When each target's latest write was answered with ok. */
   sent: Record<string, number>
@@ -380,16 +380,23 @@ export class RemyClient {
     this.send({ type: "request", text, via: "typed" }, "composer")
   }
 
+  private composerDraftRevision = Symbol()
+
+  beginComposerDraftEdit() {
+    this.composerDraftRevision = Symbol()
+  }
+
   setComposerDraft(composerDraft: string) {
+    this.beginComposerDraftEdit()
     this.set({ composerDraft })
   }
 
-  async submitDraft(value = this.state.composerDraft) {
-    const text = value.trim()
+  async submitDraft(prompt?: string) {
+    const revision = prompt === undefined ? this.composerDraftRevision : undefined
+    const text = (prompt ?? this.state.composerDraft).trim()
     if (!text) return
-    const fromDraft = value === this.state.composerDraft
     const result = await this.write({ type: "request", text, via: "typed", receipt: true }, "composer-request", "ok")
-    if (result && fromDraft && this.state.composerDraft === value) this.setComposerDraft("")
+    if (result && revision === this.composerDraftRevision) this.setComposerDraft("")
   }
 
   /** Searches memory on the brain, which ranks by meaning; an empty query ends the search. */
