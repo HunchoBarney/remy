@@ -281,7 +281,7 @@ test("a default write names an appointment, stay or event only when its name car
   assert.equal(show.steps[0].events![0].title, "Event");
 });
 
-test("a place keeps its street number and postal code but not a code in another form", () => {
+test("a place keeps only its name and address parts: free text after them is left out, and any other figures drop it", () => {
   assert.equal(shownPlace("12 Elm St Unit 3, keypad 4471"), undefined);
   assert.equal(shownPlace("12 Elm St, ring 4471"), undefined);
   assert.equal(shownPlace("12 Elm St, side entrance 4471"), undefined);
@@ -345,9 +345,12 @@ test("a place keeps its street number and postal code but not a code in another 
   assert.equal(shownPlace("Rivera Dental, Boise ID 83702"), undefined);
   assert.equal(shownPlace("Studio, ON K4P 7M2"), undefined);
   assert.equal(shownPlace("Studio, London SW1A 2AA"), undefined);
-  assert.equal(shownPlace("12 Elm St, keys in the glovebox."), undefined);
-  assert.equal(shownPlace("12 Elm St, keys under the mat."), undefined);
-  assert.equal(shownPlace("12 Elm St, spare under the blue planter"), undefined);
+  assert.equal(shownPlace("12 Elm St, keys in the glovebox."), "12 Elm St");
+  assert.equal(shownPlace("12 Elm St, keys under the mat."), "12 Elm St");
+  assert.equal(shownPlace("12 Elm St, spare under the blue planter"), "12 Elm St");
+  assert.equal(shownPlace("12 Elm St, Keys In The Glovebox"), "12 Elm St");
+  assert.equal(shownPlace("Orpheum Theatre, Keys At The Box Office"), "Orpheum Theatre");
+  assert.equal(shownPlace("1 Main St, Boise, ID 83702, Spare Under The Mat"), "1 Main St, Boise, ID 83702");
   assert.equal(shownPlace("Rear studio, push hard"), undefined);
   assert.equal(shownPlace("12 Elm St, VIC 3412"), undefined);
   assert.equal(shownPlace("Hotel Juniper Bay"), "Hotel Juniper Bay");

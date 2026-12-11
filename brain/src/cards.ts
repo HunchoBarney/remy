@@ -38,38 +38,48 @@ const ZIP3: Record<string, [number, number][]> = {
 /** The first digit of each Australian state's postcodes. */
 const POSTCODE_FIRST: Record<string, string> = { NSW: "12", ACT: "02", VIC: "38", QLD: "49", SA: "5", WA: "6", TAS: "7", NT: "0" };
 
-/**
- * A postal code as one comma part of an address: a US state and ZIP or a Canadian province and code after a street and its city,
- * or a city with an Australian or UK postcode after a street. Anything else shaped like one, such as "Clinic, ID 83702", is not.
- */
-function postal(parts: string[], i: number): boolean {
-  const part = parts[i];
-  const street = parts.slice(0, i).some((one) => STREET.test(one));
-  if (!street) return false;
-  const city = i >= 2 && !/[0-9]/.test(parts[i - 1]) && !STREET.test(parts[i - 1]);
+/** A US state and ZIP, or a Canadian province and code, as the comma part after a city. */
+function regionCode(part: string): boolean {
   const us = /^([A-Z]{2})\s+(\d{3})\d{2}(?:-\d{4})?$/.exec(part);
-  if (us) return city && (ZIP3[us[1]]?.some(([lo, hi]) => Number(us[2]) >= lo && Number(us[2]) <= hi) ?? false);
-  if (/^(?:AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\s+[A-Z]\d[A-Z]\s?\d[A-Z]\d$/.test(part)) return city;
+  if (us) return ZIP3[us[1]]?.some(([lo, hi]) => Number(us[2]) >= lo && Number(us[2]) <= hi) ?? false;
+  return /^(?:AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\s+[A-Z]\d[A-Z]\s?\d[A-Z]\d$/.test(part);
+}
+
+/** A city with its Australian or UK postcode, as one comma part. */
+function cityCode(part: string): boolean {
   const au = new RegExp(String.raw`^${CITY}(NSW|ACT|VIC|QLD|SA|WA|TAS|NT)\s+(\d)\d{3}$`, "u").exec(part);
   if (au) return POSTCODE_FIRST[au[1]].includes(au[2]);
   return new RegExp(String.raw`^${CITY}[A-Z]{1,2}\d[A-Z\d]?\s\d[A-Z]{2}$`, "u").test(part);
 }
 
+const COUNTRY = /^(?:USA|US|United States|Canada|Australia|UK|United Kingdom|England|Scotland|Wales|Ireland)$/;
+const named = (part: string | undefined) => Boolean(part) && !/[0-9]/.test(part!) && part!.split(/\s+/).every((word) => NAME_WORD.test(word));
+
 /**
- * A place from an email as a calendar may show it: a plain name or street address only. Anything carrying entry or access
- * instructions, codes, meeting links or phone numbers stays on the card and is never written. A part without digits must read as a name. A comma-separated part may hold
- * digits only when the whole part is a street address, a unit or suite, or the postal code of that address.
+ * A place from an email as a calendar may show it: only the parts recognised as a place's name and its address, in order —
+ * a name, a unit, the street, a unit, the city with its state and postal code, the country. Other words are left out, and a
+ * place with entry or access instructions, codes, meeting links, phone numbers or any other figures is never written.
  */
 export function shownPlace(place: string | undefined): string | undefined {
   const line = place?.trim();
   if (!line || line.length > 100) return;
   if (/\b(?:code|pin|password|passcode|buzz(?:er)?|gate|door|entry|enter|entrance|access|key|keypad|lock ?box|intercom|ring|call|text|phone|tel|ext)\b|[#*]\s*\d|\(\d{3}\)/i.test(line)) return;
   if (!/^[\p{L}0-9 .,'&()\/-]+$/u.test(line) || !shownName(line.replace(/[0-9]/g, ""), 100)) return;
-  const parts = line.split(",").map((part) => part.trim());
-  if (parts.some((part, i) => /[0-9]/.test(part) ? !STREET.test(part) && !UNIT_PART.test(part) && !postal(parts, i) : !part.split(/\s+/).every((word) => NAME_WORD.test(word)))) return;
-  return line;
+  const parts = line.split(",").map((part) => part.trim().replace(/\.$/, ""));
+  const out: string[] = [];
+  let i = 0;
+  const take = (n = 1) => { out.push(...parts.slice(i, i + n)); i += n; };
+  if (named(parts[0])) take();
+  if (UNIT_PART.test(parts[i] ?? "") && STREET.test(parts[i + 1] ?? "")) take();
+  if (STREET.test(parts[i] ?? "")) {
+    take();
+    if (UNIT_PART.test(parts[i] ?? "")) take();
+    const coded = named(parts[i]) && regionCode(parts[i + 1] ?? "") ? (take(2), true) : cityCode(parts[i] ?? "") ? (take(), true) : false;
+    if (coded && COUNTRY.test(parts[i] ?? "")) take();
+  }
+  if (!out.length || parts.slice(i).some((part) => /[0-9]/.test(part))) return;
+  return out.join(", ");
 }
-
 /**
  * Whether a name from an email (a provider, a hotel, an event, an appointment) may go in a shared calendar or list as written:
  * no figures, money, codes, addresses, links, contact or account words. Anything else is written as its generic kind.
