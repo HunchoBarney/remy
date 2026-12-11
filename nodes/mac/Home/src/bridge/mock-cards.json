@@ -1,0 +1,570 @@
+[
+ {
+  "id": "gmail.next:gmail:fx-dentist",
+  "kind": "offer",
+  "rule": {
+   "id": "gmail.appointment",
+   "label": "Appointments"
+  },
+  "title": "Appointment with Dr. Rivera Dental, Tue 2:30 pm",
+  "detail": "Tue, Dec 8 2:30 pm",
+  "why": "From your email.",
+  "mail_rank": 1,
+  "mail_local": true,
+  "card": {
+   "version": 1,
+   "type": "appointment",
+   "title": "Appointment with Dr. Rivera Dental, Tue 2:30 pm",
+   "facts": [
+    {
+     "label": "When",
+     "value": "Tue, Dec 8 2:30 pm",
+     "quote": "appointment with Dr. Rivera Dental is confirmed for Tue, Dec 8, 2026 at 2:30 PM. L"
+    },
+    {
+     "label": "Where",
+     "value": "100 Example Street, Suite 4"
+    },
+    {
+     "label": "Cancel by",
+     "value": "Mon, Dec 7 2:30 pm"
+    }
+   ],
+   "steps": [
+    {
+     "id": "cal:appointment:1796769000000",
+     "kind": "event",
+     "label": "Add to your calendar",
+     "detail": "Tue, Dec 8 2:30 pm",
+     "checked": true,
+     "events": [
+      {
+       "title": "Appointment",
+       "start": 1796769000000,
+       "end": 1796769600000,
+       "notes": "Added by Remy from your email.",
+       "exact": {
+        "title": "Appointment with Dr. Rivera Dental",
+        "place": "100 Example Street, Suite 4"
+       }
+      }
+     ]
+    },
+    {
+     "id": "remind:1796769000000",
+     "kind": "task",
+     "label": "Reminder the day before",
+     "detail": "Mon, Dec 7 2:30 pm",
+     "checked": true,
+     "task": {
+      "title": "Appointment tomorrow at 2:30 pm",
+      "due": 1796682600000,
+      "exact": {
+       "title": "Appointment with Dr. Rivera Dental tomorrow at 2:30 pm"
+      }
+     }
+    }
+   ],
+   "sources": [
+    "gmail:fx-dentist"
+   ],
+   "ends_at": 1796769600000
+  },
+  "at": 1796148000000,
+  "expires_at": 1796769600000,
+  "mail_actions": [],
+  "source": [
+   {
+    "from": {
+     "name": "Rivera Dental"
+    },
+    "at": 1796148000000,
+    "text": "Your appointment with Dr. Rivera Dental is confirmed for Tue, Dec 8, 2026 at 2:30 PM. Location: 100 Example Street, Suite 4. Please arrive 10 minutes early. Cancellations need 24 hours notice.",
+    "app": "gmail",
+    "url": "https://mail.google.com/mail/u/0/#all/t-fx-dentist"
+   }
+  ]
+ },
+ {
+  "id": "gmail.next:gmail:fx-concert",
+  "kind": "offer",
+  "rule": {
+   "id": "gmail.event",
+   "label": "Tickets and events"
+  },
+  "title": "Northern Lights Orchestra, Sat 7:30 pm",
+  "detail": "Northern Lights Orchestra · Sat, Dec 12 7:30 pm · Orpheum Theatre",
+  "why": "From your email.",
+  "mail_rank": 1,
+  "mail_local": true,
+  "card": {
+   "version": 1,
+   "type": "event",
+   "title": "Northern Lights Orchestra, Sat 7:30 pm",
+   "facts": [
+    {
+     "label": "Tickets",
+     "value": "Northern Lights Orchestra · Sat, Dec 12 7:30 pm · Orpheum Theatre",
+     "quote": "Date: Sat, Dec 12, 2026 7:30 PM. Ve"
+    }
+   ],
+   "steps": [
+    {
+     "id": "cal:event:1797132600000",
+     "kind": "event",
+     "label": "Add Northern Lights Orchestra to your calendar",
+     "checked": true,
+     "events": [
+      {
+       "title": "Event",
+       "start": 1797132600000,
+       "end": 1797139800000,
+       "notes": "End time not in the email.\nAdded by Remy from your email.",
+       "exact": {
+        "title": "Northern Lights Orchestra",
+        "place": "Orpheum Theatre"
+       }
+      }
+     ],
+     "detail": "Northern Lights Orchestra"
+    }
+   ],
+   "sources": [
+    "gmail:fx-concert"
+   ],
+   "ends_at": 1797139800000
+  },
+  "at": 1796148000000,
+  "expires_at": 1797139800000,
+  "mail_actions": [],
+  "source": [
+   {
+    "from": {
+     "name": "Orpheum Box Office"
+    },
+    "at": 1796148000000,
+    "text": "Order confirmed. Event: Northern Lights Orchestra. Date: Sat, Dec 12, 2026 7:30 PM. Venue: Orpheum Theatre. Doors open 6:30 PM.",
+    "app": "gmail",
+    "url": "https://mail.google.com/mail/u/0/#all/t-fx-concert"
+   }
+  ]
+ },
+ {
+  "id": "gmail.next:gmail:fx-flight",
+  "kind": "offer",
+  "rule": {
+   "id": "gmail.travel",
+   "label": "Trips and travel"
+  },
+  "title": "Flight to SFO, Fri 7:05 am",
+  "detail": "Trip to San Francisco · Dec 18 – 21",
+  "why": "From 3 emails about this trip.",
+  "mail_rank": 1,
+  "mail_local": true,
+  "card": {
+   "version": 1,
+   "type": "trip",
+   "title": "Flight to SFO, Fri 7:05 am",
+   "subtitle": "Trip to San Francisco · Dec 18 – 21",
+   "facts": [
+    {
+     "label": "Flight",
+     "value": "AC 563 · YVR 7:05 am → SFO 9:31 am · Fri, Dec 18",
+     "quote": "Fri, Dec 18, 2026 AC 563 YVR → SFO Depart 7:05 AM Arrive 9:31 AM."
+    },
+    {
+     "label": "Car",
+     "value": "Hertz · pick up Fri, Dec 18 10:00 am, San Francisco International Airport (SFO); return Mon, Dec 21 4:00 pm",
+     "quote": "Pick-up: Fri, Dec 18, 2026 at 10:00 AM. Return: Mon, Dec 21, 2026 at 4:00 PM."
+    },
+    {
+     "label": "Hotel",
+     "value": "Hotel Juniper Bay · Dec 18 – 20 · 3 nights",
+     "quote": "Check-in: Friday, December 18, 2026 from 3:00 PM. Check-out: Monday, December 21, 2026"
+    },
+    {
+     "label": "Flight",
+     "value": "AC 568 · SFO 6:40 pm → YVR 8:59 pm · Mon, Dec 21",
+     "quote": "Mon, Dec 21, 2026 AC 568 SFO → YVR Depart 6:40 PM Arrive 8:59 PM."
+    },
+    {
+     "label": "Confirmation",
+     "value": "QX7K2M (flight) · H48211907 (car) · 77301459 (hotel)"
+    }
+   ],
+   "steps": [
+    {
+     "id": "cal:flight:1797602700000",
+     "kind": "event",
+     "label": "Add 2 flights to your calendar",
+     "checked": true,
+     "events": [
+      {
+       "title": "Flight",
+       "start": 1797602700000,
+       "end": 1797615060000,
+       "notes": "Added by Remy from your email.",
+       "exact": {
+        "title": "Flight AC 563 YVR → SFO",
+        "place": "Vancouver (YVR)"
+       }
+      },
+      {
+       "title": "Flight",
+       "start": 1797907200000,
+       "end": 1797911940000,
+       "notes": "Added by Remy from your email.",
+       "exact": {
+        "title": "Flight AC 568 SFO → YVR",
+        "place": "San Francisco (SFO)"
+       }
+      }
+     ],
+     "detail": "AC 563, AC 568"
+    },
+    {
+     "id": "cal:hotel:1797580800000",
+     "kind": "event",
+     "label": "Add the hotel stay",
+     "checked": true,
+     "events": [
+      {
+       "title": "Hotel stay",
+       "start": 1797580800000,
+       "end": 1797840000000,
+       "all_day": true,
+       "notes": "Added by Remy from your email.",
+       "exact": {
+        "title": "Stay at Hotel Juniper Bay",
+        "place": "Hotel Juniper Bay"
+       }
+      }
+     ],
+     "detail": "Hotel Juniper Bay"
+    },
+    {
+     "id": "cal:car:1797616800000",
+     "kind": "event",
+     "label": "Add car pick-up and return",
+     "checked": true,
+     "events": [
+      {
+       "title": "Pick up rental car",
+       "start": 1797616800000,
+       "end": 1797618600000,
+       "notes": "Added by Remy from your email.",
+       "exact": {
+        "title": "Pick up Hertz car",
+        "place": "San Francisco International Airport (SFO)"
+       }
+      },
+      {
+       "title": "Return rental car",
+       "start": 1797897600000,
+       "end": 1797899400000,
+       "notes": "Added by Remy from your email.",
+       "exact": {
+        "title": "Return Hertz car",
+        "place": "San Francisco International Airport (SFO)"
+       }
+      }
+     ],
+     "detail": "Hertz"
+    },
+    {
+     "id": "checkin:1797602700000",
+     "kind": "task",
+     "label": "Check-in reminder",
+     "checked": true,
+     "detail": "Thu 6:05 am, 24 h before departure",
+     "task": {
+      "title": "Check in for your flight",
+      "due": 1797516300000,
+      "exact": {
+       "title": "Check in for AC 563 to SFO"
+      }
+     }
+    },
+    {
+     "id": "leave:1797602700000",
+     "kind": "task",
+     "label": "Leave-by reminder",
+     "checked": true,
+     "detail": "Fri 4:05 am, 3 h before an international flight",
+     "task": {
+      "title": "Leave for the airport",
+      "due": 1797591900000,
+      "exact": {
+       "title": "Leave for Vancouver airport (AC 563 at 7:05 am)"
+      }
+     }
+    },
+    {
+     "id": "pack:1797580800000",
+     "kind": "task",
+     "label": "Packing list",
+     "checked": true,
+     "detail": "Passport, Phone charger, Medications, Clothes for 4 nights, Toiletries",
+     "task": {
+      "title": "Pack for your trip",
+      "due": 1797494400000,
+      "notes": "• Passport\n• Phone charger\n• Medications\n• Clothes for 4 nights\n• Toiletries",
+      "exact": {
+       "title": "Pack for San Francisco",
+       "notes": "• Passport\n• Phone charger\n• Medications\n• Clothes for 4 nights\n• Toiletries"
+      }
+     }
+    }
+   ],
+   "sources": [
+    "gmail:fx-hotel",
+    "gmail:fx-flight",
+    "gmail:fx-car"
+   ],
+   "ends_at": 1797911940000
+  },
+  "at": 1796148120000,
+  "expires_at": 1797911940000,
+  "mail_actions": [],
+  "source": [
+   {
+    "from": {
+     "name": "Air Canada"
+    },
+    "at": 1796148000000,
+    "text": "Your trip is confirmed. Booking reference: QX7K2M. Outbound: Fri, Dec 18, 2026 AC 563 YVR → SFO Depart 7:05 AM Arrive 9:31 AM. Return: Mon, Dec 21, 2026 AC 568 SFO → YVR Depart 6:40 PM Arrive 8:59 PM. Passenger: Test Traveller. Online check-in opens 24 hours before departure.",
+    "app": "gmail",
+    "url": "https://mail.google.com/mail/u/0/#all/t-fx-flight"
+   },
+   {
+    "from": {
+     "name": "Hotel Juniper Bay"
+    },
+    "at": 1796148120000,
+    "text": "Reservation confirmed. Confirmation #: 77301459. Check-in: Friday, December 18, 2026 from 3:00 PM. Check-out: Monday, December 21, 2026 by 11:00 AM. 3 nights, 1 room.",
+    "app": "gmail",
+    "url": "https://mail.google.com/mail/u/0/#all/t-fx-hotel"
+   },
+   {
+    "from": {
+     "name": "Hertz"
+    },
+    "at": 1796148060000,
+    "text": "Thanks for booking with Hertz. Confirmation number: H48211907. Pick-up location: San Francisco International Airport (SFO). Pick-up: Fri, Dec 18, 2026 at 10:00 AM. Return: Mon, Dec 21, 2026 at 4:00 PM. Vehicle: Midsize SUV or similar.",
+    "app": "gmail",
+    "url": "https://mail.google.com/mail/u/0/#all/t-fx-car"
+   }
+  ]
+ },
+ {
+  "id": "gmail.next:gmail:fx-tickets",
+  "kind": "offer",
+  "rule": {
+   "id": "gmail.event",
+   "label": "Tickets and events"
+  },
+  "title": "Walt Disney World, Jan 9 – 10",
+  "detail": "Walt Disney World · Jan 9 – 10 · Magic Kingdom",
+  "why": "From your email.",
+  "mail_rank": 1,
+  "mail_local": true,
+  "card": {
+   "version": 1,
+   "type": "event",
+   "title": "Walt Disney World, Jan 9 – 10",
+   "facts": [
+    {
+     "label": "Tickets",
+     "value": "Walt Disney World · Jan 9 – 10 · Magic Kingdom",
+     "quote": "valid Sat, Jan 9, 2027 – Sun, Jan 10, 2027"
+    },
+    {
+     "label": "Confirmation",
+     "value": "WDW55120"
+    }
+   ],
+   "steps": [
+    {
+     "id": "cal:event:1799481600000",
+     "kind": "event",
+     "label": "Add Walt Disney World to your calendar",
+     "checked": true,
+     "events": [
+      {
+       "title": "Event",
+       "start": 1799481600000,
+       "end": 1799654400000,
+       "all_day": true,
+       "notes": "Added by Remy from your email.",
+       "exact": {
+        "title": "Walt Disney World",
+        "place": "Magic Kingdom"
+       }
+      }
+     ],
+     "detail": "Walt Disney World"
+    }
+   ],
+   "sources": [
+    "gmail:fx-tickets"
+   ],
+   "ends_at": 1799654400000
+  },
+  "at": 1796148180000,
+  "expires_at": 1799654400000,
+  "mail_actions": [],
+  "source": [
+   {
+    "from": {
+     "name": "Walt Disney World"
+    },
+    "at": 1796148180000,
+    "text": "Thank you for your order. Order number: WDW55120. 2-Day Park Tickets, valid Sat, Jan 9, 2027 – Sun, Jan 10, 2027. Park: Magic Kingdom. Show the tickets in the app at the gate.",
+    "app": "gmail",
+    "url": "https://mail.google.com/mail/u/0/#all/t-fx-tickets"
+   }
+  ]
+ },
+ {
+  "id": "gmail.next:gmail:fx-bill",
+  "kind": "offer",
+  "rule": {
+   "id": "gmail.bill",
+   "label": "Bills"
+  },
+  "title": "Pay Xfinity bill, due Thu, Dec 17",
+  "detail": "Thu, Dec 17",
+  "why": "From your email.",
+  "mail_rank": 1,
+  "mail_local": true,
+  "card": {
+   "version": 1,
+   "type": "bill",
+   "title": "Pay Xfinity bill, due Thu, Dec 17",
+   "facts": [
+    {
+     "label": "Due",
+     "value": "Thu, Dec 17",
+     "quote": "due: $48.00 by Dec 17, 2026",
+     "url": "https://mail.google.com/mail/u/0/#all/t-fx-bill"
+    },
+    {
+     "label": "Amount",
+     "value": "$48.00",
+     "quote": "due: $48.00 by Dec 17, 2026"
+    },
+    {
+     "label": "Autopay",
+     "value": "Off"
+    }
+   ],
+   "steps": [
+    {
+     "id": "todo:gmail:fx-bill:1797526800000",
+     "kind": "task",
+     "label": "Add to to-dos",
+     "detail": "Reminder Tue, Dec 15, 2 days before",
+     "checked": true,
+     "task": {
+      "title": "Pay a bill",
+      "due": 1797354000000,
+      "notes": "Due Thu, Dec 17",
+      "exact": {
+       "title": "Pay Xfinity bill, $48.00",
+       "notes": "Due Thu, Dec 17\nhttps://mail.google.com/mail/u/0/#all/t-fx-bill"
+      }
+     }
+    }
+   ],
+   "sources": [
+    "gmail:fx-bill"
+   ],
+   "ends_at": 1797526800000
+  },
+  "at": 1796148000000,
+  "expires_at": 1797526800000,
+  "mail_actions": [],
+  "source": [
+   {
+    "from": {
+     "name": "Xfinity"
+    },
+    "at": 1796148000000,
+    "text": "Your December statement is ready. Amount due: $48.00 by Dec 17, 2026. Auto-pay is off for this account.",
+    "app": "gmail",
+    "url": "https://mail.google.com/mail/u/0/#all/t-fx-bill"
+   }
+  ]
+ },
+ {
+  "id": "gmail.next:gmail:fx-renewal",
+  "kind": "offer",
+  "rule": {
+   "id": "gmail.renewal",
+   "label": "Renewals and trials"
+  },
+  "title": "Streamly renews, Sun, Dec 20",
+  "detail": "Sun, Dec 20",
+  "why": "From your email.",
+  "mail_rank": 1,
+  "mail_local": true,
+  "card": {
+   "version": 1,
+   "type": "renewal",
+   "title": "Streamly renews, Sun, Dec 20",
+   "facts": [
+    {
+     "label": "Renews",
+     "value": "Sun, Dec 20",
+     "quote": "renews on Dec 20, 2026",
+     "url": "https://mail.google.com/mail/u/0/#all/t-fx-renewal"
+    },
+    {
+     "label": "Amount",
+     "value": "$119.99",
+     "quote": "renews on Dec 20, 2026"
+    },
+    {
+     "label": "Autopay",
+     "value": "On"
+    }
+   ],
+   "steps": [
+    {
+     "id": "todo:gmail:fx-renewal:1797786000000",
+     "kind": "task",
+     "label": "Add to to-dos",
+     "detail": "Reminder Fri, Dec 18, 2 days before",
+     "checked": true,
+     "task": {
+      "title": "A subscription renews",
+      "due": 1797613200000,
+      "notes": "Due Sun, Dec 20",
+      "exact": {
+       "title": "Streamly renews, $119.99",
+       "notes": "Due Sun, Dec 20\nhttps://mail.google.com/mail/u/0/#all/t-fx-renewal"
+      }
+     }
+    }
+   ],
+   "sources": [
+    "gmail:fx-renewal"
+   ],
+   "ends_at": 1797786000000
+  },
+  "at": 1796148000000,
+  "expires_at": 1797786000000,
+  "mail_actions": [],
+  "source": [
+   {
+    "from": {
+     "name": "Streamly"
+    },
+    "at": 1796148000000,
+    "text": "Your annual plan renews on Dec 20, 2026 for $119.99. Auto-pay is on. Manage your plan in account settings.",
+    "app": "gmail",
+    "url": "https://mail.google.com/mail/u/0/#all/t-fx-renewal"
+   }
+  ]
+ }
+]
