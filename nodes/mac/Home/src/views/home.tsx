@@ -22,6 +22,7 @@ import { timelineEvents } from "@/lib/calendar-adapt"
 import { agentColors, spring, useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import type { View } from "@/shell"
+import { openTasksOn } from "@/views/tasks"
 
 export function useUndo() {
   const client = useClient()
@@ -59,7 +60,7 @@ function ToDo({ go }: { go: (view: View) => void }) {
     client.completeTask(t.id, !t.done)
   }
   const later = open - shown
-  const more = <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => go("tasks")}>{later > 0 ? <><span className="tabular">{later}</span> more</> : "Tasks"} <ArrowRight /></Button>
+  const more = <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => { if (later > 0) openTasksOn("all"); go("tasks") }}>{later > 0 ? <><span className="tabular">{later}</span> more</> : "Tasks"} <ArrowRight /></Button>
   const wrap = "-mx-3 mt-3 max-h-[38%] min-h-0 overflow-y-auto border-t pt-3"
   if (!tasks && connection === "offline") return <div className={wrap}><Section title="To do" action={more}><p className="px-3 py-1 text-small text-muted-foreground">Your to-dos show here once Remy reconnects.</p></Section></div>
   if (!tasks) return <div className={wrap}><Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>

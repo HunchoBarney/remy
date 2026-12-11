@@ -147,6 +147,8 @@ export class RemyClient {
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
+  /** The place and start each travel.get asked about, so an answer is only used while the event still matches. */
+  private travelAsked = new Map<string, { place: string; start: number }>()
   private feedDetailPreviews = new Map<string, FeedItem>()
   private writes = new Map<string, (message?: Inbound) => void>()
   private sending = new Set<string>()
@@ -477,7 +479,8 @@ export class RemyClient {
   /** Asks the Mac how long the drive to the event's place takes; it answers with a travel frame. */
   loadTravel(event: CalEvent) {
     if (!event.place) return
-    this.send({ type: "travel.get", event: event.id, place: event.place, start: event.start })
+    const id = this.send({ type: "travel.get", event: event.id, place: event.place, start: event.start })
+    this.travelAsked.set(id, { place: event.place, start: event.start })
   }
 
   loadUsage() {
@@ -651,8 +654,10 @@ export class RemyClient {
         return this.set({ catchups: { ...s.catchups, [suggestion]: found } })
       }
       case "travel": {
-        const { type: _type, id: _id, event, ...found } = message
-        return this.set({ travel: { ...s.travel, [event]: { ...found, at: clock() } } })
+        const { type: _type, id, event, ...found } = message
+        const asked = id ? this.travelAsked.get(id) : undefined
+        if (id) this.travelAsked.delete(id)
+        return this.set({ travel: { ...s.travel, [event]: { ...found, ...asked, at: clock() } } })
       }
       case "errand": {
         if (message.id) this.pending.delete(message.id)

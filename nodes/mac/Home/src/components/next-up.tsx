@@ -5,7 +5,7 @@ import { Car, MapPin, Video } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import type { CalEvent } from "@/bridge/types"
+import type { CalEvent, Travel } from "@/bridge/types"
 import { ago, clock as timeOf } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { href } from "@/lib/calendar-adapt"
@@ -58,8 +58,12 @@ export function useLeave(e: CalEvent | undefined, now: number) {
     return () => clearInterval(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, ask?.id, ask?.place, ask?.start])
-  if (!e) return undefined
-  const t = travel[e.id]
+  return e ? leaveFor(e, travel[e.id], now) : undefined
+}
+
+/** The leave-by to show: the Mac's answer only while the event still has the place and start it was asked for. */
+export function leaveFor(e: CalEvent, asked: Travel | undefined, now: number) {
+  const t = asked && drivable(e.place) && asked.place === e.place && asked.start === e.start ? asked : undefined
   const at = t?.leave_by ?? e.leave_by
   if (!at || at >= e.start || e.start <= now) return undefined
   return { at, minutes: t?.minutes, travel: t?.minutes ? `${t.minutes} min drive` : e.travel }

@@ -3,7 +3,7 @@ import { RemyClient } from "@/bridge/client"
 import { MockBrain } from "@/bridge/mock"
 import type { Bridge, CalEvent, FeedItem, Inbound, Outbound, Task, TaskList } from "@/bridge/types"
 import { alreadyToDo, asksForAToDo, toDoFor, toDoList } from "@/components/add-todo"
-import { drivable, withWhom } from "@/components/next-up"
+import { drivable, leaveFor, withWhom } from "@/components/next-up"
 import { dueText, nextToDos } from "@/lib/todos"
 
 const at = (day: number, h: number, m = 0) => new Date(2026, 11, 11 + day, h, m).getTime()
@@ -96,6 +96,16 @@ describe("Next up", () => {
     expect(withWhom([{ name: "Priya Raman" }, { name: "Sam Lee" }, { name: "Alex" }, { name: "Lena Park" }])).toBe("Priya, Sam and 2 others")
   })
 
+  it("drops a leave-by once the event moves or becomes a call", () => {
+    const dentist: CalEvent = { id: "d", calendar: "mac:home", title: "Dentist", start: at(0, 8, 45), end: at(0, 9, 30), place: "450 Sutter St" }
+    const asked = { minutes: 22, leave_by: at(0, 8, 20), at: NOW, place: "450 Sutter St", start: dentist.start }
+    expect(leaveFor(dentist, asked, NOW)).toEqual({ at: at(0, 8, 20), minutes: 22, travel: "22 min drive" })
+    expect(leaveFor({ ...dentist, place: "Zoom" }, asked, NOW)).toBeUndefined()
+    expect(leaveFor({ ...dentist, start: at(0, 16), end: at(0, 17) }, asked, NOW)).toBeUndefined()
+    expect(leaveFor({ ...dentist, place: "1 Market St" }, asked, NOW)).toBeUndefined()
+    expect(leaveFor(dentist, asked, at(0, 8, 50))).toBeUndefined()
+  })
+
   it("asks the Mac for the drive and keeps its leave-by by event", () => {
     let push: (message: Inbound) => void = () => {}
     const outbound: Outbound[] = []
@@ -108,7 +118,7 @@ describe("Next up", () => {
     client.loadTravel(dentist)
     expect(outbound.at(-1)).toMatchObject({ type: "travel.get", event: "mac:dentist", place: "450 Sutter St", start: dentist.start })
     push({ type: "travel", id: outbound.at(-1)!.id, event: "mac:dentist", minutes: 22, leave_by: at(0, 8, 20), mode: "drive" })
-    expect(client.state.travel["mac:dentist"]).toMatchObject({ minutes: 22, leave_by: at(0, 8, 20) })
+    expect(client.state.travel["mac:dentist"]).toMatchObject({ minutes: 22, leave_by: at(0, 8, 20), place: "450 Sutter St", start: dentist.start })
     push({ type: "travel", event: "mac:dentist", unavailable: "location" })
     expect(client.state.travel["mac:dentist"].leave_by).toBeUndefined()
   })
