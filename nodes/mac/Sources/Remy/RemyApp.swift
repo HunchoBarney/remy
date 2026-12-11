@@ -159,6 +159,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         brain.onFrame = { [weak self] png, run in self?.home.frame(png, run: run) }
         brain.onReplyWithoutHistory = { [weak self] id in self?.home.replyWithoutHistory(id: id) }
+        brain.onRequestSent = { [weak self] id in self?.voice.timeSent(id) }
+        brain.onToolTimed = { [weak self] id, started, ended in self?.voice.timeTool(id, started: started, ended: ended) }
+        brain.onBrainMarks = { [weak self] id, marks in self?.voice.timeBrain(id, marks) }
         brain.onReply = { [weak self] id, text, state, _, quiet, brain in
             guard let self, !self.local.contains(id) else { return }
             if !self.paused, !self.home.isTyped(id) { self.voice.reply(to: id, text: text, quiet: quiet, brain: brain) }
