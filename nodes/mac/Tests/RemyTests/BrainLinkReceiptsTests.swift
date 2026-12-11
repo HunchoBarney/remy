@@ -81,7 +81,7 @@ struct BrainLinkReceiptsTests {
 
     @Test func theOrdinaryHelloIsUnchangedAndOnlyTheRequiredProfileOffersItsCapability() {
         let ordinary = [BrainLink.receiptsCapability, BrainLink.windowLayoutCapability, BrainLink.mailActionsCapability,
-                        BrainLink.consentTiersCapability, BrainLink.remyViewsCapability, BrainLink.typingVerifyCapability]
+                        BrainLink.consentTiersCapability, BrainLink.remyViewsCapability, BrainLink.typingVerifyCapability, BrainLink.scanProgressCapability]
         #expect(BrainLink.capabilities(requiresReceipts: false) == ordinary)
         #expect(BrainLink.capabilities(requiresReceipts: true) == ordinary + [BrainLink.requiredReceiptsCapability])
         #expect(!Services.requiresReceipts)

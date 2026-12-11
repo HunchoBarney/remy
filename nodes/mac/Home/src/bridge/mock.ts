@@ -2,9 +2,11 @@ import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
 import { mockMailOffers } from "./mock-mail"
 import { worstCase } from "./mock-worst"
-import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
+import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
 
 export type MockMode = "live" | "empty" | "loading" | "offline" | "worst"
+/** The connection scan the preview plays after Gmail connects. */
+export const scanScenes = [["running", "Looking, then finds 3"], ["found", "Found offers"], ["nothing", "Found nothing"], ["partial", "Partial, can retry"], ["failed", "Failed, can retry"]] as const
 
 /** A Pro home this month at the given share of its budget, with Live minutes a little behind; ?plan=trial makes it a trial with 5 days left. */
 function planUsage(percent: number, month = new Date(clock()).toISOString().slice(0, 7)): PlanUsage {
@@ -482,6 +484,8 @@ export class MockBrain implements Bridge {
   private pendingBoot: Outbound[] = []
   mode: MockMode = "live"
   private mailScene = false
+  private scanScene = ""
+  private scan?: ScanFrame
   private travelProfileAsked = false
   private paused = false
   private used = 0
@@ -568,7 +572,26 @@ export class MockBrain implements Bridge {
     this.timers.add(timer)
   }
 
-  setMode(mode: MockMode, mailScene = "") {
+  /** A running scan reads in steps, then lands with the offers it found. */
+  private playScan() {
+    const scan = this.scan
+    if (!scan || scan.state !== "running") return
+    const found = this.data.suggestions.length ? this.data.suggestions : seed(clock()).suggestions.filter((s) => s.kind !== "brief").slice(0, 3)
+    ;[[38, 0], [96, 1], [131, 2]].forEach(([read, hits], i) => this.later(() => {
+      if (this.scan?.scan !== scan.scan) return
+      this.scan = { ...this.scan, read, found: hits, ...(hits && !this.scan.first_offer_at ? { first_offer_at: clock() } : {}) }
+      this.emit({ type: "scan", ...this.scan }, 0)
+    }, 1_400 * (i + 1)))
+    this.later(() => {
+      if (this.scan?.scan !== scan.scan) return
+      this.scan = { ...this.scan, state: "done", read: 148, found: found.length }
+      this.data.suggestions = found
+      this.emit({ type: "suggestions", suggestions: found, used: found.length }, 0)
+      this.emit({ type: "scan", ...this.scan }, 0)
+    }, 5_600)
+  }
+
+  setMode(mode: MockMode, mailScene = "", scanScene = "") {
     this.timers.forEach(clearTimeout)
     this.timers.clear()
     this.mode = mode
@@ -587,6 +610,16 @@ export class MockBrain implements Bridge {
     if (mode === "worst") this.data = worstCase(this.data, clock())
     if (mailScene) {
       this.data = { ...this.data, turns: [], older: [], runs: [], confirms: [], feed: [], suggestions: mockMailOffers(mailScene, clock()) }
+    }
+    this.scanScene = scanScene
+    this.scan = undefined
+    if (scanScene) {
+      const at = clock()
+      const found = scanScene === "partial" ? 2 : scanScene === "found" ? 3 : 0
+      const state = scanScene === "found" || scanScene === "nothing" ? "done" : scanScene === "running" ? "running" : scanScene
+      this.scan = { scan: "scan-preview", source: "gmail", state: state as ScanFrame["state"], read: scanScene === "running" ? 0 : scanScene === "failed" ? 0 : scanScene === "partial" ? 61 : 148, found, window_days: 14, started_at: at - 4_000, connected_at: at - 5_000, deadline_at: at + 56_000, ...(scanScene === "partial" || scanScene === "failed" ? { retry: true as const } : {}) }
+      const offers = this.data.suggestions.filter((s) => s.kind !== "brief")
+      this.data.suggestions = scanScene === "running" ? [] : offers.slice(0, found)
     }
     this.usage = mode === "empty" ? null : planUsage(45)
     this.learning = true
@@ -651,7 +684,7 @@ export class MockBrain implements Bridge {
           return
         }
         this.emit({ type: "connection", state: "online" }, 220)
-        this.emit({ type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link", "task.help", "task.errand"] }, 0)
+        this.emit({ type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link", "task.help", "task.errand", ...(this.scanScene ? ["scan.connect"] : [])] }, 0)
         this.locate()
         this.emit({ type: "settings", settings: d.settings }, 60)
         this.emit({ type: "agenda", items: d.agenda }, 90)
@@ -659,6 +692,7 @@ export class MockBrain implements Bridge {
         this.emit({ type: "quick", items: d.quick }, 120)
         this.emit({ type: "paused", paused: this.paused }, 60)
         d.runs.forEach((run) => this.emit({ type: "run", ...run }, 260))
+        this.playScan()
         d.confirms.forEach((confirm) => {
           this.emit({ type: "confirm", ...confirm }, 280)
           this.later(() => this.clearConfirm(confirm.id, "expired"), confirm.expires_at - clock())
@@ -717,6 +751,15 @@ export class MockBrain implements Bridge {
         const page = list.slice(start, start + limit).map((a) => ({ slug: a.s, name: a.n, logo: a.l ?? `https://logos.composio.dev/api/${a.s}`, description: a.d, categories: a.c, auth: a.a, status: status.get(a.s) }))
         const categories = message.cursor ? undefined : [...counts].sort((x, y) => y[1] - x[1]).map(([id, count]) => ({ id, name: (names[id] ?? id).replace(/\b(crm|ai|hr|seo|sms)\b/g, (w) => w.toUpperCase()).replace(/^./, (c) => c.toUpperCase()), count })).filter((c) => c.id !== "model-context-protocol")
         return this.emit({ type: "apps.catalog", id: message.id, apps: page, total: list.length, next: start + limit < list.length ? String(start + limit) : undefined, categories }, start ? 260 : 380)
+      }
+      case "scan.status":
+        return this.emit(this.scan ? { type: "scan", id: message.id, ...this.scan } : { type: "ok", id: message.id }, 160)
+      case "scan.retry": {
+        if (!this.scan?.retry || this.scan.scan !== message.scan) return this.emit({ type: "error", id: message.id, error: "That scan is no longer available. Reconnect the app to try again." }, 200)
+        const at = clock()
+        this.scan = { ...this.scan, scan: `scan-preview-${at}`, state: "running", read: 0, found: 0, started_at: at, deadline_at: at + 60_000, retry: undefined }
+        this.emit({ type: "scan", id: message.id, ...this.scan }, 200)
+        return this.playScan()
       }
       case "suggestions.get":
         if (this.mode === "offline") return

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MailConnectScan, type MailScanFrame } from "../src/mail-connect-scan.ts";
+import { countByType, MailConnectScan, scanType, type MailScanFrame } from "../src/mail-connect-scan.ts";
 
 const store = () => {
   const records = new Map<string, MailScanFrame>();
@@ -159,4 +159,25 @@ test("retry requires the stored generation and cannot claim a completed retry tw
   await work;
   release.resolve();
   assert.equal(await stale, undefined);
+});
+
+test("a settled scan counts its offers by picker type, and only types it found", async () => {
+  assert.equal(scanType("calendar.connect"), "invite");
+  assert.equal(scanType("gmail.reply"), "reply");
+  assert.equal(scanType("gmail.travel"), "travel");
+  assert.equal(scanType("gmail.event"), "event");
+  assert.equal(scanType("gmail.next"), undefined);
+  assert.equal(scanType("followup.deadlines"), undefined);
+  const foundBy = countByType(["gmail.travel", "gmail.travel", "calendar.connect", "gmail.next"]);
+  assert.deepEqual(foundBy, { travel: 2, invite: 1 });
+  const scan = new MailConnectScan(store(), () => 50);
+  const frames: MailScanFrame[] = [];
+  await scan.start("gmail", 40, async () => ({ read: 20, found: 4, foundBy, incomplete: false }), (frame) => frames.push(frame)).work;
+  assert.equal(frames[0].found_by, undefined);
+  assert.deepEqual(frames[1].found_by, { travel: 2, invite: 1 });
+  assert.deepEqual((await scan.status())?.found_by, { travel: 2, invite: 1 });
+  const empty = new MailConnectScan(store());
+  const none: MailScanFrame[] = [];
+  await empty.start("gmail", 1, async () => ({ read: 9, found: 0, foundBy: {}, incomplete: false }), (frame) => none.push(frame)).work;
+  assert.equal("found_by" in none[1], false);
 });
