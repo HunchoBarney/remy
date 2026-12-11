@@ -19,7 +19,7 @@ import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
 import { AppLogo } from "./app-logo"
-import { ConfirmCard, Empty, Section } from "./cards"
+import { ConfirmCard, Empty, Section, ShowMore } from "./cards"
 import { InlineError } from "./inline-error"
 import { PressRow, RowActions } from "./press-row"
 import { openDetail } from "@/lib/detail"
@@ -331,13 +331,14 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
   const byApp = new Map(apps.map((a) => [a.slug, a]))
   const stale = apps.filter((a) => a.status !== "connected")
   const [tab, setTab] = useState<"you" | "waiting">("you")
+  const [more, setMore] = useState(false)
   const ranked = feed.filter((f) => full || (f.kind !== "due" && f.kind !== "invite")).sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
   const waiting = ranked.filter(theirs)
   const items = tab === "waiting" && waiting.length ? waiting : ranked.filter((f) => !theirs(f))
   const bundle = items.filter((f) => f.bundle)
   const main = items.filter((f) => !f.bundle)
   const top = cards ? main.slice(0, 2) : []
-  const rows = main.slice(top.length, limit)
+  const rows = main.slice(top.length, more ? main.length : limit)
   const count = ranked.filter((f) => !theirs(f)).length + confirms.length
   const empty = items.length === 0 && confirms.length === 0
   const checkingApps = Boolean(onConnect) && empty && !loaded.apps
@@ -421,7 +422,12 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
               ))}
             </AnimatePresence>
             {bundle.length > 0 && <Bundle items={bundle} byApp={byApp} />}
-            {main.length > limit && onSeeAll && <Button size="xs" variant="ghost" className="ml-1.5 rounded-full text-muted-foreground" onClick={onSeeAll}>{main.length - limit} more in Inbox</Button>}
+            {main.length > limit && (
+              <div className="ml-1.5 flex items-center gap-1">
+                <ShowMore hidden={main.length - limit} open={more} onToggle={() => setMore(!more)} />
+                {more && onSeeAll && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={onSeeAll}>Open Inbox</Button>}
+              </div>
+            )}
           </div>
         )}
         {connection !== "offline" && <InlineError message={errors["load-feed"]} onRetry={() => client.refreshFeed()} />}

@@ -3,11 +3,11 @@ import { useTheme } from "next-themes"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Switch } from "@/components/ui/switch"
 import { Button } from "@/components/ui/button"
-import type { MockBrain, MockMode } from "@/bridge/mock"
+import { scanScenes, type MockBrain, type MockMode } from "@/bridge/mock"
 import { mailScenes } from "@/bridge/mock-mail"
 import { setDither, useDither } from "@/lib/dither"
 
-export function PreviewBar({ mock, mode, setMode, reduce, setReduce, hour, setHour, mail, setMail }: { mock: MockBrain; mode: MockMode; setMode: (mode: MockMode) => void; reduce: boolean; setReduce: (on: boolean) => void; hour: string; setHour: (hour: string) => void; mail: string; setMail: (scene: string) => void }) {
+export function PreviewBar({ mock, mode, setMode, reduce, setReduce, hour, setHour, mail, setMail, scan, setScan }: { mock: MockBrain; mode: MockMode; setMode: (mode: MockMode) => void; reduce: boolean; setReduce: (on: boolean) => void; hour: string; setHour: (hour: string) => void; mail: string; setMail: (scene: string) => void; scan: string; setScan: (scene: string) => void }) {
   const { resolvedTheme, setTheme } = useTheme()
   const [fail, setFail] = useState(false)
   const dither = useDither()
@@ -36,6 +36,13 @@ export function PreviewBar({ mock, mode, setMode, reduce, setReduce, hour, setHo
         <select className="h-6 rounded-md border bg-background px-1.5" value={mail} onChange={(e) => setMail(e.target.value)}>
           <option value="">Typical day</option>
           {mailScenes.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select>
+      </label>
+      <label className="flex items-center gap-1.5">
+        Connect scan
+        <select className="h-6 rounded-md border bg-background px-1.5" value={scan} onChange={(e) => setScan(e.target.value)}>
+          <option value="">None</option>
+          {scanScenes.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select>
       </label>
       <span className="flex gap-1">

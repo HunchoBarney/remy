@@ -1,7 +1,7 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
 import { toast } from "sonner"
-import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
+import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 export const DRAFT_BATCH = 10
@@ -42,6 +42,8 @@ export interface RemyState {
   agenda: AgendaItem[]
   activity: ActivityItem[]
   suggestions: Suggestion[]
+  /** The latest connection scan, while the brain reports one. */
+  scan: ScanFrame | null
   /** What each opened catch-up card found, by suggestion id. */
   catchups: Record<string, Catchup>
   /** What each opened errand task's lookup found, by task id. */
@@ -99,6 +101,7 @@ const initial: RemyState = {
   agenda: [],
   activity: [],
   suggestions: [],
+  scan: null,
   suggestionsUsed: 0,
   catchups: {},
   errands: {},
@@ -506,6 +509,17 @@ export class RemyClient {
     this.tvAsk = undefined
   }
 
+  /** Asks where the latest connection scan stands, when the brain runs them. */
+  scanStatus() {
+    if (this.state.features.includes("scan.connect")) this.send({ type: "scan.status" })
+  }
+
+  /** Runs a partial or failed connection scan again. */
+  retryScan() {
+    const scan = this.state.scan
+    if (scan?.retry) this.send({ type: "scan.retry", scan: scan.scan }, "scan")
+  }
+
   /** Asks the brain for this month's plan usage, when it says it can answer. */
   /** Asks the Mac how long the drive to the event's place takes; it answers with a travel frame. */
   loadTravel(event: CalEvent) {
@@ -551,6 +565,7 @@ export class RemyClient {
             this.send({ type: "devices.list" })
             this.refreshFeed()
             this.send({ type: "suggestions.get", shape: 2 })
+            this.scanStatus()
             this.refreshTasks()
             this.refreshCalendar()
             this.send({ type: "weather.get" })
@@ -674,10 +689,19 @@ export class RemyClient {
       case "suggestions":
         if (message.id) this.pending.delete(message.id)
         return this.set({ suggestions: list(message.suggestions, s.suggestions), suggestionsUsed: message.used ?? 0 })
-      case "features":
+      case "features": {
+        const scans = !s.features.includes("scan.connect")
         this.set({ features: list(message.types, s.features) })
         if (this.state.features.includes("billing.test")) this.loadUsage()
+        if (scans) this.scanStatus()
         return
+      }
+      case "scan": {
+        const { type: _, id, ...scan } = message
+        if (id) this.pending.delete(id)
+        if (s.scan && s.scan.scan !== scan.scan && s.scan.started_at > scan.started_at) return
+        return this.set({ scan })
+      }
       case "feed.detail":
         if (!message.id || !message.item || this.pending.get(message.id) !== feedDetailTarget(message.item.id)) return
         this.pending.delete(message.id)
