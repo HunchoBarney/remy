@@ -304,13 +304,16 @@ private struct ScanCard: View {
             Circle()
                 .fill(marked ? AgentColor.blue : Color.primary.opacity(0.1))
                 .frame(width: 8, height: 8)
-            Capsule().fill(Color.primary.opacity(marked ? 0.28 : 0.12)).frame(width: widths.0, height: 5)
-            Capsule().fill(Color.primary.opacity(marked ? 0.16 : 0.07)).frame(width: widths.1, height: 5)
+            Capsule().fill(Color.primary.opacity(marked ? 0.28 : 0.12)).frame(minWidth: 0, maxWidth: widths.0).frame(height: 5)
+            Capsule().fill(Color.primary.opacity(marked ? 0.16 : 0.07)).frame(minWidth: 0, maxWidth: widths.1).frame(height: 5)
             Spacer(minLength: 0)
             if marked {
                 Text("For you")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(AgentColor.blue)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .layoutPriority(1)
                     .transition(.opacity)
             }
         }

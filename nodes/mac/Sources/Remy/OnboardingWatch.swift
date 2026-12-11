@@ -23,9 +23,9 @@ enum WatchTopic: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .trips: "Flights, hotels and events"
-        case .bills: "A reminder only. Remy never pays."
+        case .bills: "Reminders only, never pays"
         case .deliveries: "Where your packages are"
-        case .appointments: "Bookings and unanswered invites"
+        case .appointments: "Bookings and invites"
         case .brief: "Your day, each morning"
         }
     }
@@ -173,7 +173,7 @@ struct WatchStage: View {
 
     private var leaveBy: some View {
         HStack(spacing: 10) {
-            WatchTileLabel(title: "Leave-by", detail: locationShared ? "When to leave for what's next" : "Needs your location",
+            WatchTileLabel(title: "Leave-by", detail: locationShared ? "When to head out" : "Needs your location",
                            symbol: "car", highlight: false)
             Image(systemName: locationShared ? "checkmark.circle.fill" : "location.slash")
                 .font(.system(size: 15))

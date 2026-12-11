@@ -311,6 +311,11 @@ enum OnboardingHarness {
         } else {
             print("Home didn't render; the film ends at first run")
         }
+        let shown = NSApp.windows.filter { window in window.isVisible && NSScreen.screens.contains { $0.frame.intersects(window.frame) } }
+        guard shown.isEmpty else {
+            print("a harness window reached the screen: \(shown.map(\.title))")
+            exit(1)
+        }
         input.markAsFinished()
         var finished = false
         writer.finishWriting { finished = true }
@@ -353,12 +358,13 @@ enum OnboardingHarness {
         return .object(fields)
     }
 
-    /// Home after first run, from the real Home window and bridge, with Gmail
-    /// connected and three stand-in cards the read found. Nil when the app's
-    /// Home bundle isn't beside this build.
+    /// Home after first run, from the real Home page and bridge, with Gmail
+    /// connected and three stand-in cards the read found, drawn off every
+    /// display so nothing reaches the screen. Nil when the app's Home bundle
+    /// isn't beside this build.
     private static func homeImage() -> CGImage? {
         let home = HomeLink(brain: BrainLink(tools: NodeTools()))
-        home.window.showHidden()
+        home.window.showOffDisplay()
         RunLoop.main.run(until: Date().addingTimeInterval(3))
         let now = (Date().timeIntervalSince1970 * 1000).rounded()
         let hour = 3_600_000.0
@@ -381,7 +387,6 @@ enum OnboardingHarness {
         }
         let deadline = Date().addingTimeInterval(10)
         while !done, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
-        home.window.close()
         return image
     }
 

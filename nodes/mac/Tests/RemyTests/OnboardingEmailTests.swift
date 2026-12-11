@@ -298,6 +298,15 @@ struct OnboardingEmailTests {
         #expect(model.emailPhase == .signingIn)
     }
 
+    @Test func theFilmsHomeIsDrawnOffEveryDisplay() {
+        let screens = [CGRect(x: 0, y: 0, width: 3024, height: 1964), CGRect(x: -2560, y: 200, width: 2560, height: 1440),
+                       CGRect(x: 3024, y: -1080, width: 1920, height: 1080)]
+        let frame = HomeWindow.offDisplayFrame(CGSize(width: 1080, height: 720), screens: screens)
+        #expect(frame.size == CGSize(width: 1080, height: 720))
+        #expect(!screens.contains { $0.intersects(frame) })
+        #expect(!HomeWindow.offDisplayFrame(CGSize(width: 1080, height: 720), screens: []).intersects(CGRect(x: 0, y: 0, width: 8000, height: 8000)))
+    }
+
     @Test func tilesArePrecheckedFromWhatTheScanFound() {
         #expect(WatchTopic.found(in: [:]).isEmpty)
         #expect(WatchTopic.found(in: ["event": 1, "renewal": 2, "invite": 1, "reply": 0, "promise": 3])
