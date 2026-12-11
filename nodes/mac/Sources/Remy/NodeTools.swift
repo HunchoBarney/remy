@@ -1904,6 +1904,7 @@ final class NodeTools {
                 ?? (Self.focusTools.contains(tool) ? focusedLabel(in: pid) : nil)
             if let stop = await check(tool, args, label: label, pid: pid, approval: approval) { return stop }
         }
+        if let pid = args["pid"]?.integer { workingPID = Int32(pid) }
         if let control = approvedPress {
             approvedPress = nil
             guard !finished, !Task.isCancelled else { return .failed("This request was stopped.") }
@@ -1913,7 +1914,6 @@ final class NodeTools {
             return Windows.refused(status) ? .failed("\u{201C}\(name)\u{201D} didn't take the press.")
                 : .unsure("I pressed \u{201C}\(name)\u{201D}, but the app didn't say whether it took it, so I won't press it again.")
         }
-        if let pid = args["pid"]?.integer { workingPID = Int32(pid) }
         if tool == "get_window_state" && !CGPreflightScreenCaptureAccess() { args["include_screenshot"] = .bool(false) }
         let result: CuaToolResult
         do {
