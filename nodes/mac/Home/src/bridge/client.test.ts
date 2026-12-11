@@ -186,7 +186,7 @@ describe("RemyClient", () => {
     const first = outbound.at(-1)!
     vi.advanceTimersByTime(15_000)
     const target = "feed-detail-gmail:work:1"
-    expect(client.state.errors[target]).toBe("Remy didn't answer. Try again in a moment.")
+    expect(client.state.errors[target]).toBe("Can't reach Remy's servers. It retries on its own; try again once it's back.")
 
     const stale = { type: "feed.detail", id: first.id, item: { ...selected, thread: [{ text: "Stale" }] } }
     push(stale)

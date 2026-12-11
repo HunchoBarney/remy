@@ -205,11 +205,11 @@ test("KAR-320: a model 5xx before anything was done is retried once; after a ste
   assert.deepEqual([fresh.bodies.length, fresh.reply.text, fresh.reply.state], [2, "Hi.", "done"]);
 
   const twice = await request("hi there", () => 502, () => ({ ok: true }));
-  assert.deepEqual([twice.bodies.length, twice.reply.text, twice.reply.state], [2, "I couldn't finish that because my model didn't answer. Try again in a moment.", "error"]);
+  assert.deepEqual([twice.bodies.length, twice.reply.text, twice.reply.state], [2, "My AI model didn't answer, so try again in a moment.", "error"]);
 
   const partway = await request("open Notes and write a list", (n) => (n === 1 ? open({ app: "Notes" }) : 502), () => ({ ok: true, text: "Opened Notes." }));
   assert.equal(partway.bodies.length, 2, "not retried once a step ran");
-  assert.deepEqual([partway.reply.text, partway.reply.state], ["Something went wrong partway through. Ask me to finish it and I'll look at what's already done first, so nothing happens twice.", "error"]);
+  assert.deepEqual([partway.reply.text, partway.reply.state], ["I stopped partway because of an error, so ask me to finish and I'll check what's already done first.", "error"]);
 });
 
 test("KAR-320: screenTrouble turns the node's error into one plain sentence that says what to do", () => {
@@ -220,7 +220,7 @@ test("KAR-320: screenTrouble turns the node's error into one plain sentence that
   for (const error of [CUA_DOWN, "The required Cua Driver Local build is missing from Applications. Restore the pinned migration dependency before connecting.", "driver crashed"]) {
     assert.equal(screenTrouble(error), HELPER, error);
   }
-  assert.equal(screenTrouble("no screenshot"), "I couldn't use the screen just now. Try again in a moment.");
+  assert.equal(screenTrouble("no screenshot"), "The screen didn't respond when I tried to use it. Try again in a moment.");
 });
 
 test("KAR-320: only timeouts, 5xx and dropped connections are worth asking again, and no reply repeats the error", () => {
