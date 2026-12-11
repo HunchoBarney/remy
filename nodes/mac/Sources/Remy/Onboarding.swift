@@ -473,6 +473,8 @@ final class Onboarding {
         case signIn
         case privacy
         case permission(Permission)
+        case email
+        case watch
         case apps
         case devices
         case hello
@@ -483,6 +485,8 @@ final class Onboarding {
             case .signIn: "Welcome"
             case .privacy: "Privacy"
             case .permission: "Permissions"
+            case .email: "Email"
+            case .watch: "What to watch"
             case .apps: "Connect your apps"
             case .devices: "Your devices"
             case .hello: "Try it"
@@ -495,6 +499,8 @@ final class Onboarding {
             case .signIn: "signIn"
             case .privacy: "privacy"
             case .permission(let permission): "permission.\(permission)"
+            case .email: "email"
+            case .watch: "watch"
             case .apps: "apps"
             case .devices: "devices"
             case .hello: "hello"
@@ -502,13 +508,14 @@ final class Onboarding {
         }
 
         init?(key: String) {
-            guard let step = ([.signIn, .privacy, .apps, .devices, .hello] + Permission.allCases.map(Step.permission)).first(where: { $0.key == key }) else { return nil }
+            guard let step = ([.signIn, .privacy, .email, .watch, .apps, .devices, .hello] + Permission.allCases.map(Step.permission)).first(where: { $0.key == key }) else { return nil }
             self = step
         }
 
         /// The same, where the full names don't fit.
         var shortName: String {
             switch self {
+            case .watch: "Watch"
             case .apps: "Apps"
             case .devices: "Devices"
             default: name
@@ -521,6 +528,10 @@ final class Onboarding {
     static let stepKey = "onboarding.step"
     /// Set once first run is finished, or was never needed; the brain hears it on hello as onboarded.
     static let doneKey = "onboarding.done"
+    /// Gmail was seen connected, so a later first run skips the email step.
+    static let emailConnectedKey = "onboarding.emailConnected"
+    /// Email was skipped in first run: Home leads with Connect your email until it's connected.
+    static let connectEmailKey = "home.connectEmail"
 
     var steps: [Step] = []
     var index = 0
@@ -552,6 +563,14 @@ final class Onboarding {
     var tvEnabled: Bool
     /// Whether the brain can link devices (its features include devices.link). Without it the devices step is skipped and unnamed.
     var devicesEnabled = false
+    /// The brain's connection scans, shared with the brain link; the email step shows Gmail's.
+    var scans: ScanProgress?
+    /// What to keep an eye on, written to the brain's suggestion settings as the step is left.
+    let watch = WatchPicks()
+    /// The person pressed Connect on the email step, so a sign-in that lets go says so, and Gmail connecting doesn't skip the step.
+    var emailTried = false
+    /// Why the brain refused Try again on Gmail's scan, until the person acts.
+    var scanRefusal: String?
 
     @ObservationIgnored private let check: (Permission) -> Bool
     /// A check that sees a grant this process can't yet, for Screen Recording; nil in tests.
@@ -590,14 +609,16 @@ final class Onboarding {
     /// What this Mac still needs, in order. Hello follows any other step, and
     /// a first run that was cut short always ends with it. Sign-in and the
     /// permissions are re-checked live, so a resumed run asks only for what's
-    /// still missing, then carries on from the step it was on.
+    /// still missing, then carries on from the step it was on. Email follows
+    /// the permissions unless Gmail is already connected; what to watch
+    /// follows it, while Gmail's scan runs.
     static func plan(account: Account.Status, missing: [Permission], resuming: Bool, at saved: Step? = nil,
-                     privacyPending: Bool = false) -> [Step] {
+                     privacyPending: Bool = false, emailConnected: Bool = false) -> [Step] {
         var steps: [Step] = account == .signedOut ? [.signIn] : []
         steps += missing.map(Step.permission)
         guard steps.contains(where: { $0 != .permission(.location) }) || resuming else { return [] }
         if privacyPending { steps.insert(.privacy, at: account == .signedOut ? 1 : 0) }
-        let rest: [Step] = [.apps, .devices, .hello]
+        let rest: [Step] = (emailConnected ? [] : [.email]) + [.watch, .apps, .devices, .hello]
         return steps + rest[(saved.flatMap { rest.firstIndex(of: $0) } ?? 0)...]
     }
 
@@ -605,7 +626,8 @@ final class Onboarding {
         let saved = defaults.string(forKey: stepKey).flatMap(Step.init(key:))
         let privacyPending = !defaults.bool(forKey: doneKey) && (saved == nil || saved == .signIn || saved == .privacy)
         return plan(account: account, missing: Permission.allCases.filter(\.missing),
-                    resuming: saved != nil || defaults.bool(forKey: resumeKey), at: saved, privacyPending: privacyPending)
+                    resuming: saved != nil || defaults.bool(forKey: resumeKey), at: saved, privacyPending: privacyPending,
+                    emailConnected: defaults.bool(forKey: emailConnectedKey))
     }
 
     /// Shows the window. The start closure arms the voice and the brain link:
@@ -755,6 +777,63 @@ final class Onboarding {
     /// Stops waiting for Allow on the other device; the code can be typed again.
     func cancelWaiting() { redeemTask?.cancel() }
 
+    /// Gmail's latest connection scan, from the brain's scan frames.
+    var emailScan: ScanProgress.Scan? {
+        guard let scan = scans?.latest, scan.source == "gmail" else { return nil }
+        return scan
+    }
+
+    var emailPhase: EmailPhase {
+        let scan = emailScan
+        switch apps.state("gmail") {
+        case .connected: return scanRefusal.map { .refused(scan, $0) } ?? .connected(scan)
+        case .opening, .signingIn: return .signingIn
+        case .idle where scan != nil: return .connected(scan)
+        case .idle: return emailTried ? apps.note.map(EmailPhase.failed) ?? .choose : .choose
+        }
+    }
+
+    /// The brain's refusal of Try again, when this connection didn't start the scan (a reconnect since): the step says
+    /// so and offers to connect Gmail again, which starts a new read from here.
+    func fromBrain(_ message: [String: Any]) -> Bool {
+        guard message["type"] as? String == "error", (message["id"] as? String)?.hasPrefix("scan-retry-") == true,
+              step == .email else { return false }
+        scanRefusal = message["error"] as? String ?? "Remy couldn't try again. Connect Gmail again to read your mail."
+        return false
+    }
+
+    func connectEmailAgain() {
+        scanRefusal = nil
+        emailTried = true
+        apps.reconnect("gmail")
+    }
+
+    /// Gmail's sign-in, through the same apps bridge as the apps step. Its
+    /// read-only scan starts on the brain once the sign-in lands.
+    func connectEmail() {
+        emailTried = true
+        apps.connect("gmail")
+    }
+
+    /// Skip for now: Home leads with Connect your email instead.
+    func skipEmail() {
+        guard step == .email else { return }
+        defaults.set(true, forKey: Self.connectEmailKey)
+        advance()
+    }
+
+    func retryScan() {
+        scanRefusal = nil
+        scans?.retry()
+    }
+
+    /// The picker's tiles that the scan found a real example of.
+    var watchFound: Set<WatchTopic> {
+        WatchTopic.found(in: emailScan?.foundBy ?? [:])
+    }
+
+    var locationShared: Bool { check(.location) }
+
     func allow(_ permission: Permission) async {
         asked.insert(permission)
         await permission.ask()
@@ -803,14 +882,15 @@ final class Onboarding {
 
     private func entered() {
         if recoveryMessage == nil { defaults.set(step.key, forKey: Self.stepKey) }
-        if [.apps, .devices, .hello].contains(step) { begin() }
-        if step == .apps { apps.refresh() }
+        if [.email, .watch, .apps, .devices, .hello].contains(step) { begin() }
+        if step == .email || step == .apps { apps.refresh() }
         if step == .devices { devices.start() }
         refresh()
     }
 
-    /// Leaving the devices step stops its code renewal and any TV search.
+    /// Leaving the devices step stops its code renewal and any TV search; leaving the picker writes its picks.
     private func left() {
+        if step == .watch { watch.save() }
         guard step == .devices else { return }
         devices.stop()
         tv.cancel()
@@ -825,6 +905,7 @@ final class Onboarding {
     /// Ticks off what's allowed, and moves on a beat after the current step's permission is.
     /// Screen Recording can be granted but not yet usable by this process.
     func refresh() {
+        if step == .email { return emailChecked() }
         guard case .permission(let current) = step else { return }
         if check(current) {
             if current == .screenRecording {
@@ -856,6 +937,14 @@ final class Onboarding {
         }
     }
 
+    /// Gmail connected: remembered so a relaunch skips the step, and a Gmail
+    /// that was already connected before the person pressed anything skips it now.
+    private func emailChecked() {
+        guard apps.state("gmail") == .connected else { return }
+        defaults.set(true, forKey: Self.emailConnectedKey)
+        if !emailTried { advance() }
+    }
+
     /// The first tick for a guided permission closes the guide and brings first run back in front.
     private func allowed(_ current: Permission) {
         let first = !granted.contains(current)
@@ -876,7 +965,7 @@ final class Onboarding {
 
     /// Back from System Settings: the apps step re-reads its connections, a permission step checks again.
     private func cameBack() {
-        if step == .apps { apps.cameBack() }
+        if step == .email || step == .apps { apps.cameBack() }
         refresh()
     }
 
@@ -902,6 +991,7 @@ final class Onboarding {
             start = nil
             return
         }
+        if step == .email, !emailPhase.connected { defaults.set(true, forKey: Self.connectEmailKey) }
         defaults.removeObject(forKey: Self.resumeKey)
         defaults.removeObject(forKey: Self.stepKey)
         begin()
@@ -948,7 +1038,7 @@ struct OnboardingView: View {
         .animation(reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.42, bounce: 0), value: model.index)
     }
 
-    private var tall: Bool { model.step == .apps || model.step == .devices }
+    private var tall: Bool { model.step == .watch || model.step == .apps || model.step == .devices }
 
     private var face: RemyState {
         guard model.step == .hello else { return .idle }
@@ -983,6 +1073,10 @@ struct OnboardingView: View {
                            granted: model.granted.contains(permission) || (permission == .screenRecording && model.screenNeedsRestart))
                 .accessibilityHidden(true)
                 .allowsHitTesting(false)
+        case .email:
+            EmailStage(model: model)
+        case .watch:
+            WatchStage(picks: model.watch, found: model.watchFound, locationShared: model.locationShared)
         case .apps:
             DemoPlayer(timeline: Demo.timeline(from: CGPoint(x: AppGrid.width + 30, y: 170), to: AppGrid.target, leaves: true)) { frame in
                 AppGrid(apps: model.apps, press: (1 - frame.press) / 0.14)
@@ -1007,7 +1101,11 @@ struct OnboardingView: View {
     private var copy: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(headline).font(.system(size: 22, weight: .semibold))
+                .contentTransition(model.step == .email && !reduceMotion ? .numericText() : .opacity)
+                .animation(model.step == .email ? .easeOut(duration: 0.22) : nil, value: headline)
             Text(line).font(.system(size: 13)).foregroundStyle(lineIsError ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                .contentTransition(.opacity)
+                .animation(model.step == .email ? .easeOut(duration: 0.22) : nil, value: line)
             if case .permission(let permission) = model.step {
                 let allowed = model.granted.contains(permission)
                 let needsRestart = permission == .screenRecording && model.screenNeedsRestart
@@ -1024,6 +1122,8 @@ struct OnboardingView: View {
         case .signIn: model.recoveryMessage == nil ? "Welcome to Remy" : model.recoveryNeedsInvite ? "Recover your sign-in" : "Sign in to Remy"
         case .privacy: "Privacy on your Mac"
         case .permission(let permission): permission.headline
+        case .email: EmailCopy.headline(model.emailPhase)
+        case .watch: "What should Remy keep an eye on?"
         case .apps: "Connect your apps"
         case .devices: "Add your devices"
         case .hello:
@@ -1041,6 +1141,8 @@ struct OnboardingView: View {
         case .permission(.screenRecording) where model.screenNeedsRestart:
             model.screenRestartError ?? "Screen Recording is allowed in System Settings. Restart Remy to use it. Setup will pick up here."
         case .permission(let permission): permission.line
+        case .email: EmailCopy.line(model.emailPhase)
+        case .watch: EmailCopy.watching(model.emailScan)
         case .apps: model.apps.note ?? "Connect the apps you live in. Remy only touches them when you ask."
         case .devices: "Use Remy on your other devices too. You can add them later in Home."
         case .hello:
@@ -1055,6 +1157,7 @@ struct OnboardingView: View {
         switch model.step {
         case .signIn: model.codeError != nil
         case .permission(.screenRecording): model.screenRestartError != nil
+        case .email: EmailCopy.isError(model.emailPhase)
         case .hello: if case .error = model.voice { true } else { false }
         default: false
         }
@@ -1089,6 +1192,11 @@ struct OnboardingView: View {
             } else if model.step == .privacy {
                 Link("Privacy policy", destination: Self.privacyPolicy)
                     .font(.callout)
+            } else if model.step == .email, !model.emailPhase.connected {
+                Text(EmailCopy.skipped)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
             }
             Spacer()
             switch model.step {
@@ -1139,6 +1247,24 @@ struct OnboardingView: View {
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                 }
+            case .email where model.emailPhase.connected:
+                if case .refused = model.emailPhase {
+                    Button("Connect Gmail again") { model.connectEmailAgain() }
+                } else if EmailCopy.retries(model.emailPhase) {
+                    Button("Try again") { model.retryScan() }
+                }
+                Button("Continue") { model.advance() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            case .email:
+                Button("Skip for now") { model.skipEmail() }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .keyboardShortcut(.cancelAction)
+            case .watch:
+                Button("Continue") { model.advance() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
             case .apps:
                 if !model.apps.anyConnected {
                     Button("Not now") { model.advance() }

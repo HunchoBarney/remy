@@ -255,11 +255,15 @@ export class Suggestions {
 
   settings(): Settings {
     const row = this.sql.exec("SELECT value FROM suggestion_settings WHERE key = 'settings'").toArray()[0];
-    return row ? { ...structuredClone(DEFAULTS), ...JSON.parse(String(row.value)) } : structuredClone(DEFAULTS);
+    if (!row) return structuredClone(DEFAULTS);
+    const settings: Settings = { ...structuredClone(DEFAULTS), ...JSON.parse(String(row.value)) };
+    settings.muted = settings.muted.map((muted) => ({ id: muted.id, label: RULES[muted.id]?.label ?? muted.label }));
+    return settings;
   }
 
-  /** Applies the window's change; `unmute` takes rule ids off the muted list. */
-  configure(change: { on?: unknown; brief_at?: unknown; kinds?: unknown; unmute?: unknown }): Settings {
+  /** Applies the window's change; `unmute` takes rule ids off the muted list and `mute` puts them on it. A rule this
+   * brain doesn't know yet is kept by its id, so it's honored once the rule arrives. */
+  configure(change: { on?: unknown; brief_at?: unknown; kinds?: unknown; unmute?: unknown; mute?: unknown }): Settings {
     const settings = this.settings();
     if (change.on !== undefined) settings.on = change.on === true;
     if (change.brief_at !== undefined) {
@@ -271,6 +275,10 @@ export class Suggestions {
     for (const kind of KINDS) if (typeof kinds[kind] === "boolean") settings.kinds[kind] = kinds[kind];
     const unmute = new Set([change.unmute ?? []].flat().map(String));
     settings.muted = settings.muted.filter((muted) => !unmute.has(muted.id));
+    for (const id of new Set([change.mute ?? []].flat().map(String))) {
+      if (!/^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/i.test(id) || id.length > 80) throw new Refusal("That suggestion can't be stopped.");
+      if (!settings.muted.some((muted) => muted.id === id)) settings.muted.push({ id, label: RULES[id]?.label ?? id });
+    }
     this.save(settings);
     return settings;
   }
