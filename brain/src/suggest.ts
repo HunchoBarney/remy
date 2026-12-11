@@ -3,7 +3,9 @@ import { type FeedItem, googleEventId, type Message, type Related } from "./feed
 import type { Sql } from "./memory.ts";
 import { forecastSource, type Source } from "./sources.ts";
 import type { Forecast } from "./weather.ts";
-import { MAIL_RULE, type MailOffer } from "./mail-actions.ts";
+import { isMailRule, MAIL_RULE, MAIL_RULES, type MailOffer } from "./mail-actions.ts";
+import type { TypedCard } from "./cards.ts";
+import { fmt } from "./bulk.ts";
 import type { MailFact } from "./mail-research.ts";
 
 /**
@@ -33,6 +35,8 @@ export interface Suggestion {
   mail_rank?: number;
   mail_local?: true;
   mail_facts?: MailFact[];
+  /** A typed card: the facts that matter for this kind of item and the steps one yes performs. */
+  card?: TypedCard;
   /** Only a brief has items. */
   items?: { app: string; title: string; why?: string; url?: string; due_at?: number }[];
   /** The messages behind it, oldest first. */
@@ -52,7 +56,7 @@ export interface Candidate { suggestion: Suggestion; app: string; item?: string;
 export const CALENDAR_CONNECT_RULE = { id: "calendar.connect", label: "Upcoming Calendar invitations" };
 export const calendarConnectScope = (key: string) => CALENDAR_CONNECT_RULE.id + ":" + key;
 export const isHomeBriefingOffer = (suggestion: Suggestion) =>
-  suggestion.rule.id === MAIL_RULE.id || suggestion.rule.id === CALENDAR_CONNECT_RULE.id;
+  isMailRule(suggestion.rule.id) || suggestion.rule.id === CALENDAR_CONNECT_RULE.id;
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -77,6 +81,8 @@ const said = (item: FeedItem, text = item.snippet ?? item.title): Message[] => (
 /** Only the fields that have something in them. */
 const filled = (fields: { source?: Message[]; related?: Related[] }) => Object.fromEntries(Object.entries(fields).filter(([, value]) => value?.length));
 
+export const CLEANUP_RULE = { id: "gmail.cleanup", label: "Inbox cleanup" };
+
 export const RULES: Record<string, { label: string; kind: Kind }> = {
   "calendar.rsvp": { label: "Invites you haven't answered", kind: "nudge" },
   "linear.due": { label: "Issues due today", kind: "nudge" },
@@ -85,6 +91,8 @@ export const RULES: Record<string, { label: string; kind: Kind }> = {
   "slack.catchup": { label: "Slack catch-ups", kind: "offer" },
   [CALENDAR_CONNECT_RULE.id]: { label: CALENDAR_CONNECT_RULE.label, kind: "offer" },
   [MAIL_RULE.id]: { label: MAIL_RULE.label, kind: "offer" },
+  ...Object.fromEntries(Object.values(MAIL_RULES).map((rule) => [rule.id, { label: rule.label, kind: "offer" as Kind }])),
+  [CLEANUP_RULE.id]: { label: CLEANUP_RULE.label, kind: "offer" },
   [BRIEF]: { label: "Morning brief", kind: "brief" },
 };
 
@@ -96,7 +104,34 @@ const weekday = (at: number, timeZone: string) => new Intl.DateTimeFormat("en-US
 const midnight = (at: number, timeZone: string) => startOfDay(nextDay(localDay(at, timeZone)), timeZone);
 
 /** Whether `settings` let `suggestion` through: its kind is on and its rule isn't stopped. */
-export const allowed = (settings: Settings, suggestion: Suggestion) => settings.kinds[suggestion.kind] && !settings.muted.some((muted) => muted.id === suggestion.rule.id);
+/** Whether `rule` is stopped, by itself or, for a typed email rule, by stopping all email next steps. */
+const muted = (settings: Settings, rule: string) => settings.muted.some((one) => one.id === rule || (isMailRule(rule) && one.id === MAIL_RULE.id));
+export const allowed = (settings: Settings, suggestion: Suggestion) => settings.kinds[suggestion.kind] && !muted(settings, suggestion.rule.id);
+
+/** Clutter it takes before a cleanup is offered. */
+const CLEANUP_MIN = 100;
+/** About 12,900: two significant figures. */
+const about = (n: number) => {
+  const step = 10 ** Math.max(0, Math.floor(Math.log10(n)) - 1);
+  return Math.round(n / step) * step;
+};
+
+/** When an account's next clutter estimate is due after this one: a low estimate waits for the next UTC day, a failed one an hour. */
+export const nextEstimate = (estimate: { total: number } | undefined, now: number) => estimate ? (Math.floor(now / DAY) + 1) * DAY : now + 60 * 60 * 1000;
+
+/** This week's cleanup offer, so a check reuses it instead of asking Gmail again. */
+export const cleanupId = (now: number) => `${CLEANUP_RULE.id}:${Math.floor(now / (7 * DAY))}`;
+
+/** A cleanup offer from Gmail's own estimate of the inbox's clutter, once a week at most; its yes asks for the full scan and its one plan. */
+export function cleanupOffer(estimate: { total: number; month: number } | undefined, now: number, timeZone: string): Candidate | undefined {
+  if (!estimate || estimate.total < CLEANUP_MIN) return undefined;
+  return { app: "gmail", suggestion: {
+    id: cleanupId(now), kind: "offer", rule: CLEANUP_RULE, at: now, expires_at: midnight(now, timeZone),
+    title: `About ${fmt(about(estimate.total))} promotions and updates in your inbox`,
+    ...(estimate.month ? { detail: `About ${fmt(about(estimate.month))} in the last 30 days` } : {}),
+    offer: { label: "Review cleanup", request: "Clean up my Gmail inbox" },
+  } };
+}
 
 /** What the rules find in the feed right now. */
 export function candidates(items: FeedItem[], now: number, timeZone: string): Candidate[] {
@@ -208,7 +243,7 @@ export function briefDue(now: number, timeZone: string, settings: Settings): str
 /** Whether any rule that reads the feed can still suggest something, so a check is worth its Composio reads. */
 export const readsFeed = (settings: Settings) =>
   Object.entries(RULES).some(([id, { kind }]) => kind !== "brief" && id !== CALENDAR_CONNECT_RULE.id
-    && settings.kinds[kind] && !settings.muted.some((muted) => muted.id === id));
+    && settings.kinds[kind] && !muted(settings, id));
 
 /** The home's suggestions and their settings, in its SQLite. */
 export class Suggestions {
@@ -289,7 +324,7 @@ export class Suggestions {
       if (ids.has(String(row.id)) || (row.item && hidden(String(row.item)))) continue;
       const localGone = mail && (mail.answered.has(String(row.item))
         || ((mail.completeApps ? mail.completeApps.has(String(row.app)) : row.app === "gmail" && mail.complete)
-          && row.rule === MAIL_RULE.id && (JSON.parse(String(row.value)) as Suggestion).mail_local));
+          && isMailRule(String(row.rule)) && (JSON.parse(String(row.value)) as Suggestion).mail_local));
       if (read.includes(String(row.app)) || localGone) this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE id = ?", String(row.id));
     }
     for (const row of this.sql.exec("SELECT id, app, rule FROM suggestions WHERE expires < ?", now - 7 * DAY).toArray()) {

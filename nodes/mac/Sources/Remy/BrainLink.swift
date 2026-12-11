@@ -12,6 +12,9 @@ final class BrainLink {
     static let receiptsCapability = "request.receipts.v1"
     /// Offered only by a link whose profile requires receipts; without its echo that link sends no request at all.
     static let requiredReceiptsCapability = "request.receipts.required.v1"
+    /// With its echo, a spoken request reserves and goes out in one `request {reserve: true}` frame, saving the reserve round trip.
+    static let pipelineCapability = "request.receipts.pipeline.v1"
+    private static let untakenMessage = "Remy couldn’t take that request just now, so nothing changed. Try again in a moment."
     private static let unconfirmedMessage = "This Remy sends requests only to a brain that confirms them, so that request wasn’t sent."
     static let unconfirmedCallMessage = "This Remy acts only on a connection that confirms requests, so nothing was done."
     static let windowLayoutCapability = "window.layout.v1"
@@ -22,6 +25,10 @@ final class BrainLink {
     static let typingVerifyCapability = "typing.verify.v1"
     /// This Mac shows the connection scan's progress, so the brain scans right after Gmail or Calendar connects (KAR-432).
     static let scanProgressCapability = "scan.progress"
+    /// It can say things on this Mac without Live (LocalSpeech), including an offer's items, and turns an important
+    /// offer into a notification (OfferAlerts). See docs/node-protocol.md.
+    static let localSpeechCapabilities = ["speech.local", "speech.items.v1"]
+    static let offerAlertsCapability = "offers.alert"
 
     /// A result as the brain reads it. A brain that doesn't hold unsure results gets exactly what main's Mac sent for that
     /// write: done for a minimize the window accepted, else a failure, so its own checks behave as they do today.
@@ -61,6 +68,8 @@ final class BrainLink {
     var onRunStatus: ((JSONValue) -> Void)?
     /// Each screenshot a tool call takes, base64 PNG, and the run that took it, for Home's live thumbnail.
     var onFrame: ((String, String?) -> Void)?
+    /// A reply's items to say on this Mac, never through Live: (request id, items, the reply's own text). The reply itself arrives quiet.
+    var onLocalSpeech: ((String, String, String) -> Void)?
     /// The brain refused the connection with 403: this install isn't
     /// signed in, or its account moved to another Mac.
     var onRefused: (() -> Void)?
@@ -107,6 +116,8 @@ final class BrainLink {
     var onClarificationRetired: ((ClarificationPrompt.Selection?) -> Void)?
     private var negotiated = false
     private var receipts = false
+    /// Whether it also echoed `pipelineCapability`.
+    private var pipelined = false
     /// Requests sent under a receipt (docs/node-protocol.md, "Reconnecting a request without replaying it"), by local id.
     private var receiptOf: [String: Receipt] = [:]
     /// Local request ids by the brain's run id for them.
@@ -119,6 +130,8 @@ final class BrainLink {
     private var reviewable: [(id: String, run: String)] = []
     /// How long a request the socket dropped under waits for the next connection to say what became of it.
     var reconcileFor: Duration = .seconds(60)
+    /// How long after he said it a pipelined request may still go out again on a new connection; well inside the brain's 24-hour dedupe.
+    var pipelineResendWindow: Duration = .seconds(600)
     typealias ReceiptTimeout = @MainActor @Sendable () -> Void
     typealias ReceiptTimer = @MainActor @Sendable (Duration, @escaping ReceiptTimeout) -> Void
     private let scheduleReceiptTimer: ReceiptTimer
@@ -136,6 +149,8 @@ final class BrainLink {
         var sent = false
         /// Whether `lost` came from a dropped socket, rather than a live one that never answered.
         var dropped = false
+        /// Its text went out with its reservation in one frame, so the brain either started it under this UUID or holds no record of it.
+        var pipelined = false
     }
 
     private let requiresReceipts: Bool
@@ -155,7 +170,7 @@ final class BrainLink {
     /// What this link's hello offers; the required-receipt profile adds its own capability to the ordinary set.
     static func capabilities(requiresReceipts: Bool) -> [String] {
         [receiptsCapability, windowLayoutCapability, mailActionsCapability, consentTiersCapability, remyViewsCapability, typingVerifyCapability,
-         scanProgressCapability]
+         scanProgressCapability, pipelineCapability]
             + (requiresReceipts ? [requiredReceiptsCapability] : [])
     }
 
@@ -222,6 +237,7 @@ final class BrainLink {
         clarificationReplies = false
         onClarificationRetired?(nil)
         receipts = false
+        pipelined = false
         for call in calls.values { call.cancel() }
         calls.removeAll()
         answerRelink(.retry)
@@ -324,6 +340,8 @@ final class BrainLink {
         send(["type": "clarification.retire", "clarification": selection.frame])
     }
 
+    /// A spoken request on a connection that also echoed `pipelineCapability` reserves and goes out in one frame,
+    /// except a clarification answer, which the brain accepts only under a reservation it already holds.
     func submit(_ id: String, _ message: [String: Any]) {
         guard connected, negotiated else { return hold(id, message) }
         let startedAt = sentAt[id]
@@ -335,9 +353,16 @@ final class BrainLink {
             }
         }
         let request = UUID().uuidString.lowercased()
-        receiptOf[id] = Receipt(request: request, frame: message.merging(["id": request]) { $1 })
+        let frame = message.merging(["id": request]) { $1 }
         localOf[request] = id
-        send(["type": "request.reserve", "request": request])
+        if pipelined, message["via"] as? String == "voice", message["clarification"] == nil {
+            let reserving = frame.merging(["reserve": true]) { $1 }
+            receiptOf[id] = Receipt(request: request, frame: reserving, sent: true, pipelined: true)
+            send(reserving)
+        } else {
+            receiptOf[id] = Receipt(request: request, frame: frame)
+            send(["type": "request.reserve", "request": request])
+        }
         expectReceipt(id)
     }
 
@@ -393,11 +418,20 @@ final class BrainLink {
     }
 
     /// The new connection's features are in: ask what became of each request the old one dropped,
-    /// and send the requests that never reached a socket.
+    /// and send the requests that never reached a socket. A pipelined request the brain hadn't accepted goes out again
+    /// under the same UUID, which the brain runs at most once.
     private func resume() {
-        for (id, receipt) in receiptOf where receipt.lost {
+        for (id, var receipt) in receiptOf where receipt.lost {
             guard receipts else {
                 close(id, Self.disconnectedMessage)
+                continue
+            }
+            if pipelined, receipt.pipelined, receipt.run == nil, !receipt.stopping, let frame = receipt.frame,
+               let said = sentAt[id], ContinuousClock.now - said < pipelineResendWindow {
+                receipt.lost = false
+                receiptOf[id] = receipt
+                send(frame)
+                expectReceipt(id)
                 continue
             }
             send(["type": receipt.stopping ? "request.stop" : "request.status", "request": receipt.request])
@@ -411,7 +445,8 @@ final class BrainLink {
     /// The brain's receipt for a request. Only `unsent` sends it again. Any other outcome is reported as it is, and
     /// `unknown` after its text went out keeps the check-first warning, since a step may already have gone out.
     /// A Stop is answered by its receipt too: `completed` stopped means nothing was dispatched; `unknown` means
-    /// later steps are fenced off but one already sent may have happened.
+    /// later steps are fenced off but one already sent may have happened. A first pipelined send the brain answers
+    /// `unknown` without a run was never started, since the brain reserves and starts it in one step.
     private func received(_ message: JSONValue) {
         guard let request = message["request"]?.string, let entry = receiptOf.first(where: { $0.value.request == request }) else { return }
         let id = entry.key
@@ -435,6 +470,7 @@ final class BrainLink {
                 return
             }
             if !receipt.stopping, receipt.frame?["receipt"] as? Bool == true { onHome?(.object(["type": .string("ok"), "id": .string(id)])) }
+            receipt.pending = false
             receipt.run = run
             receipt.frame = nil
             receiptOf[id] = receipt
@@ -461,7 +497,9 @@ final class BrainLink {
             }
         case "unknown":
             guard receipt.lost || receipt.stopping || receipt.run == nil else { return }
-            if receipt.stopping, receipt.sent {
+            if receipt.pipelined, receipt.pending, receipt.run == nil, message["run"] == nil {
+                close(id, receipt.stopping ? "Okay, I stopped." : Self.untakenMessage, state: receipt.stopping ? "done" : "error")
+            } else if receipt.stopping, receipt.sent {
                 close(id, "Remy stopped anything more from happening, but a step may already have gone out. Check what happened.")
             } else if receipt.stopping {
                 close(id, "Okay, I stopped.", state: "done")
@@ -543,7 +581,8 @@ final class BrainLink {
                                             "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
                                             "tv": tv.enabled, "tv_paired": tv.host != nil || tv.service != nil,
                                             "capabilities": Self.capabilities(requiresReceipts: requiresReceipts)
-                                                + (offerClarification ? [ClarificationPrompt.capability] : [])]
+                                                + (offerClarification ? [ClarificationPrompt.capability] : [])
+                                                + [Self.offerAlertsCapability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])]
                 if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
                 send(hello)
                 let ponged = OSAllocatedUnfairLock(initialState: true)
@@ -692,7 +731,9 @@ final class BrainLink {
             let brain = (message["model"]?.array ?? []).compactMap(BrainCallTiming.init(wire:))
             if let marks = BrainMarks(reply: message) { onBrainMarks?(id, marks) }
             if message["history"]?.bool == false { onReplyWithoutHistory?(id) }
-            onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false, brain)
+            let items = LocalSpeech.items(message["speak"])
+            onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false || items != nil, brain)
+            if let items { onLocalSpeech?(id, items, message["text"]?.string ?? "") }
         case "run.stopped":
             guard let id = message["id"]?.string, runs[id] != nil else { return }
             finish(id, keepQuestion: false)
@@ -715,6 +756,7 @@ final class BrainLink {
             let types = (message["types"]?.array ?? []).compactMap(\.string)
             negotiated = true
             receipts = types.contains(Self.receiptsCapability) && (!requiresReceipts || types.contains(Self.requiredReceiptsCapability))
+            pipelined = receipts && types.contains(Self.pipelineCapability)
             clarificationReplies = offerClarification && receipts && types.contains(ClarificationPrompt.capability)
             if !clarificationReplies { onClarificationRetired?(nil) }
             onFeatures?(types)

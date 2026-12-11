@@ -84,7 +84,7 @@ test("classification tags Outlook-only and mixed metadata without exposing provi
   for (const input of inputs) assert.doesNotMatch(input, /private-message-id|gmail:m32/);
 });
 
-test("mail calendar add with digits in the source ids still requires the existing exact-action confirmation", async () => {
+test("mail calendar add with digits in the source ids writes on the press with no second confirmation, at most four events", async () => {
   const called: string[] = [];
   const node = { device: "Mac", tools: [], status() {}, call: async (tool: string) => {
     called.push(tool);
@@ -94,18 +94,16 @@ test("mail calendar add with digits in the source ids still requires the existin
   const scope = { kind: "calendar", message: "m32", thread: "t32", label: "Add to calendar" } satisfies MailScope;
   const turn = new Turn(node, "Read Gmail message m32 in thread t32 and prepare a calendar event.", undefined, scope);
   const args = { action: "add", title: "Studio open house", start: "2026-12-05T13:00:00Z", end: "2026-12-05T14:00:00Z" };
-  await tool(turn, "calendar").invoke({}, JSON.stringify(args));
-  assert.deepEqual(called, []);
-  assert.match(turn.consent!, /Add “Studio open house”/);
+  const calendar = tool(turn, "calendar");
+  assert.match(await calendar.invoke({}, JSON.stringify(args)), /Added the event/);
+  assert.deepEqual(called, ["new_event"]);
+  assert.equal(turn.consent, undefined);
   assert.equal(tool(turn, "confirm_pending"), undefined);
   assert.equal(tool(turn, "mail"), undefined);
-  const approved = new Turn(node, "yes");
-  approved.pending = turn.consent;
-  approved.pendingAction = turn.consentAction;
-  const accept = tool(approved, "confirm_pending");
-  assert.match(await accept.invoke({}, "{}"), /Approved and done/);
-  assert.match(await accept.invoke({}, "{}"), /already ran/);
-  assert.deepEqual(called, ["new_event"]);
+  for (let leg = 0; leg < 3; leg++) await calendar.invoke({}, JSON.stringify(args));
+  assert.match(await calendar.invoke({}, JSON.stringify(args)), /That's all the events one email offer can add/);
+  assert.deepEqual(called, Array(4).fill("new_event"));
+  assert.equal(turn.consent, undefined);
 });
 
 test("read-only mail offers can't send, read another thread, or write to a calendar", async () => {
@@ -128,7 +126,7 @@ test("read-only mail offers can't send, read another thread, or write to a calen
   assert.deepEqual(calls, ["GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID"]);
 });
 
-test("email reminders wait for approval and can't complete an existing reminder", async () => {
+test("an email reminder press adds one reminder with no second approval and can't complete an existing reminder", async () => {
   const calls: string[] = [];
   const node = { device: "Mac", tools: [], status() {}, call: async (tool: string) => {
     calls.push(tool);
@@ -140,16 +138,12 @@ test("email reminders wait for approval and can't complete an existing reminder"
   const invoke = (args: object) => reminders.invoke({}, JSON.stringify(args));
   assert.match(await invoke({ action: "complete", id: "unrelated" }), /isn't available/);
   assert.match(await invoke({ action: "add", title: "Renew subscription" }), /missing title or due date/);
-  await invoke({ action: "add", title: "Renew subscription", due: "2026-12-05T13:00:00Z" });
-  assert.match(turn.consent!, /Add “Renew subscription”/);
-  assert.deepEqual(calls, []);
-  const approved = new Turn(node, "yes");
-  approved.pending = turn.consent;
-  approved.pendingAction = turn.consentAction;
-  const accept = buildAgent({} as OpenAI, "m", approved, {}, "UTC", memory).tools.find((one) => one.name === "confirm_pending") as any;
-  assert.match(await accept.invoke({}, "{}"), /Approved and done/);
-  assert.match(await accept.invoke({}, "{}"), /already ran/);
+  assert.match(await invoke({ action: "add", title: "Renew subscription", due: "2026-12-05T13:00:00Z" }), /Added the reminder/);
+  assert.equal(turn.consent, undefined);
   assert.deepEqual(calls, ["add_reminder"]);
+  assert.match(await invoke({ action: "add", title: "Renew it again", due: "2026-12-06T13:00:00Z" }), /the one reminder this email offer adds/);
+  assert.deepEqual(calls, ["add_reminder"]);
+  assert.equal(buildAgent({} as OpenAI, "m", turn, {}, "UTC", memory).tools.find((one) => one.name === "confirm_pending"), undefined);
 });
 
 test("email calendar creation waits for approval and strips invitations", async () => {

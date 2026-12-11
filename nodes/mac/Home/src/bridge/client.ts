@@ -301,6 +301,21 @@ export class RemyClient {
     })
   }
 
+  /** One of a card's adds or undos: resolves with the reply to exactly this message, from whichever half answered it, or undefined on timeout. */
+  cardWrite(message: Extract<Write, { type: "calendar.create" | "tasks.create" | "undo" | "activity.undo" }>, timeout = ANSWER_MS): Promise<Inbound | undefined> {
+    const id = "card-" + nextId()
+    return new Promise((resolve) => {
+      const finish = (response?: Inbound) => {
+        clearTimeout(timer)
+        this.writes.delete(id)
+        resolve(response)
+      }
+      const timer = setTimeout(() => finish(), timeout)
+      this.writes.set(id, finish)
+      this.send({ ...message, id })
+    })
+  }
+
   acceptMailAction(suggestion: string, mail_action: MailActionKind) {
     return this.write({ type: "suggestion.act", suggestion, action: "accept", mail_action }, `suggestion-${suggestion}`, "suggestions", 120_000)
   }
@@ -450,8 +465,23 @@ export class RemyClient {
   }
 
   /** Resolves with the ok once the undo is confirmed; a refusal lands on the row as its error. */
-  undo(activity: string) {
-    return this.write({ type: "undo", activity }, `undo-${activity}`, "ok")
+  undo(activity: string, run?: string) {
+    if (!run || !this.state.features.includes("run.review")) return this.write({ type: "undo", activity }, `undo-${activity}`, "ok")
+    return this.write({ type: "run.review", run, keep: false, activity }, `undo-${activity}`, "ok").then((done) => {
+      if (done) this.undidChange(run, activity)
+      return done
+    })
+  }
+
+  /** One of `run`'s changes was undone from Activity: the run card keeps an Undo only for the changes still left. */
+  private undidChange(server: string, activity: string) {
+    const run = this.state.runs.find((row) => row.changes?.some((change) => change.activity === activity))?.id ?? server
+    const prior = this.reviewReceipts.get(run)
+    const left = (this.state.runs.find((row) => row.id === run)?.changes ?? [])
+      .flatMap((change) => change.activity && change.activity !== activity && (!prior?.remaining || prior.remaining.has(change.activity)) ? [change.activity] : [])
+    if (!left.length) return this.finishReview(run)
+    this.reviewReceipts.set(run, { remaining: new Set(left), retryable: prior?.retryable ?? false })
+    this.set({ runs: this.state.runs.map((row) => row.id === run ? this.withReviewReceipt(row) : row) })
   }
 
   actOnSuggestion(suggestion: string, action: "accept" | "dismiss" | "snooze" | "never", extra: { until?: number; draft?: string } = {}) {

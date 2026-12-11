@@ -1,0 +1,162 @@
+import { useState, type ReactNode } from "react"
+import { toast } from "sonner"
+import { BadgeCheck, BedDouble, CalendarCheck, CalendarClock, Car, CircleAlert, Mail, Plane, Receipt, RefreshCw, Ticket, Undo2 } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
+import { Spinner } from "@/components/ui/spinner"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import type { CardType, Suggestion, TypedCard } from "@/bridge/types"
+import { afterUndo, applyCard, destinations, hasExact, loadApplied, saveApplied, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
+import { cn } from "@/lib/utils"
+import { useClient, useRemyState } from "@/state"
+import { appName } from "./evidence"
+import { PressRow, RowActions } from "./press-row"
+
+const TYPES: Record<CardType, { label: string; Icon: typeof Plane }> = {
+  trip: { label: "Trip", Icon: Plane }, flight: { label: "Flight", Icon: Plane }, car: { label: "Rental car", Icon: Car },
+  hotel: { label: "Hotel", Icon: BedDouble }, event: { label: "Tickets", Icon: Ticket }, appointment: { label: "Appointment", Icon: CalendarClock },
+  bill: { label: "Bill", Icon: Receipt }, renewal: { label: "Renewal", Icon: RefreshCw },
+}
+
+const plural = (n: number, one: string) => n + " " + one + (n === 1 ? "" : "s")
+
+/** What the yes did, in one line: how many were added and checked, and anything that was already there or didn't go through. */
+export function appliedLine(applied: Applied): string {
+  const made = applied.steps.flatMap((s) => s.made)
+  const added = made.filter((m) => !m.existing && !m.removed).length
+  const removed = made.filter((m) => m.removed).length
+  const there = made.filter((m) => m.existing).length
+  const failed = applied.steps.filter((s) => s.error).length
+  const unsure = made.filter((m) => !m.existing && m.verified === false).length
+  return [added ? "Added " + plural(added, "item") : "", removed ? removed + " removed" : "", there ? there + " already there" : "", unsure ? unsure + " not confirmed" : "", failed ? plural(failed, "step") + " didn't go through" : ""]
+    .filter(Boolean).join(" · ") || "Nothing was added"
+}
+
+function Facts({ card }: { card: TypedCard }) {
+  return (
+    <dl className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 gap-y-0.5 text-small">
+      {card.facts.slice(0, 6).map((fact, n) => (
+        <div key={n} className="contents">
+          <dt className="text-faint">{fact.label}</dt>
+          <dd className="min-w-0 wrap-anywhere text-pretty">
+            {fact.quote ? (
+              <Tooltip>
+                <TooltipTrigger asChild><span className="cursor-default underline decoration-dotted decoration-[var(--border-strong)] underline-offset-2">{fact.value}</span></TooltipTrigger>
+                <TooltipContent className="max-w-72 text-pretty">From the email: “{fact.quote}”</TooltipContent>
+              </Tooltip>
+            ) : fact.url ? (
+              <a href={fact.url} target="_blank" rel="noreferrer" className="underline decoration-[var(--border-strong)] underline-offset-2 hover:decoration-current" onClick={(e) => e.stopPropagation()}>{fact.value}</a>
+            ) : fact.value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+/** A typed card in From Remy: the facts for its kind, a preselected checklist, and one yes that adds the checked items, with Undo for a day. */
+export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: TypedCard; feedback: ReactNode }) {
+  const client = useClient()
+  const { calendar, tasks, settings } = useRemyState()
+  const account = settings?.epoch
+  const [chosen, setChosen] = useState(() => new Set(card.steps.filter((step) => step.checked).map((step) => step.id)))
+  const [applied, setApplied] = useState<Applied | undefined>(() => loadApplied()[s.id])
+  const [busy, setBusy] = useState<"adding" | "undoing">()
+  const [exact, setExact] = useState(false)
+  const { label, Icon } = TYPES[card.type]
+  const app = s.source?.[0]?.app ?? "gmail"
+  const count = card.steps.filter((step) => chosen.has(step.id)).length
+  const places = destinations(card, chosen, { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [] })
+  const canUndo = applied && Date.now() - applied.at < UNDO_MS && (applied.account === undefined || applied.account === account) && applied.steps.some((step) => step.made.some((m) => m.undo))
+  const toggle = (id: string, on: boolean) => setChosen((was) => { const next = new Set(was); if (on) next.add(id); else next.delete(id); return next })
+  const add = async () => {
+    if (busy || !count) return
+    setBusy("adding")
+    const given = client.state.settings?.epoch
+    const done = await applyCard(client, s.id, card, chosen, { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [], tasks: tasks?.tasks ?? [] }, Date.now(),
+      { account: given, alive: () => client.state.settings?.epoch === given, progress: saveApplied, exact: exact && hasExact(card, chosen) })
+    setBusy(undefined)
+    setApplied(done)
+    saveApplied(done)
+    const failed = done.steps.some((step) => step.error)
+    toast[failed ? "error" : "success"](appliedLine(done), { description: card.title, ...(done.steps.some((step) => step.made.some((m) => m.undo)) ? { action: { label: "Undo", onClick: () => void undo(loadApplied()[s.id]) } } : {}) })
+  }
+  const undo = async (what = applied) => {
+    if (!what || busy) return
+    setBusy("undoing")
+    const { undone, failed, removed } = await undoCard(client, what, Date.now(), client.state.settings?.epoch)
+    setBusy(undefined)
+    const next = afterUndo(what, removed)
+    if (failed) toast.error(plural(failed, "item") + " couldn't be removed", { description: "Remove it from Calendar or Reminders." })
+    else toast("Removed " + plural(undone, "item"), { description: card.title })
+    if (!failed) { setApplied(undefined); saveApplied({ suggestion: s.id, remove: true }) } else { setApplied(next); saveApplied(next) }
+  }
+  return (
+    <PressRow label={label + ": " + card.title} detail={{ kind: "suggestion", id: s.id }} className="h-full gap-3 border bg-card p-2.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
+      {feedback}
+      <div className="flex min-w-0 flex-1 flex-col self-stretch">
+        <p className="flex items-center gap-1.5 text-meta text-muted-foreground"><Icon className="size-3.5 shrink-0" aria-hidden />{label}<span className="text-faint">·</span><Mail className="size-3 shrink-0" aria-hidden />{appName(app)}</p>
+        <p className="mt-1.5 pr-14 text-body font-medium wrap-anywhere text-pretty">{card.title}</p>
+        {card.subtitle && <p className="mt-0.5 text-small text-muted-foreground wrap-anywhere text-pretty">{card.subtitle}</p>}
+        <Facts card={card} />
+        <RowActions className="mt-2.5 flex-col items-stretch gap-0 cursor-default">
+          {applied ? (
+            <ul className="grid gap-1 @[640px]/home:grid-cols-2" aria-label="What Remy added">
+              {applied.steps.map((step) => {
+                const ok = !step.error && step.made.every((m) => m.verified !== false)
+                const StatusIcon = ok ? BadgeCheck : CircleAlert
+                return (
+                  <li key={step.step} className="flex min-w-0 items-start gap-2 text-small">
+                    <StatusIcon className={cn("mt-px size-4 shrink-0", ok ? "text-lime-600 dark:text-lime-400" : "text-coral")} aria-hidden />
+                    <span className="min-w-0">
+                      <span className="block">{step.label}</span>
+                      <span className="block text-meta text-muted-foreground">{step.error ?? (step.made.every((m) => m.existing) ? "Already there" : step.made.some((m) => m.verified === false) ? "Added, not confirmed" : "Added")}</span>
+                    </span>
+                  </li>
+                )
+              })}
+            </ul>
+          ) : (
+            <ul className="grid gap-1 @[640px]/home:grid-cols-2" aria-label="What one yes adds">
+              {card.steps.map((step) => (
+                <li key={step.id}>
+                  <label className="flex min-w-0 cursor-pointer items-start gap-2 rounded-md py-0.5 text-small">
+                    <Checkbox className="mt-px" checked={chosen.has(step.id)} onCheckedChange={(on) => toggle(step.id, on === true)} disabled={Boolean(busy)} />
+                    <span className="min-w-0">
+                      <span className="block">{step.label}</span>
+                      {step.detail && <span className="block line-clamp-2 text-meta text-muted-foreground wrap-anywhere">{step.detail}</span>}
+                    </span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          )}
+          {!applied && hasExact(card, chosen) && (
+            <label className="mt-1.5 flex min-w-0 cursor-pointer items-start gap-2 rounded-md py-0.5 text-small">
+              <Checkbox className="mt-px" checked={exact} onCheckedChange={(on) => setExact(on === true)} disabled={Boolean(busy)} />
+              <span className="min-w-0">
+                <span className="block">Include names, places, amounts and email links</span>
+                <span className="block text-meta text-muted-foreground wrap-anywhere">Anyone who shares {places.length ? places.join(" or ") : "that calendar or list"} will see them</span>
+              </span>
+            </label>
+          )}
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            {applied ? (
+              <>
+                <p className="flex min-w-0 flex-1 items-center gap-1.5 text-small text-muted-foreground"><CalendarCheck className="size-3.5 shrink-0" aria-hidden />{appliedLine(applied)}</p>
+                {canUndo && <Button size="xs" variant="ghost" className="rounded-full" disabled={Boolean(busy)} onClick={() => void undo()}>{busy === "undoing" ? <Spinner /> : <Undo2 />}Undo</Button>}
+              </>
+            ) : (
+              <>
+                <Button size="xs" variant="pill" className="rounded-full px-3" disabled={!count || Boolean(busy)} onClick={() => void add()}>
+                  {busy === "adding" && <Spinner />}{busy === "adding" ? "Adding…" : count ? "Add " + plural(count, "item") : "Nothing checked"}
+                </Button>
+                <span className="min-w-0 text-meta text-faint wrap-anywhere">{[places.length ? "To " + places.join(" and ") : "", "Undo for 24 hours"].filter(Boolean).join(" · ")}</span>
+              </>
+            )}
+          </div>
+        </RowActions>
+      </div>
+    </PressRow>
+  )
+}

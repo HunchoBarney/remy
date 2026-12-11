@@ -1,4 +1,5 @@
 import type { Suggestion } from "./types"
+import { mockCardOffers } from "./mock-cards"
 
 const entry = "https://ircc.canada.ca/english/helpcentre/answer.asp?qnum=1116"
 const entryByPassport = "https://www.canada.ca/en/immigration-refugees-citizenship/services/visit-canada/entry-requirements-country.html"
@@ -79,9 +80,10 @@ const fallback = {
   ],
 }
 
-export const mailScenes = [["all", "All mail"], ...Object.entries(fixtures).map(([id, { name }]) => [id, name]), ["travel-fallback", fallback.name]]
+export const mailScenes = [["cards", "Typed cards"], ["all", "All mail"], ...Object.entries(fixtures).map(([id, { name }]) => [id, name]), ["travel-fallback", fallback.name]]
 
 export function mockMailOffers(scene: string, at: number): Suggestion[] {
+  if (scene === "cards") return mockCardOffers(at)
   const entries = scene === "travel-fallback"
     ? [["travel-fallback", fallback] as const]
     : Object.entries(fixtures).filter(([id]) => scene === "all" || id === scene)

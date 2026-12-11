@@ -1,6 +1,15 @@
 {
-  "originHash" : "5641eda937abb634cf93046eef1620837f05ddc063c648091a65cf95c3400933",
+  "originHash" : "62cf4d8a6ae39d8c0102738b48d80ef171fbcc00af34164cfa8033e446821b53",
   "pins" : [
+    {
+      "identity" : "madrid",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/mattt/Madrid",
+      "state" : {
+        "revision" : "84e9fed77edfe997ea8fa88ccd15bc74d0d97fe1",
+        "version" : "0.6.0"
+      }
+    },
     {
       "identity" : "permissionflow",
       "kind" : "remoteSourceControl",
