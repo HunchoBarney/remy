@@ -83,6 +83,31 @@ struct FocusedTypingTests {
         #expect(!FocusedTyping.landed("there", before: "Hi", after: nil, selection: nil))
     }
 
+    @Test func aSecondWriteThatShowsTwiceOrAlteredIsNeverConfirmed() {
+        #expect(FocusedTyping.readback("hello", before: "", after: "hello", selection: NSRange(location: 0, length: 0)) == .landed)
+        #expect(FocusedTyping.readback("hello", before: "", after: "​", selection: nil) == .unchanged)
+        #expect(FocusedTyping.readback("hello", before: "", after: "hellohello", selection: nil) == .twice)
+        #expect(FocusedTyping.readback("hello", before: "Hi ", after: "Hi hello hello", selection: nil) == .twice)
+        #expect(FocusedTyping.readback("hello", before: "", after: "helo", selection: nil) == .altered)
+        #expect(FocusedTyping.readback("hello", before: "x", after: "hello", selection: nil) == .altered)
+        #expect(FocusedTyping.readback("hi there", before: ["Message"], after: ["hi there"]) == .landed)
+        #expect(FocusedTyping.readback("hi there", before: ["Message"], after: ["hi there hi", "there"]) == .twice)
+        #expect(FocusedTyping.readback("hi there", before: ["Message"], after: ["hi thera"]) == .altered)
+        #expect(FocusedTyping.readback("hi there", before: ["Message"], after: ["Message"]) == .unchanged)
+    }
+
+    @MainActor @Test func aChangedReadbackAfterTheSecondWriteStaysUnconfirmed() async {
+        var writes = 0
+        var checks = 0
+        let result = await FocusedTyping.deliver(tryAX: true, ax: { writes += 1; return .sent }, fallback: {
+            writes += 1; return .unknown
+        }, retry: {
+            writes += 1; return .sent
+        }, verify: { false }, untouched: { checks += 1; return checks == 1 })
+        #expect(result == .unconfirmed)
+        #expect(writes == 2)
+    }
+
     @MainActor @Test func nothingLandedRetriesOnceWithTheOtherMethod() async {
         var calls: [String] = []
         let result = await FocusedTyping.deliver(tryAX: true, ax: { calls.append("ax"); return .sent }, fallback: {

@@ -45,6 +45,8 @@ struct NodeResult: Sendable {
         if let busy { out["busy"] = ["app": busy.app, "run": busy.run] }
         if let effect { out["effect"] = effect }
         if unsure { out["unsure"] = true }
+        if let resultCode { out["result_code"] = resultCode }
+        if let typingVerification, typingVerification != "none" { out["typing_verification"] = typingVerification }
         return out
     }
 }
@@ -1412,7 +1414,32 @@ final class NodeTools {
         case .notLanded:
             let tried = methods.map { $0 == "ax" ? "setting the text" : $0 == "keys" ? "typing the keys" : "pasting" }
             reply = .failed("Nothing showed up in \(place) after \(tried.joined(separator: " and then ")), so it's still as it was.")
-        case .unconfirmed: reply = .unsure("I couldn't confirm the words appeared in \(place), so I didn't type them again.")
+        case .unconfirmed:
+            var shown: FocusedTyping.Readback?
+            if sameTarget() {
+                if let before, let after = Self.typingValue(field) {
+                    shown = FocusedTyping.readback(text, before: before, after: after, selection: selection)
+                    if shown == .landed { verification = "ax" }
+                }
+                if shown == nil || shown == .unchanged, let old = await shownBefore(), let new = await shownNow() {
+                    shown = FocusedTyping.readback(text, before: old, after: new)
+                    if shown == .landed { verification = "ocr" }
+                }
+            }
+            switch shown {
+            case .landed where sameTarget():
+                typingOutcome = .verified
+                reply = NodeResult(text: verification == "ocr" ? "Typed in \(place) and saw the words there." : "Typed in \(place) and read it back.",
+                                   effect: "confirmed")
+            case .twice:
+                reply = .unsure("Your words show up twice in \(place), so I stopped and didn't type again.")
+                reply.resultCode = "typing_twice"
+            case .altered, .landed:
+                reply = .unsure("\(place) changed but doesn't show exactly your words, so I stopped and didn't type again.")
+                reply.resultCode = "typing_altered"
+            case .unchanged, nil:
+                reply = .unsure("I couldn't confirm the words appeared in \(place), so I didn't type them again.")
+            }
         }
         if clipboardRestorationFailed {
             if reply.ok { reply.text = (reply.text ?? "") + " I couldn't restore the clipboard." }

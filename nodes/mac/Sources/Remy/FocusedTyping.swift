@@ -4,6 +4,7 @@ import IOKit
 enum FocusedTyping {
     enum Attempt: Equatable { case refused, sent, verified, unknown, interrupted, unavailable }
     enum Outcome: Equatable { case verified, notTyped, notLanded, unconfirmed }
+    enum Readback: Equatable { case landed, unchanged, twice, altered }
 
     static func lastPhysicalInput(_ service: io_service_t) -> ClosedRange<TimeInterval>? {
         let start = ProcessInfo.processInfo.systemUptime
@@ -117,21 +118,38 @@ enum FocusedTyping {
         return plain.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
+    static func occurrences(of part: String, in text: String) -> Int {
+        guard !part.isEmpty else { return 0 }
+        var found = 0
+        var from = text.startIndex
+        while let range = text.range(of: part, range: from..<text.endIndex) {
+            found += 1
+            from = text.index(after: range.lowerBound)
+        }
+        return found
+    }
+
     /// The field shows exactly the typed text, punctuation included, exactly once more than before.
     static func seen(_ text: String, before: [String], after: [String]) -> Bool {
         let typed = shown([text])
         guard !words(text).isEmpty else { return false }
-        func count(_ lines: [String]) -> Int {
-            let all = shown(lines)
-            var found = 0
-            var from = all.startIndex
-            while let range = all.range(of: typed, range: from..<all.endIndex) {
-                found += 1
-                from = all.index(after: range.lowerBound)
-            }
-            return found
-        }
-        return count(after) == count(before) + 1
+        return occurrences(of: typed, in: shown(after)) == occurrences(of: typed, in: shown(before)) + 1
+    }
+
+    /// What the field's own text shows after a write: the typed text once, nothing, the typed text twice or more, or another change.
+    static func readback(_ text: String, before: String, after: String, selection: NSRange?) -> Readback {
+        if landed(text, before: before, after: after, selection: selection) { return .landed }
+        let old = normalized(before), new = normalized(after), typed = normalized(text)
+        if old == new { return .unchanged }
+        return occurrences(of: typed, in: new) >= occurrences(of: typed, in: old) + 2 ? .twice : .altered
+    }
+
+    /// The same, from the screen when the field's text can't be read.
+    static func readback(_ text: String, before: [String], after: [String]) -> Readback {
+        if seen(text, before: before, after: after) { return .landed }
+        let old = shown(before), new = shown(after), typed = shown([text])
+        if old == new { return .unchanged }
+        return !words(text).isEmpty && occurrences(of: typed, in: new) >= occurrences(of: typed, in: old) + 2 ? .twice : .altered
     }
 
     static func inserted(_ text: String, before: String?, after: String?, selection: NSRange? = nil) -> Bool {
