@@ -25,6 +25,7 @@ import { DetailHost } from "@/components/details"
 import { PlanEvents } from "@/components/plan-sheet"
 import { HomeDither } from "@/components/home-dither"
 import { useDither } from "@/lib/dither"
+import { useLook } from "@/proto/look"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import { acknowledgeNativeView } from "@/bridge/native"
@@ -167,7 +168,14 @@ export function Shell({ native }: { native: boolean }) {
   const client = useClient()
   const { learning, link, quick, settings, paused } = useRemyState()
   const { resolvedTheme, setTheme } = useTheme()
-  const [view, setView] = useState<View>("home")
+  const [view, setView] = useState<View>(() => (native ? null : (new URLSearchParams(location.search).get("view") as View | null)) ?? "home")
+  useEffect(() => {
+    if (native) return
+    const url = new URL(location.href)
+    if (view === "home") url.searchParams.delete("view")
+    else url.searchParams.set("view", view)
+    history.replaceState(null, "", url)
+  }, [view, native])
   const [nativeViewRevision, setNativeViewRevision] = useState<number>()
   const [settingsOpen, setSettingsOpen] = useState<{ section?: SettingsSection; n: number }>({ n: 0 })
   const openSettings = (section?: SettingsSection) => {
@@ -181,7 +189,8 @@ export function Shell({ native }: { native: boolean }) {
   const [query, setQuery] = useState("")
   const sidebar = useSidebar()
   const m = useMotions(Boolean(useReducedMotionConfig()))
-  const dither = useDither()
+  const look = useLook()
+  const dither = useDither() && look === "desk"
 
   useLayoutEffect(() => {
     if (!native) return
@@ -236,7 +245,7 @@ export function Shell({ native }: { native: boolean }) {
   return (
     <div ref={setRoot} className="relative isolate flex h-full min-h-0 bg-background text-foreground">
       {dither && <HomeDither />}
-      <Sidebar view={view} go={setView} openApps={() => openSettings("apps")} native={native} collapsed={sidebar.collapsed} />
+      <Sidebar view={view} go={setView} openApps={() => openSettings("apps")} native={native} collapsed={sidebar.collapsed || look === "console"} />
       {!native && (
         <span className="pointer-events-none absolute top-5 left-4 z-20 flex gap-2" aria-hidden>
           <span className="size-3 rounded-full bg-[#FF5F57] shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.12)]" />
@@ -251,7 +260,7 @@ export function Shell({ native }: { native: boolean }) {
         <TooltipContent side="bottom">{sidebar.collapsed ? "Show sidebar" : "Hide sidebar"} <Kbd className="ml-1">⌃⌘S</Kbd></TooltipContent>
       </Tooltip>
       <main className="relative isolate flex min-w-0 flex-1 flex-col">
-        <motion.div initial={false} animate={{ paddingLeft: sidebar.collapsed ? 64 : 20 }} transition={m.width} className="flex h-[52px] shrink-0 items-center justify-between pr-5" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
+        <motion.div initial={false} animate={{ paddingLeft: sidebar.collapsed || look === "console" ? 64 : 20 }} transition={m.width} className="flex h-[52px] shrink-0 items-center justify-between pr-5" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
           <h1 className="text-body font-semibold">{view === "home" ? "" : titles[view]}</h1>
           <Button variant="ghost" size="sm" onClick={() => setPalette(true)} className="gap-2 rounded-full pr-1.5 pl-2.5 text-muted-foreground">
             <Search className="size-3.5" /> Search <Kbd>⌘K</Kbd>

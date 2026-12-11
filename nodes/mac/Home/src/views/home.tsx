@@ -26,6 +26,8 @@ import { agentColors, spring, useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import type { View } from "@/shell"
 import { openTasksOn } from "@/views/tasks"
+import { useLook } from "@/proto/look"
+import { BriefingHome, ConsoleHome, DeskHome } from "@/proto/home-looks"
 
 export function useUndo() {
   const client = useClient()
@@ -51,7 +53,7 @@ function TaskRow({ t, source, onToggle }: { t: Task; source: string; onToggle: (
 }
 
 /** The next three to-dos with a due date, overdue first, whether or not any is due today. One checked off here stays, struck through, so it can be unchecked. */
-function ToDo({ go }: { go: (view: View) => void }) {
+export function ToDo({ go }: { go: (view: View) => void }) {
   const client = useClient()
   const { tasks, connection } = useRemyState()
   const [checked, setChecked] = useState<string[]>([])
@@ -64,10 +66,10 @@ function ToDo({ go }: { go: (view: View) => void }) {
   const later = open - shown
   const more = <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => { if (later > 0) openTasksOn("all"); go("tasks") }}>{later > 0 ? <><span className="tabular">{later}</span> more</> : "Tasks"} <ArrowRight /></Button>
   const wrap = "-mx-3 mt-3 max-h-[38%] min-h-0 overflow-y-auto border-t pt-3"
-  if (!tasks && connection === "offline") return <div className={wrap}><Section title="To do" action={more}><p className="px-3 py-1 text-small text-muted-foreground">Your to-dos show here once Remy reconnects.</p></Section></div>
-  if (!tasks) return <div className={wrap}><Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>
+  if (!tasks && connection === "offline") return <div data-todo className={wrap}><Section title="To do" action={more}><p className="px-3 py-1 text-small text-muted-foreground">Your to-dos show here once Remy reconnects.</p></Section></div>
+  if (!tasks) return <div data-todo className={wrap}><Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>
   return (
-    <div className={wrap}>
+    <div data-todo className={wrap}>
       <Section title="To do" action={more}>
         {rows.length === 0 ? (
           <p className="px-3 py-1 text-small text-pretty text-muted-foreground">Nothing with a due date. Add one from an email in Needs you, or say “Hey Remy, remind me to…”</p>
@@ -87,7 +89,7 @@ function ToDo({ go }: { go: (view: View) => void }) {
   )
 }
 
-function AnswerPeek({ go }: { go: (view: View) => void }) {
+export function AnswerPeek({ go }: { go: (view: View) => void }) {
   const { turns, voice } = useRemyState()
   const last = turns[turns.length - 1]
   const fresh = last && last.who === "remy" && currentTime() - last.at < 3 * 60_000
@@ -107,7 +109,7 @@ function AnswerPeek({ go }: { go: (view: View) => void }) {
   )
 }
 
-function useDay() {
+export function useDay() {
   const { runs, confirms, agenda, loaded, apps, calendar, connection, features } = useRemyState()
   const part = daypart()
   const evening = part === "evening"
@@ -125,7 +127,7 @@ function useDay() {
   return { evening, t, live, events, showTomorrow, connected, needsConnect: connection !== "offline" && loaded.apps && !connected && confirms.length === 0, loaded, agenda, runs, full }
 }
 
-function Working({ live }: { live: ReturnType<typeof useDay>["live"] }) {
+export function Working({ live }: { live: ReturnType<typeof useDay>["live"] }) {
   const client = useClient()
   const { runs, writing } = useRemyState()
   if (!live.length) return null
@@ -248,7 +250,7 @@ export function DayTimeline() {
 }
 
 /** A first day: asks to try, picked from what's connected, and how to call Remy. Gone once he has asked anything. */
-function Starters({ go }: { go: (view: View) => void }) {
+export function Starters({ go }: { go: (view: View) => void }) {
   const client = useClient()
   const { apps, turns, loaded, settings, paused } = useRemyState()
   if (paused || !loaded.node || turns.length) return null
@@ -276,6 +278,14 @@ function Starters({ go }: { go: (view: View) => void }) {
 
 /** Home: the day on the left as a timeline, what needs you on the right as cards. */
 export function Home({ go }: { go: (view: View) => void }) {
+  const look = useLook()
+  if (look === "briefing") return <BriefingHome go={go} />
+  if (look === "desk") return <DeskHome go={go} />
+  if (look === "console") return <ConsoleHome go={go} />
+  return <Original go={go} />
+}
+
+function Original({ go }: { go: (view: View) => void }) {
   const d = useDay()
   return (
     <div data-home className="grid h-full min-h-0 grid-cols-[292px_minmax(0,1fr)]">

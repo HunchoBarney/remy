@@ -15,7 +15,10 @@ import { MenuBarStill } from "@/components/next-up"
 import { HomeDither } from "@/components/home-dither"
 import { setHour as setClockHour } from "@/lib/clock"
 import { openDetail } from "@/lib/detail"
+import { Picker } from "@/proto/picker"
+import { useMountKey } from "@/proto/look"
 import "./index.css"
+import "@/proto/looks.css"
 
 function useClientFor(make: () => RemyClient, deps: unknown[]) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -54,6 +57,7 @@ function PreviewApp() {
     return scanScenes.some(([id]) => id === scene) ? scene! : ""
   })
   const [epoch, setEpoch] = useState(0)
+  const look = useMountKey()
   const client = useClientFor(() => {
     setClockHour(hour === "now" ? null : Number(hour))
     mock.setMode(mode, mail, scan)
@@ -91,10 +95,11 @@ function PreviewApp() {
       <RemyProvider client={client}>
         <div className="flex min-h-dvh flex-col items-center gap-4 bg-[var(--desk)] px-4 py-4 transition-colors duration-300">
           <PreviewBar mock={mock} mode={mode} setMode={change} reduce={reduce} setReduce={setReduce} hour={hour} setHour={changeHour} mail={mail} setMail={changeMail} scan={scan} setScan={changeScan} />
-          <div className="h-[min(720px,calc(100dvh-120px))] min-h-[560px] w-full max-w-[1080px] overflow-hidden rounded-[12px] shadow-[var(--window-shadow)]" key={epoch}>
+          <div className="h-[min(720px,calc(100dvh-120px))] min-h-[560px] w-full max-w-[1080px] overflow-hidden rounded-[12px] shadow-[var(--window-shadow)]" key={`${epoch}-${look}`}>
             <Shell native={false} />
           </div>
         </div>
+        <Picker />
       </RemyProvider>
     </MotionConfig>
   )

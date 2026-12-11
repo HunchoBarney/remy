@@ -1,0 +1,221 @@
+/* Three whole-window directions for KAR-521, switched by :root[data-look]. Prototype only. */
+
+/* ───────────── 1 · Briefing: warm paper, serif headlines, rules instead of boxes ───────────── */
+:root[data-look="briefing"] {
+  --background: #fbf9f4;
+  --foreground: #1f1c17;
+  --card: #fbf9f4;
+  --card-foreground: #1f1c17;
+  --popover: #fffdf8;
+  --popover-foreground: #1f1c17;
+  --primary: #1f1c17;
+  --primary-foreground: #fbf9f4;
+  --secondary: #f1ede3;
+  --muted: #f1ede3;
+  --accent: #efeadf;
+  --muted-foreground: #6c6457;
+  --faint: #a69e8f;
+  --border: rgb(31 28 23 / 0.11);
+  --input: rgb(31 28 23 / 0.16);
+  --ring: #b0532f;
+  --sidebar: #f3efe5;
+  --sidebar-accent: rgb(31 28 23 / 0.06);
+  --sidebar-border: rgb(31 28 23 / 0.08);
+  --desk: #e6dfd0;
+  --font-heading: ui-serif, "New York", "Iowan Old Style", "Charter", Georgia, serif;
+  --radius-card: 4px;
+  --radius-row: 6px;
+}
+:root.dark[data-look="briefing"] {
+  --background: #171512;
+  --foreground: #ede7db;
+  --card: #171512;
+  --card-foreground: #ede7db;
+  --popover: #1e1b17;
+  --popover-foreground: #ede7db;
+  --primary: #ede7db;
+  --primary-foreground: #171512;
+  --secondary: #23201b;
+  --muted: #23201b;
+  --accent: #26221d;
+  --muted-foreground: #a69d8d;
+  --faint: #6f675b;
+  --border: rgb(237 231 219 / 0.1);
+  --input: rgb(237 231 219 / 0.16);
+  --ring: #e08a5f;
+  --sidebar: #1c1a16;
+  --sidebar-accent: rgb(237 231 219 / 0.07);
+  --sidebar-border: rgb(237 231 219 / 0.08);
+  --desk: #0c0b09;
+}
+[data-look="briefing"] main h1,
+[data-look="briefing"] [role="dialog"] h2 { font-family: var(--font-heading); letter-spacing: -0.01em; }
+[data-look="briefing"] nav[aria-label="Sections"] button { height: 30px; font-size: 13.5px; }
+[data-look="briefing"] nav[aria-label="Sections"] button > svg { opacity: 0.55; }
+[data-look="briefing"] .nav-pill { background: transparent !important; box-shadow: inset 2px 0 0 var(--foreground) !important; border-radius: 0 !important; }
+[data-look="briefing"] aside .font-heading { font-family: var(--font-heading); font-size: 17px; font-weight: 600; }
+
+.look-briefing .look-kicker { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted-foreground); }
+.look-briefing .look-headline { font-family: var(--font-heading); font-size: 46px; line-height: 1.02; font-weight: 600; letter-spacing: -0.02em; margin-top: 2px; }
+.look-briefing .look-deck { font-family: var(--font-heading); font-size: 15px; line-height: 20px; color: var(--muted-foreground); font-style: italic; }
+.look-briefing .look-masthead { padding: 18px 0 16px; border-bottom: 2px solid var(--foreground); }
+.look-briefing section[aria-label] > div:first-child { height: auto; margin: 0 12px 8px; padding: 0 0 6px; border-bottom: 1px solid var(--border); }
+.look-briefing section[aria-label] > div:first-child > h2 { font-family: var(--font-heading); font-size: 19px; line-height: 24px; font-weight: 600; color: var(--foreground); letter-spacing: -0.005em; }
+.look-briefing .bg-card.border { background: transparent; border-width: 0 0 1px; border-radius: 0; box-shadow: none; }
+.look-briefing [data-item] + [data-item] { border-top: 1px solid var(--border); }
+.look-briefing [data-item] [role="button"] { border-radius: 0 !important; padding-top: 10px; padding-bottom: 10px; }
+.look-briefing [data-item] .text-body { font-size: 14px; line-height: 20px; }
+.look-briefing .look-agenda li + li { border-top: 1px solid var(--border); }
+.look-briefing .look-agenda [role="button"] { border-radius: 0 !important; }
+
+/* ───────────── 2 · Desk: cool desk, floating panels, the colour band kept ───────────── */
+:root[data-look="desk"] {
+  --background: #eef0f4;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --muted: #eef0f4;
+  --secondary: #eef0f4;
+  --accent: #e9ecf1;
+  --muted-foreground: #646a76;
+  --faint: #9aa0ab;
+  --border: rgb(20 28 45 / 0.08);
+  --sidebar: #e7eaf0;
+  --sidebar-accent: rgb(20 28 45 / 0.07);
+  --desk: #cfd5df;
+  --radius-card: 16px;
+  --radius-row: 12px;
+  --text-body: 13.5px;
+  --text-body--line-height: 19px;
+  --text-display: 26px;
+  --text-display--line-height: 30px;
+}
+:root.dark[data-look="desk"] {
+  --background: #0f1115;
+  --card: #181b21;
+  --popover: #1b1e25;
+  --muted: #20242b;
+  --secondary: #20242b;
+  --accent: #232730;
+  --muted-foreground: #9198a5;
+  --faint: #5f6673;
+  --border: rgb(255 255 255 / 0.07);
+  --sidebar: #0c0e11;
+  --sidebar-accent: rgb(255 255 255 / 0.07);
+  --desk: #05060a;
+}
+.look-desk .look-panel {
+  position: relative;
+  border-radius: 18px;
+  background: color-mix(in oklab, var(--card) 86%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  backdrop-filter: blur(18px) saturate(1.5);
+  box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgb(20 28 45 / 0.05), 0 10px 30px -18px rgb(20 28 45 / 0.3);
+}
+.dark .look-desk .look-panel { box-shadow: 0 0 0 1px var(--border), 0 12px 32px -18px rgb(0 0 0 / 0.8); }
+.look-desk .look-panel .bg-card.border { background: var(--muted); border-color: transparent; }
+.look-desk section[aria-label] > div:first-child > h2 { font-size: 13px; font-weight: 600; color: var(--foreground); }
+.look-desk [data-item] [role="button"]:hover { background: var(--muted); }
+[data-look="desk"] nav[aria-label="Sections"] button { height: 34px; border-radius: 10px; }
+[data-look="desk"] .nav-pill { border-radius: 10px !important; }
+
+/* ───────────── 3 · Console: graphite, mono numbers, dense rows, keys first ───────────── */
+:root[data-look="console"] {
+  --background: #f6f6f4;
+  --foreground: #121212;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --primary: #121212;
+  --primary-foreground: #f6f6f4;
+  --muted: #ececea;
+  --secondary: #ececea;
+  --accent: #e9e9e6;
+  --muted-foreground: #5f5f5b;
+  --faint: #9a9a95;
+  --border: rgb(0 0 0 / 0.1);
+  --input: rgb(0 0 0 / 0.16);
+  --ring: #3d7a1c;
+  --sidebar: #ededea;
+  --sidebar-accent: rgb(0 0 0 / 0.07);
+  --desk: #d9d9d4;
+  --radius-card: 6px;
+  --radius-row: 4px;
+  --radius-control: 5px;
+  --text-body: 12.5px;
+  --text-body--line-height: 17px;
+  --text-small: 11.5px;
+  --text-small--line-height: 15px;
+}
+:root.dark[data-look="console"] {
+  --background: #0e0f10;
+  --foreground: #e6e6e3;
+  --card: #141516;
+  --popover: #17181a;
+  --primary: #e6e6e3;
+  --primary-foreground: #0e0f10;
+  --muted: #1b1c1e;
+  --secondary: #1b1c1e;
+  --accent: #1f2022;
+  --muted-foreground: #8d8d88;
+  --faint: #5c5c58;
+  --border: rgb(255 255 255 / 0.08);
+  --input: rgb(255 255 255 / 0.14);
+  --ring: #b8dc36;
+  --sidebar: #0a0b0c;
+  --sidebar-accent: rgb(255 255 255 / 0.08);
+  --desk: #030303;
+}
+[data-look="console"] main .tabular { font-family: var(--font-mono); font-size: 0.94em; letter-spacing: -0.01em; }
+[data-look="console"] main section[aria-label] > div:first-child > h2 { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted-foreground); }
+[data-look="console"] main section[aria-label] > div:first-child { height: 24px; }
+[data-look="console"] .nav-pill { border-radius: 6px !important; box-shadow: inset 2px 0 0 var(--ring) !important; }
+[data-look="console"] [data-item] [role="button"] { padding-top: 5px; padding-bottom: 5px; }
+[data-look="console"] [data-item] [role="button"]:focus-visible { box-shadow: inset 2px 0 0 var(--ring); --tw-ring-color: transparent; background: var(--muted); }
+[data-look="console"] [data-item] + [data-item] { border-top: 1px solid var(--border); }
+[data-look="console"] [data-item] [role="button"] { border-radius: 0 !important; }
+.look-console .bg-card.border { box-shadow: none; }
+.look-console .look-strip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 34px;
+  flex-shrink: 0;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.look-console .look-stat b { font-weight: 600; color: var(--foreground); font-family: var(--font-mono); }
+.look-console .look-sep { width: 1px; height: 14px; background: var(--border); }
+.look-console .look-time { font-family: var(--font-mono); }
+.look-console kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font: 500 10px/1 var(--font-mono);
+  color: var(--muted-foreground);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.look-console .look-col + .look-col { border-left: 1px solid var(--border); }
+.look-console .look-agenda [role="button"] { padding-top: 4px; padding-bottom: 4px; border-radius: 0 !important; }
+
+/* The to-do block sits in the page, not pinned under a timeline, in every look. */
+:is(.look-briefing, .look-desk, .look-console) [data-todo] { max-height: none; margin: 0; border-top: 0; padding-top: 0; overflow: visible; }
+
+/* Desk: every Needs you item is its own tile, two to a row. */
+@container home (min-width: 480px) {
+  .look-desk .look-panel div:has(> [data-item]):not(.grid) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 0 12px; }
+  .look-desk .look-panel div:has(> [data-item]):not(.grid) > :not([data-item]) { grid-column: 1 / -1; }
+}
+.look-desk .look-panel div:has(> [data-item]):not(.grid) > [data-item] { border-radius: 14px; background: var(--muted); }
+.look-desk .look-panel div:has(> [data-item]):not(.grid) > [data-item] [role="button"] { height: 100%; }
+.look-desk .look-panel div:has(> [data-item]):not(.grid) > [data-item] [role="button"]:hover { background: color-mix(in oklab, var(--muted) 70%, var(--foreground) 6%); }
+.look-desk .look-panel div:has(> [data-item]):not(.grid) > [data-item] [role="button"] { flex-wrap: wrap; row-gap: 6px; padding: 10px 12px; }
+.look-desk .look-panel div:has(> [data-item]):not(.grid) > [data-item] [role="button"] > div.flex-1 > p:first-child { flex-direction: column; align-items: flex-start; gap: 0; }
+.look-desk .look-panel div:has(> [data-item]):not(.grid) > [data-item] [role="button"] > div.flex-1 > p:first-child > span { max-width: 100%; }
+.look-desk .look-panel div:has(> [data-item]):not(.grid) > [data-item] [role="button"] > div.flex-1 > p + p { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-top: 2px; }
+.look-desk .look-panel div:has(> [data-item]):not(.grid) > [data-item] [role="button"] > div:last-child { flex-basis: 100%; flex-direction: row; align-items: center; justify-content: space-between; margin-top: auto; padding-left: 34px; }
+.look-desk .look-panel div:has(> [data-item]):not(.grid) > [data-item] [role="button"] > div:last-child > span { white-space: nowrap; }
