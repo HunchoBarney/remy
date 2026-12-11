@@ -474,7 +474,10 @@ final class NodeTools {
             var index: CFTypeRef?
             let at = AXUIElementCopyAttributeValue(element, kAXIndexAttribute as CFString, &index) == .success ? (index as? Int).map(String.init) ?? "" : ""
             let frame = Panes.frame(of: element).map { "\(Int($0.minX)),\(Int($0.minY)),\(Int($0.width))x\(Int($0.height))" } ?? ""
-            return "row \(at)@\(frame)"
+            var link: CFTypeRef?
+            let file = AXUIElementCopyAttributeValue(element, kAXURLAttribute as CFString, &link) == .success
+                ? ((link as? URL)?.absoluteString ?? (link as? String)) : nil
+            return [file.map { "url " + $0 }, "ax \(CFHash(element))", "row \(at)@\(frame)"].compactMap { $0 }.joined(separator: " ")
         }
         let page = { (area: AXUIElement) -> DestructiveTarget.Target? in
             guard let url = Self.url(of: area), DestructiveTarget.singleObject(url) else { return nil }
