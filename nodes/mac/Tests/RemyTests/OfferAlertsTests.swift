@@ -60,6 +60,33 @@ struct OfferAlertsTests {
         #expect(harness.said == ["Heads up, a trip: Flight to Vancouver. It's in Home."])
     }
 
+    @Test func alertsThatLandWhilePermissionIsBeingAskedWaitForTheAnswer() async {
+        let ask = PermissionAsk()
+        let harness = Harness()
+        let answer = AsyncStream<Bool>.makeStream()
+        var asked = false
+        let mayAsk = { () -> Bool in
+            guard !asked else { return false }
+            asked = true
+            return true
+        }
+        let request: @MainActor () async -> Bool = {
+            harness.said.append("asked")
+            for await granted in answer.stream { return granted }
+            return false
+        }
+        let first = Task { await ask.answer(mayAsk: mayAsk, ask: request) }
+        await settle()
+        let second = Task { await ask.answer(mayAsk: mayAsk, ask: request) }
+        await settle()
+        answer.continuation.yield(true)
+        #expect(await first.value)
+        #expect(await second.value, "an alert that arrived mid-request is posted once he says yes")
+        #expect(harness.said == ["asked"])
+        #expect(!(await ask.answer(mayAsk: mayAsk, ask: request)), "after that one request, Remy never asks again on its own")
+        #expect(harness.said == ["asked"])
+    }
+
     @Test func remySpeaksAtMostThreeTimesADayAndOnlyWhenTheBrainAsks() async {
         let (alerts, harness) = make()
         alerts.fromBrain(Self.frame("a", speak: false))

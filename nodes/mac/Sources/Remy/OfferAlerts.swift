@@ -233,6 +233,7 @@ final class OfferAlerts {
     nonisolated static let openAction = "open"
     nonisolated static let notNowAction = "notnow"
     private static let prefix = "remy-offer-"
+    private static let permissionAsk = PermissionAsk()
     private static let remembered = 200
 
     var settings = OfferAlertSettings()
@@ -318,9 +319,12 @@ final class OfferAlerts {
         switch await center.notificationSettings().authorizationStatus {
         case .authorized, .provisional, .ephemeral: break
         case .notDetermined:
-            guard !settings.defaults.bool(forKey: OfferAlertSettings.askedKey) else { return }
-            settings.defaults.set(true, forKey: OfferAlertSettings.askedKey)
-            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            let granted = await permissionAsk.answer(mayAsk: {
+                guard !settings.defaults.bool(forKey: OfferAlertSettings.askedKey) else { return false }
+                settings.defaults.set(true, forKey: OfferAlertSettings.askedKey)
+                return true
+            }, ask: { (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true })
+            guard granted else { return }
         default: return
         }
         center.add(UNNotificationRequest(identifier: prefix + alert.id, content: content(alert, quiet: quiet), trigger: nil)) { error in
@@ -359,5 +363,22 @@ final class OfferAlerts {
         }
         UserDefaults.standard.set(true, forKey: OfferAlertSettings.askedKey)
         _ = try? await center.requestAuthorization(options: [.alert, .sound])
+    }
+}
+
+/// Notification permission is asked once. Alerts that land while that request is still open wait for its answer, so a
+/// burst of offers before he answers isn't lost after he says yes.
+@MainActor
+final class PermissionAsk {
+    private var asking: Task<Bool, Never>?
+
+    func answer(mayAsk: () -> Bool, ask: @escaping @MainActor () async -> Bool) async -> Bool {
+        if let asking { return await asking.value }
+        guard mayAsk() else { return false }
+        let request = Task { await ask() }
+        asking = request
+        let granted = await request.value
+        asking = nil
+        return granted
     }
 }
