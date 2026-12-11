@@ -103,7 +103,7 @@ test("weather and documents appear only with a citation, and an uncited claim is
     { text: "Canadian citizens need a valid passport to enter the US by air.", sources: [{ url: "https://travel.gc.ca/destinations/united-states" }] },
   ])!;
   assert.equal(cited.facts.find((one) => one.label === "Weather")?.url, "https://weather.gov/forecast");
-  assert.match(cited.steps.find((one) => one.label === "Packing list")!.task!.notes!, /rain jacket\. \(https:\/\/weather\.gov\/forecast\)/);
+  assert.match(cited.steps.find((one) => one.label === "Packing list")!.task!.exact!.notes!, /rain jacket\. \(https:\/\/weather\.gov\/forecast\)/);
   const docs = cited.steps.find((one) => one.label === "Documents to check")!;
   assert.deepEqual(docs.sources, [{ url: "https://travel.gc.ca/destinations/united-states" }]);
   assert.match(cited.steps.find((one) => one.label === "Packing list")!.detail!, /^Passport/);
@@ -160,7 +160,7 @@ test("bills and renewals become one to-do with the due date and amount from the 
   assert.equal(card.title, "Pay Xfinity bill, due Thu, Dec 17");
   assert.equal(card.steps[0].label, "Add to to-dos");
   assert.equal(card.steps[0].task!.due, bill.due - 2 * 86_400_000);
-  assert.deepEqual([card.steps[0].task!.title, card.steps[0].task!.notes], ["Pay Xfinity bill", "Due Thu, Dec 17"]);
+  assert.deepEqual([card.steps[0].task!.title, card.steps[0].task!.notes], ["Pay a bill", "Due Thu, Dec 17"]);
   assert.equal(card.steps[0].task!.exact!.title, "Pay Xfinity bill, $48.00");
   assert.match(card.steps[0].task!.exact!.notes!, /mail\.google\.com/);
   const renewal = readDue({ ...F.renewalMail, from: "Streamly" }, home)!;
@@ -233,4 +233,6 @@ test("what a yes writes by default names no clinic, place, hotel or amount; the 
   const written = trip.steps.flatMap((step) => step.events ?? []);
   assert.ok(written.every((one) => !("place" in one)));
   assert.equal(written.find((one) => one.all_day)!.title, "Hotel stay");
+  const plainText = JSON.stringify(trip.steps.map((step) => [...(step.events ?? []).map(({ exact, ...rest }) => rest), step.task && (({ exact, ...rest }) => rest)(step.task)]));
+  for (const named of ["SFO", "San Francisco", "Vancouver", "AC 563", "Hertz", "Juniper"]) assert.ok(!plainText.includes(named), named);
 });

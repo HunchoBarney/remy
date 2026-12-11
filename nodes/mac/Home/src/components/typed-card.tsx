@@ -135,7 +135,7 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
             <label className="mt-1.5 flex min-w-0 cursor-pointer items-start gap-2 rounded-md py-0.5 text-small">
               <Checkbox className="mt-px" checked={exact} onCheckedChange={(on) => setExact(on === true)} disabled={Boolean(busy)} />
               <span className="min-w-0">
-                <span className="block">Include places, amounts and email links</span>
+                <span className="block">Include names, places, amounts and email links</span>
                 <span className="block text-meta text-muted-foreground wrap-anywhere">Anyone who shares {places.length ? places.join(" or ") : "that calendar or list"} will see them</span>
               </span>
             </label>
