@@ -22,43 +22,10 @@ const SUFFIX = cased(["St", "Street", "Ave", "Avenue", "Rd", "Road", "Blvd", "Bo
 const UNIT_WORD = cased(["Suite", "Ste", "Unit", "Apt", "Apartment", "Floor", "Fl", "Room", "Rm", "Building", "Bldg"]);
 /** A street address as one comma part: a number, up to four capitalised name words, a street suffix, and an optional unit. */
 const STREET = new RegExp(String.raw`^\d{1,6}[A-Za-z]?(?:-\d{1,4})?\s+(?:(?:\p{Lu}[\p{L}.'-]*|\d{1,3}(?:st|nd|rd|th))\s+){1,4}(?:${SUFFIX})\.?(?:\s+[NSEW]{1,2})?(?:\s+(?:${UNIT_WORD})\.?\s+[A-Za-z]?\d{1,4}[A-Za-z]?)?$`, "u");
-/** A word of a place's name: capitalised, a connector, or a bracketed code such as "(SFO)". Instructions in ordinary words are not names. */
-const NAME_WORD = /^(?:\p{Lu}[\p{L}.'’&\/-]*|\([A-Z]{2,4}\)|of|the|and|at|de|la|le|du|des|del|da|di|van|von|on|in|by|&|-)$/u;
-const CITY = String.raw`\p{Lu}[\p{L} .'-]*\s`;
-/** Each US state's three-digit ZIP prefixes, so a number shaped like a ZIP, such as "ID 84213", is not taken for one. */
-const ZIP3: Record<string, [number, number][]> = {
-  AL: [[350, 369]], AK: [[995, 999]], AZ: [[850, 865]], AR: [[716, 729]], CA: [[900, 961]], CO: [[800, 816]], CT: [[60, 69]], DE: [[197, 199]],
-  DC: [[200, 205], [569, 569]], FL: [[320, 349]], GA: [[300, 319], [398, 399]], HI: [[967, 968]], ID: [[832, 838]], IL: [[600, 629]], IN: [[460, 479]],
-  IA: [[500, 528]], KS: [[660, 679]], KY: [[400, 427]], LA: [[700, 714]], ME: [[39, 49]], MD: [[206, 219]], MA: [[10, 27]], MI: [[480, 499]],
-  MN: [[550, 567]], MS: [[386, 397]], MO: [[630, 658]], MT: [[590, 599]], NE: [[680, 693]], NV: [[889, 898]], NH: [[30, 38]], NJ: [[70, 89]],
-  NM: [[870, 884]], NY: [[5, 5], [63, 63], [100, 149]], NC: [[270, 289]], ND: [[580, 588]], OH: [[430, 459]], OK: [[730, 749]], OR: [[970, 979]],
-  PA: [[150, 196]], PR: [[6, 9]], RI: [[28, 29]], SC: [[290, 299]], SD: [[570, 577]], TN: [[370, 385]], TX: [[733, 733], [750, 799], [885, 885]],
-  UT: [[840, 847]], VT: [[50, 59]], VA: [[201, 201], [220, 246]], WA: [[980, 994]], WV: [[247, 268]], WI: [[530, 549]], WY: [[820, 831]],
-};
-/** The first digit of each Australian state's postcodes. */
-const POSTCODE_FIRST: Record<string, string> = { NSW: "12", ACT: "02", VIC: "38", QLD: "49", SA: "5", WA: "6", TAS: "7", NT: "0" };
-
-/** A US state and ZIP, or a Canadian province and code, as the comma part after a city. */
-function regionCode(part: string): boolean {
-  const us = /^([A-Z]{2})\s+(\d{3})\d{2}(?:-\d{4})?$/.exec(part);
-  if (us) return ZIP3[us[1]]?.some(([lo, hi]) => Number(us[2]) >= lo && Number(us[2]) <= hi) ?? false;
-  return /^(?:AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\s+[A-Z]\d[A-Z]\s?\d[A-Z]\d$/.test(part);
-}
-
-/** A city with its Australian or UK postcode, as one comma part. */
-function cityCode(part: string): boolean {
-  const au = new RegExp(String.raw`^${CITY}(NSW|ACT|VIC|QLD|SA|WA|TAS|NT)\s+(\d)\d{3}$`, "u").exec(part);
-  if (au) return POSTCODE_FIRST[au[1]].includes(au[2]);
-  return new RegExp(String.raw`^${CITY}[A-Z]{1,2}\d[A-Z\d]?\s\d[A-Z]{2}$`, "u").test(part);
-}
-
-const COUNTRY = /^(?:USA|US|United States|Canada|Australia|UK|United Kingdom|England|Scotland|Wales|Ireland)$/;
-const named = (part: string | undefined) => Boolean(part) && !/[0-9]/.test(part!) && part!.split(/\s+/).every((word) => NAME_WORD.test(word));
-
 /**
- * A place from an email as a calendar may show it: only the parts recognised as a place's name and its address, in order —
- * a name, a unit, the street, a unit, the city with its state and postal code, the country. Other words are left out, and a
- * place with entry or access instructions, codes, meeting links, phone numbers or any other figures is never written.
+ * The street address in a place from an email, as a calendar that may be shared can show it: the street (a number, a capitalised
+ * name and a street suffix) and a unit beside it, or a known airport by its code. A venue name, city or other words stay on the card, and a place
+ * with entry or access words, codes, meeting links, phones or amounts writes nothing.
  */
 export function shownPlace(place: string | undefined): string | undefined {
   const line = place?.trim();
@@ -66,20 +33,13 @@ export function shownPlace(place: string | undefined): string | undefined {
   if (/\b(?:code|pin|password|passcode|buzz(?:er)?|gate|door|entry|enter|entrance|access|key|keypad|lock ?box|intercom|ring|call|text|phone|tel|ext)\b|[#*]\s*\d|\(\d{3}\)/i.test(line)) return;
   if (!/^[\p{L}0-9 .,'&()\/-]+$/u.test(line) || !shownName(line.replace(/[0-9]/g, ""), 100)) return;
   const parts = line.split(",").map((part) => part.trim().replace(/\.$/, ""));
-  const out: string[] = [];
-  let i = 0;
-  const take = (n = 1) => { out.push(...parts.slice(i, i + n)); i += n; };
-  if (named(parts[0])) take();
-  if (UNIT_PART.test(parts[i] ?? "") && STREET.test(parts[i + 1] ?? "")) take();
-  if (STREET.test(parts[i] ?? "")) {
-    take();
-    if (UNIT_PART.test(parts[i] ?? "")) take();
-    const coded = named(parts[i]) && regionCode(parts[i + 1] ?? "") ? (take(2), true) : cityCode(parts[i] ?? "") ? (take(), true) : false;
-    if (coded && COUNTRY.test(parts[i] ?? "")) take();
-  }
-  if (!out.length || parts.slice(i).some((part) => /[0-9]/.test(part))) return;
-  return out.join(", ");
+  const at = parts.findIndex((part) => STREET.test(part));
+  const airport = /\(([A-Z]{3})\)/.exec(line)?.[1];
+  if (at < 0) return airport && AIRPORTS[airport] ? `${AIRPORTS[airport][1]} (${airport})` : undefined;
+  const unit = (part: string | undefined) => part !== undefined && UNIT_PART.test(part);
+  return [...(unit(parts[at - 1]) ? [parts[at - 1]] : []), parts[at], ...(unit(parts[at + 1]) ? [parts[at + 1]] : [])].join(", ");
 }
+
 /**
  * Whether a name from an email (a provider, a hotel, an event, an appointment) may go in a shared calendar or list as written:
  * no figures, money, codes, addresses, links, contact or account words. Anything else is written as its generic kind.
@@ -91,6 +51,7 @@ export function shownName(name: string, longest = 60): boolean {
 function shown(name: string | undefined, generic: string): string {
   return name && shownName(name) ? name : generic;
 }
+
 /** One thing one yes would do; \`checked\` is the preselection the person can change. */
 export interface CardStep {
   id: string; kind: "event" | "task"; label: string; detail?: string; checked: boolean;
@@ -227,7 +188,7 @@ export function tripCard(trip: Segment[], now: number, home: string, sourced: Ma
   }
   if (first || kinds.has("hotel")) {
     const stay = nights(start, ends);
-    const place = first ? AIRPORTS[first.to!]?.[1] ?? first.to : shownPlace(trip.find((one) => one.kind === "hotel")?.place);
+    const place = first ? AIRPORTS[first.to!]?.[1] ?? first.to : undefined;
     const list = [abroad ? "Passport" : "Photo ID", "Phone charger", "Medications", `Clothes for ${stay} night${stay === 1 ? "" : "s"}`, "Toiletries"];
     const packBy = Math.max(now + HOUR, start - DAY);
     steps.push({ id: stepId("pack", start), kind: "task", label: "Packing list", checked: true, detail: list.join(", ") + (weather ? ", plus the weather tip" : ""),

@@ -113,7 +113,6 @@
        "title": "Northern Lights Orchestra",
        "start": 1797132600000,
        "end": 1797139800000,
-       "place": "Orpheum Theatre",
        "notes": "End time not in the email.\nAdded by Remy from your email."
       }
      ],
@@ -218,7 +217,6 @@
        "start": 1797580800000,
        "end": 1797840000000,
        "all_day": true,
-       "place": "Hotel Juniper Bay",
        "notes": "Added by Remy from your email."
       }
      ],
@@ -234,14 +232,14 @@
        "title": "Pick up Hertz car",
        "start": 1797616800000,
        "end": 1797618600000,
-       "place": "San Francisco International Airport (SFO)",
+       "place": "San Francisco (SFO)",
        "notes": "Added by Remy from your email."
       },
       {
        "title": "Return Hertz car",
        "start": 1797897600000,
        "end": 1797899400000,
-       "place": "San Francisco International Airport (SFO)",
+       "place": "San Francisco (SFO)",
        "notes": "Added by Remy from your email."
       }
      ],
@@ -361,7 +359,6 @@
        "start": 1799481600000,
        "end": 1799654400000,
        "all_day": true,
-       "place": "Magic Kingdom",
        "notes": "Added by Remy from your email."
       }
      ],
