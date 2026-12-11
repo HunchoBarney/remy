@@ -426,15 +426,18 @@ final class NodeTools {
         if batched {
             return .failed("A delete after other steps could act on whatever those steps select, so I didn't run the batch. Run \(that) in its own call.")
         }
-        switch deletedItem(tool, args, pid: pid, pressed: pressed) {
+        let resolved = deletedItem(tool, args, pid: pid, pressed: pressed)
+        switch resolved {
         case .unknown:
             return .failed("I can't tell which item \(that) would delete, so I didn't press it. Select the one he means, or ask him which, then try again.")
         case .many(let items):
             let shown = items.prefix(3).map { "\u{201C}\($0)\u{201D}" }.joined(separator: ", ") + (items.count > 3 ? ", …" : "")
             return .failed("\(that.prefix(1).uppercased() + that.dropFirst()) would delete \(items.count) items (\(shown)), so I didn't press it. Select just the one he means, or ask him which.")
-        case .one(let item):
-            let question = DestructiveTarget.question(control: control, item: item, named: DestructiveTarget.named(item, in: consent.said(run?.id)))
-            return confirm(question, step: Self.pressStep(tool, args, pid: pid, label: control) + "|item|" + item, approval: approval, tier: .tap)
+        case .one(let item), .open(let item):
+            var open = false
+            if case .open = resolved { open = true }
+            let question = DestructiveTarget.question(control: control, item: item, open: open, named: DestructiveTarget.named(item, in: consent.said(run?.id)))
+            return confirm(question, step: Self.pressStep(tool, args, pid: pid, label: control) + "|\(open ? "open" : "item")|" + item, approval: approval, tier: .tap)
         }
     }
 
@@ -460,7 +463,7 @@ final class NodeTools {
         }
         let read = { (pressed: AXUIElement?, focused: AXUIElement?) in
             DestructiveTarget.item(pressed: pressed, byPoint: tool != "invoke_menu" && CuaPolicy.pressTools.union(["right_click", "drag"]).contains(tool),
-                                   focused: focused, parent: { Self.parent(of: $0) }, children: { Self.children(of: $0) },
+                                   focused: focused, opened: tool == "drag" ? nil : Self.openedItem(pid: pid, near: pressed ?? focused), parent: { Self.parent(of: $0) }, children: { Self.children(of: $0) },
                                    role: { Self.attribute($0, kAXRoleAttribute) }, label: name, selected: selected)
         }
         if tool == "drag" {
@@ -470,6 +473,29 @@ final class NodeTools {
             return Self.label(of: pressed).map(DestructiveTarget.Item.one) ?? .unknown
         }
         return read(point, focused(in: pid))
+    }
+
+    /// The document the window around `element` (else the app's focused window) has open: its file's name, else its
+    /// title unless that is just the app's name. Finder's windows are folders, so they name none.
+    private static func openedItem(pid: Int32, near element: AXUIElement?) -> String? {
+        guard let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier != "com.apple.finder" else { return nil }
+        var value: CFTypeRef?
+        let window: AXUIElement?
+        if let element, AXUIElementCopyAttributeValue(element, kAXWindowAttribute as CFString, &value) == .success, let found = value,
+           CFGetTypeID(found) == AXUIElementGetTypeID() {
+            window = (found as! AXUIElement)
+        } else {
+            let root = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(root, 0.25)
+            window = AXUIElementCopyAttributeValue(root, kAXFocusedWindowAttribute as CFString, &value) == .success && value.map { CFGetTypeID($0) == AXUIElementGetTypeID() } == true
+                ? (value as! AXUIElement) : nil
+        }
+        guard let window else { return nil }
+        if let document = attribute(window, kAXDocumentAttribute), let url = URL(string: document), url.isFileURL, !url.lastPathComponent.isEmpty {
+            return url.lastPathComponent
+        }
+        guard let title = attribute(window, kAXTitleAttribute), title.caseInsensitiveCompare(app.localizedName ?? "") != .orderedSame else { return nil }
+        return title
     }
 
     /// What a pixel drag picks up, from this run's newest read of its window: the smallest labelled element under its start.

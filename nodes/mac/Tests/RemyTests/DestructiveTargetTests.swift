@@ -19,8 +19,8 @@ struct DestructiveTargetTests {
         }
     }
 
-    private func item(pressed: Node?, byPoint: Bool = true, focused: Node? = nil) -> DestructiveTarget.Item {
-        DestructiveTarget.item(pressed: pressed, byPoint: byPoint, focused: focused, parent: { $0.parent }, children: { $0.children },
+    private func item(pressed: Node?, byPoint: Bool = true, focused: Node? = nil, opened: String? = nil) -> DestructiveTarget.Item {
+        DestructiveTarget.item(pressed: pressed, byPoint: byPoint, focused: focused, opened: opened, parent: { $0.parent }, children: { $0.children },
                                role: { $0.role }, label: { $0.label }, selected: { $0.selected })
     }
 
@@ -51,7 +51,7 @@ struct DestructiveTargetTests {
         #expect(item(pressed: nil, byPoint: false, focused: a) == .one("Groceries"))
     }
 
-    @Test func aNativeToolbarDeleteActsOnTheSelectionButAWebOneOutsideARowIsUnknown() {
+    @Test func aNativeToolbarDeleteActsOnTheSelectionButAWebOneOnAListPageIsUnknown() {
         let mail = row("Bob", "Lunch Friday")
         let table = Node("AXTable", nil, [mail])
         table.selected = [mail]
@@ -61,6 +61,33 @@ struct DestructiveTargetTests {
         let webDelete = Node("AXButton", "Delete")
         _ = Node("AXWindow", "Gmail", [Node("AXWebArea", "Inbox", [Node("AXGroup", nil, [webDelete])])])
         #expect(item(pressed: webDelete, focused: table) == .unknown)
+    }
+
+    @Test func aDeleteOutsideAnyRowActsOnTheOneItemTheWindowHasOpen() {
+        let trash = Node("AXButton", "Trash")
+        _ = Node("AXWindow", "Gmail", [Node("AXWebArea", "Lunch Friday - bob@gmail.com - Gmail", [Node("AXGroup", nil, [trash])])])
+        #expect(item(pressed: trash) == .open("Lunch Friday - bob@gmail.com - Gmail"))
+        let key = Node("AXTextArea", "Message body")
+        _ = Node("AXWebArea", "Lunch Friday - bob@gmail.com - Gmail", [key])
+        #expect(item(pressed: nil, byPoint: false, focused: key) == .open("Lunch Friday - bob@gmail.com - Gmail"), "a key with focus on the open email")
+        let delete = Node("AXButton", "Delete")
+        _ = Node("AXWindow", "Q3 report.pdf", [Node("AXToolbar", nil, [delete])])
+        #expect(item(pressed: delete, focused: nil, opened: "Q3 report.pdf") == .open("Q3 report.pdf"), "a document's own Delete")
+        #expect(item(pressed: nil, byPoint: false, focused: nil, opened: "Trip plan") == .open("Trip plan"))
+    }
+
+    @Test func aListFolderOrNothingOpenIsNoSingleItem() {
+        for title in ["Inbox (3) - bob@gmail.com - Gmail", "Inbox - bob@gmail.com - Gmail", "Trash – 12 messages", "Downloads", "Search results - Gmail", "Starred | Outlook"] {
+            let trash = Node("AXButton", "Trash")
+            _ = Node("AXWebArea", title, [trash])
+            #expect(item(pressed: trash) == .unknown, "\(title)")
+            #expect(item(pressed: nil, byPoint: false, opened: title) == .unknown, "\(title)")
+        }
+        #expect(item(pressed: nil, byPoint: false, focused: nil, opened: nil) == .unknown)
+        let rows = [row("A"), row("B")]
+        let table = Node("AXTable", nil, rows)
+        table.selected = rows
+        #expect(item(pressed: nil, byPoint: false, focused: table, opened: "Lunch Friday") == .many(["A", "B"]), "several selected wins over the open item")
     }
 
     @Test func aPixelNothingAnswersAtIsUnknownWhateverIsSelected() {
@@ -84,8 +111,11 @@ struct DestructiveTargetTests {
         #expect(!DestructiveTarget.named("Trip plan", in: "delete my grocery note"))
         #expect(DestructiveTarget.named("Bob, Lunch Friday, 9:41 AM", in: "trash Bob's lunch friday email"))
         #expect(!DestructiveTarget.named("Trip plan", in: nil))
+        #expect(DestructiveTarget.named("Lunch Friday - bob@gmail.com - Gmail", in: "Hey Remy, delete this email"), "pointing names nothing to contradict")
         #expect(DestructiveTarget.question(control: "Delete", item: "Trip plan", named: false)
             == "\u{201C}Delete\u{201D} would delete \u{201C}Trip plan\u{201D}, which isn't the item you named. Do you want me to delete it? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}.")
         #expect(DestructiveTarget.question(control: "", item: "Trip plan", named: true).hasPrefix("That would delete \u{201C}Trip plan\u{201D}. Do you"))
+        #expect(DestructiveTarget.question(control: "Trash", item: "Lunch Friday - bob@gmail.com - Gmail", open: true, named: true)
+            .hasPrefix("\u{201C}Trash\u{201D} would delete \u{201C}Lunch Friday - bob@gmail.com - Gmail\u{201D}, the item open in that window. Do you"))
     }
 }
