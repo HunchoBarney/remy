@@ -4,7 +4,8 @@ import { toast } from "sonner"
 import { Ellipsis, Mail, ThumbsDown, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import type { Suggestion } from "@/bridge/types"
+import { TextShimmer } from "@/components/ui/text-shimmer"
+import type { ScanFrame, Suggestion } from "@/bridge/types"
 import { openDetail } from "@/lib/detail"
 import { logoOf, PersonAvatar } from "./person"
 import { AppLogo } from "./app-logo"
@@ -13,7 +14,8 @@ import { clock as timeOf } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
-import { Section } from "./cards"
+import { Section, ShowMore } from "./cards"
+import { InlineError } from "./inline-error"
 import { suggestionKinds } from "./details"
 import { PressRow, RowActions } from "./press-row"
 
@@ -166,17 +168,64 @@ function Row({ s, onChat }: { s: Suggestion; onChat: () => void }) {
   )
 }
 
-/** What Remy noticed or offers; each row or card opens its evidence. */
+const SCAN_SHOWN_MS = 24 * 3_600_000
+
+/** A connection scan worth a line on Home: one still running, or a recent one that found nothing or didn't finish. Offers it found show as the cards themselves. */
+export function scanShown(scan: ScanFrame | null, now: number): scan is ScanFrame {
+  if (!scan) return false
+  if (scan.state === "running") return true
+  if (now - scan.started_at > SCAN_SHOWN_MS) return false
+  return scan.state !== "done" || scan.found === 0
+}
+
+/** What the scan line says, in his words: what was looked through, and what came of it. */
+export function scanCopy(scan: ScanFrame): { title: string; detail: string } {
+  const calendar = scan.source === "googlecalendar"
+  const span = calendar ? `your next ${scan.window_days} days of calendar` : `your last ${scan.window_days} days of ${scan.source === "outlook" ? "Outlook" : "email"}`
+  const read = `${scan.read} ${calendar ? (scan.read === 1 ? "event" : "events") : (scan.read === 1 ? "email" : "emails")}`
+  const found = scan.found ? `, ${scan.found} worth a look` : ""
+  switch (scan.state) {
+    case "running": return { title: `Looking through ${span}…`, detail: `${read} read${found}` }
+    case "done": return { title: `Nothing needs you from ${span} yet`, detail: `Read ${read}. Remy keeps watching for new ones.` }
+    case "partial": return { title: `Only part of ${span} was checked`, detail: `Stopped after ${read}${found}.` }
+    case "failed": return { title: `Couldn't look through ${span}`, detail: "Nothing was changed in your accounts." }
+  }
+}
+
+/** Where the connection scan stands, at the top of Home right after an app connects, with a retry when it can run again. */
+export function ScanStatus() {
+  const client = useClient()
+  const { errors, scan, proactive } = useRemyState()
+  if ((proactive && !proactive.on) || !scanShown(scan, clock())) return null
+  const { title, detail } = scanCopy(scan)
+  return (
+    <div className="px-3">
+      <div role="status" aria-live="polite" className="flex items-center gap-2.5 rounded-lg bg-muted/60 px-2.5 py-2 text-[12px]">
+        <AppLogo src={logoOf(scan.source)} name={appName(scan.source)} className="size-4 shrink-0" />
+        <span className="min-w-0 flex-1">
+          {scan.state === "running"
+            ? <TextShimmer as="span" duration={1.6} className="block font-medium">{title}</TextShimmer>
+            : <span className="block font-medium text-foreground">{title}</span>}
+          <span className="block text-muted-foreground tabular">{detail}</span>
+        </span>
+        {scan.retry && scan.state !== "running" && <Button size="xs" variant="outline" className="h-6 shrink-0 rounded-full px-2.5" onClick={() => client.retryScan()}>Try again</Button>}
+      </div>
+      <InlineError message={errors.scan} onRetry={scan.retry ? () => client.retryScan() : undefined} onDismiss={() => client.clearError("scan")} />
+    </div>
+  )
+}
+
+/** What Remy noticed or offers; each row or card opens its evidence. Every offer is reachable: the header counts them and Show more opens the rest. */
 export function Proactive({ limit = 3, cards, onChat }: { limit?: number; cards?: boolean; onChat: () => void }) {
   const { suggestions, proactive } = useRemyState()
   const [all, setAll] = useState(false)
   const sourced = suggestions.filter((s) => s.mail_actions !== undefined || s.kind === "brief" || originOf(s))
   if ((proactive && !proactive.on) || !sourced.length) return null
-  const shown = all && !cards ? sourced : sourced.slice(0, limit)
+  const shown = all ? sourced : sourced.slice(0, limit)
   return (
     <Section
       title="From Remy"
-      action={!cards && sourced.length > limit ? <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => setAll(!all)}>{all ? "Show fewer" : `All ${sourced.length}`}</Button> : undefined}
+      action={sourced.length > 0 ? <span className="text-small text-muted-foreground tabular" aria-label={`${sourced.length} from Remy`}>{sourced.length}</span> : undefined}
     >
       <ul className={cn(cards && "grid grid-cols-1 gap-2 px-3 @[480px]/home:grid-cols-3")}>
         <AnimatePresence initial={false}>
@@ -191,6 +240,7 @@ export function Proactive({ limit = 3, cards, onChat }: { limit?: number; cards?
           ))}
         </AnimatePresence>
       </ul>
+      <ShowMore className="mt-1 ml-1.5" hidden={sourced.length - limit} open={all} onToggle={() => setAll(!all)} />
     </Section>
   )
 }

@@ -23,6 +23,8 @@ final class BrainLink {
     /// This Mac puts a consent_tier on every question, so the brain never falls back to its tierless legacy rules.
     static let consentTiersCapability = "consent.tiers.v1"
     static let typingVerifyCapability = "typing.verify.v1"
+    /// This Mac shows the connection scan's progress, so the brain scans right after Gmail or Calendar connects (KAR-432).
+    static let scanProgressCapability = "scan.progress"
 
     /// A result as the brain reads it. A brain that doesn't hold unsure results gets exactly what main's Mac sent for that
     /// write: done for a minimize the window accepted, else a failure, so its own checks behave as they do today.
@@ -52,6 +54,8 @@ final class BrainLink {
     /// The brain ended a run without a reply: a newer request replaced it.
     var onRunEnded: ((_ id: String) -> Void)?
     var onConnected: ((Bool) -> Void)?
+    /// When the reconnect loop will next try Remy's servers, each time it waits.
+    var onRetry: ((Date) -> Void)?
     /// Brain messages for the Home window: anything the Mac doesn't handle itself.
     var onHome: ((JSONValue) -> Void)?
     /// The extra features this brain turns on for this Mac, such as "eyes".
@@ -64,6 +68,8 @@ final class BrainLink {
     /// signed in, or its account moved to another Mac.
     var onRefused: (() -> Void)?
     private(set) var connected = false
+    /// The latest connection scan, for onboarding; Home gets the same frames through `onHome`.
+    let scan = ScanProgress()
     /// The brain said it holds an unsure result as unconfirmed and never runs it again (KAR-353).
     private var readsUnsure = false
     /// The brain's answer to this socket's `device.relink`, while one is waiting.
@@ -150,11 +156,13 @@ final class BrainLink {
                 fire()
             }
         }
+        scan.send = { [weak self] message in self?.send(message) }
     }
 
     /// What this link's hello offers; the required-receipt profile adds its own capability to the ordinary set.
     static func capabilities(requiresReceipts: Bool) -> [String] {
-        [receiptsCapability, windowLayoutCapability, mailActionsCapability, consentTiersCapability, remyViewsCapability, typingVerifyCapability, pipelineCapability]
+        [receiptsCapability, windowLayoutCapability, mailActionsCapability, consentTiersCapability, remyViewsCapability, typingVerifyCapability,
+         scanProgressCapability, pipelineCapability]
             + (requiresReceipts ? [requiredReceiptsCapability] : [])
     }
 
@@ -597,6 +605,7 @@ final class BrainLink {
             }
             guard isCurrent(generation) else { return }
             disconnect(message: Self.disconnectedMessage, reconnecting: true)
+            onRetry?(Date().addingTimeInterval(backoff))
             guard await retry.wait(.seconds(backoff)) else { return }
             backoff = min(backoff * 2, 30)
         }
@@ -731,6 +740,10 @@ final class BrainLink {
             onFeatures?(types)
             onHome?(message)
             resume()
+            if types.contains("scan.connect") { scan.status() }
+        case "scan":
+            scan.fromBrain(message)
+            onHome?(message)
         case "clarification.prompt":
             if clarificationReplies, let prompt = ClarificationPrompt(message) { onClarificationPrompt?(prompt) }
         case "clarification.retired":
