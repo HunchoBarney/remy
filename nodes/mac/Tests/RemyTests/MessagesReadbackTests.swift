@@ -71,6 +71,8 @@ final class MessagesFixture: @unchecked Sendable {
 @MainActor
 struct MessagesReadbackTests {
     static let quick = MessagesDelivery(window: .milliseconds(900), settle: .milliseconds(150), poll: .milliseconds(30))
+    /// For a row that must be seen within the window after a delay: room for a busy test host's main actor.
+    static let patient = MessagesDelivery(window: .seconds(4), settle: .milliseconds(150), poll: .milliseconds(30))
     private let quick = MessagesReadbackTests.quick
 
     private func deliver(_ fixture: MessagesFixture, body: String = "Hello", delivery: MessagesDelivery? = nil,
@@ -122,6 +124,58 @@ struct MessagesReadbackTests {
             lateDuplicate.later(.milliseconds(550)) { try $0.insert() }
         } == .unconfirmed, "a duplicate anywhere in the window rules the send out")
         #expect(!outcome.spoken.contains("Sent"))
+    }
+
+    /// A duplicate after the window but within `settle` of the first sighting still rules the send out.
+    @Test func aDuplicateWhileTheRowSettlesIsUnconfirmed() async throws {
+        let slowSettle = MessagesDelivery(window: .milliseconds(600), settle: .milliseconds(600), poll: .milliseconds(20))
+        let fixture = try MessagesFixture()
+        #expect(try await deliver(fixture, delivery: slowSettle) {
+            fixture.later(.milliseconds(450)) { try $0.insert() }
+            fixture.later(.milliseconds(800)) { try $0.insert() }
+        } == .unconfirmed)
+    }
+
+    @Test func aRowThatChangesOrJoinsAnotherChatIsUnconfirmed() async throws {
+        let replaced = try MessagesFixture()
+        #expect(try await deliver(replaced) {
+            try? replaced.insert()
+            replaced.later(.milliseconds(300)) { fixture in
+                try fixture.exec("DELETE FROM chat_message_join; DELETE FROM message;")
+                try fixture.insert()
+            }
+        } == .unconfirmed, "a different row than the one first seen")
+        let shared = try MessagesFixture()
+        #expect(try await deliver(shared) {
+            try? shared.insert()
+            try? shared.exec("INSERT INTO chat_message_join (chat_id, message_id) VALUES (2, (SELECT MAX(ROWID) FROM message));")
+        } == .unconfirmed, "a row in two chats")
+    }
+
+    @Test func aChatThatGainsAPersonAfterTheSendIsUnconfirmed() async throws {
+        let fixture = try MessagesFixture()
+        #expect(try await deliver(fixture) {
+            try? fixture.insert()
+            fixture.later(.milliseconds(300)) { try $0.exec("INSERT INTO chat_handle_join VALUES (1, 2);") }
+        } == .unconfirmed)
+    }
+
+    @Test func aDatabaseReplacedAfterTheMarkIsNeverReadAsTheSame() async throws {
+        let fixture = try MessagesFixture()
+        let next = fixture.folder.appendingPathComponent("next.db")
+        #expect(try await deliver(fixture) {
+            try? fixture.insert()
+            try? fixture.exec("VACUUM INTO '\(next.path)';")
+            var db: OpaquePointer?
+            _ = sqlite3_open_v2(next.path, &db, SQLITE_OPEN_READWRITE, nil)
+            _ = sqlite3_exec(db, "PRAGMA journal_mode=DELETE;", nil, nil, nil)
+            sqlite3_close(db)
+            for suffix in ["", "-wal", "-shm"] {
+                let old = URL(fileURLWithPath: fixture.database.path + suffix)
+                try? FileManager.default.moveItem(at: old, to: URL(fileURLWithPath: old.path + ".old"))
+            }
+            try? FileManager.default.moveItem(at: next, to: fixture.database)
+        } == .unconfirmed)
     }
 
     @Test func aRowThatArrivesLateInTheWindowIsConfirmed() async throws {
