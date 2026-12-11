@@ -35,6 +35,7 @@ final class MessagesVoiceLane {
     var delivery = MessagesDelivery()
     private var draft: Draft?
     private var generation = 0
+    private var stops = 0
 
     init(consent: LocalConsent = .shared, reader: MessagesReadback = .messages,
          find: @escaping (String) async -> Found = MessagesVoiceLane.findChat,
@@ -73,7 +74,8 @@ final class MessagesVoiceLane {
             consent.drop(waiting.token)
             return { "I didn’t send it. Ask me again when you’re ready." }
         }
-        return { await self.deliver(waiting) }
+        let stopped = stops
+        return { await self.deliver(waiting, while: { stopped == self.stops }) }
     }
 
     /// Drops the text waiting for a yes, if any.
@@ -81,6 +83,12 @@ final class MessagesVoiceLane {
         generation += 1
         if let draft { consent.drop(draft.token) }
         draft = nil
+    }
+
+    /// Stop: drops the text waiting for a yes and any lookup, and a send already made reads back as unconfirmed.
+    func stop() {
+        forget()
+        stops += 1
     }
 
     private func prepare(_ request: MessagesRequest, run: String, generation mine: Int) async -> String? {
@@ -109,8 +117,8 @@ final class MessagesVoiceLane {
         return question
     }
 
-    private func deliver(_ waiting: Draft) async -> String {
-        await delivery.deliver(waiting.body, to: waiting.route, reader: reader, isCurrent: { !Task.isCancelled }) {
+    private func deliver(_ waiting: Draft, while current: @escaping () -> Bool) async -> String {
+        await delivery.deliver(waiting.body, to: waiting.route, reader: reader, isCurrent: { current() && !Task.isCancelled }) {
             await self.send(waiting.body, waiting.chat.id)
         }.spoken
     }

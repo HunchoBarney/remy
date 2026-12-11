@@ -206,6 +206,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let run else { return self.stopRun() }
             self.voice.cancelRequest(run)
             self.brain.stopRun(run)
+            self.messages.stop()
         }
         home.listen = { [weak self] in
             guard let self, self.started else { return "Finish setting up Remy to talk." }
@@ -711,7 +712,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func cancelLocalWork(_ why: String) {
         voice.cancelTurnTiming()
         LocalConsent.shared.clear()
-        messages.forget()
+        messages.stop()
         laneGeneration += 1
         windowLaneGeneration &+= 1
         minimizedWindow = nil
@@ -761,6 +762,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         voice.sleep()
         brain.stopRun()
         tools.stopScrolling()
+        messages.stop()
     }
 
     private func reportPlace(_ place: CoarsePlace?) {

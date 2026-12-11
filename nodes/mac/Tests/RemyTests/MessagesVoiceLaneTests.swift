@@ -105,6 +105,25 @@ struct MessagesVoiceLaneTests {
         #expect(sent == 0)
     }
 
+    @Test func stopDropsTheWaitingTextAndUnconfirmsASendInFlight() async throws {
+        let fixture = try MessagesFixture()
+        var sent = 0
+        var stopping: MessagesVoiceLane?
+        let lane = self.lane(fixture, consent: LocalConsent()) { _ in
+            sent += 1
+            try? fixture.insert(text: "'hi'")
+            stopping?.stop()
+        }
+        _ = await say(lane, "Text Harbor saying hi", run: "ask")
+        lane.stop()
+        #expect(await say(lane, "Yes", run: "yes") == .none, "Stop dropped the text")
+        #expect(sent == 0)
+        _ = await say(lane, "Text Harbor saying hi", run: "ask2")
+        stopping = lane
+        #expect(await say(lane, "Yes", run: "yes2") == MessagesOutcome.unconfirmed.spoken, "Stop during the readback never says Sent")
+        #expect(sent == 1)
+    }
+
     @Test func aChatItCantReadBackIsNeverAskedAbout() async throws {
         let fixture = try MessagesFixture()
         var sent = 0
