@@ -39,6 +39,7 @@ struct MessagesVoiceLaneTests {
             sent(body)
         }
         lane.delivery = MessagesReadbackTests.quick
+        lane.clock = fixture.clock
         live.wire(lane)
         return lane
     }
@@ -150,6 +151,7 @@ struct MessagesVoiceLaneTests {
                 if claim() { sent += 1 }
             }
             lane.delivery = MessagesReadbackTests.quick
+            lane.clock = fixture.clock
             live.wire(lane)
             _ = await say(lane, "Text Harbor saying hi", run: "ask")
             #expect(await say(lane, "Yes", run: "yes") == MessagesOutcome.notSent.spoken)
@@ -199,6 +201,7 @@ struct MessagesVoiceLaneTests {
                 return .chat(harbor)
             }) { _, _, claim in if claim() { sent += 1 } }
             lane.delivery = MessagesReadbackTests.quick
+            lane.clock = fixture.clock
             live.wire(lane)
             let work = try #require(lane.take("Text Harbor saying hi", run: "ask", quiet: true))
             let asking = Task { await work() }
@@ -256,6 +259,7 @@ struct MessagesVoiceLaneTests {
             return .chat(chat)
         }) { _, _, claim in if claim() { sent += 1 } }
         lane.delivery = MessagesReadbackTests.quick
+        lane.clock = fixture.clock
         let ask = try #require(lane.take("Text Harbor saying hi", run: "ask", quiet: true))
         let asked = Task { await ask() }
         await Task.yield()
@@ -307,12 +311,19 @@ struct MessagesVoiceLaneTests {
         #expect(NodeTools.actingIn([:], steps: [[:], ["app": .string("Mess")]], apps: apps, working: 9) == [9, 9, 7, 8])
         #expect(NodeTools.actingIn([:], steps: [], apps: apps, working: nil).isEmpty)
         let carried = NodeTools.windowSpecs(["steps": .array([
-            .object(["wait_for": .object(["window": .object(["app": .string("Messages")])]), "click": .object(["x": .number(1)])]),
-            .object(["type_text": .object(["text": .string("hi"), "window": .object(["title": .string("Harbor")])])]),
+            .object(["wait_for": .object(["app": .string("Messages")]), "click": .object(["x": .number(1)])]),
+            .object(["type_text": .object(["text": .string("On my way")])]),
         ])])
         #expect(carried.contains { $0["app"]?.string == "Messages" }, "a wait_for window the driver carries to later steps")
-        #expect(NodeTools.namesWindowByTitleOnly(carried), "a window found by title alone could be in Messages")
-        #expect(!NodeTools.namesWindowByTitleOnly(NodeTools.windowSpecs(["window": .object(["app": .string("Safari"), "title": .string("x")])])))
+        #expect(!NodeTools.namesUnresolvedTarget(carried))
+        let titled = ["window": JSONValue.string("Harbor"), "steps": .array([.object(["type_text": .object(["text": .string("On my way")])])])]
+        #expect(NodeTools.namesUnresolvedTarget(NodeTools.windowSpecs(titled)), "the batch's window found by title, in any app")
+        let stepTitled: [String: JSONValue] = ["steps": .array([.object(["press_key": .object(["key": .string("return"), "window": .string("Harbor")])])])]
+        #expect(NodeTools.namesUnresolvedTarget(NodeTools.windowSpecs(stepTitled)), "a step's window found by title")
+        let checked: [String: JSONValue] = ["steps": .array([.object(["wait_for": .object(["window": .string("Harbor")]), "click": .object(["x": .number(1)])])])]
+        #expect(NodeTools.namesUnresolvedTarget(NodeTools.windowSpecs(checked)), "a wait_for window found by title")
+        #expect(NodeTools.namesUnresolvedTarget(NodeTools.windowSpecs(["pid": .string("812"), "text": .string("hi")])), "a pid the driver coerces")
+        #expect(!NodeTools.namesUnresolvedTarget(NodeTools.windowSpecs(["pid": .number(812), "window": .string("Harbor")])), "a title in a named app")
     }
 
     @Test func thePlannerCantSendATextAnyOtherWay() async {

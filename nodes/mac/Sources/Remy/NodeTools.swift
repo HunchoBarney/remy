@@ -167,7 +167,7 @@ final class NodeTools {
         if Self.actingIn(args, steps: steps, apps: apps(of:), working: workingPID).contains(where: isMessages) { return true }
         let specs = Self.windowSpecs(args)
         if specs.flatMap(apps(of:)).contains(where: isMessages) { return true }
-        if Self.namesWindowByTitleOnly(specs), !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").isEmpty {
+        if Self.namesUnresolvedTarget(specs), !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").isEmpty {
             return true
         }
         guard let app = targetApp(tool, args) else { return false }
@@ -195,9 +195,16 @@ final class NodeTools {
         return specs + specs.compactMap { $0["window"]?.object }
     }
 
-    /// A window named only by its title, which cua-driver may find in any app, Messages included.
-    static func namesWindowByTitleOnly(_ specs: [[String: JSONValue]]) -> Bool {
-        specs.contains { $0["title"] != nil && $0["pid"] == nil && $0["app"] == nil && $0["window_id"] == nil }
+    /// A target Remy can't resolve the way cua-driver will, so it may be in any app, Messages included: a window named
+    /// only by its title (cua-driver's "window": "<title>", or a title) with no pid, app, window_id or element token, or a
+    /// pid or window_id that isn't a plain number (cua-driver reads "123" as 123).
+    static func namesUnresolvedTarget(_ specs: [[String: JSONValue]]) -> Bool {
+        specs.contains { spec in
+            let titled = spec["window"]?.string != nil || spec["title"] != nil
+            let unnamed = ["pid", "app", "window_id", "element_token"].allSatisfy { spec[$0] == nil || spec[$0] == .null }
+            let loose = ["pid", "window_id"].contains { key in spec[key].map { $0 != .null && $0.integer == nil } ?? false }
+            return titled && unnamed || loose
+        }
     }
 
     private static let clipboardTools: Set<String> = ["type_focused", "type_text", "clipboard_read", "clipboard_write",

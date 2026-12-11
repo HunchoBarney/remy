@@ -52,6 +52,8 @@ final class MessagesVoiceLane {
     /// Sends the words to the chat once, asking `claim` at the last moment before anything starts: false sends nothing.
     private let send: (_ body: String, _ chat: String, _ claim: @escaping @Sendable () -> Bool) async -> Void
     var delivery = MessagesDelivery()
+    /// Times the readback window.
+    var clock: any Clock<Duration> = ContinuousClock()
     /// Where Remy's speech is now; nil when no conversation is open to say a question in.
     var speechMark: () -> SpeechMark? = { nil }
     /// What Remy said after `mark` and before request `run` began, when both are in that conversation and Remy wasn't
@@ -135,17 +137,25 @@ final class MessagesVoiceLane {
     static let unheard = "I didn’t send it, because my voice isn’t playing on this Mac. Ask me again when you can hear me."
 
     /// Whether Live's last words before the yes were this one question, word for word, as a sentence of its own: another
-    /// sentence may come before it, but nothing after it and nothing else in its sentence (“I won't send …” isn't it).
+    /// sentence, or a bare “Okay,” or “Sure,”, may come before it, but nothing after it and nothing else in its sentence
+    /// (“I won't send …” isn't it).
     static func heard(_ question: String, in said: String) -> Bool {
         let asked = words(question).map(\.word), spoken = words(said)
         guard !asked.isEmpty, spoken.count >= asked.count, spoken.suffix(asked.count).map(\.word) == asked else { return false }
-        let before = said[..<spoken[spoken.count - asked.count].range.lowerBound]
-            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”'‘’")))
-        return before.last.map { ".!?:".contains($0) } ?? true
+        let quotes = CharacterSet(charactersIn: "\"“”'‘’")
+        var before = said[..<spoken[spoken.count - asked.count].range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines.union(quotes))
+        guard let last = before.last, !".!?:".contains(last) else { return true }
+        before = before.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ",;-–—…")))
+        let sentence = before.split(whereSeparator: { ".!?:".contains($0) }).last.map(String.init) ?? before
+        return leadIns.contains(words(sentence).map(\.word).joined(separator: " "))
     }
 
+    /// What Live may say just ahead of the question, in its sentence.
+    private static let leadIns: Set<String> = ["okay", "ok", "sure", "alright", "all right", "got it"]
+
+    /// A text with no words, only emoji say, can't be told apart from no text in what Live said, so it's never approved.
     private static func heard(_ waiting: Draft, in said: String) -> Bool {
-        heard(waiting.question, in: said)
+        !words(waiting.body).isEmpty && heard(waiting.question, in: said)
     }
 
     /// Its runs of letters and digits, lowercased, and where each is.
@@ -191,7 +201,7 @@ final class MessagesVoiceLane {
     }
 
     private func deliver(_ waiting: Draft, grant: MessagesSendGrant) async -> String {
-        await delivery.deliver(waiting.body, to: waiting.route, reader: reader, isCurrent: { grant.isCurrent }) {
+        await delivery.deliver(waiting.body, to: waiting.route, reader: reader, clock: clock, isCurrent: { grant.isCurrent }) {
             await self.dispatch(waiting, grant: grant)
         }.spoken
     }
