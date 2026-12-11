@@ -493,7 +493,17 @@ final class NodeTools {
             guard let url = Self.url(of: area), DestructiveTarget.singleObject(url) else { return nil }
             return DestructiveTarget.Target(name: Self.attribute(area, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : $0 } ?? url.absoluteString, id: url.absoluteString)
         }
-        let focus = tool == "drag" ? nil : focused(in: pid)
+        var focus = tool == "drag" ? nil : focused(in: pid)
+        if Self.focusTools.contains(tool), let token = args["element_token"]?.string {
+            guard let rect = fields[token]?.rect else { return .unknown }
+            var node = point
+            while let current = node, Panes.frame(of: current).map({ abs($0.minX - rect.minX) > 1 || abs($0.minY - rect.minY) > 1
+                    || abs($0.width - rect.width) > 1 || abs($0.height - rect.height) > 1 }) != false {
+                node = Self.parent(of: current)
+            }
+            guard let keyed = node else { return .unknown }
+            focus = keyed
+        }
         return DestructiveTarget.item(pressed: point, byPoint: tool != "invoke_menu" && CuaPolicy.pressTools.union(["right_click", "drag"]).contains(tool),
                                       drag: tool == "drag", focused: focus, opened: tool == "drag" ? nil : Self.openedDocument(pid: pid, near: point ?? focus),
                                       parent: { Self.parent(of: $0) }, children: { Self.children(of: $0) }, role: { Self.attribute($0, kAXRoleAttribute) },

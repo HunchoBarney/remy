@@ -98,7 +98,10 @@ enum DestructiveTarget {
             }
         }
         if let focused {
-            if let chosen = selection(around: focused) { return picked(chosen) }
+            if let chosen = selection(around: focused) {
+                if let row = up(from: focused, levels: 10, { rowRoles.contains(role($0) ?? "") }), !chosen.contains(where: { id($0) == id(row) }) { return .unknown }
+                return picked(chosen)
+            }
             if rowRoles.contains(role(focused) ?? "") { return .unknown }
             if let page = openPage(around: focused) { return page }
         }

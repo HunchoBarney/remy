@@ -104,6 +104,18 @@ struct DestructiveTargetTests {
         #expect(item(pressed: nil, byPoint: false, focused: a) == .unknown, "a focused row with no selection isn't proof")
     }
 
+    /// A key sent with an element_token goes to that element (cua-driver focuses it first), so a row that isn't the
+    /// selection never borrows the selection's name.
+    @Test func aKeyAimedAtARowOutsideTheSelectionIsUnknown() {
+        let a = row("Groceries"), b = row("Trip plan")
+        let list = Node("AXOutline", nil, [a, b])
+        list.selected = [a]
+        #expect(item(pressed: nil, byPoint: false, focused: b) == .unknown)
+        #expect(item(pressed: nil, byPoint: false, focused: b.children[0].children[0]) == .unknown)
+        #expect(named(item(pressed: nil, byPoint: false, focused: a)) == "Groceries")
+        #expect(named(item(pressed: nil, byPoint: false, focused: list)) == "Groceries")
+    }
+
     /// A context menu acts on the row that was right-clicked, which AX doesn't name, so its Delete is unknown; a menu-bar
     /// or pop-up button menu acts on the selection.
     @Test func aContextMenuDeleteIsUnknownButAMenuBarDeleteActsOnTheSelection() {
