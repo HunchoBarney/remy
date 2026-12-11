@@ -26,6 +26,9 @@ enum DestructiveTarget {
     /// Where a row's own name is written, and the controls inside it whose labels aren't its name.
     private static let textRoles: Set<String> = ["AXStaticText", "AXTextField"]
     private static let controlRoles: Set<String> = ["AXButton", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXLink"]
+    /// A menu that hangs from one of these acts on the selection. Any other menu is a context menu, which acts on the
+    /// item that was right-clicked, and AX doesn't say which one that was.
+    private static let menuOwners: Set<String> = ["AXMenuBar", "AXMenuBarItem", "AXMenuButton", "AXPopUpButton"]
 
     /// `pressed`: the element under a pointer press or where a drag starts. `byPoint`: the press lands on a point, so
     /// a point nothing answers at is unknown rather than whatever is selected. `drag`: the press picks things up.
@@ -90,6 +93,9 @@ enum DestructiveTarget {
             }
             if let page = openPage(around: pressed) { return page }
             if drag { return .unknown }
+            if let menu = up(from: pressed, levels: 4, { role($0) == "AXMenu" }), up(from: menu, levels: 4, { menuOwners.contains(role($0) ?? "") }) == nil {
+                return .unknown
+            }
         }
         if let focused {
             if let chosen = selection(around: focused) { return picked(chosen) }

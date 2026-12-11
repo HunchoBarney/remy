@@ -104,6 +104,24 @@ struct DestructiveTargetTests {
         #expect(item(pressed: nil, byPoint: false, focused: a) == .unknown, "a focused row with no selection isn't proof")
     }
 
+    /// A context menu acts on the row that was right-clicked, which AX doesn't name, so its Delete is unknown; a menu-bar
+    /// or pop-up button menu acts on the selection.
+    @Test func aContextMenuDeleteIsUnknownButAMenuBarDeleteActsOnTheSelection() {
+        let a = row("a.txt"), b = row("b.txt")
+        let table = Node("AXTable", nil, [a, b])
+        table.selected = [a]
+        _ = Node("AXWindow", "Files", [table])
+        let context = Node("AXMenuItem", "Move to Trash")
+        _ = Node("AXApplication", "Finder", [Node("AXMenu", nil, [context])])
+        #expect(item(pressed: context, focused: table) == .unknown, "the right-clicked row may be b.txt")
+        let fromBar = Node("AXMenuItem", "Move to Trash")
+        _ = Node("AXMenuBar", nil, [Node("AXMenuBarItem", "File", [Node("AXMenu", nil, [fromBar])])])
+        #expect(named(item(pressed: fromBar, focused: table)) == "a.txt")
+        let fromButton = Node("AXMenuItem", "Delete")
+        _ = Node("AXPopUpButton", "Action", [Node("AXMenu", nil, [fromButton])])
+        #expect(named(item(pressed: fromButton, focused: table)) == "a.txt")
+    }
+
     @Test func aDragTakesTheSelectionAlongWhenItStartsOnASelectedItem() {
         let a = row("a.txt"), b = row("b.txt"), c = row("c.txt")
         let list = Node("AXOutline", nil, [a, b, c])
