@@ -14,17 +14,23 @@ export interface CardFact { label: string; value: string; quote?: string; url?: 
  */
 export interface CardEvent { title: string; start: number; end: number; all_day?: boolean; place?: string; notes?: string }
 export interface CardTask { title: string; due?: number; due_all_day?: boolean; notes?: string; exact?: { title?: string; notes?: string } }
+const POSTAL = /(?<=\p{L},?\s)(?:(?:AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|PR)\s+\d{5}(?:-\d{4})?|(?:NSW|VIC|QLD|SA|WA|TAS|NT|ACT)\s+\d{4}|(?:AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\s+[A-Z]\d[A-Z]\s?\d[A-Z]\d|[A-Z]\d[A-Z]\s?\d[A-Z]\d|[A-Z]{1,2}\d[A-Z\d]?\s\d[A-Z]{2})(?=\s*(?:,\s*[\p{L} .]+)?$)/u;
+
 /**
  * A place from an email as a calendar may show it: a plain name or street address only. Anything carrying entry or access
- * instructions, codes or phone numbers stays on the card and is never written. A number of four or more digits is allowed only
- * as the leading street number or a postal code after a state or province.
+ * instructions, codes, meeting links or phone numbers stays on the card and is never written. Digits are allowed only as the
+ * street number that opens the address, a unit or suite number, or a postal code after the city.
  */
 export function shownPlace(place: string | undefined): string | undefined {
   const line = place?.trim();
   if (!line || line.length > 100) return;
-  if (/\b(?:code|pin|password|passcode|buzz(?:er)?|gate|door|entry|enter|entrance|access|key|keypad|lock ?box|intercom|ring|call|text|phone|tel|ext)\b|[#*]\s*\d|\d{6,}|\(\d{3}\)|\d{3}[-. ]\d{4}/i.test(line)) return;
-  if (!/^[\p{L}0-9 .,'&()\/-]+$/u.test(line) || !shownName(line.replace(/[0-9]/g, ''), 100)) return;
-  if (/\d{4,}/.test(line.replace(/^\d+[A-Za-z]?\b/, "").replace(/\b[A-Z]{2,3}\s+\d{4,5}\b/g, ""))) return;
+  if (/\b(?:code|pin|password|passcode|buzz(?:er)?|gate|door|entry|enter|entrance|access|key|keypad|lock ?box|intercom|ring|call|text|phone|tel|ext)\b|[#*]\s*\d|\(\d{3}\)/i.test(line)) return;
+  if (!/^[\p{L}0-9 .,'&()\/-]+$/u.test(line)) return;
+  const rest = line
+    .replace(/(^|,\s*)\d{1,6}[A-Za-z]?(?=\s+\p{L})/gu, "$1")
+    .replace(/\b(?:suite|ste|unit|apt|apartment|floor|fl|room|rm|building|bldg)\.?\s+[A-Za-z]?\d{1,4}[A-Za-z]?\b/gi, "")
+    .replace(POSTAL, "");
+  if (/[0-9]/.test(rest) || !shownName(rest, 100)) return;
   return line;
 }
 
@@ -33,7 +39,7 @@ export function shownPlace(place: string | undefined): string | undefined {
  * no figures, money, codes, addresses, links, contact or account words. Anything else is written as its generic kind.
  */
 export function shownName(name: string, longest = 60): boolean {
-  return name.length <= longest && !/[$€£¥₹#@]|:\/\/|\bwww\.|\.[a-z]{2,}\b|\d|\b(?:balance|owed|owing|amount|overdue|past due|account|acct|statement|invoice|ref|usd|cad|eur|gbp|copay|co-pay|fee|deposit|charge|paid|order|confirmation|booking|reservation number|section|seat|row|code|pin|password|passcode|wifi|wi-fi|gate|door|keypad|lock ?box|call|phone|text|due)\b/i.test(name);
+  return name.length <= longest && !/[$€£¥₹#@]|:\/\/|\bwww\.|\.[a-z]{2,}\b|\d|\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b|\b(?:dollars?|cents?|bucks|combo|combination|keycode|pw|zoom|teams|meet|webex|skype|doxy|telehealth|video|virtual|online|meeting|dial|join|balance|owed|owing|amount|overdue|past due|account|acct|statement|invoice|ref|usd|cad|eur|gbp|copay|co-pay|fee|deposit|charge|paid|order|confirmation|booking|reservation number|section|seat|row|code|pin|password|passcode|wifi|wi-fi|gate|door|keypad|lock ?box|call|phone|text|due)\b/i.test(name);
 }
 
 function shown(name: string | undefined, generic: string): string {
