@@ -95,6 +95,8 @@ final class Voice {
     private var delegatedAt: [String: TimeInterval] = [:]
     /// When Remy's recent lines began, out loud on the Mac or through Live: a yes after another line answers that line.
     private var remySaid: [TimeInterval] = []
+    /// When the Mac's recent questions began: a newer one retires an older one's answer.
+    private var questionsAsked: [TimeInterval] = []
     private var openAtDelegation: [String: Set<String>] = [:]
     /// KAR-449: the brain's clarification question, said by the Mac so its end is known on the microphone's clock.
     private var clarificationVoice = ClarificationVoice()
@@ -293,6 +295,8 @@ final class Voice {
         let epoch = questionSession
         lastActivity = ProcessInfo.processInfo.systemUptime
         said(at: lastActivity)
+        questionsAsked.append(lastActivity)
+        if questionsAsked.count > 32 { questionsAsked.removeFirst(questionsAsked.count - 32) }
         questionSpeaker.speak(text) { [weak self, weak session] began, finished in
             guard let self, let session, self.session === session, self.questionSession == epoch else { return }
             self.lastActivity = ProcessInfo.processInfo.systemUptime
@@ -310,7 +314,7 @@ final class Voice {
     func answered(_ run: String, asked: String, after playout: QuestionPlayout) -> Bool {
         playout.session == questionSession
             && playout.approved(arrived: firstHeard[run], settled: settledHeard[run], fence: delegatedAt[asked], remySaid: remySaid,
-                                heard: microphone.relay.timeline)
+                                asked: questionsAsked, heard: microphone.relay.timeline)
     }
 
     func presentClarification(_ prompt: ClarificationPrompt) {
@@ -478,6 +482,7 @@ final class Voice {
         settledHeard = [:]
         delegatedAt = [:]
         remySaid = []
+        questionsAsked = []
         openAtDelegation = [:]
         spoke = []
         speech = []
@@ -791,6 +796,7 @@ final class Voice {
         settledHeard = [:]
         delegatedAt = [:]
         remySaid = []
+        questionsAsked = []
         openAtDelegation = [:]
         spoke = []
         speech = []
