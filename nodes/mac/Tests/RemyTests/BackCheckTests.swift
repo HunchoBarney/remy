@@ -128,6 +128,20 @@ struct BackCheckTests {
         }
     }
 
+    @Test func aRequestStoppedDuringTheLastReadNeverPressesTheButton() async {
+        let view = issues
+        let run = Task { @MainActor in
+            var reads = 0
+            return try await BackCheck.goBack(read: {
+                reads += 1
+                if reads == 2 { withUnsafeCurrentTask { $0?.cancel() } }
+                return view
+            }, press: {}, pressOther: { Issue.record("pressed the Back button"); return true },
+            reads: 1, pause: .milliseconds(1))
+        }
+        await #expect(throws: CancellationError.self) { _ = try await run.value }
+    }
+
     @Test func comparingViews() {
         #expect(BackCheck.compare(issues, thread) == .wentBack)
         #expect(BackCheck.compare(issues, issues) == .unchanged)

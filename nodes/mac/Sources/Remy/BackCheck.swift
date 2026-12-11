@@ -46,7 +46,7 @@ enum BackCheck {
     /// button, which reports false when it pressed nothing. Each runs at most
     /// once, and the button only after the view read unchanged.
     @MainActor
-    static func goBack(read: () async -> View?, press: () async throws -> Void, pressOther: () async -> Bool,
+    static func goBack(read: () async -> View?, press: () async throws -> Void, pressOther: () async throws -> Bool,
                        reads: Int = 16, pause: Duration = .milliseconds(125)) async throws -> Outcome {
         let before = await read()
         var sent = true
@@ -54,7 +54,9 @@ enum BackCheck {
         guard let before else { return .unreadable }
         let outcome = try await watch(from: before, reads: reads, pause: pause, read: read)
         guard sent else { return outcome == .wentBack ? .wentBack : .unreadable }
-        guard outcome == .unchanged, await pressOther() else { return outcome }
+        guard outcome == .unchanged else { return outcome }
+        try Task.checkCancellation()
+        guard try await pressOther() else { return outcome }
         return try await watch(from: before, reads: reads, pause: pause, read: read)
     }
 

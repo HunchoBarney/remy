@@ -935,7 +935,10 @@ final class NodeTools {
                 _ = try await self.cuaCall("press_key", ["pid": .number(Double(pid)), "window_id": .number(Double(windowID)),
                                                          "key": .string("["), "modifiers": .array([.string("cmd")]), "session": .string(self.session)])
             },
-            pressOther: { Self.pressBackButton(pid: pid, windowID: windowID) })
+            pressOther: {
+                if self.finished { throw RunEnded() }
+                return Self.pressBackButton(pid: pid, windowID: windowID)
+            })
         return BackCheck.result(outcome, app: app)
     }
 
