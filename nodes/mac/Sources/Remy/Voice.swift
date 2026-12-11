@@ -364,6 +364,9 @@ final class Voice {
         session?.send(LiveAppend(kind: quiet ? .thinking : .commentary, content: text, delegationID: delegated ? id : nil))
     }
 
+    /// A conversation is open or a request is being heard: Remy mustn't talk over it with something else.
+    var conversing: Bool { session != nil || onMac != nil }
+
     /// "Talk to Remy" in Home: as if the wake word was just heard. A
     /// conversation already open keeps going.
     func listenNow() -> Bool {

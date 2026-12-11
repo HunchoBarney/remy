@@ -1691,6 +1691,94 @@ test("a home's first SPOKEN_ALERTS_PER_DAY suggestions in its local day carry sp
   }
 });
 
+test("important new offers reach a Mac that advertises offers.alert even when Home was never opened, within the spoken cap", async () => {
+  const now = Date.now();
+  const events = { items: Array.from({ length: SPOKEN_ALERTS_PER_DAY + 1 }, (_, n) => ({
+    id: `a${n}`, status: "confirmed", summary: `Fixture invite ${n}`, created: new Date(now - DAY).toISOString(), start: { dateTime: new Date(now + (2 + n / 10) * HOUR).toISOString() },
+    organizer: { email: "lee@example.com", displayName: "Lee" }, attendees: [{ email: "me@example.com", self: true, responseStatus: "needsAction" }], htmlLink: `https://calendar.google.com/a${n}`,
+  })) };
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/connected_accounts?")) return Response.json({ items: [{ id: "ca1", toolkit: { slug: "googlecalendar" }, status: "ACTIVE" }] });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "googlecalendar", name: "Google Calendar", connected_account: { id: "ca1" } }] });
+    if (path.endsWith("/execute")) return Response.json({ result_type: "completed", data: JSON.parse(String(init.body)).tool_slug === "GOOGLECALENDAR_EVENTS_LIST" ? events : {} });
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  const log = console.log;
+  console.log = () => {};
+  try {
+    const { instance, sent, stored, say, connect } = home({ COMPOSIO_API_KEY: "key" });
+    stored.set("homeName", "owner");
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "America/Los_Angeles", capabilities: ["offers.alert", "speech.local", "speech.items.v1"] });
+    const phone = connect();
+    await phone.say({ type: "hello", device: { kind: "ios", name: "iPhone" }, tools: [], time_zone: "America/Los_Angeles", capabilities: ["offers.alert"] });
+    await phone.say({ type: "suggestions.get", id: "p0", shape: 2 });
+    await say({ type: "suggestions.settings", id: "s0", kinds: { brief: false } });
+    sent.length = 0;
+    phone.sent.length = 0;
+    stored.set("checkAt", now - 1);
+    await instance.alarm();
+    const alerts = sent.filter(({ type }) => type === "offer.alert");
+    assert.equal(alerts.length, SPOKEN_ALERTS_PER_DAY + 1, "every new unanswered invite reaches the Mac without Home open");
+    assert.ok(alerts.every(({ alert, suggestion }) => alert === "invite" && suggestion.title.startsWith("Fixture invite")));
+    assert.deepEqual(alerts.map(({ speak }) => speak === true), [...Array(SPOKEN_ALERTS_PER_DAY).fill(true), false]);
+    assert.equal(sent.filter(({ type }) => type === "suggestion").length, 0, "a Mac that never asked for suggestions still gets no suggestion frames");
+    assert.ok(phone.sent.every(({ type }) => type !== "offer.alert"), "only a Mac can take alerts");
+    assert.deepEqual(phone.sent.filter(({ type }) => type === "suggestion").map(({ speak }) => speak === true), [...Array(SPOKEN_ALERTS_PER_DAY).fill(true), false],
+      "the Home list and the alert share one daily cap");
+
+    sent.length = 0;
+    stored.set("checkAt", now - 1);
+    await instance.alarm();
+    assert.equal(sent.filter(({ type }) => type === "offer.alert").length, 0, "an offer alerts once");
+  } finally {
+    globalThis.fetch = original;
+    console.log = log;
+  }
+});
+
+test("“What should I know?” by voice gives a Mac with speech.items.v1 its top items for on-device speech, never in the reply text or history", async () => {
+  const now = Date.now();
+  const at = now - HOUR;
+  const mail = (id: string, subject: string, text: string) => ({ id: "gmail:" + id, thread: id, from: { name: "Airline", handle: "private@example.test" }, subject, text, canReply: false, at });
+  const day = new Date(now + 5 * DAY).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+  const found = new MailActions(memorySql()).candidates([
+    mail("flight", "Fixture flight to Vancouver PNR A2D7Q9", `Airline confirmed your outbound flight on ${day}: 6:30 pm UTC.`),
+    mail("bill", "Fixture internet bill", `Payment is due ${day}.`),
+  ], now, {}, { timeZone: "UTC", localOnly: true });
+  assert.equal(found.length, 2);
+  const { instance, sent, stored, say, ws, connect } = home();
+  stored.set("homeName", "owner");
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC", capabilities: ["mail.actions.v1", "speech.local", "speech.items.v1"] });
+  ws.serializeAttachment({ ...ws.deserializeAttachment() as object, install: "fixture-mac" });
+  (instance as unknown as { suggestions: Suggestions }).suggestions.found(found, now, []);
+  const brief = { type: "request", via: "voice", final: true, quiet: true, text: "What should I know?" };
+  await say({ ...brief, id: "brief" });
+  const reply = sent.findLast(({ type, id }) => type === "reply" && id === "brief");
+  assert.match(reply.text, /^I found 2 things so far/);
+  assert.doesNotMatch(reply.text, /Fixture|flight|bill/i);
+  assert.equal(reply.speak?.mode, "items");
+  assert.match(reply.speak.text, /^Two things\. First, Fixture .+\. And Fixture .+\./);
+  assert.doesNotMatch(reply.speak.text, /A2D7Q9|private@example/);
+  assert.equal(reply.speak.ids.length, 2);
+  assert.ok(reply.speak.expires_at > now && reply.speak.expires_at <= Date.now() + 60_000);
+  assert.doesNotMatch(JSON.stringify(sent.filter(({ type }) => type === "turn")), /Fixture/);
+  assert.equal(stored.has("history"), false);
+
+  await say({ ...brief, id: "typed", via: "typed" });
+  assert.equal(sent.findLast(({ type, id }) => type === "reply" && id === "typed")?.speak, undefined, "typed asks get no speech");
+
+  const plain = connect();
+  await plain.say({ type: "hello", device: "mac", tools: [], time_zone: "UTC", capabilities: ["mail.actions.v1", "speech.local"] });
+  plain.ws.serializeAttachment({ ...plain.ws.deserializeAttachment() as object, install: "older-mac" });
+  await plain.say({ ...brief, id: "older" });
+  const older = plain.sent.findLast(({ type, id }) => type === "reply" && id === "older");
+  assert.equal(older.text, "I found a few things for you in Home.");
+  assert.equal(older.speak, undefined, "speech.local without speech.items.v1 keeps the old count-free contract");
+});
+
 test("the alarm outlives an unknown time zone and a check that hangs, and keeps checking while the node stays connected", async () => {
   const now = Date.now();
   let hung = false;

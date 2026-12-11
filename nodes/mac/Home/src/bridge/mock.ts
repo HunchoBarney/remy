@@ -221,6 +221,7 @@ function seed(now: number) {
     crash_reports: true,
     floating: true,
     menu_events: true,
+    alerts: { notify: true, speak: true, quiet_nights: true, permission: "on", focus_readable: true },
     eyes: { on: false, calibrated: false, camera: globalThis.location?.search.includes("camera=none") ? "unavailable" : "ask" },
     tv: { on: true, tv: { name: "Living Room TV", host: "192.168.1.40", brand: "fire_tv" } },
   }
@@ -1144,7 +1145,10 @@ export class MockBrain implements Bridge {
       case "feedback.send":
         return this.emit({ type: "ok", id: message.id }, 600)
       case "settings.set":
-        d.settings = { ...d.settings, [message.key]: message.key === "login" ? (message.on ? "on" : "off") : message.on }
+        if (message.key.startsWith("alerts_") && d.settings.alerts) {
+          const field = ({ alerts_notify: "notify", alerts_speak: "speak", alerts_quiet_nights: "quiet_nights" } as const)[message.key as "alerts_notify" | "alerts_speak" | "alerts_quiet_nights"]
+          d.settings = { ...d.settings, alerts: { ...d.settings.alerts, [field]: message.on, ...(field === "notify" && message.on ? { permission: "on" } : {}) } }
+        } else d.settings = { ...d.settings, [message.key]: message.key === "login" ? (message.on ? "on" : "off") : message.on }
         return this.emit({ type: "settings", settings: d.settings }, 120)
       case "update.check":
       case "logs.export":

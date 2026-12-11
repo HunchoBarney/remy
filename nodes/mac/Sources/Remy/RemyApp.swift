@@ -64,6 +64,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var relinkTask: Task<Void, Never>?
     private lazy var home = HomeLink(brain: brain)
     private let nextEvent = NextEventItem()
+    private let offerAlerts = OfferAlerts()
+    private let localSpeech = LocalSpeech()
     private let place = MacPlace.shared
     private let eyes = Eyes()
     /// Whether the brain offers TV control to this home, which shows it in Labs.
@@ -102,6 +104,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.log.notice("launch mic=\(Permission.microphone.granted, privacy: .public) ax=\(Permission.accessibility.granted, privacy: .public) screen=\(Permission.screenRecording.granted, privacy: .public)")
         LegacyDefaults.migrateOnce()
+        wireOfferAlerts()
         diagnostics.start()
         handsFreeTouches.pruneOldFiles()
         OpenAtLogin.turnOnOnce()
@@ -142,6 +145,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let object = message.foundation as? [String: Any],
                self.remoteConfirmations.fromBrain(object) || self.deviceJoins.fromBrain(object) || self.resumeOffers.fromBrain(object)
                 || self.onboarding.apps.fromBrain(object) || self.onboarding.devices.fromBrain(object) { return }
+            if let object = message.foundation as? [String: Any], self.offerAlerts.fromBrain(object) { return }
             if !self.paused, !self.held { self.buddyConfirmation.fromBrain(message) }
             self.home.fromBrain(message)
         }
@@ -164,6 +168,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onRequestSent = { [weak self] id in self?.voice.timeSent(id) }
         brain.onToolTimed = { [weak self] id, started, ended in self?.voice.timeTool(id, started: started, ended: ended) }
         brain.onBrainMarks = { [weak self] id, marks in self?.voice.timeBrain(id, marks) }
+        brain.onLocalSpeech = { [weak self] id, text in
+            guard let self, !self.paused, !self.held, !self.local.contains(id), !self.home.isTyped(id) else { return }
+            self.voice.sleep()
+            self.localSpeech.say(text)
+        }
         brain.onReply = { [weak self] id, text, state, _, quiet, brain in
             guard let self, !self.local.contains(id) else { return }
             if !self.paused, !self.home.isTyped(id) { self.voice.reply(to: id, text: text, quiet: quiet, brain: brain) }
@@ -206,6 +215,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.show(state)
         }
         voice.onConfirmedWake = { [weak self] in
+            self?.localSpeech.stop()
             self?.onboarding.confirmedWake()
             self?.handsFreeTouches.confirmedWake()
         }
@@ -298,7 +308,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 login: OpenAtLogin.state,
                 crashReports: UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey),
                 floating: !UserDefaults.standard.bool(forKey: Self.buddyHiddenKey),
-                menuEvents: self?.nextEvent.on ?? true)
+                menuEvents: self?.nextEvent.on ?? true,
+                alerts: self?.offerAlerts.snapshot ?? .init())
         }
         home.setNative = { [weak self] key, on in
             guard let self else { return }
@@ -310,6 +321,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 UserDefaults.standard.set(!on, forKey: Self.buddyHiddenKey)
                 if on { self.buddy.show() } else { self.buddy.hide() }
             case .menuEvents: self.nextEvent.on = on
+            case .alertsNotify:
+                self.offerAlerts.settings.notify = on
+                if on { Task { await OfferAlerts.ask(); await self.offerAlerts.refreshPermission(); self.home.settingsChanged() } }
+            case .alertsSpeak: self.offerAlerts.settings.speak = on
+            case .alertsQuietNights: self.offerAlerts.settings.quietNights = on
             }
         }
         home.checkUpdates = { [weak self] in
@@ -542,6 +558,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        Task { await offerAlerts.refreshPermission(); home.settingsChanged() }
         home.refreshPermissions()
     }
 
@@ -785,7 +802,21 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             : "Mic off. Open Remy with ⌃⌥Space."
     }
 
+    /// Important offers: notifications whose Open shows the offer in Home, and one spoken line when the moment allows.
+    private func wireOfferAlerts() {
+        OfferAlerts.register()
+        NotificationRouter.shared.onOpenOffer = { [weak self] id in
+            guard let self, !self.held else { return }
+            self.home.window.showOffer(id)
+        }
+        offerAlerts.paused = { [weak self] in self.map { $0.paused || $0.held } ?? true }
+        offerAlerts.conversing = { [weak self] in self.map { $0.voice.conversing || $0.localSpeech.speaking } ?? true }
+        offerAlerts.speak = { [weak self] line in self?.localSpeech.say(line) }
+        Task { await offerAlerts.refreshPermission() }
+    }
+
     @objc private func stopRun() {
+        localSpeech.stop()
         guard !paused else { return }
         messages.stop()
         voice.cancelTurnTiming()
