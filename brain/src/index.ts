@@ -2772,6 +2772,7 @@ export class Home extends DurableObject<Env> {
         const apps = await this.apps(home, false);
         if (message.slug === "gmail") {
           this.inboxScan = undefined;
+          this.writtenTo.forget();
           if (isCleanup(this.pendingAction)) this.clearConfirm();
         }
         if (googleConnectSource(message.slug)) {

@@ -1439,3 +1439,19 @@ test("the recheck keeps old Primary mail only when he asked for it", async () =>
   const not = await recheck(fake.run, archive(["p1", "o1"], ["p1"], "acct"), { now: NOW });
   assert.deepEqual([not?.bulk.ids, not?.changed], [["p1"], 1]);
 });
+
+test("a top-up that can't read everything he sent since the last read is refused and keeps its place, and disconnecting Gmail forgets who he writes to", async () => {
+  const { WrittenTo } = await import("../src/cleanup.ts");
+  const sql = memorySql();
+  const store = new WrittenTo(sql);
+  const first = gmail([], { sent: [{ to: "Dana <dana@firm-cpa.com>", messageTimestamp: new Date(NOW - 5 * DAY).toISOString() }] });
+  await store.addresses("acct", first.run, { now: NOW });
+  const before = store.read("acct");
+  const capped = { run: async (tool: string, args: any) => tool === "GMAIL_FETCH_EMAILS"
+    ? { messages: Array.from({ length: args.max_results }, (_, i) => ({ messageId: `n${args.page_token ?? 0}-${i}`, threadId: "t", to: "x@y.com", messageTimestamp: new Date(NOW).toISOString() })), nextPageToken: String(Number(args.page_token ?? 0) + 1) }
+    : {} };
+  assert.equal(await store.addresses("acct", capped.run as ScanRead, { now: NOW + DAY }), undefined);
+  assert.deepEqual(store.read("acct"), before);
+  store.forget();
+  assert.equal(store.read("acct"), undefined);
+});

@@ -111,17 +111,19 @@ const SENT = {
 const SENT_LIMITS = { items: 2_000, ms: 60_000 };
 /** A full scan's read of who he writes to: his newest 2,000 sent emails, given longer, since it is done once per account. */
 const WRITTEN_TO_LIMITS = { items: 2_000, ms: 3 * 60_000 };
+/** A top-up reads everything he sent since the last read; one that can't finish within these is refused and its cursor stays put. */
+const TOP_UP_LIMITS = { items: SCAN_LIMITS.items, ms: 5 * 60_000 };
 
 /**
- * Who he writes to, from the To lines of his newest 2,000 sent emails, or with `held` only those sent since its newest
- * (a day's overlap). Undefined when Gmail couldn't finish. Reading 2,000 costs Gmail about 40 s of his quota, so a home
+ * Who he writes to, from the To lines of his newest 2,000 sent emails, or with `held` all of those sent since its newest
+ * (a day's overlap). Undefined when Gmail couldn't finish, so a top-up never skips past mail it didn't read. Reading 2,000 costs Gmail about 40 s of his quota, so a home
  * keeps the result (WrittenTo) and pays it once.
  */
 export async function readWrittenTo(run: ScanRead, held: { newest: number } | undefined, options: { signal?: AbortSignal; deadline?: AbortSignal; now?: number } = {}): Promise<{ addresses: string[]; newest: number } | undefined> {
   const query = held ? `in:sent after:${gmailDay(held.newest - DAY)}` : "in:sent";
-  const sent = await scanAll(checkedPages(run), { ...SENT, args: { ...SENT.args, query } }, { signal: options.signal, deadline: options.deadline, limits: WRITTEN_TO_LIMITS, key: messageId });
+  const sent = await scanAll(checkedPages(run), { ...SENT, args: { ...SENT.args, query } }, { signal: options.signal, deadline: options.deadline, limits: held ? TOP_UP_LIMITS : WRITTEN_TO_LIMITS, key: messageId });
   options.signal?.throwIfAborted();
-  if (sent.stopped === "error" || sent.stopped === "time") return undefined;
+  if (sent.stopped === "error" || sent.stopped === "time" || (held && sent.stopped === "limit")) return undefined;
   const newest = Math.max(held?.newest ?? 0, ...sent.items.map((message) => Date.parse(String(message.messageTimestamp ?? "")) || 0));
   return { addresses: [...new Set(sent.items.flatMap((message) => gmailAddresses(message.to)))], newest: newest || (options.now ?? Date.now()) };
 }
@@ -131,6 +133,14 @@ export class WrittenTo {
   constructor(private readonly sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS written_to (account TEXT NOT NULL, address TEXT NOT NULL, PRIMARY KEY (account, address))");
     sql.exec("CREATE TABLE IF NOT EXISTS written_to_read (account TEXT PRIMARY KEY, newest INTEGER NOT NULL, at INTEGER NOT NULL)");
+  }
+
+  /** Forgets who he writes to for `account`, or for every account. */
+  forget(account?: string): void {
+    for (const table of ["written_to", "written_to_read"]) {
+      if (account === undefined) this.sql.exec(`DELETE FROM ${table}`);
+      else this.sql.exec(`DELETE FROM ${table} WHERE account = ?`, account);
+    }
   }
 
   /** When `account` was last read, if a full read ever finished. */
