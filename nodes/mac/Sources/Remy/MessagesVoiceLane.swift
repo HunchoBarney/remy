@@ -54,7 +54,10 @@ final class MessagesVoiceLane {
             let mine = generation
             return { await self.prepare(request, run: run, generation: mine) }
         }
-        guard let waiting = draft else { return nil }
+        guard let waiting = draft else {
+            forget()
+            return nil
+        }
         if Self.isNo(text) {
             forget()
             return { "Okay, I won’t send it." }

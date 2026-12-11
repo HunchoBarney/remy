@@ -85,6 +85,26 @@ struct MessagesVoiceLaneTests {
         #expect(sent == 0)
     }
 
+    @Test func anyOtherRequestDuringTheLookupDropsTheText() async throws {
+        let fixture = try MessagesFixture()
+        var sent = 0
+        let (lookup, finish) = AsyncStream<Void>.makeStream()
+        let chat = harbor
+        let lane = MessagesVoiceLane(consent: LocalConsent(), reader: fixture.reader, find: { _ in
+            for await _ in lookup {}
+            return .chat(chat)
+        }) { _, _ in sent += 1 }
+        lane.delivery = MessagesReadbackTests.quick
+        let ask = try #require(lane.take("Text Harbor saying hi", run: "ask", quiet: true))
+        let asked = Task { await ask() }
+        await Task.yield()
+        #expect(lane.take("No", run: "no", quiet: true) == nil)
+        finish.finish()
+        #expect(await asked.value == nil, "a text dropped during its lookup is never asked about")
+        #expect(await say(lane, "Yes", run: "yes") == .none)
+        #expect(sent == 0)
+    }
+
     @Test func aChatItCantReadBackIsNeverAskedAbout() async throws {
         let fixture = try MessagesFixture()
         var sent = 0
