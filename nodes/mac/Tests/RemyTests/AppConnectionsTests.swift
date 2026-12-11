@@ -27,11 +27,11 @@ struct AppConnectionsTests {
     }
 
     /// Waits for what the model reaches on its own timer by polling, not a fixed
-    /// sleep, so a loaded Mac running every suite in parallel still sees it.
-    private func eventually(within limit: Duration = .seconds(10), _ condition: () -> Bool) async throws {
-        let clock = ContinuousClock()
-        let deadline = clock.now + limit
-        while !condition(), clock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+    /// sleep, so a loaded Mac running every suite in parallel still sees it. It
+    /// counts polls, not wall time: a main actor held by another suite must not
+    /// use up the wait before the model's own timer gets its turn.
+    private func eventually(polls: Int = 500, _ condition: () -> Bool) async throws {
+        for _ in 0..<polls where !condition() { try await Task.sleep(for: .milliseconds(20)) }
     }
 
     private func page(_ apps: AppConnections, _ brain: Brain, _ entries: [[String: Any]], next: String? = nil) {
