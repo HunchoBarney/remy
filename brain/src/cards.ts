@@ -15,10 +15,15 @@ export interface CardFact { label: string; value: string; quote?: string; url?: 
 export interface CardEvent { title: string; start: number; end: number; all_day?: boolean; place?: string; notes?: string }
 export interface CardTask { title: string; due?: number; due_all_day?: boolean; notes?: string; exact?: { title?: string; notes?: string } }
 const UNIT = String.raw`(?:suite|ste|unit|apt|apartment|floor|fl|room|rm|building|bldg)\.?\s+[A-Za-z]?\d{1,4}[A-Za-z]?`;
-const STREET = new RegExp(String.raw`^\d{1,6}[A-Za-z]?(?:-\d{1,4})?\s+(?:[\p{L}.'-]+\s+){0,4}(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Way|Pl|Place|Ct|Court|Pkwy|Parkway|Hwy|Highway|Ter|Terrace|Cir|Circle|Sq|Square|Trl|Trail|Mews|Close|Crescent|Cres|Plaza|Loop|Pike)\.?(?:\s+[NSEW]{1,2})?(?:\s+${UNIT})?$`, "iu");
 const UNIT_PART = new RegExp(`^${UNIT}$`, "i");
-const POSTAL = new RegExp(String.raw`^(?:[\p{L} .'-]+\s)?(?:(?:AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|PR)\s+\d{5}(?:-\d{4})?|(?:NSW|VIC|QLD|SA|WA|TAS|NT|ACT)\s+\d{4}|(?:(?:AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\s+)?[A-Z]\d[A-Z]\s?\d[A-Z]\d|[A-Z]{1,2}\d[A-Z\d]?\s\d[A-Z]{2})$`, "u");
-
+const cased = (words: string[]) => words.flatMap((word) => [word, word.toUpperCase()]).join("|");
+const SUFFIX = cased(["St", "Street", "Ave", "Avenue", "Rd", "Road", "Blvd", "Boulevard", "Dr", "Drive", "Ln", "Lane", "Way", "Pl", "Place", "Ct", "Court", "Pkwy", "Parkway",
+  "Hwy", "Highway", "Ter", "Terrace", "Cir", "Circle", "Sq", "Square", "Trl", "Trail", "Mews", "Close", "Crescent", "Cres", "Plaza", "Loop", "Pike"]);
+const UNIT_WORD = cased(["Suite", "Ste", "Unit", "Apt", "Apartment", "Floor", "Fl", "Room", "Rm", "Building", "Bldg"]);
+/** A street address as one comma part: a number, up to four capitalised name words, a street suffix, and an optional unit. */
+const STREET = new RegExp(String.raw`^\d{1,6}[A-Za-z]?(?:-\d{1,4})?\s+(?:(?:\p{Lu}[\p{L}.'-]*|\d{1,3}(?:st|nd|rd|th))\s+){0,4}(?:${SUFFIX})\.?(?:\s+[NSEW]{1,2})?(?:\s+(?:${UNIT_WORD})\.?\s+[A-Za-z]?\d{1,4}[A-Za-z]?)?$`, "u");
+const CITY = String.raw`\p{Lu}[\p{L} .'-]*\s`;
+const POSTAL = new RegExp(String.raw`^(?:(?:${CITY})?(?:(?:AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|PR)\s+\d{5}(?:-\d{4})?|(?:NSW|VIC|QLD|SA|WA|TAS|NT|ACT)\s+\d{4}|(?:AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\s+[A-Z]\d[A-Z]\s?\d[A-Z]\d)|${CITY}[A-Z]{1,2}\d[A-Z\d]?\s\d[A-Z]{2})$`, "u");
 /**
  * A place from an email as a calendar may show it: a plain name or street address only. Anything carrying entry or access
  * instructions, codes, meeting links or phone numbers stays on the card and is never written. A comma-separated part may hold
