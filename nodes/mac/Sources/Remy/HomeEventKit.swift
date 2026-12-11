@@ -102,8 +102,11 @@ final class HomeEventKit {
             let title = ((fields["title"] as? String) ?? "").trimmingCharacters(in: .whitespaces).lowercased()
             let from = Date(timeIntervalSince1970: start / 1000), to = Date(timeIntervalSince1970: end / 1000)
             let window = store.predicateForEvents(withStart: from.addingTimeInterval(-1), end: to.addingTimeInterval(1), calendars: nil)
+            let allDay = fields["all_day"] as? Bool == true
             if let same = store.events(matching: window).first(where: {
-                ($0.title ?? "").trimmingCharacters(in: .whitespaces).lowercased() == title && $0.startDate == from && $0.endDate == to
+                ($0.title ?? "").trimmingCharacters(in: .whitespaces).lowercased() == title
+                    && (allDay ? $0.isAllDay && Calendar.current.isDate($0.startDate, inSameDayAs: from)
+                        : $0.startDate == from && $0.endDate == to)
             }) {
                 return Made(text: "“\(same.title ?? "The event")” is already in \(same.calendar.title)", id: eventID(same), existing: true, verified: true)
             }
