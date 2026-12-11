@@ -12,6 +12,8 @@ test("KAR-501: a Home request failure names what failed, why, and what to do", (
   assert.equal(windowFailure("calendar.get", new ComposioError(503, "/execute", "x")), "Couldn't load your calendar: Remy's app service didn't answer. Try again in a minute.");
   assert.equal(windowFailure("memory.update", new TypeError("fetch failed")), "Couldn't update Remy's memory: Remy's servers didn't answer in time. Try again in a minute.");
   assert.equal(windowFailure("weather.get", new Error("boom")), "Couldn't get the weather: Remy hit an error on its side. Try again, and send feedback from Settings if it keeps happening.");
+  assert.equal(windowFailure("feed.unmute", new Error("boom")), "Couldn't unmute that sender: Remy hit an error on its side. Try again, and send feedback from Settings if it keeps happening.");
+  assert.equal(windowFailure("suggestions.settings", new TypeError("fetch failed")), "Couldn't save your suggestion settings: Remy's servers didn't answer in time. Try again in a minute.");
   assert.equal(windowFailure("unknown.type", new Error("boom")), "Couldn't do that: Remy hit an error on its side. Try again, and send feedback from Settings if it keeps happening.");
 });
 
