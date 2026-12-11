@@ -86,6 +86,15 @@ final class Voice {
     /// The consent questions open when each fragment in `heard` arrived, by its start.
     private var openWhenHeard: [Int: Set<String>] = [:]
     private var openAtDelegation: [String: Set<String>] = [:]
+    /// KAR-449: the brain's clarification question, said by the Mac so its end is known on the microphone's clock.
+    private var clarificationVoice = ClarificationVoice()
+    /// A question the Mac says itself, and the voice session its playout belongs to.
+    private var questionSession = UUID()
+    private let questionSpeaker = QuestionSpeaker()
+    var onClarificationAnswer: ((String, ClarificationPrompt.Selection, String, Bool) -> Void)?
+    var onClarificationRetired: ((ClarificationPrompt.Selection) -> Void)?
+    /// The Mac can say a question and order its end against the next words heard.
+    let supportsClarification = true
     private var spoke: [Int] = []
     private var speech: [Range<Int>] = []
     private var captureStart: TimeInterval?
@@ -244,6 +253,7 @@ final class Voice {
     }
 
     func disarm() {
+        retireClarification(notify: true)
         armLifetime.stop()
         onDisarmed?()
         hearsOnMac = false
@@ -261,6 +271,49 @@ final class Voice {
         let closing = session
         session = nil
         Task { _ = await closing?.close() }
+    }
+
+    /// Says a question on the Mac and reports its playout on the microphone's clock (KAR-449), so a spoken answer
+    /// can be bound to the question that finished playing (`heardOnlyAfter`). False, with no report, when no voice
+    /// session is ready; a question stopped, replaced or outlived by its session never reports.
+    @discardableResult
+    func sayQuestion(_ text: String, played: @escaping (QuestionPlayout) -> Void) -> Bool {
+        guard let session, sessionReady, !gated else { return false }
+        let epoch = questionSession
+        lastActivity = ProcessInfo.processInfo.systemUptime
+        questionSpeaker.speak(text) { [weak self, weak session] began, finished in
+            guard let self, let session, self.session === session, self.questionSession == epoch else { return }
+            self.lastActivity = ProcessInfo.processInfo.systemUptime
+            played(QuestionPlayout(session: epoch, began: began, at: finished))
+        }
+        return true
+    }
+
+    /// Whether speech began after `playout` finished, with none while it played, in this voice session.
+    func heardOnlyAfter(_ playout: QuestionPlayout) -> Bool {
+        playout.session == questionSession && playout.answered(by: microphone.relay.timeline)
+    }
+
+    func presentClarification(_ prompt: ClarificationPrompt) {
+        guard session != nil, sessionReady, !gated else {
+            onClarificationRetired?(prompt.selection)
+            return
+        }
+        guard clarificationVoice.offer(prompt) else {
+            sayQuestion(prompt.text) { _ in }
+            onClarificationRetired?(prompt.selection)
+            return
+        }
+        sayQuestion(prompt.spokenText) { [weak self] playout in
+            self?.clarificationVoice.clarificationPresented(prompt.selection, at: playout)
+        }
+    }
+
+    func retireClarification(_ selection: ClarificationPrompt.Selection? = nil, notify: Bool = false) {
+        guard let prompt = clarificationVoice.prompt, selection == nil || selection == prompt.selection else { return }
+        questionSpeaker.stop()
+        clarificationVoice.clear()
+        if notify { onClarificationRetired?(prompt.selection) }
     }
 
     /// Puts the brain's answer to one delegation into the conversation for
@@ -285,6 +338,7 @@ final class Voice {
 
     /// "Go to sleep": ends the conversation now; only the wake word listens.
     func sleep() {
+        retireClarification(notify: true)
         guard let session else { return }
         Self.log.notice("live_sleep")
         ended(closing: session)
@@ -484,6 +538,9 @@ final class Voice {
     }
 
     private func makeSession() -> LiveSession {
+        retireClarification(notify: true)
+        clarificationVoice.reset()
+        questionSession = UUID()
         let session = LiveSession(transport: WebRTCLiveTransport(), broker: broker,
                                   config: LiveSessionConfig(instructions: Self.instructions, idleTimeoutS: 5))
         self.session = session
@@ -620,6 +677,17 @@ final class Voice {
             }
             turns.continued()
             turns.requested(request.id, at: ProcessInfo.processInfo.systemUptime)
+            if supportsClarification {
+                switch clarificationVoice.classify(text, session: questionSession, heard: microphone.relay.timeline) {
+                case .command: break
+                case .rejected:
+                    reply(to: request.id, text: "That question isn't waiting for that answer.")
+                    return
+                case .reply(let selection, let answer):
+                    onClarificationAnswer?(request.id, selection, answer, quiet)
+                    return
+                }
+            }
             onRequest?(request.id, text, aside, .final(quiet: quiet))
         }
         guard let next, let session else { return }
@@ -666,6 +734,7 @@ final class Voice {
     }
 
     private func ended(closing: LiveSession? = nil, state: RemyState = .idle) {
+        retireClarification(notify: true)
         record(turns.end())
         onMac?.cancel()
         onMac = nil
