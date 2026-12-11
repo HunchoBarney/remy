@@ -955,3 +955,49 @@ test("gateway revocation wins while the final status reply is held before confir
   assert.equal(b.devices.key(pc.hash), null);
   assert.equal(pc.record.tier, "none");
 });
+
+test("KAR-475: the local Mac receipt pair requires and forwards only its own Mac's registered key", async () => {
+  const b = await fixture(false);
+  const account = "acct_0123456789abcdef0123";
+  const mac = await b.node("a", account);
+  const other = await b.node("b", account);
+  const env = b.env as Record<string, unknown>;
+  const forwardedKey = async (node: Node) => {
+    assert.equal((await b.request("/v1/node", await node.prove("node"))).status, 200);
+    return b.forwarded()?.get("x-remy-device-registered-key") ?? null;
+  };
+  env.REQUEST_RECEIPTS = "on";
+  env.LOCAL_MAC_RECEIPT_PAIR = `${mac.hash}:${account}`;
+  assert.equal(await forwardedKey(mac), null);
+  env.ENVIRONMENT = "local";
+  assert.equal(await forwardedKey(mac), mac.key);
+  assert.equal(await forwardedKey(other), null);
+  assert.equal((await b.request("/v1/node", mac.headers)).status, 401);
+  assert.equal(b.directory.localMacReceiptKey(mac.hash, account), mac.key);
+  assert.equal(b.directory.localMacReceiptKey(mac.hash, "acct_ffffffffffffffffffff"), null);
+  assert.equal(b.directory.localMacReceiptKey(other.hash, account), null);
+  const pc = await b.node("c");
+  b.accounts.join(pc.hash, account, "windows");
+  assert.equal(b.devices.register(pc.hash, pc.key), true);
+  env.LOCAL_MAC_RECEIPT_PAIR = `${pc.hash}:${account}`;
+  assert.equal(b.directory.localMacReceiptKey(pc.hash, account), null);
+  env.LOCAL_MAC_RECEIPT_PAIR = `${mac.hash}:acct_ffffffffffffffffffff`;
+  assert.equal((await b.request("/v1/node", await mac.prove("node"))).status, 401);
+  env.LOCAL_MAC_RECEIPT_PAIR = `${mac.hash}:${account}`;
+  env.REQUEST_RECEIPTS = undefined;
+  assert.equal(await forwardedKey(mac), null);
+});
+
+test("KAR-475: a freshly redeemed pair install, not pinned to a kind yet, can still make its first Mac connect", async () => {
+  const b = await fixture(false);
+  const account = "acct_0123456789abcdef0123";
+  const mac = await b.node("a", account);
+  b.sql.exec("UPDATE homes SET kind = NULL WHERE install = ?", mac.hash);
+  assert.equal(b.accounts.pinned(mac.hash), null);
+  Object.assign(b.env as Record<string, unknown>, { ENVIRONMENT: "local", REQUEST_RECEIPTS: "on", LOCAL_MAC_RECEIPT_PAIR: `${mac.hash}:${account}` });
+  assert.equal((await b.request("/v1/node", await mac.prove("node"))).status, 200);
+  assert.equal(b.forwarded()?.get("x-remy-device-registered-key"), mac.key);
+  b.accounts.kind(mac.hash, "windows");
+  assert.equal(b.directory.localMacReceiptKey(mac.hash, account), null);
+  assert.equal((await b.request("/v1/node", await mac.prove("node"))).status, 401);
+});

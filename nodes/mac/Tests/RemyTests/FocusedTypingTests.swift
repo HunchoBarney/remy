@@ -108,6 +108,25 @@ struct FocusedTypingTests {
         #expect(writes == 2)
     }
 
+    @Test func aFieldThatTookNothingTwiceIsRefusedForTheRestOfTheTurn() {
+        var unlanded = FocusedTyping.Unlanded<Int>()
+        let said = "Nothing showed up in “Message” in Slack after pasting and then typing the keys, so it's still as it was."
+        #expect(unlanded.refusal(for: 7, same: ==) == nil)
+        unlanded.remember(7, said: said)
+        #expect(unlanded.refusal(for: 7, same: ==) == said, "a third write into the same field is refused with the same failure")
+        #expect(unlanded.refusal(for: 8, same: ==) == nil, "another field can still be typed in")
+        unlanded.forget()
+        #expect(unlanded.refusal(for: 7, same: ==) == nil, "the next request may try again")
+    }
+
+    @Test func twoWritesThatDidNotVerifyCloseTheFieldForTheTurn() {
+        #expect(FocusedTyping.closesField(.notLanded, writes: 2))
+        #expect(FocusedTyping.closesField(.unconfirmed, writes: 2), "words twice, altered or unconfirmed after the second write: no third")
+        #expect(!FocusedTyping.closesField(.unconfirmed, writes: 1), "one uncertain write keeps the existing rule")
+        #expect(!FocusedTyping.closesField(.verified, writes: 2))
+        #expect(!FocusedTyping.closesField(.notTyped, writes: 0))
+    }
+
     @MainActor @Test func nothingLandedRetriesOnceWithTheOtherMethod() async {
         var calls: [String] = []
         let result = await FocusedTyping.deliver(tryAX: true, ax: { calls.append("ax"); return .sent }, fallback: {

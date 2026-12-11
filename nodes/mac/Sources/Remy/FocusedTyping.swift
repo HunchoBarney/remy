@@ -6,6 +6,24 @@ enum FocusedTyping {
     enum Outcome: Equatable { case verified, notTyped, notLanded, unconfirmed }
     enum Readback: Equatable { case landed, unchanged, twice, altered }
 
+    /// After two writes into a field that didn't verify, or a run that proved nothing landed, the field is closed for the turn.
+    static func closesField(_ outcome: Outcome, writes: Int) -> Bool {
+        outcome == .notLanded || (outcome == .unconfirmed && writes > 1)
+    }
+
+    /// Fields closed by `closesField` in this turn, with what Remy said: typing there again in the turn gets the same answer.
+    struct Unlanded<Field> {
+        private var fields: [(field: Field, said: String)] = []
+
+        mutating func remember(_ field: Field, said: String) { fields.append((field, said)) }
+
+        func refusal(for field: Field, same: (Field, Field) -> Bool) -> String? {
+            fields.first { same($0.field, field) }?.said
+        }
+
+        mutating func forget() { fields.removeAll() }
+    }
+
     static func lastPhysicalInput(_ service: io_service_t) -> ClosedRange<TimeInterval>? {
         let start = ProcessInfo.processInfo.systemUptime
         let value = IORegistryEntryCreateCFProperty(service, "HIDIdleTime" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()

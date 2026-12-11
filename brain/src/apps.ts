@@ -372,7 +372,11 @@ export function question(action: AppAction, app: App): string {
   return `${app.name}: ${what}${details.length ? ` (${details.join("; ")})` : ""}. Should I go ahead?`;
 }
 
-export interface SessionStore { get(): Promise<string | undefined>; put(id: string | undefined): Promise<void> }
+export interface SessionStore {
+  get(): Promise<string | undefined>; put(id: string | undefined): Promise<void>;
+  /** The ids of this home's connected accounts Remy has seen working. Without it, no account reads as lost. */
+  worked?: { get(): Promise<string[] | undefined>; put(ids: string[]): Promise<void> };
+}
 
 /** A connected account's display name, only when it reads as a person's name, email or handle: never an id, a URL or anything long. */
 export const accountLabel = (value: unknown): string | undefined => {
@@ -549,6 +553,7 @@ export class ComposioApps implements Apps {
 
   private async accountRows(signal?: AbortSignal, strict = false): Promise<ConnectedRow[]> {
     const rows: ConnectedRow[] = [];
+    const cursors = new Set<string>();
     let cursor = "";
     for (let page = 0; page < ACCOUNT_PAGES; page++) {
       const query = new URLSearchParams({ user_ids: this.user, limit: "100", ...(cursor ? { cursor } : {}) });
@@ -557,7 +562,9 @@ export class ComposioApps implements Apps {
       const { items, next_cursor } = (await listed.json()) as { items?: ConnectedRow[]; next_cursor?: unknown };
       if (!Array.isArray(items)) throw new ComposioError(502, "/connected_accounts", "The app connections were unreadable.");
       rows.push(...items.filter((row) => row && (strict || row.user_id === undefined || row.user_id === this.user)));
-      if (typeof next_cursor !== "string" || !next_cursor || !items.length) return rows;
+      if (next_cursor === null || next_cursor === undefined || next_cursor === "") return rows;
+      if (typeof next_cursor !== "string" || cursors.has(next_cursor)) throw new ComposioError(502, "/connected_accounts", "The app connections were unreadable.");
+      cursors.add(next_cursor);
       cursor = next_cursor;
     }
     throw new ComposioError(502, "/connected_accounts", "The home has more app connections than Remy reads.");
@@ -603,10 +610,13 @@ export class ComposioApps implements Apps {
   /**
    * Every app this home has a Composio account for, with whether it works: connected, stopped (the provider expired or
    * revoked it, so only a new sign-in brings it back), or failed. Composio refreshes OAuth tokens itself, so nothing here
-   * stops on a token's normal expiry. A sign-in that was started and never finished is no connection, working or lost.
+   * stops on a token's normal expiry. A sign-in that was started and never finished is no connection, working or lost,
+   * and Composio expires an abandoned one too, so an account only reads as stopped once Remy has seen it working; a
+   * failed sign-in that never worked is an error, never a lost account.
    */
   async list(): Promise<AppStatus[]> {
     const items = await this.accountRows();
+    const worked = await this.workedAccounts(items);
     const rank = { connected: 2, needs_auth: 1, error: 0 } as const;
     const best = new Map<string, { status: AppStatus["status"]; error?: string }>();
     const names = new Map<string, (string | undefined)[]>();
@@ -615,11 +625,13 @@ export class ComposioApps implements Apps {
       const slug = item.toolkit?.slug;
       if (!slug || PENDING.has(item.status ?? "")) continue;
       const status: AppStatus["status"] = item.status === "ACTIVE" && !item.is_disabled ? "connected" : item.status === "FAILED" ? "error" : "needs_auth";
+      const lost = status !== "connected" && typeof item.id === "string" && worked.has(item.id);
+      if (status === "needs_auth" && !lost) continue;
       const seen = best.get(slug);
       if (!seen || rank[status] > rank[seen.status]) best.set(slug, { status, ...(status === "error" && item.status_reason ? { error: item.status_reason } : {}) });
       const label = accountLabel(item.state?.val?.displayName);
       if (status === "connected") (names.get(slug) ?? names.set(slug, []).get(slug)!).push(label);
-      else {
+      else if (lost) {
         const at = typeof item.updated_at === "string" ? Date.parse(item.updated_at) : NaN;
         (stopped.get(slug) ?? stopped.set(slug, []).get(slug)!).push({ status, ...(label ? { account: label } : {}), ...(Number.isFinite(at) ? { stopped_at: at } : {}) });
       }
@@ -637,6 +649,21 @@ export class ComposioApps implements Apps {
       return { slug, name: kit?.name ?? slug, ...(logo ? { logo } : {}), ...state, ...(account && !more.length && state.status === "connected" ? { account } : {}),
         ...(at !== undefined && Number.isFinite(at) ? { stopped_at: at } : {}), ...(lost.length ? { lost } : {}) };
     });
+  }
+
+  /**
+   * The accounts of `rows` (the complete list) that have worked here: each one seen working before, kept while it is
+   * still listed, plus every one working now. History that can't be read counts as none and isn't overwritten.
+   */
+  private async workedAccounts(rows: ConnectedRow[]): Promise<Set<string>> {
+    const store = this.store.worked;
+    const before = await store?.get().then((ids) => ids ?? [], () => undefined);
+    if (!store || !before) return new Set();
+    const listed = new Set(rows.map((row) => row.id).filter((id): id is string => typeof id === "string" && !!id));
+    const working = rows.filter((row) => row.status === "ACTIVE" && !row.is_disabled).map((row) => row.id);
+    const worked = new Set([...before.filter((id) => listed.has(id)), ...working.filter((id): id is string => typeof id === "string" && !!id)]);
+    if (worked.size !== before.length || before.some((id) => !worked.has(id))) await store.put([...worked]).catch(() => {});
+    return worked;
   }
 
   /** Deletes every Composio account this home has for `slug`. */

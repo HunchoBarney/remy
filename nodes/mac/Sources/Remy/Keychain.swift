@@ -32,7 +32,8 @@ enum Keychain {
     }()
 
     /// What the Keychain holds for an item. `unreadable` is the Keychain failing to answer (locked after sleep, an
-    /// access prompt that was denied, `security` not running), which says nothing about whether the item exists.
+    /// access prompt that was denied, `security` not running), which says nothing about whether the item exists, or an
+    /// item that is there but holds nothing usable (empty or not text), which still isn't room for a new one.
     enum Lookup: Equatable { case found(String), missing, unreadable }
 
     static func read(_ account: String) -> String? {
@@ -125,7 +126,7 @@ enum Keychain {
     static func lookup(status: OSStatus, data: Data?) -> Lookup {
         switch status {
         case errSecSuccess:
-            guard let data, let value = String(data: data, encoding: .utf8), !value.isEmpty else { return .missing }
+            guard let data, let value = String(data: data, encoding: .utf8), !value.isEmpty else { return .unreadable }
             return .found(value)
         case errSecItemNotFound: return .missing
         default: return .unreadable
@@ -138,7 +139,7 @@ enum Keychain {
         switch exit {
         case 0:
             let value = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .newlines)
-            return value.isEmpty ? .missing : .found(value)
+            return value.isEmpty ? .unreadable : .found(value)
         case 44: return .missing
         default: return .unreadable
         }
