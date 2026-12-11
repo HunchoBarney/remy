@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { type NodeLink, Turn } from "../src/agent.ts";
 import { ComposioError } from "../src/apps.ts";
 import { type Bulk, REMY_BULK, REMY_BULK_UNDO, runBulk, SCAN_LIMITS, scanAll, type ScanRead, undoBulk } from "../src/bulk.ts";
-import { archive, cleanupPlan, clutterEstimate, FULL_LIMITS, isPerson, REMY_UNSUBSCRIBE, runUnsubscribe, scanInbox, site, type Unsubscribe, unsubscribeOf, unsubscribePlan, unsubscribeTargets } from "../src/cleanup.ts";
+import { archive, cleanupPlan, clutterEstimate, FULL_LIMITS, isPerson, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, site, type Unsubscribe, unsubscribeOf, unsubscribePlan, unsubscribeTargets } from "../src/cleanup.ts";
 import { inboxTool } from "../src/tools/inbox.ts";
 import { cleanupOffer } from "../src/suggest.ts";
 import { CASES } from "../evals/cases.ts";
@@ -1516,4 +1516,34 @@ test("a newsletter is still looked at for an unsubscribe when more than a dozen 
   assert.deepEqual([...scan.kinds.promotions.senders.keys()], ["morningbrew.com"]);
   const found = await unsubscribeTargets(run, scan);
   assert.deepEqual(found.targets.map((target) => target.name), ["Morning Brew"]);
+});
+
+test("an unsubscribe reads the headers of a sender's newsletter, never of its social or update mail", async () => {
+  const messages = [
+    mail("brand-social", "Brand Community <community@brand.com>", ["CATEGORY_SOCIAL", "UNREAD"], 1),
+    mail("brand-promo", "Brand Deals <deals@brand.com>", ["CATEGORY_PROMOTIONS", "UNREAD"], 2),
+    mail("other-update", "Other <alerts@other.com>", ["CATEGORY_UPDATES", "UNREAD"], 30),
+  ];
+  const fake = gmail(messages);
+  const fetched: string[] = [];
+  const run = async (tool: string, args: any) => {
+    if (tool !== "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") return fake.run(tool, args);
+    fetched.push(args.message_id);
+    const list = args.message_id === "brand-promo" ? "<https://deals.brand.com/u/1>" : "<https://community.brand.com/leave>";
+    return { payload: { headers: [{ name: "List-Unsubscribe", value: list }, { name: "List-Unsubscribe-Post", value: "List-Unsubscribe=One-Click" }] } };
+  };
+  const scan = await scanInbox(run, { now: NOW });
+  assert.equal(scan.kinds.promotions.senders.get("brand.com")?.sample, "brand-promo");
+  assert.equal(scan.kinds.social.senders.get("brand.com")?.sample, "brand-social");
+  const found = await unsubscribeTargets(run, scan);
+  assert.deepEqual(fetched, ["brand-promo"]);
+  assert.match(JSON.stringify(found.targets), /deals\.brand\.com/);
+  assert.doesNotMatch(JSON.stringify(found.targets), /community\.brand\.com/);
+});
+
+test("a newsletter sender only search counted, with none of its emails read, isn't offered for an unsubscribe", async () => {
+  const scan = { kinds: { promotions: { ids: ["x"], unread: [], senders: new Map([["brand.com", { names: new Map([["Brand", 1]]), count: 40 }]]) }, forums: { ids: [], unread: [], senders: new Map() } }, scanned: 40 } as unknown as Scan;
+  const fetched: string[] = [];
+  const found = await unsubscribeTargets(async (_tool, args: any) => { fetched.push(args.message_id); return {}; }, scan);
+  assert.deepEqual([fetched, found.targets, found.without], [[], [], []]);
 });
