@@ -429,6 +429,7 @@ final class Voice {
                 return self.ended(closing: self.session)
             }
             let speechEnded = ProcessInfo.processInfo.systemUptime - stats.quiet
+            self.turns.settledOnMac(speechEnded: speechEnded, at: ProcessInfo.processInfo.systemUptime)
             let rest = relay.captured(from: fed)
             let captured = Double(fed + rest.count) / relay.sampleRate
             let words = await transcript.finish(rest: rest, within: Self.decide)
@@ -438,7 +439,9 @@ final class Voice {
             let decided = ProcessInfo.processInfo.systemUptime
             self.turns.decidedOnMac(at: decided)
             let id = "mac-" + UUID().uuidString
+            let ack = text == nil ? nil : self.acknowledge(after: QuickAck.delay(lastWord: speechEnded, now: ProcessInfo.processInfo.systemUptime))
             let ran = if let text { await self.runOnMac?(id, text) ?? .retryInLive } else { LocalVoiceResult.retryInLive }
+            ack?.cancel()
             guard !Task.isCancelled else { return }
             let state: RemyState?
             switch ran {
@@ -448,7 +451,10 @@ final class Voice {
             }
             Self.log.notice("mac_heard reason=\(reason, privacy: .public) listened=\(self.since(began), privacy: .public)s decide=\(self.since(decided), privacy: .public)s words=\(text?.split(separator: " ").count ?? 0, privacy: .public) confidence=\(words?.confidence ?? 0, privacy: .public) handled=\(state != nil, privacy: .public)")
             self.onMac = nil
-            guard let state else { return self.openLive() }
+            guard let state else {
+                if !self.sessionReady { self.acknowledge() }
+                return self.openLive()
+            }
             self.record(self.turns.ranOnMac(id, speechEnded: speechEnded, at: ProcessInfo.processInfo.systemUptime))
             self.ended(closing: self.session)
             self.onState?(state)
@@ -514,7 +520,7 @@ final class Voice {
         let now = ProcessInfo.processInfo.systemUptime
         switch event {
         case .inputTranscript(let delta):
-            record(turns.heard(delta))
+            record(turns.heard(delta, at: now))
             openWhenHeard[delta.startMs] = LocalConsent.shared.openTokens
             if !requests.consume(delta) {
                 heard.append(delta)
@@ -668,6 +674,33 @@ final class Voice {
     private func record(_ turn: [String: Any]?) {
         guard let turn else { return }
         RequestLog.shared.write("turn", turn)
+        if let timeline = turn["timeline"] as? [String: Any] { VoiceTimingLog.shared.write(timeline) }
+    }
+
+    /// Voice timing (KAR-506): the request's frame left for the brain, one of its tool calls ran here, the brain's marks.
+    func timeSent(_ id: String) { turns.sent(id, at: ProcessInfo.processInfo.systemUptime) }
+    func timeTool(_ id: String, started: TimeInterval, ended: TimeInterval) { turns.tool(id, started: started, ended: ended) }
+    func timeBrain(_ id: String, _ marks: BrainMarks) { turns.brain(id, marks) }
+
+    /// Sounds the quick acknowledgement once per turn (`QuickAck`), now or after `delay` unless cancelled first.
+    @discardableResult
+    private func acknowledge(after delay: TimeInterval = 0) -> Task<Void, Never>? {
+        guard QuickAck.enabled(), !turns.acknowledged else { return nil }
+        let generation = armLifetime.generation
+        guard delay > 0 else {
+            soundAck(generation)
+            return nil
+        }
+        return Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(Int(delay * 1000))) } catch { return }
+            self?.soundAck(generation)
+        }
+    }
+
+    private func soundAck(_ generation: Int) {
+        guard armLifetime.accepts(generation), !turns.acknowledged else { return }
+        QuickAck.play()
+        turns.acked(at: ProcessInfo.processInfo.systemUptime)
     }
 
     /// Starting the billed session at the checker's early hit instead of its
