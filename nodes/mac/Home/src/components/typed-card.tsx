@@ -6,7 +6,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { CardType, Suggestion, TypedCard } from "@/bridge/types"
-import { afterUndo, applyCard, destinations, hasExact, loadApplied, loadExact, saveApplied, saveExact, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
+import { afterUndo, applyCard, destinations, hasExact, loadApplied, loadExact, saveApplied, saveExact, stepWrites, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { appName } from "./evidence"
@@ -68,6 +68,7 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
   const { label, Icon } = TYPES[card.type]
   const app = s.source?.[0]?.app ?? "gmail"
   const count = card.steps.filter((step) => chosen.has(step.id)).length
+  const writing = exact && hasExact(card, chosen)
   const places = destinations(card, chosen, { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [] })
   const canUndo = applied && Date.now() - applied.at < UNDO_MS && (applied.account === undefined || applied.account === account) && applied.steps.some((step) => step.made.some((m) => m.undo))
   const toggle = (id: string, on: boolean) => setChosen((was) => { const next = new Set(was); if (on) next.add(id); else next.delete(id); return next })
@@ -81,7 +82,7 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
     setBusy("adding")
     const given = account
     const done = await applyCard(client, s.id, card, chosen, { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [], tasks: tasks?.tasks ?? [] }, Date.now(),
-      { account: given, alive: () => client.state.settings?.epoch === given, progress: saveApplied, exact: exact && hasExact(card, chosen) })
+      { account: given, alive: () => client.state.settings?.epoch === given, progress: saveApplied, exact: writing })
     setBusy(undefined)
     setApplied(done)
     saveApplied(done)
@@ -132,6 +133,9 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
                     <span className="min-w-0">
                       <span className="block">{step.label}</span>
                       {step.detail && <span className="block line-clamp-2 text-meta text-muted-foreground wrap-anywhere">{step.detail}</span>}
+                      {chosen.has(step.id) && stepWrites(step, writing).map((entry, i) => (
+                        <span key={i} data-writes="" className="block text-meta text-faint wrap-anywhere">{"“" + entry.title + "”" + (entry.place ? " at " + entry.place : "")}</span>
+                      ))}
                     </span>
                   </label>
                 </li>

@@ -88,10 +88,7 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
   }
   const unsure = "No answer yet. Check before adding it again."
   const generic = (item: { exact?: object }) => Boolean(item.exact) && !scope.exact
-  const detail = <T extends { exact?: object }>(item: T): Omit<T, "exact"> => {
-    const { exact, ...rest } = item
-    return scope.exact && exact ? { ...rest, ...exact } : rest
-  }
+  const detail = <T extends { exact?: object }>(item: T) => sent(item, Boolean(scope.exact))
   const gone = (done: AppliedStep) => {
     if (!scope.alive || scope.alive()) return false
     done.error = "Stopped: your Remy account changed."
@@ -132,6 +129,18 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
     scope.progress?.(applied)
   }
   return applied
+}
+
+/** An item as a yes sends it: its exact details folded in only when the person includes them. */
+function sent<T extends { exact?: object }>(item: T, exact: boolean): Omit<T, "exact"> {
+  const { exact: details, ...rest } = item
+  return exact && details ? { ...rest, ...details } : rest
+}
+
+/** What one checked step writes, as the yes sends it: each entry's title, and its location when it has one. */
+export function stepWrites(step: CardStep, exact: boolean): { title: string; place?: string }[] {
+  if (step.kind === "event") return (step.events ?? []).map((event) => { const one = sent(event, exact); return { title: one.title, ...(one.place ? { place: one.place } : {}) } })
+  return step.task ? [{ title: sent(step.task, exact).title }] : []
 }
 
 /** Whether any checked step has details (an amount, email link or cited source) that are left out unless the person includes them. */

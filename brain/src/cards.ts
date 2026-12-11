@@ -202,7 +202,7 @@ export function appointmentCard(segment: Segment, now: number, home: string): Ty
   if (segment.place) facts.push({ label: "Where", value: segment.place });
   if (segment.cancel_by && segment.cancel_by > now) facts.push({ label: "Cancel by", value: `${day(segment.cancel_by, zone)} ${clock(segment.cancel_by, zone)}` });
   if (segment.confirmation) facts.push({ label: "Confirmation", value: segment.confirmation });
-  const named = /^Appointment with /.test(segment.title) ? shown(segment.title, "Appointment") : "Appointment";
+  const named = segment.provider ? shown(`Appointment with ${segment.provider}`, "Appointment") : "Appointment";
   const steps: CardStep[] = [{ id: stepId("cal", "appointment", segment.start), kind: "event", label: "Add to your calendar", detail: when, checked: true,
     events: [{ title: named, start: segment.start, end: segment.end, place: shownPlace(segment.place), notes: "Added by Remy from your email." }] }];
   const before = segment.start - DAY;

@@ -24,6 +24,8 @@ export interface Segment {
   place?: string;
   flight?: string;
   company?: string;
+  /** For an appointment, the provider named by "appointment with …" or "appointment at …", when the email names one. */
+  provider?: string;
   confirmation?: string;
   /** False when the arrival or end time wasn't in the source, so the end is an estimate. */
   end_known: boolean;
@@ -337,7 +339,7 @@ function appointment(text: string, subject: string, source: string, sentAt: numb
   const duration = /\b(\d{2,3})[- ]?min(?:ute)?s?\b/i.exec(text);
   const minutes = duration ? Math.min(240, Number(duration[1])) : 0;
   const cancel = /\bcancel(?:l?ations?)?\b[^.]{0,60}?\b(\d{1,3})\s*(hours?|days?)\b/i.exec(text);
-  return { kind: "appointment", source, title, start, end: start + (minutes || 60) * 60_000, zone, ...(place ? { place } : {}),
+  return { kind: "appointment", source, title, start, end: start + (minutes || 60) * 60_000, zone, ...(place ? { place } : {}), ...(who ? { provider: who } : {}),
     end_known: minutes > 0, quote: quote(text, when.at, when.day.end + 14),
     ...(cancel ? { cancel_by: start - Number(cancel[1]) * (cancel[2].startsWith("day") ? DAY : 3_600_000) } : {}) };
 }

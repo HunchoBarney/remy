@@ -419,3 +419,13 @@ test("a name that ends the subject stops there, and a name stops at the end of i
   const [same] = readItinerary({ ...F.appointmentMail, text: F.appointmentMail.text.replace("Dr. Rivera Dental is confirmed", "Harbor Physio. Key Under The Mat. It is confirmed") }, home);
   assert.equal(same.title, "Appointment with Harbor Physio");
 });
+
+test("an appointment's default title names a provider only when one was read from the mail, not when the subject merely starts like one", () => {
+  const [visit] = readItinerary({ ...F.appointmentMail, subject: "Appointment with confirmed QXRTVZ", text: F.appointmentMail.text.replace("with Dr. Rivera Dental ", "") }, home);
+  assert.equal(visit.provider, undefined);
+  const card = appointmentCard(visit, now, home)!;
+  assert.equal(card.steps[0].events![0].title, "Appointment");
+  assert.match(card.steps[1].task!.title, /^Appointment tomorrow at /);
+  const [named] = readItinerary(F.appointmentMail, home);
+  assert.equal(appointmentCard(named, now, home)!.steps[0].events![0].title, "Appointment with Dr. Rivera Dental");
+});
