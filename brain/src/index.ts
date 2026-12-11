@@ -245,6 +245,7 @@ const WINDOW_LAYOUT_CAPABILITY = "window.layout.v1";
 const MAIL_ACTIONS_CAPABILITY = "mail.actions.v1";
 const CONSENT_TIERS_CAPABILITY = "consent.tiers.v1";
 const TYPING_VERIFY_CAPABILITY = "typing.verify.v1";
+const RECEIPTS_REQUIRED_REFUSAL = "That request wasn't sent: this connection can't confirm requests.";
 const TYPING_UNCONFIRMED = "I couldn't confirm the text landed, so I didn't type again.";
 const TYPING_READBACK: Record<string, string> = {
   typing_twice: "Your words show up twice in the field, so I stopped and didn't type again.",
@@ -1499,7 +1500,7 @@ export class Home extends DurableObject<Env> {
     const fail = (error: string) => ws.send(JSON.stringify({ type: "error", id, error }));
     const { conn, node, kind } = attached(ws);
     if (source !== "tap" || kind !== "mac") return fail("tap_required");
-    if (attached(ws).receiptsRequired) return fail("That request wasn't sent: this connection can't confirm requests.");
+    if (attached(ws).receiptsRequired) return fail(RECEIPTS_REQUIRED_REFUSAL);
     const find = () => {
       this.sweepResumes();
       return [...this.resumes].find(([, resume]) => resume.offer === offer && resume.conn === conn);
@@ -2069,8 +2070,15 @@ export class Home extends DurableObject<Env> {
     await this.refreshingMail;
   }
 
-  private receiptSocket(ws: WebSocket): { install: string; generation: number } | null {
-    const { node, home, install, registered, keyed, registeredKey, receiptGeneration, requestReceipts } = attached(ws);
+  /** A socket of the one local Mac pair (LOCAL_MAC_RECEIPT_PAIR): held to receipts from upgrade, and taking only hello, Stop and its refused
+   *  plain request until its hello's receipt admission completes. */
+  private localPair(ws: WebSocket): boolean {
+    const { node } = attached(ws);
+    return node !== undefined && localMacReceiptHome(this.env, node) !== undefined;
+  }
+
+  private receiptSocket(ws: WebSocket, attachment = attached(ws)): { install: string; generation: number } | null {
+    const { node, home, install, registered, keyed, registeredKey, receiptGeneration, requestReceipts } = attachment;
     return !this.wiped && this.env.REQUEST_RECEIPTS === "on" && requestReceipts && home && install && registered && keyed && registeredKey && node
       && ws.readyState < 2 && this.ctx.getWebSockets().includes(ws) && receiptGeneration !== undefined
       && this.requestReceipts.current(node, receiptGeneration) ? { install: node, generation: receiptGeneration } : null;
@@ -2080,13 +2088,13 @@ export class Home extends DurableObject<Env> {
     return this.receiptOpen(run) && (this.receiptWork.has(run) || this.runs.has(run) || (this.pendingRun?.id === run && this.cleanupLive()));
   }
 
-  private async receiptAdmission(ws: WebSocket): Promise<{ install: string; generation: number } | null> {
-    const source = this.receiptSocket(ws);
+  private async receiptAdmission(ws: WebSocket, attachment?: ReturnType<typeof attached>): Promise<{ install: string; generation: number } | null> {
+    const source = this.receiptSocket(ws, attachment);
     if (!source || !(await this.admitted(ws, true))) return null;
     const directory = this.directory();
     const scopedHome = localMacReceiptHome(this.env, source.install);
     const key = await (scopedHome ? directory.localMacReceiptKey(source.install, attached(ws).home ?? "") : directory.deviceKey(source.install)).catch(() => null);
-    return key && key === attached(ws).registeredKey ? this.receiptSocket(ws) : null;
+    return key && key === attached(ws).registeredKey ? this.receiptSocket(ws, attachment && { ...attached(ws), requestReceipts: attachment.requestReceipts }) : null;
   }
 
   private receiptOpen(run: string): boolean {
@@ -2156,6 +2164,7 @@ export class Home extends DurableObject<Env> {
     let message: Inbound;
     try { message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); } catch { return; }
     if (message.type !== "result" && message.type !== "asking" && message.type !== "stop" && !(await this.admitted(ws))) return;
+    if (this.localPair(ws) && attached(ws).requestReceipts !== true && !["hello", "stop", "request.stop", "request"].includes(message.type)) return;
     if ((message.type === "hello" || message.type === "place.mac" || message.type === "push.register") && !(await this.allow("window"))) {
       if (message.type === "hello") ws.close(1013, "too many requests");
       return;
@@ -2182,6 +2191,9 @@ export class Home extends DurableObject<Env> {
         const locationTimeZone = timeZoneOf(message.time_zone);
         const timeZone = message.time_zone ?? "America/Los_Angeles";
         const capabilities = Array.isArray(message.capabilities) ? message.capabilities : [];
+        const pair = this.localPair(ws);
+        const receipts = this.env.REQUEST_RECEIPTS === "on" && before.keyed === true && Boolean(before.registeredKey)
+          && before.receiptGeneration !== undefined && capabilities.includes(REQUEST_RECEIPTS_CAPABILITY);
         await this.ctx.storage.put(toolsKey(before.node), message.tools ?? []);
         ws.serializeAttachment({
           ...before,
@@ -2189,8 +2201,7 @@ export class Home extends DurableObject<Env> {
           remote: (message.device as { remote?: unknown } | null | undefined)?.remote === true,
           remoteRequester: message.remote_requester === true,
           pcJoinIssuer: message.pc_join_issuer === true,
-          requestReceipts: attached(ws).requestReceipts === true || (this.env.REQUEST_RECEIPTS === "on" && before.keyed === true && Boolean(before.registeredKey)
-            && before.receiptGeneration !== undefined && capabilities.includes(REQUEST_RECEIPTS_CAPABILITY)),
+          requestReceipts: attached(ws).requestReceipts === true || (!pair && receipts),
           receiptsRequired: before.receiptsRequired === true || capabilities.includes(REQUEST_RECEIPTS_REQUIRED_CAPABILITY),
           windowLayout: device.kind === "mac" && capabilities.includes(WINDOW_LAYOUT_CAPABILITY),
           remyViews: device.kind === "mac" && capabilities.includes(REMY_VIEWS_CAPABILITY),
@@ -2217,9 +2228,13 @@ export class Home extends DurableObject<Env> {
             if (message.onboarded === true) this.tell((directory) => directory.milestone(home, "onboarded"));
           }
         }
-        if (before.node && localMacReceiptHome(this.env, before.node) && !(await this.receiptAdmission(ws))) {
-          this.shut(ws, 4401, "receipt admission refused");
-          break;
+        if (pair) {
+          const offered = attached(ws).requestReceipts === true || (receipts && capabilities.includes(REQUEST_RECEIPTS_REQUIRED_CAPABILITY));
+          if (!offered || !(await this.receiptAdmission(ws, { ...attached(ws), requestReceipts: true }))) {
+            this.shut(ws, 4401, "receipt admission refused");
+            break;
+          }
+          ws.serializeAttachment({ ...attached(ws), requestReceipts: true });
         }
         ws.send(JSON.stringify({ type: "ready", reads_unsure: true }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
@@ -2352,7 +2367,7 @@ export class Home extends DurableObject<Env> {
           break;
         }
         if (attachment.receiptsRequired && !negotiated) {
-          ws.send(JSON.stringify({ type: "reply", id: message.id, text: "That request wasn't sent: this connection can't confirm requests.", state: "error", ms: 0, actions: [], history: false }));
+          ws.send(JSON.stringify({ type: "reply", id: message.id, text: RECEIPTS_REQUIRED_REFUSAL, state: "error", ms: 0, actions: [], history: false }));
           break;
         }
         if (negotiated && (!validReceiptID(message.id) || typeof message.text !== "string" || !message.text.trim() || !this.receiptSocket(ws))) break;
@@ -4799,6 +4814,10 @@ export class Home extends DurableObject<Env> {
     const started = Date.now();
     if (isReceiptRun(id) && (!work || this.receiptWork.get(id) !== work || attached(ws).node !== work.node
       || !this.receiptOpen(id) || work.abort.signal.aborted)) return;
+    if (!isReceiptRun(id) && attached(ws).receiptsRequired) {
+      if (ws.readyState < 2) ws.send(JSON.stringify({ type: "reply", id, text: RECEIPTS_REQUIRED_REFUSAL, state: "error", ms: 0, actions: [], history: false }));
+      return;
+    }
     const origin = attached(ws);
     if (!this.wiped && origin.install && origin.home && !fresh && !mailScope && !confirmId && task === undefined
       && (via === "typed" || via === "voice") && typeof text === "string" && homeBriefingRequest(text)) {

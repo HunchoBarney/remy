@@ -886,3 +886,59 @@ test("KAR-475: a Mac that requires receipts can't finish a resumed request outsi
   await drain();
   assert.deepEqual(answered, ["resume-2"]);
 });
+
+test("KAR-475: a socket that requires receipts starts no answer outside a receipt, whichever handler asks", async (t) => {
+  const { connect, drain, access, models, hooks } = fixture(t);
+  hooks.model = async () => modelReply([{
+    type: "message", id: "message-1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Saved.", annotations: [] }],
+  }]);
+  const required = await connect("required-mac", { kind: "mac", capabilities: [REQUIRED] });
+  await access().answer(required, "task-help-1", "save a note", [], "typed");
+  await drain();
+  assert.equal(models(), 0);
+  assert.equal(required.last("reply")!.state, "error");
+  assert.match(required.last("reply")!.text, /wasn't sent/);
+  const ordinary = await connect("ordinary-mac", { kind: "mac" });
+  await access().answer(ordinary, "task-help-2", "save a note", [], "typed");
+  await drain();
+  assert.equal(models(), 1);
+});
+
+test("KAR-475: the local Mac receipt pair takes only hello, Stop and its refused request before admission, and needs both offers", async (t) => {
+  const { frame, hooks, access, env } = fixture(t);
+  const account = "acct_0123456789abcdef0123";
+  hooks.bound = account;
+  env.ENVIRONMENT = "local";
+  env.LOCAL_MAC_RECEIPT_PAIR = `${await sha256("paired-mac")}:${account}`;
+  const upgrade = async () => {
+    const response = await access().fetch(new Request("https://home.test", { headers: {
+      Upgrade: "websocket", "x-remy-billing": "paired-mac", "x-remy-home": account, "x-remy-device-keyed": "1", "x-remy-device-registered-key": KEY,
+    } })) as Response;
+    assert.equal(response.status, 101);
+    return access().ctx.getWebSockets().at(-1) as Socket;
+  };
+  const early = await upgrade();
+  await frame(early, "history.delete", { conversation: "c1" });
+  await frame(early, "tasks.get", {});
+  assert.equal(early.last("history.deleted"), undefined);
+  assert.equal(early.last("tasks"), undefined);
+
+  await frame(early, "hello", { device: { kind: "mac", name: "mac" }, capabilities: [CAP] });
+  assert.equal(early.closeCode, 4401);
+  assert.equal(early.last("ready"), undefined);
+
+  const held = await upgrade();
+  let release!: () => void;
+  hooks.localKey = () => new Promise((resolve) => { release = () => resolve(KEY); });
+  const hello = frame(held, "hello", { device: { kind: "mac", name: "mac" }, capabilities: [CAP, REQUIRED] });
+  for (let i = 0; i < 100 && !release; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(release, "hello is waiting on the pair's key admission");
+  assert.notEqual(held.attachment.requestReceipts, true);
+  const request = crypto.randomUUID();
+  await frame(held, "request.reserve", { request });
+  assert.equal(held.last("request.receipt"), undefined);
+  release();
+  await hello;
+  assert.equal(held.attachment.requestReceipts, true);
+  assert.ok(held.last("features")!.types.includes(REQUIRED));
+});
