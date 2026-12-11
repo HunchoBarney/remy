@@ -582,6 +582,28 @@ for (const change of ["question", "socket"]) {
   });
 }
 
+test("KAR-532: replacing the socket while loading tools cannot consume a captured approval", async (t) => {
+  const { ws, ask, mac, hooks, frame, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const card = await ask();
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  hooks.get = async (key) => {
+    if (!key.startsWith("nodeTools:")) return;
+    reading.resolve();
+    await release.promise;
+  };
+  await frame(ws, "request", spokenAnswer("held", card));
+  await reading.promise;
+  const current = await mac();
+  release.resolve();
+  await drain();
+  assert.deepEqual(sent, []);
+  assert.equal(current.last("confirm")!.id, card);
+  await frame(current, "request", spokenAnswer("fresh", card));
+  await drain();
+  assert.deepEqual(sent, ["Ada@example.test"]);
+});
+
 test("KAR-532: a valid capture is still subject to the contested-question guard", async (t) => {
   const { ws, ask, frame, drain, sent, access } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
   const id = await ask();
