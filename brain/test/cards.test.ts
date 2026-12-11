@@ -399,3 +399,23 @@ test("a name from mail stops at the end of its line or table cell, and a name wi
   assert.equal(shownName("Appointment with Harbor Physio\nBuzz Unit Four"), false);
   assert.equal(shownName("Appointment confirmed – Dr. Sato ０３ １２３４ ５６７８"), false);
 });
+
+test("a default title never comes from a subject line: an appointment without a named provider, or a bill without a sender name, is written as its kind", () => {
+  const [visit] = readItinerary({ ...F.appointmentMail, subject: "Appointment confirmed QXRTVZ", text: F.appointmentMail.text.replace("with Dr. Rivera Dental ", "") }, home);
+  const card = appointmentCard(visit, now, home)!;
+  assert.equal(card.steps[0].events![0].title, "Appointment");
+  assert.match(card.steps[1].task!.title, /^Appointment tomorrow at /);
+  const notice = readDue({ ...F.billMail, subject: "Final notice from Midland Credit" }, home)!;
+  const task = dueCard({ source: F.billMail.id, notice, now, home })!.steps[0].task!;
+  assert.equal(task.title, "Pay a bill");
+  assert.doesNotMatch(task.exact!.title!, /Midland/);
+});
+
+test("a name that ends the subject stops there, and a name stops at the end of its sentence", () => {
+  const [visit] = readItinerary({ ...F.appointmentMail, subject: "Your appointment at Harbor Physio", text: "Buzz Unit Four Upon Arrival. " + F.appointmentMail.text.replace("with Dr. Rivera Dental ", "") }, home);
+  assert.equal(visit.title, "Appointment with Harbor Physio");
+  const [dr] = readItinerary({ ...F.appointmentMail, text: F.appointmentMail.text.replace("Dr. Rivera Dental", "Dr. Maya Lee") }, home);
+  assert.equal(dr.title, "Appointment with Dr. Maya Lee");
+  const [same] = readItinerary({ ...F.appointmentMail, text: F.appointmentMail.text.replace("Dr. Rivera Dental is confirmed", "Harbor Physio. Key Under The Mat. It is confirmed") }, home);
+  assert.equal(same.title, "Appointment with Harbor Physio");
+});

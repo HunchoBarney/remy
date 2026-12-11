@@ -225,7 +225,7 @@ function flights(text: string, source: string, sentAt: number): Segment[] {
 
 const NAME = "([A-Z][\\w'’&.-]*(?:[ \\t](?:[A-Z][\\w'’&.-]*|at|by|of|the|on|&)){0,6})";
 const label = (words: string) => new RegExp(`\\b(?:${words})\\s*(?:date|time|date and time)?\\s*(?::|on\\b|-|–)?\\s*`, "gi");
-const trimName = (name: string | undefined) => name?.replace(/\s+(?:on|at|by|of|the|&)$/i, "").trim() || undefined;
+const trimName = (name: string | undefined) => name?.replace(/(?<!\b(?:Dr|St|Mr|Mrs|Ms|Mt|Jr|Sr|Ste|Ave))\.\s.*$/, "").replace(/\s+(?:on|at|by|of|the|&)$/i, "").trim() || undefined;
 const NAMED_ZONES: Record<string, string> = { P: "America/Los_Angeles", M: "America/Denver", C: "America/Chicago", E: "America/New_York", A: "America/Halifax" };
 /** The zone printed right after a clock time ("3:00 PM PST", "10 am (ET)"), when Remy knows it. */
 const statedZone = (text: string, end: number | undefined) => {
@@ -254,7 +254,7 @@ function hotel(text: string, subject: string, source: string, sentAt: number, ho
   const start = allDay(checkIn.day.value, home);
   const end = allDay(checkOut.day.value, home);
   if (end <= start || end - start > 60 * DAY) return;
-  const place = trimName(new RegExp(`\\b(?:[Ss]tay at|[Rr]eservation at|[Bb]ooking at|[Ww]elcome to|[Ss]taying at)\\s+(?:the\\s+)?${NAME}`).exec(subject + ". " + text)?.[1]);
+  const place = trimName(new RegExp(`\\b(?:[Ss]tay at|[Rr]eservation at|[Bb]ooking at|[Ww]elcome to|[Ss]taying at)\\s+(?:the\\s+)?${NAME}`).exec(subject + "\n" + text)?.[1]);
   return {
     kind: "hotel", source, title: place ? `Stay at ${place}` : "Hotel stay", start, end, all_day: true, zone: home,
     ...(place ? { place } : {}), end_known: true, quote: quote(text, checkIn.at, checkOut.day.end),
@@ -329,7 +329,7 @@ function appointment(text: string, subject: string, source: string, sentAt: numb
     return { day, at: day.at, minutes: time?.value, clockEnd: time?.end };
   }).find((one) => one.minutes !== undefined);
   if (!when || when.minutes === undefined) return;
-  const who = trimName(new RegExp(`\\b[Aa]ppointment (?:with|at)\\s+(?:the\\s+)?${NAME}`).exec(subject + ". " + text)?.[1]);
+  const who = trimName(new RegExp(`\\b[Aa]ppointment (?:with|at)\\s+(?:the\\s+)?${NAME}`).exec(subject + "\n" + text)?.[1]);
   const title = who ? `Appointment with ${who}` : withoutReferences(subject.replace(/^(?:re|fwd?):\s*/i, "").replace(/\s*(?:is )?(?:confirmed|booked)\.?$/i, "")).slice(0, 80) || "Appointment";
   const place = /\b(?:location|address|where|clinic|office)\s*:\s*([^;\n]{3,100}?)(?=\s+(?:date|time|when|phone|please|to cancel)\b|[;\n]|\.\s|$)/i.exec(text)?.[1]?.trim();
   const zone = statedZone(text, when.clockEnd) ?? home;
@@ -343,7 +343,7 @@ function appointment(text: string, subject: string, source: string, sentAt: numb
 }
 
 /** A bill, renewal or other due date stated in an email, with its amount when the email prints one next to it. */
-export interface DueNotice { type: "bill" | "renewal"; title: string; due: number; amount?: string; autopay?: boolean; quote: string }
+export interface DueNotice { type: "bill" | "renewal"; title: string; due: number; amount?: string; autopay?: boolean; quote: string; provider?: string }
 
 export function readDue(mail: ReadableMail & { from?: string }, home: string): DueNotice | undefined {
   const text = plain(mail.body ?? mail.text);
@@ -361,7 +361,7 @@ export function readDue(mail: ReadableMail & { from?: string }, home: string): D
   const auto = /\bauto-?pay(?:ment)?\s+(?:is\s+)?(on|off|enabled|disabled|set up|not set up)\b/i.exec(all)?.[1]?.toLowerCase();
   const who = mail.from?.trim() || mail.subject.slice(0, 40);
   return {
-    type: renewal ? "renewal" : "bill", title: renewal ? `${who} renews` : `Pay ${who} bill`, due,
+    type: renewal ? "renewal" : "bill", title: renewal ? `${who} renews` : `Pay ${who} bill`, due, ...(mail.from?.trim() ? { provider: mail.from.trim() } : {}),
     ...(amount ? { amount } : {}), ...(auto ? { autopay: auto === "on" || auto === "enabled" || auto === "set up" } : {}),
     quote: quote(text, found.at, found.day.end),
   };

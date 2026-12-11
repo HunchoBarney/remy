@@ -202,11 +202,12 @@ export function appointmentCard(segment: Segment, now: number, home: string): Ty
   if (segment.place) facts.push({ label: "Where", value: segment.place });
   if (segment.cancel_by && segment.cancel_by > now) facts.push({ label: "Cancel by", value: `${day(segment.cancel_by, zone)} ${clock(segment.cancel_by, zone)}` });
   if (segment.confirmation) facts.push({ label: "Confirmation", value: segment.confirmation });
+  const named = /^Appointment with /.test(segment.title) ? shown(segment.title, "Appointment") : "Appointment";
   const steps: CardStep[] = [{ id: stepId("cal", "appointment", segment.start), kind: "event", label: "Add to your calendar", detail: when, checked: true,
-    events: [{ title: shown(segment.title, "Appointment"), start: segment.start, end: segment.end, place: shownPlace(segment.place), notes: "Added by Remy from your email." }] }];
+    events: [{ title: named, start: segment.start, end: segment.end, place: shownPlace(segment.place), notes: "Added by Remy from your email." }] }];
   const before = segment.start - DAY;
   if (before > now) steps.push({ id: stepId("remind", segment.start), kind: "task", label: "Reminder the day before", detail: `${day(before, zone)} ${clock(before, zone)}`,
-    checked: true, task: { title: `${shown(segment.title, "Appointment")} tomorrow at ${clock(segment.start, zone)}`, due: before } });
+    checked: true, task: { title: `${named} tomorrow at ${clock(segment.start, zone)}`, due: before } });
   return { version: 1, type: "appointment", title: `${segment.title}, ${weekday(segment.start, zone)} ${clock(segment.start, zone)}`, facts, steps,
     sources: [segment.source], ends_at: segment.end };
 }
@@ -220,7 +221,7 @@ export function dueCard(input: { source: string; notice: DueNotice; url?: string
   if (notice.amount) facts.push({ label: "Amount", value: notice.amount, quote: notice.quote });
   if (notice.autopay !== undefined) facts.push({ label: "Autopay", value: notice.autopay ? "On" : "Off" });
   const remind = Math.max(input.now + 3_600_000, notice.due - 2 * DAY);
-  const base = shown(notice.title, notice.type === "renewal" ? "A subscription renews" : "Pay a bill");
+  const base = shown(notice.provider && notice.title, notice.type === "renewal" ? "A subscription renews" : "Pay a bill");
   return {
     version: 1, type: notice.type, title: `${notice.title}, ${notice.type === "renewal" ? "" : "due "}${due}`, facts,
     steps: [{ id: stepId("todo", input.source, notice.due), kind: "task", label: "Add to to-dos", detail: `Reminder ${day(remind, home)}, 2 days before`, checked: true,
