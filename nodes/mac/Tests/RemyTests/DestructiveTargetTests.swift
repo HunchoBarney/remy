@@ -1,32 +1,46 @@
+import Foundation
 import Testing
 @testable import Remy
 
-/// KAR-455: a delete is bound to the one item it acts on, read at the press. Same-name controls, a pixel nothing
-/// answers at, a web control outside a row, no selection or several selected items never stand in for it.
+/// KAR-455: a delete is bound to the one item it acts on, read at the press. Same-name items, a focused row inside a
+/// wider selection, a pixel nothing answers at, a list or folder title, or several selected items never stand in for it.
 struct DestructiveTargetTests {
     final class Node {
         let role: String
         let label: String?
+        let key: String
+        var url: URL?
         var parent: Node?
         var children: [Node] = []
         var selected: [Node] = []
 
-        init(_ role: String, _ label: String? = nil, _ children: [Node] = []) {
+        init(_ role: String, _ label: String? = nil, _ children: [Node] = [], url: String? = nil) {
             self.role = role
             self.label = label
+            self.key = "\(role)#\(UUID().uuidString)"
+            self.url = url.flatMap(URL.init(string:))
             self.children = children
             children.forEach { $0.parent = self }
         }
     }
 
-    private func item(pressed: Node?, byPoint: Bool = true, focused: Node? = nil, opened: String? = nil) -> DestructiveTarget.Item {
-        DestructiveTarget.item(pressed: pressed, byPoint: byPoint, focused: focused, opened: opened, parent: { $0.parent }, children: { $0.children },
-                               role: { $0.role }, label: { $0.label }, selected: { $0.selected })
+    private func item(pressed: Node?, byPoint: Bool = true, drag: Bool = false, focused: Node? = nil,
+                      opened: DestructiveTarget.Target? = nil) -> DestructiveTarget.Item {
+        DestructiveTarget.item(pressed: pressed, byPoint: byPoint, drag: drag, focused: focused, opened: opened, parent: { $0.parent },
+                               children: { $0.children }, role: { $0.role }, label: { $0.label }, selected: { $0.selected }, id: { $0.key },
+                               page: { area in area.url.flatMap { DestructiveTarget.singleObject($0) ? DestructiveTarget.Target(name: area.label ?? "", id: $0.absoluteString) : nil } })
     }
 
     private func row(_ texts: String...) -> Node { Node("AXRow", nil, [Node("AXCell", nil, texts.map { Node("AXStaticText", $0) })]) }
 
-    @Test func aDeleteInsideARowActsOnThatRowNotAnotherWithTheSameButton() {
+    private func named(_ item: DestructiveTarget.Item) -> String? {
+        switch item {
+        case .one(let target), .open(let target): target.name
+        case .many, .unknown: nil
+        }
+    }
+
+    @Test func aDeleteInsideARowActsOnThatRow() {
         let first = row("Q3 report.pdf", "Yesterday"), second = row("Q3 report copy.pdf", "Today")
         let trashOne = Node("AXButton", "Delete"), trashTwo = Node("AXButton", "Delete")
         first.children.append(trashOne); trashOne.parent = first
@@ -34,88 +48,117 @@ struct DestructiveTargetTests {
         let table = Node("AXTable", nil, [first, second])
         table.selected = [second]
         _ = Node("AXWindow", "Files", [table])
-        #expect(item(pressed: trashOne, focused: table) == .one("Q3 report.pdf, Yesterday"))
-        #expect(item(pressed: trashTwo, focused: table) == .one("Q3 report copy.pdf, Today"))
+        #expect(item(pressed: trashOne, focused: table) == .one(.init(name: "Q3 report.pdf, Yesterday", id: first.key)))
+        #expect(item(pressed: trashTwo, focused: table) == .one(.init(name: "Q3 report copy.pdf, Today", id: second.key)))
     }
 
-    @Test func aKeyOrMenuDeleteActsOnTheFocusedListsOneSelection() {
+    @Test func twoRecordsWithTheSameNameAreTwoIdentities() {
+        let a = row("Standup"), b = row("Standup")
+        let list = Node("AXOutline", nil, [a, b])
+        list.selected = [a]
+        let first = item(pressed: nil, byPoint: false, focused: list)
+        list.selected = [b]
+        let second = item(pressed: nil, byPoint: false, focused: list)
+        #expect(named(first) == "Standup" && named(second) == "Standup")
+        #expect(first != second, "a yes bound to one never matches the other")
+    }
+
+    @Test func aKeyOrMenuDeleteReadsTheListsWholeSelectionEvenFromAFocusedRow() {
         let a = row("Groceries"), b = row("Trip plan")
         let list = Node("AXOutline", nil, [a, b])
         _ = Node("AXWindow", "Notes", [Node("AXScrollArea", nil, [list])])
         list.selected = [b]
-        #expect(item(pressed: nil, byPoint: false, focused: list) == .one("Trip plan"))
+        #expect(named(item(pressed: nil, byPoint: false, focused: list)) == "Trip plan")
+        #expect(named(item(pressed: nil, byPoint: false, focused: b)) == "Trip plan")
         list.selected = [a, b]
+        #expect(item(pressed: nil, byPoint: false, focused: a) == .many(["Groceries", "Trip plan"]), "a focused row doesn't hide the selection")
         #expect(item(pressed: nil, byPoint: false, focused: list) == .many(["Groceries", "Trip plan"]))
         list.selected = []
         #expect(item(pressed: nil, byPoint: false, focused: list) == .unknown)
-        #expect(item(pressed: nil, byPoint: false, focused: a) == .one("Groceries"))
+        #expect(item(pressed: nil, byPoint: false, focused: a) == .unknown, "a focused row with no selection isn't proof")
     }
 
-    @Test func aNativeToolbarDeleteActsOnTheSelectionButAWebOneOnAListPageIsUnknown() {
+    @Test func aDragTakesTheSelectionAlongWhenItStartsOnASelectedItem() {
+        let a = row("a.txt"), b = row("b.txt"), c = row("c.txt")
+        let list = Node("AXOutline", nil, [a, b, c])
+        list.selected = [a, b]
+        #expect(item(pressed: a, drag: true) == .many(["a.txt", "b.txt"]))
+        #expect(named(item(pressed: c, drag: true)) == "c.txt", "dragging an unselected item takes only it")
+        let icon = Node("AXImage", "photo.jpg")
+        _ = Node("AXGroup", nil, [icon])
+        #expect(item(pressed: icon, drag: true) == .unknown)
+    }
+
+    @Test func aToolbarDeleteActsOnTheSelectionAndWebDeletesNeedAnAddressThatIsOneObject() {
         let mail = row("Bob", "Lunch Friday")
         let table = Node("AXTable", nil, [mail])
         table.selected = [mail]
         let toolbarDelete = Node("AXButton", "Delete")
         _ = Node("AXWindow", "Inbox", [Node("AXToolbar", nil, [toolbarDelete]), table])
-        #expect(item(pressed: toolbarDelete, focused: table) == .one("Bob, Lunch Friday"))
-        let webDelete = Node("AXButton", "Delete")
-        _ = Node("AXWindow", "Gmail", [Node("AXWebArea", "Inbox", [Node("AXGroup", nil, [webDelete])])])
-        #expect(item(pressed: webDelete, focused: table) == .unknown)
-    }
+        #expect(named(item(pressed: toolbarDelete, focused: table)) == "Bob, Lunch Friday")
 
-    @Test func aDeleteOutsideAnyRowActsOnTheOneItemTheWindowHasOpen() {
+        let message = "https://mail.google.com/mail/u/0/#inbox/FMfcgzQXJWDsKmTpLqrwZvNbHgXcVbNm"
         let trash = Node("AXButton", "Trash")
-        _ = Node("AXWindow", "Gmail", [Node("AXWebArea", "Lunch Friday - bob@gmail.com - Gmail", [Node("AXGroup", nil, [trash])])])
-        #expect(item(pressed: trash) == .open("Lunch Friday - bob@gmail.com - Gmail"))
-        let key = Node("AXTextArea", "Message body")
-        _ = Node("AXWebArea", "Lunch Friday - bob@gmail.com - Gmail", [key])
-        #expect(item(pressed: nil, byPoint: false, focused: key) == .open("Lunch Friday - bob@gmail.com - Gmail"), "a key with focus on the open email")
-        let delete = Node("AXButton", "Delete")
-        _ = Node("AXWindow", "Q3 report.pdf", [Node("AXToolbar", nil, [delete])])
-        #expect(item(pressed: delete, focused: nil, opened: "Q3 report.pdf") == .open("Q3 report.pdf"), "a document's own Delete")
-        #expect(item(pressed: nil, byPoint: false, focused: nil, opened: "Trip plan") == .open("Trip plan"))
+        _ = Node("AXWebArea", "Lunch Friday - bob@gmail.com - Gmail", [Node("AXGroup", nil, [trash])], url: message)
+        #expect(item(pressed: trash) == .open(.init(name: "Lunch Friday - bob@gmail.com - Gmail", id: message)))
+        let field = Node("AXTextArea", "Reply")
+        _ = Node("AXWebArea", "Lunch Friday - bob@gmail.com - Gmail", [field], url: message)
+        #expect(named(item(pressed: nil, byPoint: false, focused: field)) == "Lunch Friday - bob@gmail.com - Gmail", "a key with focus in the open email")
+
+        for (title, url) in [("Inbox (3) - bob@gmail.com - Gmail", "https://mail.google.com/mail/u/0/#inbox"),
+                             ("Clients 2026 - bob@gmail.com - Gmail", "https://mail.google.com/mail/u/0/#label/Clients+2026"),
+                             ("Lunch Friday", "https://example.com/mail/lunch")] {
+            let button = Node("AXButton", "Trash")
+            _ = Node("AXWebArea", title, [button], url: url)
+            #expect(item(pressed: button) == .unknown, "\(title): a title isn't proof of one object")
+        }
     }
 
-    @Test func aListFolderOrNothingOpenIsNoSingleItem() {
-        for title in ["Inbox (3) - bob@gmail.com - Gmail", "Inbox - bob@gmail.com - Gmail", "Trash – 12 messages", "Downloads", "Search results - Gmail", "Starred | Outlook"] {
-            let trash = Node("AXButton", "Trash")
-            _ = Node("AXWebArea", title, [trash])
-            #expect(item(pressed: trash) == .unknown, "\(title)")
-            #expect(item(pressed: nil, byPoint: false, opened: title) == .unknown, "\(title)")
-        }
-        #expect(item(pressed: nil, byPoint: false, focused: nil, opened: nil) == .unknown)
+    @Test func onlyAnOpenDocumentFileCountsWhenNothingIsSelected() {
+        let delete = Node("AXButton", "Move to Trash")
+        _ = Node("AXWindow", "Q3 report.pdf", [Node("AXToolbar", nil, [delete])])
+        let doc = DestructiveTarget.Target(name: "Q3 report.pdf", id: "/Users/test/Q3 report.pdf")
+        #expect(item(pressed: delete, opened: doc) == .open(doc))
+        #expect(item(pressed: delete) == .unknown, "a window title alone isn't proof")
         let rows = [row("A"), row("B")]
         let table = Node("AXTable", nil, rows)
         table.selected = rows
-        #expect(item(pressed: nil, byPoint: false, focused: table, opened: "Lunch Friday") == .many(["A", "B"]), "several selected wins over the open item")
+        #expect(item(pressed: nil, byPoint: false, focused: table, opened: doc) == .many(["A", "B"]), "a selection wins over the open document")
     }
 
-    @Test func aPixelNothingAnswersAtIsUnknownWhateverIsSelected() {
+    @Test func aPixelNothingAnswersAtOrAnUnnamedRowIsUnknown() {
         let only = row("Draft")
         let table = Node("AXTable", nil, [only])
         table.selected = [only]
         #expect(item(pressed: nil, byPoint: true, focused: table) == .unknown)
         #expect(item(pressed: nil, byPoint: false, focused: nil) == .unknown)
-    }
-
-    @Test func aRowWithNoReadableNameIsUnknown() {
         let blank = Node("AXRow", nil, [Node("AXImage")])
-        let table = Node("AXTable", nil, [blank])
-        table.selected = [blank]
-        #expect(item(pressed: nil, byPoint: false, focused: table) == .unknown)
+        let other = Node("AXTable", nil, [blank])
+        other.selected = [blank]
+        #expect(item(pressed: nil, byPoint: false, focused: other) == .unknown)
     }
 
-    @Test func theQuestionSaysWhetherTheItemIsTheOneHeNamed() {
+    @Test func singleObjectAddressesAreMessagesAndDocumentsNotLists() {
+        #expect(DestructiveTarget.singleObject(URL(string: "https://mail.google.com/mail/u/0/#inbox/FMfcgzQXJWDsKmTpLqrwZvNbHgXcVbNm")!))
+        #expect(!DestructiveTarget.singleObject(URL(string: "https://mail.google.com/mail/u/0/#inbox")!))
+        #expect(!DestructiveTarget.singleObject(URL(string: "https://mail.google.com/mail/u/0/#search/lunch")!))
+        #expect(DestructiveTarget.singleObject(URL(string: "https://outlook.live.com/mail/0/inbox/id/AQQkADAwATM0MDAAMS1hZGI5LTA")!))
+        #expect(!DestructiveTarget.singleObject(URL(string: "https://outlook.live.com/mail/0/inbox")!))
+        #expect(DestructiveTarget.singleObject(URL(string: "https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUv/edit")!))
+        #expect(!DestructiveTarget.singleObject(URL(string: "https://drive.google.com/drive/my-drive")!))
+    }
+
+    @Test func whatHeSaidEitherPointsOrMustNameTheItem() {
+        #expect(DestructiveTarget.pointsOnly("Hey Remy, delete this email"))
+        #expect(DestructiveTarget.pointsOnly(nil))
+        #expect(!DestructiveTarget.pointsOnly("delete the Q3 report"))
         #expect(DestructiveTarget.named("Q3 report.pdf", in: "delete the Q3 report"))
         #expect(!DestructiveTarget.named("Q4 report.pdf", in: "delete the Q3 report"))
         #expect(!DestructiveTarget.named("Trip plan", in: "delete my grocery note"))
         #expect(DestructiveTarget.named("Bob, Lunch Friday, 9:41 AM", in: "trash Bob's lunch friday email"))
-        #expect(!DestructiveTarget.named("Trip plan", in: nil))
-        #expect(DestructiveTarget.named("Lunch Friday - bob@gmail.com - Gmail", in: "Hey Remy, delete this email"), "pointing names nothing to contradict")
-        #expect(DestructiveTarget.question(control: "Delete", item: "Trip plan", named: false)
-            == "\u{201C}Delete\u{201D} would delete \u{201C}Trip plan\u{201D}, which isn't the item you named. Do you want me to delete it? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}.")
-        #expect(DestructiveTarget.question(control: "", item: "Trip plan", named: true).hasPrefix("That would delete \u{201C}Trip plan\u{201D}. Do you"))
-        #expect(DestructiveTarget.question(control: "Trash", item: "Lunch Friday - bob@gmail.com - Gmail", open: true, named: true)
+        #expect(DestructiveTarget.question(control: "Delete", item: "Trip plan")
+            == "\u{201C}Delete\u{201D} would delete \u{201C}Trip plan\u{201D}. Do you want me to delete it? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}.")
+        #expect(DestructiveTarget.question(control: "Trash", item: "Lunch Friday - bob@gmail.com - Gmail", open: true)
             .hasPrefix("\u{201C}Trash\u{201D} would delete \u{201C}Lunch Friday - bob@gmail.com - Gmail\u{201D}, the item open in that window. Do you"))
     }
 }

@@ -417,37 +417,46 @@ final class NodeTools {
     }
 
     /// KAR-455: a press that deletes is bound to the one item it acts on, read fresh at the press, and the question names
-    /// it. His yes covers that item only: a replay that reads another item asks again. No item, several, or a delete
-    /// after other steps in a batch stops before dispatch.
+    /// it. His yes covers that item only (its name and its place or address): a replay that reads another item asks
+    /// again. No single item, an item other than the one he named, or a delete inside a batch stops before dispatch.
     private func deleteCheck(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?,
                              pressed: AXUIElement?, batched: Bool) -> NodeResult? {
         let control = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let that = control.isEmpty ? "that" : "\u{201C}\(control)\u{201D}"
         if batched {
-            return .failed("A delete after other steps could act on whatever those steps select, so I didn't run the batch. Run \(that) in its own call.")
+            return .failed("I don't run a delete inside a batch: earlier steps or waits could change what it deletes. Run \(that) in its own call.")
         }
         let resolved = deletedItem(tool, args, pid: pid, pressed: pressed)
+        let target: DestructiveTarget.Target
+        var open = false
         switch resolved {
         case .unknown:
-            return .failed("I can't tell which item \(that) would delete, so I didn't press it. Select the one he means, or ask him which, then try again.")
+            return .failed("I can't tell which single item \(that) would delete, so I didn't press it. Ask him which item he means, then open or select just that one.")
         case .many(let items):
             let shown = items.prefix(3).map { "\u{201C}\($0)\u{201D}" }.joined(separator: ", ") + (items.count > 3 ? ", …" : "")
-            return .failed("\(that.prefix(1).uppercased() + that.dropFirst()) would delete \(items.count) items (\(shown)), so I didn't press it. Select just the one he means, or ask him which.")
-        case .one(let item), .open(let item):
-            var open = false
-            if case .open = resolved { open = true }
-            let question = DestructiveTarget.question(control: control, item: item, open: open, named: DestructiveTarget.named(item, in: consent.said(run?.id)))
-            return confirm(question, step: Self.pressStep(tool, args, pid: pid, label: control) + "|\(open ? "open" : "item")|" + item, approval: approval, tier: .tap)
+            return .failed("\(that.prefix(1).uppercased() + that.dropFirst()) would delete \(items.count) items (\(shown)), so I didn't press it. Ask him which one he means.")
+        case .one(let found): target = found
+        case .open(let found):
+            target = found
+            open = true
         }
+        let said = consent.said(run?.id)
+        if !DestructiveTarget.pointsOnly(said), !DestructiveTarget.named(target.name, in: said) {
+            return .failed("\(that.prefix(1).uppercased() + that.dropFirst()) would delete \u{201C}\(target.name)\u{201D}, which isn't the item he named, so I didn't press it. Find the one he named first.")
+        }
+        return confirm(DestructiveTarget.question(control: control, item: target.name, open: open),
+                       step: [Self.pressStep(tool, args, pid: pid, label: control), open ? "open" : "item", target.name, target.id].joined(separator: "|"),
+                       approval: approval, tier: .tap)
     }
 
-    /// The item a delete acts on: for a drag, what it picks up; for a press, its row or the focused list's selection.
+    /// The item a delete acts on: what a drag picks up, a press's row, its list's selection, or the object its window has open.
     private func deletedItem(_ tool: String, _ args: [String: JSONValue], pid: Int32?, pressed: AXUIElement?) -> DestructiveTarget.Item {
         guard let pid else { return .unknown }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
         var point = pressed
-        if point == nil, let token = args["element_token"]?.string, let field = fields[token], Int32(exactly: field.pid) == pid {
+        if point == nil, let token = tool == "drag" ? dragToken(args, pid: pid) : args["element_token"]?.string, let field = fields[token],
+           Int32(exactly: field.pid) == pid {
             var element: AXUIElement?
             if AXUIElementCopyElementAtPosition(app, Float(field.rect.midX), Float(field.rect.midY), &element) == .success { point = element }
         }
@@ -461,51 +470,49 @@ final class NodeTools {
         let name = { (element: AXUIElement) -> String? in
             (Self.attribute(element, kAXRoleAttribute) == "AXTextField" ? Self.attribute(element, kAXValueAttribute) : nil) ?? Self.label(of: element)
         }
-        let read = { (pressed: AXUIElement?, focused: AXUIElement?) in
-            DestructiveTarget.item(pressed: pressed, byPoint: tool != "invoke_menu" && CuaPolicy.pressTools.union(["right_click", "drag"]).contains(tool),
-                                   focused: focused, opened: tool == "drag" ? nil : Self.openedItem(pid: pid, near: pressed ?? focused), parent: { Self.parent(of: $0) }, children: { Self.children(of: $0) },
-                                   role: { Self.attribute($0, kAXRoleAttribute) }, label: name, selected: selected)
+        let place = { (element: AXUIElement) -> String in
+            var index: CFTypeRef?
+            let at = AXUIElementCopyAttributeValue(element, kAXIndexAttribute as CFString, &index) == .success ? (index as? Int).map(String.init) ?? "" : ""
+            let frame = Panes.frame(of: element).map { "\(Int($0.minX)),\(Int($0.minY)),\(Int($0.width))x\(Int($0.height))" } ?? ""
+            return "row \(at)@\(frame)"
         }
-        if tool == "drag" {
-            guard let pressed else { return dragged(args, pid: pid).map(DestructiveTarget.Item.one) ?? .unknown }
-            let row = read(pressed, nil)
-            guard row == .unknown else { return row }
-            return Self.label(of: pressed).map(DestructiveTarget.Item.one) ?? .unknown
+        let page = { (area: AXUIElement) -> DestructiveTarget.Target? in
+            guard let url = Self.url(of: area), DestructiveTarget.singleObject(url) else { return nil }
+            return DestructiveTarget.Target(name: Self.attribute(area, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : $0 } ?? url.absoluteString, id: url.absoluteString)
         }
-        return read(point, focused(in: pid))
+        let focus = tool == "drag" ? nil : focused(in: pid)
+        return DestructiveTarget.item(pressed: point, byPoint: tool != "invoke_menu" && CuaPolicy.pressTools.union(["right_click", "drag"]).contains(tool),
+                                      drag: tool == "drag", focused: focus, opened: tool == "drag" ? nil : Self.openedDocument(pid: pid, near: point ?? focus),
+                                      parent: { Self.parent(of: $0) }, children: { Self.children(of: $0) }, role: { Self.attribute($0, kAXRoleAttribute) },
+                                      label: name, selected: selected, id: place, page: page)
     }
 
-    /// The document the window around `element` (else the app's focused window) has open: its file's name, else its
-    /// title unless that is just the app's name. Finder's windows are folders, so they name none.
-    private static func openedItem(pid: Int32, near element: AXUIElement?) -> String? {
-        guard let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier != "com.apple.finder" else { return nil }
+    /// The document file the window around `element` (else the app's focused window) has open, by its AXDocument.
+    private static func openedDocument(pid: Int32, near element: AXUIElement?) -> DestructiveTarget.Target? {
         var value: CFTypeRef?
-        let window: AXUIElement?
+        var window: AXUIElement?
         if let element, AXUIElementCopyAttributeValue(element, kAXWindowAttribute as CFString, &value) == .success, let found = value,
            CFGetTypeID(found) == AXUIElementGetTypeID() {
             window = (found as! AXUIElement)
         } else {
             let root = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(root, 0.25)
-            window = AXUIElementCopyAttributeValue(root, kAXFocusedWindowAttribute as CFString, &value) == .success && value.map { CFGetTypeID($0) == AXUIElementGetTypeID() } == true
-                ? (value as! AXUIElement) : nil
+            if AXUIElementCopyAttributeValue(root, kAXFocusedWindowAttribute as CFString, &value) == .success, let found = value,
+               CFGetTypeID(found) == AXUIElementGetTypeID() { window = (found as! AXUIElement) }
         }
-        guard let window else { return nil }
-        if let document = attribute(window, kAXDocumentAttribute), let url = URL(string: document), url.isFileURL, !url.lastPathComponent.isEmpty {
-            return url.lastPathComponent
-        }
-        guard let title = attribute(window, kAXTitleAttribute), title.caseInsensitiveCompare(app.localizedName ?? "") != .orderedSame else { return nil }
-        return title
+        guard let window, let document = attribute(window, kAXDocumentAttribute), let url = URL(string: document), url.isFileURL,
+              !url.lastPathComponent.isEmpty else { return nil }
+        return DestructiveTarget.Target(name: url.lastPathComponent, id: url.path)
     }
 
-    /// What a pixel drag picks up, from this run's newest read of its window: the smallest labelled element under its start.
-    private func dragged(_ args: [String: JSONValue], pid: Int32) -> String? {
+    /// The element token a pixel drag starts on, from this run's newest read of its window: the smallest one under its start.
+    private func dragToken(_ args: [String: JSONValue], pid: Int32) -> String? {
         guard let window = args["window_id"]?.integer, let read = latestRead[window],
               let x = args["from_x"]?.double, let y = args["from_y"]?.double else { return nil }
         return pixels.filter { token, rect in
             token.split(separator: ":").first.map(String.init) == read && fields[token].map { Int32(exactly: $0.pid) == pid && $0.window == window } == true
-                && labels[token] != nil && rect.contains(CGPoint(x: x, y: y))
-        }.min { ($0.value.width * $0.value.height, $0.key) < ($1.value.width * $1.value.height, $1.key) }.flatMap { labels[$0.key] }
+                && rect.contains(CGPoint(x: x, y: y))
+        }.min { ($0.value.width * $0.value.height, $0.key) < ($1.value.width * $1.value.height, $1.key) }?.key
     }
 
     func canContinueAfterSpeechSettles() async -> Bool {
@@ -1806,9 +1813,8 @@ final class NodeTools {
                 if Self.focusTools.contains(name), sends, acted, stepArgs["element_token"] == nil {
                     return .failed("An earlier step may move focus, so I can't check where this lands. Give it the field's element_token, or run it in its own call.")
                 }
-                let batched = acted
                 acted = true
-                guard let stop = await check(name, stepArgs, label: label, pid: pid, approval: approval, batched: batched) else { continue }
+                guard let stop = await check(name, stepArgs, label: label, pid: pid, approval: approval, batched: true) else { continue }
                 guard stop.consent != nil else { return stop }
                 questions.append(stop)
             }
