@@ -1,7 +1,7 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
 import { toast } from "sonner"
-import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState } from "./types"
+import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 export const DRAFT_BATCH = 10
@@ -30,6 +30,8 @@ export interface RemyState {
   weather: Weather | null
   link: { name?: string; error?: ConnectError; url?: string; at: number } | null
   connection: Connection
+  /** When the Mac next tries Remy's servers, while it can't reach them. */
+  retryAt: number | null
   voice: { state: VoiceState; level: number; partial: string }
   turns: Turn[]
   moreHistory: boolean
@@ -46,6 +48,8 @@ export interface RemyState {
   catchups: Record<string, Catchup>
   /** What each opened errand task's lookup found, by task id. */
   errands: Record<string, Errand>
+  /** Leave-by for today's next events with a place, by event id. */
+  travel: Record<string, Travel>
   suggestionsUsed: number
   proactive: ProactiveSettings | null
   quick: QuickAction[]
@@ -85,6 +89,7 @@ const initial: RemyState = {
   weather: null,
   link: null,
   connection: "connecting",
+  retryAt: null,
   voice: { state: "standby", level: 0, partial: "" },
   turns: [],
   moreHistory: false,
@@ -100,6 +105,7 @@ const initial: RemyState = {
   suggestionsUsed: 0,
   catchups: {},
   errands: {},
+  travel: {},
   proactive: null,
   quick: [],
   paused: false,
@@ -127,6 +133,8 @@ const list = <T,>(next: T[] | undefined, kept: T[]) => (Array.isArray(next) ? ne
 const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
 
 const CONNECT_MS = 5_000
+/** Requests that may change something in an app, where asking again after a timeout could do it twice. */
+const SENT_WRITES = new Set<string>(["feed.send", "feed.act", "confirm.answer", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"])
 /** How long an action waits for its answer before it says so. */
 const ANSWER_MS = 15_000
 const SEND_UNCONFIRMED = "Sending wasn't confirmed. Check the app before sending again."
@@ -144,6 +152,8 @@ export class RemyClient {
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
+  /** The place and start each travel.get asked about, so an answer is only used while the event still matches. */
+  private travelAsked = new Map<string, { place: string; start: number }>()
   private feedDetailPreviews = new Map<string, FeedItem>()
   private writes = new Map<string, (message?: Inbound) => void>()
   private sending = new Set<string>()
@@ -270,7 +280,7 @@ export class RemyClient {
         if (timedOutSend) for (const { item } of message.replies) if (!this.sentReplies.has(item)) this.unsureReplies.add(item)
         const error = response?.type === "error" ? response.error : !response ? timedOutSend
           ? SEND_UNCONFIRMED
-          : "Remy didn't confirm the change. Try again in a moment." : undefined
+          : "Remy's servers didn't confirm the change in time. Check it went through before trying again." : undefined
         this.set({
           writing: { ...this.state.writing, [target]: false },
           ...(timedOutSend ? { feed: this.feedWithReceipts(this.state.feed) } : {}),
@@ -350,9 +360,11 @@ export class RemyClient {
           this.billingPending.delete(id)
           this.feedDetailPreviews.delete(id)
           if (!this.pending.delete(id)) return
+          this.release(target)
           if (target === "open") return
           if (target.startsWith("task-complete-")) return void toast.error("Couldn't confirm the task change.")
-          this.fail(target, "Remy didn't answer. Try again in a moment.")
+          const next = SENT_WRITES.has(message.type) ? "Check whether it went through before trying again." : "Try again in a minute."
+          this.fail(target, this.state.connection === "offline" ? "Can't reach Remy's servers. It retries on its own; try again once it's back." : `Remy's servers didn't answer in time. ${next}`)
         }, ANSWER_MS)
       }
     }
@@ -410,6 +422,36 @@ export class RemyClient {
     const id = "memory-search-" + nextId()
     this.search = { id, query: q }
     this.send({ type: "memory.list", id, query: q }, "memory-search")
+  }
+
+  /** Sends an action at most once until it's answered, marking its target as writing meanwhile. */
+  private once(message: Write, target: string) {
+    if (this.state.writing[target]) return
+    this.set({ writing: { ...this.state.writing, [target]: true } })
+    this.send(message, target)
+  }
+
+  private release(target: string | undefined) {
+    if (target && this.state.writing[target]) this.set({ writing: { ...this.state.writing, [target]: false } })
+  }
+
+  /** A yes card's answer goes out once; the card is the message id, so the brain's confirm.cleared answers it. */
+  answerConfirm(confirm: string, yes: boolean) {
+    this.once({ type: "confirm.answer", id: confirm, yes }, `confirm-${confirm}`)
+  }
+
+  /** Resolves with the Mac's ok, or nothing when the stop failed or one is already in flight. */
+  stopRun(run?: string) {
+    return this.write(run ? { type: "stop", run } : { type: "stop" }, run ? `run-${run}` : "stop-all", "ok")
+  }
+
+  /** Resolves with the ok once the undo is confirmed; a refusal lands on the row as its error. */
+  undo(activity: string) {
+    return this.write({ type: "undo", activity }, `undo-${activity}`, "ok")
+  }
+
+  actOnSuggestion(suggestion: string, action: "accept" | "dismiss" | "snooze" | "never", extra: { until?: number; draft?: string } = {}) {
+    this.once({ type: "suggestion.act", suggestion, action, ...extra }, `suggestion-${suggestion}`)
   }
 
   completeTask(task: string, done: boolean) {
@@ -471,6 +513,13 @@ export class RemyClient {
   }
 
   /** Asks the brain for this month's plan usage, when it says it can answer. */
+  /** Asks the Mac how long the drive to the event's place takes; it answers with a travel frame. */
+  loadTravel(event: CalEvent) {
+    if (!event.place) return
+    const id = this.send({ type: "travel.get", event: event.id, place: event.place, start: event.start })
+    this.travelAsked.set(id, { place: event.place, start: event.start })
+  }
+
   loadUsage() {
     if (this.state.features.includes("usage.get")) this.send({ type: "usage.get" })
   }
@@ -484,7 +533,10 @@ export class RemyClient {
   }
 
   private receive(message: Inbound) {
+    const id = "id" in message ? message.id : undefined
+    const target = id ? this.pending.get(id) : undefined
     this.apply(message)
+    if (id && !this.pending.has(id)) this.release(target)
     if ("id" in message && message.id) this.writes.get(message.id)?.(message)
   }
 
@@ -496,7 +548,7 @@ export class RemyClient {
         this.awaitingHello = false
         if (message.state === "online") {
           clearTimeout(this.connectionTimer)
-          if (s.connection !== "online") this.set({ connection: "online" })
+          if (s.connection !== "online" || s.retryAt !== null) this.set({ connection: "online", retryAt: null })
           if (hello || s.connection !== "online") {
             this.loadHistory()
             this.loadMemory()
@@ -514,14 +566,14 @@ export class RemyClient {
         const errors = { ...s.errors }
         for (const id of this.billingPending.keys()) {
           const target = this.pending.get(id)
-          if (target) errors[target] = "Remy lost its connection. Try again when it reconnects."
+          if (target) errors[target] = "Lost the connection to Remy's servers. Try again when it reconnects."
           this.pending.delete(id)
         }
         this.billingPending.clear()
         this.cancelReads("load-history", "load-earlier", "load-memory", "load-apps", "load-feed", "load-tasks", "load-calendar")
         this.historyUpdates = undefined
         const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" ? "offline" : "connecting"
-        this.set({ connection, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
+        this.set({ connection, retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
         if (hello) {
           this.refreshTasks()
           this.refreshCalendar()
@@ -570,6 +622,7 @@ export class RemyClient {
         return this.set({ confirms: [...s.confirms.filter((c) => c.id !== confirm.id), confirm] })
       }
       case "confirm.cleared":
+        this.pending.delete(message.id)
         return this.set({ confirms: s.confirms.filter((c) => c.id !== message.id) })
       case "run": {
         const { type: _type, ...source } = message
@@ -640,6 +693,12 @@ export class RemyClient {
         if (message.id) this.pending.delete(message.id)
         const { type: _type, id: _id, suggestion, ...found } = message
         return this.set({ catchups: { ...s.catchups, [suggestion]: found } })
+      }
+      case "travel": {
+        const { type: _type, id, event, ...found } = message
+        const asked = id ? this.travelAsked.get(id) : undefined
+        if (id) this.travelAsked.delete(id)
+        return this.set({ travel: { ...s.travel, [event]: { ...found, ...asked, at: clock() } } })
       }
       case "errand": {
         if (message.id) this.pending.delete(message.id)
@@ -788,7 +847,7 @@ export class RemyClient {
           const { [target.slice("task-help-".length)]: _stale, ...errands } = this.state.errands
           this.set({ errands })
         }
-        return this.fail(target, message.error || "That didn't work. Try again in a moment.")
+        return this.fail(target, message.error || "Remy's servers didn't say why that failed. Try again in a minute.")
       }
     }
   }

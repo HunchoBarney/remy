@@ -4,7 +4,9 @@ import AppKit
 final class FocusedTypingClipboard {
     private static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
     private static let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
-    private static let ordinary: Set<NSPasteboard.PasteboardType> = [.string, .html, .rtf]
+    private static let limit = 32 * 1024 * 1024
+    private static let text: Set<NSPasteboard.PasteboardType> = [.string, .html, .rtf, .rtfd, .init("com.apple.webarchive")]
+    private static let media: Set<NSPasteboard.PasteboardType> = [.png, .tiff, .pdf, .URL, .fileURL, .init("public.jpeg"), .init("public.url-name")]
     private let board: NSPasteboard
     private let change: Int
     private var saved: [[NSPasteboard.PasteboardType: NSMutableData]]
@@ -18,14 +20,18 @@ final class FocusedTypingClipboard {
         change = board.changeCount
         saved = []
         guard let items = board.pasteboardItems else { return nil }
+        var total = 0
         for item in items {
-            guard Set(item.types).isSubset(of: Self.ordinary), let text = item.string(forType: .string),
-                  Self.ordinaryText(text) else { wipe(); return nil }
+            let types = Set(item.types)
+            let understood = types.allSatisfy { Self.text.contains($0) || Self.media.contains($0) || $0.rawValue.hasPrefix("org.chromium.") }
+            let safeText = types.isDisjoint(with: Self.text) || item.string(forType: .string).map(Self.ordinaryText) == true
+            guard understood, safeText else { wipe(); return nil }
             var data: [NSPasteboard.PasteboardType: NSMutableData] = [:]
             for type in item.types {
-                guard let value = item.data(forType: type), value.count <= 64 * 1024 else {
+                guard let value = item.data(forType: type), total + value.count <= Self.limit else {
                     saved.append(data); wipe(); return nil
                 }
+                total += value.count
                 data[type] = NSMutableData(data: value)
             }
             saved.append(data)

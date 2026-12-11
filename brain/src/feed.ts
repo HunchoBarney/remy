@@ -1,7 +1,8 @@
 import { ComposioError } from "./apps.ts";
 import type { Sql } from "./memory.ts";
 import { type Extract, Promises, SAID } from "./promises.ts";
-import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailHomeNoise, gmailLabels, mailHint, marketingAddress } from "./gmail-metadata.ts";
+import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailLabels, mailHint, marketingAddress } from "./gmail-metadata.ts";
+import { gmailMailKind } from "./mail-kind.ts";
 import { MAIL_HISTORY_DAYS, scanHomeMail } from "./mail-scan.ts";
 import { humanMailSender, type IncomingMail, type MailProvider, type MailSource, mailThreadCloser, ownMail } from "./mail-source.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
@@ -189,9 +190,10 @@ const labelled = (message: Record<string, any>, label: string) => Array.isArray(
 const gmailMachine = (from: FeedItem["from"], promotions = false) => automated(from) || marketingAddress(from?.handle ?? "", promotions);
 const gmailId = (value: unknown): value is string => typeof value === "string" && /^[\w-]{1,128}$/.test(value);
 
-async function gmailReplies(run: Execute, now: number, cache: (key: string, find: () => Promise<string>) => Promise<string>, inbox: unknown, recent: Record<string, any>[]) {
+/** The addresses he has written to in `messages`, leaving out machines. */
+function correspondents(messages: Record<string, any>[]): Set<string> {
   const known = new Set<string>();
-  for (const message of recent) {
+  for (const message of messages) {
     if (!labelled(message, "SENT")) continue;
     const addressed = Array.isArray(message.to) ? message.to : [message.to];
     for (const value of addressed) {
@@ -201,6 +203,11 @@ async function gmailReplies(run: Execute, now: number, cache: (key: string, find
       }
     }
   }
+  return known;
+}
+
+async function gmailReplies(run: Execute, now: number, cache: (key: string, find: () => Promise<string>) => Promise<string>, inbox: unknown, recent: Record<string, any>[]) {
+  const known = correspondents(recent);
   const contacts = [...known].slice(0, GMAIL_REPLY_MAX);
   let incomplete = false;
   const promoted = contacts.length ? await run("GMAIL_FETCH_EMAILS", {
@@ -220,7 +227,7 @@ async function gmailReplies(run: Execute, now: number, cache: (key: string, find
     const kinds = clutterCategories(labels);
     if (!message.messageId || !message.threadId || labels.has("SPAM") || labels.has("SENT")
       || gmailMachine(from, kinds.includes("promotions")) || kinds.some((kind) => kind !== "promotions" || !known.has(from.id))
-      || bulkHeaders(gmailHeaders(message))) continue;
+      || bulkHeaders(gmailHeaders(message)) || !gmailMailKind(message, from, known.has(from.id)).home) continue;
     candidates.set(String(message.messageId), { message, from });
   }
   const newest = [...candidates].sort(([, a], [, b]) => time(b.message.messageTimestamp, now) - time(a.message.messageTimestamp, now)).slice(0, GMAIL_REPLY_MAX);
@@ -240,7 +247,7 @@ async function gmailReplies(run: Execute, now: number, cache: (key: string, find
     });
     if (status !== "clear") return undefined;
     return {
-      id: `gmail:${id}`, app: "gmail", kind: "reply", from,
+      id: `gmail:${id}`, app: "gmail", kind: "reply", from, ...(gmailMailKind(message, from, known.has(from.id ?? "")).person ? {} : { reply_expected: false }),
       title: line(message.subject, 200) ?? "(no subject)", snippet: line(message.preview?.body ?? message.messageText),
       at: time(message.messageTimestamp, now), url: `https://mail.google.com/mail/u/0/#inbox/${message.threadId}`,
       ref: { message: id, thread: String(message.threadId) },
@@ -262,6 +269,7 @@ function incomingMail(unread: Record<string, any>[], recent: Record<string, any>
   const canReply = new Set(verified.map((item) => item.id));
   const threads = new Map<string, IncomingMail>();
   const messages = scan ? recent : [...unread, ...recent.filter((item) => Array.isArray(item.labelIds) && !labelled(item, "UNREAD"))];
+  const known = correspondents(recent);
   for (const message of messages) {
     if (!gmailId(message.messageId) || !gmailId(message.threadId) || (scan && !Array.isArray(message.labelIds))) continue;
     const labels = gmailLabels(message);
@@ -271,12 +279,14 @@ function incomingMail(unread: Record<string, any>[], recent: Record<string, any>
     if (!at || at > now || (!scan && at < now - GMAIL_HEADER_AGE) || at <= (latestSent.get(message.threadId) ?? 0)
       || at <= (threads.get(message.threadId)?.at ?? 0)) continue;
     const author = mailbox(message.sender);
-    if (!author || gmailHomeNoise(message, author.handle)) continue;
+    if (!author) continue;
     const from = { ...author, id: author.handle.toLowerCase() };
+    const verdict = gmailMailKind(message, from, known.has(from.id));
+    if (!verdict.home) continue;
     const id = `gmail:${message.messageId}`;
     threads.set(message.threadId, {
-      id, thread: message.threadId, from, at, labels: [...labels], canReply: scan
-        ? (at > scan.cutoff || scan.olderRepliesVerified) && !gmailMachine(from) && !bulkHeaders(gmailHeaders(message)) : canReply.has(id),
+      id, thread: message.threadId, from, at, labels: [...labels], kind: verdict.kind, canReply: verdict.person && (scan
+        ? (at > scan.cutoff || scan.olderRepliesVerified) && !gmailMachine(from) && !bulkHeaders(gmailHeaders(message)) : canReply.has(id)),
       subject: line(message.subject, 200) ?? "(no subject)", text: line(own(message.messageText || message.preview?.body), 900) ?? "",
     });
   }

@@ -53,7 +53,6 @@ export function StatusMark() {
 }
 
 export function StatusLine({ onApps }: { onApps: () => void }) {
-  const client = useClient()
   const { voice, paused, apps } = useRemyState()
   const state = useCharacterState()
   const connected = apps
@@ -74,7 +73,7 @@ export function StatusLine({ onApps }: { onApps: () => void }) {
           <PopoverTrigger asChild>
             <button className="mt-1.5 flex w-full items-center gap-1.5 rounded-lg px-1 py-1 text-left text-[11px] text-muted-foreground outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60">
               <StatusDot color={broken.length ? "yellow" : "green"} />
-              <span className="min-w-0 flex-1 truncate">{broken.length ? `${broken[0].name} needs you` : `${connected.length} ${connected.length === 1 ? "app" : "apps"} healthy`}</span>
+              <span className="min-w-0 flex-1 truncate">{broken.length ? `${broken[0].name} stopped working` : `${connected.length} ${connected.length === 1 ? "app" : "apps"} healthy`}</span>
             </button>
           </PopoverTrigger>
           <PopoverContent side="top" align="start" className="w-60 p-1.5">
@@ -85,9 +84,7 @@ export function StatusLine({ onApps }: { onApps: () => void }) {
                   <AppLogo src={a.logo} name={a.name} className="size-4 rounded" />
                   <span className="min-w-0 flex-1 truncate text-[12.5px]">{a.name}</span>
                   <StatusDot color={a.status === "connected" ? "green" : "yellow"} />
-                  {a.status === "connected"
-                    ? <span className="text-[11px] text-muted-foreground">OK</span>
-                    : <Button size="xs" variant="pill" className="h-6 rounded-full px-2.5" onClick={() => client.send({ type: "apps.connect", slug: a.slug }, `connect-${a.slug}`)}>Reconnect</Button>}
+                  <span className="text-[11px] text-muted-foreground">{a.status === "connected" ? "OK" : a.status === "error" ? "Failed" : "Signed out"}</span>
                 </li>
               ))}
             </ul>

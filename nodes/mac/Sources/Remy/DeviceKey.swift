@@ -10,7 +10,7 @@ import Security
 enum DeviceKey {
     static let keyHeader = "X-Remy-Device-Key"
     static let proofHeader = "X-Remy-Device-Proof"
-    private static let account = Services.isEvalBundle ? "eval-device-key" : "device-key"
+    private static let account = Services.isEvalBundle ? (Services.requiresReceipts ? "pair-device-key" + Services.pairAccountSuffix : "eval-device-key") : "device-key"
     private static var cached: SecureEnclave.P256.Signing.PrivateKey?
 
     struct Unavailable: Error {}
@@ -82,7 +82,7 @@ enum DeviceKey {
         var request = URLRequest(url: Services.brain.appending(path: "v1/device/challenge"), timeoutInterval: 6)
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Services.session.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200,
               let nonce = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["nonce"] as? String,
               !nonce.isEmpty, nonce.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { throw Unavailable() }

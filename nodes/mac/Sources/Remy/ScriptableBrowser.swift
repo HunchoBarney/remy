@@ -19,20 +19,46 @@ enum ScriptableBrowser {
     /// front window's own tab when it is on the same site; otherwise a new
     /// tab in the front window. Nil when it has no window or Remy may not
     /// script it, and the caller opens the URL the ordinary way.
+    /// Once a select ran, the result is never nil, so the caller never opens the URL a second time: a tab or window
+    /// that doesn't read back as asked is reported as unconfirmed (KAR-435).
     static func show(_ url: URL, in app: NSRunningApplication, front: Bool) async -> NodeResult? {
         guard let bundle = app.bundleIdentifier, bundles.contains(bundle),
               let tabs = await tabs(of: bundle), let window = tabs.first?.window else { return nil }
         let name = app.localizedName ?? "the browser"
+        let active = { (window: Int) in tabs.first { $0.window == window && $0.active }.flatMap { URL(string: $0.url) } }
         if let open = tabs.first(where: { samePage(URL(string: $0.url), url) }) {
             guard await select(bundle, window: open.window, tab: open.index, adding: nil, front: front) else { return nil }
+            if let doubt = await unconfirmed(url, in: app, bundle: bundle, window: open.window, before: nil, front: front) { return doubt }
             return NodeResult(text: "Switched to the \(url.host() ?? "page") tab already open in \(name)\(await place(front)).")
         }
         if front, let current = tabs.first(where: { $0.window == window && $0.active }), sameSite(URL(string: current.url), url) {
             guard await select(bundle, window: window, tab: current.index, adding: url.absoluteString, front: true) else { return nil }
+            if let doubt = await unconfirmed(url, in: app, bundle: bundle, window: window, before: URL(string: current.url), front: true) { return doubt }
             return NodeResult(text: "Opened \(url.absoluteString) in the \(url.host() ?? "same site") tab he was already on in \(name)\(await place(true)).")
         }
         guard await select(bundle, window: window, tab: nil, adding: url.absoluteString, front: front) else { return nil }
+        if let doubt = await unconfirmed(url, in: app, bundle: bundle, window: window, before: active(window), front: front) { return doubt }
         return NodeResult(text: "Opened \(url.absoluteString) in a new tab in \(name)'s window\(await place(front)).")
+    }
+
+    /// Reads the window's tabs again: nil once its active tab shows the asked page (and the browser is in front when
+    /// it should be), else what it couldn't confirm, as an unsure result.
+    @MainActor
+    private static func unconfirmed(_ url: URL, in app: NSRunningApplication, bundle: String, window: Int, before: URL?, front: Bool) async -> NodeResult? {
+        let name = app.localizedName ?? "the browser"
+        var shown: URL?
+        let deadline = ContinuousClock.now + .seconds(2)
+        repeat {
+            shown = await tabs(of: bundle)?.first { $0.window == window && $0.active }.flatMap { URL(string: $0.url) }
+            if DoneCheck.pageArrived(before: before, after: shown, asked: url),
+               !front || DoneCheck.front?.pid == app.processIdentifier { return nil }
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { break }
+        } while ContinuousClock.now < deadline
+        if front, let other = DoneCheck.front, other.pid != app.processIdentifier {
+            return .unsure("I asked \(name) to show \(url.absoluteString), but \(other.name) is still in front, so I can't confirm it's showing.")
+        }
+        let seen = shown.map { "its tab shows \($0.host() ?? $0.absoluteString)" } ?? "I couldn't read its tabs"
+        return .unsure("I asked \(name) to show \(url.absoluteString), but \(seen), so I can't confirm the page opened.")
     }
 
     /// Brings the browser's front window forward on the tab it shows, with

@@ -54,7 +54,8 @@ function People({ s }: { s: Suggestion }) {
 
 const accept = (client: ReturnType<typeof useClient>, s: Suggestion) => {
   if (s.draft) return openDetail({ kind: "suggestion", id: s.id })
-  client.send({ type: "suggestion.act", suggestion: s.id, action: "accept" }, `suggestion-${s.id}`)
+  if (client.state.writing[`suggestion-${s.id}`]) return
+  client.actOnSuggestion(s.id, "accept")
   toast(s.offer!.label)
 }
 
@@ -93,10 +94,10 @@ function Feedback({ s }: { s: Suggestion }) {
   }
   const buttons = [
     ...(features.includes("suggestion.feedback") ? [{ label: "Less like this", Icon: ThumbsDown, run: less }] : []),
-    { label: "Dismiss", Icon: X, run: () => client.send({ type: "suggestion.act", suggestion: s.id, action: "dismiss" }, `suggestion-${s.id}`) },
+    { label: "Dismiss", Icon: X, run: () => client.actOnSuggestion(s.id, "dismiss") },
   ]
   return (
-    <RowActions className="absolute top-1.5 right-1.5 gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+    <RowActions className="absolute top-1.5 right-1.5 gap-0.5 rounded-full bg-card opacity-0 shadow-[0_0_0_4px_var(--card)] transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
       {buttons.map(({ label, Icon, run }) => (
         <Tooltip key={label}>
           <TooltipTrigger asChild><Button size="icon-xs" variant="ghost" aria-label={label} className="rounded-full text-muted-foreground" onClick={run}><Icon /></Button></TooltipTrigger>
