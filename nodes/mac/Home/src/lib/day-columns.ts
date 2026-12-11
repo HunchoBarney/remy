@@ -24,8 +24,14 @@ export function dayColumns(timed: CalEvent[], max = MAX_COLUMNS): DayBlock[] {
       continue
     }
     for (const { e, lane } of placed) if (lane < max - 1) blocks.push({ kind: "event", e, column: lane, columns: max })
-    const rest = placed.filter(({ lane }) => lane >= max - 1).map(({ e }) => e)
-    blocks.push({ kind: "more", id: `more-${rest[0].id}`, events: rest, start: Math.min(...rest.map((e) => e.start)), end: Math.max(...rest.map((e) => e.end)), column: max - 1, columns: max })
+    const rest = placed.filter(({ lane }) => lane >= max - 1).map(({ e }) => e).sort((a, b) => a.start - b.start)
+    for (let j = 0; j < rest.length;) {
+      const run = [rest[j]]
+      let runEnd = rest[j].end
+      for (j++; j < rest.length && rest[j].start < runEnd; j++) { run.push(rest[j]); runEnd = Math.max(runEnd, rest[j].end) }
+      if (run.length === 1) blocks.push({ kind: "event", e: run[0], column: max - 1, columns: max })
+      else blocks.push({ kind: "more", id: `more-${run[0].id}`, events: run, start: run[0].start, end: runEnd, column: max - 1, columns: max })
+    }
   }
   return blocks
 }

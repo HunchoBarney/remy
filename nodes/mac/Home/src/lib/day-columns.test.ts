@@ -20,6 +20,16 @@ describe("dayColumns (KAR-502, Columns)", () => {
     expect(more?.kind === "more" && more.events.map((e) => e.id)).toEqual(["c", "d", "e"])
   })
 
+  it("folds only the meetings that crowd each moment, not the whole span of a long block", () => {
+    const day = [ev("conf", at(9), at(17)), ...["a", "b", "c"].map((id) => ev(id, at(9), at(10))), ev("x", at(15), at(16)), ev("y", at(15), at(16))]
+    const blocks = dayColumns(day)
+    const more = blocks.filter((b) => b.kind === "more")
+    expect(more).toHaveLength(1)
+    expect(more[0]).toMatchObject({ start: at(9), end: at(10) })
+    expect(more[0].kind === "more" && more[0].events.map((e) => e.id)).toEqual(["b", "c"])
+    expect(blocks.filter((b) => b.kind === "event").map((b) => b.kind === "event" && [b.e.id, b.column])).toEqual([["conf", 0], ["a", 1], ["x", 1], ["y", 2]])
+  })
+
   it("leaves meetings that don't overlap full width", () => {
     expect(dayColumns([ev("a", at(9), at(10)), ev("b", at(10), at(11))]).map((b) => b.kind === "event" && b.columns)).toEqual([1, 1])
   })
