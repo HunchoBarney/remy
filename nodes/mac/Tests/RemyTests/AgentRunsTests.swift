@@ -3,6 +3,12 @@ import Testing
 @testable import Remy
 
 @MainActor
+private final class Box<Value> {
+    var value: Value
+    init(_ value: Value) { self.value = value }
+}
+
+@MainActor
 struct AgentRunsTests {
     /// cua-driver's session palette, as cursor-overlay/src/theme.rs lists it.
     private let palette = ["#B284FF", "#F784AA", "#60DAAE", "#F4B242", "#4CCCE0", "#DD71EC", "#E85262", "#B8DC36", "#507EEC"]
@@ -143,6 +149,93 @@ struct AgentRunsTests {
         link.stopRun(id)
         let stopped = await waiting.value
         #expect(!stopped.ok)
+        await link.ending?.value
+    }
+
+    @Test func aSecondAgentsStepWaitsItsTurnInsteadOfFailing() async {
+        let turns = InputTurns()
+        #expect(await turns.take(live: { true }))
+        let order = Box<[String]>([])
+        let second = Task { @MainActor in
+            let got = await turns.take(live: { true })
+            order.value.append("second")
+            return got
+        }
+        while turns.waiting < 1 { await Task.yield() }
+        let third = Task { @MainActor in
+            let got = await turns.take(live: { true })
+            order.value.append("third")
+            return got
+        }
+        while turns.waiting < 2 { await Task.yield() }
+        order.value.append("first")
+        turns.end()
+        #expect(await second.value)
+        turns.end()
+        #expect(await third.value)
+        turns.end()
+        #expect(order.value == ["first", "second", "third"])
+        #expect(await turns.take(live: { true }))
+        turns.end()
+    }
+
+    @Test func aStoppedAgentLeavesTheQueueAndAStuckTurnGivesUpBeforeTheBrainDoes() async {
+        let turns = InputTurns()
+        #expect(await turns.take(live: { true }))
+        let live = Box(true)
+        let stopped = Task { @MainActor in await turns.take(live: { live.value }) }
+        while turns.waiting < 1 { await Task.yield() }
+        live.value = false
+        #expect(await stopped.value == false)
+        #expect(turns.waiting == 0)
+        let started = ContinuousClock.now
+        #expect(await turns.take(patience: .milliseconds(200), live: { true }) == false)
+        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(InputTurns.patience < .seconds(30))
+        turns.end()
+        #expect(await turns.take(live: { true }))
+        turns.end()
+    }
+
+    @Test func aStoppedRunKeepsItsAppUntilTheStepItWasOnEndsWithoutHoldingUpTheOthers() async {
+        let link = BrainLink(tools: NodeTools())
+        _ = await link.dispatchCall("test", [:], run: "going", slot: 1, label: "Desk") { _, _, _ in NodeResult(text: "ok") }
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let (entries, entered) = AsyncStream<Void>.makeStream()
+        let batch = Task {
+            await link.dispatchCall("run_steps", [:], run: "typing", slot: 0, label: "Notes") { target, _, _ in
+                try? target.claim(61)
+                entered.yield()
+                for await _ in gate { break }
+                return NodeResult(text: "run_steps: 3/3 steps ok")
+            }
+        }
+        var entry = entries.makeAsyncIterator()
+        _ = await entry.next()
+        link.stopRun("typing")
+        #expect(link.runs["typing"] == nil)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(AppLocks.owner(of: 61) == "typing")
+
+        let other = await link.dispatchCall("test", [:], run: "going", slot: 1, label: "Desk") { _, _, _ in NodeResult(text: "not held up") }
+        #expect(other.text == "not held up")
+        let freshRan = Box(false)
+        let fresh = Task {
+            await link.dispatchCall("test", [:], run: "fresh", slot: 0, label: "Notes") { _, _, _ in
+                freshRan.value = true
+                return NodeResult(text: "ok")
+            }
+        }
+        for _ in 0..<50 { await Task.yield() }
+        #expect(!freshRan.value)
+
+        open.yield()
+        _ = await batch.value
+        await link.ending?.value
+        #expect(AppLocks.owner(of: 61) == nil)
+        #expect(await fresh.value.ok)
+        #expect(freshRan.value)
+        link.stopRun()
         await link.ending?.value
     }
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, DEFAULT_LIMITS, freeSlot, isHandoff, runLabel, runLimit, SLOTS } from "../src/runs.ts";
+import { control, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, runLabel, runLimit, SLOTS } from "../src/runs.ts";
 
 const runs = [
   { id: "desk", request: "look for a standing desk on Amazon", label: "Standing desk", started: 1 },
@@ -106,4 +106,12 @@ test("a correction replaces the newest run", () => {
   assert.deepEqual(control("no, not that one, the walnut one", runs), { kind: "redirect", run: "inbox" });
   assert.deepEqual(control("actually make it 9 instead", runs), { kind: "redirect", run: "inbox" });
   assert.equal(control("no", runs), undefined);
+});
+
+test("a stop says which stopped runs were partway through a step, since a started step can't be called back", () => {
+  assert.equal(midStep([], true), "");
+  assert.equal(midStep([{ name: "the grocery list one", place: "in TextEdit" }], true), "It was partway through a step in TextEdit, so that step may still finish.");
+  assert.equal(midStep([{ name: "the grocery list one", place: "in TextEdit" }], false), "The grocery list one was partway through a step in TextEdit, so that step may still finish.");
+  assert.equal(midStep([{ name: "the grocery list one", place: "in TextEdit" }, { name: "the dana one", place: "in Messages" }], false),
+    "The grocery list one and the dana one were partway through steps in TextEdit and in Messages, so those may still finish.");
 });

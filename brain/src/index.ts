@@ -58,7 +58,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
-import { type Control, control, freeSlot, isHandoff, listed, runLabel, runLimit, type Tier } from "./runs.ts";
+import { type Control, control, freeSlot, isHandoff, listed, midStep, runLabel, runLimit, type Tier } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -4458,6 +4458,13 @@ export class Home extends DurableObject<Env> {
           : `${error.replace(/\.$/, "")}, so whether it went through is unknown. Don't run it again; tell the person to check ${where} before asking again.` };
       };
       const timedOut = () => cancel(unanswered(read ? `${tool} took too long` : `${tool} didn't answer within ${CALL_TIMEOUT_MS / 1000} s`));
+      const cutOff = () => {
+        if (read || !going || going.asking) return;
+        const app = tool.startsWith("messages_") ? "Messages" : tool.startsWith("mail_") ? "Mail" : appOf(tool, args, going.turn.openApps)
+          ?? (going.status.state === "acting" ? going.status.app : undefined);
+        going.turn.midStep ??= app ? `in ${app}` : `on the ${label}`;
+      };
+      going?.turn.abort.signal.addEventListener("abort", cutOff, { once: true });
       let confirm: string | undefined;
       let relayStarted = false;
       const clear = (outcome: RemoteOutcome) => {
@@ -4468,6 +4475,7 @@ export class Home extends DurableObject<Env> {
         clear("expired");
         clearTimeout(timer);
         abort?.removeEventListener("abort", stopped);
+        going?.turn.abort.signal.removeEventListener("abort", cutOff);
         if (going) going.asking = false;
         this.calls.delete(call);
         resolve(result);
@@ -4726,7 +4734,9 @@ export class Home extends DurableObject<Env> {
         run.stopped = true;
         run.turn.abort.abort();
       }
-      return this.say(ws, id, text, via, runs.length > 1 && runs.length === this.runs.size ? `Stopped all ${runs.length}.` : `Stopped ${listed(runs.map(named))}.`);
+      const cut = runs.flatMap((run) => run.turn.midStep ? [{ name: named(run), place: run.turn.midStep }] : []);
+      const said = runs.length > 1 && runs.length === this.runs.size ? `Stopped all ${runs.length}.` : `Stopped ${listed(runs.map(named))}.`;
+      return this.say(ws, id, text, via, cut.length ? `${said} ${midStep(cut, runs.length === 1)}` : said);
     }
     const now = Date.now();
     return this.say(ws, id, text, via, runs.map((run) => {
@@ -5347,7 +5357,7 @@ export class Home extends DurableObject<Env> {
         state = "confirm";
       } else if (turn.abort.signal.aborted) {
         stopped = true;
-        reply = "Okay, I stopped.";
+        reply = `Okay, I stopped.${turn.midStep ? ` ${midStep([{ name: "", place: turn.midStep }], true)}` : ""}`;
       } else {
         const status = (error as { status?: unknown } | null | undefined)?.status;
         console.error(JSON.stringify({

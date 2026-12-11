@@ -73,8 +73,12 @@ final class BrainLink {
     private var sessions: Set<String> = []
     /// Runs that ended here, so a late status from one never ends the run that took its slot.
     private var ended: Set<String> = []
-    /// Runs still ending their cua-driver session. Calls wait for it, since a run that carries on another's label and slot has the same session name.
+    /// Runs still ending: each waits for the step it was on, then frees its apps and ends its cua-driver session. A run
+    /// that starts meanwhile waits for them, since it usually carries on an ended run's slot and colour, so two cursors
+    /// of one colour never show at once; runs already going never wait for another run's end.
     private(set) var ending: Task<Void, Never>?
+    /// What each run's calls wait for: the runs that were ending when it started.
+    private var startedAfter: [String: Task<Void, Never>] = [:]
     /// Ended runs that stopped on a question to the person, by request id, until his yes starts the run that answers it.
     private var askers: [String: (tools: NodeTools, at: ContinuousClock.Instant)] = [:]
     /// Requests that never reached a socket, by id: they go out once the next connection has said what it supports,
@@ -653,10 +657,10 @@ final class BrainLink {
         let callSocket = socket
         let target = run.map { runs[$0] ?? start($0, slot: slot, label: label) } ?? tools
         if let acting { onStatus?(.acting(device: acting.device, app: target.targetApp(tool, args) ?? "", step: acting.step)) }
-        await ending?.value
+        await (run.map { startedAfter[$0] } ?? ending)?.value
         guard socket === callSocket, !Task.isCancelled else { return .failed("The brain disconnected.") }
         if let run, runs[run] !== target { return .failed("This request was stopped or ended.") }
-        let result = await execute(target, tool, args)
+        let result = await target.counting { await execute(target, tool, args) }
         if socket === callSocket, !Task.isCancelled,
            let action = HandsFreeTouchWindow.completedTool(tool, computerKind: args["action"]?["type"]?.string,
                                                            systemKind: args["action"]?.string, result: result) {
@@ -673,6 +677,7 @@ final class BrainLink {
         made.showRemyView = tools.showRemyView
         sessions.insert(made.run!.session)
         runs[run] = made
+        startedAfter[run] = ending
         if let asker = made.consent.asker(ofYes: run), let asked = askers.removeValue(forKey: asker) { asked.tools.handOff(to: made) }
         return made
     }
@@ -681,15 +686,17 @@ final class BrainLink {
     private func finish(_ run: String, keepQuestion: Bool = true) {
         ended.insert(run)
         if !keepQuestion { askers[run] = nil }
+        startedAfter[run] = nil
         guard let tools = runs.removeValue(forKey: run) else { return }
         tools.invalidate()
         let now = ContinuousClock.now
         askers = askers.filter { now - $0.value.at < LocalConsent.questionLifetime }
         if keepQuestion, tools.asked { askers[run] = (tools, now) }
         let previous = ending
+        let teardown = Task { await tools.finishRun() }
         ending = Task {
             await previous?.value
-            await tools.finishRun()
+            await teardown.value
         }
     }
 

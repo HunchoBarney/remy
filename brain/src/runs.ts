@@ -155,6 +155,18 @@ export function control(text: string, running: Addressable[], answering = false)
   return undefined;
 }
 
+/**
+ * What a stop says about steps its runs had already started, which can't be called back: a step on the device goes on,
+ * and cua-driver 0.38 can't cancel a run_steps batch partway, so it may still finish on screen. `alone`: one run was
+ * stopped, so it's "it".
+ */
+export function midStep(cut: { name: string; place: string }[], alone: boolean): string {
+  if (!cut.length) return "";
+  const capital = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
+  if (cut.length === 1) return `${alone ? "It" : capital(cut[0].name)} was partway through a step ${cut[0].place}, so that step may still finish.`;
+  return `${capital(listed(cut.map((run) => run.name)))} were partway through steps ${listed([...new Set(cut.map((run) => run.place))])}, so those may still finish.`;
+}
+
 /** "A, B and C". */
 export function listed(items: string[]): string {
   return items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;

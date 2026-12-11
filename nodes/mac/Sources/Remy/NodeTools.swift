@@ -149,7 +149,6 @@ final class NodeTools {
 
     // MARK: dispatch
 
-    private static var clipboardInUse = false
     private static let clipboardTools: Set<String> = ["type_focused", "type_text", "clipboard_read", "clipboard_write",
                                                        "run_steps", "computer", "click", "double_click", "right_click",
                                                        "press_key", "hotkey", "invoke_menu"]
@@ -158,10 +157,13 @@ final class NodeTools {
         guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
         let usesClipboard = Self.clipboardTools.contains(tool) || Phone.names.contains(tool)
         if usesClipboard {
-            guard !Self.clipboardInUse else { return .failed("I was finishing another clipboard action, so this one didn't start.") }
-            Self.clipboardInUse = true
+            guard await InputTurns.shared.take(live: { [weak self] in self?.finished == false }) else {
+                return finished ? .failed("This request was stopped or ended.")
+                    : .failed("Another Remy agent was still mid-step for \(InputTurns.patience.components.seconds) s, so this step didn't start. Try it again.")
+            }
         }
-        defer { if usesClipboard { Self.clipboardInUse = false } }
+        defer { if usesClipboard { InputTurns.shared.end() } }
+        guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
         var result = await perform(tool, args, onMinimized: onMinimized)
         if result.ok, Self.screenTools.contains(tool) || Self.passthrough.contains(tool),
            result.text?.contains("Mission Control") != true, MissionControl.isOpen {
@@ -853,11 +855,35 @@ final class NodeTools {
         return ended
     }
 
-    /// This agent run is over: its windows are free, its cursor leaves the
-    /// screen, and its cua-driver connection closes.
+    /// Runs one of this run's calls, counted so a stopped run can wait for the step it was on.
+    func counting(_ call: () async -> NodeResult) async -> NodeResult {
+        going += 1
+        defer {
+            going -= 1
+            if going == 0 { wakeSettled() }
+        }
+        return await call()
+    }
+
+    /// How long a stopped run waits for the step it was on: cua-driver's own call timeout and a little more.
+    static let stepGrace: Duration = .seconds(35)
+
+    /// This agent run is over: nothing new starts, and once the step it was on is done its windows are free, its
+    /// cursor leaves the screen, and its cua-driver connection closes. cua-driver 0.38 can't cancel a run_steps batch
+    /// it has started, so until that batch ends the run keeps its apps, and no other agent walks into a window it is
+    /// still typing in, and keeps its cursor, so the screen shows it finishing.
     func finishRun() async {
         guard let run else { return }
         finished = true
+        if going > 0 {
+            let grace = Task { [weak self] in
+                try? await Task.sleep(for: Self.stepGrace)
+                guard !Task.isCancelled else { return }
+                self?.wakeSettled()
+            }
+            await withCheckedContinuation { settled.append($0) }
+            grace.cancel()
+        }
         AppLocks.release(run.id)
         guard let connection else { return }
         _ = try? await connection.callResult("end_session", arguments: ["session": .string(session)], timeout: 5)
@@ -866,6 +892,16 @@ final class NodeTools {
     }
 
     func invalidate() { finished = true }
+
+    /// Calls of this run still going, and the stop waiting for them to end.
+    private(set) var going = 0
+    private var settled: [CheckedContinuation<Void, Never>] = []
+
+    private func wakeSettled() {
+        let waiting = settled
+        settled = []
+        waiting.forEach { $0.resume() }
+    }
 
     private var scroller: Task<Void, Never>?
     private var scrollGeneration = 0
