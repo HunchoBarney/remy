@@ -117,6 +117,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onStatus = { [weak self] state in self?.show(state) }
         brain.onActionCompleted = { [weak self] request, action in self?.handsFreeTouches.action(action, for: request) }
         place.onChange = { [weak self] place in self?.reportPlace(place) }
+        brain.onRetry = { [weak self] date in self?.home.retrying(at: date) }
         brain.onConnected = { [weak self] up in
             if up {
                 self?.hasConnected = true
@@ -189,6 +190,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         voice.onRequest = { [weak self] id, text, aside, trust in self?.request(id: id, text: text, aside: aside, trust: trust) }
         voice.canRestoreMinimizedWindow = { [weak self] in self?.restorableWindow != nil }
         voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) ?? .retryInLive }
+        voice.takesOnMac = { [weak self] text in
+            guard let self, let command = LaneCommand.match(text, scrolling: self.tools.scrolling, canRestoreMinimized: self.restorableWindow != nil,
+                                                             app: self.appNamed) else { return false }
+            if case .keepScrolling = command { return false }
+            return true
+        }
         voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
         voice.onState = { [weak self] state in
             guard let self else { return }
@@ -933,7 +940,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Self.log.notice("lane \(String(describing: command), privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
         RequestLog.shared.write("lane", ["id": id, "text": text, "command": String(describing: command), "ok": result.ok, "ms": ms,
                                          "result": result.text ?? result.error ?? ""])
-        let said = result.ok ? (result.text ?? "Done.") : "That didn't work: \(result.error ?? "unknown error")"
+        let said = result.ok ? (result.text ?? "Done.") : result.error ?? "Remy couldn't finish that on this Mac and didn't get a reason. Try again."
         if shown, !Task.isCancelled {
             laneTasks[id] = nil
             home.replied(id: id, text: said, state: result.ok ? "done" : "error", onMac: true)

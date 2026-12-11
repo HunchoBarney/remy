@@ -172,6 +172,8 @@ export class Turn {
   forgotAll = false;
   uncertain = false;
   unconfirmed?: string;
+  /** Where a step was already under way when the run was stopped ("in TextEdit"): a device can't call back a step it has started, and cua-driver 0.38 can't cancel a run_steps batch partway. */
+  midStep?: string;
   releasedMac?: { action: AppAction; result: NodeResult };
   recipient?: { args: Record<string, unknown>; question: string; final?: boolean };
   canDispatch?: () => boolean;
@@ -427,7 +429,7 @@ export function screenTrouble(error: string, opened = false): string {
   if (/Screen Recording/i.test(error)) return "I can't see your screen because Remy doesn't have Screen Recording. Turn it on in System Settings, Privacy & Security, Screen Recording.";
   if (/Accessibility/i.test(error)) return "I can't control the screen because Remy doesn't have Accessibility. Turn it on in System Settings, Privacy & Security, Accessibility.";
   if (/Cua Driver|before connecting|driver/i.test(error)) return "I can't control the screen right now because Remy's screen helper didn't start. Quit and reopen Remy, then try again.";
-  return "I couldn't use the screen just now. Try again in a moment.";
+  return "The screen didn't respond when I tried to use it. Try again in a moment.";
 }
 
 /** The note for the run that tries again without the screen: other tools if they can, else open the missing permission's page and say exactly why. */

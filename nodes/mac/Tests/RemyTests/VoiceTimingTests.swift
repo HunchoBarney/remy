@@ -223,6 +223,22 @@ struct VoiceTimingLinkTests {
         #expect(link.retry.cut == 1)
     }
 
+    /// Home's "Retrying in 30 s" turns into "Retrying now" when a held request cuts the reconnect wait short.
+    @Test func aCutReconnectWaitTellsHomeItIsRetryingNow() async {
+        let link = BrainLink(tools: NodeTools(), scheduleReceiptTimer: { _, _ in })
+        var tries: [Date] = []
+        link.onRetry = { tries.append($0) }
+        let started = Date()
+        let waiting = Task { await link.waitToRetry(seconds: 30) }
+        while !link.retry.waiting { await Task.yield() }
+        #expect(tries.count == 1)
+        #expect(tries.first.map { $0.timeIntervalSince(started) > 25 } == true)
+        link.retry.now()
+        #expect(await waiting.value)
+        #expect(tries.count == 2)
+        #expect(tries.last.map { $0.timeIntervalSince(started) < 5 } == true)
+    }
+
     /// The request's sent mark comes when its text goes out (after `reserved` under a receipt), under its local id,
     /// and the brain's marks come with its reply.
     @Test func theLinkReportsWhenTheTextLeftAndTheBrainsMarks() throws {
