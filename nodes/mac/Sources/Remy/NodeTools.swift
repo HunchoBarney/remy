@@ -963,7 +963,7 @@ final class NodeTools {
     private static func backView(pid: Int32, windowID: Int) async -> BackCheck.View? {
         func read() -> BackCheck.View? {
             guard let window = axWindow(pid: pid, windowID: windowID) else { return nil }
-            let area = webArea(in: window)
+            let area = webArea(in: window) { $0 }
             func text(_ element: AXUIElement?, _ key: String) -> String? {
                 element.flatMap { attribute($0, key) }.flatMap { $0.isEmpty ? nil : $0 }
             }
@@ -2123,15 +2123,15 @@ final class NodeTools {
             AXUIElementCopyAttributeValue(root, kAXMainWindowAttribute as CFString, &window)
         }
         guard let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
-        return webArea(in: window as! AXUIElement).flatMap(url(of:))
+        return webArea(in: window as! AXUIElement, url(of:))
     }
 
-    /// A window's first web area, within ten levels.
-    private static func webArea(in element: AXUIElement, depth: Int = 0) -> AXUIElement? {
-        if attribute(element, kAXRoleAttribute) == "AXWebArea" { return element }
+    /// The first of a window's web areas, within ten levels, that `read` gets a value from.
+    private static func webArea<T>(in element: AXUIElement, depth: Int = 0, _ read: (AXUIElement) -> T?) -> T? {
+        if attribute(element, kAXRoleAttribute) == "AXWebArea" { return read(element) }
         guard depth < 10 else { return nil }
         for child in children(of: element) {
-            if let area = webArea(in: child, depth: depth + 1) { return area }
+            if let value = webArea(in: child, depth: depth + 1, read) { return value }
         }
         return nil
     }
