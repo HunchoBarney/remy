@@ -75,6 +75,7 @@ const DATE_PATTERNS: RegExp[] = [
   /\b()(\d{4})-(\d{2})-(\d{2})\b/g,
 ];
 const TIME = /\b([01]?\d|2[0-3])[:.h]([0-5]\d)\s*(a\.?\s?m\.?|p\.?\s?m\.?)?(?![\d:])/gi;
+const HOUR_TIME = /(?<![\d:.])\b(1[0-2]|0?[1-9])\s?(a\.?\s?m\b\.?|p\.?\s?m\b\.?)/gi;
 const BOOKED = /\b(?:confirm(?:ed|ation)|itinerary|e-?ticket|booking|reservation|record locator|boarding pass|your (?:trip|flight|order|tickets?|stay|rental)|order (?:number|#)|tickets?)\b/i;
 const CANCELLED = /\b(?:cancel(?:l)?ed|cancellation confirm\w*|refund (?:issued|processed)|has been refunded|voided)\b/i;
 const STALE = /\b(?:original(?:ly)?|previous(?:ly)?|old|former|was scheduled|example)\b/i;
@@ -145,7 +146,14 @@ export function timesIn(text: string): Found<number>[] {
     } else if (match[0].includes(".") || !match[0].includes(":") && !match[0].includes("h")) continue;
     found.push({ at: match.index!, end: match.index! + match[0].length, value: hour * 60 + Number(match[2]), text: match[0].trim() });
   }
-  return found;
+  HOUR_TIME.lastIndex = 0;
+  for (const match of text.matchAll(HOUR_TIME)) {
+    const at = match.index!, end = at + match[0].length;
+    if (found.some((one) => at < one.end && one.at < end)) continue;
+    const half = match[2].toLowerCase().startsWith("p") ? 12 : 0;
+    found.push({ at, end, value: (Number(match[1]) % 12 + half) * 60, text: match[0].trim() });
+  }
+  return found.sort((a, b) => a.at - b.at);
 }
 
 const plain = (text: string) => text.replace(/<(?:br|\/p|\/div|\/tr|\/li|\/h\d)[^>]*>/gi, "\n").replace(/<[^>]+>/g, " ")

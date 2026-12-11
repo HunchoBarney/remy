@@ -127,6 +127,13 @@ test("tickets alone are an event card with the dates on the calendar and no pack
   assert.equal(card.steps[0].events![0].all_day, true);
 });
 
+test("a ticket with an hour-only time is a timed event, not an all-day admission", () => {
+  const [concert] = readItinerary({ id: "gmail:fx-concert", subject: "Your tickets for Northern Lights Live", at: now,
+    text: "Order confirmed. Date: Sat, Dec 12, 2026 at 7 PM. Venue: Rogers Arena" }, home);
+  assert.equal(concert.all_day, undefined);
+  assert.equal(iso(concert.start), "2026-12-13T03:00:00.000Z");
+});
+
 test("an appointment adds the visit and a reminder the day before", () => {
   const card = appointmentCard(readItinerary(F.appointmentMail, home)[0], now, home)!;
   assert.equal(card.title, "Appointment with Dr. Rivera Dental, Tue 2:30 pm");
