@@ -289,7 +289,9 @@ function composio() {
     return Response.json({ error: { message: "unexpected " + path } }, { status: 500 });
   }) as unknown as typeof fetch;
   let saved: string | undefined;
-  const apps = new ComposioApps("key", "owner", { get: async () => saved, put: async (id) => { saved = id; } }, send, "https://brain/v1/apps/connected?home=owner&key=k");
+  let worked = ["ca3"];
+  const apps = new ComposioApps("key", "owner", { get: async () => saved, put: async (id) => { saved = id; },
+    worked: { get: async () => worked, put: async (ids) => { worked = ids; } } }, send, "https://brain/v1/apps/connected?home=owner&key=k");
   return { apps, calls };
 }
 
@@ -3260,7 +3262,7 @@ test("Home disconnect logs neither client text nor provider errors while reloadi
     const path = new URL(url).pathname;
     if (init?.method === "DELETE") return new Response(null, { status: 204 });
     if (path.endsWith("/connected_accounts")) return Response.json({
-      items: [{ id: "ca_gmail", toolkit: { slug: "gmail" } }],
+      items: [{ id: "ca_gmail", status: "ACTIVE", toolkit: { slug: "gmail" } }],
     });
     assert.equal(path, "/api/v3.1/tool_router/session");
     return Response.json({ error: { message: "sam@example.test has account ca_private" } }, { status: 502 });
@@ -5166,4 +5168,27 @@ test("Outlook disconnect drains a pending link request before removing the isola
   assert.deepEqual(fixture.removed, ["ca_fixture"]);
   assert.equal(sent.find((frame) => frame.id === "connect")?.error, "outlook_connect_failed");
   assert.ok(!sent.some((frame) => frame.type === "scan"));
+});
+
+test("KAR-506: a run's reply carries content-free timing marks in order: context, first model answer, first node call", async () => {
+  const KEYS = scriptedModel((said) => /open notes/i.test(said) ? [["list_windows", {}]] : []);
+  const { instance, sent, say, ws } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  const send = ws.send;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "call") queueMicrotask(() => void instance.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ok: true, text: "Notes: one window." })));
+  };
+  await say({ type: "hello", device: "mac", tools: [{ name: "list_windows", description: "List windows", input_schema: { type: "object", properties: { name: { type: "string" } } } }] });
+  await say({ type: "request", id: "timed", text: "Open Notes", via: "voice", final: true });
+  assert.equal(sent.filter((frame) => frame.type === "call").length, 1);
+  const reply = sent.find((frame) => frame.type === "reply" && frame.id === "timed");
+  assert.deepEqual(Object.keys(reply.marks).sort(), ["context_ms", "first_call_ms", "first_model_ms"]);
+  assert.ok(Object.values(reply.marks).every((ms) => Number.isInteger(ms) && (ms as number) >= 0));
+  assert.ok(reply.marks.context_ms <= reply.marks.first_model_ms && reply.marks.first_model_ms <= reply.marks.first_call_ms && reply.marks.first_call_ms <= reply.ms);
+  assert.doesNotMatch(JSON.stringify(reply.marks), /notes/i);
+
+  await say({ type: "request", id: "chat", text: "Thanks", via: "voice", final: true });
+  const plain = sent.find((frame) => frame.type === "reply" && frame.id === "chat");
+  assert.deepEqual(Object.keys(plain.marks).sort(), ["context_ms", "first_model_ms"]);
 });

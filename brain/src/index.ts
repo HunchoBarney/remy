@@ -51,7 +51,7 @@ import { forecastSource, sourcesOf } from "./sources.ts";
 import { asksLocal, checkedPlace, edgePlace, locationNote, requestLocation, timeZoneOf } from "./location.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
 import { appOf, errorClass, isRequestId, type Milestone, recording, RequestStats, type TurnFilter, TurnLog, type TurnRow, turnRow, type TurnSummary } from "./requests.ts";
-import { REQUEST_RECEIPTS_CAPABILITY, RequestReceipts, isReceiptRun, validReceiptID, type ReceiptOutcome } from "./request-receipts.ts";
+import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY, RequestReceipts, isReceiptRun, validReceiptID, type ReceiptOutcome } from "./request-receipts.ts";
 import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequest, remyViewTitle } from "./remy-views.ts";
 import { checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCheck } from "./done.ts";
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
@@ -102,6 +102,7 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   ACCOUNT_STATE?: string;
   PC_SIGN_IN?: string;
   REQUEST_RECEIPTS?: string;
+  LOCAL_MAC_RECEIPT_PAIR?: string;
   INVITE_REPLACEMENT_RECEIPTS?: string;
   /** "on" lets a locked owner's home with no passkey add one, for 30 minutes from the first add (src/approval-keys.ts). */
   APPROVAL_RECOVERY?: string;
@@ -244,20 +245,21 @@ const WINDOW_LAYOUT_CAPABILITY = "window.layout.v1";
 const MAIL_ACTIONS_CAPABILITY = "mail.actions.v1";
 const CONSENT_TIERS_CAPABILITY = "consent.tiers.v1";
 const TYPING_VERIFY_CAPABILITY = "typing.verify.v1";
+const RECEIPTS_REQUIRED_REFUSAL = "That request wasn't sent: this connection can't confirm requests.";
 const TYPING_UNCONFIRMED = "I couldn't confirm the text landed, so I didn't type again.";
 const TYPING_READBACK: Record<string, string> = {
   typing_twice: "Your words show up twice in the field, so I stopped and didn't type again.",
   typing_altered: "The field changed but doesn't show exactly your words, so I stopped and didn't type again.",
 };
 const TYPING_COPIES = new Set([TYPING_UNCONFIRMED, ...Object.values(TYPING_READBACK)]);
-interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; scanProgress?: boolean; localSpeech?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; scanProgress?: boolean; localSpeech?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
 /** `from`: the connection that asked; `on`: the other devices' connections it has called; `asking`: one of them holds a call while it asks the person for a yes. */
 interface ReceiptWork { abort: AbortController; conn?: string; node?: string; close?: () => void }
 interface RunBudget { handoff: boolean; steps: number }
-interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true }
+interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
 interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; canDispatch?: () => boolean; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
@@ -460,6 +462,12 @@ const installStatus = (env: Env) => async (token: string): Promise<number> => {
   await reply.body?.cancel();
   return reply.status;
 };
+
+function localMacReceiptHome(env: Env, install: string): string | undefined {
+  if (env.ENVIRONMENT !== "local" || env.REQUEST_RECEIPTS !== "on") return;
+  const pair = /^([0-9a-f]{64}):(acct_[0-9a-f]{20})$/.exec(env.LOCAL_MAC_RECEIPT_PAIR ?? "");
+  return pair?.[1] === install ? pair[2] : undefined;
+}
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -766,10 +774,17 @@ export class Directory extends DurableObject<Env> {
   /** Checks an install's device proof (src/device-keys.ts). A connect never registers a key. */
   async deviceProof(install: string, purpose: ProofPurpose, sent: SentProof) {
     const key = this.devices.key(install);
-    const checked = await this.devices.check(install, purpose, sent, this.env.DEVICE_KEYS === "required");
-    if (purpose !== "node" || this.env.PC_SIGN_IN !== "on" || !("keyed" in checked) || !key) return checked;
-    if (this.devices.key(install) !== key) return { refused: "device_proof_invalid" as const };
+    const scopedHome = purpose === "node" ? localMacReceiptHome(this.env, install) : undefined;
+    const checked = await this.devices.check(install, purpose, sent, !!scopedHome || this.env.DEVICE_KEYS === "required");
+    if (purpose !== "node" || (!scopedHome && this.env.PC_SIGN_IN !== "on") || !("keyed" in checked) || !key) return checked;
+    const registered = scopedHome ? this.localMacReceiptKey(install, scopedHome) : this.devices.key(install);
+    if (registered !== key) return { refused: "device_proof_invalid" as const };
     return { ...checked, registeredKey: key };
+  }
+
+  localMacReceiptKey(install: string, home: string): string | null {
+    return localMacReceiptHome(this.env, install) === home && this.home(install) === home
+      && (this.accounts.pinned(install) ?? "mac") === "mac" && !this.accounts.retired(install) ? this.devices.key(install) : null;
   }
 
   /** The device key an install registered (base64url P-256 point), or null: screens pin it when a viewer is paired. */
@@ -1089,6 +1104,7 @@ export class Home extends DurableObject<Env> {
     return new ComposioApps(this.env.COMPOSIO_API_KEY, home, {
       get: () => this.ctx.storage.get<string>("composioSessionAll"),
       put: (id) => (id ? this.ctx.storage.put("composioSessionAll", id) : this.ctx.storage.delete("composioSessionAll").then(() => {})),
+      worked: { get: () => this.ctx.storage.get<string[]>("composioWorkedAccounts"), put: (ids) => this.ctx.storage.put("composioWorkedAccounts", ids) },
     }, metered ? this.metered("composio", home, canDispatch) : undefined, callback);
   }
 
@@ -1485,6 +1501,7 @@ export class Home extends DurableObject<Env> {
     const fail = (error: string) => ws.send(JSON.stringify({ type: "error", id, error }));
     const { conn, node, kind } = attached(ws);
     if (source !== "tap" || kind !== "mac") return fail("tap_required");
+    if (attached(ws).receiptsRequired) return fail(RECEIPTS_REQUIRED_REFUSAL);
     const find = () => {
       this.sweepResumes();
       return [...this.resumes].find(([, resume]) => resume.offer === offer && resume.conn === conn);
@@ -1513,6 +1530,14 @@ export class Home extends DurableObject<Env> {
     const install = request.headers.get(BILLING) ?? undefined;
     const node = install ? await sha256(install) : undefined;
     if (node && await this.ctx.storage.get(`retiredNode:${node}`)) return new Response("Install moved\n", { status: 403 });
+    const home = request.headers.get(HOME);
+    const scoped = node !== undefined && localMacReceiptHome(this.env, node) !== undefined;
+    if (scoped) {
+      const key = home ? await this.directory().localMacReceiptKey(node, home).catch(() => null) : null;
+      if (!key || request.headers.get(KEYED) !== "1" || request.headers.get(REGISTERED_KEY) !== key) {
+        return new Response("device_proof_invalid", { status: 401 });
+      }
+    }
     for (const old of this.ctx.getWebSockets()) {
       if (attached(old).node !== node) continue;
       this.dropped(old);
@@ -1523,8 +1548,7 @@ export class Home extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server);
     const place = request.headers.get(PLACE);
     const ipPlace = place ? checkedPlace(JSON.parse(decodeURIComponent(place)), "ip") : undefined;
-    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now(), receiptGeneration, keyed: request.headers.get(KEYED) === "1", registeredKey: request.headers.get(REGISTERED_KEY) ?? undefined, proven: request.headers.get(PROVEN) ?? undefined, ...(ipPlace ? { ipPlace } : {}) } satisfies Partial<Attachment>);
-    const home = request.headers.get(HOME);
+    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now(), receiptGeneration, keyed: request.headers.get(KEYED) === "1", registeredKey: request.headers.get(REGISTERED_KEY) ?? undefined, proven: request.headers.get(PROVEN) ?? undefined, ...(scoped ? { receiptsRequired: true } : {}), ...(ipPlace ? { ipPlace } : {}) } satisfies Partial<Attachment>);
     if (home) await this.ctx.storage.put("homeName", home);
     if (home === OWNER) await this.ctx.storage.delete("nodeTokenHash");
     if (await this.ctx.storage.get("placeMac")) await this.ctx.storage.delete("placeMac");
@@ -2047,8 +2071,15 @@ export class Home extends DurableObject<Env> {
     await this.refreshingMail;
   }
 
-  private receiptSocket(ws: WebSocket): { install: string; generation: number } | null {
-    const { node, home, install, registered, keyed, registeredKey, receiptGeneration, requestReceipts } = attached(ws);
+  /** A socket of the one local Mac pair (LOCAL_MAC_RECEIPT_PAIR): held to receipts from upgrade, and taking only hello, Stop and its refused
+   *  plain request until its hello's receipt admission completes. */
+  private localPair(ws: WebSocket): boolean {
+    const { node } = attached(ws);
+    return node !== undefined && localMacReceiptHome(this.env, node) !== undefined;
+  }
+
+  private receiptSocket(ws: WebSocket, attachment = attached(ws)): { install: string; generation: number } | null {
+    const { node, home, install, registered, keyed, registeredKey, receiptGeneration, requestReceipts } = attachment;
     return !this.wiped && this.env.REQUEST_RECEIPTS === "on" && requestReceipts && home && install && registered && keyed && registeredKey && node
       && ws.readyState < 2 && this.ctx.getWebSockets().includes(ws) && receiptGeneration !== undefined
       && this.requestReceipts.current(node, receiptGeneration) ? { install: node, generation: receiptGeneration } : null;
@@ -2058,11 +2089,13 @@ export class Home extends DurableObject<Env> {
     return this.receiptOpen(run) && (this.receiptWork.has(run) || this.runs.has(run) || (this.pendingRun?.id === run && this.cleanupLive()));
   }
 
-  private async receiptAdmission(ws: WebSocket): Promise<{ install: string; generation: number } | null> {
-    const source = this.receiptSocket(ws);
+  private async receiptAdmission(ws: WebSocket, attachment?: ReturnType<typeof attached>): Promise<{ install: string; generation: number } | null> {
+    const source = this.receiptSocket(ws, attachment);
     if (!source || !(await this.admitted(ws, true))) return null;
-    const key = await this.directory().deviceKey(source.install).catch(() => null);
-    return key && key === attached(ws).registeredKey ? this.receiptSocket(ws) : null;
+    const directory = this.directory();
+    const scopedHome = localMacReceiptHome(this.env, source.install);
+    const key = await (scopedHome ? directory.localMacReceiptKey(source.install, attached(ws).home ?? "") : directory.deviceKey(source.install)).catch(() => null);
+    return key && key === attached(ws).registeredKey ? this.receiptSocket(ws, attachment && { ...attached(ws), requestReceipts: attachment.requestReceipts }) : null;
   }
 
   private receiptOpen(run: string): boolean {
@@ -2132,6 +2165,7 @@ export class Home extends DurableObject<Env> {
     let message: Inbound;
     try { message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); } catch { return; }
     if (message.type !== "result" && message.type !== "asking" && message.type !== "stop" && !(await this.admitted(ws))) return;
+    if (this.localPair(ws) && attached(ws).requestReceipts !== true && !["hello", "stop", "request.stop", "request"].includes(message.type)) return;
     if ((message.type === "hello" || message.type === "place.mac" || message.type === "push.register") && !(await this.allow("window"))) {
       if (message.type === "hello") ws.close(1013, "too many requests");
       return;
@@ -2158,6 +2192,9 @@ export class Home extends DurableObject<Env> {
         const locationTimeZone = timeZoneOf(message.time_zone);
         const timeZone = message.time_zone ?? "America/Los_Angeles";
         const capabilities = Array.isArray(message.capabilities) ? message.capabilities : [];
+        const pair = this.localPair(ws);
+        const receipts = this.env.REQUEST_RECEIPTS === "on" && before.keyed === true && Boolean(before.registeredKey)
+          && before.receiptGeneration !== undefined && capabilities.includes(REQUEST_RECEIPTS_CAPABILITY);
         await this.ctx.storage.put(toolsKey(before.node), message.tools ?? []);
         ws.serializeAttachment({
           ...before,
@@ -2165,8 +2202,8 @@ export class Home extends DurableObject<Env> {
           remote: (message.device as { remote?: unknown } | null | undefined)?.remote === true,
           remoteRequester: message.remote_requester === true,
           pcJoinIssuer: message.pc_join_issuer === true,
-          requestReceipts: attached(ws).requestReceipts === true || (this.env.REQUEST_RECEIPTS === "on" && before.keyed === true && Boolean(before.registeredKey)
-            && before.receiptGeneration !== undefined && capabilities.includes(REQUEST_RECEIPTS_CAPABILITY)),
+          requestReceipts: attached(ws).requestReceipts === true || (!pair && receipts),
+          receiptsRequired: before.receiptsRequired === true || capabilities.includes(REQUEST_RECEIPTS_REQUIRED_CAPABILITY),
           windowLayout: device.kind === "mac" && capabilities.includes(WINDOW_LAYOUT_CAPABILITY),
           remyViews: device.kind === "mac" && capabilities.includes(REMY_VIEWS_CAPABILITY),
           mailActions: device.kind === "mac" && capabilities.includes(MAIL_ACTIONS_CAPABILITY),
@@ -2192,10 +2229,18 @@ export class Home extends DurableObject<Env> {
             if (message.onboarded === true) this.tell((directory) => directory.milestone(home, "onboarded"));
           }
         }
+        if (pair) {
+          const offered = attached(ws).requestReceipts === true || (receipts && capabilities.includes(REQUEST_RECEIPTS_REQUIRED_CAPABILITY));
+          if (!offered || !(await this.receiptAdmission(ws, { ...attached(ws), requestReceipts: true }))) {
+            this.shut(ws, 4401, "receipt admission refused");
+            break;
+          }
+          ws.serializeAttachment({ ...attached(ws), requestReceipts: true });
+        }
         ws.send(JSON.stringify({ type: "ready", reads_unsure: true }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         const billing = this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && billingAccounts(this.env).includes(before.home ?? "");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : [])] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
@@ -2320,6 +2365,10 @@ export class Home extends DurableObject<Env> {
         }
         if (!this.wiped && attachment.node && this.requestReceipts.legacyUnknown(attachment.node, message.id)) {
           ws.send(JSON.stringify({ type: "reply", id: message.id, text: "That request might already have changed something. Check what happened before trying again.", state: "error", ms: 0, actions: [], history: false }));
+          break;
+        }
+        if (attachment.receiptsRequired && !negotiated) {
+          ws.send(JSON.stringify({ type: "reply", id: message.id, text: RECEIPTS_REQUIRED_REFUSAL, state: "error", ms: 0, actions: [], history: false }));
           break;
         }
         if (negotiated && (!validReceiptID(message.id) || typeof message.text !== "string" || !message.text.trim() || !this.receiptSocket(ws))) break;
@@ -4581,6 +4630,7 @@ export class Home extends DurableObject<Env> {
       });
       try {
         ws.send(JSON.stringify({ type: "call", id: call, tool, args, ...(run ? { run: id, label: run.label, slot: run.slot } : {}), ...(from ? { from } : {}) }));
+        if (going) going.dispatched ??= Date.now();
       } catch {
         if (going && isReceiptRun(id)) {
           going.turn.uncertain = true;
@@ -4766,6 +4816,10 @@ export class Home extends DurableObject<Env> {
     const started = Date.now();
     if (isReceiptRun(id) && (!work || this.receiptWork.get(id) !== work || attached(ws).node !== work.node
       || !this.receiptOpen(id) || work.abort.signal.aborted)) return;
+    if (!isReceiptRun(id) && attached(ws).receiptsRequired) {
+      if (ws.readyState < 2) ws.send(JSON.stringify({ type: "reply", id, text: RECEIPTS_REQUIRED_REFUSAL, state: "error", ms: 0, actions: [], history: false }));
+      return;
+    }
     const origin = attached(ws);
     if (!this.wiped && origin.install && origin.home && !fresh && !mailScope && !confirmId && task === undefined
       && (via === "typed" || via === "voice") && typeof text === "string" && homeBriefingRequest(text)) {
@@ -5182,6 +5236,7 @@ export class Home extends DurableObject<Env> {
       tracingDisabled: true,
       callModelInputFilter: steering(() => link.stuck?.()),
     });
+    const contextReady = Date.now();
     link.status({ state: "thinking" });
     let reply: string;
     let state: "done" | "confirm" | "error" = "done";
@@ -5546,12 +5601,23 @@ export class Home extends DurableObject<Env> {
     if (isReceiptRun(id) && state === "confirm" && this.pendingConfirm !== confirm) return;
     if (!this.wiped && !deleted && !stopped && !unconfirmed && !turn.consent && turn.openItem?.inspected && !turn.openItem.verified && !turn.openItem.write
       && (state === "done" || failure === "open_item_unconfirmed")) desktopOpen?.keep?.(said.id);
-    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}), ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}), ...(turn.location ? { location_context: true } : {}) }));
+    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, marks: replyMarks(started, { context_ms: contextReady, first_model_ms: model.first, first_call_ms: run.dispatched }), ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}), ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}), ...(turn.location ? { location_context: true } : {}) }));
     if (plan) await this.planned(attachment.home!, state !== "error" && !turn.abort.signal.aborted && (background || turn.actions.length >= TASK_STEPS), attachment.install);
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
     return passportExchange ? undefined : { state, deleted };
   }
+}
+
+/**
+ * When parts of a request happened, in ms after `answer` began, for the node's one-clock voice timeline (KAR-506):
+ * the context gathered before the first model call, the first model call's answer, and the first tool call sent to a node.
+ * Times only, never content. A part that didn't happen is left out.
+ */
+export function replyMarks(started: number, at: Record<string, number | undefined>): Record<string, number> {
+  const marks: Record<string, number> = {};
+  for (const [key, time] of Object.entries(at)) if (time !== undefined && Number.isFinite(time)) marks[key] = Math.max(0, Math.round(time - started));
+  return marks;
 }
 
 /**
