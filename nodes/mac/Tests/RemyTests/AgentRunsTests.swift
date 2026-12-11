@@ -243,9 +243,9 @@ struct AgentRunsTests {
         #expect(NodeTools.batchBound >= .seconds(70))
         let tools = NodeTools(run: AgentRun(id: "timed-out-batch", label: "Notes", slot: 2))
         try? tools.claim(62)
-        tools.batchEnds = ContinuousClock.now + .milliseconds(400)
+        tools.batchEnds = ContinuousClock.now + .seconds(3)
         let teardown = Task { await tools.finishRun() }
-        try? await Task.sleep(for: .milliseconds(150))
+        for _ in 0..<50 { await Task.yield() }
         #expect(AppLocks.owner(of: 62) == "timed-out-batch")
         await teardown.value
         #expect(AppLocks.owner(of: 62) == nil)
