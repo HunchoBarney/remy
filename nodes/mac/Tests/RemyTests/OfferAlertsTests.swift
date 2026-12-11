@@ -212,6 +212,17 @@ struct OfferAlertsTests {
         #expect(replies.allSatisfy { !$0.0.contains("trip") })
     }
 
+    @Test func theBriefingWaitsForAnotherRequestsSpokenAnswerInsteadOfClosingLiveOverIt() {
+        let voice = Voice(broker: HostedLiveSessions(baseURL: URL(string: "https://example.invalid")!, installToken: { throw CancellationError() }))
+        var local: [String] = []
+        voice.working = ["timer"]
+        voice.briefing("Two things. First, a trip.") { local.append($0) }
+        #expect(local.isEmpty)
+        voice.working = []
+        voice.briefing("Two things. First, a trip.") { local.append($0) }
+        #expect(local == ["Two things. First, a trip."])
+    }
+
     @Test func homeSettingsTurnTheAlertSwitches() {
         let home = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent())))
         var turned: [(SettingsSnapshot.Key, Bool)] = []

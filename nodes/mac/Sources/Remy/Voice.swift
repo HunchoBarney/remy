@@ -112,7 +112,8 @@ final class Voice {
     private var spoke: [Int] = []
     private var speech: [Range<Int>] = []
     private var captureStart: TimeInterval?
-    private var working: Set<String> = []
+    /// Requests Live handed over whose spoken answer hasn't come back yet.
+    var working: Set<String> = []
     /// Whether this wake's Live connection was already retried once after failing to start.
     private var retriedStart = false
     /// When the person last spoke to Remy (a wake or a request) or Remy last
@@ -383,6 +384,18 @@ final class Voice {
         guard let session else { return }
         Self.log.notice("live_sleep")
         ended(closing: session)
+    }
+
+    /// Says the brain's on-device briefing items. While another request's spoken answer is still to come, the conversation stays
+    /// open for it and Live says the items after that answer; otherwise Live goes to sleep and `local` speaks them on this Mac.
+    func briefing(_ text: String, local: (String) -> Void) {
+        guard working.isEmpty, !requests.waiting else {
+            lastActivity = ProcessInfo.processInfo.systemUptime
+            session?.send(LiveAppend(kind: .commentary, content: text, delegationID: nil))
+            return
+        }
+        sleep()
+        local(text)
     }
 
     func cancelRequest(_ id: String) {
