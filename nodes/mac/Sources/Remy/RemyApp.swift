@@ -165,7 +165,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.home.replied(id: id, text: text, state: state)
             guard !self.paused else { return }
             self.show(state == "confirm" ? .idle : state == "error" ? .error(text) : .done)
-            if state != "confirm" { Task { await self.tools.endRun() } }
+            if state != "confirm" {
+                self.tools.endTypingTurn()
+                Task { await self.tools.endRun() }
+            }
         }
         voice.onRequest = { [weak self] id, text, aside, trust in self?.request(id: id, text: text, aside: aside, trust: trust) }
         voice.canRestoreMinimizedWindow = { [weak self] in self?.restorableWindow != nil }

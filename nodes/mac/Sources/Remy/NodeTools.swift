@@ -892,6 +892,11 @@ final class NodeTools {
 
     func invalidate() { finished = true }
 
+    private var unlanded = FocusedTyping.Unlanded<AXUIElement>()
+
+    /// The person's request is answered: a field that took nothing may be typed in again on the next one.
+    func endTypingTurn() { unlanded.forget() }
+
     private var scroller: Task<Void, Never>?
     private var scrollGeneration = 0
     /// Notches per step of a continuous scroll; "faster" and "slower" change it.
@@ -1297,6 +1302,7 @@ final class NodeTools {
         }
         AXUIElementSetMessagingTimeout(field, 0.12)
         guard !secure(field) else { return secureRefusal }
+        if let said = unlanded.refusal(for: field, same: { CFEqual($0, $1) }) { return .failed(said) }
         let appName = front.localizedName ?? "the app"
         let label = Self.label(of: field)
         let place = label.map { "“\($0)” in \(appName)" } ?? appName
@@ -1509,6 +1515,7 @@ final class NodeTools {
         case .notLanded:
             let tried = methods.map { $0 == "ax" ? "setting the text" : $0 == "keys" ? "typing the keys" : "pasting" }
             reply = .failed("Nothing showed up in \(place) after \(tried.joined(separator: " and then ")), so it's still as it was.")
+            unlanded.remember(field, said: reply.error ?? "")
         case .unconfirmed:
             var shown: FocusedTyping.Readback?
             if sameTarget() {
