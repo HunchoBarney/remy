@@ -6,6 +6,7 @@ import { gmailMailKind } from "./mail-kind.ts";
 import { MAIL_HISTORY_DAYS, scanHomeMail } from "./mail-scan.ts";
 import { humanMailSender, type IncomingMail, type MailProvider, type MailSource, mailThreadCloser, ownMail } from "./mail-source.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
+import { explain, sourceLines } from "./feed-line.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
 
@@ -32,8 +33,14 @@ export interface FeedItem {
   at: number;
   due_at?: number;
   url?: string;
-  /** One factual line on why it's here, from the rule that found it. */
+  /** Why it needs him, in plain words specific to the item: the quoted ask ("Asks “Does 3 pm work?”"), or the fact that put it here. */
   why?: string;
+  /** The sentence of its message that asks him something, or its opening line, as written. */
+  quote?: string;
+  /** Up to three lines of the source that matter (what it asks, a deadline, an amount), as written; feed.detail reads them from the thread. */
+  lines?: string[];
+  /** What one yes on the row does, and the words its button says: reply and nudge open a draft he sends, rsvp accepts, done marks it read, open opens it in its app. */
+  yes?: { kind: "reply" | "nudge" | "follow_up" | "rsvp" | "done" | "open"; label: string };
   /** Remy's suggested reply, once the window asked for one with feed.draft. */
   draft?: string;
   reply_expected?: boolean | null;
@@ -43,6 +50,8 @@ export interface FeedItem {
   sent_at?: number;
   /** For an invite, the title of his own event at the same time. */
   clash?: string;
+  /** For an invite, an all-day event: `due_at` is the start of its first day in the home's time zone. */
+  all_day?: true;
   /** Its place in the feed, 0 first: due, invites starting soon, people waiting on him, money, then the rest. */
   rank?: number;
   /** One short piece of evidence, at most 24 characters, such as "waiting 3 h" or "no reply 3 d". */
@@ -65,7 +74,7 @@ export interface Related { kind: "thread" | "event" | "task" | "pr"; app: string
 export type Detail = Pick<FeedItem, "thread" | "files" | "history">;
 
 /** A feed item as the home keeps it: with the native ids an action needs, which never go to the node. */
-export interface Kept extends FeedItem { ref?: Record<string, string>; gmailAccount?: string; gmailMulti?: true; outlookAccount?: string; outlookMulti?: true }
+export interface Kept extends FeedItem { /** The message's own words, which the row's quote and lines come from; never sent to the node. */ body?: string; ref?: Record<string, string>; gmailAccount?: string; gmailMulti?: true; outlookAccount?: string; outlookMulti?: true }
 
 type AppRead = Kept[] | { items: Kept[]; incomplete?: true; recentOnly?: true; mail?: IncomingMail[]; mailSent?: Record<string, number>; mailAnswered?: Record<string, number>; scanned?: number };
 const readItems = (read: AppRead) => Array.isArray(read) ? read : read.items;
@@ -249,6 +258,7 @@ async function gmailReplies(run: Execute, now: number, cache: (key: string, find
     return {
       id: `gmail:${id}`, app: "gmail", kind: "reply", from, ...(gmailMailKind(message, from, known.has(from.id ?? "")).person ? {} : { reply_expected: false }),
       title: line(message.subject, 200) ?? "(no subject)", snippet: line(message.preview?.body ?? message.messageText),
+      ...(message.messageText || message.preview?.body ? { body: own(message.messageText || message.preview?.body) } : {}),
       at: time(message.messageTimestamp, now), url: `https://mail.google.com/mail/u/0/#inbox/${message.threadId}`,
       ref: { message: id, thread: String(message.threadId) },
     };
@@ -309,7 +319,7 @@ function unanswered(messages: Record<string, any>[], now: number): Kept[] {
       || to.handle.toLowerCase() === person(message.sender)?.handle?.toLowerCase()) return [];
     return [{
       id: `gmail:${message.messageId}`, app: "gmail", kind: "waiting", from: sender(to), title: line(message.subject, 200) ?? "(no subject)",
-      snippet: line(text), at, sent_at: at, url: `https://mail.google.com/mail/u/0/#sent/${message.threadId}`,
+      snippet: line(text), ...(text ? { body: own(text) } : {}), at, sent_at: at, url: `https://mail.google.com/mail/u/0/#sent/${message.threadId}`,
       ref: { message: String(message.messageId), thread: String(message.threadId) },
     }];
   }).sort((a, b) => b.at - a.at).slice(0, WAITING_MAX);
@@ -337,6 +347,7 @@ export function fileKind(mime: unknown, name: unknown): FileRef["kind"] {
 export function arrange(items: FeedItem[], now: number, timeZone: string): FeedItem[] {
   const day = (at: number) => new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
   const weekday = (at: number) => new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short" }).format(at);
+  const monthDay = (at: number) => new Intl.DateTimeFormat("en-US", { timeZone, month: "short", day: "numeric" }).format(at);
   const clock = (at: number) => new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", hour: "numeric", minute: "2-digit" }).format(at).replace(":00", "");
   const span = (ms: number) => {
     const minutes = Math.max(1, Math.floor(ms / 60000));
@@ -348,9 +359,13 @@ export function arrange(items: FeedItem[], now: number, timeZone: string): FeedI
     const soon = item.kind === "invite" && item.due_at !== undefined && item.due_at > now && item.due_at - now <= DAY;
     const tier = item.kind === "due" ? 0 : soon || item.kind === "promised" ? 1 : machine ? (money ? 5 : 6)
       : item.kind === "mention" ? (item.title === "Direct message" ? 2 : 3) : item.kind === "reply" ? 4 : money ? 5 : 6;
-    const chip = money ?? (item.kind === "due" && item.due_at !== undefined
-      ? (item.due_at < now ? `overdue ${span(now - item.due_at)}` : day(item.due_at) === day(now) ? "due today" : day(item.due_at) === day(now + DAY) ? "due tomorrow" : `due ${weekday(item.due_at)}`)
-      : item.kind === "invite" && item.due_at !== undefined ? (soon ? `starts in ${span(item.due_at - now)}` : clock(item.due_at))
+    const due = (at: number) => at < now ? `overdue ${span(now - at)}` : day(at) === day(now) ? "due today" : day(at) === day(now + DAY) ? "due tomorrow"
+      : at - now < 7 * DAY ? `due ${weekday(at)}` : `due ${monthDay(at)}`;
+    const both = money && item.due_at !== undefined && item.kind !== "promised" ? `${money} · ${due(item.due_at)}` : undefined;
+    const chip = (both && both.length <= 24 ? both : money) ?? (item.due_at !== undefined && (item.kind === "due" || item.kind === "reply" || item.kind === "mention")
+      ? due(item.due_at)
+      : item.kind === "invite" && item.due_at !== undefined ? (soon ? `starts in ${span(item.due_at - now)}` : item.all_day ? `${item.due_at - now < 6 * DAY ? weekday(item.due_at) : monthDay(item.due_at)}, all day`
+        : item.due_at - now < 6 * DAY ? clock(item.due_at) : `${monthDay(item.due_at)}, ${new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit" }).format(item.due_at).replace(":00", "")}`)
       : item.kind === "waiting" ? `no reply ${span(now - (item.sent_at ?? item.at))}`
       : item.kind === "promised" && item.due_at !== undefined ? (day(item.due_at) === day(now) ? "said today" : `overdue ${span(now - item.due_at)}`)
       : item.kind === "assigned" ? `assigned ${span(now - item.at)}`
@@ -363,33 +378,9 @@ export function arrange(items: FeedItem[], now: number, timeZone: string): FeedI
   return placed.map((entry) => ({ ...entry.item, rank: rank.get(entry)! }));
 }
 
-/** The one-line reason an item is in the feed, said from its rule, in the home's time zone. */
+/** The one-line reason an item is in the feed, in plain words specific to it, in the home's time zone. */
 export function why(item: FeedItem, now: number, timeZone: string): string | undefined {
-  const day = (at: number) => new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
-  const clock = (at: number) => new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", hour: "numeric", minute: "2-digit" }).format(at).replace(":00", "");
-  switch (item.kind) {
-    case "reply": {
-      const hours = Math.max(1, Math.floor((now - item.at) / HOUR));
-      return hours < 24 ? `Unread for ${hours} hour${hours === 1 ? "" : "s"}` : `Unread for ${Math.floor(hours / 24)} day${hours < 48 ? "" : "s"}`;
-    }
-    case "mention": return item.title === "Direct message" ? "Sent you a direct message" : `Mentioned you in ${item.title}`;
-    case "review": return `Asked for your review${item.snippet ? ` on ${item.snippet}` : ""}`;
-    case "assigned": return "Assigned to you";
-    case "due": {
-      if (item.due_at === undefined) return undefined;
-      if (item.due_at < now) return "Overdue";
-      return day(item.due_at) === day(now) ? "Due today" : day(item.due_at) === day(now + DAY) ? "Due tomorrow" : `Due ${clock(item.due_at).split(",")[0]}`;
-    }
-    case "invite": return item.due_at === undefined ? "Invite not answered" : `Invite for ${clock(item.due_at)}, not answered`;
-    case "promised": {
-      if (item.due_at === undefined) return "You said you would";
-      return day(item.due_at) === day(now) ? "You said you would today" : `You said you'd do it by ${new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short" }).format(item.due_at)}`;
-    }
-    case "waiting": {
-      const days = Math.max(1, Math.floor((now - (item.sent_at ?? item.at)) / DAY));
-      return `You wrote ${days} day${days === 1 ? "" : "s"} ago, no reply yet`;
-    }
-  }
+  return explain(item, undefined, now, timeZone).why;
 }
 
 /** The rules: for each app, the one read that finds what's waiting on the person, and how a "done" is told to the app. */
@@ -492,7 +483,7 @@ export const SOURCES: Record<string, {
         id: `slack:${match.channel?.id}:${match.ts}`, app: "slack", kind: "mention",
         from: match.username || match.user ? { name: String(match.username || match.user), ...(match.user ? { handle: String(match.user), id: String(match.user) } : {}) } : undefined,
         title: match.channel?.is_im ? "Direct message" : match.channel?.name ? `#${match.channel.name}` : "Slack",
-        snippet: line(String(match.text ?? "").replace(/<@[A-Z0-9]+>/g, "@you")), at: time(match.ts, now), url: match.permalink,
+        snippet: line(String(match.text ?? "").replace(/<@[A-Z0-9]+>/g, "@you")), ...(match.text ? { body: String(match.text).slice(0, 2000) } : {}), at: time(match.ts, now), url: match.permalink,
         ref: { channel: String(match.channel?.id), ts: String(match.ts), ...(match.channel?.is_im ? { im: "1" } : {}), ...(thread ? { thread } : {}) },
         };
       });
@@ -578,7 +569,7 @@ export const SOURCES: Record<string, {
   },
   googlecalendar: {
     kinds: ["invite"],
-    async read(run, now) {
+    async read(run, now, _cache, timeZone) {
       const data = await run("GOOGLECALENDAR_EVENTS_LIST", {
         calendarId: "primary", timeMin: new Date(now).toISOString(), timeMax: new Date(now + 14 * DAY).toISOString(), singleEvents: true, maxResults: 50,
       });
@@ -589,10 +580,12 @@ export const SOURCES: Record<string, {
       return events.filter((event) => !event.organizer?.self && answer(event) === "needsAction").map((event) => {
         const [start, end] = span(event);
         const clash = mine.find((other) => { const [from, to] = span(other); return from < end && to > start; });
+        const allDay = !event.start?.dateTime && /^\d{4}-\d{2}-\d{2}$/.test(String(event.start?.date ?? ""));
         return {
           id: `googlecalendar:${event.id}`, app: "googlecalendar", kind: "invite",
           from: event.organizer ? sender({ name: String(event.organizer.displayName || event.organizer.email), handle: event.organizer.email }) : undefined,
-          title: line(event.summary, 200) ?? "(no title)", at: time(event.created, now), due_at: time(event.start?.dateTime ?? event.start?.date, now),
+          title: line(event.summary, 200) ?? "(no title)", at: time(event.created, now),
+          due_at: allDay ? endOfDay(String(event.start.date), timeZone) - DAY + 1000 : time(event.start?.dateTime ?? event.start?.date, now), ...(allDay ? { all_day: true as const } : {}),
           url: event.htmlLink, ref: { event: String(event.id), calendar: "primary" }, ...(clash ? { clash: line(clash.summary, 80) ?? "(no title)" } : {}),
         };
       });
@@ -645,12 +638,12 @@ export class Feed {
     const unsure = new Map(this.sql.exec("SELECT item, at FROM feed_unsure").toArray().map((row) => [String(row.item), Number(row.at)]));
     const items = results.flatMap((result, index) => result && fed[index].account?.allowed?.() !== false ? readItems(result) : [])
       .filter((item) => !((hidden.get(item.id) ?? 0) > now) && !(item.from?.id && muted.has(`${item.app}:${item.from.id}`)) && (!kinds?.length || kinds.includes(item.kind)))
-      .sort((a, b) => b.at - a.at).map(({ ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, ...item }): FeedItem => {
-        const reason = why(item, now, timeZone);
+      .sort((a, b) => b.at - a.at).map(({ ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, body, ...item }): FeedItem => {
+        const words = explain(item, body, now, timeZone);
         const draft = drafts.get(item.id);
         const old = legacyGmailId(item.id);
         const maybeSent = unsure.has(item.id) || (old && (unsure.get(old) ?? -Infinity) > now - UNSURE_AGE);
-        return { ...item, ...(reason ? { why: reason } : {}), ...(draft && draft.at === item.at ? { draft: draft.draft } : {}), ...(maybeSent ? { maybe_sent: true } : {}) };
+        return { ...item, ...words, ...(draft && draft.at === item.at ? { draft: draft.draft } : {}), ...(maybeSent ? { maybe_sent: true } : {}) };
       });
     const partial = new Set<string>();
     const failed = new Set<string>();
@@ -669,19 +662,24 @@ export class Feed {
    */
   async detail(item: Kept, run: Execute, timeZone = "UTC"): Promise<FeedItem> {
     const now = this.now();
-    const { ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, ...shown } = item;
-    const reason = why(item, now, timeZone);
+    const { ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, body, ...shown } = item;
     const draft = this.draft(item);
-    const base: FeedItem = { ...shown, ...(reason ? { why: reason } : {}), ...(draft ? { draft } : {}), ...(this.unsent(item.id) || this.legacyUnsent(item.id) ? { maybe_sent: true } : {}) };
+    const base: FeedItem = { ...shown, ...explain(shown, body, now, timeZone), ...(draft ? { draft } : {}), ...(this.unsent(item.id) || this.legacyUnsent(item.id) ? { maybe_sent: true } : {}) };
     const read = SOURCES[item.app]?.detail;
     if (!read) return base;
     const key = `${item.id}:detail:${item.at}`;
     const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
-    if (cached && now - Number(cached.at) < DETAIL_CACHE_MS) return { ...base, ...JSON.parse(String(cached.value)) };
+    const withLines = (found: Detail): FeedItem => {
+      const mine = item.kind === "waiting" || item.kind === "promised";
+      const source = [...(found.thread ?? [])].reverse().find((message) => Boolean(message.from.you) === mine && message.text.trim());
+      const lines = source ? sourceLines(source.text) : [];
+      return { ...base, ...found, ...(lines.length ? { lines } : {}) };
+    };
+    if (cached && now - Number(cached.at) < DETAIL_CACHE_MS) return withLines(JSON.parse(String(cached.value)));
     const found = await read(run, item, (name, find) => this.remembered(item.app, name, find));
     this.sql.exec("DELETE FROM feed_cache WHERE key LIKE ? AND at < ?", "%:detail:%", now - DETAIL_CACHE_MS);
     this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, now, JSON.stringify(found));
-    return { ...base, ...found };
+    return withLines(found);
   }
 
   /** One app's items from the cache, or a fresh read; undefined if the read is still running at FEED_WAIT_MS. */

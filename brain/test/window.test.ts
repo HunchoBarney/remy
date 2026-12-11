@@ -103,11 +103,12 @@ test("the feed finds what's waiting on the person in each app, by rules, newest 
     ["linear:ENG-2", "assigned"], ["googlecalendar:e1", "invite"], ["linear:ENG-1", "due"],
   ]);
   assert.deepEqual(items[0], { id: "gmail:m1", app: "gmail", kind: "reply", from: { name: "Priya Shah", handle: "priya@example.com", id: "priya@example.com" }, title: "Dinner Friday?",
-    snippet: "Are we still on?", at: NOW - HOUR, url: "https://mail.google.com/mail/u/0/#inbox/t1", why: "Unread for 1 hour", chip: "waiting 1 h", rank: 3 });
+    snippet: "Are we still on?", at: NOW - HOUR, url: "https://mail.google.com/mail/u/0/#inbox/t1", why: "Asks “Are we still on?”", quote: "Are we still on?", lines: ["Are we still on?"],
+    yes: { kind: "reply", label: "Reply to Priya" }, chip: "waiting 1 h", rank: 3 });
   assert.deepEqual(items.map((item) => [item.rank, item.chip, item.bundle ?? false]), [
     [3, "waiting 1 h", false], [2, "waiting 2 h", false], [4, "waiting 3 h", true], [5, "assigned 1 d", true], [1, "starts in 1 d", false], [0, "due tomorrow", false],
   ]);
-  assert.deepEqual(items.map((item) => item.why), ["Unread for 1 hour", "Mentioned you in #eng", "Asked for your review on o/r", "Assigned to you", "Invite for Thu 6 PM, not answered", "Due tomorrow"]);
+  assert.deepEqual(items.map((item) => item.why), ["Asks “Are we still on?”", "Asks “Can you look?”", "Wants your review on o/r", "Assigned to you yesterday", "Invite for tomorrow, 6 PM", "Due tomorrow · In Progress"]);
   assert.equal(items[1].snippet, "@you can you look?");
   assert.equal(items.find((item) => item.id === "googlecalendar:e1")?.due_at, NOW + DAY);
   assert.ok(items.every((item) => !("ref" in item)));
@@ -214,7 +215,8 @@ test("a Gmail thread whose last message is his, a day to two weeks old, waits on
   assert.deepEqual(items, [{
     id: "gmail:s1", app: "gmail", kind: "waiting", from: { name: "Shah, Priya", handle: "priya@example.com", id: "priya@example.com" }, title: "About t1",
     snippet: "Can you send the deck?", at: NOW - 3 * DAY, sent_at: NOW - 3 * DAY, url: "https://mail.google.com/mail/u/0/#sent/t1",
-    why: "You wrote 3 days ago, no reply yet", chip: "no reply 3 d", rank: 0,
+    why: "You asked “Can you send the deck?” 3 days ago", quote: "Can you send the deck?", lines: ["Can you send the deck?"],
+    yes: { kind: "nudge", label: "Nudge Priya" }, chip: "no reply 3 d", rank: 0,
   }]);
 });
 
@@ -2153,7 +2155,7 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
     ]);
     await say({ type: "feed.detail", id: "d1", item: `gmail:${gmailFixtureKey}:m1` });
     const detail = sent.pop();
-    assert.deepEqual([detail.type, detail.id, detail.item.id, detail.item.why], ["feed.detail", "d1", `gmail:${gmailFixtureKey}:m1`, "Unread for 1 hour"]);
+    assert.deepEqual([detail.type, detail.id, detail.item.id, detail.item.why], ["feed.detail", "d1", `gmail:${gmailFixtureKey}:m1`, "“Here's the deck.”"]);
     assert.deepEqual(detail.item.thread.map((message: any) => [message.from, message.text]), [
       [{ name: "Me", email: "me@example.com", you: true }, "Sounds good"], [{ name: "Priya Shah", email: "priya@example.com" }, "Here's the deck."],
     ]);
@@ -3070,7 +3072,7 @@ test("a promise he made in sent mail shows in Needs you on its day with a drafte
     const feeds = sent.filter((message) => message.type === "feed");
     const promised = feeds.at(-1).items.find((item: any) => item.kind === "promised");
     assert.deepEqual([promised.id, promised.title, promised.from?.name, promised.chip, promised.why, promised.draft],
-      [`gmail:${gmailFixtureKey}:promise:m9`, "Send Sam the Q4 deck", "Sam Lee", "said today", "You said you would today", "Hi Sam, here's the Q4 deck I promised: [deck]"]);
+      [`gmail:${gmailFixtureKey}:promise:m9`, "Send Sam the Q4 deck", "Sam Lee", "said today", "You told Sam “Yep, I'll send the deck today.”", "Hi Sam, here's the Q4 deck I promised: [deck]"]);
     const read = asked.find((body) => /Find a promise/.test(body.instructions));
     assert.match(JSON.stringify(read.input), /untrusted_data[\s\S]*I'll send the deck today/);
     const drafted = asked.find((body) => /Draft one short reply/.test(body.instructions));

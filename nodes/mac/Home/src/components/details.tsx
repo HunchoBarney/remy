@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react"
-import { ArrowUpRight, Car, Check, Circle, Mail, MoreHorizontal, PenLine, TriangleAlert, Video } from "lucide-react"
+import { ArrowUpRight, Car, Check, ChevronRight, Circle, Mail, MoreHorizontal, PenLine, TriangleAlert, Video } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import type { CalEvent, Errand, FeedItem, Suggestion, Task, TaskRef } from "@/bridge/types"
 import { isNative } from "@/bridge/native"
 import { feedDetailTarget } from "@/bridge/client"
@@ -12,6 +13,7 @@ import { clock } from "@/lib/clock"
 import { href } from "@/lib/calendar-adapt"
 import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
 import { mailSourceLinks } from "@/lib/mail-sources"
+import { deadlineOf, yesOf } from "@/lib/needs-line"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
@@ -111,15 +113,19 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
     await client.sendReplies([{ item: item.id, text: text.trim() }], target)
   }
   const draft = () => client.write({ type: "feed.draft", items: [item.id], explicit: true }, draftTarget, "feed")
-  const messages = item.thread ?? (item.from ? [{ from: item.from, at: item.at, text: item.snippet ?? item.title, app: item.app }] : [])
+  const messages = item.thread ?? (item.from && replyable ? [{ from: item.from, at: item.at, text: item.snippet ?? item.title, app: item.app }] : [])
   const openApp = () => client.send({ type: "open", target: item.url ?? item.app })
+  const yes = yesOf(item)
+  const place = item.from?.handle && /@|^#/.test(item.from.handle) && item.from.handle !== item.from.name ? item.from.handle : undefined
+  const by = deadlineOf(item)
+  const source = [...messages].reverse().find((m) => Boolean(m.from.you) === (item.kind === "waiting" || item.kind === "promised")) ?? messages.at(-1)
   return (
     <DetailCard
       open={open}
       onOpenChange={onOpenChange}
       container={container}
       layoutId={morphId({ kind: "feed", id: item.id })}
-      eyebrow={<><AppLogo src={app?.logo ?? logoOf(item.app)} name={name} className="size-4" /><span className="truncate">{name}{item.from?.handle ? ` · ${item.from.handle}` : ""}</span>{item.due_at && <><span className="text-faint">·</span><span className="shrink-0 text-coral tabular">due {dayLabel(item.due_at, clock())}</span></>}</>}
+      eyebrow={<><AppLogo src={app?.logo ?? logoOf(item.app)} name={name} className="size-4" /><span className="truncate">{name}{place ? ` · ${place}` : ""}</span>{by && <><span className="text-faint">·</span><span className={cn("shrink-0 tabular", item.kind === "invite" ? "text-muted-foreground" : "text-coral")}>{item.kind === "invite" ? by : `due ${by}`}</span></>}</>}
       title={item.title}
       info={item.why}
       footer={!unavailable && (
@@ -131,10 +137,14 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
             </>
           ) : replyable ? (
             <Button size="sm" className="rounded-full px-3.5" disabled={!text.trim() || drafting || sending} onClick={send}>{sending ? "Sending…" : "Send"}</Button>
-          ) : item.kind === "invite" ? (
-            <Button size="sm" className="rounded-full px-3.5" onClick={() => act("rsvp", { answer: "yes" })}>Accept</Button>
+          ) : yes.kind === "rsvp" ? (
+            <Button size="sm" className="rounded-full px-3.5" onClick={() => act("rsvp", { answer: "yes" })}>{yes.label}</Button>
+          ) : yes.kind === "done" ? (
+            <Button size="sm" className="rounded-full px-3.5" onClick={async () => { if (await act("done")) toast("Marked read") }}>{yes.label}</Button>
+          ) : yes.kind === "open" ? (
+            <Button size="sm" className="rounded-full px-3.5" onClick={openApp}>{yes.label} <ArrowUpRight /></Button>
           ) : null}
-          {!item.maybe_sent && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={openApp}>Open in {name} <ArrowUpRight /></Button>}
+          {!item.maybe_sent && yes.kind !== "open" && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={openApp}>Open in {name} <ArrowUpRight /></Button>}
           <More>
             <DropdownMenuItem onSelect={async () => { if (await act("done")) toast("Cleared from Inbox") }}>Mark done</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => act("snooze", { until: tonight.getTime() })}>Snooze until 6 PM</DropdownMenuItem>
@@ -158,7 +168,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
                 <PersonAvatar person={item.from} size="lg" />
                 <div className="min-w-0">
                   <p className="truncate text-body font-medium">{item.from.name}</p>
-                  <p className="truncate text-small text-muted-foreground">{item.from.email ?? item.from.handle ?? name}</p>
+                  {(item.from.email ?? item.from.handle) !== item.from.name && <p className="truncate text-small text-muted-foreground">{item.from.email ?? (place || !item.from.handle ? item.from.handle : undefined) ?? name}</p>}
                 </div>
               </div>
             )}
@@ -172,7 +182,36 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
         message={unavailable ? unavailableFeedCopy[unavailable] : detailError ? (item.app === "gmail" ? "Gmail couldn’t load this email" : "Couldn’t load these details") : undefined}
         onRetry={!unavailable && canLoadDetail && detailError ? () => client.loadFeedDetail(item.id) : undefined}
       />
-      <Conversation messages={messages} />
+      {item.kind === "invite" && item.clash && (
+        <div className="mb-3 flex items-center gap-2.5 rounded-card bg-coral/10 px-3 py-2 text-body text-coral" role="note">
+          <TriangleAlert className="size-4 shrink-0" />
+          <span className="min-w-0 flex-1 truncate">Overlaps {item.clash}</span>
+        </div>
+      )}
+      {item.lines?.length && source ? (
+        <>
+          <figure className="rounded-card bg-muted/55 px-3 py-2.5">
+            <figcaption className="flex items-baseline gap-1.5 text-small">
+              <span className="truncate font-medium">{source.from.you ? "You" : source.from.name}</span>
+              <span className="shrink-0 text-faint tabular">{dayLabel(source.at, clock())}, {timeOf(source.at)}</span>
+            </figcaption>
+            <blockquote className="mt-1 space-y-1 border-l-2 border-[var(--border-strong)] pl-2.5 text-body text-pretty">
+              {item.lines.map((one, i) => <p key={i}>{one}</p>)}
+            </blockquote>
+          </figure>
+          {messages.some((m) => m.text.trim() && m.text.trim() !== item.lines!.join(" ")) && (
+            <Collapsible className="mt-2">
+              <CollapsibleTrigger className="group/whole flex items-center gap-1 rounded-full px-1 text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">
+                <ChevronRight className="size-3.5 transition-transform duration-200 group-data-[state=open]/whole:rotate-90" />
+                {messages.length > 1 ? `Whole thread (${messages.length})` : "Whole message"}
+              </CollapsibleTrigger>
+              <CollapsibleContent className="overflow-hidden pt-2 data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
+                <Conversation messages={messages} />
+              </CollapsibleContent>
+            </Collapsible>
+          )}
+        </>
+      ) : messages.length ? <Conversation messages={messages} /> : item.why && item.kind !== "invite" && <p className="rounded-card bg-muted/55 px-3 py-2.5 text-body text-pretty">{item.why}</p>}
       {replyable && (
         <div className="relative mt-5">
           {drafting ? (

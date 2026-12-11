@@ -18,6 +18,8 @@ Rules the owner set. Each one quotes him. Read this before you change any visibl
 
 - **Show the evidence, not an explanation of it.** A detail shows the quoted message with its sender and time, the file with its preview, the draft, the related threads, the attendees and the conflicts. It never shows a sentence about why Remy thinks something matters. A row or card carries at most one short piece of evidence (`FeedItem.chip`: "no reply 3 d", "$3,150 · due Mon"), never a reason.
 - Why (owner, 2026-11-25, on rev 5's "why am I suggesting this"): "the why am i suggesting this is bad also does not give enough information … information given but not bullshit information". He confirmed rev 6 and rev 7 built this way ("ok its good now", 2026-11-25).
+- **A Needs you row says enough to act without opening it.** Who or what it is, why it needs him in its own words (the brain's `why`: the quoted ask, "Asks “Can you pay by Dec 15?”", or the fact that put it there, "Invite for Thu, Dec 17, 10 AM · overlaps Standup"), by when (the chip, always with a day), and a button that says what a yes does ("Reply to Dana", "Accept invite", "Review in GitHub", "Mark read"), never a bare "Open". The quote is evidence, not Remy's opinion. The detail opens on the lines that matter, with the whole message one click away. The client never writes a reason; a missing field is added in the brain.
+- Why (owner, 2026-12-10, on the Home previews): "the actual part where it says needs you to be like more informative … it feels like it shows some stuff oddly", and earlier "the homepage does not give me enough information in general".
 
 ## Layout
 
