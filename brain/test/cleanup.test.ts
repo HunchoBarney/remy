@@ -732,9 +732,14 @@ test("Home aborts the Gmail fetch at the full deadline and asks approval only fo
     [messages.slice(0, 500).map((message) => message.messageId)]);
 });
 
-test("the promotional inbox eval exercises the production Home approval after eviction", async () => {
+test("the promotional inbox eval exercises the production Home approval after eviction", async (t) => {
   const scenario = CASES.find((item) => item.id === "gmail-cleanup-typed-yes")!;
-  const world = new World(Date.now());
+  const at = Date.parse("2026-11-26T01:30:00-08:00");
+  const now = Date.now;
+  const started = now();
+  Date.now = () => at + (now() - started);
+  t.after(() => { Date.now = now; });
+  const world = new World(at);
   const apps = world.apps();
   const home = cleanupHome({ run: apps.execute.bind(apps) }, { reask: true });
   await home.say({ type: "hello", device: "mac", tools: [] });
