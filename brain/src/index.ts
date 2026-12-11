@@ -26,7 +26,7 @@ import { admin, type AdminVia, api, type ApiDeps, dropApprovals, finishSignOut, 
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
-import { classifyMail, MailActions, mailActionRequest, MAIL_RULE, type MailScope } from "./mail-actions.ts";
+import { classifyMail, isMailRule, MailActions, mailActionRequest, MAIL_RULE, type MailScope } from "./mail-actions.ts";
 import { MailConnectScan, type ConnectScanSource, type MailScanFrame } from "./mail-connect-scan.ts";
 import { calendarConnectOffers, readConnectedCalendar } from "./connect-calendar.ts";
 import { homeBriefing, homeBriefingRequest, LOCAL_SPEECH_CAPABILITY } from "./home-briefing.ts";
@@ -201,7 +201,8 @@ type Inbound =
   | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }
   | { type: "memory.learning"; id: string; on: boolean }
   | { type: "calendar.get"; id: string; from: number; to: number }
-  | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown> }
+  | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown>; dedupe?: boolean }
+  | { type: "activity.undo"; id: string; activities: string[] }
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
   | { type: "tasks.get"; id: string }
@@ -391,7 +392,7 @@ const windowTask = (task: WindowTask | undefined): (ErrandTask & { key: string; 
     ...(due !== undefined ? { due, ...(task?.due_all_day === true ? { due_all_day: true } : {}) } : {}) };
 };
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
-const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help"];
+const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long one proactive check may take before the alarm gives up on it and schedules the next. */
@@ -2428,6 +2429,7 @@ export class Home extends DurableObject<Env> {
       case "event.rsvp":
       case "tasks.get":
       case "run.review":
+      case "activity.undo":
       case "tasks.create":
       case "tasks.update":
       case "tasks.complete":
@@ -3024,8 +3026,8 @@ export class Home extends DurableObject<Env> {
       case "calendar.update": {
         const { apps, run, google } = await this.cloudReads(home);
         const item = message.type === "calendar.create"
-          ? await this.calendar.create(apps, run, message.event, timeZone, false, google) : await this.calendar.update(apps, run, message.event, timeZone, google);
-        send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
+          ? await this.calendar.create(apps, run, message.event, timeZone, message.dedupe === true, google) : await this.calendar.update(apps, run, message.event, timeZone, google);
+        send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)), ...(message.type === "calendar.create" ? { made: { activity: item.id, ...(item.existing ? { existing: true } : {}), verified: item.verified === true, undo: this.undos.peek(item.id) !== undefined } } : {}) });
         return send({ type: "activity", item });
       }
       case "calendar.delete": {
@@ -3057,8 +3059,38 @@ export class Home extends DurableObject<Env> {
         const { apps, run } = await this.cloud(home);
         const item = message.type === "tasks.complete" ? await this.tasks.complete(apps, run, message.task, message.done !== false, timeZone)
           : message.type === "tasks.create" ? await this.tasks.create(apps, run, message.task, timeZone) : await this.tasks.update(apps, run, message.task, timeZone);
-        send({ type: "tasks", id: message.id, ...(await this.tasksNow(home, timeZone)) });
+        send({ type: "tasks", id: message.id, ...(await this.tasksNow(home, timeZone)), ...(message.type === "tasks.create" ? { made: { activity: item.id, verified: item.verified === true, undo: this.undos.peek(item.id) !== undefined } } : {}) });
         return send({ type: "activity", item });
+      }
+      case "activity.undo": {
+        const ids = Array.isArray(message.activities) ? message.activities.map(String).slice(0, 20) : [];
+        const apps = await this.apps(home);
+        const what = new Set<"calendar" | "tasks">();
+        const undone: string[] = [];
+        const failed: string[] = [];
+        for (const activity of ids) {
+          const action = this.undos.take(activity);
+          if (!action) { failed.push(activity); continue; }
+          const googleUndo = action.tool === REMY_DELETE_GOOGLE_EVENT;
+          const allowed = action.tool === REMY_DELETE_EVENT || action.tool === REMY_DELETE_TASK || action.tool === REMY_BULK_UNDO || (googleUndo && action.account?.app === "googlecalendar");
+          const result = !allowed ? { ok: false, unsure: false }
+            : action.tool === REMY_DELETE_EVENT ? { ok: this.calendar.deleteOwn(String(action.arguments.id)), unsure: false }
+            : action.tool === REMY_DELETE_TASK ? { ok: this.tasks.deleteOwn(String(action.arguments.id)), unsure: false }
+            : action.tool === REMY_BULK_UNDO ? await settle(this.local(action, { home })!)
+            : apps ? await settle(apps.run({ ...action, tool: "GOOGLECALENDAR_DELETE_EVENT" })).then((ran) => (ran.data as { successful?: unknown } | undefined)?.successful === false ? { ...ran, ok: false } : ran)
+            : { ok: false, unsure: false };
+          console.log(JSON.stringify({ event: "activity_undo", ok: result.ok, ...(result.unsure ? { unsure: true } : {}) }));
+          if (!result.ok) {
+            failed.push(activity);
+            if (allowed && !result.unsure) this.undos.keep(activity, action);
+            continue;
+          }
+          undone.push(activity);
+          if (action.tool !== REMY_BULK_UNDO) what.add(action.tool === REMY_DELETE_TASK ? "tasks" : "calendar");
+          if (googleUndo) this.calendar.invalidate("googlecalendar");
+        }
+        if (what.size) await this.changed(ws, home, timeZone, undefined, [...what]);
+        return send({ type: "undone", id: message.id, undone, failed });
       }
       case "run.review": {
         if (message.keep !== false) return send({ type: "ok", id: message.id });
@@ -3360,7 +3392,7 @@ export class Home extends DurableObject<Env> {
   }
 
   private visibleSuggestion(rule: string, mailActions: boolean): boolean {
-    return mailActions ? rule !== "gmail.reply" : rule !== MAIL_RULE.id;
+    return mailActions ? rule !== "gmail.reply" : !isMailRule(rule);
   }
 
   /** The connected apps, and a runner for the calendar's and tasks' own reads and writes; none without Composio. */

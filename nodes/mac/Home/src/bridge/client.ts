@@ -287,6 +287,21 @@ export class RemyClient {
     })
   }
 
+  /** One of a card's adds or undos: resolves with the reply to exactly this message, from whichever half answered it, or undefined on timeout. */
+  cardWrite(message: Extract<Write, { type: "calendar.create" | "tasks.create" | "undo" | "activity.undo" }>, timeout = ANSWER_MS): Promise<Inbound | undefined> {
+    const id = "card-" + nextId()
+    return new Promise((resolve) => {
+      const finish = (response?: Inbound) => {
+        clearTimeout(timer)
+        this.writes.delete(id)
+        resolve(response)
+      }
+      const timer = setTimeout(() => finish(), timeout)
+      this.writes.set(id, finish)
+      this.send({ ...message, id })
+    })
+  }
+
   acceptMailAction(suggestion: string, mail_action: MailActionKind) {
     return this.write({ type: "suggestion.act", suggestion, action: "accept", mail_action }, `suggestion-${suggestion}`, "suggestions", 120_000)
   }

@@ -609,7 +609,7 @@ export class Calendar {
   async create(apps: string[], run: Execute | undefined, event: unknown, timeZone: string, byRemy = false, google?: GoogleCalendarRoute): Promise<ActivityItem> {
     const made = checked(event);
     const said = `Added "${made.title}" to your calendar for ${when(made.start, timeZone, made.all_day, this.now())}`;
-    const already = (app: string) => activity({ app, undoable: false, verified: true,
+    const already = (app: string) => activity({ app, undoable: false, verified: true, existing: true,
       text: `"${made.title}" is already on your calendar for ${when(made.start, timeZone, made.all_day, this.now())}` });
     const same = (found: { title?: string; start: number }) => found.start === made.start && found.title?.trim().toLowerCase() === made.title.toLowerCase();
     if (made.calendar === REMY) {

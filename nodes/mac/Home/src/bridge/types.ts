@@ -50,7 +50,7 @@ export interface AgendaItem { id: string; at: number; end?: number; title: strin
 export interface ActivityItem { id: string; at: number; app: string; text: string; undoable: boolean; undone?: boolean; afterYes?: boolean; proof?: { label: string; url: string }; verified?: boolean }
 export type SuggestionKind = "nudge" | "follow_up" | "offer" | "brief"
 export type MailActionKind = "calendar" | "rsvp" | "reminder" | "tracking" | "availability" | "draft_reply" | "check_in_reminder" | "travel_profile"
-export interface Suggestion { id: string; kind: SuggestionKind; title: string; detail?: string; detail_sources?: Source[]; why?: string; at: number; expires_at?: number; offer?: { label: string; request: string }; mail_actions?: { kind: MailActionKind; label: string }[]; mail_checklist?: string[]; mail_facts?: { text: string; sources: Pick<Source, "url">[] }[]; items?: { app: string; title: string; why: string; url?: string; due_at?: number }[]; rule?: { id: string; label: string }; source?: Message[]; files?: FileRef[]; draft?: Draft; related?: Related[]; event?: string; place?: { name: string; lat: number; lon: number }; catchup?: true }
+export interface Suggestion { id: string; kind: SuggestionKind; title: string; detail?: string; detail_sources?: Source[]; why?: string; at: number; expires_at?: number; offer?: { label: string; request: string }; mail_actions?: { kind: MailActionKind; label: string }[]; mail_checklist?: string[]; mail_facts?: { text: string; sources: Pick<Source, "url">[] }[]; items?: { app: string; title: string; why: string; url?: string; due_at?: number }[]; rule?: { id: string; label: string }; source?: Message[]; files?: FileRef[]; draft?: Draft; related?: Related[]; event?: string; place?: { name: string; lat: number; lon: number }; catchup?: true; card?: TypedCard }
 /** One thing he owes from a catch-up, with what finishes it: a task by its deadline, a reply, or moving his own event to a free slot. */
 export interface CatchupRow { item: string; who: string; ask: string; due_at?: number; due_all_day?: boolean; move?: { event: CalEvent; slots: number[] }; message: Message }
 export interface Catchup { summary: string; rows: CatchupRow[] }
@@ -61,11 +61,11 @@ export interface Errand { facts: ErrandFact[]; options: ErrandOption[]; next?: {
 /** A task as its buttons send it: the brain reads its words as data from his list, never as his request. */
 export type TaskRef = Pick<Task, "id" | "title" | "notes" | "due" | "due_all_day">
 export interface ProactiveSettings { on: boolean; brief_at: string; kinds: Record<SuggestionKind, boolean>; muted: { id: string; label: string }[] }
-export interface CalendarSource { id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean }
+export interface CalendarSource { id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean; default?: boolean }
 export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; link?: string; notes?: string; leave_by?: number; travel?: string; attendees?: (Person & { status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean })[]; lat?: number; lon?: number; prep?: Related[] }
 export interface TaskList { id: string; name: string; source: string; account?: string; writable: boolean; default?: boolean }
 export interface Task { id: string; list: string; title: string; due?: number; due_all_day?: boolean; done?: boolean; url?: string; notes?: string; priority?: "high" | "medium" | "low"; subtasks?: { title: string; done?: boolean }[]; links?: { title: string; url: string; app: string }[]; source?: Message }
-export type NewTask = Pick<Task, "list" | "title" | "due" | "due_all_day" | "notes">
+export type NewTask = Pick<Task, "list" | "title" | "due" | "due_all_day" | "notes"> & { alert?: true }
 /** Which half of a calendar or tasks answer: the Mac's EventKit, or the brain's apps and Remy's own. */
 export type Part = "mac" | "brain"
 export type NewEvent = Omit<CalEvent, "id" | "leave_by" | "travel">
@@ -145,6 +145,7 @@ export type BrainIn =
   | { type: "usage"; id?: string; usage: PlanUsage | null; live?: PlanUsage["live"]; billing?: BillingStatus | null }
   | { type: "usage.notice" | "usage.paused"; usage: PlanUsage; live?: PlanUsage["live"]; resets_at: number }
   | { type: "billing.url"; id: string; action: BillingAction; url: string }
+  | { type: "undone"; id: string; undone: string[]; failed: string[] }
 
 export type NodeIn =
   | { type: "connection"; state: Connection }
@@ -153,8 +154,8 @@ export type NodeIn =
   | { type: "activity"; items: ActivityItem[] }
   | { type: "activity"; item: ActivityItem }
   | { type: "feed.mutes"; id: string; senders: { app: string; id: string; name: string }[] }
-  | { type: "tasks"; id?: string; part?: Part; lists: TaskList[]; tasks: Task[] }
-  | { type: "calendar"; id?: string; part?: Part; from: number; to: number; calendars: CalendarSource[]; events: CalEvent[] }
+  | { type: "tasks"; id?: string; part?: Part; lists: TaskList[]; tasks: Task[]; made?: CardMade }
+  | { type: "calendar"; id?: string; part?: Part; from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; made?: CardMade }
   | { type: "quick"; items: QuickAction[] }
   | { type: "paused"; paused: boolean }
   | { type: "settings"; settings: Settings }
@@ -162,7 +163,7 @@ export type NodeIn =
   | { type: "tv.found"; tvs: Tv[]; done: boolean }
   /** length: how many characters the code shown on the TV has, while needs_code. */
   | { type: "tv.pairing"; host: string; state: TvPairState; brand?: TvBrand; length?: number; message?: string }
-  | { type: "ok"; id: string }
+  | { type: "ok"; id: string; made?: CardMade }
 
 export type Inbound = BrainIn | NodeIn
 
@@ -185,10 +186,11 @@ export type BrainOut =
   | { type: "feed.unmute"; id: string; app: string; sender: string }
   | { type: "calendar.get"; id: string; from: number; to: number }
   | { type: "tasks.get"; id: string }
-  | { type: "tasks.create"; id: string; task: NewTask }
+  | { type: "tasks.create"; id: string; task: NewTask; dedupe?: true }
   | { type: "tasks.update"; id: string; task: Pick<Task, "id" | "list" | "title"> & { due?: number | null; due_all_day?: boolean } }
   | { type: "tasks.complete"; id: string; task: string; done: boolean }
-  | { type: "calendar.create"; id: string; event: NewEvent }
+  | { type: "calendar.create"; id: string; event: NewEvent; dedupe?: true }
+  | { type: "activity.undo"; id: string; activities: string[] }
   | { type: "calendar.update"; id: string; event: CalEvent }
   | { type: "calendar.delete"; id: string; event: EventDeletion }
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
@@ -215,7 +217,7 @@ export type BrainOut =
 
 export type NodeOut =
   | { type: "hello"; id: string }
-  | { type: "undo"; id: string; activity: string }
+  | { type: "undo"; id: string; activity?: string; activities?: string[] }
   | { type: "reminder.complete"; id: string; reminder: string }
   | { type: "voice.start"; id: string }
   | { type: "quick.pin"; id: string; text: string; pinned: boolean }
@@ -249,3 +251,13 @@ export interface Bridge {
   send(message: Outbound): void
   subscribe(listener: (message: Inbound) => void): () => void
 }
+
+/** A typed card from the brain: the facts that matter for this kind of item and the steps one yes performs. */
+export type CardType = "trip" | "flight" | "car" | "hotel" | "event" | "appointment" | "bill" | "renewal"
+export interface CardFact { label: string; value: string; quote?: string; url?: string }
+export interface CardEvent { title: string; start: number; end: number; all_day?: boolean; place?: string; notes?: string }
+export interface CardTask { title: string; due?: number; due_all_day?: boolean; notes?: string }
+export interface CardStep { id: string; kind: "event" | "task"; label: string; detail?: string; checked: boolean; events?: CardEvent[]; task?: CardTask; sources?: { url: string }[] }
+export interface TypedCard { version: 1; type: CardType; title: string; subtitle?: string; facts: CardFact[]; steps: CardStep[]; sources: string[]; ends_at: number }
+/** What one add made: its activity id (and the Mac's item id); `existing` when an identical item was already there, so nothing was added. */
+export interface CardMade { id?: string; activity?: string; existing?: boolean; verified?: boolean; undo: boolean }

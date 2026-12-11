@@ -516,7 +516,7 @@ test("an RSVP tap answers the invite in Google Calendar or Outlook as the person
   await withFetch(fake.send, async () => {
     const { sent, say, sql } = home({ COMPOSIO_API_KEY: "key" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "eyes", "eyes.buttons", "tv"] });
+    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "eyes", "eyes.buttons", "tv"] });
     await say({ type: "event.rsvp", id: "v0", event: googleEvent("e1"), answer: "yes" });
     assert.deepEqual(sent.pop(), { type: "error", id: "v0", error: "Refresh the calendar first." });
     await say({ type: "calendar.get", id: "c1", from: NOW, to: NOW + DAY });
@@ -784,4 +784,28 @@ test("KAR-319: with no calendar app connected a voice add goes to the Mac's Cale
   assert.equal(await say(addEvent, { title: "Haircut", start: "2026-11-27T15:00:00-08:00" }), 'Added "Haircut" to your calendar for Fri 3 pm.');
   assert.equal(fake.executed.filter((call) => call.tool_slug === "GOOGLECALENDAR_CREATE_EVENT").length, 1);
   assert.equal(sent.length, 2);
+});
+
+test("a card's yes adds to Remy's calendar once, and its Undo takes back exactly what it added within a day", async () => {
+  const { sent, say } = home();
+  const event = { calendar: "remy", title: "Flight AC 563 YVR → SFO", start: FRIDAY, end: FRIDAY + HOUR };
+  await say({ type: "calendar.get", id: "k0", from: NOW, to: NOW + 7 * DAY });
+  await say({ type: "calendar.create", id: "k1", event, dedupe: true });
+  const first = sent.find((reply) => reply.id === "k1").made;
+  assert.equal(first.undo, true);
+  assert.equal(first.existing, undefined);
+  await say({ type: "calendar.create", id: "k2", event, dedupe: true });
+  const again = sent.find((reply) => reply.id === "k2");
+  assert.deepEqual([again.made.existing, again.made.undo], [true, false]);
+  assert.equal(again.events.filter((one: { title: string }) => one.title === event.title).length, 1);
+  await say({ type: "tasks.create", id: "k3", task: { list: "remy", title: "Check in for AC 563 to SFO", due: FRIDAY - DAY } });
+  const task = sent.find((reply) => reply.id === "k3").made;
+  assert.equal(task.undo, true);
+  await say({ type: "activity.undo", id: "k4", activities: [first.activity, task.activity, again.made.activity] });
+  const undone = sent.find((reply) => reply.id === "k4");
+  assert.deepEqual([undone.type, undone.undone, undone.failed], ["undone", [first.activity, task.activity], [again.made.activity]]);
+  const calendar = sent.filter((reply) => reply.type === "calendar").at(-1);
+  assert.ok(!calendar.events.some((one: { title: string }) => one.title === event.title));
+  await say({ type: "activity.undo", id: "k5", activities: [first.activity] });
+  assert.deepEqual(sent.find((reply) => reply.id === "k5").failed, [first.activity]);
 });

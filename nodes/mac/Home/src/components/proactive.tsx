@@ -16,6 +16,7 @@ import { spring, useClient, useRemyState } from "@/state"
 import { Section } from "./cards"
 import { suggestionKinds } from "./details"
 import { PressRow, RowActions } from "./press-row"
+import { TypedCardView } from "./typed-card"
 
 /** What the offer came from, as one line: the newest message the brain cites as its source, then where and when. */
 function originOf(s: Suggestion) {
@@ -111,6 +112,7 @@ function Feedback({ s }: { s: Suggestion }) {
 /** Home's From Remy: a card per suggestion, led by the person or file it's about. */
 function Card({ s, onChat }: { s: Suggestion; onChat: () => void }) {
   const client = useClient()
+  if (s.card) return <TypedCardView s={s} card={s.card} feedback={<Feedback s={s} />} />
   const k = suggestionKinds[s.kind]
   const mail = s.mail_actions !== undefined
   const face = s.source?.find((m) => !m.from.you) ?? s.source?.[0]
@@ -145,6 +147,7 @@ function Card({ s, onChat }: { s: Suggestion; onChat: () => void }) {
 
 function Row({ s, onChat }: { s: Suggestion; onChat: () => void }) {
   const client = useClient()
+  if (s.card) return <TypedCardView s={s} card={s.card} feedback={<Feedback s={s} />} />
   const k = suggestionKinds[s.kind]
   const mail = s.mail_actions !== undefined
   const face = s.source?.find((m) => !m.from.you) ?? s.source?.[0]
@@ -181,7 +184,7 @@ export function Proactive({ limit = 3, cards, onChat }: { limit?: number; cards?
       <ul className={cn(cards && "grid grid-cols-1 gap-2 px-3 @[480px]/home:grid-cols-3")}>
         <AnimatePresence initial={false}>
           {shown.map((s) => cards ? (
-            <motion.li key={s.id} layout initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>
+            <motion.li key={s.id} className={cn(s.card && "@[480px]/home:col-span-3")} layout initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>
               <Card s={s} onChat={onChat} />
             </motion.li>
           ) : (

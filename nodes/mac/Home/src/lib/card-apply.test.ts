@@ -1,0 +1,89 @@
+import { describe, expect, it } from "vitest"
+import type { CalendarSource, Inbound, TaskList, TypedCard } from "@/bridge/types"
+import { applyCard, pickCalendar, pickList, undoCard, UNDO_MS } from "./card-apply"
+
+const cal = (id: string, source: string, extra: Partial<CalendarSource> = {}): CalendarSource => ({ id, name: id, source, color: "#000", writable: true, shown: true, ...extra })
+const list = (id: string, source: string, extra: Partial<TaskList> = {}): TaskList => ({ id, name: id, source, writable: true, ...extra })
+const card: TypedCard = {
+  version: 1, type: "trip", title: "Flight to SFO, Fri 7:05 am", facts: [], sources: ["gmail:a"], ends_at: 0,
+  steps: [
+    { id: "flights", kind: "event", label: "Add 2 flights", checked: true, events: [{ title: "Flight AC 563", start: 1, end: 2 }, { title: "Flight AC 568", start: 3, end: 4 }] },
+    { id: "checkin", kind: "task", label: "Check-in reminder", checked: true, task: { title: "Check in for AC 563", due: 10 } },
+    { id: "pack", kind: "task", label: "Packing list", checked: true, task: { title: "Pack for San Francisco", due: 20, notes: "• Passport" } },
+    { id: "docs", kind: "task", label: "Documents", checked: false, task: { title: "Check travel documents", due: 30 } },
+  ],
+}
+
+function fake(answer: (message: Record<string, any>) => Inbound | undefined) {
+  const sent: Record<string, any>[] = []
+  return { sent, cardWrite: async (message: Record<string, any>) => { sent.push(message); return answer(message) } }
+}
+
+describe("where a card's items go (KAR-319)", () => {
+  it("uses the Mac's default calendar first, and Remy's own only when nothing of his is writable", () => {
+    expect(pickCalendar([cal("remy", "remy"), cal("google:me", "googlecalendar"), cal("mac:work", "mac"), cal("mac:home", "mac", { default: true })])?.id).toBe("mac:home")
+    expect(pickCalendar([cal("remy", "remy"), cal("google:me", "googlecalendar"), cal("mac:family", "mac", { writable: false, default: true })])?.id).toBe("google:me")
+    expect(pickCalendar([cal("remy", "remy"), cal("mac:family", "mac", { writable: false })])?.id).toBe("remy")
+    expect(pickCalendar([])).toBeUndefined()
+  })
+  it("uses the Mac's default Reminders list, never a work tracker", () => {
+    expect(pickList([list("linear:me", "linear"), list("todoist:inbox", "todoist"), list("mac:groceries", "mac"), list("mac:reminders", "mac", { default: true })])?.id).toBe("mac:reminders")
+    expect(pickList([list("linear:me", "linear"), list("remy", "remy")])?.id).toBe("remy")
+  })
+})
+
+describe("one yes", () => {
+  it("adds only the checked steps, each verified by its answer, and skips a to-do that's already there", async () => {
+    let n = 0
+    const client = fake((m) => ({ type: "ok", id: "x", made: { id: "mac:" + m.type + (++n), activity: "mac-" + n, verified: true, undo: true } }))
+    const done = await applyCard(client as never, "s1", card, new Set(["flights", "checkin", "pack"]), {
+      calendars: [cal("remy", "remy"), cal("mac:home", "mac", { default: true })], lists: [list("mac:reminders", "mac", { default: true })],
+      tasks: [{ id: "mac:t9", list: "mac:reminders", title: "check in for AC 563 ", due: 10 }],
+    }, 1000)
+    expect(client.sent.map((m) => [m.type, m.event?.calendar ?? m.task?.list, m.dedupe])).toEqual([
+      ["calendar.create", "mac:home", true], ["calendar.create", "mac:home", true], ["tasks.create", "mac:reminders", true],
+    ])
+    expect(client.sent[2].task).toMatchObject({ title: "Pack for San Francisco", due: 20, notes: "• Passport", alert: true })
+    expect(done.steps.map((s) => s.made.map((m) => [m.existing ?? false, m.undo]))).toEqual([[[false, true], [false, true]], [[true, false]], [[false, true]]])
+  })
+
+  it("records a refused step and carries on with the rest", async () => {
+    const client = fake((m) => m.type === "calendar.create" ? { type: "error", id: "x", error: "Calendar didn't save it." } : { type: "tasks", id: "x", lists: [], tasks: [], made: { activity: "act-1", verified: true, undo: true } })
+    const done = await applyCard(client as never, "s1", card, new Set(["flights", "pack"]), { calendars: [cal("remy", "remy")], lists: [list("remy", "remy")], tasks: [] })
+    expect(done.steps[0]).toMatchObject({ error: "Calendar didn't save it.", made: [] })
+    expect(done.steps[1].made).toEqual([{ part: "brain", kind: "task", id: "act-1", title: "Pack for San Francisco", verified: true, undo: true }])
+    expect(client.sent).toHaveLength(2)
+  })
+
+  it("never writes when there is nowhere to put it", async () => {
+    const client = fake(() => undefined)
+    const done = await applyCard(client as never, "s1", card, new Set(["flights", "pack"]), { calendars: [cal("mac:family", "mac", { writable: false })], lists: [], tasks: [] })
+    expect(client.sent).toEqual([])
+    expect(done.steps.map((s) => s.error)).toEqual(["No calendar Remy can add to.", "No reminders list Remy can add to."])
+  })
+})
+
+describe("Undo", () => {
+  const applied = { suggestion: "s1", at: 1000, steps: [
+    { step: "flights", label: "", made: [{ part: "mac" as const, kind: "event" as const, id: "mac-e1", title: "", undo: true }, { part: "mac" as const, kind: "event" as const, id: "mac-e0", title: "", existing: true, undo: false }] },
+    { step: "checkin", label: "", made: [{ part: "mac" as const, kind: "task" as const, id: "mac-t1", title: "", undo: true }] },
+    { step: "pack", label: "", made: [{ part: "brain" as const, kind: "task" as const, id: "act-1", title: "", undo: true }] },
+  ] }
+
+  it("removes exactly what the yes added, not what was already there", async () => {
+    const client = fake((m) => ({ type: "undone", id: "x", undone: m.activities, failed: [] }))
+    expect(await undoCard(client as never, applied, 2000)).toEqual({ undone: 3, failed: 0 })
+    expect(client.sent).toEqual([{ type: "undo", activities: ["mac-e1", "mac-t1"] }, { type: "activity.undo", activities: ["act-1"] }])
+  })
+
+  it("does nothing after a day", async () => {
+    const client = fake(() => ({ type: "ok", id: "x" }))
+    expect(await undoCard(client as never, applied, 1000 + UNDO_MS)).toEqual({ undone: 0, failed: 0 })
+    expect(client.sent).toEqual([])
+  })
+
+  it("counts what didn't come back as failed", async () => {
+    const client = fake((m) => m.type === "activity.undo" ? { type: "undone", id: "x", undone: [], failed: m.activities } : undefined)
+    expect(await undoCard(client as never, applied, 2000)).toEqual({ undone: 0, failed: 3 })
+  })
+})

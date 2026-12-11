@@ -1,0 +1,177 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { appointmentCard, dueCard, groupTrips, tripCard } from "../src/cards.ts";
+import { AIRPORTS, readDue, readItinerary } from "../src/itinerary.ts";
+import { MailActions, MAIL_RULE, MAIL_RULES } from "../src/mail-actions.ts";
+import type { IncomingMail } from "../src/mail-source.ts";
+import { memorySql } from "./sqlite.ts";
+import * as F from "./fixtures/travel-mail.ts";
+
+const home = "America/Los_Angeles";
+const now = F.sent;
+const iso = (at: number) => new Date(at).toISOString();
+const mail = (one: { id: string; subject: string; text: string; at: number }, extra: Partial<IncomingMail> = {}): IncomingMail =>
+  ({ ...one, thread: one.id.replace("gmail:", "t-"), from: { name: "Fixture sender" }, canReply: false, ...extra });
+
+test("every airport zone is a real IANA zone", () => {
+  for (const [code, [zone]] of Object.entries(AIRPORTS)) {
+    assert.doesNotThrow(() => new Intl.DateTimeFormat("en-US", { timeZone: zone }), code);
+  }
+});
+
+test("a flight confirmation yields both legs at the airports' local times, with the booking code", () => {
+  const legs = readItinerary(F.flightMail, home);
+  assert.deepEqual(legs.map((one) => [one.flight, one.from, one.to]), [["AC 563", "YVR", "SFO"], ["AC 568", "SFO", "YVR"]]);
+  const back = legs[1];
+  assert.equal(iso(back.start), "2026-12-22T02:40:00.000Z");
+  assert.ok(back.end_known && back.end > back.start);
+  assert.ok(legs.every((one) => one.confirmation === "QX7K2M"));
+  assert.match(legs[0].quote, /Dec 18, 2026 AC 563 YVR → SFO Depart 7:05 AM/);
+});
+
+test("a schedule change keeps the new times and drops the superseded ones", () => {
+  const legs = readItinerary(F.changedMail, home);
+  assert.equal(legs.length, 1);
+  assert.match(legs[0].quote, /New schedule|Air Canada flight AC 563/);
+  assert.equal(legs[0].start, readItinerary(F.flightMail, home)[0].start);
+});
+
+test("cancelled bookings, fare sales and bills give no trip", () => {
+  for (const one of [F.cancelledMail, F.saleMail, F.billMail]) assert.deepEqual(readItinerary(one, home), [], one.id);
+});
+
+test("car, hotel, tickets and an appointment are read with their own facts", () => {
+  const [car] = readItinerary(F.carMail, home);
+  assert.equal(car.kind, "car");
+  assert.equal(car.company, "Hertz");
+  assert.equal(iso(car.start), "2026-12-18T18:00:00.000Z");
+  assert.equal(iso(car.end), "2026-12-22T00:00:00.000Z");
+  const [hotel] = readItinerary(F.hotelMail, home);
+  assert.equal(hotel.title, "Stay at Hotel Juniper Bay");
+  assert.equal(hotel.all_day, true);
+  assert.equal(hotel.confirmation, "77301459");
+  const [park] = readItinerary(F.ticketMail, home);
+  assert.equal(park.title, "Walt Disney World");
+  assert.equal(park.all_day, true);
+  assert.equal(Math.round((park.end - park.start) / 86_400_000), 2);
+  assert.equal(park.place, "Magic Kingdom");
+  const [show] = readItinerary(F.concertMail, home);
+  assert.equal(show.title, "Northern Lights Orchestra");
+  assert.equal(show.place, "Orpheum Theatre");
+  assert.equal(show.end_known, false);
+  const [dentist] = readItinerary(F.appointmentMail, home);
+  assert.equal(dentist.kind, "appointment");
+  assert.equal(dentist.title, "Appointment with Dr. Rivera Dental");
+  assert.equal(iso(dentist.start), "2026-12-08T22:30:00.000Z");
+  assert.equal(dentist.cancel_by, dentist.start - 86_400_000);
+});
+
+test("flight, car and hotel emails make one trip card that one yes can act on", () => {
+  const segments = [F.flightMail, F.carMail, F.hotelMail].flatMap((one) => readItinerary(one, home));
+  const trips = groupTrips(segments);
+  assert.equal(trips.length, 1);
+  const card = tripCard(trips[0], now, home)!;
+  assert.equal(card.type, "trip");
+  assert.equal(card.title, "Flight to SFO, Fri 7:05 am");
+  assert.equal(card.subtitle, "Trip to San Francisco · Dec 18 – 21");
+  assert.deepEqual(card.steps.map((one) => one.label), ["Add 2 flights to your calendar", "Add the hotel stay", "Add car pick-up and return",
+    "Check-in reminder", "Leave-by reminder", "Packing list"]);
+  assert.ok(card.steps.every((one) => one.checked));
+  assert.equal(card.steps[0].events!.length, 2);
+  assert.equal(card.steps[2].events!.length, 2);
+  const checkIn = card.steps[3];
+  assert.equal(checkIn.task!.due, segments[0].start - 86_400_000);
+  assert.match(checkIn.detail!, /24 h before departure/);
+  assert.match(card.steps[4].detail!, /3 h before an international flight/);
+  assert.deepEqual(card.steps[5].task!.notes!.split("\n"), ["• Passport", "• Phone charger", "• Medications", "• Clothes for 4 nights", "• Toiletries"]);
+  assert.deepEqual(card.facts.map((one) => one.label), ["Flight", "Car", "Hotel", "Flight", "Confirmation"]);
+  assert.equal(card.facts.at(-1)!.value, "QX7K2M (flight) · H48211907 (car) · 77301459 (hotel)");
+  assert.ok(!card.facts.some((one) => one.label === "Weather"));
+  assert.ok(!card.steps.some((one) => one.label === "Documents to check"));
+});
+
+test("weather and documents appear only with a citation, and an uncited claim is never used", () => {
+  const trip = groupTrips(readItinerary(F.flightMail, home))[0];
+  const uncited = tripCard(trip, now, home, [
+    { text: "Rain 2026-12-18 to 2026-12-21; pack a rain jacket.", sources: [] },
+    { text: "US entry needs a valid passport.", sources: [] },
+  ])!;
+  assert.ok(!uncited.facts.some((one) => one.label === "Weather"));
+  assert.ok(!uncited.steps.some((one) => one.label === "Documents to check"));
+  const cited = tripCard(trip, now, home, [
+    { text: "Showers 2026-12-18 to 2026-12-21; pack a rain jacket.", sources: [{ url: "https://weather.gov/forecast" }] },
+    { text: "Canadian citizens need a valid passport to enter the US by air.", sources: [{ url: "https://travel.gc.ca/destinations/united-states" }] },
+  ])!;
+  assert.equal(cited.facts.find((one) => one.label === "Weather")?.url, "https://weather.gov/forecast");
+  assert.match(cited.steps.find((one) => one.label === "Packing list")!.task!.notes!, /rain jacket\. \(https:\/\/weather\.gov\/forecast\)/);
+  const docs = cited.steps.find((one) => one.label === "Documents to check")!;
+  assert.deepEqual(docs.sources, [{ url: "https://travel.gc.ca/destinations/united-states" }]);
+  assert.match(cited.steps.find((one) => one.label === "Packing list")!.detail!, /^Passport/);
+});
+
+test("a check-in time from research replaces the 24-hour default; past steps are left out", () => {
+  const trip = groupTrips(readItinerary(F.flightMail, home))[0];
+  const opens = trip[0].start - 36 * 3_600_000;
+  assert.equal(tripCard(trip, now, home, [], opens)!.steps.find((one) => one.label === "Check-in reminder")!.task!.due, opens);
+  const late = tripCard(trip, trip[0].start + 3_600_000, home)!;
+  assert.ok(!late.steps.some((one) => one.label === "Check-in reminder" || one.label === "Leave-by reminder"));
+  assert.equal(late.steps[0].events!.length, 1);
+  assert.equal(tripCard(trip, trip[1].end + 1, home), undefined);
+});
+
+test("tickets alone are an event card with the dates on the calendar and no packing", () => {
+  const card = tripCard(groupTrips(readItinerary(F.ticketMail, home))[0], now, home)!;
+  assert.equal(card.type, "event");
+  assert.equal(card.title, "Walt Disney World, Jan 9 – 10");
+  assert.deepEqual(card.steps.map((one) => one.label), ["Add Walt Disney World to your calendar"]);
+  assert.equal(card.steps[0].events![0].all_day, true);
+});
+
+test("an appointment adds the visit and a reminder the day before", () => {
+  const card = appointmentCard(readItinerary(F.appointmentMail, home)[0], now, home)!;
+  assert.equal(card.title, "Appointment with Dr. Rivera Dental, Tue 2:30 pm");
+  assert.deepEqual(card.steps.map((one) => one.label), ["Add to your calendar", "Reminder the day before"]);
+  assert.ok(card.facts.some((one) => one.label === "Cancel by"));
+});
+
+test("bills and renewals become one to-do with the due date and amount from the email", () => {
+  const bill = readDue({ ...F.billMail, from: "Xfinity" }, home)!;
+  assert.equal(bill.type, "bill");
+  assert.equal(bill.amount, "$48.00");
+  assert.equal(new Date(bill.due).toISOString().slice(0, 10), "2026-12-17");
+  const card = dueCard({ source: F.billMail.id, notice: bill, url: "https://mail.google.com/mail/u/0/#all/t", now, home })!;
+  assert.equal(card.title, "Pay Xfinity bill, due Thu, Dec 17");
+  assert.equal(card.steps[0].label, "Add to to-dos");
+  assert.equal(card.steps[0].task!.due, bill.due - 2 * 86_400_000);
+  assert.match(card.steps[0].task!.notes!, /mail\.google\.com/);
+  const renewal = readDue({ ...F.renewalMail, from: "Streamly" }, home)!;
+  assert.equal(renewal.type, "renewal");
+  assert.equal(renewal.amount, "$119.99");
+  assert.equal(renewal.autopay, true);
+  assert.equal(readDue({ ...F.billMail, subject: "Thank you for your payment", from: "Xfinity" }, home), undefined);
+});
+
+test("Home gets one typed card per trip with its own rule, and no separate offers for the emails in it", () => {
+  const actions = new MailActions(memorySql());
+  const items = [F.flightMail, F.carMail, F.hotelMail, F.ticketMail, F.billMail, F.saleMail, F.appointmentMail].map((one) => mail(one));
+  const found = actions.candidates(items, now, {}, { timeZone: home, localOnly: true });
+  const cards = found.filter((one) => one.suggestion.card);
+  assert.deepEqual(cards.map((one) => [one.suggestion.rule.id, one.suggestion.card!.type]).sort(), [
+    [MAIL_RULES.appointment.id, "appointment"], [MAIL_RULES.bill.id, "bill"], [MAIL_RULES.event.id, "event"], [MAIL_RULES.travel.id, "trip"],
+  ].sort());
+  const trip = cards.find((one) => one.suggestion.card!.type === "trip")!;
+  assert.equal(trip.suggestion.id, MAIL_RULE.id + ":" + F.flightMail.id);
+  assert.equal(trip.suggestion.source!.length, 3);
+  assert.deepEqual(trip.suggestion.mail_actions, []);
+  const covered = new Set(cards.flatMap((one) => one.suggestion.card!.sources));
+  assert.ok(!found.some((one) => !one.suggestion.card && covered.has(one.item!)));
+  assert.ok(!found.some((one) => one.item === F.saleMail.id && one.suggestion.card));
+});
+
+test("the reader uses the email's full body when the feed's one-line text is cut short", () => {
+  const actions = new MailActions(memorySql());
+  const short = mail(F.flightMail, { text: "Your trip is confirmed. Booking reference: QX7K2M.", body: F.flightMail.text.replaceAll(". ", ".\n") });
+  const [card] = actions.candidates([short], now, {}, { timeZone: home, localOnly: true }).filter((one) => one.suggestion.card);
+  assert.equal(card.suggestion.card!.title, "Flight to SFO, Fri 7:05 am");
+  assert.equal(actions.candidates([{ ...short, body: undefined }], now, {}, { timeZone: home, localOnly: true }).filter((one) => one.suggestion.card).length, 0);
+});

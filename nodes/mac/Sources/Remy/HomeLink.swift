@@ -16,7 +16,7 @@ final class HomeLink {
         "apps.list", "apps.connect", "apps.disconnect", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
         "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "event.rsvp", "run.review", "usage.get",
-        "devices.link", "devices.list", "device.remove", "billing.open", "weather.get",
+        "devices.link", "devices.list", "device.remove", "billing.open", "weather.get", "activity.undo",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just
     /// come back empty, since Home already shows it's connecting.
@@ -418,7 +418,13 @@ final class HomeLink {
         case "reminder.complete":
             Task { await complete(reminder: message["reminder"] as? String ?? "", id: id) }
         case "undo":
-            window.send(["type": "error", "id": id, "error": "Remy can't undo that yet."])
+            if let ids = message["activities"] as? [String] {
+                undo(id, ids)
+            } else if let one = message["activity"] as? String, undo(nil, [one]) == [one] {
+                ok(id)
+            } else {
+                window.send(["type": "error", "id": id, "error": "Remy can't undo that yet."])
+            }
         default:
             ok(id)
         }
@@ -595,6 +601,8 @@ final class HomeLink {
             watchEventKit()
             forwardRead(message)
             Task { await sendTasks(id: id) }
+        case "calendar.create" where HomeEventKit.isMac(event?["calendar"] as? String) && message["dedupe"] as? Bool == true:
+            made(id, app: "Calendar") { try self.eventKit.add(event: event ?? [:]) }
         case "calendar.create" where HomeEventKit.isMac(event?["calendar"] as? String):
             write(id, app: "Calendar") { try self.eventKit.save(event: event ?? [:], id: nil) }
         case "calendar.update" where HomeEventKit.isMac(event?["id"] as? String):
@@ -605,6 +613,8 @@ final class HomeLink {
             eventKit.show(calendar: message["calendar"] as? String ?? "", shown: message["shown"] as? Bool ?? true)
             sendCalendar(id: id)
             Task { await sendAgenda() }
+        case "tasks.create" where HomeEventKit.isMac(task?["list"] as? String) && message["dedupe"] as? Bool == true:
+            made(id, app: "Reminders") { try self.eventKit.addTaskMade(task ?? [:]) }
         case "tasks.create" where HomeEventKit.isMac(task?["list"] as? String):
             write(id, app: "Reminders") { try self.eventKit.addTask(task ?? [:]) }
         case "tasks.update" where HomeEventKit.isMac(task?["id"] as? String):
@@ -623,6 +633,71 @@ final class HomeLink {
 
     private func forwardRead(_ message: [String: Any]) {
         forward(message) {}
+    }
+
+    /// What Home's adds on this Mac made, by activity id, so Undo removes
+    /// exactly those and nothing else, for a day.
+    static let undoKey = "home.undos"
+    static let undoWindow: TimeInterval = 24 * 60 * 60
+
+    private func keepUndo(_ activity: String, kind: String, item: String) {
+        var kept = (UserDefaults.standard.dictionary(forKey: Self.undoKey) as? [String: [String: Any]]) ?? [:]
+        let now = Date().timeIntervalSince1970
+        kept = kept.filter { now - (($0.value["at"] as? Double) ?? 0) < Self.undoWindow }
+        kept[activity] = ["kind": kind, "item": item, "at": now]
+        UserDefaults.standard.set(kept, forKey: Self.undoKey)
+    }
+
+    /// Home's Undo for things this Mac added: each activity's own event or
+    /// reminder is removed once, within the day; anything else is refused.
+    @discardableResult
+    private func undo(_ id: String?, _ activities: [String]) -> [String] {
+        var kept = (UserDefaults.standard.dictionary(forKey: Self.undoKey) as? [String: [String: Any]]) ?? [:]
+        let now = Date().timeIntervalSince1970
+        var undone: [String] = [], failed: [String] = []
+        var what: Set<String> = []
+        for activity in activities {
+            guard let entry = kept[activity], let item = entry["item"] as? String, let kind = entry["kind"] as? String,
+                  now - ((entry["at"] as? Double) ?? 0) < Self.undoWindow else { failed.append(activity); continue }
+            do {
+                let text = try kind == "event" ? eventKit.delete(event: item) : eventKit.deleteTask(item)
+                kept[activity] = nil
+                undone.append(activity)
+                what.insert(kind)
+                let receipt: [String: Any] = ["id": "mac-" + UUID().uuidString, "at": Int(now * 1000), "app": kind == "event" ? "Calendar" : "Reminders",
+                                              "text": text, "undoable": false, "undone": true, "verified": true]
+                rememberActivity(receipt)
+                window.send(["type": "activity", "item": receipt])
+            } catch {
+                failed.append(activity)
+            }
+        }
+        UserDefaults.standard.set(kept, forKey: Self.undoKey)
+        if let id { window.send(["type": "undone", "id": id, "undone": undone, "failed": failed]) }
+        if what.contains("event") { sendCalendar(id: nil) }
+        if what.contains("task") { Task { await sendTasks(id: nil) } }
+        return undone
+    }
+
+    /// A card's add: answers with what was made so the card can verify it and
+    /// undo exactly that, and shows it in Activity unless it was already there.
+    private func made(_ id: String, app: String, _ change: () throws -> HomeEventKit.Made) {
+        do {
+            let made = try change()
+            let activity = "mac-" + UUID().uuidString
+            let undoable = !made.existing && !made.id.isEmpty
+            if undoable { keepUndo(activity, kind: app == "Calendar" ? "event" : "task", item: made.id) }
+            window.send(["type": "ok", "id": id, "made": ["id": made.id, "activity": activity, "existing": made.existing, "verified": made.verified, "undo": undoable]])
+            if !made.existing {
+                let item: [String: Any] = ["id": activity, "at": Int(Date().timeIntervalSince1970 * 1000), "app": app, "text": made.text,
+                                           "undoable": false, "verified": made.verified]
+                rememberActivity(item)
+                window.send(["type": "activity", "item": item])
+            }
+        } catch {
+            window.send(["type": "error", "id": id, "error": (error as? HomeError)?.message ?? "That didn't work."])
+        }
+        if app == "Calendar" { sendCalendar(id: nil) } else { Task { await sendTasks(id: nil) } }
     }
 
     private func write(_ id: String, app: String, _ change: () throws -> String) {

@@ -1,0 +1,116 @@
+import type { RemyClient } from "@/bridge/client"
+import type { CalendarSource, CardMade, CardStep, Inbound, Task, TaskList, TypedCard } from "@/bridge/types"
+
+/** How long a card's Undo stays available after its yes. */
+export const UNDO_MS = 24 * 60 * 60 * 1000
+const KEY = "remy.cards.applied"
+
+/** One item a card's yes made: which half made it and its activity id, so Undo removes exactly that. */
+export interface MadeItem { part: "mac" | "brain"; kind: "event" | "task"; id: string; title: string; existing?: boolean; verified?: boolean; undo: boolean }
+export interface AppliedStep { step: string; label: string; made: MadeItem[]; error?: string }
+export interface Applied { suggestion: string; at: number; steps: AppliedStep[]; undone?: number }
+
+export type CardClient = Pick<RemyClient, "cardWrite">
+
+/**
+ * Where a card's events go (KAR-319): the Mac's default calendar, then any calendar on the Mac he can change,
+ * then Google, then Outlook. Remy's own calendar is the last resort, only when none of his is writable.
+ */
+export function pickCalendar(calendars: CalendarSource[]): CalendarSource | undefined {
+  const writable = calendars.filter((c) => c.writable)
+  return writable.find((c) => c.source === "mac" && c.default) ?? writable.find((c) => c.source === "mac")
+    ?? writable.find((c) => c.source === "googlecalendar") ?? writable.find((c) => c.source === "outlook") ?? writable.find((c) => c.source === "remy")
+}
+
+/** Where a card's reminders go: the Mac's default Reminders list, then any list on the Mac, then Remy's own. */
+export function pickList(lists: TaskList[]): TaskList | undefined {
+  const writable = lists.filter((l) => l.writable)
+  return writable.find((l) => l.source === "mac" && l.default) ?? writable.find((l) => l.source === "mac") ?? writable.find((l) => l.source === "remy")
+}
+
+/** Open to-dos that already say the same thing for the same minute, so a second yes doesn't add a copy. */
+export function sameTask(tasks: Task[], title: string, due?: number): Task | undefined {
+  const t = title.trim().toLowerCase()
+  return tasks.find((task) => !task.done && task.title.trim().toLowerCase() === t && (due === undefined ? task.due === undefined : task.due !== undefined && Math.abs(task.due - due) < 60_000))
+}
+
+const madeFrom = (response: Inbound | undefined): CardMade | undefined =>
+  response && (response.type === "ok" || response.type === "calendar" || response.type === "tasks") ? response.made : undefined
+
+/** Runs the checked steps in order. Each add is checked by its answer; one failing step doesn't stop the rest. */
+export async function applyCard(client: CardClient, suggestion: string, card: TypedCard, chosen: Set<string>,
+  where: { calendars: CalendarSource[]; lists: TaskList[]; tasks: Task[] }, now = Date.now()): Promise<Applied> {
+  const calendar = pickCalendar(where.calendars)
+  const list = pickList(where.lists)
+  const steps: AppliedStep[] = []
+  for (const step of card.steps.filter((one) => chosen.has(one.id))) {
+    const done: AppliedStep = { step: step.id, label: step.label, made: [] }
+    steps.push(done)
+    if (step.kind === "event") {
+      if (!calendar) { done.error = "No calendar Remy can add to."; continue }
+      for (const event of step.events ?? []) {
+        const response = await client.cardWrite({ type: "calendar.create", event: { ...event, calendar: calendar.id }, dedupe: true })
+        const made = madeFrom(response)
+        if (!made) { done.error = response?.type === "error" ? response.error : "Calendar didn't confirm it."; break }
+        done.made.push(item(calendar.id, "event", event.title, made))
+      }
+      continue
+    }
+    const task = step.task
+    if (!task) continue
+    const there = sameTask(where.tasks, task.title, task.due)
+    if (there) { done.made.push({ part: there.id.startsWith("mac:") ? "mac" : "brain", kind: "task", id: there.id, title: task.title, existing: true, verified: true, undo: false }); continue }
+    if (!list) { done.error = "No reminders list Remy can add to."; continue }
+    const response = await client.cardWrite({ type: "tasks.create", task: { list: list.id, title: task.title, ...(task.due !== undefined ? { due: task.due } : {}),
+      ...(task.due_all_day ? { due_all_day: true } : {}), ...(task.notes ? { notes: task.notes } : {}), ...(task.due !== undefined && !task.due_all_day ? { alert: true } : {}) }, dedupe: true })
+    const made = madeFrom(response)
+    if (!made) { done.error = response?.type === "error" ? response.error : "Reminders didn't confirm it."; continue }
+    done.made.push(item(list.id, "task", task.title, made))
+  }
+  return { suggestion, at: now, steps }
+}
+
+function item(target: string, kind: "event" | "task", title: string, made: CardMade): MadeItem {
+  const mac = target.startsWith("mac:")
+  return { part: mac ? "mac" : "brain", kind, id: made.activity ?? "", title, ...(made.existing ? { existing: true } : {}),
+    ...(made.verified !== undefined ? { verified: made.verified } : {}), undo: made.undo && !made.existing && Boolean(made.activity) }
+}
+
+/** Takes back what a card's yes added, and nothing it found already there; within the day only. */
+export async function undoCard(client: CardClient, applied: Applied, now = Date.now()): Promise<{ undone: number; failed: number }> {
+  if (now - applied.at >= UNDO_MS) return { undone: 0, failed: 0 }
+  const items = applied.steps.flatMap((step) => step.made).filter((one) => one.undo)
+  let undone = 0, failed = 0
+  for (const part of ["mac", "brain"] as const) {
+    const activities = items.filter((m) => m.part === part).map((m) => m.id)
+    if (!activities.length) continue
+    const response = await client.cardWrite(part === "mac" ? { type: "undo", activities } : { type: "activity.undo", activities })
+    if (response?.type === "undone") { undone += response.undone.length; failed += response.failed.length }
+    else failed += activities.length
+  }
+  return { undone, failed }
+}
+
+/** Steps a person chose, counting each calendar step's events as items, for the button's "Add 4 items". */
+export const itemCount = (steps: CardStep[], chosen: Set<string>) => steps.filter((s) => chosen.has(s.id)).length
+
+/** What each card's yes made, kept on this Mac for a day so Undo survives a reload. */
+export function loadApplied(now = Date.now()): Record<string, Applied> {
+  try {
+    const all = JSON.parse(localStorage.getItem(KEY) ?? "{}") as Record<string, Applied>
+    return Object.fromEntries(Object.entries(all).filter(([, one]) => now - one.at < UNDO_MS))
+  } catch {
+    return {}
+  }
+}
+
+export function saveApplied(applied: Applied | { suggestion: string; remove: true }) {
+  try {
+    const all = loadApplied()
+    if ("remove" in applied) delete all[applied.suggestion]
+    else all[applied.suggestion] = applied
+    localStorage.setItem(KEY, JSON.stringify(all))
+  } catch {
+    return
+  }
+}
