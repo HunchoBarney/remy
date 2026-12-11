@@ -386,16 +386,28 @@ final class Voice {
         ended(closing: session)
     }
 
-    /// Says the brain's on-device briefing items. While another request's spoken answer is still to come, the conversation stays
-    /// open for it and Live says the items after that answer; otherwise Live goes to sleep and `local` speaks them on this Mac.
-    func briefing(_ text: String, local: (String) -> Void) {
-        guard working.isEmpty, !requests.waiting else {
-            lastActivity = ProcessInfo.processInfo.systemUptime
-            session?.send(LiveAppend(kind: .commentary, content: text, delegationID: nil))
-            return
+    /// Where a briefing goes: its items, said on this Mac with Live asleep, or, while another request's spoken answer is still
+    /// to come or he is mid-request on the Mac, only the reply's pointer to Home, which Live says after that answer. The items
+    /// never reach Live (docs/node-protocol.md).
+    enum Briefing: Equatable {
+        case local(String)
+        case live(String)
+
+        init(items: String, pointer: String, busy: Bool) {
+            self = busy ? .live(pointer) : .local(items)
         }
-        sleep()
-        local(text)
+    }
+
+    /// Says the brain's on-device briefing: `local` speaks the items, or Live says the pointer when they'd cut in (`Briefing`).
+    func briefing(_ items: String, pointer: String, local: (String) -> Void) {
+        switch Briefing(items: items, pointer: pointer, busy: !working.isEmpty || requests.waiting || onMac != nil) {
+        case .live(let line):
+            lastActivity = ProcessInfo.processInfo.systemUptime
+            session?.send(LiveAppend(kind: .commentary, content: line, delegationID: nil))
+        case .local(let line):
+            sleep()
+            local(line)
+        }
     }
 
     func cancelRequest(_ id: String) {

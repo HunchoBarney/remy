@@ -202,7 +202,7 @@ struct OfferAlertsTests {
         var replies: [(String, Bool)] = []
         var spoken: [(String, String)] = []
         brain.onReply = { id, text, _, _, quiet, _ in replies.append((text, quiet)) }
-        brain.onLocalSpeech = { spoken.append(($0, $1)) }
+        brain.onLocalSpeech = { id, items, _ in spoken.append((id, items)) }
         let expires = Date().timeIntervalSince1970 * 1000 + 60_000
         brain.handle(.object(["type": .string("reply"), "id": .string("r1"), "text": .string("I found 2 things for you to check in Home."), "state": .string("done"),
                               "speak": .object(["mode": .string("items"), "text": .string("Two things. First, a trip."), "expires_at": .number(expires)])]))
@@ -216,11 +216,20 @@ struct OfferAlertsTests {
         let voice = Voice(broker: HostedLiveSessions(baseURL: URL(string: "https://example.invalid")!, installToken: { throw CancellationError() }))
         var local: [String] = []
         voice.working = ["timer"]
-        voice.briefing("Two things. First, a trip.") { local.append($0) }
+        voice.briefing("Two things. First, a trip.", pointer: "I found 2 things for you to check in Home.") { local.append($0) }
         #expect(local.isEmpty)
         voice.working = []
-        voice.briefing("Two things. First, a trip.") { local.append($0) }
+        voice.briefing("Two things. First, a trip.", pointer: "I found 2 things for you to check in Home.") { local.append($0) }
         #expect(local == ["Two things. First, a trip."])
+    }
+
+    @Test func aBusyBriefingGivesLiveOnlyThePointerNeverTheItems() {
+        let items = "Two things. First, your flight to Vancouver PNR A2D7Q9."
+        let pointer = "I found 2 things for you to check in Home."
+        #expect(Voice.Briefing(items: items, pointer: pointer, busy: true) == .live(pointer))
+        #expect(Voice.Briefing(items: items, pointer: pointer, busy: false) == .local(items))
+        guard case .live(let line) = Voice.Briefing(items: items, pointer: pointer, busy: true) else { return Issue.record("busy went local") }
+        #expect(!line.contains("Vancouver") && !line.contains("A2D7Q9"))
     }
 
     @Test func homeSettingsTurnTheAlertSwitches() {

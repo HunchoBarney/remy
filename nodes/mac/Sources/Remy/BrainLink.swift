@@ -65,8 +65,8 @@ final class BrainLink {
     var onRunStatus: ((JSONValue) -> Void)?
     /// Each screenshot a tool call takes, base64 PNG, and the run that took it, for Home's live thumbnail.
     var onFrame: ((String, String?) -> Void)?
-    /// A reply's items to say on this Mac, never through Live: (request id, text). The reply itself arrives quiet.
-    var onLocalSpeech: ((String, String) -> Void)?
+    /// A reply's items to say on this Mac, never through Live: (request id, items, the reply's own text). The reply itself arrives quiet.
+    var onLocalSpeech: ((String, String, String) -> Void)?
     /// The brain refused the connection with 403: this install isn't
     /// signed in, or its account moved to another Mac.
     var onRefused: (() -> Void)?
@@ -701,7 +701,7 @@ final class BrainLink {
             if message["history"]?.bool == false { onReplyWithoutHistory?(id) }
             let items = LocalSpeech.items(message["speak"])
             onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false || items != nil, brain)
-            if let items { onLocalSpeech?(id, items) }
+            if let items { onLocalSpeech?(id, items, message["text"]?.string ?? "") }
         case "run.stopped":
             guard let id = message["id"]?.string, runs[id] != nil else { return }
             finish(id, keepQuestion: false)
