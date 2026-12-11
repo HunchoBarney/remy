@@ -130,6 +130,10 @@ export async function readWrittenTo(run: ScanRead, held: { newest: number } | un
 
 /** Who he writes to, kept per Gmail account (its hash) in the home's SQLite; the addresses are only for searching his inbox and are never logged. */
 export class WrittenTo {
+  private generation = 0;
+  private unlinking = 0;
+  private stop = new AbortController();
+
   constructor(private readonly sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS written_to (account TEXT NOT NULL, address TEXT NOT NULL, PRIMARY KEY (account, address))");
     sql.exec("CREATE TABLE IF NOT EXISTS written_to_read (account TEXT PRIMARY KEY, newest INTEGER NOT NULL, at INTEGER NOT NULL)");
@@ -137,10 +141,26 @@ export class WrittenTo {
 
   /** Forgets who he writes to for `account`, or for every account. */
   forget(account?: string): void {
+    this.generation++;
+    this.stop.abort();
+    this.stop = new AbortController();
     for (const table of ["written_to", "written_to_read"]) {
       if (account === undefined) this.sql.exec(`DELETE FROM ${table}`);
       else this.sql.exec(`DELETE FROM ${table} WHERE account = ?`, account);
     }
+  }
+
+  /** Forgets every account and stops reads in flight; no read starts or keeps anything until the returned release, which forgets again. */
+  unlink(): () => void {
+    this.unlinking++;
+    this.forget();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.forget();
+      this.unlinking--;
+    };
   }
 
   /** When `account` was last read, if a full read ever finished. */
@@ -154,11 +174,14 @@ export class WrittenTo {
    * younger than `fresh` ms. Undefined until a full read finishes, or when the top-up can't, so nothing is offered on less.
    */
   async addresses(account: string, run: ScanRead, options: { signal?: AbortSignal; now?: number; fresh?: number } = {}): Promise<string[] | undefined> {
+    if (this.unlinking) return undefined;
+    const generation = this.generation;
     const now = options.now ?? Date.now();
     const held = this.read(account);
     if (!held || now - held.at >= (options.fresh ?? 0)) {
-      const found = await readWrittenTo(run, held, { signal: options.signal, now });
-      if (!found) return undefined;
+      const signal = options.signal ? AbortSignal.any([options.signal, this.stop.signal]) : this.stop.signal;
+      const found = await readWrittenTo(run, held, { signal, now });
+      if (!found || generation !== this.generation || this.unlinking) return undefined;
       for (const address of found.addresses) this.sql.exec("INSERT OR IGNORE INTO written_to (account, address) VALUES (?, ?)", account, address);
       this.sql.exec("INSERT OR REPLACE INTO written_to_read (account, newest, at) VALUES (?, ?, ?)", account, found.newest, now);
     }

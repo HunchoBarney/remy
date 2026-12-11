@@ -1477,3 +1477,27 @@ test("a Stop while a later batch is being rechecked keeps the Undo for the batch
   assert.deepEqual(steps.map((step) => step.ids.length), [1_000, 10]);
   assert.match(done.text, /Say undo to take it back\.$/);
 });
+
+test("disconnecting Gmail while who he writes to is being read keeps nothing that read finds, and no read starts until the disconnect finishes", async () => {
+  const { WrittenTo } = await import("../src/cleanup.ts");
+  const sql = memorySql();
+  const store = new WrittenTo(sql);
+  const { run } = gmail([], { sent: [{ to: "Dana <dana@firm-cpa.com>", messageTimestamp: new Date(NOW - 5 * DAY).toISOString() }] });
+  let release!: () => void;
+  const page = new Promise<void>((resolve) => { release = resolve; });
+  let calls = 0;
+  const held = (async (tool: string, args: any) => { calls++; await page; return run(tool, args); }) as ScanRead;
+  const reading = store.addresses("acct", held, { now: NOW }).catch(() => undefined);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const unlinked = store.unlink();
+  release();
+  assert.equal(await reading, undefined);
+  const before = calls;
+  assert.equal(await store.addresses("acct", run, { now: NOW }), undefined);
+  assert.equal(calls, before);
+  const rows = () => ["written_to", "written_to_read"].map((table) => Number(sql.exec(`SELECT count(*) AS n FROM ${table}`).toArray()[0].n));
+  assert.deepEqual(rows(), [0, 0]);
+  unlinked();
+  assert.deepEqual(rows(), [0, 0]);
+  assert.deepEqual(await store.addresses("acct", run, { now: NOW }), ["dana@firm-cpa.com"]);
+});

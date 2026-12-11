@@ -3234,10 +3234,13 @@ test("JARA-139-07: a home over its day can still disconnect an app and forget it
     const shared = directory();
     const spent = "acct_" + "4".repeat(20);
     shared.spend.charge(spent, DEFAULT_CAPS.home);
-    const { sent, say, ws } = home({ COMPOSIO_API_KEY: "key", SUPERMEMORY_API_KEY: "sm", DIRECTORY: shared });
+    const { sent, say, ws, sql } = home({ COMPOSIO_API_KEY: "key", SUPERMEMORY_API_KEY: "sm", DIRECTORY: shared });
     ws.serializeAttachment({ home: spent });
     await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    sql.exec("INSERT INTO written_to (account, address) VALUES (?, ?)", "acct", "dana@firm-cpa.com");
+    sql.exec("INSERT INTO written_to_read (account, newest, at) VALUES (?, ?, ?)", "acct", 1, 1);
     await say({ type: "apps.disconnect", id: "d1", slug: "gmail" });
+    assert.deepEqual(["written_to", "written_to_read"].map((table) => Number(sql.exec(`SELECT count(*) AS n FROM ${table}`).toArray()[0].n)), [0, 0], "disconnecting Gmail forgets who he writes to");
     assert.ok(calls.includes("DELETE https://backend.composio.dev/api/v3.1/connected_accounts/ca1"), calls.join("\n"));
     assert.equal(sent.find((message) => message.id === "d1")?.type, "apps");
     const events = audit.mock.calls.map((call) => JSON.parse(String(call.arguments[0]))).filter((event) =>

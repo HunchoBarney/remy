@@ -2772,24 +2772,29 @@ export class Home extends DurableObject<Env> {
         return send({ ...started, id: message.id });
       }
       case "apps.disconnect": {
-        const apps = await this.apps(home, false);
-        if (message.slug === "gmail") {
-          this.inboxScan = undefined;
-          this.writtenTo.forget();
-          if (isCleanup(this.pendingAction)) this.clearConfirm();
+        const release = message.slug === "gmail" ? this.writtenTo.unlink() : undefined;
+        try {
+          const apps = await this.apps(home, false);
+          if (message.slug === "gmail") {
+            this.inboxScan = undefined;
+            this.writtenToReads.clear();
+            if (isCleanup(this.pendingAction)) this.clearConfirm();
+          }
+          if (googleConnectSource(message.slug)) {
+            await this.ctx.storage.delete([connectPending(message.slug), connectOwner(message.slug)]);
+            await Promise.all([this.mailConnectScan.clear("gmail"), this.mailConnectScan.clear("googlecalendar")]);
+          }
+          if (message.slug === "outlook" && home) await this.disconnectOutlookMail(home, disconnectAudit);
+          if (apps && disconnectAudit) await apps.disconnect(String(message.slug ?? ""), disconnectAudit);
+          if (message.slug === "gmail") this.suggestions.found([], Date.now(), ["gmail"]);
+          if (message.slug === "googlecalendar") this.suggestions.clearCalendarConnect();
+          this.feed.invalidate(String(message.slug ?? ""));
+          this.calendar.invalidate(String(message.slug ?? ""));
+          this.tasks.invalidate(String(message.slug ?? ""), true);
+          return send({ type: "apps", id: message.id, apps: apps ? await apps.list() : [] });
+        } finally {
+          release?.();
         }
-        if (googleConnectSource(message.slug)) {
-          await this.ctx.storage.delete([connectPending(message.slug), connectOwner(message.slug)]);
-          await Promise.all([this.mailConnectScan.clear("gmail"), this.mailConnectScan.clear("googlecalendar")]);
-        }
-        if (message.slug === "outlook" && home) await this.disconnectOutlookMail(home, disconnectAudit);
-        if (apps && disconnectAudit) await apps.disconnect(String(message.slug ?? ""), disconnectAudit);
-        if (message.slug === "gmail") this.suggestions.found([], Date.now(), ["gmail"]);
-        if (message.slug === "googlecalendar") this.suggestions.clearCalendarConnect();
-        this.feed.invalidate(String(message.slug ?? ""));
-        this.calendar.invalidate(String(message.slug ?? ""));
-        this.tasks.invalidate(String(message.slug ?? ""), true);
-        return send({ type: "apps", id: message.id, apps: apps ? await apps.list() : [] });
       }
       case "feed.get": {
         const feed = await feedForWindow(message.kinds, true);
@@ -3764,7 +3769,7 @@ export class Home extends DurableObject<Env> {
       pending = this.writtenTo.addresses(account, run, { fresh }).catch((error) => {
         console.warn(JSON.stringify({ event: "written_to_failed", error: error instanceof Error ? error.name : "error" }));
         return undefined;
-      }).finally(() => this.writtenToReads.delete(account));
+      }).finally(() => { if (this.writtenToReads.get(account) === pending) this.writtenToReads.delete(account); });
       this.writtenToReads.set(account, pending);
       this.ctx.waitUntil(pending);
     }
