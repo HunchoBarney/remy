@@ -10,6 +10,7 @@
 - Remy stays signed in when the Keychain doesn't answer right away, for example just after the Mac wakes. App connections stay connected unless the provider ended them. (#378; KAR-419)
 - In Home, one press sends one action. Stop and Undo say so only after they're confirmed, Devices shows why a run is stuck, and runs that were cut off say why. (#382, #390; KAR-502)
 - When you keep talking after Remy starts acting, it waits for the rest of your sentence and sends the whole request once. Ending the session before then sends nothing. (#353; KAR-449)
+- Remy waits for you to finish before sending what you said. Short commands keep today's timing. Dictation, or a request you keep adding to, waits for about 2 seconds of quiet, so a pause or a spoken correction no longer splits one request in two. A pause longer than 2 seconds still starts a new request, and saying Stop during the wait sends nothing. (#370; KAR-449)
 - Searching for a TV in Home stops after 12 seconds instead of showing **Searching** forever. A TV that answers after that isn't paired. (#368; KAR-476)
 - Accepting an Ask Remy request no longer clears a newer edit you typed in the meantime. (#366; KAR-449)
 - “Hey Remy” keeps listening while Remy checks a possible wake word and while it restarts the microphone, so a wake said in those moments isn't lost. If the microphone or wake engine fails to restart, Remy keeps **Listen** on and retries by itself instead of waiting for you to touch the Mac. (#377; KAR-505, KAR-429)
