@@ -20,6 +20,10 @@ struct PairTest: Equatable {
     let port: Int
     let leaf: Data
     var origin: URL { URL(string: "https://\(host):\(port)")! }
+    /// Names this pair's own Keychain accounts, so a later pair with another origin or pin never inherits its token or key.
+    var credentialScope: String {
+        SHA256.hash(data: Data((origin.absoluteString + "\n").utf8) + leaf).prefix(6).map { String(format: "%02x", $0) }.joined()
+    }
 
     static func parse(_ arguments: [String], evalBundle: Bool) throws -> PairTest? {
         let given = arguments.filter { $0 == originFlag || $0 == pinFlag }

@@ -116,6 +116,16 @@ struct BrainLinkReceiptsTests {
         #expect(wire.replies.isEmpty)
     }
 
+    @Test(arguments: [[], ["request.receipts.v1"], ["request.receipts.required.v1"]])
+    func aRequiredProfileRunsNoBrainCallWithoutBothEchoes(echo: [String]) throws {
+        let (link, wire) = requiredLink(connect: echo)
+        link.handle(.object(["type": .string("call"), "id": .string("c1"), "tool": .string("open_app"), "args": .object(["name": .string("Notes")])]))
+        #expect(wire.types == ["result"])
+        let result = try #require(wire.last("result"))
+        #expect(result["id"] as? String == "c1")
+        #expect(String(describing: result).contains(BrainLink.unconfirmedCallMessage))
+    }
+
     @Test func anOrdinaryLinkIsUnchangedByARequiredEcho() {
         let (link, wire) = link(receipts: false, connect: false)
         features(link, [BrainLink.requiredReceiptsCapability])

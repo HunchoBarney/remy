@@ -13,6 +13,7 @@ final class BrainLink {
     /// Offered only by a link whose profile requires receipts; without its echo that link sends no request at all.
     static let requiredReceiptsCapability = "request.receipts.required.v1"
     private static let unconfirmedMessage = "This Remy sends requests only to a brain that confirms them, so that request wasn’t sent."
+    static let unconfirmedCallMessage = "This Remy acts only on a connection that confirms requests, so nothing was done."
     static let windowLayoutCapability = "window.layout.v1"
     static let remyViewsCapability = "remy.views.v1"
     static let mailActionsCapability = "mail.actions.v1"
@@ -566,6 +567,9 @@ final class BrainLink {
             Self.log.notice("brain_ready")
         case "call":
             guard let id = message["id"]?.string, let tool = message["tool"]?.string, calls[id] == nil else { return }
+            guard !requiresReceipts || receipts else {
+                return send(["type": "result", "id": id].merging(Self.wire(.failed(Self.unconfirmedCallMessage), readsUnsure: readsUnsure)) { $1 })
+            }
             let args = message["args"]?.object ?? [:]
             let run = message["run"]?.string
             let localRequest = run.map { localOf[$0] ?? $0 }

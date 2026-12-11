@@ -61,6 +61,18 @@ struct PairTestTests {
         #expect(!test.accepts(host: "192.168.1.139", port: 443, certificate: certificate))
     }
 
+    @Test func eachOriginAndPinGetsItsOwnCredentialAccounts() throws {
+        let first = try #require(try parse(["--pair-brain", "https://192.168.1.139:8787", "--pair-cert-sha256", Self.pin]))
+        let again = try #require(try parse(["--pair-brain", "https://192.168.1.139:8787", "--pair-cert-sha256", Self.pin.uppercased()]))
+        let otherPin = try #require(try parse(["--pair-brain", "https://192.168.1.139:8787", "--pair-cert-sha256", String(repeating: "cd", count: 32)]))
+        let otherOrigin = try #require(try parse(["--pair-brain", "https://192.168.1.140:8787", "--pair-cert-sha256", Self.pin]))
+        #expect(first.credentialScope.count == 12)
+        #expect(first.credentialScope == again.credentialScope)
+        #expect(first.credentialScope != otherPin.credentialScope)
+        #expect(first.credentialScope != otherOrigin.credentialScope)
+        #expect(Services.pairAccountSuffix.isEmpty)
+    }
+
     @Test func thePairSessionFollowsNoRedirect() throws {
         let test = try #require(try parse(["--pair-brain", "https://192.168.1.139:8787", "--pair-cert-sha256", Self.pin]))
         let origin = URL(string: "https://192.168.1.139:8787/v1/account")!

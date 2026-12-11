@@ -23,9 +23,11 @@ enum Services {
         }
     }()
     private static var pairOrigin: URL? { pairTest?.origin }
+    static var pairAccountSuffix: String { pairTest.map { "-" + $0.credentialScope } ?? "" }
     private static let pairSession: URLSession? = pairTest.map { URLSession(configuration: .ephemeral, delegate: PairTrust($0), delegateQueue: nil) }
     #else
     private static let pairOrigin: URL? = nil
+    static var pairAccountSuffix: String { "" }
     private static let pairSession: URLSession? = nil
     #endif
 
@@ -38,7 +40,7 @@ enum Services {
         return false
         #endif
     }()
-    private static let installAccount = isEvalBundle ? (requiresReceipts ? "pair-install-token" : "eval-install-token") : "install-token"
+    private static let installAccount = isEvalBundle ? (requiresReceipts ? "pair-install-token" + pairAccountSuffix : "eval-install-token") : "install-token"
 
     /// This Mac's jarvis-keys install token, registered on first use. The brain
     /// link and the voice both ask for it at launch, so they share one
