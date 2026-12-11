@@ -36,11 +36,18 @@ const ZIP3: Record<string, [number, number][]> = {
 /** The first digit of each Australian state's postcodes. */
 const POSTCODE_FIRST: Record<string, string> = { NSW: "12", ACT: "02", VIC: "38", QLD: "49", SA: "5", WA: "6", TAS: "7", NT: "0" };
 
-/** A postal code as one comma part after the first: a US state and ZIP, a Canadian province and code, or a city with an Australian or UK postcode. */
-function postal(part: string): boolean {
+/**
+ * A postal code as one comma part of an address: a US state and ZIP or a Canadian province and code after a street and its city,
+ * or a city with an Australian or UK postcode after a street. Anything else shaped like one, such as "Clinic, ID 83702", is not.
+ */
+function postal(parts: string[], i: number): boolean {
+  const part = parts[i];
+  const street = parts.slice(0, i).some((one) => STREET.test(one));
+  if (!street) return false;
+  const city = i >= 2 && !/[0-9]/.test(parts[i - 1]) && !STREET.test(parts[i - 1]);
   const us = /^([A-Z]{2})\s+(\d{3})\d{2}(?:-\d{4})?$/.exec(part);
-  if (us) return ZIP3[us[1]]?.some(([lo, hi]) => Number(us[2]) >= lo && Number(us[2]) <= hi) ?? false;
-  if (/^(?:AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\s+[A-Z]\d[A-Z]\s?\d[A-Z]\d$/.test(part)) return true;
+  if (us) return city && (ZIP3[us[1]]?.some(([lo, hi]) => Number(us[2]) >= lo && Number(us[2]) <= hi) ?? false);
+  if (/^(?:AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\s+[A-Z]\d[A-Z]\s?\d[A-Z]\d$/.test(part)) return city;
   const au = new RegExp(String.raw`^(?:${CITY})?(NSW|ACT|VIC|QLD|SA|WA|TAS|NT)\s+(\d)\d{3}$`, "u").exec(part);
   if (au) return POSTCODE_FIRST[au[1]].includes(au[2]);
   return new RegExp(String.raw`^${CITY}[A-Z]{1,2}\d[A-Z\d]?\s\d[A-Z]{2}$`, "u").test(part);
@@ -49,7 +56,7 @@ function postal(part: string): boolean {
 /**
  * A place from an email as a calendar may show it: a plain name or street address only. Anything carrying entry or access
  * instructions, codes, meeting links or phone numbers stays on the card and is never written. A comma-separated part may hold
- * digits only when the whole part is a street address, a unit or suite, or a postal code after the first part.
+ * digits only when the whole part is a street address, a unit or suite, or the postal code of that address.
  */
 export function shownPlace(place: string | undefined): string | undefined {
   const line = place?.trim();
@@ -57,7 +64,7 @@ export function shownPlace(place: string | undefined): string | undefined {
   if (/\b(?:code|pin|password|passcode|buzz(?:er)?|gate|door|entry|enter|entrance|access|key|keypad|lock ?box|intercom|ring|call|text|phone|tel|ext)\b|[#*]\s*\d|\(\d{3}\)/i.test(line)) return;
   if (!/^[\p{L}0-9 .,'&()\/-]+$/u.test(line) || !shownName(line.replace(/[0-9]/g, ""), 100)) return;
   const parts = line.split(",").map((part) => part.trim());
-  if (parts.some((part, i) => /[0-9]/.test(part) && !STREET.test(part) && !UNIT_PART.test(part) && !(i > 0 && postal(part)))) return;
+  if (parts.some((part, i) => /[0-9]/.test(part) && !STREET.test(part) && !UNIT_PART.test(part) && !postal(parts, i))) return;
   return line;
 }
 
