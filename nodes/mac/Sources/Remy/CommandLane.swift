@@ -89,12 +89,16 @@ enum LaneCommand: Equatable {
     static let appVerbs = (openVerbs + windowVerbs.map(\.0)).sorted { $0.count > $1.count }
 
     /// How each command can begin, "*" for any word and "#" for a number.
-    private static let beginnings: [[String]] = (Array(phrases.keys) + Array(whileScrolling.keys)
-        + openVerbs.map { $0 + " *" } + windowVerbs.map { $0.0 + " *" }
-        + remySections.map { "show " + $0 } + ["show remy", "show remy's", "show your"]
-        + ["make *", "set *", "start *", "timer for", "a #", "an hour", "# second", "# seconds", "# minute", "# minutes", "# hour", "# hours",
-           "desktop *", "go desktop", "switch desktop"])
-        .map { $0.split(separator: " ").map(String.init) }
+    private static let beginnings: [[String]] = {
+        let groups: [[String]] = [
+            Array(phrases.keys), Array(whileScrolling.keys),
+            openVerbs.map { $0 + " *" }, windowVerbs.map { $0.0 + " *" },
+            remySections.map { "show " + $0 }, ["show remy", "show remy's", "show your"],
+            ["make *", "set *", "start *", "timer for", "a #", "an hour", "# second", "# seconds", "# minute", "# minutes", "# hour", "# hours",
+             "desktop *", "go desktop", "switch desktop"],
+        ]
+        return groups.joined().map { $0.split(separator: " ").map(String.init) }
+    }()
 
     /// Words at the start of a request that aren't the command yet: "can you", "hey".
     private static let leadIns: Set<String> = ["hey", "remy", "please", "can", "could", "you", "now", "just", "okay", "ok",
