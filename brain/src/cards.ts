@@ -21,9 +21,26 @@ const SUFFIX = cased(["St", "Street", "Ave", "Avenue", "Rd", "Road", "Blvd", "Bo
   "Hwy", "Highway", "Ter", "Terrace", "Cir", "Circle", "Sq", "Square", "Trl", "Trail", "Mews", "Close", "Crescent", "Cres", "Plaza", "Loop", "Pike"]);
 const UNIT_WORD = cased(["Suite", "Ste", "Unit", "Apt", "Apartment", "Floor", "Fl", "Room", "Rm", "Building", "Bldg"]);
 /** A street address as one comma part: a number, up to four capitalised name words, a street suffix, and an optional unit. */
-const STREET = new RegExp(String.raw`^\d{1,6}[A-Za-z]?(?:-\d{1,4})?\s+(?:(?:\p{Lu}[\p{L}.'-]*|\d{1,3}(?:st|nd|rd|th))\s+){0,4}(?:${SUFFIX})\.?(?:\s+[NSEW]{1,2})?(?:\s+(?:${UNIT_WORD})\.?\s+[A-Za-z]?\d{1,4}[A-Za-z]?)?$`, "u");
+const STREET = new RegExp(String.raw`^\d{1,6}[A-Za-z]?(?:-\d{1,4})?\s+(?:(?:\p{Lu}[\p{L}.'-]*|\d{1,3}(?:st|nd|rd|th))\s+){1,4}(?:${SUFFIX})\.?(?:\s+[NSEW]{1,2})?(?:\s+(?:${UNIT_WORD})\.?\s+[A-Za-z]?\d{1,4}[A-Za-z]?)?$`, "u");
 const CITY = String.raw`\p{Lu}[\p{L} .'-]*\s`;
-const POSTAL = new RegExp(String.raw`^(?:(?:${CITY})?(?:(?:AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|PR)\s+\d{5}(?:-\d{4})?|(?:NSW|VIC|QLD|SA|WA|TAS|NT|ACT)\s+\d{4}|(?:AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\s+[A-Z]\d[A-Z]\s?\d[A-Z]\d)|${CITY}[A-Z]{1,2}\d[A-Z\d]?\s\d[A-Z]{2})$`, "u");
+/** The first digit of each US state's ZIP codes and each Australian state's postcodes, so a code shaped like one is not taken for one. */
+const ZIP_FIRST: Record<string, string> = {
+  CT: "0", MA: "0", ME: "0", NH: "0", NJ: "0", PR: "0", RI: "0", VT: "0", DE: "1", NY: "01", PA: "1", DC: "2", MD: "2", NC: "2", SC: "2", VA: "2", WV: "2",
+  AL: "3", FL: "3", GA: "3", MS: "3", TN: "3", IN: "4", KY: "4", MI: "4", OH: "4", IA: "5", MN: "5", MT: "5", ND: "5", SD: "5", WI: "5",
+  IL: "6", KS: "6", MO: "6", NE: "6", AR: "7", LA: "7", OK: "7", TX: "7", AZ: "8", CO: "8", ID: "8", NM: "8", NV: "8", UT: "8", WY: "8",
+  AK: "9", CA: "9", HI: "9", OR: "9", WA: "9",
+};
+const POSTCODE_FIRST: Record<string, string> = { NSW: "12", ACT: "02", VIC: "38", QLD: "49", SA: "5", WA: "6", TAS: "7", NT: "0" };
+
+/** A postal code as one comma part after the first: a US state and ZIP, a Canadian province and code, or a city with an Australian or UK postcode. */
+function postal(part: string): boolean {
+  const us = /^([A-Z]{2})\s+(\d)\d{4}(?:-\d{4})?$/.exec(part);
+  if (us) return ZIP_FIRST[us[1]]?.includes(us[2]) ?? false;
+  if (/^(?:AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\s+[A-Z]\d[A-Z]\s?\d[A-Z]\d$/.test(part)) return true;
+  const au = new RegExp(String.raw`^(?:${CITY})?(NSW|ACT|VIC|QLD|SA|WA|TAS|NT)\s+(\d)\d{3}$`, "u").exec(part);
+  if (au) return POSTCODE_FIRST[au[1]].includes(au[2]);
+  return new RegExp(String.raw`^${CITY}[A-Z]{1,2}\d[A-Z\d]?\s\d[A-Z]{2}$`, "u").test(part);
+}
 /**
  * A place from an email as a calendar may show it: a plain name or street address only. Anything carrying entry or access
  * instructions, codes, meeting links or phone numbers stays on the card and is never written. A comma-separated part may hold
@@ -35,7 +52,7 @@ export function shownPlace(place: string | undefined): string | undefined {
   if (/\b(?:code|pin|password|passcode|buzz(?:er)?|gate|door|entry|enter|entrance|access|key|keypad|lock ?box|intercom|ring|call|text|phone|tel|ext)\b|[#*]\s*\d|\(\d{3}\)/i.test(line)) return;
   if (!/^[\p{L}0-9 .,'&()\/-]+$/u.test(line) || !shownName(line.replace(/[0-9]/g, ""), 100)) return;
   const parts = line.split(",").map((part) => part.trim());
-  if (parts.some((part, i) => /[0-9]/.test(part) && !STREET.test(part) && !UNIT_PART.test(part) && !(i > 0 && POSTAL.test(part)))) return;
+  if (parts.some((part, i) => /[0-9]/.test(part) && !STREET.test(part) && !UNIT_PART.test(part) && !(i > 0 && postal(part)))) return;
   return line;
 }
 
