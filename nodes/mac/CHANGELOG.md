@@ -5,7 +5,10 @@
 ### What's new
 
 - “Go back” says “Went back” only after the same window shows a different view. If the view doesn't change, Remy presses that window's own Back button once. If it still can't see a change, or can't read the window, it says so and doesn't press Back again. (#369; KAR-496)
-- Remy says a screen action is done only when a fresh read of the same window shows the result. Otherwise it says it couldn't confirm the action and doesn't repeat it. (#351; KAR-435)
+- Remy says an action is done only when a fresh read of what you asked about shows the result. Otherwise it tells you what it sees instead and doesn't repeat the action. “Show Home” opens Remy's own Home, not Apple's Home app. (#351, #381; KAR-435, KAR-424)
+- Typing hands-free into web and Electron message boxes, such as Slack, Chrome pages and Capy, now lands the text and says done only after reading it back. (#374; KAR-423)
+- Remy stays signed in when the Keychain doesn't answer right away, for example just after the Mac wakes. App connections stay connected unless the provider ended them. (#378; KAR-419)
+- In Home, one press sends one action. Stop and Undo say so only after they're confirmed, Devices shows why a run is stuck, and runs that were cut off say why. (#382, #390; KAR-502)
 - When you keep talking after Remy starts acting, it waits for the rest of your sentence and sends the whole request once. Ending the session before then sends nothing. (#353; KAR-449)
 - Searching for a TV in Home stops after 12 seconds instead of showing **Searching** forever. A TV that answers after that isn't paired. (#368; KAR-476)
 - Accepting an Ask Remy request no longer clears a newer edit you typed in the meantime. (#366; KAR-449)
@@ -15,7 +18,7 @@
 
 - None of these changes has been checked yet in the signed app with the real microphone.
 - Sending an Apple Messages text by voice is still broken. The fix (#371; KAR-479) isn't in this build yet.
-- Typing into web and Electron fields, required request receipts and the Brain pairing check are still in review. (#374, KAR-423; #372, KAR-475)
+- Required request receipts and the Brain pairing check are still in review. (#372; KAR-475)
 - **Move & Open** from a quarantined, unnotarized download after **Open Anyway** hasn't been checked end to end. (KAR-343)
 - After room noise, Remy may briefly restart the microphone; a wake said during that restart can be missed. (KAR-429)
 - In a multi-step request, Remy doesn't yet recheck every button after earlier steps change the screen. Review sensitive actions in the app. (#297, KAR-397)
