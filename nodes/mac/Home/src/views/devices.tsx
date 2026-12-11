@@ -245,7 +245,7 @@ function AddPanel({ onDone }: { onDone: () => void }) {
         <div className="flex items-start gap-4 px-3.5 py-3">
           {deviceCode && "code" in deviceCode ? (
             <>
-              <div className="shrink-0 rounded-lg bg-white p-1.5"><QRCodeSVG value={deviceCode.url} size={112} level="M" aria-label="Code for your iPhone" /></div>
+              <div className="shrink-0 rounded-lg bg-white p-1.5"><QRCodeSVG value={deviceCode.qr_url ?? deviceCode.url} size={112} level="M" aria-label="Code for your iPhone" /></div>
               <div className="min-w-0 flex-1">
                 <p className="text-[12.5px] leading-[17px] text-muted-foreground">On an iPhone, point the camera at the code. On a PC or another Mac, open Remy and type this where it asks for a code.</p>
                 <p className="mt-2 font-mono text-[20px] font-semibold tracking-[0.12em] select-all">{deviceCode.code.slice(0, 3)}-{deviceCode.code.slice(3)}</p>
@@ -267,6 +267,7 @@ function tvEntry(tv: NonNullable<NonNullable<ReturnType<typeof useRemyState>["se
 
 /** Devices: every device in the home on the left, with what it's doing; the chosen one on the right with its controls, its agents and what Remy did there. */
 export function DevicesView() {
+  const client = useClient()
   const seen = useDevices()
   const { settings, deviceStates, features, connection } = useRemyState()
   const [chosen, setChosen] = useState<string | null>(null)
@@ -291,6 +292,7 @@ export function DevicesView() {
             <Plus className="size-4" /> Add a device
           </button>
         )}
+        {settings?.screens && <Button variant="outline" className="mt-2" onClick={() => client.send({ type: "screens.open" })}>Screens</Button>}
       </aside>
       <div className="@container/detail min-h-0 overflow-y-auto px-5 pt-1 pb-12 @[760px]/view:px-8">
         <div className="mx-auto max-w-[620px]">

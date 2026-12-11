@@ -11,6 +11,15 @@ enum DeviceKey {
     static let keyHeader = "X-Remy-Device-Key"
     static let proofHeader = "X-Remy-Device-Proof"
     private static let account = Services.isEvalBundle ? "eval-device-key" : "device-key"
+
+    static func screenLink(code: String) -> URL? {
+        guard Services.screensStaging, code.wholeMatch(of: #/[A-Z0-9]{6}/#) != nil, let hash = screenLinkHash() else { return nil }
+        var url = URLComponents()
+        url.scheme = "remy"
+        url.host = "link"
+        url.queryItems = [URLQueryItem(name: "code", value: code), URLQueryItem(name: "key", value: hash)]
+        return url.url
+    }
     private static var cached: SecureEnclave.P256.Signing.PrivateKey?
 
     struct Unavailable: Error {}
@@ -40,6 +49,15 @@ enum DeviceKey {
     /// value, in RFC 4648 base32, as the brain shows it (docs/node-protocol.md). Nil without a Secure Enclave.
     static func fingerprint() -> String? {
         (try? key()).map { fingerprint(of: header(for: $0)) }
+    }
+
+    static func screenLinkHash() -> String? {
+        guard let key = try? key() else { return nil }
+        return base64url(Data(SHA256.hash(data: Data(header(for: key).utf8))))
+    }
+
+    static func screenProof(_ transcript: Data) throws -> String {
+        try base64url(key().signature(for: transcript).rawRepresentation)
     }
 
     nonisolated static func fingerprint(of keyHeader: String) -> String {

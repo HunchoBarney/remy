@@ -22,7 +22,7 @@ export interface RemyState {
   /** What each device is playing and its volume, by Device.id or "tv". Proposed; only sent with the device.control feature. */
   deviceStates: Record<string, DeviceState>
   /** The newest code for adding a device, or why there isn't one. */
-  deviceCode: { code: string; url: string; expires_at: number } | { error: DeviceLinkError } | null
+  deviceCode: { code: string; url: string; qr_url?: string; expires_at: number } | { error: DeviceLinkError } | null
   feed: FeedItem[]
   unavailableFeedDetails: Record<string, UnavailableFeedDetail>
   partial: string[]
@@ -753,7 +753,7 @@ export class RemyClient {
       case "devices.link":
         this.pending.delete(message.id)
         if (message.id !== this.linking) return
-        return this.set({ deviceCode: message.code && message.url?.startsWith("https://") ? { code: message.code, url: message.url, expires_at: message.expires_at ?? Date.now() + 600_000 } : { error: message.error ?? "unavailable" } })
+        return this.set({ deviceCode: message.code && message.url?.startsWith("https://") ? { code: message.code, url: message.url, qr_url: message.qr_url, expires_at: message.expires_at ?? Date.now() + 600_000 } : { error: message.error ?? "unavailable" } })
       case "apps.connect":
         this.pending.delete(message.id)
         if (message.url) this.send({ type: "open", target: message.url })

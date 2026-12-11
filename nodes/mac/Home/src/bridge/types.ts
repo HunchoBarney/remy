@@ -99,7 +99,7 @@ export interface Account { name: string; home: string; mac: string }
 export interface AppVersion { version: string; build: string }
 export type SettingKey = "login" | "crash_reports" | "floating" | "menu_events"
 /** login is "approval" while macOS still waits for the person's OK in Login Items, and "unavailable" when this copy can't be added. */
-export interface Settings { hotkey: string; apps: AppPermission[]; wake?: { on: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean }
+export interface Settings { hotkey: string; apps: AppPermission[]; wake?: { on: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean; screens?: boolean }
 export type PlanId = "trial" | "standard" | "pro" | "max"
 export type BillingPlan = "remy" | "pro" | "max"
 export type BillingAction = "checkout" | "portal" | "site"
@@ -128,7 +128,7 @@ export type BrainIn =
   | { type: "apps"; id?: string; apps: ConnectedApp[] }
   | { type: "devices"; id?: string; devices: Device[] }
   | { type: "device.state"; states: DeviceState[] }
-  | { type: "devices.link"; id: string; code?: string; url?: string; app_url?: string; expires_at?: number; error?: DeviceLinkError }
+  | { type: "devices.link"; id: string; code?: string; url?: string; app_url?: string; qr_url?: string; expires_at?: number; error?: DeviceLinkError }
   | { type: "apps.connect"; id: string; url?: string; error?: ConnectError; name?: string }
   | { type: "feed"; id?: string; items?: FeedItem[]; partial?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
   | { type: "run.reviewed"; id: string; run: string; undone: string[]; remaining: string[]; retryable: boolean }
@@ -215,6 +215,7 @@ export type BrainOut =
 
 export type NodeOut =
   | { type: "hello"; id: string }
+  | { type: "screens.open"; id: string }
   | { type: "undo"; id: string; activity: string }
   | { type: "reminder.complete"; id: string; reminder: string }
   | { type: "voice.start"; id: string }

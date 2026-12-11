@@ -3,7 +3,14 @@ import Foundation
 /// Where Remy's cloud lives: the brain (the agent, one per home) and the
 /// jarvis-keys Worker, which mints Live voice sessions with its OpenAI key.
 enum Services {
-    static let brain = URL(string: "https://remy-brain.gokayakusa.workers.dev")!
+    #if REMY_SCREENS_STAGING
+    static let screensStaging = Bundle.main.bundleIdentifier == "com.karanvirkang.remy.screens-staging"
+    #else
+    static let screensStaging = false
+    #endif
+    static let brain = URL(string: screensStaging
+        ? "https://remy-brain-staging.gokayakusa.workers.dev"
+        : "https://remy-brain.gokayakusa.workers.dev")!
     static let keys = URL(string: "https://jarvis-keys.gokayakusa.workers.dev")!
 
     @MainActor private static var registering: Task<String, Error>?
@@ -71,5 +78,5 @@ enum Services {
 
     /// The node token from the pairing before installs had their own homes.
     /// The brain uses it once, to keep this Mac in the home it already had.
-    static var pairedNodeToken: String? { isEvalBundle ? nil : Keychain.read("node-token") }
+    static var pairedNodeToken: String? { isEvalBundle || screensStaging ? nil : Keychain.read("node-token") }
 }
