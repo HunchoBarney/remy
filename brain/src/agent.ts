@@ -145,6 +145,8 @@ export class Turn {
   location?: Location;
   /** Calendar events and reminders this email offer's press has added; the press is the one yes for them. */
   mailWrites = 0;
+  /** Called when a calendar event or reminder this email offer's press asked for may have been saved, so the press can't add it again. */
+  onMailWrite?: () => void;
   consent?: string;
   /** The node's key for the step `consent` asks about. It never reaches the model. */
   consentToken?: string;
@@ -325,6 +327,7 @@ export class Turn {
       this.openItemCalls--;
     }
     finishProof?.(result);
+    if (this.mailScope && (tool === "new_event" || tool === "add_reminder") && (result.ok || result.unsure)) this.onMailWrite?.();
     if (item && result.ok && (result.text || result.image)) {
       if (tool === "list_windows") item.windows = result.text;
       if (tool === "get_window_state" || (tool === "computer" && (args.action as { type?: string } | undefined)?.type === "screenshot")) {

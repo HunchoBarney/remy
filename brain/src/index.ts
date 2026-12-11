@@ -3300,6 +3300,7 @@ export class Home extends DurableObject<Env> {
             const live = this.openSuggestions(ws).some((one) => one.id === suggestion.id);
             const request = item && live ? mailActionRequest(item, message.mail_action, suggestion.mail_actions, this.mail.research(item.id, item.at)?.checkInAt) : undefined;
             if (!request) throw new Refusal("That email action is no longer available.");
+            if (this.mail.done(suggestion.id).has(request.scope.kind)) throw new Refusal("That's already done.");
             if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
             if (request.scope.kind === "travel_profile") {
               const already = this.passportAsked?.node === node && this.passportAsked && Date.now() - this.passportAsked.at < 10 * 60_000;
@@ -3528,7 +3529,12 @@ export class Home extends DurableObject<Env> {
         && (this.outlookMailEnabled() || !suggestion.source?.some((source) => source.app === "outlook")));
     const calendar = new Set(suggestions.filter(({ rule }) => rule.id === CALENDAR_CONNECT_RULE.id)
       .map(({ id }) => id.slice(CALENDAR_CONNECT_RULE.id.length + 1)));
-    return suggestions.filter(({ event }) => !event || !calendar.has(event));
+    return suggestions.filter(({ event }) => !event || !calendar.has(event)).flatMap((suggestion) => {
+      if (!suggestion.mail_actions) return [suggestion];
+      const done = this.mail.done(suggestion.id);
+      const mail_actions = suggestion.mail_actions.filter(({ kind }) => !done.has(kind));
+      return mail_actions.length || !suggestion.mail_actions.length ? [{ ...suggestion, mail_actions }] : [];
+    });
   }
 
   private visibleSuggestion(rule: string, mailActions: boolean): boolean {
@@ -5244,6 +5250,8 @@ export class Home extends DurableObject<Env> {
       pushed?.(item);
     };
     const turn = new Turn(link, text, work?.abort, mailScope);
+    const spent = mailScope?.offer;
+    if (spent) turn.onMailWrite = () => this.mail.wrote(spent, mailScope!.kind);
     const canDispatch = () => !turn.abort.signal.aborted && !turn.uncertain
       && (!clarification || sameClarificationScope(clarification.scope, this.clarificationScope(requester))) && this.receiptDispatch(id);
     turn.canDispatch = canDispatch;

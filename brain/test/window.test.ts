@@ -2012,6 +2012,42 @@ test("an email's reminder press is the one yes: one reminder, no readback card, 
   assert.deepEqual(sent.filter((frame) => frame.type === "call").map((frame) => [frame.tool, frame.args]), [["add_reminder", { title: "Pay fixture bill", due }]]);
 });
 
+test("a done email action can't be pressed again: its button goes, and a repeat press writes nothing", async (t) => {
+  const provider = homeReadProvider(() => { throw new Error("Unexpected provider call"); });
+  t.after(provider.restore);
+  const at = Date.now();
+  const due = new Date(at + 3 * 86_400_000).toISOString();
+  const meeting: IncomingMail = { id: `gmail:${accountKey("ca-first")}:fixture-twice`, thread: "fixture-twice", at, from: { name: "Synthetic sender" },
+    subject: "Synthetic appointment", text: "Fixture only", canReply: false };
+  const bill: IncomingMail = { id: `gmail:${accountKey("ca-first")}:fixture-bill-twice`, thread: "fixture-bill-twice", at, from: { name: "Synthetic biller" },
+    subject: "Synthetic statement", text: "Fixture only", canReply: false };
+  const event = { title: "Fixture appointment", start: "2026-12-08T13:00:00Z", end: "2026-12-08T14:00:00Z" };
+  const KEYS = scriptedModel((said) => said.includes("fixture-bill-twice")
+    ? [["reminders", { action: "add", title: "Pay fixture bill", due }]] : [["calendar", { action: "add", ...event }]]);
+  const { instance, ws, sql, sent, say } = home({ COMPOSIO_API_KEY: "fixture", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  ws.serializeAttachment({ home: "owner", node: "twice-mac", conn: "twice-mac" });
+  answerCalls(instance, ws, "Added it.");
+  await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${accountKey("ca-first")}`, at, JSON.stringify({ items: [], mail: [meeting, bill] }));
+  const offers = await new MailActions(sql).check([meeting, bill], at, async () => [
+    { intent: "meeting", actions: ["calendar", "availability"], reply_expected: false, summary: "A fixture appointment." },
+    { intent: "bill", actions: ["reminder"], reply_expected: false, summary: "A fixture bill.", due_at: due },
+  ]);
+  new Suggestions(sql).found(offers, at, ["gmail"]);
+  const [calendarOffer, billOffer] = offers.map((offer) => offer.suggestion.id);
+  const shown = (id: string) => sent.findLast((frame) => frame.type === "suggestions" && frame.id === id)?.suggestions as { id: string; mail_actions?: { kind: string }[] }[];
+  await say({ type: "suggestion.act", id: "first", suggestion: calendarOffer, action: "accept", mail_action: "calendar" });
+  assert.deepEqual(shown("first").find(({ id }) => id === calendarOffer)?.mail_actions?.map(({ kind }) => kind), ["availability"]);
+  await say({ type: "suggestion.act", id: "again", suggestion: calendarOffer, action: "accept", mail_action: "calendar" });
+  assert.equal(sent.find((frame) => frame.id === "again")?.type, "error");
+  await say({ type: "suggestion.act", id: "bill", suggestion: billOffer, action: "accept", mail_action: "reminder" });
+  assert.equal(shown("bill").some(({ id }) => id === billOffer), false, "an offer with nothing left to do goes");
+  await say({ type: "suggestion.act", id: "bill-again", suggestion: billOffer, action: "accept", mail_action: "reminder" });
+  assert.equal(sent.find((frame) => frame.id === "bill-again")?.type, "error");
+  assert.deepEqual(sent.filter((frame) => frame.type === "call").map((frame) => frame.tool), ["new_event", "add_reminder"]);
+  assert.equal(sent.filter((frame) => frame.type === "confirm").length, 0);
+});
+
 test("a spoken “add it to my calendar” and “remind me” each write once with no confirmation card", async () => {
   const event = { title: "Fixture dentist", start: "2026-12-08T17:00:00Z", end: "2026-12-08T18:00:00Z" };
   const KEYS = scriptedModel((said) => /remind/i.test(said)

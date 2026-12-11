@@ -782,6 +782,8 @@ export class MockBrain implements Bridge {
               : s.id === "mail-preview-invite" ? "Added the winter studio open house to your calendar, Dec 12, 5–7 pm."
               : "Added both flights to your calendar: Dec 11 outbound and Dec 14 return."
             this.emit({ type: "turn", turn: { id: `${message.id}:remy`, conversation: "c-live", at: at + 420, who: "remy", text } }, 420)
+            const left = s.mail_actions.filter(({ kind }) => kind !== offered.kind)
+            d.suggestions = left.length ? d.suggestions.map((x) => x.id === s.id ? { ...x, mail_actions: left } : x) : d.suggestions.filter((x) => x.id !== s.id)
           } else {
             const text = {
               rsvp: "Would you like to accept, decline, or say maybe to the winter studio open house?",
