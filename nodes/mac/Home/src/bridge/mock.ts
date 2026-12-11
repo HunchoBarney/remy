@@ -540,6 +540,7 @@ export class MockBrain implements Bridge {
 
   /** Nothing is waiting on him: Home says which apps it checked instead of sitting empty. */
   quietDay() {
+    for (const confirm of this.data.confirms) this.emit({ type: "confirm.cleared", id: confirm.id, outcome: "no" }, 0)
     this.data.feed = []
     this.data.confirms = []
     this.emit({ type: "feed", items: [] }, 0)
