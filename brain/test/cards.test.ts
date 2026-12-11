@@ -306,7 +306,7 @@ test("a place writes only its street and unit: venue names, cities, postcodes an
   assert.equal(shownPlace("Unit 4, 4521 to get in"), undefined);
   assert.equal(shownPlace("12 Elm St, 4521 unlocks the back"), "12 Elm St");
   assert.equal(shownPlace("Orpheum Theatre, 4521 at the box"), undefined);
-  assert.equal(shownPlace("12 Elm St, 45 euros cash at the desk"), "12 Elm St");
+  assert.equal(shownPlace("12 Elm St, 45 euros cash at the desk"), undefined);
   assert.equal(shownPlace("30 pounds on arrival"), undefined);
   assert.equal(shownPlace("45 to pay at the desk"), undefined);
   assert.equal(shownPlace("1 Market St, 812345 bridge line"), "1 Market St");
@@ -356,6 +356,14 @@ test("a place writes only its street and unit: venue names, cities, postcodes an
   assert.equal(shownPlace("Hotel Juniper Bay"), undefined);
   assert.equal(shownPlace("Walt Disney World"), undefined);
   assert.equal(shownPlace("San Francisco International Airport (SFO)"), "San Francisco (SFO)");
+  assert.equal(shownPlace("REAR STUDIO, 4521 UNLOCKS THE SIDE WAY"), undefined);
+  assert.equal(shownPlace("UNIT 4, 4521 OPENS THE CLOSE"), undefined);
+  assert.equal(shownPlace("TENNIS CENTRE, 45 EUROS AT THE FRONT COURT"), undefined);
+  assert.equal(shownPlace("RIVERA DENTAL, 45 CASH TO THE DR"), undefined);
+  assert.equal(shownPlace("Rear Studio, 4521 Unlocks The Side Way"), undefined);
+  assert.equal(shownPlace("Union Station, 45 Euros Cash On The Way"), undefined);
+  assert.equal(shownPlace("350 FIFTH AVE"), "350 FIFTH AVE");
+  assert.equal(shownPlace("1 Market St"), "1 Market St");
   assert.equal(shownPlace("Keys Under The Mat (ZZZ)"), undefined);
   assert.equal(shownPlace("Musée du Louvre"), undefined);
   assert.equal(shownPlace("Gare de Lyon"), undefined);

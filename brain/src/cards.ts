@@ -20,6 +20,8 @@ const cased = (words: string[]) => words.flatMap((word) => [word, word.toUpperCa
 const SUFFIX = cased(["St", "Street", "Ave", "Avenue", "Rd", "Road", "Blvd", "Boulevard", "Dr", "Drive", "Ln", "Lane", "Way", "Pl", "Place", "Ct", "Court", "Pkwy", "Parkway",
   "Hwy", "Highway", "Ter", "Terrace", "Cir", "Circle", "Sq", "Square", "Trl", "Trail", "Mews", "Close", "Crescent", "Cres", "Plaza", "Loop", "Pike"]);
 const UNIT_WORD = cased(["Suite", "Ste", "Unit", "Apt", "Apartment", "Floor", "Fl", "Room", "Rm", "Building", "Bldg"]);
+/** Words that join a sentence, not a street name, in any casing: "4521 OPENS THE CLOSE" is an instruction, not an address. */
+const FUNCTION_WORD = /^(?:the|a|an|at|to|then|in|on|by|for|via|with|from|and|or|of|under|behind|inside|near|into|onto|is|are)$/i;
 /** A street address as one comma part: a number, up to four capitalised name words, a street suffix, and an optional unit. */
 const STREET = new RegExp(String.raw`^\d{1,6}[A-Za-z]?(?:-\d{1,4})?\s+(?:(?:\p{Lu}[\p{L}.'-]*|\d{1,3}(?:st|nd|rd|th))\s+){1,4}(?:${SUFFIX})\.?(?:\s+[NSEW]{1,2})?(?:\s+(?:${UNIT_WORD})\.?\s+[A-Za-z]?\d{1,4}[A-Za-z]?)?$`, "u");
 /**
@@ -33,7 +35,7 @@ export function shownPlace(place: string | undefined): string | undefined {
   if (/\b(?:code|pin|password|passcode|buzz(?:er)?|gate|door|entry|enter|entrance|access|key|keypad|lock ?box|intercom|ring|call|text|phone|tel|ext)\b|[#*]\s*\d|\(\d{3}\)/i.test(line)) return;
   if (!/^[\p{L}0-9 .,'&()\/-]+$/u.test(line) || !shownName(line.replace(/[0-9]/g, ""), 100)) return;
   const parts = line.split(",").map((part) => part.trim().replace(/\.$/, ""));
-  const at = parts.findIndex((part) => STREET.test(part));
+  const at = parts.findIndex((part) => STREET.test(part) && !part.split(/\s+/).slice(1, -1).some((word) => FUNCTION_WORD.test(word)));
   const airport = /\(([A-Z]{3})\)/.exec(line)?.[1];
   if (at < 0) return airport && AIRPORTS[airport] ? `${AIRPORTS[airport][1]} (${airport})` : undefined;
   const unit = (part: string | undefined) => part !== undefined && UNIT_PART.test(part);
@@ -45,7 +47,7 @@ export function shownPlace(place: string | undefined): string | undefined {
  * no figures, money, codes, addresses, links, contact or account words. Anything else is written as its generic kind.
  */
 export function shownName(name: string, longest = 60): boolean {
-  return name.length <= longest && !/[$€£¥₹#@]|:\/\/|\bwww\.|\.[a-z]{2,}\b|\d|\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b|\b(?:dollars?|cents?|bucks|combo|combination|keycode|pw|zoom|teams|meet|webex|skype|doxy|telehealth|video|virtual|online|meeting|dial|join|balance|owed|owing|amount|overdue|past due|account|acct|statement|invoice|ref|usd|cad|eur|gbp|copay|co-pay|fee|deposit|charge|paid|order|confirmation|booking|reservation number|section|seat|row|code|pin|password|passcode|wifi|wi-fi|gate|door|keypad|lock ?box|call|phone|text|due)\b/i.test(name);
+  return name.length <= longest && !/[$€£¥₹#@]|:\/\/|\bwww\.|\.[a-z]{2,}\b|\d|\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b|\b(?:dollars?|cents?|bucks|euros?|pounds?|cash|yen|rupees?|combo|combination|keycode|pw|zoom|teams|meet|webex|skype|doxy|telehealth|video|virtual|online|meeting|dial|join|balance|owed|owing|amount|overdue|past due|account|acct|statement|invoice|ref|usd|cad|eur|gbp|copay|co-pay|fee|deposit|charge|paid|order|confirmation|booking|reservation number|section|seat|row|code|pin|password|passcode|wifi|wi-fi|gate|door|keypad|lock ?box|call|phone|text|due)\b/i.test(name);
 }
 
 function shown(name: string | undefined, generic: string): string {
