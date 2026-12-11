@@ -71,3 +71,24 @@ describe("one press, one action (KAR-502)", () => {
     expect(client.state.writing["suggestion-s-1"]).toBe(false)
   })
 })
+
+describe("answers before claims (KAR-502 round 2)", () => {
+  it("resolves Stop everything only on the Mac's ok, and not at all while one is in flight", async () => {
+    const { client, push, outbound } = harness()
+    const first = client.stopRun()
+    expect(await client.stopRun()).toBeUndefined()
+    push({ type: "ok", id: outbound.filter((m) => m.type === "stop")[0].id })
+    expect(await first).toMatchObject({ type: "ok" })
+  })
+
+  it("only reports an undo once it's confirmed, and sends one per press", async () => {
+    const { client, push, outbound } = harness()
+    const undo = client.undo("a-1")
+    void client.undo("a-1")
+    const sent = outbound.filter((m) => m.type === "undo")
+    expect(sent).toHaveLength(1)
+    push({ type: "error", id: sent[0].id, error: "Remy can't undo that yet." })
+    expect(await undo).toBeUndefined()
+    expect(client.state.errors["undo-a-1"]).toBe("Remy can't undo that yet.")
+  })
+})

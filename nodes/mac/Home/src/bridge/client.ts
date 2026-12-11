@@ -429,8 +429,14 @@ export class RemyClient {
     this.once({ type: "confirm.answer", id: confirm, yes }, `confirm-${confirm}`)
   }
 
+  /** Resolves with the Mac's ok, or nothing when the stop failed or one is already in flight. */
   stopRun(run?: string) {
-    this.once(run ? { type: "stop", run } : { type: "stop" }, run ? `run-${run}` : "stop-all")
+    return this.write(run ? { type: "stop", run } : { type: "stop" }, run ? `run-${run}` : "stop-all", "ok")
+  }
+
+  /** Resolves with the ok once the undo is confirmed; a refusal lands on the row as its error. */
+  undo(activity: string) {
+    return this.write({ type: "undo", activity }, `undo-${activity}`, "ok")
   }
 
   actOnSuggestion(suggestion: string, action: "accept" | "dismiss" | "snooze" | "never", extra: { until?: number; draft?: string } = {}) {

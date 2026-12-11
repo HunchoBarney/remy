@@ -1,4 +1,4 @@
-import type { CalEvent, Confirm, FeedItem, Run, Suggestion, Task } from "./types"
+import type { ActivityItem, CalEvent, Confirm, Fact, FeedItem, Run, Suggestion, Task, Turn } from "./types"
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -6,7 +6,7 @@ const names = ["Aleksandra Wiśniewska-Kowalczyk", "Jo", "bartholomew.fitzgerald
 const subject = "Re: Re: Fwd: INV-2026-000184736-northwind-industries-holdings-quarterly-reconciliation-final-v12-SIGNED.pdf"
 const long = "Can you look at the onboarding copy before 4? I left comments on every screen, mostly the permissions step, the Gmail connect step, the scan progress and the first Home, and Legal wants the final wording by Wednesday at the latest."
 
-interface Worst { feed: FeedItem[]; suggestions: Suggestion[]; confirms: Confirm[]; runs: Run[]; tasks: Task[]; events: CalEvent[]; calendars: { id: string }[]; lists: { id: string }[] }
+interface Worst { turns: Turn[]; activity: ActivityItem[]; facts: Fact[]; feed: FeedItem[]; suggestions: Suggestion[]; confirms: Confirm[]; runs: Run[]; tasks: Task[]; events: CalEvent[]; calendars: { id: string }[]; lists: { id: string }[] }
 
 /** break-ui: Home's realistic worst case. Fifty items for you, a dozen offers, three yeses at once, long and unbreakable names, every task due today and a crowded day. */
 export function worstCase<T extends Worst>(data: T, now: number): T {
@@ -64,5 +64,14 @@ export function worstCase<T extends Worst>(data: T, now: number): T {
     { id: "e-worst-short", calendar: cal, title: "5-minute check-in", start: at(14), end: at(14, 5) },
     ...Array.from({ length: 4 }, (_, i) => ({ id: `e-worst-allday-${i}`, calendar: cal, title: i ? `Out of office: ${names[i]}` : subject, start: at(0), end: at(24), all_day: true })),
   ]
-  return { ...data, feed, confirms, suggestions, runs, tasks: [...data.tasks, ...tasks], events: [...data.events, ...events] }
+  const url = "https://www.dmv.ca.gov/portal/vehicle-registration/vehicle-registration-renewal/registration-renewal-fees-and-penalties-calculator?vin=1HGCM82633A004352&plate=8ABC123&utm_source=remy"
+  const turns: Turn[] = [
+    { id: "w-t1", conversation: "c-live", at: now - 9 * MIN, who: "you", via: "typed", text: `${long} ${url}` },
+    { id: "w-t1:remy", conversation: "c-live", at: now - 9 * MIN + 4000, who: "remy", text: `${long}\n\n${subject}\n\n${url}`, actions: Array.from({ length: 6 }, (_, i) => ({ tool: "mail.archive", app: "Gmail", summary: `Archived ${subject} (${i + 1} of 6)` })), sources: [{ url, site: "dmv.ca.gov", checked_at: now - 9 * MIN }, { url: `${url}&page=2`, site: "dmv.ca.gov" }] },
+    { id: "w-t2", conversation: "c-live", at: now - 2 * MIN, who: "you", via: "voice", text: "Hi" },
+    { id: "w-t2:remy", conversation: "c-live", at: now - 2 * MIN + 3000, who: "remy", text: "🦊".repeat(80) },
+  ]
+  const activity: ActivityItem[] = Array.from({ length: 40 }, (_, i) => ({ id: `w-a${i}`, at: now - i * 11 * MIN, app: i % 3 ? "Gmail" : "Microsoft Excel for Mac (Office 365)", text: i % 2 ? `Archived ${subject}` : `Sent ${names[i % names.length]}: “${long}”`, undoable: i % 4 === 0, undone: i % 8 === 4, verified: i % 3 === 0 ? true : i % 3 === 1 ? false : undefined, proof: i % 3 === 0 ? { label: "Open the sent message in Gmail", url } : undefined }))
+  const facts: Fact[] = Array.from({ length: 30 }, (_, i) => ({ id: `w-f${i}`, kind: (["preference", "person", "place", "routine", "note"] as const)[i % 5], text: i % 2 ? `${names[i % names.length]} ${long}` : url, at: now - i * 86_400_000, source: i % 2 ? "saved" : "learned" }))
+  return { ...data, turns: [...data.turns, ...turns], activity: [...activity, ...data.activity], facts: [...facts, ...data.facts], feed, confirms, suggestions, runs, tasks: [...data.tasks, ...tasks], events: [...data.events, ...events] }
 }

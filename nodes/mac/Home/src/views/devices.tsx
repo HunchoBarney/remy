@@ -140,24 +140,26 @@ function Playing({ e }: { e: Entry }) {
   )
 }
 
-function RunLine({ run }: { run: Run }) {
+export function RunLine({ run }: { run: Run }) {
   const client = useClient()
-  const { runs, errors } = useRemyState()
+  const { runs, errors, writing } = useRemyState()
   const color = agentColors[(run.slot ?? runs.indexOf(run)) % agentColors.length]
   const target = "run-" + run.id
+  const reason = run.stuck ?? (run.state === "waiting" ? run.step : undefined)
   return (
     <div className="px-3.5 py-2.5">
       <div className="flex min-w-0 items-center gap-2.5">
         <CuaCursor color={color} size={14} className="-mt-1 shrink-0" />
-        <span className="min-w-0 shrink truncate text-[13px] font-medium">{run.title}</span>
-        <span className={cn("min-w-0 flex-1 truncate text-small", run.stuck ? "text-coral" : "text-muted-foreground")}>{run.stuck ? run.stuck : run.step ? <ShimmerText>{run.step}</ShimmerText> : null}</span>
-        {!run.stuck && <Button size="xs" variant="ghost" onClick={() => client.stopRun(run.id)} className="shrink-0 rounded-full text-muted-foreground active:scale-[0.97]"><Square className="size-2.5 fill-current" /> Stop</Button>}
+        <span className="min-w-0 shrink truncate text-[13px] font-medium" title={run.title}>{run.title}</span>
+        <span className="min-w-0 flex-1 truncate text-small text-muted-foreground" title={reason ? undefined : run.step}>{!reason && run.step ? <ShimmerText>{run.step}</ShimmerText> : null}</span>
+        {!run.stuck && <Button size="xs" variant="ghost" disabled={writing[target]} onClick={() => client.stopRun(run.id)} className="shrink-0 rounded-full text-muted-foreground active:scale-[0.97]"><Square className="size-2.5 fill-current" /> Stop</Button>}
       </div>
+      {reason && <p className="mt-1 ml-6 line-clamp-3 text-small text-coral wrap-anywhere text-pretty" title={reason}>{reason}</p>}
       {run.stuck && (
         <div className="mt-2 ml-6 flex flex-wrap gap-1.5">
           <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "open", target: run.app }, target)}>Take over in {run.app}</Button>
           <Button size="xs" variant="outline" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.ask("Try another way: " + run.title)}>Try another way</Button>
-          <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground active:scale-[0.97]" onClick={() => client.stopRun(run.id)}>Stop</Button>
+          <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground active:scale-[0.97]" disabled={writing[target]} onClick={() => client.stopRun(run.id)}>Stop</Button>
         </div>
       )}
       <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />

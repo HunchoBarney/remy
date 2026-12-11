@@ -192,12 +192,12 @@ export function ReviewCard({ run }: { run: Run }) {
 
 export function ActivityRow({ item, onUndo }: { item: ActivityItem; onUndo: (item: ActivityItem) => void }) {
   const client = useClient()
-  const { errors } = useRemyState()
+  const { errors, writing } = useRemyState()
   return (
     <div className="group flex min-h-11 items-center gap-3 rounded-lg px-2 py-1.5 transition-colors duration-150 hover:bg-muted/60">
       <AppIcon app={item.app} />
       <div className="min-w-0 flex-1">
-        <p className={cn("truncate text-[13px] transition-colors", item.undone && "text-muted-foreground line-through decoration-faint")}>{item.text}</p>
+        <p className={cn("truncate text-[13px] transition-colors", item.undone && "text-muted-foreground line-through decoration-faint")} title={item.text}>{item.text}</p>
         {errors[`undo-${item.id}`] ? (
           <p className="text-[11.5px] text-destructive">{errors[`undo-${item.id}`]}</p>
         ) : item.verified !== undefined && !item.undone ? (
@@ -213,7 +213,7 @@ export function ActivityRow({ item, onUndo }: { item: ActivityItem; onUndo: (ite
         {item.undone ? (
           <span className="text-[11.5px] text-muted-foreground">Undone</span>
         ) : item.undoable ? (
-          <Button size="xs" variant="ghost" onClick={() => onUndo(item)} className="rounded-full text-muted-foreground active:scale-[0.97]">
+          <Button size="xs" variant="ghost" disabled={writing[`undo-${item.id}`]} onClick={() => onUndo(item)} className="rounded-full text-muted-foreground active:scale-[0.97]">
             <Undo2 /> Undo
           </Button>
         ) : null}
