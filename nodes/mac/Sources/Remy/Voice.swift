@@ -61,6 +61,8 @@ final class Voice {
     var holdOpen: (() -> Bool)?
     var canRestoreMinimizedWindow: (() -> Bool)?
     var runOnMac: (@MainActor (_ id: String, _ text: String) async -> LocalVoiceResult)?
+    /// Whether the Mac would run these words itself, as `runOnMac` would.
+    var takesOnMac: ((_ text: String) -> Bool)?
 
     private let microphone = LiveMicrophone()
     private var wakeWord = VoskWakeWordDetector()
@@ -130,6 +132,8 @@ final class Voice {
     /// This clock hour's wake-word hits and confirmed wakes.
     private var wakeHour: (start: Date, hits: Int, confirms: Int) = (Date.distantPast, 0, 0)
     private var earlyLive = EarlyLive()
+    /// A session started at the Mac's pause that mustn't hear anything until the Mac hands the request over.
+    private var pauseHold = PauseHold()
     /// Wake checks in a row that heard no words at all.
     private var deafChecks = 0
     /// The soonest the watchdog may restart the microphone or wake engine again.
@@ -262,6 +266,7 @@ final class Voice {
         wakeCheck?.cancel()
         onMac?.cancel()
         onMac = nil
+        pauseHold.release()
         wakeWord.stop()
         resetRequests()
         working.removeAll()
@@ -437,6 +442,7 @@ final class Voice {
         wakeWord.stop()
         awaitingConfirm = false
         gated = false
+        pauseHold.release()
         microphone.relay.capture(since: moment)
         captureStart = moment - microphone.relay.lead
         record(turns.woke(phraseEnded: moment, at: ProcessInfo.processInfo.systemUptime, warm: session != nil))
@@ -456,6 +462,34 @@ final class Voice {
 
     private func openLive() {
         if let session, !starting { start(session) } else if session == nil { start(makeSession()) } else if sessionReady { startListening() }
+    }
+
+    /// The Mac heard him pause on words it won't run itself (KAR-506): the billed session starts connecting now instead
+    /// of after the Mac's final words and its try, but hears nothing until the Mac hands the request over. If the Mac
+    /// takes it after all, or keeps it past `EarlyLive.unconfirmedFor`, the session closes unused.
+    private func startHeld(_ session: LiveSession) {
+        Self.log.notice("live_early_pause")
+        pauseHold.hold(at: ProcessInfo.processInfo.systemUptime)
+        start(session)
+        let generation = armLifetime.generation
+        Task { [weak self, weak session] in
+            do { try await Task.sleep(for: .seconds(EarlyLive.unconfirmedFor)) } catch { return }
+            guard let self, let session, self.session === session, self.armLifetime.accepts(generation),
+                  self.pauseHold.expired(at: ProcessInfo.processInfo.systemUptime) else { return }
+            Self.log.notice("live_early_pause_unused")
+            self.dropHeld()
+        }
+    }
+
+    /// Closes a held session unused; the Mac's own decision carries on, and opens a fresh session if it needs Live.
+    private func dropHeld() {
+        guard pauseHold.holding, let session else { return }
+        pauseHold.release()
+        self.session = nil
+        sessionReady = false
+        starting = false
+        RequestLog.shared.write("live_early_pause_dropped", [:])
+        Task { _ = await session.close() }
     }
 
     /// Hears the breath on the Mac, with the session prepared but not
@@ -506,6 +540,10 @@ final class Voice {
             }
             let speechEnded = ProcessInfo.processInfo.systemUptime - stats.quiet
             self.turns.settledOnMac(speechEnded: speechEnded, at: ProcessInfo.processInfo.systemUptime, heardOut: reason == "settled")
+            if reason == "settled", EarlyLive.on(), let session = self.session, !self.starting, self.takesOnMac?(transcript.soFar) == false,
+               self.earlyLive.allowAtPause(at: ProcessInfo.processInfo.systemUptime) {
+                self.startHeld(session)
+            }
             let rest = relay.captured(from: fed)
             let captured = Double(fed + rest.count) / relay.sampleRate
             let words = await transcript.finish(rest: rest, within: Self.decide)
@@ -529,6 +567,7 @@ final class Voice {
             self.onMac = nil
             guard let state else {
                 if !self.sessionReady, self.turns.heardOutOnMac { self.acknowledge() }
+                self.pauseHold.release()
                 return self.openLive()
             }
             self.record(self.turns.ranOnMac(id, speechEnded: speechEnded, at: ProcessInfo.processInfo.systemUptime))
@@ -567,11 +606,12 @@ final class Voice {
                 Self.log.notice("live_start_steps \(steps, privacy: .public)")
                 guard let self, self.session === session else { return }
                 self.sessionReady = true
-                if !self.awaitingConfirm, !self.gated { self.startListening() }
+                if self.pauseHold.mayListen(awaitingConfirm: self.awaitingConfirm, gated: self.gated) { self.startListening() }
             } catch {
                 Self.log.error("live_start_failed \(error.localizedDescription, privacy: .public)")
                 guard let self, self.session === session else { return }
                 if self.awaitingConfirm { return self.dropPrewarm() }
+                if self.pauseHold.holding { return self.dropHeld() }
                 guard !self.retriedStart, self.armed, let woke = self.wokeAt else {
                     return self.ended(closing: session, state: .error("Remy's voice couldn't connect. Say “Hey Remy” to try again."))
                 }
@@ -658,6 +698,7 @@ final class Voice {
         case .usage(let usage):
             logUsage(usage, closed: nil)
         case .closed(let reason, _):
+            if pauseHold.holding { return dropHeld() }
             ended(state: Self.stateAfterLiveClosed(reason, listening: !awaitingConfirm && !gated, working: !working.isEmpty))
         case .started, .paused:
             break
@@ -742,6 +783,7 @@ final class Voice {
         sessionReady = false
         awaitingConfirm = false
         gated = false
+        pauseHold.release()
         resetRequests()
         heard = []
         openWhenHeard = [:]
@@ -813,25 +855,52 @@ final class Voice {
         turns.acked(at: ProcessInfo.processInfo.systemUptime)
     }
 
-    /// Starting the billed session at the checker's early hit instead of its
-    /// confirm, about 0.7 s sooner (KAR-396). Off unless `voice.earlyLive` is
-    /// set on this Mac; an unconfirmed early session closes within 2 s, and
-    /// at most 20 start early in an hour. A Mac set to hear exact commands
-    /// itself (voice.onMac) never starts early, even before its speech model
-    /// is ready: its wake waits to see whether the request needs Live at all.
+    /// Starting the billed session early (KAR-396), off unless `voice.earlyLive` is set on this Mac. At the checker's
+    /// early hit, about 0.7 s before its confirm; a Mac set to hear exact commands itself (voice.onMac) never starts
+    /// there, even before its speech model is ready: its wake waits to see whether the request needs Live at all. On
+    /// that Mac it starts instead at his pause, once the words it heard aren't a command it runs (KAR-506), held unheard
+    /// until the Mac hands the request over (`PauseHold`). Both share one cap of 20 early starts an hour, and an early
+    /// session nobody used closes within 2 s.
     struct EarlyLive {
         static let key = "voice.earlyLive"
         static let perHour = 20
         static let unconfirmedFor: TimeInterval = 2
         private(set) var starts: [TimeInterval] = []
 
+        static func on(_ defaults: UserDefaults = .standard) -> Bool { defaults.bool(forKey: key) }
+
+        /// At the wake checker's early hit.
         mutating func allow(at now: TimeInterval, _ defaults: UserDefaults = .standard) -> Bool {
-            guard defaults.bool(forKey: Self.key), !defaults.bool(forKey: StreamingMacTranscript.flag) else { return false }
+            guard !defaults.bool(forKey: StreamingMacTranscript.flag) else { return false }
+            return take(at: now, defaults)
+        }
+
+        /// At the Mac's pause, on words it won't run itself.
+        mutating func allowAtPause(at now: TimeInterval, _ defaults: UserDefaults = .standard) -> Bool {
+            take(at: now, defaults)
+        }
+
+        private mutating func take(at now: TimeInterval, _ defaults: UserDefaults) -> Bool {
+            guard Self.on(defaults) else { return false }
             starts.removeAll { now - $0 >= 3600 }
             guard starts.count < Self.perHour else { return false }
             starts.append(now)
             return true
         }
+    }
+
+    /// A session started at the Mac's pause (`EarlyLive.allowAtPause`): until the Mac hands the request over, the relay
+    /// sends it nothing, so Live can't act on a command the Mac runs itself; unused past `EarlyLive.unconfirmedFor`, it closes.
+    struct PauseHold {
+        private(set) var since: TimeInterval?
+        var holding: Bool { since != nil }
+
+        mutating func hold(at now: TimeInterval) { since = now }
+        /// The Mac handed the request to Live, took it itself, or the turn ended.
+        mutating func release() { since = nil }
+        func expired(at now: TimeInterval) -> Bool { since.map { now - $0 >= EarlyLive.unconfirmedFor } ?? false }
+        /// Whether a session that just connected may start hearing the relay.
+        func mayListen(awaitingConfirm: Bool, gated: Bool) -> Bool { !awaitingConfirm && !gated && !holding }
     }
 
     /// The microphone stopped delivering audio, delivers only exact zeros,
