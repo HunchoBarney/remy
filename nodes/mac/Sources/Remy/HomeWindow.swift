@@ -21,7 +21,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     var onMessage: (([String: Any]) -> Void)?
     private var window: NSWindow?
     private(set) var webView: WKWebView?
-    private var pageReady = false
+    private(set) var pageReady = false
     private var requestedView: (view: View, live: () -> Bool)?
     private var renderedView: (view: View, revision: Int)?
     private var showRevision = 0
@@ -145,7 +145,9 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     #if DEBUG
     /// For the harnesses: the page in a borderless window placed off
     /// every display, which macOS never pulls back onto a screen the way it
-    /// does a titled one, and never ordered to the front.
+    /// does a titled one, and never ordered to the front. WebKit stops
+    /// painting a page whose window is occluded, as one off every display
+    /// is, so the web view is told not to watch occlusion.
     func showOffDisplay() {
         let titled = window ?? make()
         guard let webView else { return }
@@ -156,6 +158,9 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         stage.appearance = NSAppearance(named: .aqua)
         titled.contentView = NSView()
         stage.contentView = webView
+        if webView.responds(to: NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")) {
+            webView.setValue(false, forKey: "windowOcclusionDetectionEnabled")
+        }
         precondition(stage.frame == frame && !NSScreen.screens.contains { $0.frame.intersects(stage.frame) }, "the harness's Home must stay off every display")
         stage.orderBack(nil)
         offDisplay = stage

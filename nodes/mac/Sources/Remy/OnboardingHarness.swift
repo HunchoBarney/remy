@@ -231,22 +231,21 @@ enum OnboardingHarness {
     /// Gmail connecting, its read counting up to done, the picker, and Home after it.
     private static func record(to url: URL) {
         logos()
-        let reading = onboarding(6) { apps($0, signingIn: ["gmail"]); $0.emailTried = true; $0.scans = ScanProgress() }
-        let clips: [(Onboarding, Double, ((Onboarding, Double) -> Void)?)] = [
-            (onboarding(0), 2.6, nil),
-            (onboarding(1), 2.4, nil),
-            (onboarding(2), 2.4, nil),
-            (onboarding(3), 2.4, nil),
-            (onboarding(4, prompts: []), 2.4, nil),
-            (onboarding(6) { apps($0) }, 2.6, nil),
-            (reading, 5.2, read),
-            (onboarding(7, granted: [.location]) { scan($0, "done", read: 1284, found: 3, foundBy: ["travel": 1, "bill": 1, "reply": 1]) }, 2.4, nil),
-            (onboarding(8) { apps($0) }, 2.6, nil),
-            (onboarding(9) { devices($0) }, 2.6, nil),
-            (onboarding(10) { $0.voice = .listening }, 2.4, nil),
+        let clips: [(() -> Onboarding, Double, ((Onboarding, Double) -> Void)?)] = [
+            ({ onboarding(0) }, 2.6, nil),
+            ({ onboarding(1) }, 2.4, nil),
+            ({ onboarding(2) }, 2.4, nil),
+            ({ onboarding(3) }, 2.4, nil),
+            ({ onboarding(4, prompts: []) }, 2.4, nil),
+            ({ onboarding(6) { apps($0) } }, 2.6, nil),
+            ({ onboarding(6) { apps($0, signingIn: ["gmail"]); $0.emailTried = true; $0.scans = ScanProgress() } }, 5.2, read),
+            ({ onboarding(7, granted: [.location]) { scan($0, "done", read: 1284, found: 3, foundBy: ["travel": 1, "bill": 1, "reply": 1]) } }, 2.4, nil),
+            ({ onboarding(8) { apps($0) } }, 2.6, nil),
+            ({ onboarding(9) { devices($0) } }, 2.6, nil),
+            ({ onboarding(10) { $0.voice = .listening } }, 2.4, nil),
         ]
         let frame = Frame(appearance: NSAppearance(named: .aqua)!, chrome: true)
-        frame.show(AnyView(OnboardingView(model: clips[0].0).environment(\.onboardingDemoTime, 0)))
+        frame.show(AnyView(OnboardingView(model: clips[0].0()).environment(\.onboardingDemoTime, 0)))
         guard let first = frame.image() else { return }
         try? FileManager.default.removeItem(at: url)
         guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mp4) else { return }
@@ -279,7 +278,8 @@ enum OnboardingHarness {
         }
         let bounds = CGRect(x: 0, y: 0, width: first.width, height: first.height)
         var last = first
-        for (model, seconds, tick) in clips {
+        for (make, seconds, tick) in clips {
+            let model = make()
             for index in 0..<Int(seconds * 30) {
                 let time = Double(index) / 30
                 tick?(model, time)
@@ -365,7 +365,9 @@ enum OnboardingHarness {
     private static func homeImage() -> CGImage? {
         let home = HomeLink.staged()
         home.window.showOffDisplay()
-        RunLoop.main.run(until: Date().addingTimeInterval(3))
+        let loaded = Date().addingTimeInterval(10)
+        while !home.window.pageReady, Date() < loaded { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        guard home.window.pageReady else { return nil }
         let now = (Date().timeIntervalSince1970 * 1000).rounded()
         let hour = 3_600_000.0
         let messages: [[String: Any]] = [
@@ -382,10 +384,10 @@ enum OnboardingHarness {
         var image: CGImage?
         var done = false
         Task {
-            image = await home.window.snapshot()?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            image = await home.window.paintedSnapshot()?.cgImage(forProposedRect: nil, context: nil, hints: nil)
             done = true
         }
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(15)
         while !done, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         return image
     }
