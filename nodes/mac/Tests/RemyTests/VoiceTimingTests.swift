@@ -92,6 +92,29 @@ struct VoiceTimingTests {
         #expect(timeline["heard_ms"] as? Int == 1000)
     }
 
+    /// He asks for the next thing while Live is still saying the last answer, and that answer's transcript reaches the
+    /// Mac just after his last word. It was talking over him, not answering: only Live's "On it." for his new request counts.
+    @Test func liveStillTalkingOverHimIsNotItsFirstWord() throws {
+        var log = TurnLog()
+        _ = log.woke(phraseEnded: 100.0, at: 100.3, warm: true)
+        _ = log.heard(delta("Open Safari", 410, 1180), at: 101.3)
+        _ = log.delegated(LiveDelegation(id: "d1", offsetMs: 1200), at: 101.6, speechEnded: 101.2)
+        log.spoke(delta("On it.", 1960, 2300), at: 102.0)
+        log.requested("d1", at: 102.2)
+        #expect(log.replied("d1", brain: [], at: 103.5) == nil)
+        log.spoke(delta("Safari's open.", 4000, 4500), at: 104.0)
+        _ = try #require(log.heard(delta("Now open Notes", 4200, 5200), at: 105.1))
+        log.spoke(delta(" Anything else?", 4600, 5000), at: 105.3)
+        _ = log.delegated(LiveDelegation(id: "d2", offsetMs: 5250), at: 105.5, speechEnded: 105.2)
+        log.spoke(delta("On it.", 6900, 7200), at: 107.0)
+        log.requested("d2", at: 107.1)
+        #expect(log.replied("d2", brain: [], at: 108.0) == nil)
+        let (timeline, marks) = try self.timeline(of: log.end())
+        #expect(timeline["request"] as? String == "d2")
+        #expect(marks["first_audio"] == nil)
+        #expect(timeline["heard_ms"] == nil)
+    }
+
     /// "Hey Remy, open the notes from yesterday's call and…" runs past the Mac's 8 s limit with no pause: the Mac hands
     /// the words to Live while he is still talking. That is not his last word, so no ack sounds and the clock starts at
     /// the end Live hears.

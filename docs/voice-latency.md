@@ -20,7 +20,7 @@ Each spoken turn writes one content-free timeline, with every mark in ms after h
 | `context_ready`, `planner_first`, `tool_dispatch` | the brain's context gathered, its first model call answered, its first `call` sent (`reply.marks`), placed after `brain_received`. A weather question on the simple lane makes its model call before `context_ready` | Brain |
 | `tool_start`, `tool_end` | the Mac's first tool call for the request started, and its last one ended | Mac |
 | `quick_ack` | the quick acknowledgement sounded | Mac |
-| `first_audio` | Live's first words ("On it.") reached the Mac as transcript. This includes the relay's lag on a handoff and can trail the sound slightly | Mac |
+| `first_audio` | Live's first words ("On it.") reached the Mac as transcript. This includes the relay's lag on a handoff and can trail the sound slightly. Not marked when Live began talking before his words ended (`speech_overlap`) | Mac |
 | `reply_received` | the brain's reply arrived | Mac |
 | `result_spoken` | Live began saying the result | Mac |
 | `done` | a command run on the Mac with no session finished | Mac |

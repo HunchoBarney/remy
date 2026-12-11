@@ -132,6 +132,7 @@ extension TurnTiming {
     /// Brain marks are placed by splitting the network time evenly each way (`brain_received` is that estimate);
     /// `first_audio` is when Live's first words reached this Mac as transcript. It isn't placed by Live's audio clock, which
     /// lags real time while the relay plays a held breath in, so it can trail the sound slightly but never flatters it.
+    /// Words Live began before his ended, by its own clock (`speech_overlap`), were talking over him, not an answer: no mark.
     var timeline: [String: Any]? {
         guard let lastWord else { return nil }
         var marks: [String: Int] = [:]
@@ -155,7 +156,7 @@ extension TurnTiming {
         mark("tool_start", toolStarted ?? (ranOnMac != nil ? macDecided : nil))
         mark("tool_end", toolEnded ?? ranOnMac?.done)
         mark("reply_received", replied)
-        if !overlap { mark("first_audio", firstSpoke) }
+        if !overlap, (firstAudioMs ?? 0) >= (speechEndMs ?? 0) { mark("first_audio", firstSpoke) }
         mark("quick_ack", acked)
         mark("result_spoken", replySpoken)
         mark("done", ranOnMac?.done)
