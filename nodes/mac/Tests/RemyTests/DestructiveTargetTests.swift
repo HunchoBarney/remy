@@ -55,7 +55,7 @@ struct DestructiveTargetTests {
     /// Captain's condition (KAR-455): a different record that reuses the row's element, slot and name, but shows any
     /// other text, is another item, so his yes to the first doesn't release it and nothing is pressed.
     @MainActor @Test func aRecordSwappedIntoTheSameElementSlotAndNameIsAskedAboutAgain() {
-        let asked = row("Standup", "Mon 9:00", "Weekly sync")
+        let asked = row("Standup", "Weekly sync", "Room 4", "Mon 9:00")
         let list = Node("AXOutline", nil, [asked])
         list.selected = [asked]
         let reused = { (_: Node) in "ax 42 row 0@10,10,300x20" }
@@ -64,7 +64,7 @@ struct DestructiveTargetTests {
                                    label: { $0.label }, selected: { $0.selected }, id: reused, page: { _ in nil })
         }
         guard case .one(let first) = read() else { Issue.record("no item"); return }
-        let swapped = row("Standup", "Tue 9:00", "Weekly sync")
+        let swapped = row("Standup", "Weekly sync", "Room 4", "Tue 9:00")
         list.children = [swapped]
         swapped.parent = list
         list.selected = [swapped]
