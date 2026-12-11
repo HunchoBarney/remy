@@ -71,8 +71,9 @@ struct MessagesDelivery {
         do {
             while true {
                 guard isCurrent(), !Task.isCancelled else { return .unconfirmed }
+                let found = try reader.snapshot(after: mark, route: route, body: body, from: from, through: through)
                 let now = ContinuousClock.now
-                switch try reader.snapshot(after: mark, route: route, body: body, from: from, through: through) {
+                switch found {
                 case .uncertain: return .unconfirmed
                 case .one(let row):
                     if let seen {
