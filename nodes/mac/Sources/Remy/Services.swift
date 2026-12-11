@@ -64,6 +64,9 @@ enum Services {
         return try await task.value
     }
 
+    /// This Mac's own sign-in as its Keychain holds it now, without registering one; nil when there is none or it can't be read.
+    @MainActor static var storedInstallToken: String? { Keychain.read(installAccount) }
+
     /// Signed out: the next use registers a new token. The device key stays, so this Mac can sign back in.
     @MainActor static func forgetInstallToken() {
         Keychain.delete(installAccount)

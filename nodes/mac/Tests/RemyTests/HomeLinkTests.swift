@@ -10,6 +10,7 @@ struct HomeLinkTests {
     private func home() -> HomeLink {
         let home = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent())), defaults: defaults)
         home.window.forgetStoredPage = {}
+        home.localSignIn = { "install-token-a" }
         return home
     }
 
@@ -143,6 +144,27 @@ struct HomeLinkTests {
         #expect(keyAtPurge == .some(nil))
         home.held = { false }
         #expect(home.savedHomeKey() != before)
+    }
+
+    @Test func noLocalSignInGetsNoKeyAtLaunch() {
+        let home = home()
+        let before = home.savedHomeKey()
+        #expect(before != nil)
+        home.localSignIn = { nil }
+        #expect(home.savedHomeKey() == nil)
+        #expect(HomeWindow.savedHomeKeyScript(home.savedHomeKey()).source == "window.remyHomeKey = null;")
+    }
+
+    @Test func anotherLocalSignInNeverGetsTheOldKey() {
+        let home = home()
+        let a = home.savedHomeKey()
+        #expect(a != nil && home.savedHomeKey() == a)
+        home.localSignIn = { "install-token-b" }
+        let b = home.savedHomeKey()
+        #expect(b != nil && b != a)
+        home.localSignIn = { "install-token-a" }
+        #expect(home.savedHomeKey() != a)
+        #expect(defaults.dictionaryRepresentation().values.compactMap { $0 as? String }.allSatisfy { !$0.contains("install-token") })
     }
 
     @Test func aHomeHeldBySignInShowsNothingSaved() {

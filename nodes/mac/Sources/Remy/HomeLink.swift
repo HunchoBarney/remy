@@ -1,5 +1,6 @@
 import AppKit
 import CoreFoundation
+import CryptoKit
 import EventKit
 
 /// What the Home window says and hears. Brain messages pass through
@@ -108,12 +109,23 @@ final class HomeLink {
 
     private static let savedHomeKeyName = "RemySavedHomeKey"
     private static let savedHomeAccountName = "RemySavedHomeAccount"
+    private static let savedHomeSignInName = "RemySavedHomeSignIn"
     private let defaults: UserDefaults
 
-    /// The key the page saves its Home under and must match to show it. Minted
-    /// for a signed-in home; none while signed out or held by a sign-in problem.
+    /// This Mac's own sign-in, read from its Keychain when a page loads. Tests replace it.
+    var localSignIn: @MainActor () -> String? = { Services.storedInstallToken }
+
+    /// The key the page saves its Home under and must match to show it, bound to
+    /// the sign-in this Mac holds locally: none without one or while held by a
+    /// sign-in problem, and another sign-in never gets the old key back.
     func savedHomeKey() -> String? {
-        guard held?() != true else { return nil }
+        guard held?() != true, let token = localSignIn() else { return nil }
+        let signIn = SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+        if defaults.string(forKey: Self.savedHomeSignInName) != signIn {
+            defaults.removeObject(forKey: Self.savedHomeKeyName)
+            defaults.removeObject(forKey: Self.savedHomeAccountName)
+            defaults.set(signIn, forKey: Self.savedHomeSignInName)
+        }
         if let key = defaults.string(forKey: Self.savedHomeKeyName) { return key }
         let key = UUID().uuidString
         defaults.set(key, forKey: Self.savedHomeKeyName)
@@ -125,6 +137,7 @@ final class HomeLink {
     func forgetSavedHome() {
         defaults.removeObject(forKey: Self.savedHomeKeyName)
         defaults.removeObject(forKey: Self.savedHomeAccountName)
+        defaults.removeObject(forKey: Self.savedHomeSignInName)
         window.forgetSavedHome()
     }
 
