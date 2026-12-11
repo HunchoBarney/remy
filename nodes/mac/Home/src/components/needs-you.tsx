@@ -25,6 +25,7 @@ import { PressRow, RowActions } from "./press-row"
 import { openDetail } from "@/lib/detail"
 import { logoOf, PersonAvatar } from "./person"
 import { appName } from "./evidence"
+import { AddToDo, asksForAToDo } from "./add-todo"
 
 const verb: Record<FeedItem["kind"], string> = { reply: "Waiting on your reply", mention: "Mentioned you", review: "Review requested", assigned: "Assigned to you", due: "Due", invite: "Invite", waiting: "No reply yet", promised: "You said you would" }
 const primary: Partial<Record<FeedItem["kind"], { label: string; action: "reply" | "rsvp" | "open" }>> = {
@@ -70,9 +71,10 @@ function Line({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
         <span className="truncate text-muted-foreground">{item.title}</span>
       </p>
       <span className={cn("shrink-0 text-small tabular", urgent(item) || item.kind === "waiting" ? "text-coral" : "text-faint")}>{when(item)}</span>
-      {main && (
+      {(main || asksForAToDo(item)) && (
         <RowActions className="-my-1 w-0 overflow-hidden opacity-0 transition-opacity duration-150 group-hover:w-auto group-hover:opacity-100 group-focus-within:w-auto group-focus-within:opacity-100">
-          <Button size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => act(client, item, main)}>{main.label}</Button>
+          {asksForAToDo(item) && <AddToDo item={item} look="icon" />}
+          {main && <Button size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => act(client, item, main)}>{main.label}</Button>}
         </RowActions>
       )}
     </PressRow>
@@ -118,16 +120,19 @@ function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
         {item.snippet && <p className="truncate text-small text-muted-foreground">{item.snippet}</p>}
         <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
       </div>
-      {main && (
+      {(main || asksForAToDo(item)) && (
         <RowActions className="pt-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
-          <Button
-            size="xs"
-            variant="secondary"
-            className="rounded-full px-2.5"
-            onClick={() => act(client, item, main)}
-          >
-            {main.label}
-          </Button>
+          {asksForAToDo(item) && <AddToDo item={item} look="icon" />}
+          {main && (
+            <Button
+              size="xs"
+              variant="secondary"
+              className="rounded-full px-2.5"
+              onClick={() => act(client, item, main)}
+            >
+              {main.label}
+            </Button>
+          )}
         </RowActions>
       )}
     </PressRow>
@@ -176,6 +181,7 @@ function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
       )}
       <div className="mt-auto flex w-full justify-end pt-2">
         <RowActions>
+          {asksForAToDo(item) && <AddToDo item={item} look="short" />}
           <Button size="xs" variant="ghost" className="rounded-full px-2 text-muted-foreground" disabled={writing[target]} onClick={later}>Not now</Button>
           {(draft === undefined && !drafting) || item.maybe_sent ? (
             <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => openDetail({ kind: "feed", id: item.id })}>Reply</Button>
@@ -223,9 +229,10 @@ function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
       {item.snippet && <p className="mt-0.5 line-clamp-1 w-full text-small text-muted-foreground">{item.snippet}</p>}
       <div className="mt-auto flex w-full items-center gap-2 pt-2">
         {file && <span className="flex min-w-0 items-center gap-1.5 rounded-md bg-muted px-1.5 py-0.5 text-meta text-muted-foreground"><Paperclip className="size-3 shrink-0" /><span className="truncate">{file.name}</span></span>}
-        {main && (
+        {(main || asksForAToDo(item)) && (
           <RowActions className="ml-auto">
-            <Button size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => act(client, item, main)}>{main.label}</Button>
+            {asksForAToDo(item) && <AddToDo item={item} />}
+            {main && <Button size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => act(client, item, main)}>{main.label}</Button>}
           </RowActions>
         )}
       </div>
