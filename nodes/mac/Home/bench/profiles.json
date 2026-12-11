@@ -1,17 +1,17 @@
 {
-  "_note": "Milliseconds a reply waits after its request. 'mac' is everything the Mac app answers itself (hello's connection, settings, agenda, activity). Read latencies under 'local' are placeholders until measured on a local workerd Brain.",
+  "_note": "Milliseconds a reply waits after its request. 'mac' is everything the Mac app answers itself (hello's connection, settings, agenda, activity). 'local' is the warm p50 send-to-reply time of each read in one back-to-back burst on a local workerd Brain (brain/scripts/home-reads-bench.mjs, empty fixture home, no network): it is the floor, without the Mac-to-edge round trip or Composio/Google/Supermemory calls. 'preview' is the preview's own MockBrain timings, closer to a home with connected apps but not measured.",
   "local": {
     "mac": 2,
     "reads": {
-      "history.get": 20,
-      "memory.list": 20,
-      "apps.list": 20,
-      "devices.list": 20,
-      "feed.get": 20,
-      "suggestions.get": 20,
-      "tasks.get": 20,
-      "calendar.get": 20,
-      "weather.get": 20
+      "history.get": 3,
+      "memory.list": 4,
+      "apps.list": 5,
+      "devices.list": 13,
+      "feed.get": 8,
+      "suggestions.get": 13,
+      "tasks.get": 16,
+      "calendar.get": 18,
+      "weather.get": 19
     }
   },
   "preview": {

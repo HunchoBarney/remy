@@ -5,6 +5,7 @@
 //   npm run bench                     build, then 5 runs of each scenario on the "local" profile
 //   npm run bench -- --profile preview --runs 9 --no-build --json after.json
 //   npm run bench -- --compare before.json      prints Before | After, the before from an earlier --json run
+//   --no-dither turns Home's dither off (headless Chromium draws its WebGL on the CPU)
 //
 // Scenarios: "first" opens with empty storage (Remy has never shown Home here); "reopen" opens again with what the
 // first open left in storage (closing the window drops the web view, so every open is a fresh page); "update" pushes
@@ -74,7 +75,7 @@ async function openOnce(clear) {
   page.on("Runtime.exceptionThrown", (e) => console.error("page error:", e.exceptionDetails.exception?.description ?? e.exceptionDetails.text))
   await page.send("Performance.enable")
   if (clear) await page.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" })
-  await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `window.__benchProfile = ${JSON.stringify(profile)};\n${observerJs};\n${brainJs}` })
+  await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `${args.includes("--no-dither") ? 'localStorage.setItem("remy.dither", "off");' : ""}window.__benchProfile = ${JSON.stringify(profile)};\n${observerJs};\n${brainJs}` })
   await page.send("Page.navigate", { url: origin + "/index.html" })
   const deadline = Date.now() + 20_000
   let settled = 0, lastRows = -2
@@ -104,7 +105,7 @@ async function openOnce(clear) {
       skeletonMs: Math.round(r.skeletonMs), skeletonFrom: r.skeletonFirst, skeletonTo: r.skeletonLast,
       requests: out.length, order: out.map((l) => l.type),
       busyUntil: r.longTasks.reduce((a, [s, d]) => Math.max(a, s + d), 0), longTaskMs: r.longTasks.reduce((a, [, d]) => a + d, 0),
-      scriptMs: Math.round(metrics.ScriptDuration * 1000), stale: r.stale,
+      scriptMs: Math.round(metrics.ScriptDuration * 1000), stale: r.stale, log: log.map((l) => `${Math.round(l.t)} ${l.dir} ${l.type}`),
       feed: r.sections.feed ?? null, task: r.sections.task ?? null, event: r.sections.event ?? null, suggestion: r.sections.suggestion ?? null,
     },
   }
