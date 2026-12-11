@@ -60,10 +60,10 @@ import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, isHandoff, listed, runLabel, runLimit, type Tier } from "./runs.ts";
-import { type Bulk, type BulkStep, builtUndo, type ScanRead, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
+import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
-import { archiveReply, archiveResult, clutterEstimate, recheck, settled, type InboxScope, isCleanup, KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
+import { archiveReply, archiveResult, clutterEstimate, recheck, type InboxScope, isCleanup, KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
 import type { Cleanup, UndoOffer } from "./tools/inbox.ts";
 import { adjustsScreen, ASK_MS, asksScreen, cleanSignal, credentialSeconds, DAILY_MINUTES, type Day, dayRefusal, iceServers, JOIN_MS, type Pairings, revokeTurn, type ScreenOps,
   REVOKE_RETRY_MS, screenEnds, screensMode, screensTool, type Session, SESSION_MS, SIGNALS_PER_SESSION, thisDay, VIEWERS_PER_SOURCE } from "./screens.ts";
@@ -1079,9 +1079,8 @@ export class Home extends DurableObject<Env> {
   private errandsLooking = new Map<string, Promise<Errand>>();
   /** The last read of the Gmail inbox, until a bulk change or an undo makes it stale. */
   private inboxScan?: { at: number; scope: InboxScope; old: boolean; scan: Scan };
-  /** The Gmail account and day whose clutter estimate was below the offer, so a check doesn't ask again that day; one estimate at a time. */
-  private cleanupChecked?: string;
-  private cleanupEstimate?: Promise<{ total: number; month: number } | undefined>;
+  /** Clutter estimates in flight, one per Gmail account and day; a low one is kept per account (`cleanupChecked:<account>`) so a check doesn't ask again that day. */
+  private readonly cleanupEstimates = new Map<string, Promise<{ total: number; month: number } | undefined>>();
   /** The paid-service calls this home holds from the Directory for today (`metered`). */
   private allowances = new Map<Service, { day: string; left: number }>();
   /** The Directory take in flight for each service, which calls that find the allowance empty wait on together. */
@@ -1970,16 +1969,19 @@ export class Home extends DurableObject<Env> {
     if (sources.length) found.push(...await this.checkMail(home, now, timeZone, sources, { legacyPartial: feed?.partial.some((app) => app === "gmail" || app === "outlook") }));
     if (gmail.length === 1 && reads && settings.kinds.offer && !settings.muted.some((muted) => muted.id === CLEANUP_RULE.id)) {
       const held = this.suggestions.get(cleanupId(now));
-      const checked = `${gmail[0].key}:${Math.floor(now / 86_400_000)}`;
+      const slot = `cleanupChecked:${gmail[0].key}`;
+      const day = String(Math.floor(now / 86_400_000));
       if (held) found.push({ app: "gmail", suggestion: held });
-      else if (this.cleanupChecked !== checked && await this.ctx.storage.get<string>("cleanupChecked") !== checked) {
-        this.cleanupEstimate ??= clutterEstimate(gmail[0].run, now).finally(() => { this.cleanupEstimate = undefined; });
-        const offer = cleanupOffer(await this.cleanupEstimate, now, timeZone);
-        if (offer) found.push(offer);
-        else {
-          this.cleanupChecked = checked;
-          await this.ctx.storage.put("cleanupChecked", checked);
+      else if (await this.ctx.storage.get<string>(slot) !== day) {
+        const checked = `${gmail[0].key}:${day}`;
+        let estimate = this.cleanupEstimates.get(checked);
+        if (!estimate) {
+          estimate = clutterEstimate(gmail[0].run, now).finally(() => this.cleanupEstimates.delete(checked));
+          this.cleanupEstimates.set(checked, estimate);
         }
+        const offer = cleanupOffer(await estimate, now, timeZone);
+        if (offer) found.push(offer);
+        else await this.ctx.storage.put(slot, day);
       }
     }
     const mail = this.feed.mailScanState(sources);
@@ -3754,27 +3756,22 @@ export class Home extends DurableObject<Env> {
     }
     this.inboxScan = undefined;
     const run: ScanRead = (tool, args, signal) => apps.execute(tool, args, signal ?? context.signal, account);
-    let plan = bulk;
-    let changed = 0;
-    if (bulk.gmailCleanup) {
-      context.status?.("Checking nothing changed since the plan");
-      const fresh = await recheck(run, bulk, { signal: context.signal }).catch((error) => {
-        if (context.signal?.aborted) throw error;
-        return undefined;
-      });
+    const prepare: Prepare | undefined = bulk.gmailCleanup ? async (batch) => {
+      const fresh = await recheck(run, { ...bulk, ids: batch }, { signal: context.signal });
       console.log(JSON.stringify({ event: "cleanup_rechecked", ok: Boolean(fresh), ...(fresh ? { kept: fresh.bulk.ids.length, changed: fresh.changed } : {}) }));
-      if (!fresh) return { ok: false, text: "Gmail couldn't recheck your inbox right before archiving, so I archived 0 emails. Try again in a minute." };
-      if (!fresh.bulk.ids.length) return { ok: false, text: "Those emails have all left your inbox or been starred since the plan, so I archived 0 emails." };
-      ({ bulk: plan, changed } = fresh);
-    }
-    const done = await runBulk(run, plan, {
-      signal: context.signal, progress: (n, of) => context.status?.(`Working: ${n.toLocaleString("en-US")} of ${of.toLocaleString("en-US")} ${plan.noun}`),
+      return fresh && { ids: fresh.bulk.ids, steps: (fresh.bulk.undo ?? []).map((step) => (Array.isArray(step.ids) ? step.ids : []) as string[]) };
+    } : undefined;
+    const done = await runBulk(run, bulk, {
+      signal: context.signal, prepare, progress: (n, of) => context.status?.(`Working: ${n.toLocaleString("en-US")} of ${of.toLocaleString("en-US")} ${bulk.noun}`),
     });
-    console.log(JSON.stringify({ event: "bulk_ran", app: plan.app, tool: plan.tool, done: done.done, ok: done.ok, ...(done.unsure ? { unsure: true } : {}) }));
-    const restore = done.restore && done.uncertain?.length && plan.gmailCleanup ? await settled(run, done.restore, done.uncertain) : done.restore;
-    const item = activity({ app: String(plan.app), text: done.receipt, undoable: Boolean(restore), afterYes: true, verified: false });
-    if (restore) this.undos.keep(item.id, restore);
+    console.log(JSON.stringify({ event: "bulk_ran", app: bulk.app, tool: bulk.tool, done: done.done, ok: done.ok, ...(done.unsure ? { unsure: true } : {}), ...(done.skipped ? { skipped: done.skipped } : {}), ...(done.unchecked ? { unchecked: done.unchecked } : {}) }));
+    const planned = Array.isArray(bulk.ids) ? bulk.ids.length : 0;
+    if (!done.done && done.unchecked === planned) return { ok: false, text: "Gmail couldn't recheck your inbox right before archiving, so I archived 0 emails. Try again in a minute." };
+    if (!done.done && done.skipped === planned) return { ok: false, text: "Those emails have all left your inbox, been starred or moved to Primary since the plan, so I archived 0 emails." };
+    const item = activity({ app: String(bulk.app), text: done.receipt, undoable: Boolean(done.restore), afterYes: true, verified: false });
+    if (done.restore) this.undos.keep(item.id, done.restore);
     context.receipt?.(item);
+    const changed = done.skipped ?? 0;
     const skipped = changed ? ` ${changed === 1 ? "1 email had" : `${fmt(changed)} emails had`} left your inbox, been starred or moved to Primary since the plan, so I left ${changed === 1 ? "it" : "them"}.` : "";
     return { ok: done.ok, text: done.text + skipped, ...(done.unsure ? { unsure: true } : {}) };
   }

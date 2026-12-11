@@ -1307,7 +1307,7 @@ test("when Gmail can't recheck the inbox right before the archive, nothing is ar
   }
 });
 
-test("an archive that didn't confirm is read back: Undo covers it only when the emails really left the inbox", async () => {
+test("an archive that didn't confirm is never undone, since Remy can't tell it from a change he made himself", async () => {
   for (const when of ["before", "after"] as const) {
     const box = structuredClone(SMALL);
     const fake = mailbox(box, (args) => args.removeLabelIds ? when : undefined);
@@ -1320,11 +1320,55 @@ test("an archive that didn't confirm is read back: Undo covers it only when the 
       await say({ type: "request", id: "r2", text: "yes", via: "typed" });
       const receipt = sent.find((message) => message.type === "activity" && message.item.app === "gmail")?.item;
       assert.equal(receipt?.text, "Archived and marked read 0 emails (6 more unconfirmed)");
-      assert.equal(receipt.undoable, when === "after", when);
-      if (when === "after") {
-        await say({ type: "run.review", id: "u1", run: receipt.run, keep: false });
-        assert.deepEqual(labelsOf(box), labelsOf(structuredClone(SMALL)));
+      assert.equal(receipt.undoable, false, when);
+      assert.doesNotMatch(sent.find((message) => message.type === "reply" && message.id === "r2").text, /undo/i);
+    } finally {
+      console.log = log;
+    }
+  }
+});
+
+test("each 1,000-email batch is rechecked right before it is sent: mail starred or read during the run is left alone or left read, and a batch that can't be rechecked isn't sent", async () => {
+  const many = Array.from({ length: 1_500 }, (_, i) => mail(`b${i}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS", "UNREAD"]));
+  for (const broken of [false, true]) {
+    const box = structuredClone(many);
+    let writes = 0;
+    let rechecking = false;
+    const fake = mailbox(box, (args) => {
+      if (args.removeLabelIds && ++writes === 1) {
+        set(box, "b1200", (labels) => [...labels, "STARRED"]);
+        set(box, "b1300", (labels) => labels.filter((label) => label !== "UNREAD"));
+        rechecking = broken;
       }
+      return undefined;
+    });
+    const run: ScanRead = async (tool, args, signal) => {
+      if (rechecking && tool === "GMAIL_FETCH_EMAILS" && /is:unread/.test(String(args.query))) throw new ComposioError(500, "/execute", "fixture");
+      return fake.run(tool, args, signal);
+    };
+    const { sent, say } = cleanupHome({ run });
+    const log = console.log;
+    console.log = () => {};
+    try {
+      await say({ type: "hello", device: "mac", tools: [] });
+      await say({ type: "request", id: "r1", text: "clean up my gmail inbox" });
+      await say({ type: "request", id: "r2", text: "yes", via: "typed" });
+      const archived = fake.executed.filter((call) => call.args.removeLabelIds).map((call) => call.args.messageIds);
+      const reply = sent.find((message) => message.type === "reply" && message.id === "r2").text;
+      if (broken) {
+        assert.deepEqual(archived.map((ids) => ids.length), [1_000]);
+        assert.equal(reply, "I archived and marked read 1,000 of 1,500 emails: I couldn't recheck the last 500, so I left them. Say undo to take it back.");
+        continue;
+      }
+      assert.deepEqual(archived.map((ids) => ids.length), [1_000, 499]);
+      assert.ok(!archived[1].includes("b1200") && archived[1].includes("b1300"));
+      const receipt = sent.find((message) => message.type === "activity" && message.item.app === "gmail").item;
+      const undoAt = fake.executed.length;
+      await say({ type: "run.review", id: "u1", run: receipt.run, keep: false });
+      const unread = fake.executed.slice(undoAt).filter((call) => call.args.addLabelIds?.includes("UNREAD")).flatMap((call) => call.args.messageIds);
+      assert.equal(unread.length, 1_498);
+      assert.ok(!unread.includes("b1300") && !unread.includes("b1200"));
+      assert.deepEqual(box.find((message) => message.messageId === "b1300")!.labelIds.includes("UNREAD"), false);
     } finally {
       console.log = log;
     }

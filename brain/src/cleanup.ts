@@ -523,15 +523,6 @@ export async function recheck(run: ScanRead, bulk: Bulk, options: { signal?: Abo
   return { bulk: archive(kept, kept.filter((id) => unread.has(id)), cleanup.account, cleanup.breakdown, cleanup.primary?.filter((id) => kept.includes(id))), changed: planned.length - kept.length };
 }
 
-/** An Undo without the emails whose archive didn't confirm and that are still in the inbox, so it never undoes what didn't happen; without a readback, none of them. */
-export async function settled(run: ScanRead, restore: AppAction, uncertain: (string | number)[], options: { signal?: AbortSignal; now?: number; limits?: typeof SCAN_LIMITS } = {}): Promise<AppAction | undefined> {
-  const inbox = await listedIds(run, ["in:inbox"], options).catch(() => undefined);
-  const unsure = new Set(uncertain.map(String));
-  const drop = (id: unknown) => unsure.has(String(id)) && (!inbox || inbox[0].has(String(id)));
-  const steps = (restore.arguments.steps as { ids?: unknown[] }[]).map((step) => ({ ...step, ids: (step.ids ?? []).filter((id) => !drop(id)) }));
-  return steps.some((step) => step.ids.length) ? { ...restore, arguments: { ...restore.arguments, steps } } : undefined;
-}
-
 export const isCleanup = (action: AppAction | undefined): action is AppAction & { tool: typeof REMY_BULK; arguments: { gmailCleanup: NonNullable<Bulk["gmailCleanup"]> } } =>
   action?.tool === REMY_BULK && Boolean(action.arguments.gmailCleanup);
 
