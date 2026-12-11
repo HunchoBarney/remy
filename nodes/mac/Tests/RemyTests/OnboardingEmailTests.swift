@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import Remy
@@ -305,6 +306,27 @@ struct OnboardingEmailTests {
         #expect(frame.size == CGSize(width: 1080, height: 720))
         #expect(!screens.contains { $0.intersects(frame) })
         #expect(!HomeWindow.offDisplayFrame(CGSize(width: 1080, height: 720), screens: []).intersects(CGRect(x: 0, y: 0, width: 8000, height: 8000)))
+    }
+
+    @Test func aHomeSnapshotOfOneFlatColourReadsAsUnpainted() throws {
+        func image(_ draw: (CGContext) -> Void) throws -> CGImage {
+            let context = try #require(CGContext(data: nil, width: 216, height: 144, bitsPerComponent: 8, bytesPerRow: 0,
+                                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            draw(context)
+            return try #require(context.makeImage())
+        }
+        let grey = CGColor(red: 0x22 / 255, green: 0x22 / 255, blue: 0x22 / 255, alpha: 1)
+        let clear = try image { _ in }
+        let flat = try image { $0.setFillColor(grey); $0.fill(CGRect(x: 0, y: 0, width: 216, height: 144)) }
+        let painted = try image { context in
+            context.setFillColor(grey)
+            context.fill(CGRect(x: 0, y: 0, width: 216, height: 144))
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.fill(CGRect(x: 40, y: 30, width: 120, height: 50))
+        }
+        #expect(HomeWindow.isFlat(clear))
+        #expect(HomeWindow.isFlat(flat))
+        #expect(!HomeWindow.isFlat(painted))
     }
 
     @Test func tilesArePrecheckedFromWhatTheScanFound() {

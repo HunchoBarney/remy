@@ -79,7 +79,11 @@ enum HomeHarness {
     }
 
     private static func shot(_ home: HomeLink, _ dir: URL, _ name: String) async {
-        guard let image = await home.window.snapshot(), let tiff = image.tiffRepresentation,
+        guard let image = await home.window.paintedSnapshot() else {
+            print("shot \(name) failed: Home never painted")
+            exit(1)
+        }
+        guard let tiff = image.tiffRepresentation,
               let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
             print("shot \(name) failed")
             return
@@ -146,6 +150,36 @@ extension HomeWindow {
 
     func snapshot() async -> NSImage? {
         try? await webView?.takeSnapshot(configuration: nil)
+    }
+
+    /// The page once it has painted: nil when every snapshot for `seconds`
+    /// stays one flat colour, as a page WebKit never drew does.
+    func paintedSnapshot(within seconds: Double = 10) async -> NSImage? {
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        repeat {
+            if let image = await snapshot(), let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+               !Self.isFlat(cgImage) {
+                return image
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        } while ContinuousClock.now < deadline
+        return nil
+    }
+
+    /// Whether an image is one colour throughout, read from a 64-point thumbnail.
+    nonisolated static func isFlat(_ image: CGImage) -> Bool {
+        let side = 64
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let drawn = pixels.withUnsafeMutableBytes { raw -> Bool in
+            guard let context = CGContext(data: raw.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        guard drawn else { return true }
+        return stride(from: 0, to: pixels.count, by: 4).allSatisfy { pixel in
+            (0..<4).allSatisfy { abs(Int(pixels[pixel + $0]) - Int(pixels[$0])) <= 8 }
+        }
     }
 }
 #endif

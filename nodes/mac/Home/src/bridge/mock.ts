@@ -554,6 +554,9 @@ export class MockBrain implements Bridge {
     const d = this.data
     d.apps = d.apps.filter((a) => a.slug !== "gmail" && a.slug !== "outlook")
     d.feed = d.feed.filter((f) => f.app !== "gmail")
+    const mail = d.confirms.filter((c) => /^(mail|gmail|outlook)$/i.test(c.app ?? ""))
+    for (const confirm of mail) this.emit({ type: "confirm.cleared", id: confirm.id, outcome: "no" }, 0)
+    d.confirms = d.confirms.filter((c) => !mail.includes(c))
     d.settings = { ...d.settings, connect_email: true }
     this.emit({ type: "settings", settings: d.settings }, 0)
     this.emit({ type: "apps", apps: d.apps }, 0)

@@ -37,6 +37,7 @@ it("the preview's skipped email shows the card, and connecting Gmail from it tak
   brain.emailSkipped()
   await vi.advanceTimersByTimeAsync(10)
   expect(last("settings")!.settings.connect_email).toBe(true)
+  expect(last("confirm.cleared")).toMatchObject({ id: "c-alex" })
   expect(needsEmail(last("settings")!.settings, last("apps")!.apps)).toBe(true)
   await send({ type: "apps.connect", id: "connect-gmail", slug: "gmail" }, 3000)
   expect(last("apps.connect")).toMatchObject({ id: "connect-gmail", url: expect.stringContaining("gmail") })

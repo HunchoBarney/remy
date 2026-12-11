@@ -199,6 +199,18 @@ struct AppConnectionsTests {
         #expect(apps.state("notion") == .connected)
     }
 
+    @Test func comingBackBeforeTheSignInOpensFailsNothing() async throws {
+        let (apps, brain) = make(grace: .milliseconds(20))
+        apps.connect("gmail")
+        apps.cameBack()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(apps.state("gmail") == .opening)
+        #expect(apps.note == nil)
+        apps.fromBrain(["type": "apps.connect", "id": brain.id("apps.connect", slug: "gmail"), "url": "https://connect.composio.dev/g"])
+        #expect(apps.state("gmail") == .signingIn)
+        #expect(apps.note == nil)
+    }
+
     @Test func otherRepliesAreLeftForHome() {
         let (apps, _) = make()
         #expect(!apps.fromBrain(["type": "apps.connect", "id": "connect-gmail", "url": "https://x"]))
