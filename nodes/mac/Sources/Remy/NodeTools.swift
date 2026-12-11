@@ -151,6 +151,63 @@ final class NodeTools {
 
     // MARK: dispatch
 
+    /// Tools that click, type or press keys. In Messages they could send a text around its one verified route
+    /// (MessagesVoiceLane, KAR-479), so they're refused there.
+    private static let messagesWrites: Set<String> = ["type_focused", "type_text", "set_value", "run_steps", "computer", "click",
+                                                      "double_click", "right_click", "press_key", "hotkey", "invoke_menu"]
+
+    /// A write into Messages outside its verified route. Only the computer tool's own screenshot is a read.
+    private func messagesRefusal(_ tool: String, _ args: [String: JSONValue]) -> Bool {
+        Self.messagesWrites.contains(tool) && !(tool == "computer" && args["action"]?["type"]?.string == "screenshot") && targetsMessages(tool, args)
+    }
+
+    private func targetsMessages(_ tool: String, _ args: [String: JSONValue]) -> Bool {
+        if tool == "type_focused", NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.MobileSMS" { return true }
+        func isMessages(_ pid: Int32) -> Bool { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.MobileSMS" }
+        let steps = tool == "run_steps" ? (args["steps"]?.array ?? []).map { Self.batchStep($0)?.1 ?? [:] } : []
+        if Self.actingIn(args, steps: steps, apps: apps(of:), working: workingPID).contains(where: isMessages) { return true }
+        let specs = Self.windowSpecs(args)
+        if specs.flatMap(apps(of:)).contains(where: isMessages) { return true }
+        if Self.namesUnresolvedTarget(specs), !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").isEmpty {
+            return true
+        }
+        guard let app = targetApp(tool, args) else { return false }
+        return app == "Messages" || NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").contains { $0.localizedName == app }
+    }
+
+    /// Every app a call, and each step of its batch, could act in, the way each finds its target: everything its own pid,
+    /// element token, window or app name resolves to, else the batch's, else the app Remy is working in.
+    static func actingIn(_ args: [String: JSONValue], steps: [[String: JSONValue]], apps: ([String: JSONValue]) -> [Int32],
+                         working: Int32?) -> [Int32] {
+        let batch = apps(args)
+        let fallback = batch.isEmpty ? [working].compactMap { $0 } : batch
+        return fallback + steps.flatMap { step in
+            let own = apps(step)
+            return own.isEmpty ? fallback : own
+        }
+    }
+
+    /// Every window spec a call names: its own and each batch step's, the step's args, `window`, and `wait_for` and
+    /// `expect` checks with their `window`. cua-driver carries any of them forward as the window a later step acts in.
+    static func windowSpecs(_ args: [String: JSONValue]) -> [[String: JSONValue]] {
+        let steps = (args["steps"]?.array ?? []).compactMap(\.object)
+        let calls = [args] + steps + steps.compactMap { batchStep(.object($0))?.1 }
+        let specs = calls + calls.flatMap(checks)
+        return specs + specs.compactMap { $0["window"]?.object }
+    }
+
+    /// A target Remy can't resolve the way cua-driver will, so it may be in any app, Messages included: a window named
+    /// only by its title (cua-driver's "window": "<title>", or a title) with no pid, app or window_id, or a
+    /// pid or window_id that isn't a plain number (cua-driver reads "123" as 123).
+    static func namesUnresolvedTarget(_ specs: [[String: JSONValue]]) -> Bool {
+        specs.contains { spec in
+            let titled = spec["window"]?.string != nil || spec["title"] != nil
+            let unnamed = ["pid", "app", "window_id"].allSatisfy { spec[$0] == nil || spec[$0] == .null }
+            let loose = ["pid", "window_id"].contains { key in spec[key].map { $0 != .null && $0.integer == nil } ?? false }
+            return titled && unnamed || loose
+        }
+    }
+
     /// The item a delete his yes released is for, so the result names it.
     private var approvedDelete: String?
     /// The control an approved delete by element token presses: the one the check read at the token's place, never the
@@ -162,6 +219,7 @@ final class NodeTools {
 
     func run(_ tool: String, _ args: [String: JSONValue], onMinimized: ((Windows.MinimizedWindow) -> Void)? = nil) async -> NodeResult {
         guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
+        if tool == "messages_send" || messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
         let usesClipboard = Self.clipboardTools.contains(tool) || Phone.names.contains(tool)
         if usesClipboard {
             guard await InputTurns.shared.take(live: { [weak self] in self?.finished == false }) else {
@@ -173,6 +231,7 @@ final class NodeTools {
         guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
         approvedDelete = nil
         approvedPress = nil
+        if usesClipboard, messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
         var result = await perform(tool, args, onMinimized: onMinimized)
         if result.ok, let item = approvedDelete {
             result.text = (result.text.map { $0 + " " } ?? "") + "That delete was for \u{201C}\(item)\u{201D}; most apps move deleted items to Trash or Recently Deleted, where they can be restored."
@@ -1974,6 +2033,7 @@ final class NodeTools {
     private func passthrough(_ tool: String, _ args: [String: JSONValue], approval: String?) async throws -> NodeResult {
         var args = Self.inBackground(args)
         adoptGazeRead(args)
+        if messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
         if let system = await systemKeys(tool, args) { return system }
         args["session"] = .string(session)
         if tool == "run_steps" {
