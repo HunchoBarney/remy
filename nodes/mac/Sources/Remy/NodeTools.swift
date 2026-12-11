@@ -911,7 +911,9 @@ final class NodeTools {
             await withCheckedContinuation { settled.append($0) }
             grace.cancel()
         }
-        if let batchEnds, ContinuousClock.now < batchEnds { try? await Task.sleep(until: batchEnds, clock: .continuous) }
+        while let ends = batchEnds, ContinuousClock.now < ends, !Task.isCancelled {
+            try? await Task.sleep(for: min(ends - ContinuousClock.now, .milliseconds(250)))
+        }
         AppLocks.release(run.id)
         guard let connection else { return }
         _ = try? await connection.callResult("end_session", arguments: ["session": .string(session)], timeout: 5)
