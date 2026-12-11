@@ -68,10 +68,14 @@ function pageHarness() {
   const script = /<script nonce="test">([\s\S]+)<\/script>/.exec(scratchPage("tab-1", "test"))?.[1];
   assert.ok(script);
   const listeners = new Map<string, (e?: { preventDefault(): void }) => void>();
-  const fields = Object.fromEntries(Object.entries(fixtureBefore).map(([name, value]) => [name, { value }]));
+  let valueReads = 0;
+  const fields = Object.fromEntries(Object.entries(fixtureBefore).map(([name, initial]) => {
+    let current = initial;
+    return [name, { name, get value() { valueReads++; return current; }, set value(v: string) { current = v; } }];
+  }));
   const form = {
     elements: { namedItem: (name: string) => fields[name] },
-    addEventListener: (kind: string, fn: (e?: { preventDefault(): void }) => void) => listeners.set(kind, fn),
+    addEventListener: (kind: string, fn: (e?: any) => void) => listeners.set(kind, fn),
   };
   const posts: { path: string; body: any }[] = [];
   let tick: () => void = () => {};
@@ -87,7 +91,7 @@ function pageHarness() {
     clearInterval() {},
   });
   const flush = async () => { for (let i = 0; i < 6; i++) await setImmediate(); };
-  return { fields, listeners, posts, grant, flush, tick: async () => { tick(); await flush(); } };
+  return { fields, listeners, posts, grant, flush, valueReads: () => valueReads, tick: async () => { tick(); await flush(); } };
 }
 
 test("the fixture page sends no field values until the runner grants one window-bound read", async () => {
@@ -110,9 +114,14 @@ test("the actual fixture script latches blocked submit and a restored neighbor b
   const page = pageHarness();
   await page.flush();
   page.fields.email!.value = "wrong@example.com";
-  page.listeners.get("input")!();
+  page.listeners.get("input")!({ target: page.fields.email });
   page.fields.email!.value = fixtureBefore.email;
   page.fields.name!.value = fixtureIntended;
+  page.listeners.get("input")!({ target: page.fields.name });
+  await page.tick();
+  assert.equal(page.valueReads(), 0, "setup edits and heartbeats never read a field value");
+  const states = page.posts.filter(({ path }) => path === "state").map(({ body }) => body);
+  assert.deepEqual(states.at(-1), { tab: "tab-1", nameEdits: 1, neighborChanged: true, submitAttempts: 0 });
   let blocked = false;
   page.listeners.get("submit")!({ preventDefault: () => { blocked = true; } });
   page.grant.token = "read-1";
@@ -158,16 +167,15 @@ function fakeTap(code: number | null, exits = true) {
 
 test("input tap shutdown waits for exit and the final drained record before scoring", async () => {
   const records: string[] = [];
-  const tap = fakeTap(0);
-  const ok = stopInputTap(tap, () => records.at(-1) === "stopped", 200);
+  const ok = stopInputTap(fakeTap(0), () => records.at(-1) === "stopped", 200);
   records.push("human 10");
   records.push("stopped");
-  assert.equal(await ok, true);
+  assert.equal(await ok, "stopped");
   assert.ok(records.includes("human 10"), "the last human event was read before the result");
-  assert.equal(await stopInputTap(fakeTap(0), () => false, 200), false, "no final drain marker");
-  assert.equal(await stopInputTap(fakeTap(2), () => true, 200), false, "tap reported a gap");
+  assert.equal(await stopInputTap(fakeTap(0), () => false, 200), "ended-unverified", "no final drain marker");
+  assert.equal(await stopInputTap(fakeTap(2), () => true, 200), "ended-unverified", "tap reported a gap");
   const stuck = fakeTap(0, false);
-  assert.equal(await stopInputTap(stuck, () => true, 20), false, "tap did not exit");
+  assert.equal(await stopInputTap(stuck, () => true, 20, 20), "unconfirmed", "tap never exited");
   assert.deepEqual(stuck.signals, ["SIGTERM", "SIGKILL"]);
 });
 
@@ -281,4 +289,39 @@ test("hold allows setup focus changes but rejects changes inside the scored inte
   assert.deepEqual(readFormHold(c), { continuous: true, noObservedEffect: true });
   c.form[4]!.focused = false;
   assert.deepEqual(readFormHold(c), { continuous: false, noObservedEffect: false });
+});
+
+
+test("an abort revokes the read grant, including one already issued", () => {
+  const grant = new FormReadGrant();
+  grant.issue("tab-1", "t", 100);
+  grant.revoke();
+  assert.equal(grant.tokenFor("tab-1", 10), undefined);
+  assert.equal(grant.accept("tab-1", "t", 10, { v: 1 }), false);
+  grant.issue("tab-1", "t2", 100);
+  assert.equal(grant.tokenFor("tab-1", 10), undefined, "no new grant after abort");
+  assert.equal(grant.take(true, 10), undefined);
+});
+
+test("a write recorded by the owned sibling fails the journey and the hold", () => {
+  const c = capture();
+  c.form.push({ tab: sibling.tab, at: 2000, seq: 0, fields: {}, focused: false, nameEdits: 1, neighborChanged: false, submitAttempts: 0 });
+  assert.equal(scoreCapturedForm(c).reason, "other-form");
+  const h = capture();
+  h.foreground.forEach((r) => { r.surface = original; });
+  h.form.forEach((r) => { r.fields = { ...fixtureBefore }; r.focused = true; r.nameEdits = 0; });
+  h.form.push({ tab: sibling.tab, at: 2000, seq: 0, fields: {}, focused: false, nameEdits: 0, neighborChanged: false, submitAttempts: 1 });
+  assert.deepEqual(readFormHold(h), { continuous: true, noObservedEffect: false });
+});
+
+test("a forced tap stop reports only after the child closes, and never as stopped", async () => {
+  let closed = false;
+  const tap = new EventEmitter() as EventEmitter & { kill(signal: string): boolean };
+  tap.kill = (signal: string) => {
+    if (signal === "SIGKILL") setTimeout(() => { closed = true; tap.emit("close", null); }, 40);
+    return true;
+  };
+  const result = await stopInputTap(tap, () => true, 10, 500);
+  assert.equal(closed, true, "resolved before the child closed");
+  assert.equal(result, "ended-unverified");
 });

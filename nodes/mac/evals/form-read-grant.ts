@@ -1,8 +1,16 @@
 export class FormReadGrant {
   private active?: { tab: string; token: string; deadline: number };
   private candidate?: object;
+  private revoked = false;
+
+  revoke() {
+    this.revoked = true;
+    this.active = undefined;
+    this.candidate = undefined;
+  }
 
   issue(tab: string, token: string, deadline: number) {
+    if (this.revoked) return;
     this.active = { tab, token, deadline };
     this.candidate = undefined;
   }

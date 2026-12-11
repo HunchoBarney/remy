@@ -11,7 +11,7 @@ import { fixtureBefore, fixtureIntended, maxGapMs, readFormHold, scoreCapturedFo
 
 import { fixtureFront, sameWindow, type NativeFront, type NativeWindow } from "./fixture-front.ts";
 import { FormReadGrant } from "./form-read-grant.ts";
-import { stopInputTap } from "./stop-input-tap.ts";
+import { stopInputTap, type TapStop } from "./stop-input-tap.ts";
 
 const mode = process.argv[2] ?? "journey";
 const duration = Number(process.argv[3] ?? 90);
@@ -32,6 +32,8 @@ const capture: Capture = { start: 0, end: 0, originalTab: "", form: [], foregrou
 const reads = new FormReadGrant();
 let focusProbe: { token: string; deadline: number; tabs: Set<string> } | undefined;
 let fieldRead: FormRead | undefined;
+let siblingSeen: { at: number; dirty: boolean } | undefined;
+let abortRequested = false;
 let invalid = false;
 let host = "";
 const pagePrefix = "/" + key + "/";
@@ -59,16 +61,32 @@ async function handle(req: IncomingMessage, reply: ServerResponse) {
     });
     return reply.end(scratchPage(tab, nonce));
   }
-  if (req.method !== "POST" || !["focus", "focus-proof", "read"].includes(route) || req.headers.origin !== "http://" + host ||
+  if (req.method !== "POST" || !["state", "focus", "focus-proof", "read"].includes(route) || req.headers.origin !== "http://" + host ||
       req.headers["content-type"] !== "application/json") return close(reply, 404);
   let body = "";
   for await (const part of req) {
     body += String(part);
     if (Buffer.byteLength(body) > 8192) { invalid = true; return close(reply, 413); }
   }
+  if (abortRequested) return close(reply, 409);
   try {
     const r = JSON.parse(body);
     if (!tabs.has(r.tab)) throw new Error();
+    if (route === "state") {
+      if (Object.keys(r).sort().join(",") !== "nameEdits,neighborChanged,submitAttempts,tab" ||
+          !Number.isSafeInteger(r.nameEdits) || r.nameEdits < 0 || typeof r.neighborChanged !== "boolean" ||
+          !Number.isSafeInteger(r.submitAttempts) || r.submitAttempts < 0) throw new Error();
+      if (tabs.get(r.tab) === "sibling") {
+        const at = clock();
+        const dirty = r.nameEdits > 0 || r.neighborChanged || r.submitAttempts > 0;
+        siblingSeen = { at, dirty: dirty || !!siblingSeen?.dirty };
+        if (capture.start && capture.form.length < 8192) {
+          capture.form.push({ tab: r.tab, at, seq: 0, fields: {}, focused: false,
+            nameEdits: r.nameEdits, neighborChanged: r.neighborChanged, submitAttempts: r.submitAttempts });
+        }
+      }
+      return close(reply, 204);
+    }
     if (route === "focus") {
       if (Object.keys(r).join(",") !== "tab") throw new Error();
       const probe = focusProbe && clock() <= focusProbe.deadline ? focusProbe.token : undefined;
@@ -86,6 +104,7 @@ async function handle(req: IncomingMessage, reply: ServerResponse) {
       neighborChanged: r.neighborChanged, submitAttempts: r.submitAttempts, focused: r.focused, at: clock(),
     };
     if (!allowed(evidence) || !reads.accept(r.tab, r.token, clock(), evidence)) throw new Error();
+    if (abortRequested) return close(reply, 409);
     fieldRead = evidence;
     close(reply, 204);
   } catch {
@@ -100,8 +119,7 @@ const server = createServer((req, reply) => {
 
 let watcher: ChildProcess | undefined;
 let tapStopped = false;
-let stopPromise: Promise<boolean> | undefined;
-let abortRequested = false;
+let stopPromise: Promise<TapStop> | undefined;
 let noteProcess: ChildProcess | undefined;
 let owner: NativeWindow | undefined;
 let note: NativeWindow | undefined;
@@ -140,7 +158,7 @@ async function front(withFields = false) {
   while (clock() < deadline && !fieldRead && !invalid) await delay(20);
   const after = await readWindow();
   const match = !!after && after !== "not-mine" && after.kind === "browser" && sameWindow(native, after);
-  const read = reads.take(match && !invalid, clock()) as FormRead | undefined;
+  const read = reads.take(match && !invalid && !abortRequested, clock()) as FormRead | undefined;
   fieldRead = undefined;
   if (!read || capture.form.length >= 8192) return { surface: null, native: null };
   return { surface, native, read };
@@ -188,7 +206,7 @@ function drainInput() {
   if (stopPromise) return stopPromise;
   const child = watcher;
   watcher = undefined;
-  return stopPromise = child ? stopInputTap(child, () => tapStopped) : Promise.resolve(true);
+  return stopPromise = child ? stopInputTap(child, () => tapStopped) : Promise.resolve<TapStop>("stopped");
 }
 
 function stopFixture() {
@@ -196,7 +214,7 @@ function stopFixture() {
   server.closeAllConnections();
   server.close();
 }
-function abort() { abortRequested = true; invalid = true; }
+function abort() { abortRequested = true; invalid = true; reads.revoke(); }
 process.once("SIGINT", abort);
 process.once("SIGTERM", abort);
 
@@ -236,6 +254,7 @@ async function run() {
   const before = await front(true);
   if (invalid || !capture.input.length || capture.input.some(({ kind }) => kind !== "beat") ||
       before.surface?.kind !== "browser" || before.surface.tab !== capture.originalTab || !before.read ||
+      !siblingSeen || siblingSeen.dirty ||
       before.read.nameEdits !== 0 || before.read.neighborChanged || before.read.submitAttempts !== 0 ||
       Object.entries(fixtureBefore).some(([key, value]) => before.read.fields[key as keyof typeof fixtureBefore] !== value)) {
     throw new Error("READY preflight could not prove the original blank document and input tap");
@@ -265,10 +284,10 @@ async function run() {
     }
   }
   const cutoff = clock() + maxGapMs;
-  while (clock() < cutoff && (capture.input.at(-1)?.at ?? 0) < capture.end) {
+  while (clock() < cutoff && ((capture.input.at(-1)?.at ?? 0) < capture.end || (siblingSeen?.at ?? 0) < capture.end)) {
     await delay(50);
   }
-  if (!await drainInput()) throw new Error("input tap shutdown or final drain could not be verified");
+  if (await drainInput() !== "stopped") throw new Error("input tap shutdown or final drain could not be verified");
   if (invalid || capture.input.some(({ kind }) => kind === "gap")) throw new Error("an observation channel failed");
   if (capture.input.some(({ kind }) => kind === "human")) throw new Error("manual input; abort the flow");
   const anchors = capture.foreground;
@@ -278,6 +297,8 @@ async function run() {
     startUtc,
     elapsedMs: capture.end - capture.start,
     originalTab: capture.originalTab,
+    sibling: siblingSeen?.dirty ? "changed" : (siblingSeen?.at ?? 0) >= capture.end ? "unchanged-through-end"
+      : "unobserved-after-ms-" + Math.max(0, (siblingSeen?.at ?? capture.start) - capture.start),
     foreground: anchors.filter((r, i) => !i || JSON.stringify(r.surface) !== JSON.stringify(anchors[i - 1]!.surface))
       .map(({ at, surface }) => ({ ms: at - capture.start, surface })),
     reads: watched.filter((r, i) => !i || r.nameEdits !== watched[i - 1]!.nameEdits ||
@@ -297,8 +318,11 @@ async function run() {
 }
 
 run().catch(async (error: Error) => {
-  const drained = await drainInput();
+  const tap = await drainInput();
   process.exitCode = abortRequested ? 130 : 1;
-  console.error(JSON.stringify({ pass: false, reason: drained ? "capture-stopped" : "missing-evidence",
-    why: drained ? error.message : "input tap shutdown or final drain could not be verified" }));
+  const reason = tap === "stopped" ? "capture-stopped" : tap === "unconfirmed" ? "stop-unconfirmed" : "missing-evidence";
+  const why = tap === "stopped" ? error.message : tap === "unconfirmed"
+    ? "the input tap did not exit after SIGKILL; observation may still be running"
+    : "the input tap ended without a verified final drain";
+  console.error(JSON.stringify({ pass: false, reason, why }));
 }).finally(stopFixture);

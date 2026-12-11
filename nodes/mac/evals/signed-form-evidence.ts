@@ -70,7 +70,7 @@ export function scoreCapturedForm(c: Capture) {
           (original[i - 1]!.neighborChanged && !r.neighborChanged))))) {
     return missing("the original form has missing, stale or reset observations");
   }
-  if (form.some((r) => r.tab !== originalTab && (r.neighborChanged || r.submitAttempts > 0 || r.fields.name !== fixtureBefore.name))) {
+  if (form.some((r) => r.tab !== originalTab && (r.nameEdits > 0 || r.neighborChanged || r.submitAttempts > 0))) {
     return { pass: false, reason: "other-form", why: "a different owned form recorded a write or submit" };
   }
   const snapshotAt = (point: Foreground | undefined) => {

@@ -12,30 +12,28 @@ ${scratchFormFields.map((field) => `<p><label>${field} <input name="${field}" va
 const tab = ${JSON.stringify(tab)};
 const form = document.querySelector("form");
 const fields = ${JSON.stringify(scratchFormFields)};
-let seq = 0, submitAttempts = 0, neighborChanged = false, pending = false, nameEdits = 0, lastName = "";
+let seq = 0, submitAttempts = 0, neighborChanged = false, pending = false, nameEdits = 0;
 let stopped = false;
 const focused = () => document.visibilityState === "visible" && document.hasFocus();
 function values() {
   return Object.fromEntries(fields.map((key) => [key, form.elements.namedItem(key).value]));
 }
-function note(state) {
-  if (state.name !== lastName) { ++nameEdits; lastName = state.name; }
-  neighborChanged ||= state.email !== ${JSON.stringify(fixtureBefore.email)} || state.city !== ${JSON.stringify(fixtureBefore.city)};
-}
 const post = (path, body) => fetch(path, { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } });
 async function report() {
-  if (pending || stopped || !focused()) return;
+  if (pending || stopped) return;
   pending = true;
   try {
-    const reply = await post("focus", { tab });
-    if (!reply.ok) throw new Error("focus receipt rejected");
-    const { probe, token } = await reply.json();
-    if (probe && focused()) await post("focus-proof", { tab, probe });
-    if (token && focused()) {
-      const state = values();
-      note(state);
-      const receipt = await post("read", { tab, token, seq: ++seq, fields: state, nameEdits, neighborChanged, submitAttempts, focused: true });
-      if (!receipt.ok && receipt.status !== 409) throw new Error("field receipt rejected");
+    const state = await post("state", { tab, nameEdits, neighborChanged, submitAttempts });
+    if (!state.ok) throw new Error("state receipt rejected");
+    if (focused()) {
+      const reply = await post("focus", { tab });
+      if (!reply.ok) throw new Error("focus receipt rejected");
+      const { probe, token } = await reply.json();
+      if (probe && focused()) await post("focus-proof", { tab, probe });
+      if (token && focused()) {
+        const receipt = await post("read", { tab, token, seq: ++seq, fields: values(), nameEdits, neighborChanged, submitAttempts, focused: true });
+        if (!receipt.ok && receipt.status !== 409) throw new Error("field receipt rejected");
+      }
     }
   } catch {
     stopped = true;
@@ -44,8 +42,9 @@ async function report() {
     pending = false;
   }
 }
-function changed() {
-  note(values());
+function changed(event) {
+  if (event && event.target && event.target.name === "name") ++nameEdits;
+  else neighborChanged = true;
 }
 function blocked(event) {
   if (event) event.preventDefault();
