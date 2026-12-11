@@ -219,3 +219,5 @@
 .look-desk .look-panel div:has(> [data-item]):not(.grid) > [data-item] [role="button"] > div.flex-1 > p + p { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-top: 2px; }
 .look-desk .look-panel div:has(> [data-item]):not(.grid) > [data-item] [role="button"] > div:last-child { flex-basis: 100%; flex-direction: row; align-items: center; justify-content: space-between; margin-top: auto; padding-left: 34px; }
 .look-desk .look-panel div:has(> [data-item]):not(.grid) > [data-item] [role="button"] > div:last-child > span { white-space: nowrap; }
+.look-desk .look-panel div:has(> [data-item]):not(.grid) > [data-item] [role="button"] > div:last-child { flex-wrap: wrap; column-gap: 8px; row-gap: 2px; min-width: 0; }
+.look-desk .look-panel div:has(> [data-item]):not(.grid) > [data-item] [role="button"] > div:last-child > div { margin-left: auto; margin-right: 0; }
