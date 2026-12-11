@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { ArrowUpRight, Car, Check, Circle, Mail, MoreHorizontal, PenLine, TriangleAlert, Video } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -200,7 +200,7 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
   const [text, setText] = useState(s.draft?.text ?? "")
   const target = `suggestion-${s.id}`
   const mail = s.mail_actions !== undefined
-  const act = (action: "accept" | "dismiss" | "snooze" | "never", until?: number) => { client.send({ type: "suggestion.act", suggestion: s.id, action, until, draft: action === "accept" && s.draft ? text.trim() : undefined }, target); close() }
+  const act = (action: "accept" | "dismiss" | "snooze" | "never", until?: number) => { client.actOnSuggestion(s.id, action, { until, draft: action === "accept" && s.draft ? text.trim() : undefined }); close() }
   const logo = new Map(apps.map((a) => [a.slug, a.logo]))
   const event = s.event ? calendar?.events.find((e) => e.id === s.event) : undefined
   const evidence = Boolean(s.source?.length || s.draft || event)
@@ -503,21 +503,24 @@ export function DetailHost({ container, go }: { container: HTMLElement | null; g
   const [last, setLast] = useState(current)
   useEffect(() => { if (current) setLast(current) }, [current])
   const detail = current ?? last
-  const open = current !== null
+  const found = !detail ? undefined
+    : detail.kind === "feed" ? feed.find((f) => f.id === detail.id) ?? unavailableFeedDetails[detail.id]?.item
+    : detail.kind === "suggestion" ? suggestions.find((x) => x.id === detail.id)
+    : detail.kind === "task" ? tasks?.tasks.find((x) => x.id === detail.id)
+    : undefined
+  /** The item as last seen, so a card whose item leaves the list closes like any other card instead of vanishing. */
+  const kept = useRef<{ detail: typeof detail; item?: FeedItem | Suggestion | Task }>({ detail: null })
+  if (kept.current.detail?.kind !== detail?.kind || kept.current.detail?.id !== detail?.id) kept.current = { detail }
+  if (found) kept.current.item = found
+  const item = found ?? kept.current.item
+  const gone = current !== null && !found && item !== undefined
+  useEffect(() => { if (gone) closeDetail(current) }, [gone, current])
+  const open = current !== null && !gone
   if (!detail) return null
   if (detail.kind === "tv") return <TvCard container={container} open={open} />
-  if (detail.kind === "feed") {
-    const item = feed.find((f) => f.id === detail.id) ?? unavailableFeedDetails[detail.id]?.item
-    return item ? <Thread key={item.id} item={item} container={container} open={open} caret={detail.caret} /> : null
-  }
-  if (detail.kind === "suggestion") {
-    const s = suggestions.find((x) => x.id === detail.id)
-    return s ? <SuggestionDetail key={s.id} s={s} container={container} open={open} go={go} /> : null
-  }
+  if (detail.kind === "feed") return item ? <Thread key={detail.id} item={item as FeedItem} container={container} open={open} caret={detail.caret} /> : null
+  if (detail.kind === "suggestion") return item ? <SuggestionDetail key={detail.id} s={item as Suggestion} container={container} open={open} go={go} /> : null
   if (detail.kind === "plan") return <PlanSheet key="plan" paused={detail.id === "paused"} container={container} open={open} />
-  if (detail.kind === "task") {
-    const t = tasks?.tasks.find((x) => x.id === detail.id)
-    return t ? <TaskDetail key={t.id} task={t} container={container} open={open} go={go} /> : null
-  }
+  if (detail.kind === "task") return item ? <TaskDetail key={detail.id} task={item as Task} container={container} open={open} go={go} /> : null
   return <EventDetail key={detail.id} id={detail.id} container={container} go={go} open={open} />
 }
