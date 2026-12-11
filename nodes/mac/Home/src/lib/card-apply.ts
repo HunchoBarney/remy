@@ -4,6 +4,16 @@ import type { CalendarSource, CardMade, CardStep, Inbound, Task, TaskList, Typed
 /** How long a card's Undo stays available after its yes. */
 export const UNDO_MS = 24 * 60 * 60 * 1000
 const KEY = "remy.cards.applied"
+const EXACT_KEY = "remy.cards.exact"
+
+/** Whether he last chose to include amounts and email links, so the card remembers it. */
+export function loadExact(): boolean {
+  try { return localStorage.getItem(EXACT_KEY) === "1" } catch { return false }
+}
+
+export function saveExact(on: boolean) {
+  try { localStorage.setItem(EXACT_KEY, on ? "1" : "0") } catch { return }
+}
 
 /** One item a card's yes made: which half made it and its activity id, so Undo removes exactly that. */
 export interface MadeItem { part: "mac" | "brain"; kind: "event" | "task"; id: string; title: string; existing?: boolean; verified?: boolean; undo: boolean; removed?: boolean }
@@ -122,7 +132,7 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
   return applied
 }
 
-/** Whether any checked step has details (a place, amount, email link or provider) that are left out unless the person includes them. */
+/** Whether any checked step has details (an amount, email link or cited source) that are left out unless the person includes them. */
 export const hasExact = (card: TypedCard, chosen: Set<string>) =>
   card.steps.some((step) => chosen.has(step.id) && (step.events?.some((event) => event.exact) || step.task?.exact))
 

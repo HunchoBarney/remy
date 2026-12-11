@@ -9,7 +9,7 @@
   "title": "Appointment with Dr. Rivera Dental, Tue 2:30 pm",
   "detail": "Tue, Dec 8 2:30 pm",
   "why": "From your email.",
-  "mail_rank": 1,
+  "mail_rank": 4,
   "mail_local": true,
   "card": {
    "version": 1,
@@ -39,14 +39,11 @@
      "checked": true,
      "events": [
       {
-       "title": "Appointment",
+       "title": "Appointment with Dr. Rivera Dental",
        "start": 1796769000000,
        "end": 1796769600000,
-       "notes": "Added by Remy from your email.",
-       "exact": {
-        "title": "Appointment with Dr. Rivera Dental",
-        "place": "100 Example Street, Suite 4"
-       }
+       "place": "100 Example Street, Suite 4",
+       "notes": "Added by Remy from your email."
       }
      ]
     },
@@ -57,11 +54,8 @@
      "detail": "Mon, Dec 7 2:30 pm",
      "checked": true,
      "task": {
-      "title": "Appointment tomorrow at 2:30 pm",
-      "due": 1796682600000,
-      "exact": {
-       "title": "Appointment with Dr. Rivera Dental tomorrow at 2:30 pm"
-      }
+      "title": "Appointment with Dr. Rivera Dental tomorrow at 2:30 pm",
+      "due": 1796682600000
      }
     }
    ],
@@ -116,14 +110,11 @@
      "checked": true,
      "events": [
       {
-       "title": "Event",
+       "title": "Northern Lights Orchestra",
        "start": 1797132600000,
        "end": 1797139800000,
-       "notes": "End time not in the email.\nAdded by Remy from your email.",
-       "exact": {
-        "title": "Northern Lights Orchestra",
-        "place": "Orpheum Theatre"
-       }
+       "place": "Orpheum Theatre",
+       "notes": "End time not in the email.\nAdded by Remy from your email."
       }
      ],
      "detail": "Northern Lights Orchestra"
@@ -200,24 +191,18 @@
      "checked": true,
      "events": [
       {
-       "title": "Flight",
+       "title": "Flight AC 563 YVR → SFO",
        "start": 1797602700000,
        "end": 1797615060000,
-       "notes": "Added by Remy from your email.",
-       "exact": {
-        "title": "Flight AC 563 YVR → SFO",
-        "place": "Vancouver (YVR)"
-       }
+       "place": "Vancouver (YVR)",
+       "notes": "Added by Remy from your email."
       },
       {
-       "title": "Flight",
+       "title": "Flight AC 568 SFO → YVR",
        "start": 1797907200000,
        "end": 1797911940000,
-       "notes": "Added by Remy from your email.",
-       "exact": {
-        "title": "Flight AC 568 SFO → YVR",
-        "place": "San Francisco (SFO)"
-       }
+       "place": "San Francisco (SFO)",
+       "notes": "Added by Remy from your email."
       }
      ],
      "detail": "AC 563, AC 568"
@@ -229,15 +214,12 @@
      "checked": true,
      "events": [
       {
-       "title": "Hotel stay",
+       "title": "Stay at Hotel Juniper Bay",
        "start": 1797580800000,
        "end": 1797840000000,
        "all_day": true,
-       "notes": "Added by Remy from your email.",
-       "exact": {
-        "title": "Stay at Hotel Juniper Bay",
-        "place": "Hotel Juniper Bay"
-       }
+       "place": "Hotel Juniper Bay",
+       "notes": "Added by Remy from your email."
       }
      ],
      "detail": "Hotel Juniper Bay"
@@ -249,24 +231,18 @@
      "checked": true,
      "events": [
       {
-       "title": "Pick up rental car",
+       "title": "Pick up Hertz car",
        "start": 1797616800000,
        "end": 1797618600000,
-       "notes": "Added by Remy from your email.",
-       "exact": {
-        "title": "Pick up Hertz car",
-        "place": "San Francisco International Airport (SFO)"
-       }
+       "place": "San Francisco International Airport (SFO)",
+       "notes": "Added by Remy from your email."
       },
       {
-       "title": "Return rental car",
+       "title": "Return Hertz car",
        "start": 1797897600000,
        "end": 1797899400000,
-       "notes": "Added by Remy from your email.",
-       "exact": {
-        "title": "Return Hertz car",
-        "place": "San Francisco International Airport (SFO)"
-       }
+       "place": "San Francisco International Airport (SFO)",
+       "notes": "Added by Remy from your email."
       }
      ],
      "detail": "Hertz"
@@ -278,11 +254,8 @@
      "checked": true,
      "detail": "Thu 6:05 am, 24 h before departure",
      "task": {
-      "title": "Check in for your flight",
-      "due": 1797516300000,
-      "exact": {
-       "title": "Check in for AC 563 to SFO"
-      }
+      "title": "Check in for AC 563 to SFO",
+      "due": 1797516300000
      }
     },
     {
@@ -292,11 +265,8 @@
      "checked": true,
      "detail": "Fri 4:05 am, 3 h before an international flight",
      "task": {
-      "title": "Leave for the airport",
-      "due": 1797591900000,
-      "exact": {
-       "title": "Leave for Vancouver airport (AC 563 at 7:05 am)"
-      }
+      "title": "Leave for Vancouver airport (AC 563 at 7:05 am)",
+      "due": 1797591900000
      }
     },
     {
@@ -306,13 +276,9 @@
      "checked": true,
      "detail": "Passport, Phone charger, Medications, Clothes for 4 nights, Toiletries",
      "task": {
-      "title": "Pack for your trip",
+      "title": "Pack for San Francisco",
       "due": 1797494400000,
-      "notes": "• Passport\n• Phone charger\n• Medications\n• Clothes for 4 nights\n• Toiletries",
-      "exact": {
-       "title": "Pack for San Francisco",
-       "notes": "• Passport\n• Phone charger\n• Medications\n• Clothes for 4 nights\n• Toiletries"
-      }
+      "notes": "• Passport\n• Phone charger\n• Medications\n• Clothes for 4 nights\n• Toiletries"
      }
     }
    ],
@@ -391,15 +357,12 @@
      "checked": true,
      "events": [
       {
-       "title": "Event",
+       "title": "Walt Disney World",
        "start": 1799481600000,
        "end": 1799654400000,
        "all_day": true,
-       "notes": "Added by Remy from your email.",
-       "exact": {
-        "title": "Walt Disney World",
-        "place": "Magic Kingdom"
-       }
+       "place": "Magic Kingdom",
+       "notes": "Added by Remy from your email."
       }
      ],
      "detail": "Walt Disney World"
@@ -435,7 +398,7 @@
   "title": "Pay Xfinity bill, due Thu, Dec 17",
   "detail": "Thu, Dec 17",
   "why": "From your email.",
-  "mail_rank": 1,
+  "mail_rank": 2,
   "mail_local": true,
   "card": {
    "version": 1,
@@ -466,7 +429,7 @@
      "detail": "Reminder Tue, Dec 15, 2 days before",
      "checked": true,
      "task": {
-      "title": "Pay a bill",
+      "title": "Pay Xfinity bill",
       "due": 1797354000000,
       "notes": "Due Thu, Dec 17",
       "exact": {
@@ -506,7 +469,7 @@
   "title": "Streamly renews, Sun, Dec 20",
   "detail": "Sun, Dec 20",
   "why": "From your email.",
-  "mail_rank": 1,
+  "mail_rank": 2,
   "mail_local": true,
   "card": {
    "version": 1,
@@ -537,7 +500,7 @@
      "detail": "Reminder Fri, Dec 18, 2 days before",
      "checked": true,
      "task": {
-      "title": "A subscription renews",
+      "title": "Streamly renews",
       "due": 1797613200000,
       "notes": "Due Sun, Dec 20",
       "exact": {

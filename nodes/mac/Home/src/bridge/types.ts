@@ -270,8 +270,8 @@ export interface Bridge {
 /** A typed card from the brain: the facts that matter for this kind of item and the steps one yes performs. */
 export type CardType = "trip" | "flight" | "car" | "hotel" | "event" | "appointment" | "bill" | "renewal"
 export interface CardFact { label: string; value: string; quote?: string; url?: string }
-/** A card writes no place, amount, email link or provider by default; exact holds them for when the person includes them. */
-export interface CardEvent { title: string; start: number; end: number; all_day?: boolean; notes?: string; exact?: { title?: string; place?: string } }
+/** A card writes names and places as shown; amounts and email links wait in a to-do's exact until the person includes them. */
+export interface CardEvent { title: string; start: number; end: number; all_day?: boolean; place?: string; notes?: string; exact?: { title?: string; place?: string } }
 export interface CardTask { title: string; due?: number; due_all_day?: boolean; notes?: string; exact?: { title?: string; notes?: string } }
 export interface CardStep { id: string; kind: "event" | "task"; label: string; detail?: string; checked: boolean; events?: CardEvent[]; task?: CardTask; sources?: { url: string }[] }
 export interface TypedCard { version: 1; type: CardType; title: string; subtitle?: string; facts: CardFact[]; steps: CardStep[]; sources: string[]; ends_at: number }

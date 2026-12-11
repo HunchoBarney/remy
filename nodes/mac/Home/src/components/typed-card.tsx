@@ -6,7 +6,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { CardType, Suggestion, TypedCard } from "@/bridge/types"
-import { afterUndo, applyCard, destinations, hasExact, loadApplied, saveApplied, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
+import { afterUndo, applyCard, destinations, hasExact, loadApplied, loadExact, saveApplied, saveExact, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { appName } from "./evidence"
@@ -62,7 +62,7 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
   const [chosen, setChosen] = useState(() => new Set(card.steps.filter((step) => step.checked).map((step) => step.id)))
   const [applied, setApplied] = useState<Applied | undefined>(() => loadApplied()[s.id])
   const [busy, setBusy] = useState<"adding" | "undoing">()
-  const [exact, setExact] = useState(false)
+  const [exact, setExact] = useState(loadExact)
   const { label, Icon } = TYPES[card.type]
   const app = s.source?.[0]?.app ?? "gmail"
   const count = card.steps.filter((step) => chosen.has(step.id)).length
@@ -133,9 +133,9 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
           )}
           {!applied && hasExact(card, chosen) && (
             <label className="mt-1.5 flex min-w-0 cursor-pointer items-start gap-2 rounded-md py-0.5 text-small">
-              <Checkbox className="mt-px" checked={exact} onCheckedChange={(on) => setExact(on === true)} disabled={Boolean(busy)} />
+              <Checkbox className="mt-px" checked={exact} onCheckedChange={(on) => { setExact(on === true); saveExact(on === true) }} disabled={Boolean(busy)} />
               <span className="min-w-0">
-                <span className="block">Include names, places, amounts and email links</span>
+                <span className="block">Include amounts and email links</span>
                 <span className="block text-meta text-muted-foreground wrap-anywhere">Anyone who shares {places.length ? places.join(" or ") : "that calendar or list"} will see them</span>
               </span>
             </label>

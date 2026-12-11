@@ -160,7 +160,7 @@ test("bills and renewals become one to-do with the due date and amount from the 
   assert.equal(card.title, "Pay Xfinity bill, due Thu, Dec 17");
   assert.equal(card.steps[0].label, "Add to to-dos");
   assert.equal(card.steps[0].task!.due, bill.due - 2 * 86_400_000);
-  assert.deepEqual([card.steps[0].task!.title, card.steps[0].task!.notes], ["Pay a bill", "Due Thu, Dec 17"]);
+  assert.deepEqual([card.steps[0].task!.title, card.steps[0].task!.notes], ["Pay Xfinity bill", "Due Thu, Dec 17"]);
   assert.equal(card.steps[0].task!.exact!.title, "Pay Xfinity bill, $48.00");
   assert.match(card.steps[0].task!.exact!.notes!, /mail\.google\.com/);
   const renewal = readDue({ ...F.renewalMail, from: "Streamly" }, home)!;
@@ -221,18 +221,17 @@ test("a calendar title taken from a subject carries no booking or account refere
   assert.ok(visit && !/BK-20391/.test(visit.title), visit?.title);
 });
 
-test("what a yes writes by default names no clinic, place, hotel or amount; the exact details wait for the person to include them", () => {
+test("what a yes writes by default names the trip, place and provider as the card shows them, and leaves amounts and email links for the person to include", () => {
   const [visit] = readItinerary(F.appointmentMail, home);
   const card = appointmentCard(visit, now, home)!;
-  const event = card.steps[0].events![0];
-  assert.equal(event.title, "Appointment");
-  assert.equal((event as { place?: string }).place, undefined);
-  assert.equal(event.exact!.title, visit.title);
-  assert.ok(!/Rivera/.test(card.steps[1].task!.title));
+  assert.equal(card.steps[0].events![0].title, visit.title);
+  assert.equal(card.steps[0].events![0].place, visit.place);
   const trip = tripCard(groupTrips([F.flightMail, F.carMail, F.hotelMail].flatMap((one) => readItinerary(one, home)))[0], now, home, [])!;
-  const written = trip.steps.flatMap((step) => step.events ?? []);
-  assert.ok(written.every((one) => !("place" in one)));
-  assert.equal(written.find((one) => one.all_day)!.title, "Hotel stay");
-  const plainText = JSON.stringify(trip.steps.map((step) => [...(step.events ?? []).map(({ exact, ...rest }) => rest), step.task && (({ exact, ...rest }) => rest)(step.task)]));
-  for (const named of ["SFO", "San Francisco", "Vancouver", "AC 563", "Hertz", "Juniper"]) assert.ok(!plainText.includes(named), named);
+  const written = JSON.stringify(trip.steps.map((step) => [step.events, step.task && (({ exact, ...rest }) => rest)(step.task)]));
+  for (const named of ["SFO", "AC 563", "Hertz", "Juniper"]) assert.ok(written.includes(named), named);
+  assert.ok(!/QX7K2M|https?:/.test(written));
+  const bill = dueCard({ source: F.billMail.id, notice: readDue({ ...F.billMail, from: "Xfinity" }, home)!, url: "https://mail.google.com/mail/u/0/#all/t", now, home })!;
+  const task = bill.steps[0].task!;
+  assert.ok(!/\$|mail\.google/.test(task.title + task.notes));
+  assert.match(task.exact!.title! + task.exact!.notes!, /\$48\.00[\s\S]*mail\.google\.com/);
 });
