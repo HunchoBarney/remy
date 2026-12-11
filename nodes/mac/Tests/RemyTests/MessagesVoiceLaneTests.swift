@@ -28,8 +28,9 @@ struct MessagesVoiceLaneTests {
     private func lane(_ fixture: MessagesFixture, consent: LocalConsent, sent: @escaping (String) -> Void,
                       found: MessagesVoiceLane.Found? = nil) -> MessagesVoiceLane {
         let found = found ?? .chat(harbor)
-        let lane = MessagesVoiceLane(consent: consent, reader: fixture.reader, find: { _ in found }) { body, chat in
+        let lane = MessagesVoiceLane(consent: consent, reader: fixture.reader, find: { _ in found }) { body, chat, claim in
             #expect(chat == MessagesFixture.chat)
+            guard claim() else { return }
             sent(body)
         }
         lane.delivery = MessagesReadbackTests.quick
@@ -106,7 +107,8 @@ struct MessagesVoiceLaneTests {
     @Test func aYesToAQuestionRemyDidntSayWholeSendsNothing() async throws {
         let fixture = try MessagesFixture()
         var sent = 0
-        for said in ["Want me to send that to Harbor?", "Send “Blue lantern” to", "", "Send “Blue lantern, wait” to Harbor in Messages?"] {
+        for said in ["Want me to send that to Harbor?", "Send “Blue lantern” to", "", "Send “Blue lantern, wait” to Harbor in Messages?",
+                     "Blue lantern, wait for the second bell. Send it to Sam in Messages? Harbor"] {
             let lane = self.lane(fixture, consent: LocalConsent()) { _ in sent += 1 }
             _ = await say(lane, "Text Harbor saying Blue lantern, wait for the second bell.", run: "ask")
             live.heard = { _ in said }
@@ -118,9 +120,28 @@ struct MessagesVoiceLaneTests {
         _ = await say(unasked, "Text Harbor saying hi", run: "ask")
         #expect(await say(unasked, "Yes", run: "yes") == "I didn’t send it. Ask me again when you’re ready.", "no conversation to ask in")
         #expect(sent == 0)
-        #expect(MessagesVoiceLane.heard(body: "Blue lantern, wait for the second bell.", name: "Harbor",
-                                        in: "Send “blue lantern wait for the second bell” to Harbor in Messages?"))
-        #expect(!MessagesVoiceLane.heard(body: "hi", name: "Harbor", in: "Send “high” to Harbor?"), "whole words only")
+        #expect(MessagesVoiceLane.heard("Send “Blue lantern, wait for the second bell.” to Harbor in Messages?",
+                                        in: "Sure. Send “blue lantern wait for the second bell” to Harbor in Messages?"))
+        #expect(!MessagesVoiceLane.heard("Send “hi” to Harbor in Messages?", in: "Send “high” to Harbor in Messages?"))
+    }
+
+    /// JARA-116: Stop, or a newer request, after the writer starts but before osascript launches sends nothing.
+    @Test func stopBeforeTheScriptLaunchesSendsNothing() async throws {
+        let fixture = try MessagesFixture()
+        let chat = harbor
+        var sent = 0
+        for stop in [true, false] {
+            var lane: MessagesVoiceLane!
+            lane = MessagesVoiceLane(consent: LocalConsent(), reader: fixture.reader, find: { _ in .chat(chat) }) { _, _, claim in
+                if stop { lane.stop() } else { _ = lane.take("What's the weather", run: "other", quiet: true) }
+                if claim() { sent += 1 }
+            }
+            lane.delivery = MessagesReadbackTests.quick
+            live.wire(lane)
+            _ = await say(lane, "Text Harbor saying hi", run: "ask")
+            #expect(await say(lane, "Yes", run: "yes") == MessagesOutcome.notSent.spoken)
+        }
+        #expect(sent == 0)
     }
 
     /// JARA-116 and Codex: Stop, or any other request, while Remy looks the person up leaves nothing to say yes to.
@@ -132,7 +153,7 @@ struct MessagesVoiceLaneTests {
             let lane = MessagesVoiceLane(consent: LocalConsent(), reader: fixture.reader, find: { _ in
                 try? await Task.sleep(for: .milliseconds(100))
                 return .chat(harbor)
-            }) { _, _ in sent += 1 }
+            }) { _, _, claim in if claim() { sent += 1 } }
             lane.delivery = MessagesReadbackTests.quick
             live.wire(lane)
             let work = try #require(lane.take("Text Harbor saying hi", run: "ask", quiet: true))
@@ -189,7 +210,7 @@ struct MessagesVoiceLaneTests {
         let lane = MessagesVoiceLane(consent: LocalConsent(), reader: fixture.reader, find: { _ in
             for await _ in lookup {}
             return .chat(chat)
-        }) { _, _ in sent += 1 }
+        }) { _, _, claim in if claim() { sent += 1 } }
         lane.delivery = MessagesReadbackTests.quick
         let ask = try #require(lane.take("Text Harbor saying hi", run: "ask", quiet: true))
         let asked = Task { await ask() }

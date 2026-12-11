@@ -155,6 +155,11 @@ final class NodeTools {
     private static let messagesWrites: Set<String> = ["type_focused", "type_text", "set_value", "run_steps", "computer", "click",
                                                       "double_click", "right_click", "press_key", "hotkey", "invoke_menu"]
 
+    /// A write into Messages outside its verified route. Only the computer tool's own screenshot is a read.
+    private func messagesRefusal(_ tool: String, _ args: [String: JSONValue]) -> Bool {
+        Self.messagesWrites.contains(tool) && !(tool == "computer" && args["action"]?["type"]?.string == "screenshot") && targetsMessages(tool, args)
+    }
+
     private func targetsMessages(_ tool: String, _ args: [String: JSONValue]) -> Bool {
         if tool == "type_focused", NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.MobileSMS" { return true }
         let steps = tool == "run_steps" ? (args["steps"]?.array ?? []).map { Self.batchStep($0)?.1 ?? [:] } : []
@@ -182,9 +187,7 @@ final class NodeTools {
 
     func run(_ tool: String, _ args: [String: JSONValue], onMinimized: ((Windows.MinimizedWindow) -> Void)? = nil) async -> NodeResult {
         guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
-        if tool == "messages_send" || (Self.messagesWrites.contains(tool) && args["action"]?["type"]?.string != "screenshot" && targetsMessages(tool, args)) {
-            return .failed(MessagesVoiceLane.plannerRefusal)
-        }
+        if tool == "messages_send" || messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
         let usesClipboard = Self.clipboardTools.contains(tool) || Phone.names.contains(tool)
         if usesClipboard {
             guard !Self.clipboardInUse else { return .failed("I was finishing another clipboard action, so this one didn't start.") }
@@ -1616,6 +1619,7 @@ final class NodeTools {
     private func passthrough(_ tool: String, _ args: [String: JSONValue], approval: String?) async throws -> NodeResult {
         var args = Self.inBackground(args)
         adoptGazeRead(args)
+        if messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
         if let system = await systemKeys(tool, args) { return system }
         args["session"] = .string(session)
         if tool == "run_steps" {

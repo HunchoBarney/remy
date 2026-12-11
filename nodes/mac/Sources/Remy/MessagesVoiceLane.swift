@@ -40,7 +40,8 @@ final class MessagesVoiceLane {
     private let consent: LocalConsent
     private let reader: MessagesReadback
     private let find: (String) async -> Found
-    private let send: (String, String) async -> Void
+    /// Sends the words to the chat once, asking `claim` at the last moment before anything starts: false sends nothing.
+    private let send: (_ body: String, _ chat: String, _ claim: @escaping @Sendable () -> Bool) async -> Void
     var delivery = MessagesDelivery()
     /// Where Remy's speech is now; nil when no conversation is open to say a question in.
     var speechMark: () -> SpeechMark? = { nil }
@@ -53,7 +54,7 @@ final class MessagesVoiceLane {
 
     init(consent: LocalConsent = .shared, reader: MessagesReadback = .messages,
          find: @escaping (String) async -> Found = MessagesVoiceLane.findChat,
-         send: @escaping (String, String) async -> Void = MessagesVoiceLane.sendOnce) {
+         send: @escaping (String, String, @escaping @Sendable () -> Bool) async -> Void = MessagesVoiceLane.sendOnce) {
         self.consent = consent
         self.reader = reader
         self.find = find
@@ -117,17 +118,14 @@ final class MessagesVoiceLane {
         for grant in sends { grant.stop() }
     }
 
-    /// Whether what Remy said holds the whole question: the exact words, and who they're for.
-    static func heard(body: String, name: String, in said: String) -> Bool {
-        let said = spokenForm(said)
-        return [body, name].allSatisfy { part in
-            let part = spokenForm(part)
-            return !part.isEmpty && said.contains(part)
-        }
+    /// Whether what Remy said holds this one question, word for word: its exact text and who it's for, together.
+    static func heard(_ question: String, in said: String) -> Bool {
+        let question = spokenForm(question)
+        return !question.isEmpty && spokenForm(said).contains(question)
     }
 
     private static func heard(_ waiting: Draft, in said: String) -> Bool {
-        heard(body: waiting.body, name: waiting.chat.name, in: said)
+        heard(waiting.question, in: said)
     }
 
     /// Letters and digits only, lowercased, one space between words, padded so a match is whole words.
@@ -167,11 +165,12 @@ final class MessagesVoiceLane {
         }.spoken
     }
 
-    /// The writer: sends only while nothing has revoked the grant, and says whether it sent.
+    /// The writer claims the grant just before osascript starts, so Stop or a newer request until then sends nothing.
+    /// Says whether it claimed it, and so may have sent.
     private func dispatch(_ waiting: Draft, grant: MessagesSendGrant) async -> Bool {
-        guard !Task.isCancelled, grant.dispatch() else { return false }
-        await send(waiting.body, waiting.chat.id)
-        return true
+        guard !Task.isCancelled else { return false }
+        await send(waiting.body, waiting.chat.id) { grant.dispatch() }
+        return grant.dispatched
     }
 
     /// The other person's handle in a one-on-one chat id (“any;-;+15035550100”).
@@ -206,7 +205,7 @@ final class MessagesVoiceLane {
 
     /// The one send: these words to that chat, through Messages' own AppleScript. What the script says back isn't
     /// trusted; the readback decides.
-    static func sendOnce(_ body: String, _ chat: String) async {
-        _ = await AppIntegrations.runAppleScriptOutcome(MessagesTool.sendScript, arguments: [body, "chat", chat])
+    static func sendOnce(_ body: String, _ chat: String, claim: @escaping @Sendable () -> Bool) async {
+        _ = await AppIntegrations.runAppleScriptOutcome(MessagesTool.sendScript, arguments: [body, "chat", chat], launchIf: claim)
     }
 }

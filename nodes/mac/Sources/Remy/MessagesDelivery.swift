@@ -52,6 +52,8 @@ final class MessagesSendGrant: @unchecked Sendable {
     func stop() { locked { stopped = true } }
     func supersede() { locked { superseded = true } }
     var isCurrent: Bool { locked { !stopped && (sent || !superseded) } }
+    /// Whether the writer claimed it, so a text may have gone out.
+    var dispatched: Bool { locked { sent } }
 
     /// Claims the one send: false once it's revoked or already claimed.
     func dispatch() -> Bool {
