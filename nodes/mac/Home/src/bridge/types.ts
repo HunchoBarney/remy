@@ -200,7 +200,7 @@ export type BrainOut =
   | { type: "task.errand"; id: string; task: TaskRef }
   | { type: "task.help"; id: string; task: TaskRef; step?: boolean }
   | { type: "suggestion.feedback"; id: string; suggestion: string; less: "kind" | "rule" | null }
-  | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true }
+  | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true; activity?: string }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
   | { type: "weather.get"; id: string }
   | { type: "suggestion.act"; id: string; suggestion: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number; draft?: string; mail_action?: MailActionKind }

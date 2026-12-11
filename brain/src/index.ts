@@ -206,7 +206,7 @@ type Inbound =
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
   | { type: "tasks.get"; id: string }
-  | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true }
+  | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true; activity?: string }
   | { type: "tasks.create" | "tasks.update"; id: string; task: Record<string, unknown> }
   | { type: "tasks.complete"; id: string; task: Record<string, unknown>; done: boolean }
   | { type: "suggestions.get"; id: string; shape?: number }
@@ -3116,7 +3116,7 @@ export class Home extends DurableObject<Env> {
       }
       case "run.review": {
         if (message.keep !== false) return send({ type: "ok", id: message.id });
-        const changes = this.undos.changes(String(message.run ?? ""));
+        const changes = this.undos.changes(String(message.run ?? "")).filter((change) => message.activity === undefined || change.activity === message.activity);
         const apps = await this.apps(home);
         const what = new Set<"calendar" | "tasks">();
         const undone: string[] = [];

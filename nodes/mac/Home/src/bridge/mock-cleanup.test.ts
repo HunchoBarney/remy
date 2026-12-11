@@ -75,3 +75,25 @@ it("Activity's Undo takes a run's change back through run.review, and anything e
   void client.undo("mac-1")
   expect(outbound.at(-1)).toMatchObject({ type: "undo", activity: "mac-1" })
 })
+
+it("Activity's Undo on one of a run's changes takes back only that one, and the run card keeps an Undo for the rest", async () => {
+  let push: (message: Inbound) => void = () => {}
+  const outbound: Outbound[] = []
+  const bridge: Bridge = { send: (message) => outbound.push(message), subscribe: (listener) => { push = listener; return () => {} } }
+  const client = new RemyClient(bridge)
+  client.start()
+  push({ type: "features", types: ["run.review"] })
+  push({ type: "run", id: "r5", title: "Two events", app: "Calendar", device: "Cloud", state: "done", changes: [{ app: "googlecalendar", text: "Added Lunch", activity: "a-1" }, { app: "googlecalendar", text: "Added Dentist", activity: "a-2" }] })
+
+  const undo = client.undo("a-2", "r5")
+  const asked = outbound.filter((m) => m.type === "run.review")
+  expect(asked).toMatchObject([{ type: "run.review", run: "r5", keep: false, activity: "a-2" }])
+  push({ type: "ok", id: asked[0].id })
+  expect(await undo).toMatchObject({ type: "ok" })
+  expect(client.state.runs.find((run) => run.id === "r5")?.changes).toEqual([{ app: "googlecalendar", text: "Added Lunch", activity: "a-1" }])
+
+  const last = client.undo("a-1", "r5")
+  push({ type: "ok", id: outbound.filter((m) => m.type === "run.review").at(-1)!.id })
+  expect(await last).toMatchObject({ type: "ok" })
+  expect(client.state.runs.find((run) => run.id === "r5")?.changes).toEqual([])
+})

@@ -740,6 +740,25 @@ for (const receipt of [undefined, true] as const) test(`a partial undo is retrya
 });
 
 
+test("an Activity row's Undo takes back only its own change, never the run's other changes", async () => {
+  const remove = (id: string) => ({ tool: REMY_DELETE_GOOGLE_EVENT, account: googleAccount, arguments: { calendar_id: "me@example.com", event_id: id, send_updates: "none" } });
+  const fake = composio({ GOOGLECALENDAR_LIST_CALENDARS: CALENDARS, GOOGLECALENDAR_EVENTS_LIST: EVENTS, GOOGLECALENDAR_DELETE_EVENT: { successful: true } }, ["googlecalendar"]);
+  await withFetch(fake.send, async () => {
+    const { sent, say, sql } = home({ COMPOSIO_API_KEY: "key" });
+    const undos = new Undos(sql);
+    for (const id of ["e1", "e2"]) {
+      undos.keep("a-" + id, remove(id));
+      undos.noted("run5", { id: "a-" + id, at: NOW, app: "googlecalendar", text: `Added "${id}" to your calendar`, undoable: false });
+    }
+    await say({ type: "run.review", id: "u1", run: "run5", keep: false, activity: "a-e2" });
+    assert.deepEqual(fake.executed.filter((call) => call.tool_slug.endsWith("_DELETE_EVENT")).map((call) => call.arguments.event_id), ["e2"]);
+    assert.deepEqual(sent.filter((message) => message.type === "activity").map((message) => message.item.id), ["a-e2"]);
+    assert.deepEqual(sent.pop(), { type: "ok", id: "u1" });
+    assert.deepEqual(undos.changes("run5").map((change) => change.activity), ["a-e1"]);
+    assert.equal(undos.peek("a-e1")?.tool, REMY_DELETE_GOOGLE_EVENT);
+  });
+});
+
 test("JARA-139-07: a metered refusal while listing calendars reaches the window instead of an empty calendar", async () => {
   const calendar = new Calendar(memorySql(), () => NOW);
   await assert.rejects(calendar.calendars(["googlecalendar"], (async () => { throw new Refusal("limit"); }) as never), Refusal);
