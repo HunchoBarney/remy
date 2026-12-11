@@ -231,6 +231,26 @@ for (const run of [undefined, "a"]) {
   });
 }
 
+test("KAR-531: Stop after admission while loading tools prevents a pending send", async (t) => {
+  const { ws, hooks, models, say, frame, sent } = await mailFixture(t);
+  const readingTools = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  hooks.get = async (key) => {
+    if (!key.startsWith("nodeTools:")) return;
+    readingTools.resolve();
+    await ready.promise;
+  };
+  const asking = say("a", "Email Ada");
+  await readingTools.promise;
+  await frame(ws, "stop", { run: "a" });
+  ready.resolve();
+  await asking;
+  assert.equal(models(), 0);
+  assert.equal(ws.last("confirm"), undefined);
+  await say("late", "Yes");
+  assert.deepEqual(sent, []);
+});
+
 test("KAR-531: stopping the original send also stops a delayed answer from asking again", async (t) => {
   const { ws, ask, say, hooks, frame, sent } = await mailFixture(t);
   await ask();
