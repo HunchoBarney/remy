@@ -22,6 +22,10 @@ final class BrainLink {
     static let typingVerifyCapability = "typing.verify.v1"
     /// This Mac shows the connection scan's progress, so the brain scans right after Gmail or Calendar connects (KAR-432).
     static let scanProgressCapability = "scan.progress"
+    /// It can say things on this Mac without Live (LocalSpeech), including an offer's items, and turns an important
+    /// offer into a notification (OfferAlerts). See docs/node-protocol.md.
+    static let localSpeechCapabilities = ["speech.local", "speech.items.v1"]
+    static let offerAlertsCapability = "offers.alert"
 
     /// A result as the brain reads it. A brain that doesn't hold unsure results gets exactly what main's Mac sent for that
     /// write: done for a minimize the window accepted, else a failure, so its own checks behave as they do today.
@@ -61,6 +65,8 @@ final class BrainLink {
     var onRunStatus: ((JSONValue) -> Void)?
     /// Each screenshot a tool call takes, base64 PNG, and the run that took it, for Home's live thumbnail.
     var onFrame: ((String, String?) -> Void)?
+    /// A reply's items to say on this Mac, never through Live: (request id, items, the reply's own text). The reply itself arrives quiet.
+    var onLocalSpeech: ((String, String, String) -> Void)?
     /// The brain refused the connection with 403: this install isn't
     /// signed in, or its account moved to another Mac.
     var onRefused: (() -> Void)?
@@ -543,7 +549,8 @@ final class BrainLink {
                                             "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
                                             "tv": tv.enabled, "tv_paired": tv.host != nil || tv.service != nil,
                                             "capabilities": Self.capabilities(requiresReceipts: requiresReceipts)
-                                                + (offerClarification ? [ClarificationPrompt.capability] : [])]
+                                                + (offerClarification ? [ClarificationPrompt.capability] : [])
+                                                + [Self.offerAlertsCapability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])]
                 if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
                 send(hello)
                 let ponged = OSAllocatedUnfairLock(initialState: true)
@@ -692,7 +699,9 @@ final class BrainLink {
             let brain = (message["model"]?.array ?? []).compactMap(BrainCallTiming.init(wire:))
             if let marks = BrainMarks(reply: message) { onBrainMarks?(id, marks) }
             if message["history"]?.bool == false { onReplyWithoutHistory?(id) }
-            onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false, brain)
+            let items = LocalSpeech.items(message["speak"])
+            onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false || items != nil, brain)
+            if let items { onLocalSpeech?(id, items, message["text"]?.string ?? "") }
         case "run.stopped":
             guard let id = message["id"]?.string, runs[id] != nil else { return }
             finish(id, keepQuestion: false)

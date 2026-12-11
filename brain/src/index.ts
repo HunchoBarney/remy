@@ -29,7 +29,8 @@ import { type Extract, promiseReader } from "./promises.ts";
 import { classifyMail, MailActions, mailActionRequest, MAIL_RULE, type MailScope } from "./mail-actions.ts";
 import { countByType, MailConnectScan, type ConnectScanSource, type MailScanFrame } from "./mail-connect-scan.ts";
 import { calendarConnectOffers, readConnectedCalendar } from "./connect-calendar.ts";
-import { homeBriefing, homeBriefingRequest, LOCAL_SPEECH_CAPABILITY } from "./home-briefing.ts";
+import { homeBriefing, homeBriefingRequest, LOCAL_ITEM_SPEECH_CAPABILITY, LOCAL_SPEECH_CAPABILITY, spokenItems } from "./home-briefing.ts";
+import { alertKind, OFFER_ALERTS_CAPABILITY } from "./offer-alerts.ts";
 import { MAIL_SCAN_MS, type MailSource, OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";
 import { outlookActionSource } from "./outlook-mail.ts";
 import { outlookGrant, type OutlookGrantRequest, OutlookLinks, outlookMailConfig, type OutlookMailBroker, OUTLOOK_MAIL_USER_PREFIX } from "./outlook-grants.ts";
@@ -59,7 +60,7 @@ import { checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCh
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
-import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, Suggestions } from "./suggest.ts";
+import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, isHandoff, listed, midStep, runLabel, runLimit, type Tier } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
@@ -271,7 +272,7 @@ const TYPING_READBACK: Record<string, string> = {
   typing_altered: "The field changed but doesn't show exactly your words, so I stopped and didn't type again.",
 };
 const TYPING_COPIES = new Set([TYPING_UNCONFIRMED, ...Object.values(TYPING_READBACK)]);
-interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; scanProgress?: boolean; localSpeech?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; clarificationReplies?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; clarificationReplies?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
@@ -2006,19 +2007,9 @@ export class Home extends DurableObject<Env> {
     const read = feed ? feedApps.filter((slug) => !feed.partial.includes(slug)
       && (slug === "gmail" ? !this.feed.mailScanState(gmail).incomplete : slug !== "outlook" || mail.completeApps.has("outlook"))) : [];
     const sockets = this.ctx.getWebSockets().filter((ws) => ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).suggestions);
-    const today = new Date(now).toLocaleDateString("en-CA", { timeZone });
-    const said = await this.ctx.storage.get<{ day: string; count: number }>("spokenAlerts");
-    const spoken = said?.day === today ? said : { day: today, count: 0 };
     const previousMail = sockets.length ? this.openSuggestions().filter((suggestion) => suggestion.mail_actions).map((suggestion) => suggestion.id) : [];
     const fresh = this.suggestions.found(current, now, read, briefed, (item) => this.feed.hidden(item), mail);
-    for (const suggestion of fresh.filter((entry) => !entry.mail_actions)) {
-      console.log(JSON.stringify({ event: "suggested", rule: suggestion.rule.id, kind: suggestion.kind }));
-      const recipients = sockets.filter((ws) => this.visibleSuggestion(suggestion.rule.id, attached(ws).mailActions === true));
-      const speak = !suggestion.mail_actions && recipients.length > 0 && spoken.count < SPOKEN_ALERTS_PER_DAY;
-      if (speak) spoken.count++;
-      for (const ws of recipients) ws.send(JSON.stringify({ type: "suggestion", suggestion, ...(speak ? { speak: true } : {}) }));
-    }
-    if (spoken.count !== (said?.day === today ? said.count : 0)) await this.ctx.storage.put("spokenAlerts", spoken);
+    await this.deliverFresh(fresh, current, now, timeZone, sockets);
     const freshMail = fresh.some((suggestion) => suggestion.mail_actions);
     if (freshMail || previousMail.some((id) => !this.openSuggestions().some((suggestion) => suggestion.id === id))) {
       for (const socket of sockets) if (attached(socket).mailActions) {
@@ -2029,6 +2020,29 @@ export class Home extends DurableObject<Env> {
       const snapshot = await this.feedNow(home, timeZone, undefined, false, true);
       for (const socket of sockets) if (attached(socket).mailActions) socket.send(JSON.stringify({ type: "feed", ...snapshot }));
     }
+  }
+
+  /** New offers from any check: a `suggestion` frame to each of `sockets`, and `offer.alert` to each Mac that advertises it for an important one, sharing one spoken cap a day. */
+  private async deliverFresh(fresh: readonly Suggestion[], current: readonly Candidate[], now: number, timeZone: string, sockets: readonly WebSocket[]): Promise<void> {
+    if (!fresh.length) return;
+    const today = new Date(now).toLocaleDateString("en-CA", { timeZone });
+    const said = await this.ctx.storage.get<{ day: string; count: number }>("spokenAlerts");
+    const spoken = said?.day === today ? said : { day: today, count: 0 };
+    const deadlines = new Map(current.map(({ suggestion, deadline }) => [suggestion.id, deadline]));
+    const alerted = this.ctx.getWebSockets().filter((ws) => attached(ws).offerAlerts);
+    for (const suggestion of fresh) {
+      const shown = suggestion.mail_actions ? [] : sockets.filter((ws) => this.visibleSuggestion(suggestion.rule.id, attached(ws).mailActions === true));
+      const alert = alertKind(suggestion, now, deadlines.get(suggestion.id));
+      const reached = alert ? alerted.filter((ws) => this.visibleSuggestion(suggestion.rule.id, attached(ws).mailActions === true)
+        && (suggestion.rule.id !== CALENDAR_CONNECT_RULE.id || this.connectScanCapable(attached(ws)))) : [];
+      if (!suggestion.mail_actions) console.log(JSON.stringify({ event: "suggested", rule: suggestion.rule.id, kind: suggestion.kind }));
+      const speak = alert !== undefined && (shown.length > 0 || reached.length > 0) && spoken.count < SPOKEN_ALERTS_PER_DAY;
+      if (speak) spoken.count++;
+      if (alert) console.log(JSON.stringify({ event: "offer_alert", rule: suggestion.rule.id, alert, sockets: reached.length, speak }));
+      for (const ws of shown) ws.send(JSON.stringify({ type: "suggestion", suggestion, ...(speak ? { speak: true } : {}) }));
+      for (const ws of reached) this.pushToSocket(ws, JSON.stringify({ type: "offer.alert", alert, suggestion, ...(speak ? { speak: true } : {}) }));
+    }
+    if (spoken.count !== (said?.day === today ? said.count : 0)) await this.ctx.storage.put("spokenAlerts", spoken);
   }
 
   private mailEnabled(): boolean {
@@ -2096,6 +2110,7 @@ export class Home extends DurableObject<Env> {
       const current = found.filter(({ item }) => !item || !mail.answered.has(item));
       const fresh = this.suggestions.found(current, now, read, undefined, (item) => this.feed.hidden(item), mail);
       const sockets = this.ctx.getWebSockets().filter((socket) => attached(socket).home === home && attached(socket).suggestions);
+      await this.deliverFresh(fresh, current, now, timeZone, []);
       for (const socket of sockets) this.pushToSocket(socket, JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(socket) }));
       if (!localOnly && fresh.length) {
         const snapshot = await this.feedNow(home, timeZone, undefined, false, true);
@@ -2291,6 +2306,8 @@ export class Home extends DurableObject<Env> {
           mailActions: device.kind === "mac" && capabilities.includes(MAIL_ACTIONS_CAPABILITY),
           scanProgress: device.kind === "mac" && capabilities.includes(SCAN_PROGRESS_CAPABILITY),
           localSpeech: device.kind === "mac" && capabilities.includes(LOCAL_SPEECH_CAPABILITY),
+          itemSpeech: device.kind === "mac" && capabilities.includes(LOCAL_SPEECH_CAPABILITY) && capabilities.includes(LOCAL_ITEM_SPEECH_CAPABILITY),
+          offerAlerts: device.kind === "mac" && capabilities.includes(OFFER_ALERTS_CAPABILITY),
           consentTiers: device.kind === "mac" && (before.consentTiers === true || capabilities.includes(CONSENT_TIERS_CAPABILITY)),
           typingVerify: device.kind === "mac" && capabilities.includes(TYPING_VERIFY_CAPABILITY),
           timeZone, ...(locationTimeZone ? { locationTimeZone } : {}),
@@ -3310,6 +3327,7 @@ export class Home extends DurableObject<Env> {
             const live = this.openSuggestions(ws).some((one) => one.id === suggestion.id);
             const request = item && live ? mailActionRequest(item, message.mail_action, suggestion.mail_actions, this.mail.research(item.id, item.at)?.checkInAt) : undefined;
             if (!request) throw new Refusal("That email action is no longer available.");
+            if (this.mail.done(suggestion.id).has(request.scope.kind)) throw new Refusal("That's already done.");
             if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
             if (request.scope.kind === "travel_profile") {
               const already = this.passportAsked?.node === node && this.passportAsked && Date.now() - this.passportAsked.at < 10 * 60_000;
@@ -3538,7 +3556,12 @@ export class Home extends DurableObject<Env> {
         && (this.outlookMailEnabled() || !suggestion.source?.some((source) => source.app === "outlook")));
     const calendar = new Set(suggestions.filter(({ rule }) => rule.id === CALENDAR_CONNECT_RULE.id)
       .map(({ id }) => id.slice(CALENDAR_CONNECT_RULE.id.length + 1)));
-    return suggestions.filter(({ event }) => !event || !calendar.has(event));
+    return suggestions.filter(({ event }) => !event || !calendar.has(event)).flatMap((suggestion) => {
+      if (!suggestion.mail_actions) return [suggestion];
+      const done = this.mail.done(suggestion.id);
+      const mail_actions = suggestion.mail_actions.filter(({ kind }) => !done.has(kind));
+      return mail_actions.length || !suggestion.mail_actions.length ? [{ ...suggestion, mail_actions }] : [];
+    });
   }
 
   private visibleSuggestion(rule: string, mailActions: boolean): boolean {
@@ -4937,14 +4960,14 @@ export class Home extends DurableObject<Env> {
     return write;
   }
 
-  /** Answers a request without starting a run: what was said and the reply go to the chat and the conversation. */
-  private async say(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, reply: string, modelHistory = true, quiet = false): Promise<void> {
+  /** Answers a request without starting a run: what was said and the reply go to the chat and the conversation. `local`: extra reply fields only the asking device sees, never the transcript or history (a Mac's on-device speech). */
+  private async say(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, reply: string, modelHistory = true, quiet = false, local?: Record<string, unknown>): Promise<void> {
     ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "you", via, text }) }));
     ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "remy", text: reply }) }));
     if (modelHistory) await this.appendHistory([user(text), assistant(reply)]);
     await this.schedule();
     this.receiptDone(id, "done");
-    ws.send(JSON.stringify({ type: "reply", id, text: reply, state: "done", ms: 0, actions: [], ...(quiet ? { quiet: true } : {}) }));
+    ws.send(JSON.stringify({ type: "reply", id, text: reply, state: "done", ms: 0, actions: [], ...(quiet ? { quiet: true } : {}), ...local }));
   }
 
   /**
@@ -5025,9 +5048,11 @@ export class Home extends DurableObject<Env> {
       && (via === "typed" || via === "voice") && typeof text === "string" && homeBriefingRequest(text)) {
       const status = await this.mailConnectScan.status();
       if (this.wiped || work?.abort.signal.aborted || !this.receiptDispatch(id) || ws.readyState >= 2) return;
-      const local = via === "voice" && speechTrusted && this.connectScanCapable(origin) && origin.localSpeech === true;
-      const briefing = homeBriefing(this.openSuggestions(ws), status?.state === "done", local);
-      return void await this.say(ws, id, text, via, briefing.text, false);
+      const local = via === "voice" && speechTrusted && origin.localSpeech === true && (origin.itemSpeech === true || this.connectScanCapable(origin));
+      const ranked = this.openSuggestions(ws);
+      const briefing = homeBriefing(ranked, status?.state === "done", local);
+      const items = local && origin.itemSpeech === true ? spokenItems(ranked, status?.state === "done", Date.now()) : undefined;
+      return void await this.say(ws, id, text, via, briefing.text, false, false, items && { speak: items });
     }
     const requester = ws;
     if (attached(ws).registered === "ios") ws = this.outliving(ws);
@@ -5285,6 +5310,8 @@ export class Home extends DurableObject<Env> {
       pushed?.(item.undoable ? { ...item, run: id } : item);
     };
     const turn = new Turn(link, text, work?.abort, mailScope);
+    const spent = mailScope?.offer;
+    if (spent) turn.onMailWrite = () => this.mail.wrote(spent, mailScope!.kind);
     const canDispatch = () => !turn.abort.signal.aborted && !turn.uncertain
       && (!clarification || sameClarificationScope(clarification.scope, this.clarificationScope(requester))) && this.receiptDispatch(id);
     turn.canDispatch = canDispatch;
