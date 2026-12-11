@@ -155,10 +155,18 @@ final class NodeTools {
     private static let messagesWrites: Set<String> = ["type_focused", "type_text", "set_value", "run_steps", "computer", "click",
                                                       "double_click", "right_click", "press_key", "hotkey", "invoke_menu"]
 
+    /// Every app the call could act in, resolved the way it runs: the call itself and each batch step, by pid, element
+    /// token, window or app name, else the app Remy is working in.
     private func targetsMessages(_ tool: String, _ args: [String: JSONValue]) -> Bool {
-        if tool == "type_focused", NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.MobileSMS" { return true }
-        guard let app = targetApp(tool, args) else { return false }
-        return app == "Messages" || NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").contains { $0.localizedName == app }
+        let messages = "com.apple.MobileSMS"
+        if tool == "type_focused", NSWorkspace.shared.frontmostApplication?.bundleIdentifier == messages { return true }
+        if let app = targetApp(tool, args),
+           app == "Messages" || NSRunningApplication.runningApplications(withBundleIdentifier: messages).contains(where: { $0.localizedName == app }) {
+            return true
+        }
+        let steps = (args["steps"]?.array ?? []).compactMap { Self.batchStep($0)?.1 }
+        let pids = ([args] + steps).flatMap { call in [call, args].lazy.map(apps(of:)).first { !$0.isEmpty } ?? [workingPID].compactMap { $0 } }
+        return pids.contains { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier == messages }
     }
 
     private static let clipboardTools: Set<String> = ["type_focused", "type_text", "clipboard_read", "clipboard_write",
