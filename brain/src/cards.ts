@@ -8,8 +8,19 @@ import { hasForecastPacking, type MailFact } from "./mail-research.ts";
 
 export type CardType = "trip" | "flight" | "car" | "hotel" | "event" | "appointment" | "bill" | "renewal";
 export interface CardFact { label: string; value: string; quote?: string; url?: string }
-export interface CardEvent { title: string; start: number; end: number; all_day?: boolean; place?: string; notes?: string }
-export interface CardTask { title: string; due?: number; due_all_day?: boolean; notes?: string }
+/**
+ * What a yes writes by default carries no place, amount, email link or provider name, since the calendar or list it lands in
+ * may be shared; `exact` holds those, written only when the person chooses to include them for that destination.
+ */
+export interface CardEvent { title: string; start: number; end: number; all_day?: boolean; notes?: string; exact?: { title?: string; place?: string } }
+export interface CardTask { title: string; due?: number; due_all_day?: boolean; notes?: string; exact?: { title?: string; notes?: string } }
+
+/** An event with its place, and its title when a plainer one is given, moved into what's written only on request. */
+function plain(event: CardEvent & { place?: string }, title?: string): CardEvent {
+  const { place, ...rest } = event;
+  const exact = { ...(title && title !== event.title ? { title: event.title } : {}), ...(place ? { place } : {}) };
+  return { ...rest, ...(title ? { title } : {}), ...(Object.keys(exact).length ? { exact } : {}) };
+}
 /** One thing one yes would do; \`checked\` is the preselection the person can change. */
 export interface CardStep {
   id: string; kind: "event" | "task"; label: string; detail?: string; checked: boolean;
@@ -123,14 +134,14 @@ export function tripCard(trip: Segment[], now: number, home: string, sourced: Ma
   };
   const note = (one: Segment) => [one.end_known ? "" : "End time not in the email.", "Added by Remy from your email."].filter(Boolean).join("\n");
   add("flight", (n) => n === 1 ? "Add the flight to your calendar" : `Add ${n} flights to your calendar`,
-    (one) => [{ title: one.title, start: one.start, end: one.end, place: AIRPORTS[one.from!] ? `${AIRPORTS[one.from!][1]} (${one.from})` : undefined, notes: note(one) }]);
-  add("hotel", () => "Add the hotel stay", (one) => [{ title: one.title, start: one.start, end: one.end, all_day: true, place: one.place, notes: note(one) }]);
+    (one) => [plain({ title: one.title, start: one.start, end: one.end, place: AIRPORTS[one.from!] ? `${AIRPORTS[one.from!][1]} (${one.from})` : undefined, notes: note(one) })]);
+  add("hotel", () => "Add the hotel stay", (one) => [plain({ title: one.title, start: one.start, end: one.end, all_day: true, place: one.place, notes: note(one) }, "Hotel stay")]);
   add("car", () => "Add car pick-up and return", (one) => [
-    { title: `Pick up ${one.company ?? "rental"} car`, start: one.start, end: one.start + 30 * 60_000, place: one.place, notes: note(one) },
-    ...(one.end_known ? [{ title: `Return ${one.company ?? "rental"} car`, start: one.end, end: one.end + 30 * 60_000, place: one.place, notes: note(one) }] : []),
+    plain({ title: `Pick up ${one.company ?? "rental"} car`, start: one.start, end: one.start + 30 * 60_000, place: one.place, notes: note(one) }),
+    ...(one.end_known ? [plain({ title: `Return ${one.company ?? "rental"} car`, start: one.end, end: one.end + 30 * 60_000, place: one.place, notes: note(one) })] : []),
   ]);
   add("event", (n) => n === 1 ? `Add ${future.find((one) => one.kind === "event")!.title} to your calendar` : `Add ${n} events to your calendar`,
-    (one) => [{ title: one.title, start: one.start, end: one.end, ...(one.all_day ? { all_day: true } : {}), place: one.place, notes: note(one) }]);
+    (one) => [plain({ title: one.title, start: one.start, end: one.end, ...(one.all_day ? { all_day: true } : {}), place: one.place, notes: note(one) })]);
   const abroad = countries(trip).size > 1;
   if (first && first.start > now) {
     const zone = first.zone!;
@@ -176,10 +187,11 @@ export function appointmentCard(segment: Segment, now: number, home: string): Ty
   if (segment.cancel_by && segment.cancel_by > now) facts.push({ label: "Cancel by", value: `${day(segment.cancel_by, zone)} ${clock(segment.cancel_by, zone)}` });
   if (segment.confirmation) facts.push({ label: "Confirmation", value: segment.confirmation });
   const steps: CardStep[] = [{ id: stepId("cal", "appointment", segment.start), kind: "event", label: "Add to your calendar", detail: when, checked: true,
-    events: [{ title: segment.title, start: segment.start, end: segment.end, place: segment.place, notes: "Added by Remy from your email." }] }];
+    events: [plain({ title: segment.title, start: segment.start, end: segment.end, place: segment.place, notes: "Added by Remy from your email." }, "Appointment")] }];
   const before = segment.start - DAY;
   if (before > now) steps.push({ id: stepId("remind", segment.start), kind: "task", label: "Reminder the day before", detail: `${day(before, zone)} ${clock(before, zone)}`,
-    checked: true, task: { title: `${segment.title} tomorrow at ${clock(segment.start, zone)}`, due: before } });
+    checked: true, task: { title: `Appointment tomorrow at ${clock(segment.start, zone)}`, due: before,
+      exact: { title: `${segment.title} tomorrow at ${clock(segment.start, zone)}` } } });
   return { version: 1, type: "appointment", title: `${segment.title}, ${weekday(segment.start, zone)} ${clock(segment.start, zone)}`, facts, steps,
     sources: [segment.source], ends_at: segment.end };
 }
@@ -196,7 +208,8 @@ export function dueCard(input: { source: string; notice: DueNotice; url?: string
   return {
     version: 1, type: notice.type, title: `${notice.title}, ${notice.type === "renewal" ? "" : "due "}${due}`, facts,
     steps: [{ id: stepId("todo", input.source, notice.due), kind: "task", label: "Add to to-dos", detail: `Reminder ${day(remind, home)}, 2 days before`, checked: true,
-      task: { title: notice.title + (notice.amount ? `, ${notice.amount}` : ""), due: remind, notes: [`Due ${due}`, input.url].filter(Boolean).join("\n") } }],
+      task: { title: notice.title, due: remind, notes: `Due ${due}`, ...(notice.amount || input.url ? { exact: {
+        ...(notice.amount ? { title: `${notice.title}, ${notice.amount}` } : {}), ...(input.url ? { notes: [`Due ${due}`, input.url].join("\n") } : {}) } } : {}) } }],
     sources: [input.source], ends_at: notice.due,
   };
 }

@@ -160,7 +160,9 @@ test("bills and renewals become one to-do with the due date and amount from the 
   assert.equal(card.title, "Pay Xfinity bill, due Thu, Dec 17");
   assert.equal(card.steps[0].label, "Add to to-dos");
   assert.equal(card.steps[0].task!.due, bill.due - 2 * 86_400_000);
-  assert.match(card.steps[0].task!.notes!, /mail\.google\.com/);
+  assert.deepEqual([card.steps[0].task!.title, card.steps[0].task!.notes], ["Pay Xfinity bill", "Due Thu, Dec 17"]);
+  assert.equal(card.steps[0].task!.exact!.title, "Pay Xfinity bill, $48.00");
+  assert.match(card.steps[0].task!.exact!.notes!, /mail\.google\.com/);
   const renewal = readDue({ ...F.renewalMail, from: "Streamly" }, home)!;
   assert.equal(renewal.type, "renewal");
   assert.equal(renewal.amount, "$119.99");
@@ -217,4 +219,18 @@ test("a calendar title taken from a subject carries no booking or account refere
   assert.equal(withoutReferences("Haircut at Studio 54 on Dec 15"), "Haircut at Studio 54 on Dec 15");
   const [visit] = readItinerary({ ...F.appointmentMail, subject: "Physio session confirmed, booking no. BK-20391", text: F.appointmentMail.text.replace(/Dr\. Rivera Dental/g, "the clinic") }, home);
   assert.ok(visit && !/BK-20391/.test(visit.title), visit?.title);
+});
+
+test("what a yes writes by default names no clinic, place, hotel or amount; the exact details wait for the person to include them", () => {
+  const [visit] = readItinerary(F.appointmentMail, home);
+  const card = appointmentCard(visit, now, home)!;
+  const event = card.steps[0].events![0];
+  assert.equal(event.title, "Appointment");
+  assert.equal((event as { place?: string }).place, undefined);
+  assert.equal(event.exact!.title, visit.title);
+  assert.ok(!/Rivera/.test(card.steps[1].task!.title));
+  const trip = tripCard(groupTrips([F.flightMail, F.carMail, F.hotelMail].flatMap((one) => readItinerary(one, home)))[0], now, home, [])!;
+  const written = trip.steps.flatMap((step) => step.events ?? []);
+  assert.ok(written.every((one) => !("place" in one)));
+  assert.equal(written.find((one) => one.all_day)!.title, "Hotel stay");
 });

@@ -854,3 +854,15 @@ test("a card never offers to undo a provider's event, which can't be deleted onl
   const action = { tool: REMY_DELETE_GOOGLE_EVENT, arguments: { calendar_id: "primary", event_id: "e1" }, account: { app: "googlecalendar", id: "me@example.com" } } as never;
   assert.equal(calendar.unchanged(action, { title: "Flight", start: FRIDAY, end: FRIDAY + HOUR, row: "{}" }), false);
 });
+
+test("a card write's key is claimed before anything is sent, so a repeat while it's unanswered adds nothing", async () => {
+  const undos = new Undos(memorySql(), () => NOW);
+  undos.claim("s1:1:visit:0");
+  assert.equal(undos.receipt("s1:1:visit:0"), "pending");
+  const { sent, say, sql } = home();
+  sql.exec("INSERT INTO card_receipts (key, at, receipt) VALUES (?, ?, 'pending')", "s9:1:visit:0", Date.now());
+  await say({ type: "calendar.create", id: "p1", event: { calendar: "remy", title: "Appointment", start: FRIDAY, end: FRIDAY + HOUR }, dedupe: true, key: "s9:1:visit:0" });
+  assert.equal(sent.find((reply) => reply.id === "p1").type, "error");
+  await say({ type: "calendar.get", id: "p2", from: NOW, to: NOW + 7 * DAY });
+  assert.ok(!sent.find((reply) => reply.id === "p2").events.some((one: { title: string }) => one.title === "Appointment"));
+});

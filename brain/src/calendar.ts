@@ -52,10 +52,16 @@ export class Undos {
     sql.exec("CREATE TABLE IF NOT EXISTS card_receipts (key TEXT PRIMARY KEY, at INTEGER NOT NULL, receipt TEXT NOT NULL)");
   }
 
-  /** The answer a card's write with this key already got, within the day. */
-  receipt(key: string): CardReceipt | undefined {
+  /** The answer a card's write with this key already got, within the day; "pending" while that write hasn't answered or never did. */
+  receipt(key: string): CardReceipt | "pending" | undefined {
     const row = this.sql.exec("SELECT receipt FROM card_receipts WHERE key = ? AND at >= ?", key, this.now() - CARD_UNDO_MS).toArray()[0];
-    return row ? JSON.parse(String(row.receipt)) : undefined;
+    return !row ? undefined : row.receipt === "pending" ? "pending" : JSON.parse(String(row.receipt));
+  }
+
+  /** Claims a card write's key before anything is sent, so a repeat can't start a second add while the first is unanswered. */
+  claim(key: string): void {
+    this.sql.exec("DELETE FROM card_receipts WHERE at < ?", this.now() - CARD_UNDO_MS);
+    this.sql.exec("INSERT OR REPLACE INTO card_receipts (key, at, receipt) VALUES (?, ?, 'pending')", key, this.now());
   }
 
   keepReceipt(key: string, receipt: CardReceipt): void {
@@ -648,7 +654,7 @@ export class Calendar {
    * Adds `event` to its calendar. `byRemy` is true for the voice tool: an event Remy made itself is deleted without asking.
    * From the voice tool, an event with the same title and start already in that calendar isn't added again (KAR-319).
    */
-  async create(apps: string[], run: Execute | undefined, event: unknown, timeZone: string, byRemy = false, google?: GoogleCalendarRoute): Promise<ActivityItem> {
+  async create(apps: string[], run: Execute | undefined, event: unknown, timeZone: string, byRemy = false, google?: GoogleCalendarRoute, strict = false): Promise<ActivityItem> {
     const made = checked(event);
     const said = `Added "${made.title}" to your calendar for ${when(made.start, timeZone, made.all_day, this.now())}`;
     const already = (app: string) => activity({ app, undoable: false, verified: true, existing: true,
@@ -668,7 +674,10 @@ export class Calendar {
     const route = app === "googlecalendar" ? google : undefined;
     const calendar = route ? made.calendar.slice(googleScope(route).length) : native(made.calendar);
     const execute = route?.run ?? run!;
-    const there = byRemy ? await CALENDAR_APPS[app].events(execute, calendar, made.start, made.start + 1, timeZone).catch(() => []) : [];
+    const there = byRemy ? await CALENDAR_APPS[app].events(execute, calendar, made.start, made.start + 1, timeZone).catch(() => {
+      if (strict) throw new Refusal("Remy couldn't check that calendar for a copy, so it didn't add this.");
+      return [] as { title?: string; start: number }[];
+    }) : [];
     if (there.some(same)) return already(app);
     const written = await CALENDAR_APPS[app].create(execute, calendar, made, timeZone);
     this.cache.drop(eventKey(app, route));

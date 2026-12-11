@@ -255,13 +255,17 @@ final class HomeEventKit {
             guard let event = occurrence(item, in: store) else { return nil }
             return [event.title ?? "", String(ms(event.startDate)), String(ms(event.endDate)), String(event.isAllDay), event.location ?? "",
                     event.notes ?? "", event.url?.absoluteString ?? "", event.calendar.calendarIdentifier, String(event.availability.rawValue),
-                    alarms(event), String(event.attendees?.count ?? 0), String(event.recurrenceRules?.count ?? 0)].joined(separator: "\u{1F}")
+                    alarms(event), String(event.attendees?.count ?? 0), rules(event)].joined(separator: "\u{1F}")
         }
         guard let reminder = store.calendarItem(withIdentifier: String(item.dropFirst(Self.prefix.count))) as? EKReminder else { return nil }
         let due = reminder.dueDateComponents.flatMap { Calendar.current.date(from: $0) }.map { String(ms($0)) } ?? ""
         let parts = reminder.dueDateComponents.map { [$0.hour, $0.minute].map { $0.map(String.init) ?? "-" }.joined(separator: ":") } ?? ""
         return [reminder.title ?? "", due, parts, reminder.notes ?? "", String(reminder.isCompleted), reminder.calendar.calendarIdentifier,
-                String(reminder.priority), reminder.url?.absoluteString ?? "", alarms(reminder), String(reminder.recurrenceRules?.count ?? 0)].joined(separator: "\u{1F}")
+                String(reminder.priority), reminder.url?.absoluteString ?? "", alarms(reminder), rules(reminder)].joined(separator: "\u{1F}")
+    }
+
+    private func rules(_ item: EKCalendarItem) -> String {
+        (item.recurrenceRules ?? []).map(\.description).joined(separator: ";")
     }
 
     private func alarms(_ item: EKCalendarItem) -> String {

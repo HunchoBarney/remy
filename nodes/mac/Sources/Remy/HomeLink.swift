@@ -82,6 +82,8 @@ final class HomeLink {
     /// Which Home a card's yes was given in: new whenever the account
     /// changes, sent in settings, and checked before each card write.
     private var homeEpoch = UUID().uuidString
+    /// Card write keys this Mac has started, so a repeat never starts a second add.
+    private var claimed: Set<String> = []
     /// Who this Mac is signed in as, read from the brain when Home starts.
     private var signedIn: SettingsSnapshot.SignedIn?
     /// The Mac's calendars and Reminders, and the range Home last showed.
@@ -633,6 +635,13 @@ final class HomeLink {
             if let key, let prior = receipt(key) {
                 window.send(["type": "ok", "id": id, "made": prior])
                 return true
+            }
+            if let key, HomeEventKit.isMac((type == "calendar.create" ? event?["calendar"] : task?["list"]) as? String) {
+                guard !claimed.contains(key) else {
+                    window.send(["type": "error", "id": id, "error": "Remy is still waiting to hear whether this was added. Check before adding it again."])
+                    return true
+                }
+                claimed.insert(key)
             }
         }
         switch type {

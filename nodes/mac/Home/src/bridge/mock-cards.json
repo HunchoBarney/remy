@@ -39,11 +39,14 @@
      "checked": true,
      "events": [
       {
-       "title": "Appointment with Dr. Rivera Dental",
+       "title": "Appointment",
        "start": 1796769000000,
        "end": 1796769600000,
-       "place": "100 Example Street, Suite 4",
-       "notes": "Added by Remy from your email."
+       "notes": "Added by Remy from your email.",
+       "exact": {
+        "title": "Appointment with Dr. Rivera Dental",
+        "place": "100 Example Street, Suite 4"
+       }
       }
      ]
     },
@@ -54,8 +57,11 @@
      "detail": "Mon, Dec 7 2:30 pm",
      "checked": true,
      "task": {
-      "title": "Appointment with Dr. Rivera Dental tomorrow at 2:30 pm",
-      "due": 1796682600000
+      "title": "Appointment tomorrow at 2:30 pm",
+      "due": 1796682600000,
+      "exact": {
+       "title": "Appointment with Dr. Rivera Dental tomorrow at 2:30 pm"
+      }
      }
     }
    ],
@@ -113,8 +119,10 @@
        "title": "Northern Lights Orchestra",
        "start": 1797132600000,
        "end": 1797139800000,
-       "place": "Orpheum Theatre",
-       "notes": "End time not in the email.\nAdded by Remy from your email."
+       "notes": "End time not in the email.\nAdded by Remy from your email.",
+       "exact": {
+        "place": "Orpheum Theatre"
+       }
       }
      ],
      "detail": "Northern Lights Orchestra"
@@ -194,15 +202,19 @@
        "title": "Flight AC 563 YVR → SFO",
        "start": 1797602700000,
        "end": 1797615060000,
-       "place": "Vancouver (YVR)",
-       "notes": "Confirmation QX7K2M\nAdded by Remy from your email."
+       "notes": "Added by Remy from your email.",
+       "exact": {
+        "place": "Vancouver (YVR)"
+       }
       },
       {
        "title": "Flight AC 568 SFO → YVR",
        "start": 1797907200000,
        "end": 1797911940000,
-       "place": "San Francisco (SFO)",
-       "notes": "Confirmation QX7K2M\nAdded by Remy from your email."
+       "notes": "Added by Remy from your email.",
+       "exact": {
+        "place": "San Francisco (SFO)"
+       }
       }
      ],
      "detail": "AC 563, AC 568"
@@ -214,12 +226,15 @@
      "checked": true,
      "events": [
       {
-       "title": "Stay at Hotel Juniper Bay",
+       "title": "Hotel stay",
        "start": 1797580800000,
        "end": 1797840000000,
        "all_day": true,
-       "place": "Hotel Juniper Bay",
-       "notes": "Confirmation 77301459\nAdded by Remy from your email."
+       "notes": "Added by Remy from your email.",
+       "exact": {
+        "title": "Stay at Hotel Juniper Bay",
+        "place": "Hotel Juniper Bay"
+       }
       }
      ],
      "detail": "Hotel Juniper Bay"
@@ -234,15 +249,19 @@
        "title": "Pick up Hertz car",
        "start": 1797616800000,
        "end": 1797618600000,
-       "place": "San Francisco International Airport (SFO)",
-       "notes": "Confirmation H48211907\nAdded by Remy from your email."
+       "notes": "Added by Remy from your email.",
+       "exact": {
+        "place": "San Francisco International Airport (SFO)"
+       }
       },
       {
        "title": "Return Hertz car",
        "start": 1797897600000,
        "end": 1797899400000,
-       "place": "San Francisco International Airport (SFO)",
-       "notes": "Confirmation H48211907\nAdded by Remy from your email."
+       "notes": "Added by Remy from your email.",
+       "exact": {
+        "place": "San Francisco International Airport (SFO)"
+       }
       }
      ],
      "detail": "Hertz"
@@ -255,8 +274,7 @@
      "detail": "Thu 6:05 am, 24 h before departure",
      "task": {
       "title": "Check in for AC 563 to SFO",
-      "due": 1797516300000,
-      "notes": "Fri, Dec 18, 2026 AC 563 YVR → SFO Depart 7:05 AM Arrive 9:31 AM."
+      "due": 1797516300000
      }
     },
     {
@@ -362,8 +380,10 @@
        "start": 1799481600000,
        "end": 1799654400000,
        "all_day": true,
-       "place": "Magic Kingdom",
-       "notes": "Confirmation WDW55120\nAdded by Remy from your email."
+       "notes": "Added by Remy from your email.",
+       "exact": {
+        "place": "Magic Kingdom"
+       }
       }
      ],
      "detail": "Walt Disney World"
@@ -430,9 +450,13 @@
      "detail": "Reminder Tue, Dec 15, 2 days before",
      "checked": true,
      "task": {
-      "title": "Pay Xfinity bill, $48.00",
+      "title": "Pay Xfinity bill",
       "due": 1797354000000,
-      "notes": "Due Thu, Dec 17\nhttps://mail.google.com/mail/u/0/#all/t-fx-bill"
+      "notes": "Due Thu, Dec 17",
+      "exact": {
+       "title": "Pay Xfinity bill, $48.00",
+       "notes": "Due Thu, Dec 17\nhttps://mail.google.com/mail/u/0/#all/t-fx-bill"
+      }
      }
     }
    ],
@@ -497,9 +521,13 @@
      "detail": "Reminder Fri, Dec 18, 2 days before",
      "checked": true,
      "task": {
-      "title": "Streamly renews, $119.99",
+      "title": "Streamly renews",
       "due": 1797613200000,
-      "notes": "Due Sun, Dec 20\nhttps://mail.google.com/mail/u/0/#all/t-fx-renewal"
+      "notes": "Due Sun, Dec 20",
+      "exact": {
+       "title": "Streamly renews, $119.99",
+       "notes": "Due Sun, Dec 20\nhttps://mail.google.com/mail/u/0/#all/t-fx-renewal"
+      }
      }
     }
    ],

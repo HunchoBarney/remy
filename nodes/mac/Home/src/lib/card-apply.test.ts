@@ -130,11 +130,33 @@ describe("what a yes is bound to", () => {
 })
 
 describe("a lost reply", () => {
-  it("asks again with the same key and epoch, so the writer answers from its receipt instead of adding twice", async () => {
-    let calls = 0
-    const client = fake((m) => (++calls === 1 ? undefined : { type: "ok", id: "x", made: { id: "mac:e1", activity: "mac-" + m.key, verified: true, undo: true } }))
+  it("is never re-sent: the step says to check first, and the key and epoch let the writer answer a later repeat from its receipt", async () => {
+    const client = fake(() => undefined)
     const done = await applyCard(client as never, "s1", card, new Set(["flights"]), { calendars: [cal("mac:home", "mac", { default: true })], lists: [], tasks: [] }, 1000, { account: "epoch-a", alive: () => true })
-    expect(client.sent.slice(0, 2).map((m) => [m.key, m.epoch, m.dedupe])).toEqual([["s1:1000:flights:0", "epoch-a", true], ["s1:1000:flights:0", "epoch-a", true]])
-    expect(done.steps[0].made.map((m) => m.id)).toEqual(["mac-s1:1000:flights:0", "mac-s1:1000:flights:1"])
+    expect(client.sent.map((m) => [m.key, m.epoch, m.dedupe])).toEqual([["s1:1000:flights:0", "epoch-a", true]])
+    expect(done.steps[0].error).toBe("No answer yet. Check before adding it again.")
+  })
+})
+
+describe("what a yes writes into a calendar or list that may be shared", () => {
+  const shared: TypedCard = { ...card, steps: [
+    { id: "visit", kind: "event", label: "Add", checked: true, events: [{ title: "Appointment", start: 1, end: 2, notes: "Added by Remy.", exact: { title: "Appointment with Dr. Rivera Dental", place: "12 Main St" } }] },
+    { id: "bill", kind: "task", label: "Add", checked: true, task: { title: "Pay Xfinity bill", due: 5, notes: "Due Thu", exact: { title: "Pay Xfinity bill, $48.00", notes: "Due Thu\nhttps://mail.google.com/x" } } },
+  ] }
+  const where = { calendars: [cal("mac:home", "mac", { default: true })], lists: [list("mac:reminders", "mac", { default: true })], tasks: [] }
+  const ok = (): Inbound => ({ type: "ok", id: "x", made: { activity: "mac-1", verified: true, undo: true } })
+
+  it("leaves out places, amounts, email links and provider names unless the person includes them", async () => {
+    const plain = fake(ok)
+    await applyCard(plain as never, "s1", shared, new Set(["visit", "bill"]), where, 1000)
+    expect(plain.sent.map((m) => m.event ?? m.task)).toEqual([
+      { title: "Appointment", start: 1, end: 2, notes: "Added by Remy.", calendar: "mac:home" },
+      { list: "mac:reminders", title: "Pay Xfinity bill", due: 5, notes: "Due Thu", alert: true },
+    ])
+    const exact = fake(ok)
+    await applyCard(exact as never, "s1", shared, new Set(["visit", "bill"]), where, 1000, { exact: true })
+    expect(exact.sent.map((m) => (m.event ?? m.task).title)).toEqual(["Appointment with Dr. Rivera Dental", "Pay Xfinity bill, $48.00"])
+    expect(exact.sent[0].event.place).toBe("12 Main St")
+    expect(exact.sent[1].task.notes).toContain("mail.google.com")
   })
 })

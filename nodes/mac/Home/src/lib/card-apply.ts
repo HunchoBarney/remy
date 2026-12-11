@@ -14,7 +14,7 @@ export interface Applied { suggestion: string; at: number; steps: AppliedStep[];
  * What a yes is bound to: the Home it was given in (the Mac's settings epoch), sent with every write so the Mac refuses it
  * once that Home is gone, and checked here before each write; and where each step's progress is kept as it lands.
  */
-export interface ApplyScope { account?: string; alive?: () => boolean; progress?: (applied: Applied) => void }
+export interface ApplyScope { account?: string; alive?: () => boolean; progress?: (applied: Applied) => void; exact?: boolean }
 
 export type CardClient = Pick<RemyClient, "cardWrite">
 
@@ -56,7 +56,12 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
   type CardAdd = Extract<Parameters<CardClient["cardWrite"]>[0], { type: "calendar.create" | "tasks.create" }>
   const write = async (message: CardAdd, key: string) => {
     const frame = { ...message, dedupe: true as const, key: suggestion + ":" + now + ":" + key, ...(scope.account ? { epoch: scope.account } : {}) }
-    return await client.cardWrite(frame) ?? (scope.alive && !scope.alive() ? undefined : await client.cardWrite(frame))
+    return client.cardWrite(frame)
+  }
+  const unsure = "No answer yet. Check before adding it again."
+  const detail = <T extends { exact?: object }>(item: T): Omit<T, "exact"> => {
+    const { exact, ...rest } = item
+    return scope.exact && exact ? { ...rest, ...exact } : rest
   }
   const gone = (done: AppliedStep) => {
     if (!scope.alive || scope.alive()) return false
@@ -72,9 +77,9 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
       if (!calendar) { done.error = "No calendar Remy can add to."; continue }
       for (const [n, event] of (step.events ?? []).entries()) {
         if (gone(done)) break
-        const response = await write({ type: "calendar.create", event: { ...event, calendar: calendar.id } }, step.id + ":" + n)
+        const response = await write({ type: "calendar.create", event: { ...detail(event), calendar: calendar.id } }, step.id + ":" + n)
         const made = madeFrom(response)
-        if (!made) { done.error = response?.type === "error" ? response.error : "Calendar didn't confirm it."; break }
+        if (!made) { done.error = response?.type === "error" ? response.error : response ? "Calendar didn't confirm it." : unsure; break }
         done.made.push(item(calendar.id, "event", event.title, made))
         scope.progress?.(applied)
       }
@@ -82,19 +87,24 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
     }
     const task = step.task
     if (!task) continue
-    const there = sameTask(where.tasks, task.title, task.due)
+    const there = sameTask(where.tasks, detail(task).title, task.due)
     if (there) { done.made.push({ part: there.id.startsWith("mac:") ? "mac" : "brain", kind: "task", id: there.id, title: task.title, existing: true, verified: true, undo: false }); continue }
     if (!list) { done.error = "No reminders list Remy can add to."; continue }
     if (gone(done)) break
-    const response = await write({ type: "tasks.create", task: { list: list.id, title: task.title, ...(task.due !== undefined ? { due: task.due } : {}),
-      ...(task.due_all_day ? { due_all_day: true } : {}), ...(task.notes ? { notes: task.notes } : {}), ...(task.due !== undefined && !task.due_all_day ? { alert: true } : {}) } }, step.id)
+    const sent = detail(task)
+    const response = await write({ type: "tasks.create", task: { list: list.id, title: sent.title, ...(sent.due !== undefined ? { due: sent.due } : {}),
+      ...(sent.due_all_day ? { due_all_day: true } : {}), ...(sent.notes ? { notes: sent.notes } : {}), ...(sent.due !== undefined && !sent.due_all_day ? { alert: true } : {}) } }, step.id)
     const made = madeFrom(response)
-    if (!made) { done.error = response?.type === "error" ? response.error : "Reminders didn't confirm it."; continue }
+    if (!made) { done.error = response?.type === "error" ? response.error : response ? "Reminders didn't confirm it." : unsure; continue }
     done.made.push(item(list.id, "task", task.title, made))
     scope.progress?.(applied)
   }
   return applied
 }
+
+/** Whether any checked step has details (a place, amount, email link or provider) that are left out unless the person includes them. */
+export const hasExact = (card: TypedCard, chosen: Set<string>) =>
+  card.steps.some((step) => chosen.has(step.id) && (step.events?.some((event) => event.exact) || step.task?.exact))
 
 /** Where a yes would put this card's items, named on the card before the tap. */
 export function destinations(card: TypedCard, chosen: Set<string>, where: { calendars: CalendarSource[]; lists: TaskList[] }): string[] {

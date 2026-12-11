@@ -3177,10 +3177,12 @@ export class Home extends DurableObject<Env> {
         const card = message.type === "calendar.create" && message.dedupe === true;
         const key = card && typeof message.key === "string" ? message.key.slice(0, 200) : undefined;
         const prior = key ? this.undos.receipt(key) : undefined;
+        if (prior === "pending") throw new Refusal("Remy is still waiting to hear whether this was added. Check your calendar before adding it again.");
         if (prior) return send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)), made: prior });
+        if (key) this.undos.claim(key);
         const { apps, run, google } = await this.cloudReads(home);
         const item = message.type === "calendar.create"
-          ? await this.calendar.create(apps, run, message.event, timeZone, card, google) : await this.calendar.update(apps, run, message.event, timeZone, google);
+          ? await this.calendar.create(apps, run, message.event, timeZone, card, google, card) : await this.calendar.update(apps, run, message.event, timeZone, google);
         const action = this.undos.peek(item.id);
         const row = card && action?.tool === REMY_DELETE_EVENT ? this.calendar.ownRow(String(action.arguments.id)) : undefined;
         const undo = Boolean(action) && !item.existing && (!card || row !== undefined);
@@ -3219,7 +3221,9 @@ export class Home extends DurableObject<Env> {
         const card = message.type === "tasks.create" && message.dedupe === true;
         const key = card && typeof message.key === "string" ? message.key.slice(0, 200) : undefined;
         const prior = key ? this.undos.receipt(key) : undefined;
+        if (prior === "pending") throw new Refusal("Remy is still waiting to hear whether this was added. Check your list before adding it again.");
         if (prior) return send({ type: "tasks", id: message.id, ...(await this.tasksNow(home, timeZone)), made: prior });
+        if (key) this.undos.claim(key);
         const { apps, run } = await this.cloud(home);
         const item = message.type === "tasks.complete" ? await this.tasks.complete(apps, run, message.task, message.done !== false, timeZone)
           : message.type === "tasks.create" ? await this.tasks.create(apps, run, message.task, timeZone, card) : await this.tasks.update(apps, run, message.task, timeZone);
