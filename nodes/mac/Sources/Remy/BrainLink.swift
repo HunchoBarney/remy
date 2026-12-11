@@ -49,6 +49,8 @@ final class BrainLink {
     /// The brain ended a run without a reply: a newer request replaced it.
     var onRunEnded: ((_ id: String) -> Void)?
     var onConnected: ((Bool) -> Void)?
+    /// When the reconnect loop will next try Remy's servers, each time it waits.
+    var onRetry: ((Date) -> Void)?
     /// Brain messages for the Home window: anything the Mac doesn't handle itself.
     var onHome: ((JSONValue) -> Void)?
     /// The extra features this brain turns on for this Mac, such as "eyes".
@@ -565,6 +567,7 @@ final class BrainLink {
             }
             guard isCurrent(generation) else { return }
             disconnect(message: Self.disconnectedMessage, reconnecting: true)
+            onRetry?(Date().addingTimeInterval(backoff))
             guard await retry.wait(.seconds(backoff)) else { return }
             backoff = min(backoff * 2, 30)
         }

@@ -28,6 +28,15 @@ function conv(turns: RawTurn[]): Turn[] {
 
 const MIN = 60_000
 const HOUR = 60 * MIN
+/** Fixture drive times by place, in minutes, standing in for the Mac's Apple Maps ETA. */
+const drives: Record<string, number> = { "450 Sutter St": 22, "Souvla": 12, "Mission Cliffs": 20, "Nopa": 18, "Zazie": 15, "CVS": 9, "Room 4B": 25 }
+
+/** 9:08 this morning, or yesterday's when the preview clock is earlier. */
+function stoppedAt(now: number) {
+  const at = new Date(now)
+  at.setHours(9, 8, 0, 0)
+  return at.getTime() <= now ? at.getTime() : at.getTime() - 86_400_000
+}
 
 function seed(now: number) {
   const today = new Date(now)
@@ -179,6 +188,7 @@ function seed(now: number) {
   }
   events.push(
     { id: "design-review", calendar: "google:karan@hey.com", title: "Remy design review", start: now + 40 * MIN, end: now + 85 * MIN, link: "https://zoom.us/j/8812", place: "Zoom" },
+    { id: "mac:dentist", calendar: "mac:home", title: "Dentist", start: at(8, 45), end: at(9, 30), place: "Bright Smile Dental, 450 Sutter St" },
     { id: "mac:dinner", calendar: "mac:home", title: "Dinner with Maya", start: at(19, 0), end: at(21, 0), place: "Nopa, Divisadero", leave_by: at(18, 37), travel: "18 min drive, light traffic" },
     { id: "passport", calendar: "remy", title: "Passport photos", start: at(11, 0, 4), end: at(11, 30, 4), place: "CVS, Divisadero", notes: "Added by Remy when you said “remind me to get passport photos on Saturday”." },
     { id: "taxes", calendar: "remy", title: "Send tax docs to Lena", start: at(0, 0, 9), end: at(0, 0, 10), all_day: true },
@@ -220,7 +230,7 @@ function seed(now: number) {
     { slug: "googlecalendar", name: "Google Calendar", logo: logo("googlecalendar"), account: "karan@hey.com", status: "connected" },
     { slug: "github", name: "GitHub", logo: logo("github"), account: "karanvir", status: "connected" },
     { slug: "linear", name: "Linear", logo: logo("linear"), account: "Northwind", status: "connected" },
-    { slug: "notion", name: "Notion", logo: logo("notion"), status: "needs_auth", error: "Sign-in expired" },
+    { slug: "notion", name: "Notion", logo: logo("notion"), status: "needs_auth", error: "Sign-in expired", stopped_at: stoppedAt(now) },
   ]
 
   const feed: FeedItem[] = [
@@ -411,7 +421,7 @@ function seed(now: number) {
   const kept = suggestions.filter((s) => !drop.has(s.id)).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
   suggestions.splice(0, suggestions.length, ...kept)
   for (const e of events) {
-    if (e.id === "design-review") e.prep = [{ kind: "thread", app: "slack", title: "Onboarding v3 notes", at: now - 52 * MIN, meta: "#remy-launch · Priya" }, { kind: "thread", app: "figma", title: "Home rev 6", at: now - 2 * HOUR, meta: "Figma · edited 2 h ago", url: "https://figma.com" }]
+    if (e.id === "design-review") e.prep = [{ kind: "thread", app: "gmail", title: "Re: Home rev 6 feedback", at: now - 3 * HOUR, meta: "Priya Raman", url: "https://mail.google.com" }, { kind: "thread", app: "slack", title: "Onboarding v3 notes", at: now - 52 * MIN, meta: "#remy-launch · Priya" }, { kind: "thread", app: "figma", title: "Home rev 6", at: now - 2 * HOUR, meta: "Figma · edited 2 h ago", url: "https://figma.com" }]
     if (e.id === "dinner") e.prep = [{ kind: "thread", app: "opentable", title: "Nopa, table for 2", at: now - DAY, meta: "Confirmation #4471" }]
     if (e.id === "boardprep") e.prep = deck.files!.map((f) => ({ kind: "thread" as const, app: f.app, title: f.name, at: f.modified ?? now, meta: "24 slides" }))
   }
@@ -520,6 +530,29 @@ export class MockBrain implements Bridge {
     this.emit({ type: "devices", devices: this.devices }, 0)
     this.manyRuns()
   }
+  /** Gmail's connection expires: it signs out, its items leave Needs you, and Home shows the one card at the top. */
+  signOut(slug = "gmail") {
+    this.data.apps = this.data.apps.map((a) => (a.slug === slug ? { ...a, status: "needs_auth", error: "Sign-in expired", stopped_at: clock(), account: undefined, lost: [{ account: a.account, stopped_at: clock() }] } : a))
+    this.data.feed = this.data.feed.filter((f) => f.app !== slug)
+    this.emit({ type: "apps", apps: this.data.apps }, 0)
+    this.emit({ type: "feed", items: this.feedItems() }, 0)
+  }
+
+  /** Nothing is waiting on him: Home says which apps it checked instead of sitting empty. */
+  quietDay() {
+    for (const confirm of this.data.confirms) this.emit({ type: "confirm.cleared", id: confirm.id, outcome: "no" }, 0)
+    this.data.feed = []
+    this.data.confirms = []
+    this.emit({ type: "feed", items: [] }, 0)
+  }
+
+  /** The Mac's reconnect loop while Remy's servers are out of reach: 10 s, then 20 s, then every 30 s. */
+  private retryLoop(delay = 10_000) {
+    if (this.mode !== "offline") return
+    this.emit({ type: "connection", state: "connecting", retry_at: Date.now() + delay }, 0)
+    this.later(() => this.retryLoop(Math.min(delay * 2, 30_000)), delay)
+  }
+
   /** The brain's devices push when a device connects or drops: flips the PC. */
   togglePC() {
     this.devices = this.devices.map((x) => (x.id !== "pc" ? x : x.online ? { ...x, online: false, seen_at: clock() } : { ...x, online: true, seen_at: undefined }))
@@ -602,14 +635,14 @@ export class MockBrain implements Bridge {
     }
     const writes = ["device.control", "reminder.complete", "feed.act", "apps.connect", "apps.disconnect", "history.delete", "request", "memory.update", "memory.forget", "memory.learning", "confirm.answer", "stop", "undo", "permission.request", "suggestion.act", "voice.start", "feed.send", "place.set", "quick.pin", "quick.remove", "pause", "suggestions.settings", "calendar.create", "calendar.update", "calendar.delete", "feed.unmute", "tasks.create", "tasks.update", "tasks.complete", "tv.settings", "tv.forget", "feedback.send", "settings.set", "update.check", "logs.export", "account.sign_out", "remy.remove"]
     if (writes.includes(message.type) && (this.failWrites || this.mode === "offline")) {
-      const text = this.mode === "offline" ? "Remy is offline. It'll retry when your Mac reconnects." : "Remy couldn't reach your Mac. Try again in a moment."
+      const text = this.mode === "offline" ? "Can't reach Remy's servers. It retries on its own; try again once it's back." : "Couldn't do that: Remy's servers didn't answer in time. Try again in a minute."
       return this.emit({ type: "error", id: message.id, error: text }, 420)
     }
     const d = this.data
     switch (message.type) {
       case "hello":
         if (this.mode === "offline") {
-          this.emit({ type: "connection", state: "connecting" }, 300)
+          this.later(() => this.retryLoop(), 300)
           this.emit({ type: "settings", settings: d.settings }, 0)
           this.emit({ type: "agenda", items: d.agenda }, 0)
           this.emit({ type: "activity", items: d.activity }, 0)
@@ -1080,6 +1113,12 @@ export class MockBrain implements Bridge {
       case "request":
         if (message.receipt && message.via === "typed") this.emit({ type: "ok", id: message.id }, 100)
         return this.answer(message.id, message.text, "typed")
+      case "travel.get": {
+        const minutes = Object.entries(drives).find(([name]) => message.place.includes(name))?.[1]
+        if (this.mode === "offline") return this.emit({ type: "travel", id: message.id, event: message.event, unavailable: "location" }, 300)
+        if (minutes === undefined) return this.emit({ type: "travel", id: message.id, event: message.event, unavailable: "place" }, 300)
+        return this.emit({ type: "travel", id: message.id, event: message.event, minutes, mode: "drive", leave_by: Math.floor((message.start - minutes * MIN) / (5 * MIN)) * 5 * MIN }, 300)
+      }
       case "open":
       case "window.close":
         return

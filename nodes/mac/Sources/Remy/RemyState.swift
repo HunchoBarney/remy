@@ -14,7 +14,7 @@ extension BuddyState {
         case .acting: "Working"
         case .confirm: "Waiting for your approval"
         case .done: "Done"
-        case .error: "Something went wrong"
+        case let .error(why): why ?? "Last request failed. Details in Home"
         }
     }
 }
