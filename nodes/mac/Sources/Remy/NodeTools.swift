@@ -162,9 +162,14 @@ final class NodeTools {
 
     private func targetsMessages(_ tool: String, _ args: [String: JSONValue]) -> Bool {
         if tool == "type_focused", NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.MobileSMS" { return true }
+        func isMessages(_ pid: Int32) -> Bool { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.MobileSMS" }
         let steps = tool == "run_steps" ? (args["steps"]?.array ?? []).map { Self.batchStep($0)?.1 ?? [:] } : []
-        if Self.actingIn(args, steps: steps, apps: apps(of:), working: workingPID)
-            .contains(where: { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier == "com.apple.MobileSMS" }) { return true }
+        if Self.actingIn(args, steps: steps, apps: apps(of:), working: workingPID).contains(where: isMessages) { return true }
+        let specs = Self.windowSpecs(args)
+        if specs.flatMap(apps(of:)).contains(where: isMessages) { return true }
+        if Self.namesWindowByTitleOnly(specs), !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").isEmpty {
+            return true
+        }
         guard let app = targetApp(tool, args) else { return false }
         return app == "Messages" || NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").contains { $0.localizedName == app }
     }
@@ -179,6 +184,20 @@ final class NodeTools {
             let own = apps(step)
             return own.isEmpty ? fallback : own
         }
+    }
+
+    /// Every window spec a call names: its own and each batch step's, the step's args, `window`, and `wait_for` and
+    /// `expect` checks with their `window`. cua-driver carries any of them forward as the window a later step acts in.
+    static func windowSpecs(_ args: [String: JSONValue]) -> [[String: JSONValue]] {
+        let steps = (args["steps"]?.array ?? []).compactMap(\.object)
+        let calls = [args] + steps + steps.compactMap { batchStep(.object($0))?.1 }
+        let specs = calls + calls.flatMap(checks)
+        return specs + specs.compactMap { $0["window"]?.object }
+    }
+
+    /// A window named only by its title, which cua-driver may find in any app, Messages included.
+    static func namesWindowByTitleOnly(_ specs: [[String: JSONValue]]) -> Bool {
+        specs.contains { $0["title"] != nil && $0["pid"] == nil && $0["app"] == nil && $0["window_id"] == nil }
     }
 
     private static let clipboardTools: Set<String> = ["type_focused", "type_text", "clipboard_read", "clipboard_write",

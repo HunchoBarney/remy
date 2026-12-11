@@ -278,14 +278,17 @@ final class Voice {
         session == nil ? nil : MessagesVoiceLane.SpeechMark(conversation: conversation, said: ownWords.count)
     }
 
-    /// What Live said after `mark` that began before request `run` did, when both are in this conversation and none of
-    /// it was still playing when the request began; nil otherwise, or when it can't tell when the request began.
-    func said(since mark: MessagesVoiceLane.SpeechMark, before run: String) -> String? {
+    /// What Live said after `mark` that began before request `run` did, and how long after its end the request began,
+    /// when both are in this conversation and none of it was still going when the request began; nil otherwise.
+    func said(since mark: MessagesVoiceLane.SpeechMark, before run: String) -> MessagesVoiceLane.Said? {
         guard session != nil, mark.conversation == conversation, mark.said <= ownWords.count, let start = began[run] else { return nil }
         let before = ownWords[mark.said...].filter { $0.startMs < start }
-        guard before.allSatisfy({ $0.endMs <= start }) else { return nil }
-        return before.map(\.text).joined()
+        guard let end = before.map(\.endMs).max(), end <= start else { return nil }
+        return MessagesVoiceLane.Said(text: before.map(\.text).joined(), quiet: .milliseconds(start - end))
     }
+
+    /// Whether Live's voice is playing on this Mac now.
+    func playout() async -> LivePlayout { await session?.playout() ?? .silent }
 
     func cancelRequest(_ id: String) {
         cancelTurnTiming(id)

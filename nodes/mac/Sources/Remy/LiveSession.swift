@@ -2,6 +2,13 @@ import Foundation
 import os
 
 /// The wire under a Live session: WebRTC in the app, a fake in tests.
+/// Whether Live's voice is playing on this Mac, and how far behind the stream it plays when WebRTC reports it (KAR-479).
+struct LivePlayout: Equatable, Sendable {
+    let rendering: Bool
+    let delay: Duration?
+    static let silent = LivePlayout(rendering: false, delay: nil)
+}
+
 protocol LiveTransport: AnyObject, Sendable {
     /// Builds the connection (the microphone track and the "oai-events"
     /// channel) and returns its SDP offer with ICE candidates gathered.
@@ -11,6 +18,12 @@ protocol LiveTransport: AnyObject, Sendable {
     /// Data-channel messages, then one .closed when the connection ends.
     var incoming: AsyncStream<LiveTransportEvent> { get }
     func close()
+    /// Whether Live's voice is playing here now. A transport that can't tell isn't.
+    func playout() async -> LivePlayout
+}
+
+extension LiveTransport {
+    func playout() async -> LivePlayout { .silent }
 }
 
 enum LiveTransportEvent: Sendable, Equatable {
@@ -136,6 +149,8 @@ final class LiveSession: LiveSessionSending {
     }
 
     /// Adds text to the conversation. Dropped once the session isn't running.
+    func playout() async -> LivePlayout { await transport.playout() }
+
     func send(_ append: LiveAppend) {
         guard phase == .standby || phase == .active else { return }
         do { try transport.send(append.json()) } catch {

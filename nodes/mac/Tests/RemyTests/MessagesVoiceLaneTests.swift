@@ -9,14 +9,19 @@ final class LiveSpeech {
     var lines: [String] = []
     /// What the next request is said to have begun after; nil when it began while Remy was speaking or can't be placed.
     var heard: ((MessagesVoiceLane.SpeechMark) -> String?)?
+    /// How long after Remy's last word the next request began.
+    var quiet: Duration = .milliseconds(500)
+    var playout = LivePlayout(rendering: true, delay: nil)
 
     func wire(_ lane: MessagesVoiceLane) {
         lane.speechMark = { [unowned self] in MessagesVoiceLane.SpeechMark(conversation: self.conversation, said: self.lines.count) }
         lane.saidBefore = { [unowned self] mark, _ in
-            if let heard = self.heard { return heard(mark) }
-            guard mark.conversation == self.conversation else { return nil }
-            return self.lines.dropFirst(mark.said).joined(separator: " ")
+            let text: String?
+            if let heard = self.heard { text = heard(mark) }
+            else { text = mark.conversation == self.conversation ? self.lines.dropFirst(mark.said).joined(separator: " ") : nil }
+            return text.map { MessagesVoiceLane.Said(text: $0, quiet: self.quiet) }
         }
+        lane.playout = { [unowned self] in self.playout }
     }
 }
 
@@ -120,9 +125,13 @@ struct MessagesVoiceLaneTests {
         _ = await say(unasked, "Text Harbor saying hi", run: "ask")
         #expect(await say(unasked, "Yes", run: "yes") == "I didn’t send it. Ask me again when you’re ready.", "no conversation to ask in")
         #expect(sent == 0)
-        #expect(MessagesVoiceLane.heard("Send “Blue lantern, wait for the second bell.” to Harbor in Messages?",
-                                        in: "Sure. Send “blue lantern wait for the second bell” to Harbor in Messages?"))
-        #expect(!MessagesVoiceLane.heard("Send “hi” to Harbor in Messages?", in: "Send “high” to Harbor in Messages?"))
+        let body = "Blue lantern, wait for the second bell."
+        #expect(MessagesVoiceLane.heard(body: body, name: "Harbor", in: "Sure. Send “blue lantern wait for the second bell” to Harbor in Messages?"))
+        #expect(MessagesVoiceLane.heard(body: body, name: "Harbor", in: "Should I text Harbor: “Blue lantern, wait for the second bell”?"),
+                "Live's own words around the body and name")
+        #expect(!MessagesVoiceLane.heard(body: "hi", name: "Harbor", in: "Send “high” to Harbor in Messages?"), "whole words only")
+        #expect(!MessagesVoiceLane.heard(body: body, name: "Harbor", in: "Blue lantern, wait for the second bell. Okay. Should that go to someone? Maybe Harbor"),
+                "the name has to be said with the body")
     }
 
     /// JARA-116: Stop, or a newer request, after the writer starts but before osascript launches sends nothing.
@@ -141,6 +150,37 @@ struct MessagesVoiceLaneTests {
             _ = await say(lane, "Text Harbor saying hi", run: "ask")
             #expect(await say(lane, "Yes", run: "yes") == MessagesOutcome.notSent.spoken)
         }
+        #expect(sent == 0)
+    }
+
+    /// JARA-1's ruling on JARA-116: a yes has to start at least 300 ms after the question's last word, or after the
+    /// receiver's playout delay when WebRTC reports a longer one.
+    @Test func aYesTooSoonAfterTheQuestionPlayedSendsNothing() async throws {
+        let fixture = try MessagesFixture()
+        var sent: [String] = []
+        for (quiet, delay, sends) in [(250, nil, false), (299, nil, false), (300, nil, true), (500, 600, false), (650, 600, true)] as [(Int, Int?, Bool)] {
+            let lane = self.lane(fixture, consent: LocalConsent()) { body in
+                sent.append(body)
+                try? fixture.insert(text: "'hi \(quiet)'")
+            }
+            live.quiet = .milliseconds(quiet)
+            live.playout = LivePlayout(rendering: true, delay: delay.map { .milliseconds($0) })
+            _ = await say(lane, "Text Harbor saying hi \(quiet)", run: "ask")
+            let said = await say(lane, "Yes", run: "yes")
+            #expect(said == (sends ? "Sent." : "I didn’t send it. Ask me again when you’re ready."), "quiet \(quiet) ms, delay \(String(describing: delay))")
+        }
+        #expect(sent == ["hi 300", "hi 650"])
+    }
+
+    /// JARA-1's ruling: when Live's voice isn't playing on this Mac, no yes counts.
+    @Test func aYesWhileRemysVoiceIsntPlayingSendsNothing() async throws {
+        let fixture = try MessagesFixture()
+        var sent = 0
+        let lane = self.lane(fixture, consent: LocalConsent()) { _ in sent += 1 }
+        live.playout = .silent
+        _ = await say(lane, "Text Harbor saying hi", run: "ask")
+        #expect(await say(lane, "Yes", run: "yes") == MessagesVoiceLane.unheard)
+        #expect(await say(lane, "Yes", run: "again") == .none)
         #expect(sent == 0)
     }
 
@@ -262,6 +302,13 @@ struct MessagesVoiceLaneTests {
         #expect(NodeTools.actingIn(["pid": .number(1)], steps: [["pid": .number(2)], [:]], apps: apps, working: 9) == [1, 2, 1])
         #expect(NodeTools.actingIn([:], steps: [[:], ["app": .string("Mess")]], apps: apps, working: 9) == [9, 9, 7, 8])
         #expect(NodeTools.actingIn([:], steps: [], apps: apps, working: nil).isEmpty)
+        let carried = NodeTools.windowSpecs(["steps": .array([
+            .object(["wait_for": .object(["window": .object(["app": .string("Messages")])]), "click": .object(["x": .number(1)])]),
+            .object(["type_text": .object(["text": .string("hi"), "window": .object(["title": .string("Harbor")])])]),
+        ])])
+        #expect(carried.contains { $0["app"]?.string == "Messages" }, "a wait_for window the driver carries to later steps")
+        #expect(NodeTools.namesWindowByTitleOnly(carried), "a window found by title alone could be in Messages")
+        #expect(!NodeTools.namesWindowByTitleOnly(NodeTools.windowSpecs(["window": .object(["app": .string("Safari"), "title": .string("x")])])))
     }
 
     @Test func thePlannerCantSendATextAnyOtherWay() async {

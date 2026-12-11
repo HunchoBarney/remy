@@ -210,6 +210,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         messages.speechMark = { [weak self] in self?.voice.speechMark }
         messages.saidBefore = { [weak self] mark, run in self?.voice.said(since: mark, before: run) }
+        messages.playout = { [weak self] in await self?.voice.playout() ?? .silent }
         home.listen = { [weak self] in
             guard let self, self.started else { return "Finish setting up Remy to talk." }
             if let reason = self.startVoice() { return reason }
@@ -795,6 +796,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         handsFreeTouches.request(id)
         switch eyes.reply(id: id, text: text) {
         case .next(let said)?:
+            messages.forget()
             home.requested(id: id, text: text)
             if sentToBrain.remove(id) != nil { brain.stopRun(id) }
             guard local.insert(id).inserted else { return }

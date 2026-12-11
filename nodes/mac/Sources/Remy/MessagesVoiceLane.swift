@@ -35,6 +35,15 @@ final class MessagesVoiceLane {
         let said: Int
     }
 
+    /// What Live said before a request began, and how long after Live's last word the request began.
+    struct Said: Equatable {
+        let text: String
+        let quiet: Duration
+    }
+
+    /// The least a yes has to start after the question's last word, so the question has played here first (JARA-1).
+    static let playoutMargin: Duration = .milliseconds(300)
+
     nonisolated static let plannerRefusal = "To send a text, say “Text”, the person’s name, “saying”, then the message. I’ll read it back and wait for your yes."
 
     private let consent: LocalConsent
@@ -47,7 +56,9 @@ final class MessagesVoiceLane {
     var speechMark: () -> SpeechMark? = { nil }
     /// What Remy said after `mark` and before request `run` began, when both are in that conversation and Remy wasn't
     /// speaking when the request began; nil otherwise.
-    var saidBefore: (SpeechMark, String) -> String? = { _, _ in nil }
+    var saidBefore: (SpeechMark, String) -> Said? = { _, _ in nil }
+    /// Whether Live's voice is playing on this Mac, and its playout delay when known.
+    var playout: () async -> LivePlayout = { .silent }
     private var draft: Draft?
     private var generation = 0
     private var sends: [MessagesSendGrant] = []
@@ -81,7 +92,7 @@ final class MessagesVoiceLane {
         draft = nil
         forget()
         consent.heard(text, run: run, spoken: true, quiet: quiet)
-        guard let token = waiting.token, let mark = waiting.mark, let said = saidBefore(mark, run), Self.heard(waiting, in: said),
+        guard let token = waiting.token, let mark = waiting.mark, let said = saidBefore(mark, run), Self.heard(waiting, in: said.text),
               consent.approves(token, question: waiting.question, step: waiting.step, run: run, tier: .spoken) else {
             consent.drop(waiting.token)
             return { "I didn’t send it. Ask me again when you’re ready." }
@@ -90,6 +101,9 @@ final class MessagesVoiceLane {
         sends.append(grant)
         return {
             defer { self.sends.removeAll { $0 === grant } }
+            let playout = await self.playout()
+            guard playout.rendering else { return Self.unheard }
+            guard said.quiet >= max(Self.playoutMargin, playout.delay ?? .zero) else { return "I didn’t send it. Ask me again when you’re ready." }
             return await self.deliver(waiting, grant: grant)
         }
     }
@@ -118,20 +132,36 @@ final class MessagesVoiceLane {
         for grant in sends { grant.stop() }
     }
 
-    /// Whether what Remy said holds this one question, word for word: its exact text and who it's for, together.
-    static func heard(_ question: String, in said: String) -> Bool {
-        let question = spokenForm(question)
-        return !question.isEmpty && spokenForm(said).contains(question)
+    static let unheard = "I didn’t send it, because my voice isn’t playing on this Mac. Ask me again when you can hear me."
+
+    /// Whether what Remy said holds this one question: what the text says and who it's for, together. Live says it in its
+    /// own words, so the words around them may differ: the body, word for word, with the name, word for word, at most
+    /// three words before or after it.
+    static func heard(body: String, name: String, in said: String) -> Bool {
+        let body = words(body), name = words(name), said = words(said)
+        guard !body.isEmpty, !name.isEmpty, said.count >= body.count else { return false }
+        return (0...(said.count - body.count)).contains { at in
+            guard Array(said[at..<(at + body.count)]) == body else { return false }
+            let before = Array(said[max(0, at - nearby - name.count)..<at])
+            let after = Array(said[(at + body.count)..<min(said.count, at + body.count + nearby + name.count)])
+            return contains(before, name) || contains(after, name)
+        }
     }
+
+    /// How many words may sit between the body and the name: “to”, “in Messages to”, “for”.
+    private static let nearby = 3
 
     private static func heard(_ waiting: Draft, in said: String) -> Bool {
-        heard(waiting.question, in: said)
+        heard(body: waiting.body, name: waiting.chat.name, in: said)
     }
 
-    /// Letters and digits only, lowercased, one space between words, padded so a match is whole words.
-    private static func spokenForm(_ text: String) -> String {
-        let words = text.lowercased().split { !$0.isLetter && !$0.isNumber }
-        return words.isEmpty ? "" : " " + words.joined(separator: " ") + " "
+    private static func contains(_ words: [String], _ run: [String]) -> Bool {
+        words.count >= run.count && (0...(words.count - run.count)).contains { Array(words[$0..<($0 + run.count)]) == run }
+    }
+
+    /// Letters and digits only, lowercased, in order.
+    private static func words(_ text: String) -> [String] {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
     }
 
     private func prepare(_ request: MessagesRequest, run: String, generation mine: Int) async -> String? {

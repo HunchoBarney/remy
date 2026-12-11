@@ -55,7 +55,8 @@ final class MessagesSendGrant: @unchecked Sendable {
     /// Whether the writer claimed it, so a text may have gone out.
     var dispatched: Bool { locked { sent } }
 
-    /// Claims the one send: false once it's revoked or already claimed.
+    /// Claims the one send: false once it's revoked or already claimed. The claim is the committed-send boundary. The
+    /// writer makes it just before osascript starts, and after it Stop can only end the readback as unconfirmed.
     func dispatch() -> Bool {
         locked {
             guard !stopped, !superseded, !sent else { return false }
