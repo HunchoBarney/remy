@@ -44,7 +44,10 @@ export function sameTask(tasks: Task[], title: string, due?: number, ref?: strin
     && (!ref || Boolean(task.notes?.includes(ref))))
 }
 
-/** A short opaque mark for one item of one card, written in its notes so writers can tell this card's item from another's with the same generic title. */
+/**
+ * A short opaque mark for one item, written in its notes so writers can tell this card's item from another's with the same generic title.
+ * Made from the step, not the suggestion: a trip card regrouped under a newer email keeps its steps, so its items stay found.
+ */
 export function cardRef(key: string): string {
   let hash = 0x811c9dc5
   for (const char of key) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0
@@ -92,7 +95,7 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
       for (const [n, event] of (step.events ?? []).entries()) {
         if (gone(done)) break
         const sent = detail(event)
-        const notes = withRef(sent.notes, generic(event) ? cardRef(suggestion + ":" + step.id + ":" + n) : undefined)
+        const notes = withRef(sent.notes, generic(event) ? cardRef(step.id + ":" + n) : undefined)
         const response = await write({ type: "calendar.create", event: { ...sent, ...(notes ? { notes } : {}), calendar: calendar.id } }, step.id + ":" + n)
         const made = madeFrom(response)
         if (!made) { done.error = response?.type === "error" ? response.error : response ? "Calendar didn't confirm it." : unsure; break }
@@ -103,7 +106,7 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
     }
     const task = step.task
     if (!task) continue
-    const ref = generic(task) ? cardRef(suggestion + ":" + step.id) : undefined
+    const ref = generic(task) ? cardRef(step.id) : undefined
     const there = sameTask(where.tasks, detail(task).title, task.due, ref)
     if (there) { done.made.push({ part: there.id.startsWith("mac:") ? "mac" : "brain", kind: "task", id: there.id, title: task.title, existing: true, verified: true, undo: false }); continue }
     if (!list) { done.error = "No reminders list Remy can add to."; continue }

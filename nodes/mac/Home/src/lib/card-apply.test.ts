@@ -168,4 +168,17 @@ describe("what a yes writes into a calendar or list that may be shared", () => {
     expect(sameTask(tasks, "Pay a bill", 5, other)).toBeUndefined()
     expect(sameTask(tasks, "Pay a bill", 5, one)?.id).toBe("mac:t1")
   })
+
+  it("marks an item by its step, not the suggestion, so a trip card regrouped under a new email still finds what it added", async () => {
+    const refs = async (suggestion: string, steps = shared.steps) => {
+      const client = fake(ok)
+      await applyCard(client as never, suggestion, { ...shared, steps }, new Set(steps.map((s) => s.id)), where, 1000)
+      return client.sent.map((m) => /Remy ref [0-9a-f]{6}/.exec((m.event ?? m.task).notes)?.[0])
+    }
+    const first = await refs("gmail.next:hotel-mail")
+    expect(first.every(Boolean)).toBe(true)
+    expect(await refs("gmail.next:flight-mail")).toEqual(first)
+    const otherBill = shared.steps.map((s) => s.id === "bill" ? { ...s, id: "todo:gmail:other:5" } : s)
+    expect((await refs("gmail.next:hotel-mail", otherBill))[1]).not.toBe(first[1])
+  })
 })
