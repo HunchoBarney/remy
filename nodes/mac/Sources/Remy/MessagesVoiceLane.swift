@@ -1,9 +1,9 @@
 import Foundation
 
 /// Hands-free texting, start to finish on this Mac (KAR-479), and the only way Remy sends a text. “Text Sam saying …”
-/// finds Sam's existing one-on-one chat, checks Remy can read that chat back, and asks once with the exact words. One
-/// spoken yes, begun after Remy finished saying that question, words and name included, sends those words once to that
-/// chat. Remy says “Sent” only when Messages' history shows exactly one new outgoing row with exactly those words.
+/// finds Sam's existing one-on-one chat, checks Remy can read that chat back, and asks once with the exact words, said
+/// word for word by the Mac itself (KAR-449's question speaker). One spoken yes, begun after that question finished
+/// playing here with nothing said over it, sends those words once to that chat. Remy says “Sent” only when Messages' history shows exactly one new outgoing row with exactly those words.
 /// Otherwise it says it couldn't confirm, and never sends again on its own. Any other request drops the waiting text and
 /// any lookup still running, and keeps an approved text that hasn't gone out yet from going out. Stop does all that too,
 /// and ends a readback in progress as unconfirmed.
@@ -26,23 +26,18 @@ final class MessagesVoiceLane {
         let question: String
         let step: String
         var token: String?
-        var mark: SpeechMark?
+        var playout: QuestionPlayout?
     }
 
-    /// Where Remy's own speech had got to in one conversation: how many pieces of it Live had transcribed.
-    struct SpeechMark: Equatable {
-        let conversation: Int
-        let said: Int
+    /// What became of a line Remy is about to say.
+    enum Asking: Equatable {
+        /// Not the waiting text's question: say it as usual.
+        case other
+        /// The Mac is saying the question itself; Live only needs to know it was asked.
+        case asking
+        /// The Mac couldn't say it, so the text is dropped and Remy says this instead.
+        case unasked(String)
     }
-
-    /// What Live said before a request began, and how long after Live's last word the request began.
-    struct Said: Equatable {
-        let text: String
-        let quiet: Duration
-    }
-
-    /// The least a yes has to start after the question's last word, so the question has played here first (JARA-1).
-    static let playoutMargin: Duration = .milliseconds(300)
 
     nonisolated static let plannerRefusal = "To send a text, say “Text”, the person’s name, “saying”, then the message. I’ll read it back and wait for your yes."
 
@@ -54,13 +49,10 @@ final class MessagesVoiceLane {
     var delivery = MessagesDelivery()
     /// Times the readback window.
     var clock: ReadbackClock = .continuous
-    /// Where Remy's speech is now; nil when no conversation is open to say a question in.
-    var speechMark: () -> SpeechMark? = { nil }
-    /// What Remy said after `mark` and before request `run` began, when both are in that conversation and Remy wasn't
-    /// speaking when the request began; nil otherwise.
-    var saidBefore: (SpeechMark, String) -> Said? = { _, _ in nil }
-    /// Whether Live's voice is playing on this Mac, and its playout delay when known.
-    var playout: () async -> LivePlayout = { .silent }
+    /// Says a question out loud on this Mac, word for word, and reports when its playout finished; false when it can't.
+    var sayQuestion: (_ text: String, _ played: @escaping (QuestionPlayout) -> Void) -> Bool = { _, _ in false }
+    /// Whether request `run` answers `playout`: said only after the question finished playing, with nothing over it.
+    var answered: (_ run: String, _ playout: QuestionPlayout) -> Bool = { _, _ in false }
     private var draft: Draft?
     private var generation = 0
     private var sends: [MessagesSendGrant] = []
@@ -94,7 +86,7 @@ final class MessagesVoiceLane {
         draft = nil
         forget()
         consent.heard(text, run: run, spoken: true, quiet: quiet)
-        guard let token = waiting.token, let mark = waiting.mark, let said = saidBefore(mark, run), Self.heard(waiting, in: said.text),
+        guard let token = waiting.token, let playout = waiting.playout, answered(run, playout),
               consent.approves(token, question: waiting.question, step: waiting.step, run: run, tier: .spoken) else {
             consent.drop(waiting.token)
             return { "I didn’t send it. Ask me again when you’re ready." }
@@ -103,20 +95,26 @@ final class MessagesVoiceLane {
         sends.append(grant)
         return {
             defer { self.sends.removeAll { $0 === grant } }
-            let playout = await self.playout()
-            guard playout.rendering else { return Self.unheard }
-            guard said.quiet >= max(Self.playoutMargin, playout.delay ?? .zero) else { return "I didn’t send it. Ask me again when you’re ready." }
             return await self.deliver(waiting, grant: grant)
         }
     }
 
-    /// The line Remy is about to say for request `run`. When it's the waiting text's question, the question opens now,
-    /// marked where Remy's speech has got to, so only a yes begun after Remy said it can send.
-    func presenting(_ line: String, run: String) {
-        guard var waiting = draft, waiting.token == nil, line == waiting.question, let mark = speechMark() else { return }
-        waiting.mark = mark
-        waiting.token = consent.ask(waiting.question, step: waiting.step, by: run, tier: .spoken)
-        draft = waiting
+    /// The line Remy is about to say for request `run`. When it's the waiting text's question, the Mac says it, and the
+    /// question opens only once it has finished playing, so only a yes after that can send.
+    func ask(_ line: String, run: String) -> Asking {
+        guard let waiting = draft, waiting.token == nil, waiting.playout == nil, line == waiting.question else { return .other }
+        let mine = generation
+        let said = sayQuestion(line) { [weak self] playout in
+            guard let self, mine == self.generation, var asked = self.draft, asked.step == waiting.step, asked.playout == nil else { return }
+            asked.playout = playout
+            asked.token = self.consent.ask(asked.question, step: asked.step, by: run, tier: .spoken)
+            self.draft = asked
+        }
+        guard said else {
+            forget()
+            return .unasked("I can’t ask you out loud right now, so I didn’t send it. Ask me again in a moment.")
+        }
+        return .asking
     }
 
     /// Drops the text waiting for a yes and any lookup still running, and keeps an approved text that hasn't gone out
@@ -132,47 +130,6 @@ final class MessagesVoiceLane {
     func stop() {
         forget()
         for grant in sends { grant.stop() }
-    }
-
-    static let unheard = "I didn’t send it, because my voice isn’t playing on this Mac. Ask me again when you can hear me."
-
-    /// Whether Live's last words before the yes were this one question, word for word, as a sentence of its own: another
-    /// sentence, or a bare “Okay,” or “Sure,”, may come before it, but nothing after it and nothing else in its sentence
-    /// (“I won't send …” isn't it).
-    static func heard(_ question: String, in said: String) -> Bool {
-        let asked = words(question).map(\.word), spoken = words(said)
-        guard !asked.isEmpty, spoken.count >= asked.count, spoken.suffix(asked.count).map(\.word) == asked else { return false }
-        let quotes = CharacterSet(charactersIn: "\"“”'‘’")
-        var before = said[..<spoken[spoken.count - asked.count].range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines.union(quotes))
-        guard let last = before.last, !".!?:".contains(last) else { return true }
-        before = before.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ",;-–—…")))
-        let sentence = before.split(whereSeparator: { ".!?:".contains($0) }).last.map(String.init) ?? before
-        return leadIns.contains(words(sentence).map(\.word).joined(separator: " "))
-    }
-
-    /// What Live may say just ahead of the question, in its sentence.
-    private static let leadIns: Set<String> = ["okay", "ok", "sure", "alright", "all right", "got it"]
-
-    /// A text with no words, only emoji say, can't be told apart from no text in what Live said, so it's never approved.
-    private static func heard(_ waiting: Draft, in said: String) -> Bool {
-        !words(waiting.body).isEmpty && heard(waiting.question, in: said)
-    }
-
-    /// Its runs of letters and digits, lowercased, and where each is.
-    private static func words(_ text: String) -> [(word: String, range: Range<String.Index>)] {
-        var words: [(word: String, range: Range<String.Index>)] = []
-        var at = text.startIndex
-        while at < text.endIndex {
-            guard text[at].isLetter || text[at].isNumber else {
-                at = text.index(after: at)
-                continue
-            }
-            var end = at
-            while end < text.endIndex, text[end].isLetter || text[end].isNumber { end = text.index(after: end) }
-            words.append((text[at..<end].lowercased(), at..<end))
-            at = end
-        }
-        return words
     }
 
     private func prepare(_ request: MessagesRequest, run: String, generation mine: Int) async -> String? {

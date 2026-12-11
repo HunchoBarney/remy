@@ -2,26 +2,34 @@ import Foundation
 import Testing
 @testable import Remy
 
-/// What Live said, as the lane's speech hooks see it: by default each line Remy says is heard whole before the next request.
+/// The Mac's question speaker and microphone timing, as the lane's hooks see them: by default each question plays to the
+/// end at once and the next yes is said after it.
 @MainActor
 final class LiveSpeech {
-    var conversation = 1
-    var lines: [String] = []
-    /// What the next request is said to have begun after; nil when it began while Remy was speaking or can't be placed.
-    var heard: ((MessagesVoiceLane.SpeechMark) -> String?)?
-    /// How long after Remy's last word the next request began.
-    var quiet: Duration = .milliseconds(500)
-    var playout = LivePlayout(rendering: true, delay: nil)
+    var asked: [String] = []
+    /// Whether the Mac can say a question now.
+    var speaks = true
+    /// Whether a question keeps playing until a test calls `finish`.
+    var holds = false
+    /// Whether a yes was said only after the question finished playing, with nothing over it.
+    var answeredAfter = true
+    private var playing: [() -> Void] = []
 
     func wire(_ lane: MessagesVoiceLane) {
-        lane.speechMark = { [unowned self] in MessagesVoiceLane.SpeechMark(conversation: self.conversation, said: self.lines.count) }
-        lane.saidBefore = { [unowned self] mark, _ in
-            let text: String?
-            if let heard = self.heard { text = heard(mark) }
-            else { text = mark.conversation == self.conversation ? self.lines.dropFirst(mark.said).joined(separator: " ") : nil }
-            return text.map { MessagesVoiceLane.Said(text: $0, quiet: self.quiet) }
+        lane.sayQuestion = { [unowned self] text, played in
+            guard self.speaks else { return false }
+            self.asked.append(text)
+            let finish = { played(QuestionPlayout(session: UUID(), began: 1, at: 2)) }
+            if self.holds { self.playing.append(finish) } else { finish() }
+            return true
         }
-        lane.playout = { [unowned self] in self.playout }
+        lane.answered = { [unowned self] _, _ in self.answeredAfter }
+    }
+
+    func finish() {
+        let done = playing
+        playing = []
+        done.forEach { $0() }
     }
 }
 
@@ -47,11 +55,8 @@ struct MessagesVoiceLaneTests {
     /// One settled request, and what Remy says back, the way RemyApp's textOnMac says it.
     private func say(_ lane: MessagesVoiceLane, _ text: String, run: String) async -> String?? {
         guard let work = lane.take(text, run: run, quiet: true) else { return .none }
-        let line = await work()
-        if let line {
-            lane.presenting(line, run: run)
-            live.lines.append(line)
-        }
+        guard let line = await work() else { return .some(nil) }
+        if case .unasked(let instead) = lane.ask(line, run: run) { return .some(instead) }
         return .some(line)
     }
 
@@ -95,48 +100,43 @@ struct MessagesVoiceLaneTests {
         #expect(sent == 0)
     }
 
-    /// JARA-116: a yes whose words arrive after the question, but which began before Remy finished saying it, sends nothing.
-    @Test func aYesThatBeganBeforeTheQuestionWasSaidSendsNothing() async throws {
+    /// JARA-1's ruling, through KAR-449's seam: the Mac says the question word for word, and a yes counts only when it was
+    /// said after the question finished playing, with nothing said over it.
+    @Test func theMacSaysTheQuestionAndOnlyAYesAfterItCounts() async throws {
         let fixture = try MessagesFixture()
-        let consent = LocalConsent()
         var sent = 0
-        let lane = self.lane(fixture, consent: consent) { _ in sent += 1 }
-        _ = await say(lane, "Text Harbor saying hi", run: "ask")
-        live.heard = { _ in nil }
-        consent.speechBegan(run: "early", openAtStart: consent.openTokens)
-        #expect(await say(lane, "Yes", run: "early") == "I didn’t send it. Ask me again when you’re ready.")
+        let lane = self.lane(fixture, consent: LocalConsent()) { _ in sent += 1 }
+        live.answeredAfter = false
+        #expect(await say(lane, "Text Harbor saying Blue lantern, wait for the second bell.", run: "ask")
+            == "Send “Blue lantern, wait for the second bell.” to Harbor in Messages?")
+        #expect(live.asked == ["Send “Blue lantern, wait for the second bell.” to Harbor in Messages?"], "the Mac says the exact question")
+        #expect(await say(lane, "Yes", run: "over") == "I didn’t send it. Ask me again when you’re ready.", "said over it, or before it")
         #expect(await say(lane, "Yes", run: "late") == .none)
         #expect(sent == 0)
     }
 
-    /// Remy has to have said the words and who they're for. A paraphrase, a cut-off question or none at all sends nothing.
-    @Test func aYesToAQuestionRemyDidntSayWholeSendsNothing() async throws {
+    /// A yes before the question has finished playing has nothing open to answer.
+    @Test func aYesWhileTheQuestionIsStillPlayingSendsNothing() async throws {
         let fixture = try MessagesFixture()
         var sent = 0
-        for said in ["Want me to send that to Harbor?", "Send “Blue lantern” to", "", "Send “Blue lantern, wait” to Harbor in Messages?",
-                     "Blue lantern, wait for the second bell. Send it to Sam in Messages? Harbor"] {
-            let lane = self.lane(fixture, consent: LocalConsent()) { _ in sent += 1 }
-            _ = await say(lane, "Text Harbor saying Blue lantern, wait for the second bell.", run: "ask")
-            live.heard = { _ in said }
-            #expect(await say(lane, "Yes", run: "yes") == "I didn’t send it. Ask me again when you’re ready.", "\(said)")
-            live.heard = nil
-        }
-        let unasked = self.lane(fixture, consent: LocalConsent()) { _ in sent += 1 }
-        unasked.speechMark = { nil }
-        _ = await say(unasked, "Text Harbor saying hi", run: "ask")
-        #expect(await say(unasked, "Yes", run: "yes") == "I didn’t send it. Ask me again when you’re ready.", "no conversation to ask in")
+        let lane = self.lane(fixture, consent: LocalConsent()) { _ in sent += 1 }
+        live.holds = true
+        _ = await say(lane, "Text Harbor saying hi", run: "ask")
+        #expect(await say(lane, "Yes", run: "early") == "I didn’t send it. Ask me again when you’re ready.")
+        live.finish()
+        #expect(await say(lane, "Yes", run: "late") == .none, "the text went with the early yes")
         #expect(sent == 0)
-        let body = "Blue lantern, wait for the second bell."
-        let question = "Send “\(body)” to Harbor in Messages?"
-        #expect(MessagesVoiceLane.heard(question, in: question))
-        #expect(MessagesVoiceLane.heard(question, in: "Sure. Send “blue lantern wait for the second bell” to Harbor in Messages"))
-        #expect(MessagesVoiceLane.heard("Send “See you? Bye.” to Harbor in Messages?", in: "Okay. Send “See you? Bye.” to Harbor in Messages?"),
-                "a body with its own sentences")
-        #expect(!MessagesVoiceLane.heard(question, in: "Should I text Harbor: “Blue lantern, wait for the second bell”?"), "a paraphrase")
-        #expect(!MessagesVoiceLane.heard(question, in: "I won’t send “Blue lantern, wait for the second bell.” to Harbor in Messages."),
-                "inside another sentence")
-        #expect(!MessagesVoiceLane.heard(question, in: "\(question) Actually, never mind."), "not Live's last words")
-        #expect(!MessagesVoiceLane.heard("Send “hi” to Harbor in Messages?", in: "Send “high” to Harbor in Messages?"), "whole words only")
+    }
+
+    /// JARA-1's ruling: when the Mac can't play the question, nothing is asked and no yes can count.
+    @Test func aQuestionTheMacCantSayDropsTheText() async throws {
+        let fixture = try MessagesFixture()
+        var sent = 0
+        let lane = self.lane(fixture, consent: LocalConsent()) { _ in sent += 1 }
+        live.speaks = false
+        #expect(await say(lane, "Text Harbor saying hi", run: "ask") == "I can’t ask you out loud right now, so I didn’t send it. Ask me again in a moment.")
+        #expect(await say(lane, "Yes", run: "yes") == .none)
+        #expect(sent == 0)
     }
 
     /// JARA-116: Stop, or a newer request, after the writer starts but before osascript launches sends nothing.
@@ -156,37 +156,6 @@ struct MessagesVoiceLaneTests {
             _ = await say(lane, "Text Harbor saying hi", run: "ask")
             #expect(await say(lane, "Yes", run: "yes") == MessagesOutcome.notSent.spoken)
         }
-        #expect(sent == 0)
-    }
-
-    /// JARA-1's ruling on JARA-116: a yes has to start at least 300 ms after the question's last word, or after the
-    /// receiver's playout delay when WebRTC reports a longer one.
-    @Test func aYesTooSoonAfterTheQuestionPlayedSendsNothing() async throws {
-        let fixture = try MessagesFixture()
-        var sent: [String] = []
-        for (quiet, delay, sends) in [(250, nil, false), (299, nil, false), (300, nil, true), (500, 600, false), (650, 600, true)] as [(Int, Int?, Bool)] {
-            let lane = self.lane(fixture, consent: LocalConsent()) { body in
-                sent.append(body)
-                try? fixture.insert(text: "'hi \(quiet)'")
-            }
-            live.quiet = .milliseconds(quiet)
-            live.playout = LivePlayout(rendering: true, delay: delay.map { .milliseconds($0) })
-            _ = await say(lane, "Text Harbor saying hi \(quiet)", run: "ask")
-            let said = await say(lane, "Yes", run: "yes")
-            #expect(said == (sends ? "Sent." : "I didn’t send it. Ask me again when you’re ready."), "quiet \(quiet) ms, delay \(String(describing: delay))")
-        }
-        #expect(sent == ["hi 300", "hi 650"])
-    }
-
-    /// JARA-1's ruling: when Live's voice isn't playing on this Mac, no yes counts.
-    @Test func aYesWhileRemysVoiceIsntPlayingSendsNothing() async throws {
-        let fixture = try MessagesFixture()
-        var sent = 0
-        let lane = self.lane(fixture, consent: LocalConsent()) { _ in sent += 1 }
-        live.playout = .silent
-        _ = await say(lane, "Text Harbor saying hi", run: "ask")
-        #expect(await say(lane, "Yes", run: "yes") == MessagesVoiceLane.unheard)
-        #expect(await say(lane, "Yes", run: "again") == .none)
         #expect(sent == 0)
     }
 

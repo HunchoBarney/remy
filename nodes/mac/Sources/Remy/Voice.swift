@@ -85,6 +85,10 @@ final class Voice {
     private var heard: [LiveTranscriptDelta] = []
     /// The consent questions open when each fragment in `heard` arrived, by its start.
     private var openWhenHeard: [Int: Set<String>] = [:]
+    /// When each fragment in `heard` arrived, by its start, and the earliest arrival of each request's words, on the
+    /// systemUptime clock a question's playout is timed on (KAR-479).
+    private var arrivedWhenHeard: [Int: TimeInterval] = [:]
+    private var firstHeard: [String: TimeInterval] = [:]
     private var openAtDelegation: [String: Set<String>] = [:]
     /// KAR-449: the brain's clarification question, said by the Mac so its end is known on the microphone's clock.
     private var clarificationVoice = ClarificationVoice()
@@ -97,11 +101,6 @@ final class Voice {
     let supportsClarification = true
     private var spoke: [Int] = []
     private var speech: [Range<Int>] = []
-    /// Live's own words this conversation, in order, and when each request in it began, so a spoken yes can be checked
-    /// against the question it answers (KAR-479).
-    private var ownWords: [LiveTranscriptDelta] = []
-    private var began: [String: Int] = [:]
-    private var conversation = 0
     private var captureStart: TimeInterval?
     private var working: Set<String> = []
     /// Whether this wake's Live connection was already retried once after failing to start.
@@ -299,6 +298,13 @@ final class Voice {
         playout.session == questionSession && playout.answered(by: microphone.relay.timeline)
     }
 
+    /// Whether request `run` answers `playout`: none of its words reached Live until the question had finished
+    /// playing, and the microphone heard nothing while it played and speech after it (KAR-479).
+    func answered(_ run: String, after playout: QuestionPlayout) -> Bool {
+        guard let first = firstHeard[run], first > playout.at else { return false }
+        return heardOnlyAfter(playout)
+    }
+
     func presentClarification(_ prompt: ClarificationPrompt) {
         guard session != nil, sessionReady, !gated else {
             onClarificationRetired?(prompt.selection)
@@ -348,23 +354,6 @@ final class Voice {
         Self.log.notice("live_sleep")
         ended(closing: session)
     }
-
-    /// Where Live's own speech has got to in this conversation; nil when none is open to say anything in.
-    var speechMark: MessagesVoiceLane.SpeechMark? {
-        session == nil ? nil : MessagesVoiceLane.SpeechMark(conversation: conversation, said: ownWords.count)
-    }
-
-    /// What Live said after `mark` that began before request `run` did, and how long after its end the request began,
-    /// when both are in this conversation and none of it was still going when the request began; nil otherwise.
-    func said(since mark: MessagesVoiceLane.SpeechMark, before run: String) -> MessagesVoiceLane.Said? {
-        guard session != nil, mark.conversation == conversation, mark.said <= ownWords.count, let start = began[run] else { return nil }
-        let before = ownWords[mark.said...].filter { $0.startMs < start }
-        guard let end = before.map(\.endMs).max(), end <= start else { return nil }
-        return MessagesVoiceLane.Said(text: before.map(\.text).joined(), quiet: .milliseconds(start - end))
-    }
-
-    /// Whether Live's voice is playing on this Mac now.
-    func playout() async -> LivePlayout { await session?.playout() ?? .silent }
 
     func cancelRequest(_ id: String) {
         cancelTurnTiming(id)
@@ -466,12 +455,11 @@ final class Voice {
         retriedStart = false
         heard = []
         openWhenHeard = [:]
+        arrivedWhenHeard = [:]
+        firstHeard = [:]
         openAtDelegation = [:]
         spoke = []
         speech = []
-        ownWords = []
-        began = [:]
-        conversation += 1
         resetRequests()
         lastActivity = ProcessInfo.processInfo.systemUptime
         onState?(.listening)
@@ -626,6 +614,7 @@ final class Voice {
         case .inputTranscript(let delta):
             record(turns.heard(delta, at: now))
             openWhenHeard[delta.startMs] = LocalConsent.shared.openTokens
+            arrivedWhenHeard[delta.startMs] = now
             if !requests.consume(delta) {
                 heard.append(delta)
                 ambient = true
@@ -639,7 +628,6 @@ final class Voice {
         case .outputTranscript(let delta):
             turns.spoke(delta, at: now)
             spoke.append(delta.endMs)
-            ownWords.append(delta)
             speech.append(delta.startMs..<max(delta.endMs, delta.startMs + 1))
             lastActivity = now
             if let wokeAt {
@@ -666,6 +654,7 @@ final class Voice {
             let start = Addressed.request(mine, offsetMs: delegation.offsetMs, liveSpoke: spoke).startMs
             LocalConsent.shared.speechBegan(run: delegation.id, openAtStart: start.flatMap { openWhenHeard[$0] } ?? [])
             openAtDelegation[delegation.id] = LocalConsent.shared.openTokens
+            firstHeard[delegation.id] = mine.compactMap { arrivedWhenHeard[$0.startMs] }.min() ?? now
             let relayed = microphone.relay.stats
             record(turns.delegated(delegation, at: now, speechEnded: relayed.spoken > 0 ? now - relayed.quiet : nil))
             onState?(.thinking)
@@ -694,8 +683,8 @@ final class Voice {
         let quiet = Duration.milliseconds(Int(microphone.relay.stats.quiet * 1000))
         let next = requests.dispatch(id, at: .now, quiet: quiet) { request, text, aside in
             LocalConsent.shared.speechBegan(run: request.id, openAtStart: request.openAtStart(openWhenHeard, delegated: openAtDelegation.removeValue(forKey: request.id) ?? []))
-            began[request.id] = Addressed.request(request.fragments, offsetMs: request.offsetMs, liveSpoke: request.spokenThrough).startMs
             openWhenHeard = openWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
+            arrivedWhenHeard = arrivedWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
             let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.heard, speech)
             working.insert(request.id)
             guard !text.isEmpty else {
@@ -772,12 +761,11 @@ final class Voice {
         resetRequests()
         heard = []
         openWhenHeard = [:]
+        arrivedWhenHeard = [:]
+        firstHeard = [:]
         openAtDelegation = [:]
         spoke = []
         speech = []
-        ownWords = []
-        began = [:]
-        conversation += 1
         captureStart = nil
         working.removeAll()
         wokeAt = nil
@@ -980,7 +968,7 @@ final class Voice {
         - The person is complaining or chatting; respond kindly, and delegate only if they ask for something to be done.
 
         When you delegate, say at most two or three words first, like "On it." Then wait. Never say something is done before the backend's result arrives, and never guess the result.
-        When the backend's result arrives, say it in your own words, briefly. Keep any "according to" it gives, naming the same site: that's where a fact came from. Never add a source it didn't give. If it asks a question, ask it. If it asks whether to send a text (it starts with Send and the message in quotes), ask exactly its words, word for word, with nothing before or after them.
+        When the backend's result arrives, say it in your own words, briefly. Keep any "according to" it gives, naming the same site: that's where a fact came from. Never add a source it didn't give. If it asks a question, ask it.
 
         Interruption policy: stop speaking as soon as the person talks.
         """

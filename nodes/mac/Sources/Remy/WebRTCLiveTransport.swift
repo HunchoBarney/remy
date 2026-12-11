@@ -118,30 +118,6 @@ final class WebRTCLiveTransport: NSObject, LiveTransport, @unchecked Sendable {
         }
     }
 
-    /// Playing means Live's track is here, enabled, live and on a connected peer, both before and after reading the
-    /// receiver's stats, and WebRTC has emitted its audio for playout. The delay is that audio's average jitter-buffer delay.
-    func playout() async -> LivePlayout {
-        func current() -> (LKRTCPeerConnection, LKRTCAudioTrack)? {
-            let (peer, track, plays) = lock.withLock { (self.peer, remote, self.plays) }
-            guard let peer, let track, plays, track.isEnabled, track.readyState == .live, peer.connectionState == .connected else { return nil }
-            return (peer, track)
-        }
-        guard let found = current() else { return .silent }
-        let (peer, track) = found
-        let report = await withCheckedContinuation { (done: CheckedContinuation<LKRTCStatisticsReport, Never>) in
-            peer.statistics { done.resume(returning: $0) }
-        }
-        guard let still = current(), still.0 === peer, still.1 === track else { return .silent }
-        let delay = report.statistics.values.lazy.compactMap { stat -> Duration? in
-            guard stat.type == "inbound-rtp", (stat.values["kind"] as? String) == "audio",
-                  let total = (stat.values["jitterBufferDelay"] as? NSNumber)?.doubleValue,
-                  let count = (stat.values["jitterBufferEmittedCount"] as? NSNumber)?.doubleValue, count > 0 else { return nil }
-            return .milliseconds(Int((total / count * 1000).rounded(.up)))
-        }.first
-        guard let delay else { return .silent }
-        return LivePlayout(rendering: true, delay: delay)
-    }
-
     func close() {
         let (peer, channel) = lock.withLock { () -> (LKRTCPeerConnection?, LKRTCDataChannel?) in
             defer { self.peer = nil; self.channel = nil }

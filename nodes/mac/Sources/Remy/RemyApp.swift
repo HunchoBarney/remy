@@ -227,9 +227,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.voice.cancelRequest(run)
             self.brain.stopRun(run)
         }
-        messages.speechMark = { [weak self] in self?.voice.speechMark }
-        messages.saidBefore = { [weak self] mark, run in self?.voice.said(since: mark, before: run) }
-        messages.playout = { [weak self] in await self?.voice.playout() ?? .silent }
+        messages.sayQuestion = { [weak self] text, played in self?.voice.sayQuestion(text, played: played) ?? false }
+        messages.answered = { [weak self] run, playout in self?.voice.answered(run, after: playout) ?? false }
         home.listen = { [weak self] in
             guard let self, self.started else { return "Finish setting up Remy to talk." }
             if let reason = self.startVoice() { return reason }
@@ -884,11 +883,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             texting.remove(id)
             guard laneGeneration == generation, !Task.isCancelled else { return }
             laneTasks[id] = nil
-            guard let said else { return }
-            let failed = [MessagesOutcome.unconfirmed, .notSent, .accessDenied].contains { $0.spoken == said }
+            guard var said else { return }
+            let asking = messages.ask(said, run: id)
+            if case .unasked(let instead) = asking { said = instead }
+            let failed = [MessagesOutcome.unconfirmed, .notSent, .accessDenied].contains { $0.spoken == said } || asking != .other && asking != .asking
             home.replied(id: id, text: said, state: failed ? "error" : "done", onMac: true)
-            messages.presenting(said, run: id)
-            voice.reply(to: id, text: said)
+            voice.reply(to: id, text: said, quiet: asking == .asking)
         }
     }
 
