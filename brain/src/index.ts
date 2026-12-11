@@ -173,6 +173,10 @@ type RecipientQuestion = NonNullable<Turn["recipient"]> & { node?: string; at: n
 type ClarificationPrompt = ClarificationSelection & {
   scope: ClarificationScope; run: string; at: number; address: string; question: string; recipient?: RecipientQuestion;
 };
+type RequestContext = {
+  clarificationScope: ClarificationScope | null; prompt?: ClarificationPrompt; confirmation?: string;
+  write?: { live(): boolean; finish(): void };
+};
 function sameClarificationScope(a: ClarificationScope | null, b: ClarificationScope | null): boolean {
   return a !== null && b !== null && a.install === b.install && a.conn === b.conn && a.generation === b.generation;
 }
@@ -1011,6 +1015,7 @@ export class Home extends DurableObject<Env> {
   private calls = new Map<string, { conn?: string; node?: string; resolve: (result: NodeResult) => void; lost: (error: string) => NodeResult; asking: (message: Asking) => void; remote?: true }>();
   private remoteHolds = new Map<string, RemoteHold>();
   private remoteWrites = new Map<CloudHold, AbortController>();
+  private readonly localWrites = new Set<{ node: string; run: string }>();
   private readonly remoteUsage = new RemoteUsage(this.ctx.storage.sql);
   /** Feed items whose reply is being sent, so a second tap can't send it again. */
   private sending = new Set<string>();
@@ -2263,10 +2268,14 @@ export class Home extends DurableObject<Env> {
     let message: Inbound;
     try { message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); } catch { return; }
     const clarificationScope = message.type === "request" || message.type === "clarification.retire" ? this.clarificationScope(ws) : null;
-    const atIngress = clarificationScope ? this.clarifications.get(ws) : undefined;
+    const ingress: RequestContext = {
+      clarificationScope,
+      prompt: clarificationScope ? this.clarifications.get(ws) : undefined,
+      confirmation: message.type === "request" && this.waiting(ws) ? this.pendingConfirm?.id : undefined,
+    };
     const conn = attached(ws).conn;
-    if (!conn || !(RECEIPT_FRAMES.has(message.type) || (message.type === "request" && message.reserve === true))) return this.handleMessage(ws, message, clarificationScope, atIngress);
-    const turn = (this.receiptOrder.get(conn) ?? Promise.resolve()).then(() => this.handleMessage(ws, message, clarificationScope, atIngress));
+    if (!conn || !(RECEIPT_FRAMES.has(message.type) || (message.type === "request" && message.reserve === true))) return this.handleMessage(ws, message, ingress);
+    const turn = (this.receiptOrder.get(conn) ?? Promise.resolve()).then(() => this.handleMessage(ws, message, ingress));
     const tail = turn.catch(() => {});
     this.receiptOrder.set(conn, tail);
     void tail.then(() => { if (this.receiptOrder.get(conn) === tail) this.receiptOrder.delete(conn); });
@@ -2278,8 +2287,8 @@ export class Home extends DurableObject<Env> {
     for (let tail = this.receiptOrder.get(conn); tail; tail = this.receiptOrder.get(conn)) await tail;
   }
 
-  /** `clarificationScope` and `atIngress` are read when the frame arrives, before any queueing. */
-  private async handleMessage(ws: WebSocket, message: Inbound, clarificationScope: ClarificationScope | null, atIngress: ClarificationPrompt | undefined): Promise<void> {
+  private async handleMessage(ws: WebSocket, message: Inbound, ingress: RequestContext): Promise<void> {
+    const { clarificationScope, prompt: atIngress } = ingress;
     if (message.type !== "result" && message.type !== "asking" && message.type !== "stop" && !(await this.admitted(ws))) return;
     if (this.localPair(ws) && attached(ws).requestReceipts !== true && !["hello", "stop", "request.stop", "request"].includes(message.type)) return;
     if ((message.type === "hello" || message.type === "place.mac" || message.type === "push.register") && !(await this.allow("window"))) {
@@ -2418,10 +2427,13 @@ export class Home extends DurableObject<Env> {
           }
           if (pending && this.pendingNode === node && this.pendingRun) this.cancelReceipt(this.pendingRun.id);
         }
-        if (pending && !cloud && node && node === this.pendingNode && isCleanup(this.pendingAction)
-            && (message.run === undefined || message.run === this.pendingRun?.id)) {
-          this.clearConfirm();
-          ws.send(JSON.stringify({ type: "confirm.cleared", id: pending.id, outcome: "no" }));
+        if (node && !this.wiped && !(ws.readyState >= 2) && this.ctx.getWebSockets().includes(ws)) {
+          const stops = (owner: string | undefined, run: string) => node === owner && (message.run === undefined || message.run === run);
+          for (const write of this.localWrites) if (stops(write.node, write.run)) this.localWrites.delete(write);
+          if (pending && !cloud && this.pendingRun && !isReceiptRun(this.pendingRun.id) && stops(this.pendingNode, this.pendingRun.id)) {
+            this.clearConfirm();
+            ws.send(JSON.stringify({ type: "confirm.cleared", id: pending.id, outcome: "no" }));
+          }
         }
         for (const [write, stop] of this.remoteWrites) {
           if (message.run === write.run || (message.run === undefined && write.requester === ws)) stop.abort();
@@ -2591,13 +2603,14 @@ export class Home extends DurableObject<Env> {
         const desktopOpen = !selected && !this.wiped && attachment.kind === "mac" && attachment.node && typeof message.text === "string"
           ? this.admitOpen(attachment.node, id, message.text, apps) : undefined;
         const start = pipelined && attachment.conn ? this.receiptsHandled(attachment.conn) : Promise.resolve();
-        this.ctx.waitUntil(start.then(() => this.answer(ws, id, message.text, apps, message.via, message.looking_at, aside, trustedSpeech(message), devicePlace, undefined, work, message.final === true, undefined, undefined, undefined, desktopOpen, clarificationScope ?? undefined, chosenPrompt)).then((outcome) => {
+        this.ctx.waitUntil(start.then(() => this.answer(ws, id, message.text, apps, message.via, message.looking_at, aside, trustedSpeech(message), devicePlace, undefined, work, message.final === true, undefined, undefined, undefined, desktopOpen, ingress, chosenPrompt)).then((outcome) => {
           if (!answering || !outcome || outcome.state === "error" || outcome.deleted) return;
           const before = JSON.stringify(this.quick.items());
           this.quick.record(message.text, outcome.state === "confirm");
           const items = this.quick.items();
           if (JSON.stringify(items) !== before) ws.send(JSON.stringify({ type: "quick", items }));
         }).finally(() => {
+          ingress.write?.finish();
           if (work) this.finishReceiptWork(id, work);
         }));
         break;
@@ -3152,10 +3165,11 @@ export class Home extends DurableObject<Env> {
         const { conn, node } = attached(ws);
         const work = receiptRun && stop ? { abort: stop, conn, node } : undefined;
         if (receiptRun && work) this.receiptWork.set(receiptRun, work);
+        const localWrite = this.trackLocalWrite();
         this.clearConfirm(true);
         const remoteAllowed = () => !cloud || remoteYesHome(this.env.REMOTE_YES_HOMES, cloud.step.home);
         const canDispatch = cloud || receiptRun
-          ? () => !stop?.signal.aborted && remoteAllowed() && (!receiptRun || this.receiptDispatch(receiptRun)) : undefined;
+          ? () => !stop?.signal.aborted && remoteAllowed() && (!receiptRun || this.receiptDispatch(receiptRun)) : localWrite?.live;
         if (cloud && stop) {
           this.remoteWrites.set(cloud, stop);
           this.remoteActivity(cloud.step, cloud.run, "in a connected app", Date.now());
@@ -3164,13 +3178,15 @@ export class Home extends DurableObject<Env> {
           send({ type: "confirm.cleared", id: message.id, outcome: "yes" });
           const apps = await this.apps(home, true, canDispatch);
           const expired = !remoteAllowed();
-          const ran = expired || stop?.signal.aborted ? undefined
-            : this.local(action, { home, apps: cloud || receiptRun ? apps : undefined, signal: stop?.signal, canDispatch, receipt: (item) => this.activity(ws, item), updated: (item) => this.activity(ws, item) }) ?? apps?.run(action, stop?.signal);
+          const stopped = stop?.signal.aborted || localWrite?.live() === false;
+          const ran = expired || stopped ? undefined
+            : this.local(action, { home, apps: canDispatch ? apps : undefined, signal: stop?.signal, canDispatch, receipt: (item) => this.activity(ws, item), updated: (item) => this.activity(ws, item) }) ?? apps?.run(action, stop?.signal);
           const result: { ok: boolean; text: string; data?: unknown; unsure?: boolean } = isCleanup(action) && ran ? await archiveResult(ran) : ran ? await settle(ran)
-            : { ok: false, text: expired ? "Remote approval expired before the step was sent." : stop?.signal.aborted ? "Stopped before the step was sent." : "Cloud apps aren't available." };
+            : { ok: false, text: expired ? "Remote approval expired before the step was sent." : stopped ? "Stopped before the step was sent." : "Cloud apps aren't available." };
           if (receiptRun && !result.unsure) this.receiptDone(receiptRun, result.ok ? "done" : "error");
           return { apps, result };
         })().finally(() => {
+          localWrite?.finish();
           if (cloud) this.remoteWrites.delete(cloud);
           if (receiptRun && work) this.finishReceiptWork(receiptRun, work);
         });
@@ -3767,6 +3783,13 @@ export class Home extends DurableObject<Env> {
     this.forgetCleanup();
     this.pending = this.pendingToken = this.pendingAction = this.pendingRun = this.pendingConfirm = undefined;
     this.pendingContested = false;
+  }
+
+  private trackLocalWrite() {
+    if (!this.pendingNode || !this.pendingRun || isReceiptRun(this.pendingRun.id) || this.pendingConfirm?.cloud) return;
+    const write = { node: this.pendingNode, run: this.pendingRun.id };
+    this.localWrites.add(write);
+    return { live: () => this.localWrites.has(write), finish: () => this.localWrites.delete(write) };
   }
 
   private approvalTier(action: AppAction | undefined, tier?: NodeResult["consent_tier"], question = "", consentTiers = false): "tap" | "trusted" | "spoken" {
@@ -5100,8 +5123,9 @@ export class Home extends DurableObject<Env> {
   private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed", lookingAt?: unknown, aside = "", speechTrusted = false,
     devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, work?: ReceiptWork, speechFinal = false,
     task?: string, fresh?: { turn: string; until: number }, mailScope?: MailScope,
-    desktopOpen?: { request?: OpenRequest; appOnly?: boolean; item?: { label: string; app: string }; keep?: (turn: string) => void }, clarificationScope?: ClarificationScope, clarification?: ClarificationPrompt): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
+    desktopOpen?: { request?: OpenRequest; appOnly?: boolean; item?: { label: string; app: string }; keep?: (turn: string) => void }, ingress?: RequestContext, clarification?: ClarificationPrompt): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
     const started = Date.now();
+    const clarificationScope = ingress?.clarificationScope ?? undefined;
     if (isReceiptRun(id) && (!work || this.receiptWork.get(id) !== work || attached(ws).node !== work.node
       || !this.receiptOpen(id) || work.abort.signal.aborted)) return;
     if (!isReceiptRun(id) && attached(ws).receiptsRequired) {
@@ -5205,6 +5229,8 @@ export class Home extends DurableObject<Env> {
     const approveArchive = archive && !archive.cloud && archiveAnswer === "yes";
     const approving = !separate && (confirmId !== undefined || affirmative(text) || archiveAnswer === "yes" || legacyRepeat);
     const admittedCard = approving && waiting() ? this.pendingConfirm : undefined;
+    const confirmationChanged = () => this.say(ws, id, text, via, "That confirmation changed. Answer the current question.");
+    if (approving && ingress && ingress.confirmation !== admittedCard?.id) return void await confirmationChanged();
     const admittedAction = this.pendingAction;
     const admittedToken = this.pendingToken;
     const admittedPrompt = this.pending;
@@ -5293,7 +5319,7 @@ export class Home extends DurableObject<Env> {
     }
     if (approving && (admittedCard ? !liveApproval() : this.waiting(ws))) {
       link.close();
-      return void await this.say(ws, id, text, via, "That confirmation changed. Answer the current question.");
+      return void await confirmationChanged();
     }
     if (admittedCard?.answers?.has(id)) {
       link.close();
@@ -5366,7 +5392,10 @@ export class Home extends DurableObject<Env> {
       const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS;
       const outcome = expired || freshScreen ? "expired" : cleanupPending ? approvedCleanup ? "yes" : "no" : !affirmative(text) ? "no" : unkeyed ? "refused" : "yes";
       const answered = this.pendingConfirm.id;
-      if (outcome === "yes") approvedBudget = this.pendingRun?.budget;
+      if (outcome === "yes") {
+        approvedBudget = this.pendingRun?.budget;
+        if (ingress && this.pendingAction) ingress.write = this.trackLocalWrite();
+      }
       if (this.pendingRun && isReceiptRun(this.pendingRun.id) && !(resuming && outcome === "yes")) this.clearConfirm();
       else if (cleanupPending) this.clearConfirm(resuming);
       else if (outcome === "expired" || this.pendingConfirm.cloud) this.pending = this.pendingToken = this.pendingAction = undefined;
@@ -5389,7 +5418,7 @@ export class Home extends DurableObject<Env> {
     const turn = new Turn(link, text, work?.abort, mailScope);
     const spent = mailScope?.offer;
     if (spent) turn.onMailWrite = () => this.mail.wrote(spent, mailScope!.kind);
-    const canDispatch = () => !turn.abort.signal.aborted && !turn.uncertain
+    const canDispatch = () => !turn.abort.signal.aborted && !turn.uncertain && ingress?.write?.live() !== false
       && (!clarification || sameClarificationScope(clarification.scope, this.clarificationScope(requester))) && this.receiptDispatch(id);
     turn.canDispatch = canDispatch;
     if (work) work.close = link.close;
@@ -5785,7 +5814,7 @@ export class Home extends DurableObject<Env> {
       stopped = true;
       reply = "Okay, I stopped. Check any steps already sent before trying again.";
     }
-    if ((confirm.cloud || isCleanup(turn.consentAction)) && (run.stopped
+    if (state === "confirm" && (run.stopped
         || (confirm.cloud && (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester))))) {
       state = "done";
       stopped = true;
