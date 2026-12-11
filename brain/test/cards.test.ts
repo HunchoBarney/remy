@@ -175,3 +175,12 @@ test("the reader uses the email's full body when the feed's one-line text is cut
   assert.equal(card.suggestion.card!.title, "Flight to SFO, Fri 7:05 am");
   assert.equal(actions.candidates([{ ...short, body: undefined }], now, {}, { timeZone: home, localOnly: true }).filter((one) => one.suggestion.card).length, 0);
 });
+
+test("the shared mail classifier picks the reader: a bill reads only as a bill, and booking mail never becomes a bill", () => {
+  const actions = new MailActions(memorySql());
+  const typed = (item: IncomingMail) => actions.candidates([item], now, {}, { timeZone: home, localOnly: true }).flatMap((one) => one.suggestion.card ? [one.suggestion.card.type] : []);
+  assert.deepEqual(typed(mail(F.flightMail, { kind: "travel" })), ["trip"]);
+  assert.deepEqual(typed(mail(F.billMail, { kind: "bill" })), ["bill"]);
+  assert.deepEqual(typed(mail(F.billMail, { kind: "travel" })), []);
+  assert.deepEqual(typed(mail(F.flightMail, { kind: "account" })), []);
+});

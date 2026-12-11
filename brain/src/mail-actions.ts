@@ -1,6 +1,7 @@
 import type OpenAI from "openai";
 import { z } from "zod";
 import type { IncomingMail, MailProvider } from "./mail-source.ts";
+import type { MailKind } from "./mail-kind.ts";
 import { outlookMessageId } from "./outlook-mail.ts";
 import type { Sql } from "./memory.ts";
 import type { Candidate } from "./suggest.ts";
@@ -159,6 +160,9 @@ interface Lookups {
   timeZone?: string;
 }
 
+/** Kinds the classifier (mail-kind.ts) is sure hold no booking, so the itinerary reader never runs on them. */
+const NOT_BOOKING = new Set<MailKind>(["bill", "renewal", "delivery", "account"]);
+
 export class MailActions {
   private reading?: Promise<void>;
   private looking?: Promise<void>;
@@ -226,7 +230,7 @@ export class MailActions {
   private cards(items: IncomingMail[], now: number, home: string): { found: Candidate[]; covered: Set<string> } {
     const live = items.filter((item) => item.at + MAIL_HISTORY_DAYS * DAY > now);
     const byId = new Map(live.map((item) => [item.id, item]));
-    const segments = live.flatMap((item) => readItinerary({ id: item.id, subject: item.subject, text: item.text, body: item.body, at: item.at }, home));
+    const segments = live.filter((item) => !item.kind || !NOT_BOOKING.has(item.kind)).flatMap((item) => readItinerary({ id: item.id, subject: item.subject, text: item.text, body: item.body, at: item.at }, home));
     const built: { card: TypedCard; items: IncomingMail[] }[] = [];
     for (const segment of segments.filter((one) => one.kind === "appointment")) {
       const card = appointmentCard(segment, now, home);
@@ -240,7 +244,7 @@ export class MailActions {
       if (card) built.push({ card, items: sources });
     }
     const read = new Set(segments.map((one) => one.source));
-    for (const item of live.filter((one) => !read.has(one.id))) {
+    for (const item of live.filter((one) => !read.has(one.id) && (!one.kind || one.kind === "bill" || one.kind === "renewal"))) {
       const notice = readDue({ id: item.id, subject: item.subject, text: item.text, body: item.body, at: item.at, from: item.from.name }, home);
       const card = notice && dueCard({ source: item.id, notice, url: mailUrl(item), now, home });
       if (card) built.push({ card, items: [item] });
