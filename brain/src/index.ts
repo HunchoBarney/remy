@@ -53,7 +53,7 @@ import { forecastSource, sourcesOf } from "./sources.ts";
 import { asksLocal, checkedPlace, edgePlace, locationNote, requestLocation, timeZoneOf } from "./location.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
 import { appOf, errorClass, isRequestId, type Milestone, recording, RequestStats, type TurnFilter, TurnLog, type TurnRow, turnRow, type TurnSummary } from "./requests.ts";
-import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY, RequestReceipts, isReceiptRun, validReceiptID, type ReceiptOutcome } from "./request-receipts.ts";
+import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY, RequestReceipts, isReceiptRun, validReceiptID, type ReceiptOutcome } from "./request-receipts.ts";
 import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequest, remyViewTitle } from "./remy-views.ts";
 import { type BrainTiming, brainTiming, timingLine } from "./turn-timing.ts";
 import { checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCheck } from "./done.ts";
@@ -182,13 +182,14 @@ function selectsClarification(value: unknown, prompt: ClarificationPrompt): bool
   return selection.id === prompt.id && selection.revision === prompt.revision;
 }
 type ReceiptMessage = { type: "request.reserve" | "request.status" | "request.stop" | "request.result_ack"; id?: unknown; request: unknown; run?: unknown };
+const RECEIPT_FRAMES = new Set<string>(["request.reserve", "request.status", "request.stop", "request.result_ack"]);
 
 type Inbound =
   | ReceiptMessage
   | { type: "hello"; capabilities?: unknown; device?: unknown; remote_requester?: unknown; pc_join_issuer?: unknown; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tv_paired?: boolean; onboarded?: boolean; screens?: unknown }
   | { type: "resume.run"; id: string; offer: string; source?: unknown }
   | { type: "clarification.retire"; clarification: unknown }
-  | { type: "request"; id: string; text: string; clarification?: unknown; apps?: string[]; via?: "voice" | "typed"; receipt?: true; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
+  | { type: "request"; id: string; text: string; clarification?: unknown; apps?: string[]; via?: "voice" | "typed"; receipt?: true; reserve?: unknown; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
   | Asking
@@ -272,7 +273,7 @@ const TYPING_READBACK: Record<string, string> = {
   typing_altered: "The field changed but doesn't show exactly your words, so I stopped and didn't type again.",
 };
 const TYPING_COPIES = new Set([TYPING_UNCONFIRMED, ...Object.values(TYPING_READBACK)]);
-interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; clarificationReplies?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
@@ -1037,6 +1038,8 @@ export class Home extends DurableObject<Env> {
   private pendingContested = false;
   private readonly requestReceipts = new RequestReceipts(this.ctx.storage.sql);
   private readonly receiptWork = new Map<string, ReceiptWork>();
+  /** Each connection's receipt frames and pipelined requests, handled one at a time in the order they arrived. */
+  private readonly receiptOrder = new Map<string, Promise<void>>();
   private savedCleanup = this.restoreCleanup();
   private readonly facts = new SqlMemory(this.ctx.storage.sql);
   private readonly transcript = new Transcript(this.ctx.storage.sql);
@@ -2260,6 +2263,22 @@ export class Home extends DurableObject<Env> {
     try { message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); } catch { return; }
     const clarificationScope = message.type === "request" || message.type === "clarification.retire" ? this.clarificationScope(ws) : null;
     const atIngress = clarificationScope ? this.clarifications.get(ws) : undefined;
+    const conn = attached(ws).conn;
+    if (!conn || !(RECEIPT_FRAMES.has(message.type) || (message.type === "request" && message.reserve === true))) return this.handleMessage(ws, message, clarificationScope, atIngress);
+    const turn = (this.receiptOrder.get(conn) ?? Promise.resolve()).then(() => this.handleMessage(ws, message, clarificationScope, atIngress));
+    const tail = turn.catch(() => {});
+    this.receiptOrder.set(conn, tail);
+    void tail.then(() => { if (this.receiptOrder.get(conn) === tail) this.receiptOrder.delete(conn); });
+    return turn;
+  }
+
+  /** Resolves once every receipt frame this connection has sent so far is handled, so a pipelined run starts only after a Stop sent behind it. */
+  private async receiptsHandled(conn: string): Promise<void> {
+    for (let tail = this.receiptOrder.get(conn); tail; tail = this.receiptOrder.get(conn)) await tail;
+  }
+
+  /** `clarificationScope` and `atIngress` are read when the frame arrives, before any queueing. */
+  private async handleMessage(ws: WebSocket, message: Inbound, clarificationScope: ClarificationScope | null, atIngress: ClarificationPrompt | undefined): Promise<void> {
     if (message.type !== "result" && message.type !== "asking" && message.type !== "stop" && !(await this.admitted(ws))) return;
     if (this.localPair(ws) && attached(ws).requestReceipts !== true && !["hello", "stop", "request.stop", "request"].includes(message.type)) return;
     if ((message.type === "hello" || message.type === "place.mac" || message.type === "push.register") && !(await this.allow("window"))) {
@@ -2300,6 +2319,7 @@ export class Home extends DurableObject<Env> {
           pcJoinIssuer: message.pc_join_issuer === true,
           requestReceipts: attached(ws).requestReceipts === true || (!pair && receipts),
           receiptsRequired: before.receiptsRequired === true || capabilities.includes(REQUEST_RECEIPTS_REQUIRED_CAPABILITY),
+          receiptsPipeline: capabilities.includes(REQUEST_RECEIPTS_PIPELINE_CAPABILITY),
           clarificationReplies: device.kind === "mac" && capabilities.includes(CLARIFICATION_CAPABILITY),
           windowLayout: device.kind === "mac" && capabilities.includes(WINDOW_LAYOUT_CAPABILITY),
           remyViews: device.kind === "mac" && capabilities.includes(REMY_VIEWS_CAPABILITY),
@@ -2339,7 +2359,7 @@ export class Home extends DurableObject<Env> {
         ws.send(JSON.stringify({ type: "ready", reads_unsure: true }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         const billing = this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && billingAccounts(this.env).includes(before.home ?? "");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
@@ -2488,6 +2508,16 @@ export class Home extends DurableObject<Env> {
           break;
         }
         if (negotiated && (!validReceiptID(message.id) || typeof message.text !== "string" || !message.text.trim() || !this.receiptSocket(ws))) break;
+        const pipelined = negotiated && message.reserve === true && attachment.receiptsPipeline === true && !selected;
+        const early = pipelined ? await this.receiptAdmission(ws) : undefined;
+        if (early === null) break;
+        if (early) {
+          const known = this.requestReceipts.status(early.install, early.generation, message.id.toLowerCase(), (run) => this.receiptLive(run));
+          if (known.run || known.state === "completed") {
+            ws.send(JSON.stringify({ type: "request.receipt", request: message.id.toLowerCase(), ...known }));
+            break;
+          }
+        }
         if (!(await this.allow("request"))) {
           if (receipt) ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST }));
           ws.send(JSON.stringify({ type: "reply", id: message.id, text: TOO_FAST, state: "error", ms: 0, actions: [], history: false }));
@@ -2497,7 +2527,7 @@ export class Home extends DurableObject<Env> {
         let work: ReceiptWork | undefined;
         let chosenPrompt: ClarificationPrompt | undefined;
         if (negotiated) {
-          const source = await this.receiptAdmission(ws);
+          const source = early ?? await this.receiptAdmission(ws);
           if (!source || !this.receiptSocket(ws)) break;
           const request = message.id.toLowerCase();
           if (clarificationScope && !sameClarificationScope(clarificationScope, this.clarificationScope(ws))) break;
@@ -2514,6 +2544,7 @@ export class Home extends DurableObject<Env> {
             }
             chosenPrompt = atIngress;
           }
+          if (pipelined) this.requestReceipts.reserve(source.install, source.generation, request);
           const run = this.requestReceipts.submit(source.install, source.generation, request);
           if (!run) {
             const status = this.requestReceipts.status(source.install, source.generation, request, (run) => this.receiptLive(run));
@@ -2558,7 +2589,8 @@ export class Home extends DurableObject<Env> {
         const apps = Array.isArray(message.apps) ? message.apps.filter((app): app is string => typeof app === "string") : [];
         const desktopOpen = !selected && !this.wiped && attachment.kind === "mac" && attachment.node && typeof message.text === "string"
           ? this.admitOpen(attachment.node, id, message.text, apps) : undefined;
-        this.ctx.waitUntil(this.answer(ws, id, message.text, apps, message.via, message.looking_at, aside, trustedSpeech(message), devicePlace, undefined, work, message.final === true, undefined, undefined, undefined, desktopOpen, clarificationScope ?? undefined, chosenPrompt).then((outcome) => {
+        const start = pipelined && attachment.conn ? this.receiptsHandled(attachment.conn) : Promise.resolve();
+        this.ctx.waitUntil(start.then(() => this.answer(ws, id, message.text, apps, message.via, message.looking_at, aside, trustedSpeech(message), devicePlace, undefined, work, message.final === true, undefined, undefined, undefined, desktopOpen, clarificationScope ?? undefined, chosenPrompt)).then((outcome) => {
           if (!answering || !outcome || outcome.state === "error" || outcome.deleted) return;
           const before = JSON.stringify(this.quick.items());
           this.quick.record(message.text, outcome.state === "confirm");

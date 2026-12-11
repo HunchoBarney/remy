@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import type { NodeTool } from "../src/agent.ts";
 import { sha256 } from "../src/homes.ts";
-import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY } from "../src/request-receipts.ts";
+import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY } from "../src/request-receipts.ts";
 import { memorySql } from "./sqlite.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
@@ -15,6 +15,7 @@ registerHooks({
 const { Home } = await import("../src/index.ts");
 const CAP = REQUEST_RECEIPTS_CAPABILITY;
 const REQUIRED = REQUEST_RECEIPTS_REQUIRED_CAPABILITY;
+const PIPELINE = REQUEST_RECEIPTS_PIPELINE_CAPABILITY;
 const KEY = "fake-registered-key";
 
 class Socket {
@@ -1228,4 +1229,107 @@ test("clarification handles are never reused on one socket, and a spent socket a
   assert.equal(ws.sent.filter((entry) => entry.type === "clarification.prompt").length, before);
   assert.equal(ws.last("reply")?.text, "Which item should I delete? Say “delete” followed by its exact name.");
   assert.equal(ws.last("reply")?.quiet, undefined);
+});
+
+test("KAR-512: a pipelined request reserves and submits in one frame only where the brain echoed pipelining", async (t) => {
+  const { connect, frame, drain, access } = fixture(t);
+  const answered: string[] = [];
+  const hold = Promise.withResolvers<void>();
+  access().answer = async (_ws: unknown, id: string) => { answered.push(id); await hold.promise; };
+  const ws = await connect("pipelined-mac", { kind: "mac", capabilities: [PIPELINE] });
+  assert.ok(ws.last("features")!.types.includes(PIPELINE));
+  const request = crypto.randomUUID();
+  await frame(ws, "request", { id: request, text: "open Notes", via: "voice", reserve: true });
+  const accepted = receipt(ws);
+  assert.equal(accepted.request, request);
+  assert.equal(accepted.state, "accepted");
+  assert.equal(ws.sent.filter((f) => f.type === "request.receipt" && f.state === "reserved").length, 0);
+  await frame(ws, "request", { id: request, text: "open Notes", via: "voice", reserve: true });
+  assert.deepEqual(receipt(ws), { type: "request.receipt", request, state: "accepted", run: accepted.run });
+  hold.resolve();
+  await drain();
+  assert.deepEqual(answered, [accepted.run]);
+
+  const plain = await connect("ordinary-mac", { kind: "mac" });
+  assert.ok(!plain.last("features")!.types.includes(PIPELINE));
+  const other = crypto.randomUUID();
+  await frame(plain, "request", { id: other, text: "open Notes", via: "voice", reserve: true });
+  assert.equal(receipt(plain).state, "unknown");
+  const keyless = await connect("keyless-mac", { kind: "mac", keyed: false, capabilities: [PIPELINE] });
+  assert.ok(!keyless.last("features")!.types.includes(PIPELINE));
+  await drain();
+  assert.deepEqual(answered, [accepted.run]);
+});
+
+test("KAR-512: a Stop sent right behind a pipelined request stops its run before any model call", async (t) => {
+  const { connect, frame, drain, hooks, models, sql } = fixture(t);
+  const ws = await connect("pipelined-mac", { kind: "mac", capabilities: [PIPELINE] });
+  const request = crypto.randomUUID();
+  const readingTools = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  hooks.get = async (key) => {
+    if (!key.startsWith("nodeTools:")) return;
+    readingTools.resolve();
+    await ready.promise;
+  };
+  await Promise.all([
+    frame(ws, "request", { id: request, text: "open Notes", via: "voice", reserve: true }),
+    frame(ws, "request.stop", { request }),
+  ]);
+  const receipts = ws.sent.filter((f) => f.type === "request.receipt" && f.request === request);
+  assert.deepEqual(receipts.map((f) => f.state), ["accepted", "completed"]);
+  assert.equal(receipts[1].outcome, "stopped");
+  ready.resolve();
+  await drain();
+  assert.equal(models(), 0);
+  assert.equal(ws.last("call"), undefined);
+  assert.deepEqual(sql.exec("SELECT dispatched, outcome, stop_requested FROM request_receipts WHERE id = ?", request).toArray().map((row) => ({ ...row })), [{ dispatched: 0, outcome: "stopped", stop_requested: 1 }]);
+});
+
+test("KAR-512: a pipelined run starts only after a Stop behind it clears its slow admission", async (t) => {
+  const { connect, frame, drain, hooks, models, sql } = fixture(t);
+  const ws = await connect("pipelined-mac", { kind: "mac", capabilities: [PIPELINE] });
+  const request = crypto.randomUUID();
+  const key = hooks.key;
+  const admitting = Promise.withResolvers<void>();
+  let keys = 0;
+  hooks.key = async (hash) => {
+    if (keys++ > 0) await admitting.promise;
+    return key(hash);
+  };
+  const sent = frame(ws, "request", { id: request, text: "open Notes", via: "voice", reserve: true });
+  const stopped = frame(ws, "request.stop", { request });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(ws.sent.filter((f) => f.type === "request.receipt").map((f) => f.state), ["accepted"]);
+  assert.equal(models(), 0);
+  admitting.resolve();
+  await Promise.all([sent, stopped]);
+  await drain();
+  const receipts = ws.sent.filter((f) => f.type === "request.receipt" && f.request === request);
+  assert.deepEqual(receipts.map((f) => [f.state, f.outcome]), [["accepted", undefined], ["completed", "stopped"]]);
+  assert.equal(models(), 0);
+  assert.equal(ws.last("call"), undefined);
+  assert.deepEqual(sql.exec("SELECT dispatched, outcome FROM request_receipts WHERE id = ?", request).toArray().map((row) => ({ ...row })), [{ dispatched: 0, outcome: "stopped" }]);
+});
+
+test("KAR-512: a resent pipelined request the brain already ran gets its receipt, never the rate limit", async (t) => {
+  const { connect, frame, drain, access } = fixture(t);
+  access().answer = async () => {};
+  const first = await connect("pipelined-mac", { kind: "mac", capabilities: [PIPELINE] });
+  const request = crypto.randomUUID();
+  await frame(first, "request", { id: request, text: "send the report", via: "voice", reserve: true });
+  const run = receipt(first).run;
+  assert.equal(receipt(first).state, "accepted");
+  await drain();
+  access().allow = async (kind: string) => kind !== "request";
+  const again = await connect("pipelined-mac", { kind: "mac", capabilities: [PIPELINE] });
+  await frame(again, "request", { id: request, text: "send the report", via: "voice", reserve: true });
+  assert.equal(again.last("reply"), undefined);
+  assert.equal(receipt(again).request, request);
+  assert.equal(receipt(again).run, run);
+  assert.notEqual(receipt(again).state, "accepted");
+  const fresh = crypto.randomUUID();
+  await frame(again, "request", { id: fresh, text: "open Notes", via: "voice", reserve: true });
+  assert.equal(again.last("reply")?.id, fresh);
+  assert.equal(again.last("reply")?.state, "error");
 });
