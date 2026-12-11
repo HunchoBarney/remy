@@ -117,6 +117,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onStatus = { [weak self] state in self?.show(state) }
         brain.onActionCompleted = { [weak self] request, action in self?.handsFreeTouches.action(action, for: request) }
         place.onChange = { [weak self] place in self?.reportPlace(place) }
+        brain.onRetry = { [weak self] date in self?.home.retrying(at: date) }
         brain.onConnected = { [weak self] up in
             if up {
                 self?.hasConnected = true
@@ -168,7 +169,23 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.home.replied(id: id, text: text, state: state)
             guard !self.paused else { return }
             self.show(state == "confirm" ? .idle : state == "error" ? .error(text) : .done)
-            if state != "confirm" { Task { await self.tools.endRun() } }
+            if state != "confirm" {
+                self.tools.endTypingTurn()
+                Task { await self.tools.endRun() }
+            }
+        }
+        brain.offerClarification = voice.supportsClarification
+        brain.onClarificationPrompt = { [weak self] prompt in
+            guard let self else { return }
+            guard !self.paused, !self.held else { return self.brain.retireClarification(prompt.selection) }
+            self.voice.presentClarification(prompt)
+        }
+        brain.onClarificationRetired = { [weak self] selection in self?.voice.retireClarification(selection) }
+        voice.onClarificationRetired = { [weak self] selection in self?.brain.retireClarification(selection) }
+        voice.onClarificationAnswer = { [weak self] id, selection, answer, quiet in
+            guard let self, !self.paused, !self.held else { return }
+            self.home.requested(id: id, text: answer)
+            self.brain.answerClarification(id: id, selection: selection, text: answer, quiet: quiet)
         }
         voice.onRequest = { [weak self] id, text, aside, trust in self?.request(id: id, text: text, aside: aside, trust: trust) }
         voice.canRestoreMinimizedWindow = { [weak self] in self?.restorableWindow != nil }
@@ -917,7 +934,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Self.log.notice("lane \(String(describing: command), privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
         RequestLog.shared.write("lane", ["id": id, "text": text, "command": String(describing: command), "ok": result.ok, "ms": ms,
                                          "result": result.text ?? result.error ?? ""])
-        let said = result.ok ? (result.text ?? "Done.") : "That didn't work: \(result.error ?? "unknown error")"
+        let said = result.ok ? (result.text ?? "Done.") : result.error ?? "Remy couldn't finish that on this Mac and didn't get a reason. Try again."
         if shown, !Task.isCancelled {
             laneTasks[id] = nil
             home.replied(id: id, text: said, state: result.ok ? "done" : "error", onMac: true)

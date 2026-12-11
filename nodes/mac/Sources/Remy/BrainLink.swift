@@ -49,6 +49,8 @@ final class BrainLink {
     /// The brain ended a run without a reply: a newer request replaced it.
     var onRunEnded: ((_ id: String) -> Void)?
     var onConnected: ((Bool) -> Void)?
+    /// When the reconnect loop will next try Remy's servers, each time it waits.
+    var onRetry: ((Date) -> Void)?
     /// Brain messages for the Home window: anything the Mac doesn't handle itself.
     var onHome: ((JSONValue) -> Void)?
     /// The extra features this brain turns on for this Mac, such as "eyes".
@@ -93,6 +95,10 @@ final class BrainLink {
     private var held: [String: [String: Any]] = [:]
     var holdFor: Duration = .seconds(20)
     /// Whether this connection's `features` arrived, and whether they echoed `receiptsCapability`.
+    var offerClarification = false
+    private var clarificationReplies = false
+    var onClarificationPrompt: ((ClarificationPrompt) -> Void)?
+    var onClarificationRetired: ((ClarificationPrompt.Selection?) -> Void)?
     private var negotiated = false
     private var receipts = false
     /// Requests sent under a receipt (docs/node-protocol.md, "Reconnecting a request without replaying it"), by local id.
@@ -205,6 +211,8 @@ final class BrainLink {
         connected = false
         readsUnsure = false
         negotiated = false
+        clarificationReplies = false
+        onClarificationRetired?(nil)
         receipts = false
         for call in calls.values { call.cancel() }
         calls.removeAll()
@@ -293,6 +301,21 @@ final class BrainLink {
 
     /// Sends a request once this connection has said what it supports, under a receipt when it echoed
     /// `receiptsCapability`: reserve a fresh client UUID, and send the request only once that's reserved.
+    func answerClarification(id: String, selection: ClarificationPrompt.Selection, text: String, quiet: Bool) {
+        recordRequest(id)
+        guard connected, negotiated, receipts, clarificationReplies else {
+            settle(id, "That clarification is no longer connected.")
+            return
+        }
+        submit(id, ["type": "request", "text": text, "via": "voice", "quiet": quiet, "final": true,
+                    "clarification": selection.frame])
+    }
+
+    func retireClarification(_ selection: ClarificationPrompt.Selection) {
+        guard connected, negotiated, receipts, clarificationReplies else { return }
+        send(["type": "clarification.retire", "clarification": selection.frame])
+    }
+
     func submit(_ id: String, _ message: [String: Any]) {
         guard connected, negotiated else { return hold(id, message) }
         let startedAt = sentAt[id]
@@ -389,6 +412,7 @@ final class BrainLink {
         switch state {
         case "reserved":
             guard receipt.pending || receipt.lost, !receipt.sent, !receipt.stopping, let frame = receipt.frame else { return }
+            if receipt.lost, frame["clarification"] != nil { return settle(id, "That clarification is no longer connected.") }
             receipt.pending = false
             receipt.lost = false
             receipt.sent = true
@@ -409,6 +433,9 @@ final class BrainLink {
             localOf[run] = id
         case "unsent":
             guard receipt.lost, !receipt.stopping else { return }
+            if receipt.frame?["clarification"] != nil {
+                return settle(id, "That clarification is no longer connected.")
+            }
             receipt.lost = false
             receipt.pending = true
             receipt.sent = false
@@ -507,7 +534,8 @@ final class BrainLink {
                 var hello: [String: Any] = ["type": "hello", "device": "mac", "remote_requester": true, "tools": tools, "time_zone": TimeZone.current.identifier,
                                             "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
                                             "tv": tv.enabled, "tv_paired": tv.host != nil || tv.service != nil,
-                                            "capabilities": Self.capabilities(requiresReceipts: requiresReceipts)]
+                                            "capabilities": Self.capabilities(requiresReceipts: requiresReceipts)
+                                                + (offerClarification ? [ClarificationPrompt.capability] : [])]
                 if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
                 send(hello)
                 let ponged = OSAllocatedUnfairLock(initialState: true)
@@ -539,6 +567,7 @@ final class BrainLink {
             }
             guard isCurrent(generation) else { return }
             disconnect(message: Self.disconnectedMessage, reconnecting: true)
+            onRetry?(Date().addingTimeInterval(backoff))
             guard await retry.wait(.seconds(backoff)) else { return }
             backoff = min(backoff * 2, 30)
         }
@@ -667,9 +696,20 @@ final class BrainLink {
             let types = (message["types"]?.array ?? []).compactMap(\.string)
             negotiated = true
             receipts = types.contains(Self.receiptsCapability) && (!requiresReceipts || types.contains(Self.requiredReceiptsCapability))
+            clarificationReplies = offerClarification && receipts && types.contains(ClarificationPrompt.capability)
+            if !clarificationReplies { onClarificationRetired?(nil) }
             onFeatures?(types)
             onHome?(message)
             resume()
+        case "clarification.prompt":
+            if clarificationReplies, let prompt = ClarificationPrompt(message) { onClarificationPrompt?(prompt) }
+        case "clarification.retired":
+            if clarificationReplies, let selection = ClarificationPrompt.Selection(message) { onClarificationRetired?(selection) }
+        case "clarification.rejected":
+            if clarificationReplies, let request = message["request"]?.string, let id = localOf[request],
+               receiptOf[id]?.frame?["clarification"] != nil {
+                settle(id, "That clarification is no longer current.")
+            }
         case "request.receipt":
             received(message)
         case "confirm.cleared":

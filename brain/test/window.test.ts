@@ -4721,7 +4721,7 @@ test("KAR-381: an incomplete lookup sends a retryable window error and does not 
   } }, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
   await say({ type: "hello", device: "mac", tools: [] });
   await say({ type: "task.errand", id: "first", task });
-  assert.deepEqual(sent.filter((message) => message.id === "first"), [{ type: "error", id: "first", error: "That didn't work. Try again in a moment." }]);
+  assert.deepEqual(sent.filter((message) => message.id === "first"), [{ type: "error", id: "first", error: "Couldn't look that up: Remy hit an error on its side. Try again, and send feedback from Settings if it keeps happening." }]);
   assert.ok(logged.mock.calls.some((call) => String(call.arguments[0]).includes('"event":"window_failed","type":"task.errand"')));
   assert.equal(stored.has("errands"), false);
 

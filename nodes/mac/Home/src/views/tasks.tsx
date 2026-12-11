@@ -87,10 +87,19 @@ function Row({ task, list }: { task: Task; list?: TaskList }) {
   )
 }
 
+type TaskFilter = "today" | "upcoming" | "all"
+let nextFilter: TaskFilter | undefined
+/** Opens Tasks on this filter the next time it mounts, as Home's "N more" does to show to-dos past today. */
+export const openTasksOn = (filter: TaskFilter) => { nextFilter = filter }
+
 export function Tasks() {
   const client = useClient()
   const { tasks: data, errors, sent } = useRemyState()
-  const [filter, setFilter] = useState<"today" | "upcoming" | "all">("today")
+  const [filter, setFilter] = useState<TaskFilter>(() => {
+    const first = nextFilter ?? "today"
+    nextFilter = undefined
+    return first
+  })
   const [source, setSource] = useState("")
   const [{ text, listId, adding }, setDraft] = useState(() => taskDrafts.get(client) ?? emptyDraft)
   const updateDraft = useCallback((patch: Partial<TaskDraft>) => {
