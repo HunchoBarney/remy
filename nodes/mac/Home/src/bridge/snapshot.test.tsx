@@ -8,6 +8,12 @@ import type { Bridge, FeedItem, Inbound, Outbound } from "./types"
 import { RemyProvider } from "@/state"
 import { Fresh, StaleLine, STALE_LINE_DELAY_MS } from "@/components/stale"
 import { Tasks } from "@/views/tasks"
+import { toast } from "sonner"
+
+vi.mock("sonner", async (importOriginal) => {
+  const real = await importOriginal<typeof import("sonner")>()
+  return { ...real, toast: Object.assign(vi.fn(), real.toast) }
+})
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 // happy-dom cancels Web Animations by rejecting their promise, which Motion leaves unhandled; let Motion animate in JS instead.
@@ -147,6 +153,23 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     client.send({ type: "calendar.update", event: { ...client.state.calendar!.events[0], title: "Moved" } }, "calendar-edit")
     void client.write({ type: "event.rsvp", event: "e1", answer: "no" }, "rsvp-e1", "ok")
     expect(acts()).toEqual(["feed.act", "suggestion.act", "calendar.update", "event.rsvp"])
+  })
+
+  it("says why a Draft pressed on a saved item waits, offline or still refreshing, and sends nothing", () => {
+    firstOpen()
+    const { client, sent, push } = open()
+    push({ type: "connection", state: "offline" })
+    vi.mocked(toast).mockClear()
+    void client.write({ type: "feed.draft", items: ["a"], explicit: true }, "draft-a", "feed")
+    expect(vi.mocked(toast)).toHaveBeenLastCalledWith("This is from before Remy lost its connection. Try again once it's back.", { id: "stale-held" })
+    expect(client.state.writing["draft-a"]).toBeFalsy()
+    push({ type: "connection", state: "online" })
+    void client.write({ type: "feed.draft", items: ["a"], explicit: true }, "draft-a", "feed")
+    expect(vi.mocked(toast)).toHaveBeenLastCalledWith("Remy is still refreshing this. Try again in a moment.", { id: "stale-held" })
+    expect(sent.filter((m) => m.type === "feed.draft")).toEqual([])
+    push({ type: "feed", items: [item("a")] })
+    void client.write({ type: "feed.draft", items: ["a"], explicit: true }, "draft-a", "feed")
+    expect(sent.filter((m) => m.type === "feed.draft").map((m) => (m as { items: string[] }).items)).toEqual([["a"]])
   })
 
   it("lets the Mac's own reminders change once the Mac sends them again, while the brain's still wait", () => {

@@ -268,6 +268,7 @@ export class RemyClient {
     const held = (() => {
       switch (message.type) {
         case "feed.act": case "feed.send": return stale.feed !== undefined
+        case "feed.draft": return Boolean(message.explicit) && stale.feed !== undefined
         case "suggestion.act": return stale.suggestions !== undefined
         case "tasks.update": return stale.tasks !== undefined && !mac("tasks", message.task.id)
         case "tasks.complete": return stale.tasks !== undefined && !mac("tasks", message.task)
@@ -381,7 +382,7 @@ export class RemyClient {
 
   write<T extends Inbound["type"]>(message: Write, target: string, reply: T, timeout = ANSWER_MS): Promise<Extract<Inbound, { type: T }> | undefined> {
     if (this.state.writing[target]) return Promise.resolve(undefined)
-    if (message.type === "feed.draft" && this.state.stale.feed !== undefined) {
+    if (message.type === "feed.draft" && !message.explicit && this.state.stale.feed !== undefined) {
       return new Promise((resolve) => this.onFreshFeed.push(() => {
         const items = message.items.filter((item) => this.state.feed.some((f) => f.id === item))
         resolve(items.length ? this.write({ ...message, items }, target, reply, timeout) : undefined)
