@@ -140,8 +140,9 @@ final class TVPairing {
     private func acceptsScan(_ mine: Int) -> Bool {
         guard self.attempt == mine, let deadline = scanDeadline else { return false }
         guard scanClock.now() >= deadline else { return true }
+        let found = listed
         stop()
-        state = .notFound
+        state = found.isEmpty ? .notFound : .found(found)
         return false
     }
 

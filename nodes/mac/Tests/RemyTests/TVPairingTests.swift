@@ -110,6 +110,37 @@ struct TVPairingTests {
         #expect(states == beforeLateResult)
     }
 
+    @Test func discoveryTimeoutKeepsTheTVsFoundBeforeItWithoutPairing() async {
+        let tv = living
+        let finder = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+        let pairing = TVPairing(find: { found in
+            found(tv)
+            return await withCheckedContinuation { (done: CheckedContinuation<[TVFound], Never>) in
+                finder.withLock { finish in finish = { done.resume(returning: [tv]) } }
+            }
+        }, probe: { _ in
+            Issue.record("a scan that timed out must not probe on its own")
+            return nil
+        }, pair: { _, _, _ in Issue.record("a scan that timed out must not pair on its own") },
+            scanTimeout: .milliseconds(250))
+        var states: [TVPairing.State] = []
+        pairing.onChange = { states.append($0) }
+        pairing.start()
+        #expect(await until(pairing) { $0 == .found([tv]) })
+        #expect(states == [.searching([]), .searching([tv]), .found([tv])])
+        let message = TVPairing.homeMessage(pairing.state)
+        #expect(message?["done"] as? Bool == true)
+        #expect((message?["tvs"] as? [[String: Any]])?.compactMap { $0["host"] as? String } == [tv.host])
+        let beforeLateResult = states
+        let complete = finder.withLock { finish in
+            defer { finish = nil }
+            return finish
+        }
+        complete?()
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(states == beforeLateResult)
+    }
+
     @Test(arguments: [false, true])
     func finderCannotSelectADeviceAtTheDeadlineBeforeTheTimerRuns(partialFirst: Bool) async {
         let tv = living
