@@ -27,7 +27,7 @@ import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
 import { classifyMail, MailActions, mailActionRequest, MAIL_RULE, type MailScope } from "./mail-actions.ts";
-import { MailConnectScan, type ConnectScanSource, type MailScanFrame } from "./mail-connect-scan.ts";
+import { countByType, MailConnectScan, type ConnectScanSource, type MailScanFrame } from "./mail-connect-scan.ts";
 import { calendarConnectOffers, readConnectedCalendar } from "./connect-calendar.ts";
 import { homeBriefing, homeBriefingRequest, LOCAL_SPEECH_CAPABILITY } from "./home-briefing.ts";
 import { MAIL_SCAN_MS, type MailSource, OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";
@@ -1285,8 +1285,8 @@ export class Home extends DurableObject<Env> {
       for (const ws of this.ctx.getWebSockets()) if (attached(ws).home === home && (attached(ws).suggestions || this.connectScanCapable(attached(ws)))) {
         this.pushToSocket(ws, JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(ws) }));
       }
-      return { read: source === "gmail" ? mail.read : calendar?.read ?? 0,
-        found: this.openSuggestions().filter(({ id }) => foundIds.has(id)).length, incomplete };
+      const shown = this.openSuggestions().filter(({ id }) => foundIds.has(id));
+      return { read: source === "gmail" ? mail.read : calendar?.read ?? 0, found: shown.length, foundBy: countByType(shown.map(({ rule }) => rule.id)), incomplete };
     }, (frame) => {
       const origin = this.connectSocket(home, owner);
       if (!origin) return;
@@ -1466,7 +1466,8 @@ export class Home extends DurableObject<Env> {
         this.pushToSocket(socket, JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(socket) }));
       }
       const ids = new Set(candidates.map(({ suggestion }) => suggestion.id));
-      return { read: state.read, found: this.openSuggestions().filter((item) => ids.has(item.id)).length, incomplete };
+      const shown = this.openSuggestions().filter((item) => ids.has(item.id));
+      return { read: state.read, found: shown.length, foundBy: countByType(shown.map(({ rule }) => rule.id)), incomplete };
     }, send);
     this.ctx.waitUntil(scan.work.catch(() => console.warn(JSON.stringify({ event: "outlook_mail_scan", status: "failed" }))));
     return scan.frame;
