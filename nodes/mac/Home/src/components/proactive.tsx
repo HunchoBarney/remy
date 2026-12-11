@@ -187,18 +187,19 @@ export function scanCopy(scan: ScanFrame): { title: string; detail: string } {
   switch (scan.state) {
     case "running": return { title: `Looking through ${span}…`, detail: `${read} read${found}` }
     case "done": return { title: `Nothing needs you from ${span} yet`, detail: `Read ${read}. Remy keeps watching for new ones.` }
-    case "partial": return { title: `Only part of ${span} was checked`, detail: `Read ${read}${found} before it had to stop.` }
+    case "partial": return { title: `Only part of ${span} was checked`, detail: `Stopped after ${read}${found}.` }
     case "failed": return { title: `Couldn't look through ${span}`, detail: "Nothing was changed in your accounts." }
   }
 }
 
-/** Where the connection scan stands, with a retry when it can run again. */
-function ScanStrip({ scan }: { scan: ScanFrame }) {
+/** Where the connection scan stands, at the top of Home right after an app connects, with a retry when it can run again. */
+export function ScanStatus() {
   const client = useClient()
-  const { errors } = useRemyState()
+  const { errors, scan, proactive } = useRemyState()
+  if ((proactive && !proactive.on) || !scanShown(scan, clock())) return null
   const { title, detail } = scanCopy(scan)
   return (
-    <div className="mb-2 px-3">
+    <div className="px-3">
       <div role="status" aria-live="polite" className="flex items-center gap-2.5 rounded-lg bg-muted/60 px-2.5 py-2 text-[12px]">
         <AppLogo src={logoOf(scan.source)} name={appName(scan.source)} className="size-4 shrink-0" />
         <span className="min-w-0 flex-1">
@@ -216,18 +217,16 @@ function ScanStrip({ scan }: { scan: ScanFrame }) {
 
 /** What Remy noticed or offers; each row or card opens its evidence. Every offer is reachable: the header counts them and Show more opens the rest. */
 export function Proactive({ limit = 3, cards, onChat }: { limit?: number; cards?: boolean; onChat: () => void }) {
-  const { suggestions, proactive, scan } = useRemyState()
+  const { suggestions, proactive } = useRemyState()
   const [all, setAll] = useState(false)
   const sourced = suggestions.filter((s) => s.mail_actions !== undefined || s.kind === "brief" || originOf(s))
-  const scanning = scanShown(scan, clock())
-  if ((proactive && !proactive.on) || (!sourced.length && !scanning)) return null
+  if ((proactive && !proactive.on) || !sourced.length) return null
   const shown = all ? sourced : sourced.slice(0, limit)
   return (
     <Section
       title="From Remy"
       action={sourced.length > 0 ? <span className="text-small text-muted-foreground tabular" aria-label={`${sourced.length} from Remy`}>{sourced.length}</span> : undefined}
     >
-      {scanning && <ScanStrip scan={scan} />}
       <ul className={cn(cards && "grid grid-cols-1 gap-2 px-3 @[480px]/home:grid-cols-3")}>
         <AnimatePresence initial={false}>
           {shown.map((s) => cards ? (

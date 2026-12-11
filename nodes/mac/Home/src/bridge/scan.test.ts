@@ -53,7 +53,7 @@ describe("connection scan", () => {
     expect(scanCopy(frame({ read: 1 }))).toEqual({ title: "Looking through your last 14 days of email…", detail: "1 email read" })
     expect(scanCopy(frame({ read: 40, found: 2 })).detail).toBe("40 emails read, 2 worth a look")
     expect(scanCopy(frame({ state: "done", read: 148 })).title).toBe("Nothing needs you from your last 14 days of email yet")
-    expect(scanCopy(frame({ source: "googlecalendar", window_days: 30, state: "partial", read: 9, found: 1 }))).toEqual({ title: "Only part of your next 30 days of calendar was checked", detail: "Read 9 events, 1 worth a look before it had to stop." })
+    expect(scanCopy(frame({ source: "googlecalendar", window_days: 30, state: "partial", read: 9, found: 1 }))).toEqual({ title: "Only part of your next 30 days of calendar was checked", detail: "Stopped after 9 events, 1 worth a look." })
     expect(scanCopy(frame({ state: "failed" })).detail).toBe("Nothing was changed in your accounts.")
   })
 })
