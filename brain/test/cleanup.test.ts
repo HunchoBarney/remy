@@ -894,6 +894,30 @@ test("only the requester's Stop cancels a saved cleanup and its stale card after
   assert.equal(fake.executed.length, reads);
 });
 
+test("KAR-531: stopping the original cleanup during a tap's recheck prevents the archive", async () => {
+  const fake = gmail(SMALL);
+  const checking = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  let approved = false;
+  const home = cleanupHome({ run: async (tool, args) => {
+    if (approved && tool === "GMAIL_FETCH_EMAILS" && args.ids_only) {
+      checking.resolve();
+      await ready.promise;
+    }
+    return fake.run(tool, args);
+  } });
+  await home.say({ type: "hello", device: "mac", tools: [] });
+  await home.say({ type: "request", id: "plan", text: "clean up my Gmail", via: "typed" });
+  const card = home.sent.find((message) => message.type === "confirm");
+  approved = true;
+  const answer = home.say({ type: "confirm.answer", id: card.id, request: "tap", yes: true, source: "tap" });
+  await checking.promise;
+  await home.say({ type: "stop", run: "plan" });
+  ready.resolve();
+  await answer;
+  assert.equal(effects(fake.executed).writes, 0);
+});
+
 test("switching Gmail accounts after planning refuses the old archive without touching either account", async () => {
   const fake = gmail(SMALL);
   const home = cleanupHome(fake, { reask: true });

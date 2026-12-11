@@ -176,10 +176,37 @@ async function mailFixture(t: TestContext, dispatched?: () => Promise<void>) {
     assert.deepEqual(sent, []);
     return card.id as string;
   };
-  return { ...f, sent, ws, ask, say, mac };
+  const holdAdmission = () => {
+    const checking = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    const keys = f.access().env.KEYS;
+    const fetch = keys.fetch;
+    ws.attachment.checked = 0;
+    t.mock.method(keys, "fetch", async (request: Request) => {
+      assert.equal(new URL(request.url).pathname, "/v1/usage");
+      checking.resolve();
+      await ready.promise;
+      return fetch(request);
+    }, { times: 1 });
+    return { checking: checking.promise, release: ready.resolve };
+  };
+  return { ...f, sent, ws, ask, say, mac, holdAdmission };
 }
 
 for (const run of [undefined, "a"]) {
+  test(`KAR-531: stop ${run ?? "all"} during initial admission leaves no approval`, async (t) => {
+    const { ws, holdAdmission, say, frame, sent } = await mailFixture(t);
+    const { checking, release } = holdAdmission();
+    const asking = say("a", "Email Ada");
+    await checking;
+    await frame(ws, "stop", { run });
+    release();
+    await asking;
+    await say("late", "Yes");
+    assert.deepEqual(sent, []);
+    assert.equal(ws.last("confirm"), undefined);
+  });
+
   test(`KAR-531: late voice yes after stop ${run ?? "all"} on a pending send`, async (t) => {
     const { ws, ask, say, frame, sent } = await mailFixture(t);
     const id = await ask();
@@ -203,6 +230,26 @@ for (const run of [undefined, "a"]) {
     assert.equal(after.last("confirm.cleared")?.outcome, "expired");
   });
 }
+
+test("KAR-531: stopping the original send also stops a delayed answer from asking again", async (t) => {
+  const { ws, ask, say, hooks, frame, sent } = await mailFixture(t);
+  await ask();
+  const started = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  t.mock.method(hooks, "model", async () => {
+    started.resolve();
+    await ready.promise;
+    return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "Ada@example.test", body: "Hi" } }, 2);
+  }, { times: 1 });
+  const answer = say("answer", "Yes");
+  await started.promise;
+  await frame(ws, "stop", { run: "a" });
+  ready.resolve();
+  await answer;
+  await say("late", "Yes");
+  assert.deepEqual(sent, []);
+  assert.equal(ws.sent.filter((message) => message.type === "confirm").length, 1);
+});
 
 test("KAR-531: Stop while the run is finishing cannot leave behind a live send card", async (t) => {
   const { ws, access, hooks, say, frame, sent } = await mailFixture(t);
@@ -274,7 +321,7 @@ test("KAR-531: a replaced socket cannot stop the current install's pending send"
   assert.deepEqual(sent, ["Ada@example.test"]);
 });
 
-test("KAR-531: Stop after dispatch neither retries a lost response nor reports an undo", async (t) => {
+for (const source of ["card", "voice"]) test(`KAR-531: Stop after ${source} dispatch neither retries a lost response nor reports an undo`, async (t) => {
   const dispatched = Promise.withResolvers<void>();
   const ready = Promise.withResolvers<void>();
   const { ws, ask, frame, sent, drain } = await mailFixture(t, async () => {
@@ -283,13 +330,14 @@ test("KAR-531: Stop after dispatch neither retries a lost response nor reports a
     throw new DOMException("Fixture response lost after delivery", "TimeoutError");
   });
   const id = await ask();
-  const answer = frame(ws, "confirm.answer", { id, yes: true, source: "tap" });
+  const answer = source === "card" ? frame(ws, "confirm.answer", { id, yes: true, source: "tap" })
+    : frame(ws, "request", { id: "approve", text: "Yes", via: "voice", final: true, quiet: true });
   await dispatched.promise;
   await frame(ws, "stop", { run: "a" });
   ready.resolve();
   await answer;
   await drain();
-  assert.match(ws.last("turn")?.turn.text, /didn't say whether it went through/);
+  assert.match(ws.last("turn")?.turn.text, /didn't (?:say whether it|confirm whether a step) went through/);
   await frame(ws, "confirm.answer", { id, yes: true, source: "tap" });
   await drain();
   assert.deepEqual(sent, ["Ada@example.test"]);
@@ -309,31 +357,21 @@ for (const control of ["Stop", "Cancel", "expiry"]) {
 
 for (const change of ["decline", "stop", "nothing pending"]) {
   test(`KAR-531: voice yes cannot approve Bea when the question changes during admission (${change})`, async (t) => {
-    const { ws, ask, say, frame, sent, access, drain } = await mailFixture(t);
+    const { ws, ask, say, frame, sent, holdAdmission, drain } = await mailFixture(t);
     const id = await ask();
     const decline = async () => {
       await frame(ws, "confirm.answer", { id, yes: false });
       await drain();
     };
     if (change === "nothing pending") await decline();
-    const checking = Promise.withResolvers<void>();
-    const ready = Promise.withResolvers<void>();
-    const keys = access().env.KEYS;
-    const fetch = keys.fetch;
-    ws.attachment.checked = 0;
-    t.mock.method(keys, "fetch", async (request: Request) => {
-      assert.equal(new URL(request.url).pathname, "/v1/usage");
-      checking.resolve();
-      await ready.promise;
-      return fetch(request);
-    }, { times: 1 });
+    const { checking, release } = holdAdmission();
     const stale = say("stale", "Yes");
-    await checking.promise;
+    await checking;
     if (change === "decline") await decline();
     if (change === "stop") await frame(ws, "stop", { run: "a" });
     const next = await ask("b", "Bea");
     assert.notEqual(next, id);
-    ready.resolve();
+    release();
     await stale;
     assert.deepEqual(sent, []);
     assert.match(ws.last("reply")!.text, /confirmation changed/);
