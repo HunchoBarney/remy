@@ -263,6 +263,10 @@ test("a default write names an appointment, stay or event only when its name car
   assert.equal(shownName("Cleaning, call 415-555-0142 to reschedule, gate code 4471"), false);
   assert.equal(shownName("Stay at The Lofts Lockbox K-4471"), false);
   assert.equal(shownName("Hamilton Order A7731X Section"), false);
+  assert.equal(shownName("Pay billing@chase.com bill"), false);
+  assert.equal(shownName("Pay chase.com bill"), false);
+  assert.equal(shownName("Pay https://pay.example bill"), false);
+  assert.equal(shownName("Appointment with St. Mary Clinic"), true);
   const at = now + 3 * 86_400_000;
   const seg = (kind: "appointment" | "hotel" | "event", title: string, place?: string) => ({ kind, source: "m1", title, start: at, end: at + 3_600_000, zone: home, ...(place ? { place } : {}) }) as never;
   const appt = appointmentCard(seg("appointment", "Dental appointment confirmed - $45 copay due at visit", "12 Elm St Unit 3, keypad 4471"), now, home)!;

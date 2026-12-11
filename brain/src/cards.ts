@@ -30,10 +30,10 @@ export function shownPlace(place: string | undefined): string | undefined {
 
 /**
  * Whether a name from an email (a provider, a hotel, an event, an appointment) may go in a shared calendar or list as written:
- * no figures, money, codes, contact or account words. Anything else is written as its generic kind.
+ * no figures, money, codes, addresses, links, contact or account words. Anything else is written as its generic kind.
  */
 export function shownName(name: string): boolean {
-  return name.length <= 60 && !/[$€£¥₹#]|\d|\b(?:balance|owed|owing|amount|overdue|past due|account|acct|statement|invoice|ref|usd|cad|eur|gbp|copay|co-pay|fee|deposit|charge|paid|order|confirmation|booking|reservation number|section|seat|row|code|pin|gate|door|keypad|lock ?box|call|phone|text)\b/i.test(name);
+  return name.length <= 60 && !/[$€£¥₹#@]|:\/\/|\bwww\.|\.[a-z]{2,}\b|\d|\b(?:balance|owed|owing|amount|overdue|past due|account|acct|statement|invoice|ref|usd|cad|eur|gbp|copay|co-pay|fee|deposit|charge|paid|order|confirmation|booking|reservation number|section|seat|row|code|pin|gate|door|keypad|lock ?box|call|phone|text)\b/i.test(name);
 }
 
 function shown(name: string | undefined, generic: string): string {
