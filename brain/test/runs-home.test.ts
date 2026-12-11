@@ -1715,6 +1715,23 @@ for (const via of ["voice", "home"] as const) {
   });
 }
 
+test("a stop by voice or from Home tells a node that runs several at once, so a step it queued never starts", async () => {
+  const { ctx, say, settle, sent, ws, home, done } = setup({ runs: true });
+  ctx.getWebSockets = () => [ws];
+  try {
+    await say("r1", "write a grocery list in TextEdit");
+    await say("r2", "make a packing list in Notes");
+    await settle();
+    await say("r3", "stop the packing list");
+    await settle();
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "stop", run: "r1" }));
+    await settle();
+    assert.deepEqual(sent.filter((frame) => frame.type === "run.stopped").map((frame) => frame.id), ["r2", "r1"]);
+  } finally {
+    await done();
+  }
+});
+
 test("voice asks how a run is going and hears its last step", async () => {
   const { say, settle, sent, done, home, ws, runs } = setup({ runs: true });
   try {

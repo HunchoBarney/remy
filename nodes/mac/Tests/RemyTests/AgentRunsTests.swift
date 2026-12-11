@@ -271,6 +271,23 @@ struct AgentRunsTests {
         await link.ending?.value
     }
 
+    @Test func aStopFromTheBrainEndsAQueuedStepBeforeItStarts() async {
+        let link = BrainLink(tools: NodeTools())
+        link.runs["queued-stop"] = NodeTools(run: AgentRun(id: "queued-stop", label: "Packing list", slot: 1))
+        #expect(await InputTurns.shared.take(live: { true }))
+        let queued = Task { await link.dispatchCall("click", [:], run: "queued-stop", slot: 1, label: "Packing list") }
+        while InputTurns.shared.waiting < 1 { await Task.yield() }
+        link.handle(.object(["type": .string("run.stopped"), "id": .string("queued-stop")]))
+        let result = await queued.value
+        InputTurns.shared.end()
+        #expect(!result.ok)
+        #expect(result.error == "This request was stopped or ended.")
+        #expect(link.runs["queued-stop"] == nil)
+        let late = await link.dispatchCall("click", [:], run: "queued-stop", slot: 1, label: "Packing list") { _, _, _ in NodeResult(text: "ran") }
+        #expect(!late.ok)
+        await link.ending?.value
+    }
+
     @Test func anotherRunsAppIsRefusedNamingTheRunThatHoldsIt() throws {
         let desk = NodeTools(run: AgentRun(id: "desk-app", label: "Desk", slot: 0))
         let table = NodeTools(run: AgentRun(id: "table-app", label: "Table", slot: 1))

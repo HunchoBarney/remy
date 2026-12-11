@@ -623,6 +623,9 @@ final class BrainLink {
             let brain = (message["model"]?.array ?? []).compactMap(BrainCallTiming.init(wire:))
             if message["history"]?.bool == false { onReplyWithoutHistory?(id) }
             onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false, brain)
+        case "run.stopped":
+            guard let id = message["id"]?.string, runs[id] != nil else { return }
+            finish(id, keepQuestion: false)
         case "ended":
             guard let id = message["id"]?.string else { return }
             sentAt[id] = nil
