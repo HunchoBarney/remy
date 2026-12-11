@@ -1,0 +1,58 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot } from "react-dom/client"
+import { afterEach, describe, expect, it } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import type { CalEvent, Inbound } from "@/bridge/types"
+import { RemyProvider } from "@/state"
+import { DayTimeline, timelineHours } from "./home"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const day = new Date(); day.setHours(0, 0, 0, 0)
+const at = (h: number, m = 0) => day.getTime() + h * 3_600_000 + m * 60_000
+const unmounts: (() => void)[] = []
+afterEach(() => unmounts.splice(0).forEach((u) => u()))
+
+function mountDay(events: CalEvent[]) {
+  let push: (m: Inbound) => void = () => {}
+  const client = new RemyClient({ send: () => {}, subscribe: (l) => { push = l; return () => {} } })
+  client.start()
+  const el = document.createElement("div")
+  document.body.append(el)
+  const root = createRoot(el)
+  act(() => root.render(<RemyProvider client={client}><DayTimeline /></RemyProvider>))
+  act(() => push({ type: "calendar", from: day.getTime(), to: day.getTime() + 3 * 86_400_000, calendars: [{ id: "cal", name: "Work", source: "remy", color: "#507EEC", writable: true, shown: true }], events }))
+  unmounts.push(() => { act(() => root.unmount()); el.remove() })
+  return el
+}
+
+describe("Home's day timeline (KAR-502)", () => {
+  it("keeps 7 AM to 11 PM on a normal day", () => {
+    expect(timelineHours([{ start: at(9), end: at(10) }], day.getTime())).toEqual({ first: 7, last: 23 })
+  })
+
+  it("widens to show a 5 AM flight and a call that runs to 11:55 PM", () => {
+    expect(timelineHours([{ start: at(5, 10), end: at(6, 40) }, { start: at(23, 15), end: at(23, 55) }], day.getTime())).toEqual({ first: 5, last: 24 })
+    const el = mountDay([
+      { id: "flight", calendar: "cal", title: "Flight to JFK", start: at(5, 10), end: at(6, 40) },
+      { id: "late", calendar: "cal", title: "Sydney call", start: at(23, 15), end: at(23, 55) },
+    ])
+    const hours = [...el.querySelectorAll("span")].map((s) => s.textContent)
+    expect(hours).toContain("6 AM")
+    expect(hours).toContain("11 PM")
+    const flight = el.querySelector<HTMLElement>('[aria-label^="Flight to JFK"]')!
+    expect(parseFloat(flight.style.top)).toBeGreaterThan(0)
+  })
+
+  it("keeps a stack of all-day events to one line each in a bounded, scrolling strip", () => {
+    const long = "Re: Fwd: INV-2026-000184736-northwind-industries-holdings-quarterly-reconciliation-final-v12-SIGNED.pdf"
+    const el = mountDay(Array.from({ length: 6 }, (_, i) => ({ id: `all-${i}`, calendar: "cal", title: i ? `Out of office ${i}` : long, start: at(0), end: at(24), all_day: true })))
+    const strip = el.querySelector<HTMLElement>('[aria-label="All day"]')!
+    expect(strip.className).toMatch(/max-h-/)
+    expect(strip.className).toContain("overflow-y-auto")
+    const title = [...strip.querySelectorAll<HTMLElement>("span")].find((s) => s.textContent === long)!
+    expect(title.className).toContain("truncate")
+    expect(title.title).toBe(long)
+  })
+})

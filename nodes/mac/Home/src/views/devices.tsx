@@ -151,13 +151,13 @@ function RunLine({ run }: { run: Run }) {
         <CuaCursor color={color} size={14} className="-mt-1 shrink-0" />
         <span className="min-w-0 shrink truncate text-[13px] font-medium">{run.title}</span>
         <span className={cn("min-w-0 flex-1 truncate text-small", run.stuck ? "text-coral" : "text-muted-foreground")}>{run.stuck ? run.stuck : run.step ? <ShimmerText>{run.step}</ShimmerText> : null}</span>
-        {!run.stuck && <Button size="xs" variant="ghost" onClick={() => client.send({ type: "stop", run: run.id }, target)} className="shrink-0 rounded-full text-muted-foreground active:scale-[0.97]"><Square className="size-2.5 fill-current" /> Stop</Button>}
+        {!run.stuck && <Button size="xs" variant="ghost" onClick={() => client.stopRun(run.id)} className="shrink-0 rounded-full text-muted-foreground active:scale-[0.97]"><Square className="size-2.5 fill-current" /> Stop</Button>}
       </div>
       {run.stuck && (
         <div className="mt-2 ml-6 flex flex-wrap gap-1.5">
           <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "open", target: run.app }, target)}>Take over in {run.app}</Button>
           <Button size="xs" variant="outline" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.ask("Try another way: " + run.title)}>Try another way</Button>
-          <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground active:scale-[0.97]" onClick={() => client.send({ type: "stop", run: run.id }, target)}>Stop</Button>
+          <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground active:scale-[0.97]" onClick={() => client.stopRun(run.id)}>Stop</Button>
         </div>
       )}
       <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />

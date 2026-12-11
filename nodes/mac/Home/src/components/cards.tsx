@@ -40,7 +40,7 @@ const verbs = { send: "Send", delete: "Delete", pay: "Pay", other: "Allow" } as 
 
 export function ConfirmCard({ confirm }: { confirm: Confirm }) {
   const client = useClient()
-  const { errors } = useRemyState()
+  const { errors, writing } = useRemyState()
   const { resolvedTheme } = useTheme()
   const awake = useAwake()
   const reduce = Boolean(useReducedMotionConfig())
@@ -54,7 +54,8 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
     if (awake && seen === undefined) setSeen(currentTime())
   }, [awake, seen])
   const target = `confirm-${confirm.id}`
-  const answer = (yes: boolean) => client.send({ type: "confirm.answer", id: confirm.id, yes }, target)
+  const answer = (yes: boolean) => client.answerConfirm(confirm.id, yes)
+  const answering = Boolean(writing[target])
   const late = confirm.expires_at - now < 60_000
   const beam = awake && !reduce && (late || seen === undefined || now - seen < LAPS * 3200)
   return (
@@ -68,10 +69,10 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
         </div>
         <p className="mt-2 text-[13.5px] leading-[19px] text-pretty">{confirm.prompt}</p>
         <div className="mt-2.5 flex gap-2">
-          <Button size="sm" variant={confirm.kind === "delete" ? "destructive" : "default"} onClick={() => answer(true)} className="rounded-full px-3.5 active:scale-[0.97]">
+          <Button size="sm" variant={confirm.kind === "delete" ? "destructive" : "default"} disabled={answering} onClick={() => answer(true)} className="rounded-full px-3.5 active:scale-[0.97]">
             {verbs[confirm.kind]}
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => answer(false)} className="rounded-full px-3 active:scale-[0.97]">Not now</Button>
+          <Button size="sm" variant="ghost" disabled={answering} onClick={() => answer(false)} className="rounded-full px-3 active:scale-[0.97]">Not now</Button>
         </div>
         <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
       </div>
@@ -82,11 +83,12 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
 /** A live run, edged in its cursor's colour so the card and the cursor on the Mac read as one. Dense when four or more run at once: one line, a smaller thumbnail. */
 export function RunCard({ run, color, dense }: { run: Run; color: string; dense?: boolean }) {
   const client = useClient()
-  const { errors } = useRemyState()
+  const { errors, writing } = useRemyState()
   const target = `run-${run.id}`
   const running = run.state === "running"
   const finished = run.state === "done" || run.state === "stopped" || run.state === "failed"
   const stuck = running && run.stuck
+  const reason = stuck ? run.stuck : run.state === "waiting" ? run.step : undefined
   const minutes = run.started_at ? Math.max(1, Math.round((currentTime() - run.started_at) / 60_000)) : undefined
   const [big, setBig] = useState(false)
   return (
@@ -113,30 +115,29 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
             <CuaCursor color={color} size={14} className="-mt-1.5" />
             {run.label && <span className="agent-tag" style={{ "--c": color } as CSSProperties}>{run.label}</span>}
           </span>
-          <p className="max-w-[55%] min-w-[5rem] truncate text-[13px] font-medium">{run.title}</p>
+          <p className="max-w-[55%] min-w-[5rem] truncate text-[13px] font-medium" title={run.title}>{run.title}</p>
           <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[12px] text-muted-foreground">
-            {run.app && <><span className="shrink-0 @max-[460px]:hidden">{run.app}</span><span className="shrink-0 text-faint @max-[460px]:hidden">·</span></>}
-            {stuck ? (
-              <span className="min-w-0 flex-1 truncate text-coral">{run.stuck}</span>
-            ) : running && run.step ? (
-              <span className="min-w-0 flex-1 truncate"><ShimmerText>{run.step}</ShimmerText></span>
+            {run.app && <><span className="shrink-0 @max-[460px]:hidden">{run.app}</span>{!reason && <span className="shrink-0 text-faint @max-[460px]:hidden">·</span>}</>}
+            {reason ? null : running && run.step ? (
+              <span className="min-w-0 flex-1 truncate" title={run.step}><ShimmerText>{run.step}</ShimmerText></span>
             ) : (
-              <span className={cn("min-w-0 flex-1 truncate", run.state === "waiting" && "text-coral")}>{run.step}</span>
+              <span className="min-w-0 flex-1 truncate" title={run.step}>{run.step}</span>
             )}
             {running && run.stage ? <span className="shrink-0 tabular text-faint">· {run.stage.n} of {run.stage.of}</span> : running && minutes !== undefined && <span className="shrink-0 tabular text-faint">· {minutes} min</span>}
           </div>
         </div>
         {!finished && !stuck && (
-          <Button size="xs" variant="ghost" onClick={() => client.send({ type: "stop", run: run.id }, target)} className="rounded-full text-muted-foreground active:scale-[0.97]">
+          <Button size="xs" variant="ghost" disabled={writing[target]} onClick={() => client.stopRun(run.id)} className="rounded-full text-muted-foreground active:scale-[0.97]">
             <Square className="size-2.5 fill-current" /> Stop
           </Button>
         )}
       </div>
+      {reason && <p className="mt-1 ml-[30px] line-clamp-3 text-[12px] text-coral wrap-anywhere text-pretty" title={reason}>{reason}</p>}
       {stuck && (
         <div className="mt-2 ml-[30px] flex flex-wrap gap-1.5">
           <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "open", target: run.app }, target)}>Take over in {run.app}</Button>
           <Button size="xs" variant="outline" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.ask(`Try another way: ${run.title}`)}>Try another way</Button>
-          <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground active:scale-[0.97]" onClick={() => client.send({ type: "stop", run: run.id }, target)}>Stop</Button>
+          <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground active:scale-[0.97]" disabled={writing[target]} onClick={() => client.stopRun(run.id)}>Stop</Button>
         </div>
       )}
       {running && !stuck && run.progress !== undefined && (
@@ -144,7 +145,7 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
           <motion.div className="h-full origin-left rounded-full" style={{ background: color }} initial={false} animate={{ scaleX: run.progress }} transition={{ duration: 0.6, ease: [0.23, 1, 0.32, 1] }} />
         </div>
       )}
-      <InlineError message={errors[target]} onRetry={() => client.send({ type: "stop", run: run.id }, target)} onDismiss={() => client.clearError(target)} />
+      <InlineError message={errors[target]} onRetry={() => client.stopRun(run.id)} onDismiss={() => client.clearError(target)} />
       </div>
     </div>
   )
@@ -169,14 +170,14 @@ export function ReviewCard({ run }: { run: Run }) {
     <div className="rounded-xl border bg-card px-3 py-2.5">
       <div className="flex items-center gap-2.5">
         <RemyCharacter state="done" size={20} className="shrink-0" label="Done" />
-        <p className="min-w-0 flex-1 truncate text-[13px] font-medium">{run.title}</p>
+        <p className="min-w-0 flex-1 truncate text-[13px] font-medium" title={run.title}>{run.title}</p>
         {run.started_at && <span className="shrink-0 text-small text-faint tabular">{Math.max(1, Math.round((currentTime() - run.started_at) / 60_000))} min</span>}
       </div>
       <ul className="mt-2 ml-[30px] space-y-1">
-        {changes.map((c) => (
-          <li key={c.text} className="flex items-center gap-2 text-small">
+        {changes.map((c, i) => (
+          <li key={`${i}:${c.activity ?? c.text}`} className="flex items-center gap-2 text-small">
             <AppIcon app={c.app} className="size-4" />
-            <span className="min-w-0 flex-1 truncate">{c.text}</span>
+            <span className="min-w-0 flex-1 truncate" title={c.text}>{c.text}</span>
           </li>
         ))}
       </ul>
