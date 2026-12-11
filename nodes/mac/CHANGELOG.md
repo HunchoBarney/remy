@@ -19,7 +19,7 @@
 - “Hey Remy” keeps listening while Remy checks a possible wake word and while it restarts the microphone, so a wake said in those moments isn't lost. If the microphone or wake engine fails to restart, Remy keeps **Listen** on and retries by itself instead of waiting for you to touch the Mac. (#377; KAR-505, KAR-429)
 - When a Mac command is still running 1.2 seconds after you stop talking, or Live isn't connected yet, Remy plays a soft “Tink” once so you know it heard you. Turn it off with `defaults write com.karanvirkang.remy voice.quickAck -bool false`. (#384; KAR-506)
 - Behind the `voice.earlyLive` setting, which is off by default, Remy can start Live when you pause on words the Mac won't run itself, so Live is ready sooner. It hands over only if the Mac doesn't handle the request, and it closes unused otherwise. (#396; KAR-506)
-- A request made while Remy is reconnecting no longer waits out the full reconnect delay. Remy logs each voice turn's timing from your last word, locally and without your words. (#384; KAR-506)
+- A request made while Remy is reconnecting no longer waits out the full reconnect delay, and Home then reads **Retrying now…** instead of counting down the old delay. Remy logs each voice turn's timing from your last word, locally and without your words. (#384, #402; KAR-506, KAR-501)
 - Your Mac asks the Brain to confirm it received each request before sending it, and the Brain says when a request reached it. A request that loses its connection before that is reported as not sent, and Remy doesn't send it again. (#372; KAR-475)
 - Fixes a timing problem in the app-connection tests that failed on slower Macs. (#373; KAR-499)
 - Fixes a build failure with Xcode 26.3. (#395)
