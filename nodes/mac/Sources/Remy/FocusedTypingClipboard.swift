@@ -4,7 +4,7 @@ import AppKit
 final class FocusedTypingClipboard {
     private static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
     private static let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
-    private static let ordinary: Set<NSPasteboard.PasteboardType> = [.string, .html, .rtf]
+    private static let limit = 32 * 1024 * 1024
     private let board: NSPasteboard
     private let change: Int
     private var saved: [[NSPasteboard.PasteboardType: NSMutableData]]
@@ -18,14 +18,16 @@ final class FocusedTypingClipboard {
         change = board.changeCount
         saved = []
         guard let items = board.pasteboardItems else { return nil }
+        var total = 0
         for item in items {
-            guard Set(item.types).isSubset(of: Self.ordinary), let text = item.string(forType: .string),
-                  Self.ordinaryText(text) else { wipe(); return nil }
+            guard !item.types.contains(Self.transient), !item.types.contains(Self.concealed),
+                  item.string(forType: .string).map(Self.ordinaryText) != false else { wipe(); return nil }
             var data: [NSPasteboard.PasteboardType: NSMutableData] = [:]
             for type in item.types {
-                guard let value = item.data(forType: type), value.count <= 64 * 1024 else {
+                guard let value = item.data(forType: type), total + value.count <= Self.limit else {
                     saved.append(data); wipe(); return nil
                 }
+                total += value.count
                 data[type] = NSMutableData(data: value)
             }
             saved.append(data)

@@ -52,21 +52,90 @@ struct FocusedTypingTests {
         #expect(!FocusedTyping.inserted("there", before: nil, after: "there"))
     }
 
-    @Test func ocrProvesOnlyAnExactVisibleEdit() {
-        let beginning = NSRange(location: 0, length: 0)
-        #expect(FocusedTyping.rendered("one two", before: [], after: ["one two"], beforeValue: "", afterValue: "one two", selection: beginning, placeholder: nil))
-        #expect(!FocusedTyping.rendered("one two", before: [], after: ["one", "two"], beforeValue: "", afterValue: nil, selection: beginning, placeholder: nil))
-        #expect(!FocusedTyping.rendered("one two", before: [], after: ["one"], beforeValue: "", afterValue: nil, selection: beginning, placeholder: nil))
-        #expect(FocusedTyping.rendered("one two", before: ["Message"], after: ["one two"], beforeValue: "", afterValue: "one two", selection: beginning, placeholder: "Message"))
-        #expect(!FocusedTyping.rendered("one two", before: ["Message"], after: ["one two"], beforeValue: nil, afterValue: nil, selection: nil, placeholder: "Message"))
-        #expect(!FocusedTyping.rendered("one two", before: ["Message"], after: ["one two"], beforeValue: "", afterValue: "one two three", selection: beginning, placeholder: "Message"))
-        #expect(!FocusedTyping.rendered("Message", before: ["Message"], after: ["Message"], beforeValue: nil, afterValue: nil, selection: nil, placeholder: "Message"))
-        #expect(!FocusedTyping.rendered(" one two", before: [], after: ["one two"], beforeValue: "", afterValue: nil, selection: beginning, placeholder: nil))
-        #expect(!FocusedTyping.rendered("one two ", before: [], after: ["one two"], beforeValue: "", afterValue: nil, selection: beginning, placeholder: nil))
-        #expect(!FocusedTyping.rendered("one  two", before: [], after: ["one two"], beforeValue: "", afterValue: nil, selection: beginning, placeholder: nil))
-        #expect(FocusedTyping.rendered("X", before: ["abc"], after: ["Xabc"], beforeValue: "abc", afterValue: "Xabc", selection: beginning, placeholder: nil))
-        #expect(!FocusedTyping.rendered("X", before: ["abc"], after: ["abcX"], beforeValue: "abc", afterValue: "abcX", selection: beginning, placeholder: nil))
-        #expect(!FocusedTyping.rendered("X", before: ["aX"], after: ["XaX"], beforeValue: "aX", afterValue: "XaX", selection: beginning, placeholder: nil))
+    @Test func screenReadbackNeedsEveryTypedWordInOrderOneMoreTime() {
+        #expect(FocusedTyping.seen("one two", before: [], after: ["one two"]))
+        #expect(FocusedTyping.seen("one two three", before: ["Message #general"], after: ["one two", "three"]), "a wrapped composer")
+        #expect(FocusedTyping.seen("Café, ok?", before: [], after: ["cafe ok"]))
+        #expect(FocusedTyping.seen("hi there", before: ["hi there"], after: ["hi there hi there"]))
+        #expect(!FocusedTyping.seen("one two", before: [], after: ["one"]))
+        #expect(!FocusedTyping.seen("one two", before: [], after: ["two one"]))
+        #expect(!FocusedTyping.seen("one two", before: [], after: ["one tw0"]))
+        #expect(!FocusedTyping.seen("hi there", before: ["hi there"], after: ["hi there"]), "already on screen")
+        #expect(!FocusedTyping.seen("👍", before: [], after: ["👍"]), "nothing OCR can read")
+    }
+
+    @Test func axReadbackAcceptsWhatWebEditorsReport() {
+        let end = NSRange(location: 0, length: 0)
+        #expect(FocusedTyping.landed("hello there", before: "", after: "hello there\n", selection: end), "a contenteditable's trailing break")
+        #expect(FocusedTyping.landed("hello  there", before: "", after: "hello \u{00A0}there", selection: end))
+        #expect(FocusedTyping.landed("hello", before: "\u{200B}", after: "hello", selection: end))
+        #expect(FocusedTyping.landed("there", before: "Hi !", after: "Hi there!", selection: nil), "no caret report")
+        #expect(FocusedTyping.landed("there", before: "Hi !", after: "Hi there!", selection: NSRange(location: 0, length: 0)), "stale caret")
+        #expect(FocusedTyping.landed("aa", before: "aaa", after: "aaaaa", selection: nil))
+        #expect(!FocusedTyping.landed("there", before: "Hi !", after: "Hi ther!", selection: nil))
+        #expect(!FocusedTyping.landed("there", before: "Hi !", after: "Hi there!!", selection: nil))
+        #expect(!FocusedTyping.landed("there", before: "Hi !", after: "Ho there!", selection: nil), "a neighbour changed")
+        #expect(!FocusedTyping.landed("there", before: "Hi !", after: "Hi there there!", selection: nil), "typed twice")
+        #expect(!FocusedTyping.landed("there", before: "there", after: "there", selection: nil))
+        #expect(!FocusedTyping.landed("there", before: nil, after: "there", selection: nil))
+        #expect(!FocusedTyping.landed("there", before: "Hi", after: nil, selection: nil))
+    }
+
+    @MainActor @Test func nothingLandedRetriesOnceWithTheOtherMethod() async {
+        var calls: [String] = []
+        let result = await FocusedTyping.deliver(tryAX: true, ax: { calls.append("ax"); return .sent }, fallback: {
+            calls.append("paste"); return .verified
+        }, retry: {
+            calls.append("keys"); return .sent
+        }, verify: { calls.append("verify"); return false }, untouched: { calls.append("untouched"); return true })
+        #expect(result == .verified)
+        #expect(calls == ["ax", "verify", "untouched", "paste"])
+    }
+
+    @MainActor @Test func aReadbackThatChangedIsNeverRetried() async {
+        var calls: [String] = []
+        let result = await FocusedTyping.deliver(tryAX: false, ax: { .sent }, fallback: {
+            calls.append("paste"); return .unknown
+        }, retry: {
+            calls.append("keys"); return .sent
+        }, verify: { false }, untouched: { calls.append("untouched"); return false })
+        #expect(result == .unconfirmed)
+        #expect(calls == ["paste", "untouched"])
+    }
+
+    @MainActor @Test func neverMoreThanTwoWrites() async {
+        var writes: [String] = []
+        let result = await FocusedTyping.deliver(tryAX: true, ax: { writes.append("ax"); return .sent }, fallback: {
+            writes.append("paste"); return .unknown
+        }, retry: {
+            writes.append("keys"); return .sent
+        }, verify: { false }, untouched: { true })
+        #expect(result == .notLanded)
+        #expect(writes == ["ax", "paste"])
+    }
+
+    @MainActor @Test func twoUntouchedWritesSayNothingLanded() async {
+        var writes: [String] = []
+        let result = await FocusedTyping.deliver(tryAX: false, ax: { .sent }, fallback: {
+            writes.append("paste"); return .unknown
+        }, retry: {
+            writes.append("keys"); return .sent
+        }, verify: { false }, untouched: { true })
+        #expect(result == .notLanded)
+        #expect(writes == ["paste", "keys"])
+    }
+
+    @MainActor @Test func aMethodThatCouldNotStartIsNotAWrite() async {
+        var calls: [String] = []
+        let result = await FocusedTyping.deliver(tryAX: true, ax: { calls.append("ax"); return .refused }, fallback: {
+            calls.append("paste"); return .unavailable
+        }, retry: {
+            calls.append("keys"); return .sent
+        }, verify: { true })
+        #expect(result == .verified)
+        #expect(calls == ["ax", "paste", "keys"])
+        let none = await FocusedTyping.deliver(tryAX: false, ax: { .sent }, fallback: { .unavailable }, verify: { true })
+        #expect(none == .notTyped)
     }
 
     @Test func onlyAnAncestryThatReachesTheWindowProvesNative() {
@@ -161,6 +230,29 @@ struct FocusedTypingTests {
         #expect(board.setString("Different clipboard", forType: .string))
         second.restore()
         #expect(board.string(forType: .string) == "Different clipboard")
+    }
+
+    @MainActor @Test func pasteKeepsAndRestoresARichClipboard() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let custom = NSPasteboard.PasteboardType("org.chromium.web-custom-data")
+        let item = NSPasteboardItem()
+        #expect(item.setString("Copied from a web page", forType: .string))
+        #expect(item.setString("<b>Copied</b> from a web page", forType: .html))
+        #expect(item.setData(Data([1, 2, 3]), forType: custom))
+        let image = NSPasteboardItem()
+        #expect(image.setData(Data([0x89, 0x50, 0x4E, 0x47]), forType: .png))
+        board.clearContents()
+        #expect(board.writeObjects([item, image]))
+        let lease = try #require(FocusedTypingClipboard(board))
+        #expect(lease.install("Scratch phrase"))
+        #expect(board.string(forType: .string) == "Scratch phrase")
+        #expect(lease.restore())
+        let items = try #require(board.pasteboardItems)
+        #expect(items.count == 2)
+        #expect(items[0].string(forType: .html) == "<b>Copied</b> from a web page")
+        #expect(items[0].data(forType: custom) == Data([1, 2, 3]))
+        #expect(items[1].data(forType: .png) == Data([0x89, 0x50, 0x4E, 0x47]))
     }
 
     @MainActor @Test func refusesAnAlreadyConcealedClipboard() {
