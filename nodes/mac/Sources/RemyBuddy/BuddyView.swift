@@ -42,7 +42,7 @@ struct MarkView: View {
         case let .acting(device, app, step): app.isEmpty ? "\(step) on \(device)" : "\(step), in \(app) on \(device)"
         case let .confirm(prompt, _): "Asking: \(prompt)"
         case .done: "Done"
-        case let .error(message): message ?? "Something went wrong"
+        case let .error(message): message ?? "Last request failed. Details in Home"
         }
     }
 }

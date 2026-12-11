@@ -12,7 +12,7 @@ export interface Source { url: string; site?: string; checked_at?: number }
 export interface Turn { id: string; conversation: string; at: number; who: "you" | "remy"; via?: Via; text: string; actions?: TurnAction[]; sources?: Source[] }
 export type ConnectError = "no_managed_auth" | "no_auth" | "unknown" | "ambiguous" | "unavailable"
 export type AppStatus = "connected" | "needs_auth" | "error"
-export interface ConnectedApp { slug: string; name: string; logo?: string; account?: string; status: AppStatus; error?: string }
+export interface ConnectedApp { slug: string; name: string; logo?: string; account?: string; status: AppStatus; error?: string; /** When the provider ended a connection that stopped, in ms. */ stopped_at?: number; /** Accounts of this app that stopped, labelled, even while another still works. */ lost?: { account?: string; stopped_at?: number }[] }
 /** Someone a detail shows: their name, and a photo when the app gives one. */
 export type DeviceKind = "mac" | "windows" | "ios" | "tv"
 /** A device in this home. One with no hello yet has no kind and the name "New device". */
@@ -149,7 +149,7 @@ export type BrainIn =
   | { type: "billing.url"; id: string; action: BillingAction; url: string }
 
 export type NodeIn =
-  | { type: "connection"; state: Connection }
+  | { type: "connection"; state: Connection; /** When the Mac next tries Remy's servers, in ms, while it can't reach them. */ retry_at?: number }
   | { type: "voice"; state: VoiceState; level?: number; partial?: string }
   | { type: "agenda"; items: AgendaItem[] }
   | { type: "activity"; items: ActivityItem[] }

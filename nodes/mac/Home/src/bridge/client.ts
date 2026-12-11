@@ -30,6 +30,8 @@ export interface RemyState {
   weather: Weather | null
   link: { name?: string; error?: ConnectError; url?: string; at: number } | null
   connection: Connection
+  /** When the Mac next tries Remy's servers, while it can't reach them. */
+  retryAt: number | null
   voice: { state: VoiceState; level: number; partial: string }
   turns: Turn[]
   moreHistory: boolean
@@ -87,6 +89,7 @@ const initial: RemyState = {
   weather: null,
   link: null,
   connection: "connecting",
+  retryAt: null,
   voice: { state: "standby", level: 0, partial: "" },
   turns: [],
   moreHistory: false,
@@ -130,6 +133,8 @@ const list = <T,>(next: T[] | undefined, kept: T[]) => (Array.isArray(next) ? ne
 const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
 
 const CONNECT_MS = 5_000
+/** Requests that may change something in an app, where asking again after a timeout could do it twice. */
+const SENT_WRITES = new Set<string>(["feed.send", "feed.act", "confirm.answer", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"])
 /** How long an action waits for its answer before it says so. */
 const ANSWER_MS = 15_000
 const SEND_UNCONFIRMED = "Sending wasn't confirmed. Check the app before sending again."
@@ -275,7 +280,7 @@ export class RemyClient {
         if (timedOutSend) for (const { item } of message.replies) if (!this.sentReplies.has(item)) this.unsureReplies.add(item)
         const error = response?.type === "error" ? response.error : !response ? timedOutSend
           ? SEND_UNCONFIRMED
-          : "Remy didn't confirm the change. Try again in a moment." : undefined
+          : "Remy's servers didn't confirm the change in time. Check it went through before trying again." : undefined
         this.set({
           writing: { ...this.state.writing, [target]: false },
           ...(timedOutSend ? { feed: this.feedWithReceipts(this.state.feed) } : {}),
@@ -358,7 +363,8 @@ export class RemyClient {
           this.release(target)
           if (target === "open") return
           if (target.startsWith("task-complete-")) return void toast.error("Couldn't confirm the task change.")
-          this.fail(target, "Remy didn't answer. Try again in a moment.")
+          const next = SENT_WRITES.has(message.type) ? "Check whether it went through before trying again." : "Try again in a minute."
+          this.fail(target, this.state.connection === "offline" ? "Can't reach Remy's servers. It retries on its own; try again once it's back." : `Remy's servers didn't answer in time. ${next}`)
         }, ANSWER_MS)
       }
     }
@@ -542,7 +548,7 @@ export class RemyClient {
         this.awaitingHello = false
         if (message.state === "online") {
           clearTimeout(this.connectionTimer)
-          if (s.connection !== "online") this.set({ connection: "online" })
+          if (s.connection !== "online" || s.retryAt !== null) this.set({ connection: "online", retryAt: null })
           if (hello || s.connection !== "online") {
             this.loadHistory()
             this.loadMemory()
@@ -560,14 +566,14 @@ export class RemyClient {
         const errors = { ...s.errors }
         for (const id of this.billingPending.keys()) {
           const target = this.pending.get(id)
-          if (target) errors[target] = "Remy lost its connection. Try again when it reconnects."
+          if (target) errors[target] = "Lost the connection to Remy's servers. Try again when it reconnects."
           this.pending.delete(id)
         }
         this.billingPending.clear()
         this.cancelReads("load-history", "load-earlier", "load-memory", "load-apps", "load-feed", "load-tasks", "load-calendar")
         this.historyUpdates = undefined
         const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" ? "offline" : "connecting"
-        this.set({ connection, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
+        this.set({ connection, retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
         if (hello) {
           this.refreshTasks()
           this.refreshCalendar()
@@ -841,7 +847,7 @@ export class RemyClient {
           const { [target.slice("task-help-".length)]: _stale, ...errands } = this.state.errands
           this.set({ errands })
         }
-        return this.fail(target, message.error || "That didn't work. Try again in a moment.")
+        return this.fail(target, message.error || "Remy's servers didn't say why that failed. Try again in a minute.")
       }
     }
   }
