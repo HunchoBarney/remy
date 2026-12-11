@@ -5755,7 +5755,7 @@ export class Home extends DurableObject<Env> {
     const marks = replyMarks(started, { context_ms: contextReady, first_model_ms: model.first, first_call_ms: run.dispatched });
     this.recordTurn(attachment.home, state === "error" ? turnRow(id, started, turn.steps, "failed", failure, cents)
       : stopped ? turnRow(id, started, turn.steps, "stopped", "user_stopped", cents) : turnRow(id, started, turn.steps, "ok", undefined, cents),
-    brainTiming(id, { state, failure, stopped, lane, openItem: turn.openItem }, marks, ms, memoryMs, model, turn.steps, turn.toolMs));
+    brainTiming({ state, failure, stopped, lane, openItem: turn.openItem }, marks, ms, memoryMs, model, turn.steps, turn.toolMs));
     if (attachment.registered === "ios" && state !== "confirm" && !run.quiet && !turn.private && !turn.abort.signal.aborted) this.ctx.waitUntil(this.notify(attachment, replyPush(id, reply)));
     if (changes.length) link.finish(changes);
     if (isReceiptRun(id) && state === "confirm" && this.pendingConfirm !== confirm) return;

@@ -118,7 +118,7 @@ test("KAR-523: each request's content-free timing reaches the Directory, which l
   assert.equal(lines.length, 1);
   const line = lines[0];
   assert.equal(line.event, "brain_turn");
-  assert.equal(line.request, "req-timing-1");
+  assert.equal("request" in line, false);
   assert.ok(["done", "error"].includes(line.state));
   assert.deepEqual(line.open_item, { verified: false });
   assert.ok(Number.isInteger(line.ms) && Number.isInteger(line.context_ms) && Number.isInteger(line.first_model_ms) && Number.isInteger(line.first_call_ms));
@@ -127,5 +127,5 @@ test("KAR-523: each request's content-free timing reaches the Directory, which l
   assert.equal(line.tools[0].tool, "list_windows");
   assert.equal(line.tool_calls, line.tools.length);
   const said = JSON.stringify(line);
-  for (const word of ["Issues", "Capy", "Fixture memory", "owner", "mac-fixture", "c1"]) assert.ok(!said.includes(word), word);
+  for (const word of ["Issues", "Capy", "Fixture memory", "owner", "mac-fixture", "c1", "req-timing-1"]) assert.ok(!said.includes(word), word);
 });
