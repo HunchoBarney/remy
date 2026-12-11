@@ -130,7 +130,7 @@ struct GazeTests {
     }
 
     /// Recorded frames through the real Vision request: the pupil feature moves with the iris.
-    @Test func visionReadsThePupilsInWebcamFrames() throws {
+    @Test nonisolated func visionReadsThePupilsInWebcamFrames() throws {
         func features(_ name: String) throws -> [Double] {
             let url = try #require(Bundle.module.url(forResource: "Fixtures/gaze-\(name)", withExtension: "jpg"))
             let image = try #require(NSImage(contentsOf: url)?.cgImage(forProposedRect: nil, context: nil, hints: nil))
