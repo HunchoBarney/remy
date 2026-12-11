@@ -152,6 +152,9 @@ final class NodeTools {
     private static var clipboardInUse = false
     /// The item a delete his yes released is for, so the result names it.
     private var approvedDelete: String?
+    /// The control an approved delete by element token presses: the one the check read at the token's place, never the
+    /// driver's stored element, which can point at another row once the list changed after the read.
+    private var approvedPress: AXUIElement?
     private static let clipboardTools: Set<String> = ["type_focused", "type_text", "clipboard_read", "clipboard_write",
                                                        "run_steps", "computer", "click", "double_click", "right_click",
                                                        "press_key", "hotkey", "invoke_menu"]
@@ -165,11 +168,13 @@ final class NodeTools {
         }
         defer { if usesClipboard { Self.clipboardInUse = false } }
         approvedDelete = nil
+        approvedPress = nil
         var result = await perform(tool, args, onMinimized: onMinimized)
         if result.ok, let item = approvedDelete {
             result.text = (result.text.map { $0 + " " } ?? "") + "That delete was for \u{201C}\(item)\u{201D}; most apps move deleted items to Trash or Recently Deleted, where they can be restored."
         }
         approvedDelete = nil
+        approvedPress = nil
         if result.ok, Self.screenTools.contains(tool) || Self.passthrough.contains(tool),
            result.text?.contains("Mission Control") != true, MissionControl.isOpen {
             result.text = (result.text ?? "Done.") + MissionControl.coveringNote
@@ -433,6 +438,20 @@ final class NodeTools {
         if batched {
             return .failed("I don't run a delete inside a batch: earlier steps or waits could change what it deletes. Run \(that) in its own call.")
         }
+        let token = args["element_token"]?.string
+        if token != nil, Self.focusTools.contains(tool) {
+            return .failed("A delete key sent to an element token goes to an element I can't check against the screen now. Send \(that) without the token, so it acts on the selection I check.")
+        }
+        if token != nil, tool == "double_click" {
+            return .failed("I press a delete once, so I didn't double-click \(that). Click it instead.")
+        }
+        var control: AXUIElement?
+        if let token, CuaPolicy.pressTools.contains(tool), tool != "invoke_menu" {
+            guard let pid, let found = tokenControl(token, pid: pid) else {
+                return .failed("What's at \(that)'s place on screen isn't the control the last read showed there, so I didn't press it. Read the window again.")
+            }
+            control = found
+        }
         let resolved = deletedItem(tool, args, pid: pid, pressed: pressed)
         let target: DestructiveTarget.Target
         var open = false
@@ -456,6 +475,27 @@ final class NodeTools {
             return stop
         }
         approvedDelete = target.name
+        approvedPress = control
+        return nil
+    }
+
+    /// The pressable control at an element token's place now, when its label is still the one the read gave the token.
+    private func tokenControl(_ token: String, pid: Int32) -> AXUIElement? {
+        guard let field = fields[token], Int32(exactly: field.pid) == pid, let read = labels[token] else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(field.rect.midX), Float(field.rect.midY), &hit) == .success else { return nil }
+        var node = hit
+        for _ in 0..<6 {
+            guard let current = node else { return nil }
+            if Self.pressable.contains(Self.attribute(current, kAXRoleAttribute) ?? "") {
+                let names = [Self.attribute(current, kAXTitleAttribute), Self.attribute(current, kAXDescriptionAttribute), Self.label(of: current)]
+                let wanted = read.trimmingCharacters(in: .whitespacesAndNewlines)
+                return names.contains { $0?.trimmingCharacters(in: .whitespacesAndNewlines) == wanted } ? current : nil
+            }
+            node = Self.parent(of: current)
+        }
         return nil
     }
 
@@ -493,17 +533,7 @@ final class NodeTools {
             guard let url = Self.url(of: area), DestructiveTarget.singleObject(url) else { return nil }
             return DestructiveTarget.Target(name: Self.attribute(area, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : $0 } ?? url.absoluteString, id: url.absoluteString)
         }
-        var focus = tool == "drag" ? nil : focused(in: pid)
-        if Self.focusTools.contains(tool), let token = args["element_token"]?.string {
-            guard let rect = fields[token]?.rect else { return .unknown }
-            var node = point
-            while let current = node, Panes.frame(of: current).map({ abs($0.minX - rect.minX) > 1 || abs($0.minY - rect.minY) > 1
-                    || abs($0.width - rect.width) > 1 || abs($0.height - rect.height) > 1 }) != false {
-                node = Self.parent(of: current)
-            }
-            guard let keyed = node else { return .unknown }
-            focus = keyed
-        }
+        let focus = tool == "drag" ? nil : focused(in: pid)
         return DestructiveTarget.item(pressed: point, byPoint: tool != "invoke_menu" && CuaPolicy.pressTools.union(["right_click", "drag"]).contains(tool),
                                       drag: tool == "drag", focused: focus, opened: tool == "drag" ? nil : Self.openedDocument(pid: pid, near: point ?? focus),
                                       parent: { Self.parent(of: $0) }, children: { Self.children(of: $0) }, role: { Self.attribute($0, kAXRoleAttribute) },
@@ -1873,6 +1903,15 @@ final class NodeTools {
             let label = token.flatMap { labels[$0] } ?? (tool == "invoke_menu" ? args["path"]?.array?.last?.string : nil)
                 ?? (Self.focusTools.contains(tool) ? focusedLabel(in: pid) : nil)
             if let stop = await check(tool, args, label: label, pid: pid, approval: approval) { return stop }
+        }
+        if let control = approvedPress {
+            approvedPress = nil
+            guard !finished, !Task.isCancelled else { return .failed("This request was stopped.") }
+            let status = AXUIElementPerformAction(control, kAXPressAction as CFString)
+            let name = args["element_token"]?.string.flatMap { labels[$0] } ?? "it"
+            if status == .success { return NodeResult(text: "Pressed \u{201C}\(name)\u{201D}.") }
+            return Windows.refused(status) ? .failed("\u{201C}\(name)\u{201D} didn't take the press.")
+                : .unsure("I pressed \u{201C}\(name)\u{201D}, but the app didn't say whether it took it, so I won't press it again.")
         }
         if let pid = args["pid"]?.integer { workingPID = Int32(pid) }
         if tool == "get_window_state" && !CGPreflightScreenCaptureAccess() { args["include_screenshot"] = .bool(false) }
