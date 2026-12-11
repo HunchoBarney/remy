@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appointmentCard, dueCard, groupTrips, shownPlace, tripCard } from "../src/cards.ts";
+import { appointmentCard, dueCard, groupTrips, shownLabel, shownPlace, tripCard } from "../src/cards.ts";
 import { AIRPORTS, readDue, readItinerary, withoutReferences } from "../src/itinerary.ts";
 import { MailActions, MAIL_RULE, MAIL_RULES } from "../src/mail-actions.ts";
 import type { IncomingMail } from "../src/mail-source.ts";
@@ -245,4 +245,14 @@ test("a calendar gets a place only as a plain name or address, never entry instr
   const [visit] = readItinerary({ ...F.appointmentMail, text: F.appointmentMail.text.replace(/Location: [^\n.;]*/, "Location: 412 Pine St, door code 4821") }, home);
   const card = appointmentCard(visit, now, home)!;
   assert.equal(card.steps[0].events![0].place, undefined);
+});
+
+test("a bill's default to-do names the provider only when the label carries no money, figures or account words", () => {
+  assert.equal(shownLabel("Pay Xfinity bill"), true);
+  assert.equal(shownLabel("Pay Hydro - balance $412.08 bill"), false);
+  assert.equal(shownLabel("Pay Acct 4471 bill"), false);
+  const notice = { ...readDue({ ...F.billMail, from: "Xfinity" }, home)!, title: "Pay Hydro (balance 412.08) bill" };
+  const task = dueCard({ source: F.billMail.id, notice, now, home })!.steps[0].task!;
+  assert.equal(task.title, "Pay a bill");
+  assert.match(task.exact!.title!, /Hydro/);
 });

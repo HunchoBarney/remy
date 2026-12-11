@@ -26,6 +26,11 @@ export function shownPlace(place: string | undefined): string | undefined {
   return line;
 }
 
+/** Whether a provider label may go in a shared list as written: a plain name, with no money, figures or account words. */
+export function shownLabel(title: string): boolean {
+  return title.length <= 60 && !/[$€£¥₹]|\d|\b(?:balance|owed|owing|amount|overdue|past due|account|acct|statement|invoice|ref|usd|cad|eur|gbp)\b/i.test(title);
+}
+
 /** One thing one yes would do; \`checked\` is the preselection the person can change. */
 export interface CardStep {
   id: string; kind: "event" | "task"; label: string; detail?: string; checked: boolean;
@@ -213,7 +218,7 @@ export function dueCard(input: { source: string; notice: DueNotice; url?: string
   return {
     version: 1, type: notice.type, title: `${notice.title}, ${notice.type === "renewal" ? "" : "due "}${due}`, facts,
     steps: [{ id: stepId("todo", input.source, notice.due), kind: "task", label: "Add to to-dos", detail: `Reminder ${day(remind, home)}, 2 days before`, checked: true,
-      task: { title: notice.title, due: remind, notes: `Due ${due}`, exact: {
+      task: { title: shownLabel(notice.title) ? notice.title : notice.type === "renewal" ? "A subscription renews" : "Pay a bill", due: remind, notes: `Due ${due}`, exact: {
         title: notice.title + (notice.amount ? `, ${notice.amount}` : ""), ...(input.url ? { notes: [`Due ${due}`, input.url].join("\n") } : {}) } } }],
     sources: [input.source], ends_at: notice.due,
   };

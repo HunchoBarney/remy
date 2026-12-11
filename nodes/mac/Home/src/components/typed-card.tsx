@@ -63,8 +63,8 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
   const [applied, setApplied] = useState<Applied | undefined>(() => loadApplied()[s.id])
   const [busy, setBusy] = useState<"adding" | "undoing">()
   const owner = settings?.account_key || undefined
-  const [choice, setExact] = useState<{ owner?: string; on: boolean }>()
-  const exact = choice && choice.owner === owner ? choice.on : loadExact(owner)
+  const [choice, setExact] = useState<{ owner?: string; epoch?: string; on: boolean }>()
+  const exact = choice && choice.owner === owner && choice.epoch === account ? choice.on : loadExact(owner)
   const { label, Icon } = TYPES[card.type]
   const app = s.source?.[0]?.app ?? "gmail"
   const count = card.steps.filter((step) => chosen.has(step.id)).length
@@ -73,8 +73,13 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
   const toggle = (id: string, on: boolean) => setChosen((was) => { const next = new Set(was); if (on) next.add(id); else next.delete(id); return next })
   const add = async () => {
     if (busy || !count) return
+    const live = client.state.settings
+    if (live?.epoch !== account || (live?.account_key || undefined) !== owner) {
+      toast.error("Remy's Home changed", { description: "Check this card again, then add." })
+      return
+    }
     setBusy("adding")
-    const given = client.state.settings?.epoch
+    const given = account
     const done = await applyCard(client, s.id, card, chosen, { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [], tasks: tasks?.tasks ?? [] }, Date.now(),
       { account: given, alive: () => client.state.settings?.epoch === given, progress: saveApplied, exact: exact && hasExact(card, chosen) })
     setBusy(undefined)
@@ -135,7 +140,7 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
           )}
           {!applied && hasExact(card, chosen) && (
             <label className="mt-1.5 flex min-w-0 cursor-pointer items-start gap-2 rounded-md py-0.5 text-small">
-              <Checkbox className="mt-px" checked={exact} onCheckedChange={(on) => { setExact({ owner, on: on === true }); saveExact(owner, on === true) }} disabled={Boolean(busy)} />
+              <Checkbox className="mt-px" checked={exact} onCheckedChange={(on) => { setExact({ owner, epoch: account, on: on === true }); saveExact(owner, on === true) }} disabled={Boolean(busy)} />
               <span className="min-w-0">
                 <span className="block">Include amounts and email links</span>
                 <span className="block text-meta text-muted-foreground wrap-anywhere">Anyone who shares {places.length ? places.join(" or ") : "that calendar or list"} will see them</span>
