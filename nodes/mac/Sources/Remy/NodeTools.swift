@@ -445,12 +445,12 @@ final class NodeTools {
         if token != nil, tool == "double_click" {
             return .failed("I press a delete once, so I didn't double-click \(that). Click it instead.")
         }
-        var control: AXUIElement?
+        var button: AXUIElement?
         if let token, CuaPolicy.pressTools.contains(tool), tool != "invoke_menu" {
             guard let pid, let found = tokenControl(token, pid: pid) else {
                 return .failed("What's at \(that)'s place on screen isn't the control the last read showed there, so I didn't press it. Read the window again.")
             }
-            control = found
+            button = found
         }
         let resolved = deletedItem(tool, args, pid: pid, pressed: pressed)
         let target: DestructiveTarget.Target
@@ -475,7 +475,7 @@ final class NodeTools {
             return stop
         }
         approvedDelete = target.name
-        approvedPress = control
+        approvedPress = button
         return nil
     }
 
