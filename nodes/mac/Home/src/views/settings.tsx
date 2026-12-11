@@ -14,7 +14,7 @@ import { Switch } from "@/components/ui/switch"
 import { AppBrowser } from "@/components/app-browser"
 import { PlacePicker } from "@/components/place-picker"
 import { FeedbackDialog } from "@/components/feedback"
-import type { SettingKey, SuggestionKind } from "@/bridge/types"
+import type { SettingKey, Settings, SuggestionKind } from "@/bridge/types"
 import { InlineError } from "@/components/inline-error"
 import { morphId, openDetail } from "@/lib/detail"
 import { PLANS, TRIAL, accessUntil, daysLeft, isPaused, planName, planPercent, renewsOn, resetsAt } from "@/lib/plans"
@@ -382,6 +382,38 @@ function Look({ kind }: { kind: (typeof looks)[number][0] }) {
   )
 }
 
+/** Important offers reaching him outside Home (KAR-500): a notification, one spoken line, quiet nights. */
+function ImportantOffers({ alerts }: { alerts: NonNullable<Settings["alerts"]> }) {
+  const set = useSet()
+  const client = useClient()
+  const blocked = alerts.notify && alerts.permission === "off"
+  return (
+    <Group title="When something important lands">
+      <Row
+        label="Notify me"
+        hint={blocked ? "Notifications are off for Remy in System Settings." : "Trips, bills due within 2 days and invitations you haven't answered. Open shows the offer; nothing is sent or changed until you say yes."}
+      >
+        {blocked ? (
+          <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => client.send({ type: "settings.set", key: "alerts_notify", on: true }, "settings")}>Open Settings…</Button>
+        ) : (
+          <Switch checked={alerts.notify} onCheckedChange={(on) => set("alerts_notify", on)} aria-label="Notify me" />
+        )}
+      </Row>
+      <Row
+        label="Say it out loud"
+        hint={alerts.speak && !alerts.focus_readable
+          ? "Remy stays quiet until it can check your Focus, which macOS allows with Full Disk Access."
+          : "One short line on this Mac, at most 3 a day, only when you're away from the keyboard, not on a call and not in a Focus."}
+      >
+        <Switch size="sm" checked={alerts.speak} onCheckedChange={(on) => set("alerts_speak", on)} aria-label="Say it out loud" />
+      </Row>
+      <Row label="Quiet at night" hint="From 10 pm to 8 am, notifications arrive without a sound and Remy doesn't speak.">
+        <Switch size="sm" checked={alerts.quiet_nights} onCheckedChange={(on) => set("alerts_quiet_nights", on)} aria-label="Quiet at night" />
+      </Row>
+    </Group>
+  )
+}
+
 function General() {
   const client = useClient()
   const set = useSet()
@@ -453,6 +485,7 @@ function General() {
           )}
         </Group>
       )}
+      {settings.alerts && <ImportantOffers alerts={settings.alerts} />}
       {settings.eyes && (
         <Group title="Labs">
           <Row
