@@ -1515,7 +1515,6 @@ final class NodeTools {
         case .notLanded:
             let tried = methods.map { $0 == "ax" ? "setting the text" : $0 == "keys" ? "typing the keys" : "pasting" }
             reply = .failed("Nothing showed up in \(place) after \(tried.joined(separator: " and then ")), so it's still as it was.")
-            unlanded.remember(field, said: reply.error ?? "")
         case .unconfirmed:
             var shown: FocusedTyping.Readback?
             if sameTarget() {
@@ -1542,6 +1541,9 @@ final class NodeTools {
             case .unchanged, nil:
                 reply = .unsure("I couldn't confirm the words appeared in \(place), so I didn't type them again.")
             }
+        }
+        if let typingOutcome, FocusedTyping.closesField(typingOutcome, writes: methods.count) {
+            unlanded.remember(field, said: reply.error ?? "")
         }
         if clipboardRestorationFailed {
             if reply.ok { reply.text = (reply.text ?? "") + " I couldn't restore the clipboard." }

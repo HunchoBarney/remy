@@ -119,6 +119,14 @@ struct FocusedTypingTests {
         #expect(unlanded.refusal(for: 7, same: ==) == nil, "the next request may try again")
     }
 
+    @Test func twoWritesThatDidNotVerifyCloseTheFieldForTheTurn() {
+        #expect(FocusedTyping.closesField(.notLanded, writes: 2))
+        #expect(FocusedTyping.closesField(.unconfirmed, writes: 2), "words twice, altered or unconfirmed after the second write: no third")
+        #expect(!FocusedTyping.closesField(.unconfirmed, writes: 1), "one uncertain write keeps the existing rule")
+        #expect(!FocusedTyping.closesField(.verified, writes: 2))
+        #expect(!FocusedTyping.closesField(.notTyped, writes: 0))
+    }
+
     @MainActor @Test func nothingLandedRetriesOnceWithTheOtherMethod() async {
         var calls: [String] = []
         let result = await FocusedTyping.deliver(tryAX: true, ax: { calls.append("ax"); return .sent }, fallback: {

@@ -6,7 +6,12 @@ enum FocusedTyping {
     enum Outcome: Equatable { case verified, notTyped, notLanded, unconfirmed }
     enum Readback: Equatable { case landed, unchanged, twice, altered }
 
-    /// Fields where two writes in this turn left nothing, with what Remy said: typing there again in the turn gets the same answer.
+    /// After two writes into a field that didn't verify, or a run that proved nothing landed, the field is closed for the turn.
+    static func closesField(_ outcome: Outcome, writes: Int) -> Bool {
+        outcome == .notLanded || (outcome == .unconfirmed && writes > 1)
+    }
+
+    /// Fields closed by `closesField` in this turn, with what Remy said: typing there again in the turn gets the same answer.
     struct Unlanded<Field> {
         private var fields: [(field: Field, said: String)] = []
 
