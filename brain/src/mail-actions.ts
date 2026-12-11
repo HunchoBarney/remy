@@ -1,6 +1,7 @@
 import type OpenAI from "openai";
 import { z } from "zod";
 import type { IncomingMail, MailProvider } from "./mail-source.ts";
+import type { MailKind } from "./mail-kind.ts";
 import { outlookMessageId } from "./outlook-mail.ts";
 import type { Sql } from "./memory.ts";
 import type { Candidate } from "./suggest.ts";
@@ -9,8 +10,28 @@ import { untrusted } from "./untrusted.ts";
 import { mailHint } from "./gmail-metadata.ts";
 import { MAIL_HISTORY_DAYS, MAIL_WINDOW_DAYS } from "./mail-scan.ts";
 import { localMailEvidence } from "./mail-local.ts";
+import { readDue, readItinerary } from "./itinerary.ts";
+import { appointmentCard, type CardType, dueCard, groupTrips, tripCard, type TypedCard } from "./cards.ts";
 
 export const MAIL_RULE = { id: "gmail.next", label: "Next steps from email" };
+/** One rule per card type, so muting or "Less like this" on one type leaves the others alone. */
+export const MAIL_RULES = {
+  travel: { id: "gmail.travel", label: "Trips and travel" },
+  event: { id: "gmail.event", label: "Tickets and events" },
+  appointment: { id: "gmail.appointment", label: "Appointments" },
+  bill: { id: "gmail.bill", label: "Bills" },
+  renewal: { id: "gmail.renewal", label: "Renewals and trials" },
+  delivery: { id: "gmail.delivery", label: "Deliveries" },
+} as const;
+const MAIL_RULE_IDS = new Set<string>([MAIL_RULE.id, ...Object.values(MAIL_RULES).map((rule) => rule.id)]);
+/** Whether \`rule\` is one of the email next-step rules, typed or not. */
+export const isMailRule = (rule: string) => MAIL_RULE_IDS.has(rule);
+const CARD_RULES: Record<CardType, { id: string; label: string }> = {
+  trip: MAIL_RULES.travel, flight: MAIL_RULES.travel, car: MAIL_RULES.travel, hotel: MAIL_RULES.travel, event: MAIL_RULES.event,
+  appointment: MAIL_RULES.appointment, bill: MAIL_RULES.bill, renewal: MAIL_RULES.renewal,
+};
+const intentRule = (intent: string) => intent === "travel" ? MAIL_RULES.travel : intent === "bill" ? MAIL_RULES.bill
+  : intent === "delivery" ? MAIL_RULES.delivery : MAIL_RULE;
 const MAIL_MODEL = "gpt-6-luna";
 const MAIL_BATCH = 6;
 const VERDICT_VERSION = 2;
@@ -62,6 +83,9 @@ function selectMail(items: IncomingMail[], limit = MAIL_BATCH): IncomingMail[] {
   }
   return batch;
 }
+
+/** Where each card sorts among mail offers, on the same scale as rank: trips and tickets with travel, bills and renewals with bills. */
+const CARD_RANK: Record<CardType, number> = { trip: 1, flight: 1, car: 1, hotel: 1, event: 1, bill: 2, renewal: 2, appointment: 4 };
 
 const mailRank = (found: Verdict, canReply: boolean) => found.reply_expected && canReply ? 0 : rank[found.intent] ?? 5;
 
@@ -140,6 +164,9 @@ interface Lookups {
   timeZone?: string;
 }
 
+/** Kinds the classifier (mail-kind.ts) is sure hold no booking, so the itinerary reader never runs on them. */
+const NOT_BOOKING = new Set<MailKind>(["bill", "renewal", "delivery", "account"]);
+
 export class MailActions {
   private reading?: Promise<void>;
   private looking?: Promise<void>;
@@ -211,9 +238,56 @@ export class MailActions {
     return this.looking;
   }
 
+  /**
+   * Typed cards read locally from each email's own text: trips (flights, cars, hotels and tickets grouped across emails),
+   * appointments, bills and renewals. Returns the cards and the emails they cover, which get no separate offer.
+   */
+  private cards(items: IncomingMail[], now: number, home: string): { found: Candidate[]; covered: Set<string> } {
+    const live = items.filter((item) => item.at + MAIL_HISTORY_DAYS * DAY > now);
+    const byId = new Map(live.map((item) => [item.id, item]));
+    const segments = live.filter((item) => !item.kind || !NOT_BOOKING.has(item.kind)).flatMap((item) => readItinerary({ id: item.id, subject: item.subject, text: item.text, body: item.body, at: item.at }, home));
+    const built: { card: TypedCard; items: IncomingMail[] }[] = [];
+    for (const segment of segments.filter((one) => one.kind === "appointment")) {
+      const card = appointmentCard(segment, now, home);
+      if (card) built.push({ card, items: [byId.get(segment.source)!] });
+    }
+    for (const trip of groupTrips(segments.filter((one) => one.kind !== "appointment"))) {
+      const sources = [...new Set([...trip.filter((one) => one.kind === "flight"), ...trip].map((one) => one.source))].map((id) => byId.get(id)!);
+      const research = sources.map((item) => this.research(item.id, item.at)).filter((one): one is ResearchResult => Boolean(one));
+      const checkIn = research.map((one) => one.checkInAt ? Date.parse(one.checkInAt) : NaN).find(Number.isFinite);
+      const card = tripCard(trip, now, home, research.flatMap((one) => one.facts), checkIn);
+      if (card) built.push({ card, items: sources });
+    }
+    const read = new Set(segments.map((one) => one.source));
+    for (const item of live.filter((one) => !read.has(one.id) && (!one.kind || one.kind === "bill" || one.kind === "renewal"))) {
+      const notice = readDue({ id: item.id, subject: item.subject, text: item.text, body: item.body, at: item.at, from: item.from.name }, home);
+      const card = notice && dueCard({ source: item.id, notice, url: mailUrl(item), now, home });
+      if (card) built.push({ card, items: [item] });
+    }
+    const covered = new Set(segments.map((one) => one.source));
+    const found = built.map(({ card, items: sources }): Candidate => {
+      const primary = sources[0];
+      for (const item of sources) covered.add(item.id);
+      const app = primary.app ?? "gmail";
+      const reply = sources.length === 1 && primary.canReply && this.get(primary.id, primary.at, primary.canReply)?.reply_expected === true;
+      const why = card.type === "trip" ? `From ${sources.length} email${sources.length === 1 ? "" : "s"} about this trip.` : "From your email.";
+      return { app, item: primary.id, deadline: card.ends_at, suggestion: {
+        id: `${MAIL_RULE.id}:${primary.id}`, kind: "offer", rule: CARD_RULES[card.type], title: card.title,
+        detail: card.subtitle ?? card.facts[0]?.value, why, mail_rank: reply ? 0 : CARD_RANK[card.type], mail_local: true, card,
+        at: Math.max(...sources.map((item) => item.at)), expires_at: card.ends_at,
+        mail_actions: reply ? [{ kind: "draft_reply", label: ACTIONS.draft_reply }] : [],
+        source: sources.slice(0, 5).map((item) => ({ from: { name: item.from.name, email: item.from.handle }, at: item.at,
+          text: item.text || item.subject, app: item.app ?? "gmail", ...(mailUrl(item) ? { url: mailUrl(item) } : {}) })),
+      } };
+    });
+    return { found, covered };
+  }
+
   candidates(items: IncomingMail[], now: number, profile: TravelProfile = {},
     policy?: { timeZone: string; localOnly?: boolean }): Candidate[] {
-    return items.flatMap((item) => {
+    const cards = policy ? this.cards(items, now, policy.timeZone) : { found: [], covered: new Set<string>() };
+    return [...cards.found, ...items.flatMap((item): Candidate[] => {
+      if (cards.covered.has(item.id)) return [];
       const local = policy && localMailEvidence(item, now, policy.timeZone);
       const cached = policy?.localOnly ? undefined : this.get(item.id, item.at, item.canReply);
       const found: Verdict | undefined = local ?? (policy && cached ? (cached.intent === "travel" ? undefined : {
@@ -236,9 +310,9 @@ export class MailActions {
       const app = item.app ?? "gmail";
       const label = (kind: MailAction) => app === "outlook" && kind === "calendar" ? "Preview calendar event" : ACTIONS[kind];
       const why = sourceOnly ? "Open the original email to check the itinerary." : [found.summary, label(actions[0]) + "?"].filter(Boolean).join(" ");
-      const url = item.multi ? undefined : app === "outlook" ? item.url : `https://mail.google.com/mail/u/0/#all/${item.thread}`;
+      const url = mailUrl(item);
       return [{ app, item: item.id, ...(due !== undefined && due > now ? { deadline: due } : {}), suggestion: {
-        id: `${MAIL_RULE.id}:${item.id}`, kind: "offer", rule: MAIL_RULE, title: sourceOnly ? found.summary : item.subject,
+        id: `${MAIL_RULE.id}:${item.id}`, kind: "offer", rule: intentRule(found.intent), title: sourceOnly ? found.summary : item.subject,
         detail: why, why, mail_rank: sourceOnly ? 5 : mailRank(found, item.canReply),
         ...(local ? { mail_local: true as const } : {}),
         ...(lookup ? { mail_facts: lookup.facts } : {}),
@@ -247,9 +321,11 @@ export class MailActions {
         source: [{ from: { name: item.from.name, email: item.from.handle }, at: item.at, text: item.text || item.subject,
           app, ...(url ? { url } : {}) }],
       } }];
-    });
+    })];
   }
 }
+
+const mailUrl = (item: IncomingMail) => item.multi ? undefined : item.app === "outlook" ? item.url : `https://mail.google.com/mail/u/0/#all/${item.thread}`;
 
 const requests: Record<MailAction, string> = {
   calendar: "Add calendar entries only for the scheduled event or confirmed itinerary in it. Check the calendar for duplicates and don't add one that's already there. Use the stated dates, local times and time zones; ask only about an essential detail that is missing. My press of this button is my yes: add them without asking me again, then say what you added. Don't invite or message anyone.",

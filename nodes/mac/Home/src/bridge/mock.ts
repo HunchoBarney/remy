@@ -2,7 +2,7 @@ import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
 import { mockMailOffers } from "./mock-mail"
 import { worstCase } from "./mock-worst"
-import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
+import type { NewEvent, NewTask, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
 
 export type MockMode = "live" | "empty" | "loading" | "offline" | "worst"
 /** The connection scan the preview plays after Gmail connects. */
@@ -150,7 +150,7 @@ function seed(now: number) {
   ]
   const calendars: CalendarSource[] = [
     { id: "google:karan@hey.com", name: "karan@hey.com", source: "googlecalendar", account: "Google Calendar", color: "#507EEC", writable: true, shown: true },
-    { id: "mac:home", name: "Home", source: "mac", account: "iCloud, on this Mac", color: "#7BB32E", writable: true, shown: true },
+    { id: "mac:home", name: "Home", source: "mac", account: "iCloud, on this Mac", color: "#7BB32E", writable: true, shown: true, default: true },
     { id: "mac:family", name: "Family", source: "mac", account: "iCloud, on this Mac (read-only)", color: "#E8A33B", writable: false, shown: true },
     { id: "remy", name: "Remy", source: "remy", account: "Kept by Remy", color: "#E85262", writable: true, shown: true },
   ]
@@ -478,6 +478,36 @@ export class MockBrain implements Bridge {
   private feedItems() {
     return this.data.feed.filter((f) => !this.hidden.has(f.id) && !this.muted.some((m) => m.app === f.app && m.id === (f.from?.id ?? f.from?.name))).map((f) => (this.drafted.has(f.id) || f.kind === "waiting" || f.kind === "promised" ? f : { ...f, draft: undefined }))
   }
+  private cardMade = new Map<string, string>()
+
+  /** A card's calendar add, answered the way each half answers it: the Mac with its event id, the brain with an activity id. */
+  private cardEvent(id: string, fields: NewEvent) {
+    const d = this.data
+    const mac = fields.calendar.startsWith("mac:")
+    const same = d.events.find((e) => e.title.trim().toLowerCase() === fields.title.trim().toLowerCase() && e.start === fields.start && e.end === fields.end)
+    if (same) return this.emit({ type: "ok", id, made: { ...(mac ? { id: same.id } : {}), activity: `a-${same.id}`, existing: true, verified: true, undo: false } }, 220)
+    const event: CalEvent = { ...fields, id: `${mac ? "mac:" : ""}ev-${clock()}-${Math.random().toString(36).slice(2, 6)}` }
+    d.events = [...d.events, event]
+    const activity = `a-${event.id}`
+    this.cardMade.set(activity, event.id)
+    this.addActivity({ id: activity, at: clock(), app: mac ? "Calendar" : "Remy", text: `Added “${event.title}”`, undoable: false, verified: true })
+    this.emit({ type: "ok", id, made: { ...(mac ? { id: event.id } : {}), activity, verified: true, undo: true } }, 220)
+    this.emitCalendar(undefined, 0)
+  }
+
+  private cardTask(id: string, fields: NewTask) {
+    const d = this.data
+    const mac = fields.list.startsWith("mac:")
+    const { alert: _alert, ...rest } = fields
+    const task: Task = { ...rest, id: `${mac ? "mac:" : ""}task-${clock()}-${Math.random().toString(36).slice(2, 6)}` }
+    d.tasks = [...d.tasks, task]
+    const activity = `a-${task.id}`
+    this.cardMade.set(activity, task.id)
+    this.addActivity({ id: activity, at: clock(), app: mac ? "Reminders" : "Remy", text: `Added “${task.title}”`, undoable: false, verified: true })
+    this.emit({ type: "ok", id, made: { ...(mac ? { id: task.id } : {}), activity, verified: true, undo: true } }, 220)
+    this.emit({ type: "tasks", lists: d.lists, tasks: d.tasks }, 0)
+  }
+
   private emitCalendar(id?: string, delay = 260) {
     const { from, to } = this.calRange
     this.emit({ type: "calendar", id, from, to, calendars: this.data.calendars, events: this.data.events.filter((e) => e.end >= from && e.start <= to) }, delay)
@@ -953,6 +983,7 @@ export class MockBrain implements Bridge {
       case "tasks.get":
         return this.emit({ type: "tasks", id: message.id, lists: d.lists, tasks: d.tasks }, 420)
       case "tasks.create": {
+        if (message.dedupe) return this.cardTask(message.id, message.task)
         const task: Task = { ...message.task, id: `task-${clock()}` }
         d.tasks = [...d.tasks, task]
         const list = d.lists.find((l) => l.id === task.list)
@@ -975,6 +1006,7 @@ export class MockBrain implements Bridge {
         d.calendars = d.calendars.map((c) => (c.id === message.calendar ? { ...c, shown: message.shown } : c))
         return this.emitCalendar(message.id, 80)
       case "calendar.create": {
+        if (message.dedupe) return this.cardEvent(message.id, message.event)
         const event: CalEvent = { ...message.event, id: `${message.event.calendar.startsWith("mac:") ? "mac:" : ""}ev-${clock()}` }
         d.events = [...d.events, event]
         this.addActivity({ id: `a-${event.id}`, at: clock(), app: d.calendars.find((c) => c.id === event.calendar)?.source === "mac" ? "Calendar" : "Remy", text: `Added “${event.title}” to your calendar`, undoable: false, verified: true })
@@ -1134,8 +1166,34 @@ export class MockBrain implements Bridge {
         if (ids.includes("run-alex")) this.clearConfirm("c-alex", "no")
         return this.emit({ type: "ok", id: message.id }, 120)
       }
-      case "undo":
-        return this.emit({ type: "error", id: message.id, error: "Remy can't undo that yet." }, 280)
+      case "activity.undo": {
+        const undone = message.activities.filter((a) => this.cardMade.has(a))
+        for (const a of undone) {
+          const made = this.cardMade.get(a)!
+          d.events = d.events.filter((e) => e.id !== made)
+          d.tasks = d.tasks.filter((t) => t.id !== made)
+          this.cardMade.delete(a)
+        }
+        this.emit({ type: "undone", id: message.id, undone, failed: message.activities.filter((a) => !undone.includes(a)) }, 260)
+        this.emitCalendar()
+        return this.emit({ type: "tasks", lists: d.lists, tasks: d.tasks }, 0)
+      }
+      case "undo": {
+        const asked = message.activities ?? (message.activity ? [message.activity] : [])
+        const undone = asked.filter((a) => a.startsWith("a-mac:") && this.cardMade.has(a))
+        for (const a of undone) {
+          const made = this.cardMade.get(a)!
+          d.events = d.events.filter((e) => e.id !== made)
+          d.tasks = d.tasks.filter((t) => t.id !== made)
+          this.cardMade.delete(a)
+        }
+        if (undone.length) {
+          this.emitCalendar(undefined, 0)
+          this.emit({ type: "tasks", lists: d.lists, tasks: d.tasks }, 0)
+        }
+        if (message.activities) return this.emit({ type: "undone", id: message.id, undone, failed: asked.filter((a) => !undone.includes(a)) }, 260)
+        return this.emit(undone.length ? { type: "ok", id: message.id } : { type: "error", id: message.id, error: "Remy can't undo that yet." }, 280)
+      }
       case "reminder.complete":
         d.agenda = d.agenda.filter((a) => a.id !== message.reminder)
         this.emit({ type: "agenda", items: d.agenda }, 200)

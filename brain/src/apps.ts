@@ -47,6 +47,8 @@ export interface ActivityItem {
   afterYes?: boolean;
   /** true: Remy saw the change land; false: it acted but couldn't check. */
   verified?: boolean;
+  /** It was already there, so nothing was added. */
+  existing?: true;
   /** A link to the exact result, never an app's home page. */
   proof?: { label: string; url: string };
 }

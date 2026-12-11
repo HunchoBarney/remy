@@ -31,6 +31,15 @@ export class Refusal extends Error {
 /** A change that needs the person's yes first: the question, the app's name, the action a yes runs, and its receipt. */
 export interface Ask { prompt: string; app: string; kind?: "other"; action: AppAction; receipt: Omit<ActivityItem, "id" | "at"> }
 
+/** How long a card's Undo can take back what its yes added. */
+export const CARD_UNDO_MS = 24 * 60 * 60 * 1000;
+
+/** What a card added, as it was made: Undo refuses once any of it has changed. */
+export interface CardMadeItem { title: string; start?: number; end?: number; due?: number | null; place?: string | null; notes?: string | null; row?: string }
+
+/** What a card's write answered, kept by its key so a retry after a lost reply gets the same answer instead of a second add. */
+export interface CardReceipt { activity: string; existing?: true; verified: boolean; undo: boolean }
+
 /**
  * How to take back what Remy made, by the receipt's id, and which receipts each run pushed, kept for a week.
  * Taking an undo removes it, so it runs at most once.
@@ -39,6 +48,39 @@ export class Undos {
   constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
     sql.exec("CREATE TABLE IF NOT EXISTS undo_actions (activity TEXT PRIMARY KEY, at INTEGER NOT NULL, action TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS run_changes (run TEXT NOT NULL, activity TEXT NOT NULL, app TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (run, activity))");
+    sql.exec("CREATE TABLE IF NOT EXISTS card_undos (activity TEXT PRIMARY KEY, at INTEGER NOT NULL, made TEXT NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS card_receipts (key TEXT PRIMARY KEY, at INTEGER NOT NULL, receipt TEXT NOT NULL)");
+  }
+
+  /** The answer a card's write with this key already got, within the day; "pending" while that write hasn't answered or never did. */
+  receipt(key: string): CardReceipt | "pending" | undefined {
+    const row = this.sql.exec("SELECT receipt FROM card_receipts WHERE key = ? AND at >= ?", key, this.now() - CARD_UNDO_MS).toArray()[0];
+    return !row ? undefined : row.receipt === "pending" ? "pending" : JSON.parse(String(row.receipt));
+  }
+
+  /** Claims a card write's key before anything is sent, so a repeat can't start a second add while the first is unanswered. */
+  claim(key: string): void {
+    this.sql.exec("DELETE FROM card_receipts WHERE at < ?", this.now() - CARD_UNDO_MS);
+    this.sql.exec("INSERT OR REPLACE INTO card_receipts (key, at, receipt) VALUES (?, ?, 'pending')", key, this.now());
+  }
+
+  keepReceipt(key: string, receipt: CardReceipt): void {
+    this.sql.exec("DELETE FROM card_receipts WHERE at < ?", this.now() - CARD_UNDO_MS);
+    this.sql.exec("INSERT OR REPLACE INTO card_receipts (key, at, receipt) VALUES (?, ?, ?)", key, this.now(), JSON.stringify(receipt));
+  }
+
+  /** Something a card's yes added, as it was made, so only its own Undo can take it back, within the day and only while unchanged. */
+  card(activity: string, made: CardMadeItem, at = this.now()): void {
+    this.sql.exec("DELETE FROM card_undos WHERE at < ?", this.now() - CARD_UNDO_MS);
+    this.sql.exec("INSERT OR REPLACE INTO card_undos (activity, at, made) VALUES (?, ?, ?)", activity, at, JSON.stringify(made));
+  }
+
+  /** A card's item and its undo, taken once; nothing for an activity no card made or one older than a day. */
+  takeCard(activity: string): { at: number; made: CardMadeItem; action?: AppAction } | undefined {
+    const row = this.sql.exec("SELECT at, made FROM card_undos WHERE activity = ? AND at >= ?", activity, this.now() - CARD_UNDO_MS).toArray()[0];
+    this.sql.exec("DELETE FROM card_undos WHERE activity = ?", activity);
+    if (!row) return undefined;
+    return { at: Number(row.at), made: JSON.parse(String(row.made)), action: this.take(activity) };
   }
 
   keep(activity: string, action: AppAction): void {
@@ -373,6 +415,15 @@ function edited(event: CalEvent, before: CalEvent | undefined, place: string, no
 }
 
 /** The event the window or the voice tool sent, checked; a refusal says what's missing. */
+/** The mark Home writes in a card item's notes, so a dedupe tells one card's generic "Flight" or "Pay a bill" from another's. */
+export const cardRef = (notes: unknown) => typeof notes === "string" ? /Remy ref [0-9a-f]{6}/.exec(notes)?.[0] : undefined;
+
+/** An event a card adds, as the calendar keeps it, for its Undo's unchanged check. */
+export function madeEvent(event: unknown): CardMadeItem {
+  const made = checked(event);
+  return { title: made.title, start: made.start, end: made.end, place: made.place ?? null, notes: made.notes ?? null };
+}
+
 function checked(event: unknown): CalEvent {
   const given = (event && typeof event === "object" ? event : {}) as Record<string, unknown>;
   const title = text(given.title, 200);
@@ -606,12 +657,14 @@ export class Calendar {
    * Adds `event` to its calendar. `byRemy` is true for the voice tool: an event Remy made itself is deleted without asking.
    * From the voice tool, an event with the same title and start already in that calendar isn't added again (KAR-319).
    */
-  async create(apps: string[], run: Execute | undefined, event: unknown, timeZone: string, byRemy = false, google?: GoogleCalendarRoute): Promise<ActivityItem> {
+  async create(apps: string[], run: Execute | undefined, event: unknown, timeZone: string, byRemy = false, google?: GoogleCalendarRoute, strict = false): Promise<ActivityItem> {
     const made = checked(event);
     const said = `Added "${made.title}" to your calendar for ${when(made.start, timeZone, made.all_day, this.now())}`;
-    const already = (app: string) => activity({ app, undoable: false, verified: true,
+    const already = (app: string) => activity({ app, undoable: false, verified: true, existing: true,
       text: `"${made.title}" is already on your calendar for ${when(made.start, timeZone, made.all_day, this.now())}` });
-    const same = (found: { title?: string; start: number }) => found.start === made.start && found.title?.trim().toLowerCase() === made.title.toLowerCase();
+    const ref = cardRef(made.notes);
+    const same = (found: { title?: string; start: number; notes?: string }) => found.start === made.start && found.title?.trim().toLowerCase() === made.title.toLowerCase()
+      && (!ref || Boolean(found.notes?.includes(ref)));
     if (made.calendar === REMY) {
       if (byRemy && this.own(made.start, made.start + 1).some(same)) return already(REMY);
       const id = "remy:" + crypto.randomUUID();
@@ -626,7 +679,10 @@ export class Calendar {
     const route = app === "googlecalendar" ? google : undefined;
     const calendar = route ? made.calendar.slice(googleScope(route).length) : native(made.calendar);
     const execute = route?.run ?? run!;
-    const there = byRemy ? await CALENDAR_APPS[app].events(execute, calendar, made.start, made.start + 1, timeZone).catch(() => []) : [];
+    const there = byRemy ? await CALENDAR_APPS[app].events(execute, calendar, made.start, made.start + 1, timeZone).catch(() => {
+      if (strict) throw new Refusal("Remy couldn't check that calendar for a copy, so it didn't add this.");
+      return [] as { title?: string; start: number }[];
+    }) : [];
     if (there.some(same)) return already(app);
     const written = await CALENDAR_APPS[app].create(execute, calendar, made, timeZone);
     this.cache.drop(eventKey(app, route));
@@ -697,6 +753,20 @@ export class Calendar {
   }
 
   /** Deletes one of Remy's own events; false if it had gone. */
+  /** One of Remy's own events exactly as stored, every column, for a card's Undo to compare against. */
+  ownRow(id: string): string | undefined {
+    const row = this.sql.exec("SELECT * FROM remy_events WHERE id = ?", id).toArray()[0];
+    return row ? JSON.stringify(row) : undefined;
+  }
+
+  /**
+   * Whether an event a card added is still exactly as it made it. Only Remy's own events can be checked in full;
+   * a provider's event can't be deleted on the condition that it's unchanged, so a card never offers to undo one.
+   */
+  unchanged(action: AppAction, made: CardMadeItem): boolean {
+    return action.tool === REMY_DELETE_EVENT && made.row !== undefined && this.ownRow(String(action.arguments.id)) === made.row;
+  }
+
   deleteOwn(id: string): boolean {
     const there = this.sql.exec("SELECT id FROM remy_events WHERE id = ?", id).toArray().length > 0;
     this.sql.exec("DELETE FROM remy_events WHERE id = ?", id);

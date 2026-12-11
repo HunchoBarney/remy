@@ -22,6 +22,9 @@ test("a trip, a bill due within 48 hours and an unanswered invite alert; other o
   assert.ok(later, "a bill further out is still an offer in Home");
   assert.equal(alertKind(later.suggestion, NOW, later.deadline), undefined);
   assert.equal(alertKind(soon.suggestion, NOW, undefined), undefined, "a bill with no found due date never alerts on its expiry");
+  const concert = found(mail("concert", "Your tickets for Northern Lights Live", "Order confirmed. Date: Sat, Dec 19, 2026 at 7 PM. Venue: Rogers Arena"));
+  assert.equal(concert.suggestion.card?.type, "event");
+  assert.equal(alertKind(concert.suggestion, NOW, concert.deadline), undefined, "a ticket sorts with travel but never alerts as a trip");
   const reply = found(mail("ask", "Question", "Please reply.", true));
   assert.equal(alertKind(reply.suggestion, NOW, reply.deadline), undefined);
 

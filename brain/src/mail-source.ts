@@ -20,6 +20,8 @@ export interface IncomingMail {
   from: { name: string; handle?: string; id?: string };
   subject: string;
   text: string;
+  /** The message's own text with line breaks, longer than `text`, for local readers only; never sent to a model. */
+  body?: string;
   at: number;
   canReply: boolean;
   /** What mailKind decided it is; only mail that earns a place in Needs you becomes an IncomingMail. */
@@ -36,7 +38,9 @@ export const MAIL_HISTORY_DAYS = 180;
 export const MAIL_SCAN_MS = 35_000;
 export const OUTLOOK_MAIL_CAPABILITY = "mail.outlook.v1";
 
-export const ownMail = (text: unknown) => String(text ?? "").split(/\r?\n\s*(?:On [^\n]{1,200}wrote:|-{2,}\s*Original Message|>)/)[0].trim().slice(0, 2000);
+/** The message's own words, without the quoted thread below them, line breaks kept, capped for local readers. */
+export const mailBody = (text: unknown) => String(text ?? "").split(/\r?\n\s*(?:On [^\n]{1,200}wrote:|-{2,}\s*Original Message|>)/)[0].trim().slice(0, 8000);
+export const ownMail = (text: unknown) => mailBody(text).slice(0, 2000);
 
 export const humanMailSender = (from: { name: string; handle?: string }) =>
   !/^(no-?reply|do-?not-?reply|notifications?|notify|alerts?|mailer-daemon|bounces?|updates?|automated|bot)([+._-][^@]*)?@/i.test(from.handle ?? "")

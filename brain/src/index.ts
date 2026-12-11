@@ -3,7 +3,7 @@ import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
 import { type ActivityItem, type AppAction, type AppStatus, appRead, connectorRemoval, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
-import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
+import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, googleEventId, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
@@ -26,7 +26,7 @@ import { admin, type AdminVia, api, type ApiDeps, dropApprovals, finishSignOut, 
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
-import { classifyMail, MailActions, mailActionRequest, MAIL_RULE, type MailScope } from "./mail-actions.ts";
+import { classifyMail, isMailRule, MailActions, mailActionRequest, MAIL_RULE, type MailScope } from "./mail-actions.ts";
 import { countByType, MailConnectScan, type ConnectScanSource, type MailScanFrame } from "./mail-connect-scan.ts";
 import { calendarConnectOffers, readConnectedCalendar } from "./connect-calendar.ts";
 import { homeBriefing, homeBriefingRequest, LOCAL_ITEM_SPEECH_CAPABILITY, LOCAL_SPEECH_CAPABILITY, spokenItems } from "./home-briefing.ts";
@@ -42,7 +42,7 @@ import { type Admit, caps, type CallRefusal, INGEST_CENTS_PER_CHAR, landed, type
 import { isPlan, LIGHT_MODEL, NOTICE_PERCENT, type Plan, SPOKEN_ALERTS_PER_DAY, TASK_STEPS } from "./plans.ts";
 import { itemText, type Memory, mentionsForgotten, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
-import { REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
+import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { messagingNote } from "./tools/messages.ts";
 import { masked } from "./tools/phone.ts";
 import { tvAllowed } from "./tools/tv.ts";
@@ -223,12 +223,13 @@ type Inbound =
   | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }
   | { type: "memory.learning"; id: string; on: boolean }
   | { type: "calendar.get"; id: string; from: number; to: number }
-  | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown> }
+  | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown>; dedupe?: boolean; key?: string }
+  | { type: "activity.undo"; id: string; activities: string[] }
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
   | { type: "tasks.get"; id: string }
   | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true; activity?: string }
-  | { type: "tasks.create" | "tasks.update"; id: string; task: Record<string, unknown> }
+  | { type: "tasks.create" | "tasks.update"; id: string; task: Record<string, unknown>; dedupe?: boolean; key?: string }
   | { type: "tasks.complete"; id: string; task: Record<string, unknown>; done: boolean }
   | { type: "suggestions.get"; id: string; shape?: number }
   | { type: "suggestion.act"; id: string; suggestion?: string; rule?: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number; mail_action?: unknown }
@@ -414,7 +415,7 @@ const windowTask = (task: WindowTask | undefined): (ErrandTask & { key: string; 
     ...(due !== undefined ? { due, ...(task?.due_all_day === true ? { due_all_day: true } : {}) } : {}) };
 };
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
-const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help"];
+const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long one proactive check may take before the alarm gives up on it and schedules the next. */
@@ -2653,6 +2654,7 @@ export class Home extends DurableObject<Env> {
       case "event.rsvp":
       case "tasks.get":
       case "run.review":
+      case "activity.undo":
       case "tasks.create":
       case "tasks.update":
       case "tasks.complete":
@@ -3253,10 +3255,22 @@ export class Home extends DurableObject<Env> {
       }
       case "calendar.create":
       case "calendar.update": {
+        const card = message.type === "calendar.create" && message.dedupe === true;
+        const key = card && typeof message.key === "string" ? message.key.slice(0, 200) : undefined;
+        const prior = key ? this.undos.receipt(key) : undefined;
+        if (prior === "pending") throw new Refusal("Remy is still waiting to hear whether this was added. Check your calendar before adding it again.");
+        if (prior) return send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)), made: prior });
+        if (key) this.undos.claim(key);
         const { apps, run, google } = await this.cloudReads(home);
         const item = message.type === "calendar.create"
-          ? await this.calendar.create(apps, run, message.event, timeZone, false, google) : await this.calendar.update(apps, run, message.event, timeZone, google);
-        send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
+          ? await this.calendar.create(apps, run, message.event, timeZone, card, google, card) : await this.calendar.update(apps, run, message.event, timeZone, google);
+        const action = this.undos.peek(item.id);
+        const row = card && action?.tool === REMY_DELETE_EVENT ? this.calendar.ownRow(String(action.arguments.id)) : undefined;
+        const undo = Boolean(action) && !item.existing && (!card || row !== undefined);
+        if (card && undo) this.undos.card(item.id, { ...madeEvent(message.event), row });
+        const made = { activity: item.id, ...(item.existing ? { existing: true as const } : {}), verified: item.verified === true, undo };
+        if (key) this.undos.keepReceipt(key, made);
+        send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)), ...(message.type === "calendar.create" ? { made } : {}) });
         return send({ type: "activity", item });
       }
       case "calendar.delete": {
@@ -3285,11 +3299,42 @@ export class Home extends DurableObject<Env> {
       case "tasks.create":
       case "tasks.update":
       case "tasks.complete": {
+        const card = message.type === "tasks.create" && message.dedupe === true;
+        const key = card && typeof message.key === "string" ? message.key.slice(0, 200) : undefined;
+        const prior = key ? this.undos.receipt(key) : undefined;
+        if (prior === "pending") throw new Refusal("Remy is still waiting to hear whether this was added. Check your list before adding it again.");
+        if (prior) return send({ type: "tasks", id: message.id, ...(await this.tasksNow(home, timeZone)), made: prior });
+        if (key) this.undos.claim(key);
         const { apps, run } = await this.cloud(home);
         const item = message.type === "tasks.complete" ? await this.tasks.complete(apps, run, message.task, message.done !== false, timeZone)
-          : message.type === "tasks.create" ? await this.tasks.create(apps, run, message.task, timeZone) : await this.tasks.update(apps, run, message.task, timeZone);
-        send({ type: "tasks", id: message.id, ...(await this.tasksNow(home, timeZone)) });
+          : message.type === "tasks.create" ? await this.tasks.create(apps, run, message.task, timeZone, card) : await this.tasks.update(apps, run, message.task, timeZone);
+        const action = this.undos.peek(item.id);
+        const row = card && action?.tool === REMY_DELETE_TASK ? this.tasks.ownRow(String(action.arguments.id)) : undefined;
+        const undo = Boolean(action) && !item.existing && (!card || row !== undefined);
+        if (card && undo) this.undos.card(item.id, { ...madeTask(message.task), row });
+        const made = { activity: item.id, ...(item.existing ? { existing: true as const } : {}), verified: item.verified === true, undo };
+        if (key) this.undos.keepReceipt(key, made);
+        send({ type: "tasks", id: message.id, ...(await this.tasksNow(home, timeZone)), ...(message.type === "tasks.create" ? { made } : {}) });
         return send({ type: "activity", item });
+      }
+      case "activity.undo": {
+        const ids = Array.isArray(message.activities) ? message.activities.map(String).slice(0, 20) : [];
+        const what = new Set<"calendar" | "tasks">();
+        const undone: string[] = [];
+        const failed: string[] = [];
+        for (const activity of ids) {
+          const kept = this.undos.takeCard(activity);
+          const action = kept?.action;
+          const task = action?.tool === REMY_DELETE_TASK;
+          const fresh = Boolean(action) && (task ? this.tasks.unchanged(String(action!.arguments.id), kept!.made) : this.calendar.unchanged(action!, kept!.made));
+          const ok = fresh && (task ? this.tasks.deleteOwn(String(action!.arguments.id)) : this.calendar.deleteOwn(String(action!.arguments.id)));
+          console.log(JSON.stringify({ event: "activity_undo", ok, ...(action && !fresh ? { changed: true } : {}) }));
+          if (!ok) { failed.push(activity); continue; }
+          undone.push(activity);
+          what.add(task ? "tasks" : "calendar");
+        }
+        if (what.size) await this.changed(ws, home, timeZone, undefined, [...what]);
+        return send({ type: "undone", id: message.id, undone, failed });
       }
       case "run.review": {
         if (message.keep !== false) return send({ type: "ok", id: message.id });
@@ -3597,7 +3642,7 @@ export class Home extends DurableObject<Env> {
   }
 
   private visibleSuggestion(rule: string, mailActions: boolean): boolean {
-    return mailActions ? rule !== "gmail.reply" : rule !== MAIL_RULE.id;
+    return mailActions ? rule !== "gmail.reply" : !isMailRule(rule);
   }
 
   /** The connected apps, and a runner for the calendar's and tasks' own reads and writes; none without Composio. */
