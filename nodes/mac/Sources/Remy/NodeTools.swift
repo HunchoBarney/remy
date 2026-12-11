@@ -232,7 +232,7 @@ final class NodeTools {
                 return await Windows.run(args, onMinimized: onMinimized, live: { [unowned self] in !self.finished && !Task.isCancelled }) { [unowned self] question, tier in
                     self.confirm(question, step: tool, approval: approval, tier: tier)
                 }
-            case "system": return SystemControls.run(args, confirm: confirm)
+            case "system": return await SystemControls.run(args, confirm: confirm)
             case _ where ShortcutsTool.names.contains(tool): return await ShortcutsTool.run(tool, args, confirm: confirm)
             case _ where CalendarTool.names.contains(tool): return await CalendarTool.run(tool, args, confirm: confirm)
             case _ where RemindersTool.names.contains(tool): return await RemindersTool.run(tool, args, integrations)
@@ -794,10 +794,19 @@ final class NodeTools {
     }
 
     /// One scroll of the working window in the background: a bit, a screen, or
-    /// to the top or bottom.
+    /// to the top or bottom, said only once the pane reads a different
+    /// position than before (KAR-435).
     func scrollPage(_ direction: String, amount: String, pane: String? = nil) async throws -> NodeResult {
         guard let target = try await scrollTarget(pane: pane) else { return .failed("There's no window to scroll.") }
         let down = amount == "top" || amount == "bottom" ? amount == "bottom" : direction != "up"
+        let page = { Panes.window(pid: target.pid, frame: target.frame).flatMap { window in Self.webArea(in: window) { $0 } } }
+        var probe = target.area?.element ?? page()
+        if probe == nil, let app = NSRunningApplication(processIdentifier: target.pid), Self.exposeWebContent(of: app) {
+            try await Task.sleep(for: .milliseconds(250))
+            probe = page()
+        }
+        let position = { probe.map(Panes.position(of:)) ?? "" }
+        let before = position()
         if amount == "top" || amount == "bottom" {
             if pane == nil {
                 _ = try await cuaCall("press_key", ["pid": target.args["pid"]!, "window_id": target.args["window_id"]!,
@@ -807,11 +816,25 @@ final class NodeTools {
                     _ = try await cuaCall("scroll", target.args.merging(["direction": .string(down ? "down" : "up"), "amount": .number(50)]) { $1 })
                 }
             }
-            return NodeResult(text: "Went to the \(amount).")
+        } else {
+            let notches = amount == "bit" ? Self.bitNotches : Self.screenNotches
+            _ = try await cuaCall("scroll", target.args.merging(["direction": .string(down ? "down" : "up"), "amount": .number(Double(notches))]) { $1 })
         }
-        let notches = amount == "bit" ? Self.bitNotches : Self.screenNotches
-        _ = try await cuaCall("scroll", target.args.merging(["direction": .string(down ? "down" : "up"), "amount": .number(Double(notches))]) { $1 })
-        return NodeResult(text: "Scrolled \(down ? "down" : "up").")
+        var after = position()
+        if DoneCheck.scroll(before: before, after: after, down: down) == .still {
+            _ = await DoneCheck.settles(within: .milliseconds(600)) {
+                after = position()
+                return DoneCheck.scroll(before: before, after: after, down: down) != .still
+            }
+        }
+        let app = NSRunningApplication(processIdentifier: target.pid)?.localizedName ?? "the window"
+        let edge = down ? "bottom" : "top"
+        switch DoneCheck.scroll(before: before, after: after, down: down) {
+        case .moved: return NodeResult(text: amount == "top" || amount == "bottom" ? "Went to the \(amount)." : "Scrolled \(down ? "down" : "up").")
+        case .atEdge: return NodeResult(text: "\(app) is already at the \(edge).")
+        case .still: return .unsure("\(app) didn't move, so it may already be at the \(edge).")
+        case .unread: return .unsure("I scrolled \(down ? "down" : "up"), but couldn't read \(app) to confirm it moved.")
+        }
     }
 
     /// Scrolls a pane a screen at a time until something showing in it says
@@ -2036,26 +2059,32 @@ final class NodeTools {
         if !background, let running = AppNames.running.first(where: { $0.localizedName == name }),
            let shown = await ScriptableBrowser.bringForward(running) {
             workingPID = running.processIdentifier
+            guard await DoneCheck.settles(within: .seconds(1), { DoneCheck.front?.pid == running.processIdentifier }) else {
+                return .unsure("I asked \(name) to come forward, but \(DoneCheck.front?.name ?? "another app") is still in front, so I can't confirm it did.")
+            }
             return shown
         }
+        let bundle = AppNames.bundleID(named: name)
         guard await open((background ? ["-g"] : []) + ["-a", name]) else { return .failed("There's no app called \(name) on this Mac.") }
-        let matches = { (app: NSRunningApplication) in
-            let found = app.localizedName ?? ""
-            return !found.isEmpty && (found.localizedCaseInsensitiveContains(name) || name.localizedCaseInsensitiveContains(found))
-        }
-        for _ in 0..<20 {
-            if background, let app = NSWorkspace.shared.runningApplications.first(where: matches) {
-                workingPID = app.processIdentifier
-                return NodeResult(text: "\(app.localizedName ?? name) is open in the background.")
+        let isAsked = { (app: DoneCheck.App?) in DoneCheck.isAsked(app, bundle: bundle, name: name) }
+        if background {
+            guard await DoneCheck.settles(within: .seconds(3), { NSWorkspace.shared.runningApplications.contains { isAsked(DoneCheck.App($0)) } }),
+                  let app = NSWorkspace.shared.runningApplications.first(where: { isAsked(DoneCheck.App($0)) }) else {
+                return .unsure("I asked macOS to open \(name) in the background, but it isn't running yet, so I can't confirm it opened.")
             }
-            if !background, let front = NSWorkspace.shared.frontmostApplication, matches(front) {
-                workingPID = front.processIdentifier
-                return NodeResult(text: "\(front.localizedName ?? name) is open and in front.")
-            }
-            try? await Task.sleep(for: .milliseconds(150))
+            workingPID = app.processIdentifier
+            return NodeResult(text: "\(app.localizedName ?? name) is open in the background.")
         }
-        let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "another app"
-        return NodeResult(text: background ? "\(name) was opened, but isn't running yet." : "\(name) was opened, but \(front) is in front.")
+        let showing = await DoneCheck.settles(within: .seconds(3)) {
+            guard let front = DoneCheck.front, isAsked(front) else { return false }
+            return DoneCheck.showsWindow(front.pid)
+        }
+        guard let front = DoneCheck.front, isAsked(front) else {
+            return .unsure("I asked macOS to open \(name), but \(DoneCheck.front?.name ?? "another app") is still in front, so I can't confirm \(name) came forward.")
+        }
+        workingPID = front.pid
+        let shown = front.name.isEmpty ? name : front.name
+        return NodeResult(text: showing ? "\(shown) is open and in front." : "\(shown) is in front, but it has no window showing.")
     }
 
     private static func isBrowser(_ name: String) -> Bool {
@@ -2077,14 +2106,13 @@ final class NodeTools {
         }
         if scheme == "x-apple.systempreferences" {
             guard await open([parsed.absoluteString]) else { return .failed("That Settings page didn't open.") }
-            for _ in 0..<20 {
-                if let settings = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").first {
-                    workingPID = settings.processIdentifier
-                    break
-                }
-                try? await Task.sleep(for: .milliseconds(150))
+            let settings = "com.apple.systempreferences"
+            guard await DoneCheck.settles(within: .seconds(3), { DoneCheck.front?.bundle == settings }), let front = DoneCheck.front else {
+                return .unsure("I asked System Settings to open that page, but it didn't come forward, so I can't confirm it's showing.")
             }
-            return NodeResult(text: "System Settings is open at that page.")
+            workingPID = front.pid
+            return NodeResult(text: DoneCheck.windowTitle(front.pid).map { "System Settings is in front, showing \u{201C}\($0)\u{201D}." }
+                ?? "System Settings is in front, but I couldn't read which page it shows.")
         }
         let running = Self.browser(app, for: parsed)
         try claim(running?.processIdentifier)
@@ -2105,15 +2133,36 @@ final class NodeTools {
             running.activate()
             try? await Task.sleep(for: .seconds(1))
         }
+        let before = running.flatMap { browser -> URL? in
+            Self.exposeWebContent(of: browser)
+            return Self.frontTabURL(of: browser)
+        }
         guard await open((background ? ["-g"] : []) + (app.map { ["-a", $0] } ?? []) + [url]) else { return .failed("The page didn't open.") }
-        try? await Task.sleep(for: .milliseconds(400))
-        let browser = Self.browser(app, for: parsed)
+        var browser = Self.browser(app, for: parsed)
+        var shown: URL?
+        let arrived = await DoneCheck.settles(within: .seconds(4)) {
+            browser = browser ?? Self.browser(app, for: parsed)
+            guard let found = browser, background || DoneCheck.front?.pid == found.processIdentifier else { return false }
+            Self.exposeWebContent(of: found)
+            shown = Self.frontTabURL(of: found)
+            return DoneCheck.pageArrived(before: before, after: shown, asked: parsed)
+        }
         if let browser { workingPID = browser.processIdentifier }
-        let name = browser?.localizedName ?? "the browser"
+        let name = browser?.localizedName ?? app ?? "the browser"
         let note = refusal.map { " " + $0 } ?? ""
+        guard arrived else {
+            let seen: String
+            if let browser, !background, let front = DoneCheck.front, front.pid != browser.processIdentifier {
+                seen = "\(front.name) is in front"
+            } else if browser == nil {
+                seen = "I couldn't find the browser that took it"
+            } else {
+                seen = shown.map { "its front tab shows \($0.host() ?? $0.absoluteString)" } ?? "I couldn't read its address"
+            }
+            return .unsure("I asked \(name) to open \(url), but \(seen), so I can't confirm the page opened.\(note)")
+        }
         if background { return NodeResult(text: "Opened \(url) in \(name) in the background.\(note)") }
-        let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? name
-        return NodeResult(text: "Opened \(url); \(front) is in front.\(note)")
+        return NodeResult(text: "Opened \(url); \(name) is in front showing it.\(note)")
     }
 
     /// The page a browser's front window shows, from its web area's AXURL;
@@ -2288,23 +2337,38 @@ final class NodeTools {
     }
 
     func media(_ key: String) async -> NodeResult {
-        let volume: [String: String] = [
-            "volume_up": "set volume output volume ((output volume of (get volume settings)) + 10)",
-            "volume_down": "set volume output volume ((output volume of (get volume settings)) - 10)",
-            "mute": "set volume output muted (not (output muted of (get volume settings)))",
-        ]
-        if let line = volume[key] {
-            return await integrations.script(line + "\nreturn \"ok\"", []) == "ok" ? NodeResult(text: "Done.") : .failed("The volume didn't change.")
+        if ["volume_up", "volume_down"].contains(key) { return await SystemControls.run(["action": .string(key)]) { _ in nil } }
+        if key == "mute" {
+            guard let muted = SystemControls.muted() else { return .failed("This Mac has no sound output I can mute.") }
+            return await SystemControls.run(["action": .string(muted ? "unmute" : "mute")]) { _ in nil }
         }
         let command: PlayerScript.Command? = ["play": .play, "pause": .pause, "next": .next, "previous": .previous][key]
         guard let command else { return .failed("Unknown media key \(key).") }
         for player in PlayerScript.all {
             guard !finished, !Task.isCancelled else { return .failed("This request was stopped.") }
+            var earlier: PlayerScript.State?
+            if command == .next || command == .previous { earlier = await player.state(integrations) }
+            let before = earlier
             guard await player.send(command, integrations) else { continue }
-            try? await Task.sleep(for: .milliseconds(400))
-            guard let state = await player.state(integrations) else { return .failed("\(player.name) stopped answering.") }
-            if command == .pause && state.playing { return .failed("\(player.name) is still playing.") }
-            if command == .play && !state.playing { return .failed("\(player.name) didn't start playing.") }
+            let landed = { (state: PlayerScript.State?) -> Bool in
+                switch command {
+                case .pause: return state?.playing == false
+                case .play: return state?.playing == true
+                default: return DoneCheck.skipped(before: before, after: state)
+                }
+            }
+            var state = await player.state(integrations)
+            for _ in 0..<8 where !landed(state) {
+                try? await Task.sleep(for: .milliseconds(150))
+                state = await player.state(integrations)
+            }
+            guard let state else { return .unsure("I asked \(player.name) to \(key), but it stopped answering, so I can't confirm it did.") }
+            if command == .pause && state.playing { return .unsure("I asked \(player.name) to pause, but it's still playing \(PlayerScript.describe(state)).") }
+            if command == .play && !state.playing { return .unsure("I asked \(player.name) to play, but it's still paused on \(PlayerScript.describe(state)).") }
+            if before != nil, !DoneCheck.skipped(before: before, after: state) {
+                let restarted = command == .previous ? ", so it may have gone back to its start" : ""
+                return .unsure("I asked \(player.name) for the \(command == .next ? "next" : "previous") track, but it's still on \(PlayerScript.describe(state))\(restarted).")
+            }
             return NodeResult(text: "\(player.name) is \(state.playing ? "playing" : "paused on") \(PlayerScript.describe(state)).")
         }
         return .failed("Neither Spotify nor Music is open.")
@@ -2337,6 +2401,9 @@ final class NodeTools {
                 return "ok"
             end run
             """, [id])
+        guard await DoneCheck.settles(within: .seconds(2), { DoneCheck.front?.bundle == "com.apple.Notes" }) else {
+            return NodeResult(text: "Made a note titled \(title), but Notes didn't come forward to show it.")
+        }
         return NodeResult(text: "Made a note titled \(title) and opened it.")
     }
 

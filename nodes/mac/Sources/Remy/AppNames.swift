@@ -36,13 +36,21 @@ enum AppNames {
         }
     }
 
+    private static var folders: [String] {
+        ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", NSHomeDirectory() + "/Applications"]
+    }
+
     /// The names of the apps in the usual Applications folders.
     static var installed: [String] {
-        let folders = ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities",
-                       NSHomeDirectory() + "/Applications"]
-        return folders.flatMap { folder in
+        folders.flatMap { folder in
             ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { $0.hasSuffix(".app") }.map { String($0.dropLast(4)) }
         }
+    }
+
+    /// The bundle id of the app a resolved name means: the open app with exactly that name, else the installed one.
+    static func bundleID(named name: String) -> String? {
+        if let id = running.first(where: { $0.localizedName?.caseInsensitiveCompare(name) == .orderedSame })?.bundleIdentifier { return id }
+        return folders.lazy.compactMap { Bundle(url: URL(fileURLWithPath: $0).appending(path: name + ".app"))?.bundleIdentifier }.first
     }
 
     /// Letters and digits only, without a trailing "app", "AI" or "browser" word, k as

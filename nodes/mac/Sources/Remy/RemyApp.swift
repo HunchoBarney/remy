@@ -890,9 +890,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .back: result = try await tools.goBack()
             case .sleep: result = NodeResult(text: "Okay, going quiet. Say Hey Remy when you need me.")
             case .media(let key): result = await tools.media(key)
-            case .system(let action): result = SystemControls.run(["action": .string(action)]) { _ in .failed("That needs a yes first, so ask Remy for it.") }
+            case .system(let action): result = await SystemControls.run(["action": .string(action)]) { _ in .failed("That needs a yes first, so ask Remy for it.") }
             case .desktop(let to): result = await Desktops.go(to: to)
             case .open(let name): result = await tools.run("open_app", ["name": .string(name)])
+            case .remyView(let view): result = await tools.run("remy_show_view", ["view": .string(view)])
             case .window(let action, let app):
                 result = await tools.run("window", ["action": .string(action), "app": .string(app)]) { [weak self] target in
                     guard let self, !Task.isCancelled, !self.paused, self.windowLaneGeneration == window.generation else { return }
