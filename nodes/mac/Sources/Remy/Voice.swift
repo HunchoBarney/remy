@@ -89,10 +89,12 @@ final class Voice {
     /// systemUptime clock a question's playout is timed on (KAR-479).
     private var arrivedWhenHeard: [Int: TimeInterval] = [:]
     private var firstHeard: [String: TimeInterval] = [:]
+    /// When the last of each request's words arrived.
+    private var settledHeard: [String: TimeInterval] = [:]
     /// When each request's delegation reached the Mac: speech after it is fenced off from answering a question it led to.
     private var delegatedAt: [String: TimeInterval] = [:]
-    /// When Remy last said anything, out loud on the Mac or through Live: a yes after another line answers that line.
-    private var remySaidAt: TimeInterval?
+    /// When Remy's recent lines began, out loud on the Mac or through Live: a yes after another line answers that line.
+    private var remySaid: [TimeInterval] = []
     private var openAtDelegation: [String: Set<String>] = [:]
     /// KAR-449: the brain's clarification question, said by the Mac so its end is known on the microphone's clock.
     private var clarificationVoice = ClarificationVoice()
@@ -290,7 +292,7 @@ final class Voice {
         guard let session, sessionReady, !gated else { return false }
         let epoch = questionSession
         lastActivity = ProcessInfo.processInfo.systemUptime
-        remySaidAt = lastActivity
+        said(at: lastActivity)
         questionSpeaker.speak(text) { [weak self, weak session] began, finished in
             guard let self, let session, self.session === session, self.questionSession == epoch else { return }
             self.lastActivity = ProcessInfo.processInfo.systemUptime
@@ -307,7 +309,7 @@ final class Voice {
     /// Whether request `run` answers `playout`, the question request `asked` led to (KAR-479): see `QuestionPlayout.approved`.
     func answered(_ run: String, asked: String, after playout: QuestionPlayout) -> Bool {
         playout.session == questionSession
-            && playout.approved(arrived: firstHeard[run], fence: delegatedAt[asked], remySaid: remySaidAt,
+            && playout.approved(arrived: firstHeard[run], settled: settledHeard[run], fence: delegatedAt[asked], remySaid: remySaid,
                                 heard: microphone.relay.timeline)
     }
 
@@ -324,6 +326,11 @@ final class Voice {
         sayQuestion(prompt.spokenText) { [weak self] playout in
             self?.clarificationVoice.clarificationPresented(prompt.selection, at: playout)
         }
+    }
+
+    private func said(at moment: TimeInterval) {
+        remySaid.append(moment)
+        if remySaid.count > 32 { remySaid.removeFirst(remySaid.count - 32) }
     }
 
     /// Stops question `text` while it's still being said; another question keeps playing.
@@ -468,8 +475,9 @@ final class Voice {
         openWhenHeard = [:]
         arrivedWhenHeard = [:]
         firstHeard = [:]
+        settledHeard = [:]
         delegatedAt = [:]
-        remySaidAt = nil
+        remySaid = []
         openAtDelegation = [:]
         spoke = []
         speech = []
@@ -643,7 +651,7 @@ final class Voice {
             spoke.append(delta.endMs)
             speech.append(delta.startMs..<max(delta.endMs, delta.startMs + 1))
             lastActivity = now
-            remySaidAt = now
+            said(at: now)
             if let wokeAt {
                 Self.log.notice("live_first_word after=\(self.since(wokeAt), privacy: .public)s")
                 self.wokeAt = nil
@@ -669,6 +677,7 @@ final class Voice {
             LocalConsent.shared.speechBegan(run: delegation.id, openAtStart: start.flatMap { openWhenHeard[$0] } ?? [])
             openAtDelegation[delegation.id] = LocalConsent.shared.openTokens
             firstHeard[delegation.id] = mine.compactMap { arrivedWhenHeard[$0.startMs] }.min() ?? now
+            settledHeard[delegation.id] = mine.compactMap { arrivedWhenHeard[$0.startMs] }.max() ?? now
             delegatedAt[delegation.id] = now
             let relayed = microphone.relay.stats
             record(turns.delegated(delegation, at: now, speechEnded: relayed.spoken > 0 ? now - relayed.quiet : nil))
@@ -779,8 +788,9 @@ final class Voice {
         openWhenHeard = [:]
         arrivedWhenHeard = [:]
         firstHeard = [:]
+        settledHeard = [:]
         delegatedAt = [:]
-        remySaidAt = nil
+        remySaid = []
         openAtDelegation = [:]
         spoke = []
         speech = []
