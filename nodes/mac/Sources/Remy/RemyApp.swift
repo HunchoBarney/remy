@@ -49,7 +49,6 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let deviceJoins = DeviceJoins()
     private let remoteConfirmations = RemoteConfirmations()
     private let resumeOffers = ResumeOffers()
-    /// The count line after a connection scan, on this Mac's own voice (speech.local).
     private var checkingSignIn = false
     private var signInProblem: Account.Status?
     private var signInMessage: String? { signInProblem?.signInMessage }
@@ -396,7 +395,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         onboarding.devices.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
         onboarding.watch.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
         onboarding.scans = brain.scan
-        ScanSpeech.attach(localSpeech, to: brain.scan) { [weak self] in self?.paused == false && self?.held == false }
+        ScanSpeech.attach(localSpeech, to: brain.scan) { [weak self] in self.map { !$0.paused && !$0.held && !$0.voice.conversing } ?? false }
         recoveryOnboarding.onInstallRejected = { [weak self] in self?.requireSignIn($0) }
         onboarding.onInstallRejected = recoveryOnboarding.onInstallRejected
     }
