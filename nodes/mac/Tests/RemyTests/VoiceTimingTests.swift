@@ -46,7 +46,7 @@ struct VoiceTimingTests {
     @Test func aCommandOnTheMacIsHeardByItsAckOrItsResult() throws {
         var log = TurnLog()
         _ = log.woke(phraseEnded: 50.0, at: 50.3, warm: false)
-        log.settledOnMac(speechEnded: 51.0, at: 51.6)
+        log.settledOnMac(speechEnded: 51.0, at: 51.6, heardOut: true)
         log.decidedOnMac(at: 51.9)
         #expect(!log.acknowledged)
         log.acked(at: 52.2)
@@ -59,7 +59,7 @@ struct VoiceTimingTests {
         #expect(timeline["within_budget"] as? Bool == true)
 
         _ = log.woke(phraseEnded: 60.0, at: 60.3, warm: false)
-        log.settledOnMac(speechEnded: 61.0, at: 61.6)
+        log.settledOnMac(speechEnded: 61.0, at: 61.6, heardOut: true)
         log.decidedOnMac(at: 62.4)
         let (slow, slowMarks) = try self.timeline(of: log.ranOnMac("mac-2", speechEnded: 61.0, at: 63.0))
         #expect(slowMarks["done"] == 2000)
@@ -71,7 +71,8 @@ struct VoiceTimingTests {
     @Test func aRequestTheMacHandsToLiveStartsAtTheMacsPause() throws {
         var log = TurnLog()
         _ = log.woke(phraseEnded: 10.0, at: 10.3, warm: false)
-        log.settledOnMac(speechEnded: 11.0, at: 11.6)
+        log.settledOnMac(speechEnded: 11.0, at: 11.6, heardOut: true)
+        #expect(log.heardOutOnMac)
         log.decidedOnMac(at: 11.9)
         log.acked(at: 12.0)
         log.listening(at: 12.8)
@@ -86,6 +87,28 @@ struct VoiceTimingTests {
         #expect(marks["quick_ack"] == 1000)
         #expect(marks["transcript_final"] == 3100)
         #expect(timeline["heard_ms"] as? Int == 1000)
+    }
+
+    /// "Hey Remy, open the notes from yesterday's call and…" runs past the Mac's 8 s limit with no pause: the Mac hands
+    /// the words to Live while he is still talking. That is not his last word, so no ack sounds and the clock starts at
+    /// the end Live hears.
+    @Test func wordsTheMacCutOffDontStartTheClock() throws {
+        var log = TurnLog()
+        _ = log.woke(phraseEnded: 10.0, at: 10.3, warm: false)
+        log.settledOnMac(speechEnded: 18.2, at: 18.3, heardOut: false)
+        log.decidedOnMac(at: 18.4)
+        #expect(!log.heardOutOnMac)
+        log.listening(at: 19.0)
+        _ = log.heard(delta("Open the notes from yesterday's call", 300, 11_000), at: 21.0)
+        _ = log.delegated(LiveDelegation(id: "d3", offsetMs: 11_050), at: 21.4, speechEnded: 21.0)
+        log.requested("d3", at: 21.6)
+        #expect(log.replied("d3", brain: [], at: 23.0) == nil)
+        let (timeline, marks) = try self.timeline(of: log.end())
+        #expect(timeline["path"] as? String == "live")
+        #expect(marks["end_of_speech"] == 400)
+        #expect(marks["delegated"] == nil)
+        #expect(marks["transcript_final"] == 600)
+        #expect(marks["reply_received"] == 2000)
     }
 
     /// The brain's marks travel as whole ms; anything else in the object is dropped.

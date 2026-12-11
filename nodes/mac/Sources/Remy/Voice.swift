@@ -429,7 +429,7 @@ final class Voice {
                 return self.ended(closing: self.session)
             }
             let speechEnded = ProcessInfo.processInfo.systemUptime - stats.quiet
-            self.turns.settledOnMac(speechEnded: speechEnded, at: ProcessInfo.processInfo.systemUptime)
+            self.turns.settledOnMac(speechEnded: speechEnded, at: ProcessInfo.processInfo.systemUptime, heardOut: reason == "settled")
             let rest = relay.captured(from: fed)
             let captured = Double(fed + rest.count) / relay.sampleRate
             let words = await transcript.finish(rest: rest, within: Self.decide)
@@ -452,7 +452,7 @@ final class Voice {
             Self.log.notice("mac_heard reason=\(reason, privacy: .public) listened=\(self.since(began), privacy: .public)s decide=\(self.since(decided), privacy: .public)s words=\(text?.split(separator: " ").count ?? 0, privacy: .public) confidence=\(words?.confidence ?? 0, privacy: .public) handled=\(state != nil, privacy: .public)")
             self.onMac = nil
             guard let state else {
-                if !self.sessionReady { self.acknowledge() }
+                if !self.sessionReady, self.turns.heardOutOnMac { self.acknowledge() }
                 return self.openLive()
             }
             self.record(self.turns.ranOnMac(id, speechEnded: speechEnded, at: ProcessInfo.processInfo.systemUptime))

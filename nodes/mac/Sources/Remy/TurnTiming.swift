@@ -266,10 +266,14 @@ struct TurnLog {
         return ids.compactMap { cancel($0) }
     }
 
-    /// The Mac heard the pause after his words (`Voice.hearOnMac`), whatever it does with them next.
-    mutating func settledOnMac(speechEnded: TimeInterval, at now: TimeInterval) {
-        if turn.wake != nil { turn.macSettled = (min(speechEnded, now), now) }
+    /// The Mac stopped listening (`Voice.hearOnMac`), whatever it does with the words next. Only a pause it heard after
+    /// them (`heardOut`) marks his last word; words it cut off at its time or buffer limit leave that to Live.
+    mutating func settledOnMac(speechEnded: TimeInterval, at now: TimeInterval, heardOut: Bool) {
+        if heardOut, turn.wake != nil { turn.macSettled = (min(speechEnded, now), now) }
     }
+
+    /// The Mac heard the pause after his words this turn.
+    var heardOutOnMac: Bool { turn.macSettled != nil }
 
     /// The request's frame left for the brain.
     mutating func sent(_ id: String, at now: TimeInterval) {
