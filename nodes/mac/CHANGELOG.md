@@ -1,5 +1,27 @@
 # Remy for Mac changelog
 
+## 0.1.8 — 2026-12-10
+
+### What's new
+
+- “Go back” says “Went back” only after the same window shows a different view. If the view doesn't change, Remy presses that window's own Back button once. If it still can't see a change, or can't read the window, it says so and doesn't press Back again. (#369; KAR-496)
+- Remy says a screen action is done only when a fresh read of the same window shows the result. Otherwise it says it couldn't confirm the action and doesn't repeat it. (#351; KAR-435)
+- When you keep talking after Remy starts acting, it waits for the rest of your sentence and sends the whole request once. Ending the session before then sends nothing. (#353; KAR-449)
+- Searching for a TV in Home stops after 12 seconds instead of showing **Searching** forever. A TV that answers after that isn't paired. (#368; KAR-476)
+- Accepting an Ask Remy request no longer clears a newer edit you typed in the meantime. (#366; KAR-449)
+- Fixes a timing problem in the app-connection tests that failed on slower Macs. (#373; KAR-499)
+
+### Known limits
+
+- None of these changes has been checked yet in the signed app with the real microphone.
+- Sending an Apple Messages text by voice is still broken. The fix (#371; KAR-479) isn't in this build yet.
+- Typing into web and Electron fields, required request receipts and the Brain pairing check are still in review. (#374, KAR-423; #372, KAR-475)
+- **Move & Open** from a quarantined, unnotarized download after **Open Anyway** hasn't been checked end to end. (KAR-343)
+- After room noise, Remy may briefly restart the microphone; a wake said during that restart can be missed. (KAR-429)
+- In a multi-step request, Remy doesn't yet recheck every button after earlier steps change the screen. Review sensitive actions in the app. (#297, KAR-397)
+- Moving an existing calendar event or closing a Todoist or Asana task can still ask for approval. Some login fields and iPhone chats can also ask for an extra confirmation or a tap. Use the app's own controls for purchases and account changes on iPhone and TV. (#294, #297, KAR-397)
+- Review attachments before sending in Mail. Remy doesn't yet recheck the contents of attachments that keep the same name, and it can't always recheck the sender and attachments. (#297, KAR-397)
+
 ## 0.1.7 — 2026-11-30
 
 ### What's new
