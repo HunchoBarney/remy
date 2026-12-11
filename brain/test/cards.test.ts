@@ -254,5 +254,5 @@ test("a bill's default to-do names the provider only when the label carries no m
   const notice = { ...readDue({ ...F.billMail, from: "Xfinity" }, home)!, title: "Pay Hydro (balance 412.08) bill" };
   const task = dueCard({ source: F.billMail.id, notice, now, home })!.steps[0].task!;
   assert.equal(task.title, "Pay a bill");
-  assert.match(task.exact!.title!, /Hydro/);
+  assert.doesNotMatch(task.exact!.title!, /Hydro|412/);
 });

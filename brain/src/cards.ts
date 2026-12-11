@@ -215,11 +215,12 @@ export function dueCard(input: { source: string; notice: DueNotice; url?: string
   if (notice.amount) facts.push({ label: "Amount", value: notice.amount, quote: notice.quote });
   if (notice.autopay !== undefined) facts.push({ label: "Autopay", value: notice.autopay ? "On" : "Off" });
   const remind = Math.max(input.now + 3_600_000, notice.due - 2 * DAY);
+  const base = shownLabel(notice.title) ? notice.title : notice.type === "renewal" ? "A subscription renews" : "Pay a bill";
   return {
     version: 1, type: notice.type, title: `${notice.title}, ${notice.type === "renewal" ? "" : "due "}${due}`, facts,
     steps: [{ id: stepId("todo", input.source, notice.due), kind: "task", label: "Add to to-dos", detail: `Reminder ${day(remind, home)}, 2 days before`, checked: true,
-      task: { title: shownLabel(notice.title) ? notice.title : notice.type === "renewal" ? "A subscription renews" : "Pay a bill", due: remind, notes: `Due ${due}`, exact: {
-        title: notice.title + (notice.amount ? `, ${notice.amount}` : ""), ...(input.url ? { notes: [`Due ${due}`, input.url].join("\n") } : {}) } } }],
+      task: { title: base, due: remind, notes: `Due ${due}`, exact: {
+        title: base + (notice.amount ? `, ${notice.amount}` : ""), ...(input.url ? { notes: [`Due ${due}`, input.url].join("\n") } : {}) } } }],
     sources: [input.source], ends_at: notice.due,
   };
 }
