@@ -141,6 +141,16 @@ test("an appointment adds the visit and a reminder the day before", () => {
   assert.ok(card.facts.some((one) => one.label === "Cancel by"));
 });
 
+test("an appointment's printed time zone wins over home's", () => {
+  const [visit] = readItinerary({ id: "gmail:fx-zone", subject: "Appointment confirmed", at: now,
+    text: "Your appointment with Dr. Lee is confirmed. Date: Dec 18, 2026 at 3:00 PM PST." }, "America/New_York");
+  assert.equal(iso(visit.start), "2026-12-18T23:00:00.000Z");
+  assert.equal(visit.zone, "America/Los_Angeles");
+  const [plain] = readItinerary({ id: "gmail:fx-zone", subject: "Appointment confirmed", at: now,
+    text: "Your appointment with Dr. Lee is confirmed. Date: Dec 18, 2026 at 3:00 PM. Please arrive early." }, "America/New_York");
+  assert.equal(iso(plain.start), "2026-12-18T20:00:00.000Z");
+});
+
 test("bills and renewals become one to-do with the due date and amount from the email", () => {
   const bill = readDue({ ...F.billMail, from: "Xfinity" }, home)!;
   assert.equal(bill.type, "bill");

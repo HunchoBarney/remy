@@ -226,15 +226,21 @@ function flights(text: string, source: string, sentAt: number): Segment[] {
 const NAME = "([A-Z][\\w'’&.-]*(?:\\s(?:[A-Z][\\w'’&.-]*|at|by|of|the|on|&)){0,6})";
 const label = (words: string) => new RegExp(`\\b(?:${words})\\s*(?:date|time|date and time)?\\s*(?::|on\\b|-|–)?\\s*`, "gi");
 const trimName = (name: string | undefined) => name?.replace(/\s+(?:on|at|by|of|the|&)$/i, "").trim() || undefined;
+const NAMED_ZONES: Record<string, string> = { P: "America/Los_Angeles", M: "America/Denver", C: "America/Chicago", E: "America/New_York", A: "America/Halifax" };
+/** The zone printed right after a clock time ("3:00 PM PST", "10 am (ET)"), when Remy knows it. */
+const statedZone = (text: string, end: number | undefined) => {
+  const named = end === undefined ? undefined : /^\s?\(?([PMCEA])[SD]?T\b|^\s?\(?(UTC|GMT)\b/.exec(text.slice(end, end + 8));
+  return named?.[1] ? NAMED_ZONES[named[1]] : named?.[2] ? "UTC" : undefined;
+};
 
 /** The first date after one of the labels, and the time printed with it. */
-function labelled(text: string, words: string, dates: Found<Day>[], times: Found<number>[]): { day: Found<Day>; minutes?: number; at: number } | undefined {
+function labelled(text: string, words: string, dates: Found<Day>[], times: Found<number>[]): { day: Found<Day>; minutes?: number; at: number; clockEnd?: number } | undefined {
   for (const match of text.matchAll(label(words))) {
     const after = match.index! + match[0].length;
     const day = dates.find((one) => one.at >= match.index! && one.at <= after + 40);
     if (!day) continue;
     const time = times.find((one) => one.at >= day.end - 1 && one.at <= day.end + 40);
-    return { day, minutes: time?.value, at: match.index! };
+    return { day, minutes: time?.value, at: match.index!, clockEnd: time?.end };
   }
 }
 
@@ -287,12 +293,13 @@ function tickets(text: string, subject: string, source: string, sentAt: number, 
     ?? new RegExp(`\\b[Yy]our\\s+${NAME}\\s+(?:[Tt]ickets?|[Aa]dmission|[Pp]asses?)`).exec(subject)?.[1]
     ?? new RegExp(`\\b(?:Event|Show|Performance)\\s*:\\s*${NAME}`).exec(text)?.[1]);
   if (!title || /^(?:Your|The|Order|My)$/.test(title)) return;
-  const valid = labelled(text, "valid(?: from| on)?|visit(?: date)?|date|when|starts?", dates, times) ?? { day: dates[0], at: dates[0].at, minutes: undefined };
+  const valid = labelled(text, "valid(?: from| on)?|visit(?: date)?|date|when|starts?", dates, times) ?? { day: dates[0], at: dates[0].at, minutes: undefined, clockEnd: undefined };
   const last = dates.find((one) => one.at > valid.day.end && one.at - valid.day.end <= 12 && /^\s*(?:–|—|-|to|through|until)\s*$/i.test(text.slice(valid.day.end, one.at)));
   const venue = /\b(?:venue|location|where|park)\s*:\s*([^.;\n]{3,80}?)(?=\s+(?:date|time|when|valid|admission|tickets?|doors)\b|[.;\n]|$)/i.exec(text)?.[1]?.trim();
   if (valid.minutes !== undefined && !last) {
-    const start = instant(valid.day.value, valid.minutes, zone);
-    return { kind: "event", source, title, start, end: start + 2 * 3_600_000, zone, ...(venue ? { place: venue } : {}),
+    const local = statedZone(text, valid.clockEnd) ?? zone;
+    const start = instant(valid.day.value, valid.minutes, local);
+    return { kind: "event", source, title, start, end: start + 2 * 3_600_000, zone: local, ...(venue ? { place: venue } : {}),
       end_known: false, quote: quote(text, valid.at, valid.day.end + 12) };
   }
   const start = allDay(valid.day.value, home);
@@ -309,17 +316,20 @@ function appointment(text: string, subject: string, source: string, sentAt: numb
   const dates = datesIn(text, sentAt);
   const times = timesIn(text);
   const at = labelled(text, "appointment|date|when|on|for|scheduled for", dates, times);
-  const when = at?.minutes !== undefined ? at : dates.map((day) => ({ day, at: day.at, minutes: times.find((one) => one.at >= day.end - 1 && one.at <= day.end + 40)?.value }))
-    .find((one) => one.minutes !== undefined);
+  const when = at?.minutes !== undefined ? at : dates.map((day) => {
+    const time = times.find((one) => one.at >= day.end - 1 && one.at <= day.end + 40);
+    return { day, at: day.at, minutes: time?.value, clockEnd: time?.end };
+  }).find((one) => one.minutes !== undefined);
   if (!when || when.minutes === undefined) return;
   const who = trimName(new RegExp(`\\b[Aa]ppointment (?:with|at)\\s+(?:the\\s+)?${NAME}`).exec(subject + ". " + text)?.[1]);
   const title = who ? `Appointment with ${who}` : subject.replace(/^(?:re|fwd?):\s*/i, "").replace(/\s*(?:is )?(?:confirmed|booked)\.?$/i, "").slice(0, 80) || "Appointment";
   const place = /\b(?:location|address|where|clinic|office)\s*:\s*([^;\n]{3,100}?)(?=\s+(?:date|time|when|phone|please|to cancel)\b|[;\n]|\.\s|$)/i.exec(text)?.[1]?.trim();
-  const start = instant(when.day.value, when.minutes, home);
+  const zone = statedZone(text, when.clockEnd) ?? home;
+  const start = instant(when.day.value, when.minutes, zone);
   const duration = /\b(\d{2,3})[- ]?min(?:ute)?s?\b/i.exec(text);
   const minutes = duration ? Math.min(240, Number(duration[1])) : 0;
   const cancel = /\bcancel(?:l?ations?)?\b[^.]{0,60}?\b(\d{1,3})\s*(hours?|days?)\b/i.exec(text);
-  return { kind: "appointment", source, title, start, end: start + (minutes || 60) * 60_000, zone: home, ...(place ? { place } : {}),
+  return { kind: "appointment", source, title, start, end: start + (minutes || 60) * 60_000, zone, ...(place ? { place } : {}),
     end_known: minutes > 0, quote: quote(text, when.at, when.day.end + 14),
     ...(cancel ? { cancel_by: start - Number(cancel[1]) * (cancel[2].startsWith("day") ? DAY : 3_600_000) } : {}) };
 }
