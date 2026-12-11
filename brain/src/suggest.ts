@@ -4,6 +4,7 @@ import type { Sql } from "./memory.ts";
 import { forecastSource, type Source } from "./sources.ts";
 import type { Forecast } from "./weather.ts";
 import { MAIL_RULE, type MailOffer } from "./mail-actions.ts";
+import { fmt } from "./bulk.ts";
 import type { MailFact } from "./mail-research.ts";
 
 /**
@@ -77,6 +78,8 @@ const said = (item: FeedItem, text = item.snippet ?? item.title): Message[] => (
 /** Only the fields that have something in them. */
 const filled = (fields: { source?: Message[]; related?: Related[] }) => Object.fromEntries(Object.entries(fields).filter(([, value]) => value?.length));
 
+export const CLEANUP_RULE = { id: "gmail.cleanup", label: "Inbox cleanup" };
+
 export const RULES: Record<string, { label: string; kind: Kind }> = {
   "calendar.rsvp": { label: "Invites you haven't answered", kind: "nudge" },
   "linear.due": { label: "Issues due today", kind: "nudge" },
@@ -85,6 +88,7 @@ export const RULES: Record<string, { label: string; kind: Kind }> = {
   "slack.catchup": { label: "Slack catch-ups", kind: "offer" },
   [CALENDAR_CONNECT_RULE.id]: { label: CALENDAR_CONNECT_RULE.label, kind: "offer" },
   [MAIL_RULE.id]: { label: MAIL_RULE.label, kind: "offer" },
+  [CLEANUP_RULE.id]: { label: CLEANUP_RULE.label, kind: "offer" },
   [BRIEF]: { label: "Morning brief", kind: "brief" },
 };
 
@@ -97,6 +101,25 @@ const midnight = (at: number, timeZone: string) => startOfDay(nextDay(localDay(a
 
 /** Whether `settings` let `suggestion` through: its kind is on and its rule isn't stopped. */
 export const allowed = (settings: Settings, suggestion: Suggestion) => settings.kinds[suggestion.kind] && !settings.muted.some((muted) => muted.id === suggestion.rule.id);
+
+/** Clutter it takes before a cleanup is offered. */
+const CLEANUP_MIN = 100;
+/** About 12,900: two significant figures. */
+const about = (n: number) => {
+  const step = 10 ** Math.max(0, Math.floor(Math.log10(n)) - 1);
+  return Math.round(n / step) * step;
+};
+
+/** A cleanup offer from Gmail's own estimate of the inbox's clutter, once a week at most; its yes asks for the full scan and its one plan. */
+export function cleanupOffer(estimate: { total: number; month: number } | undefined, now: number, timeZone: string): Candidate | undefined {
+  if (!estimate || estimate.total < CLEANUP_MIN) return undefined;
+  return { app: "gmail", suggestion: {
+    id: `${CLEANUP_RULE.id}:${Math.floor(now / (7 * DAY))}`, kind: "offer", rule: CLEANUP_RULE, at: now, expires_at: midnight(now, timeZone),
+    title: `About ${fmt(about(estimate.total))} promotions and updates in your inbox`,
+    ...(estimate.month ? { detail: `About ${fmt(about(estimate.month))} in the last 30 days` } : {}),
+    offer: { label: "Review cleanup", request: "Clean up my Gmail inbox" },
+  } };
+}
 
 /** What the rules find in the feed right now. */
 export function candidates(items: FeedItem[], now: number, timeZone: string): Candidate[] {

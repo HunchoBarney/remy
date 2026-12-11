@@ -152,7 +152,8 @@ export interface Bulk {
   /** For the receipt: "Archived and marked read 1,200 emails". */
   noun: string;
   verb: string;
-  gmailCleanup?: { account?: string };
+  /** A Gmail inbox cleanup: the account it was planned on, and its biggest senders with their counts for the confirm card. */
+  gmailCleanup?: { account?: string; breakdown?: { label: string; count: number }[] };
   undo?: BulkStep[];
 }
 

@@ -1,12 +1,12 @@
-import { type Bulk, fmt, REMY_BULK, type ScanRead, SCAN_LIMITS, scanAll } from "./bulk.ts";
+import { type Bulk, fmt, REMY_BULK, type ScanRead, type Scanned, SCAN_LIMITS, scanAll } from "./bulk.ts";
 import { type AppAction, unknownOutcome } from "./apps.ts";
 import { type Execute, person } from "./feed.ts";
 import { clutterCategories, gmailAddresses, gmailHeaders, gmailLabels } from "./gmail-metadata.ts";
 import { listed } from "./runs.ts";
 
 /**
- * Gmail inbox cleanup. A metadata-only scan of a first page or the full inbox (sender, labels and date; never a body), a
- * plan in the person's words, and on his yes an archive in batches (INBOX and UNREAD off) that undo puts back.
+ * Gmail inbox cleanup. A metadata-only read of a first page, or a full-inbox scan through Gmail's own search (IDs,
+ * sender, labels and date; never a body), a plan in the person's words, and on his yes an archive in batches (INBOX and UNREAD off) that undo puts back.
  * Real spam already sits in Gmail's Spam folder, so here "spam" means clutter: what Gmail files under Promotions,
  * Social, Updates and Forums. Mail from people, starred or important mail and Primary are never part of it unless
  * he names them.
@@ -42,6 +42,14 @@ export interface Scan {
   /** Why this does not cover the full inbox. */
   stopped?: "preview" | "incomplete" | "limit" | "time" | "error";
   sentIncomplete?: boolean;
+  /** Gmail couldn't finish listing what stays (starred, important, read, from people), so nothing may be offered. */
+  keepIncomplete?: boolean;
+  /** Senders were named from a sample, so the buckets hold the biggest senders, not every one. */
+  sampled?: boolean;
+  /** Primary mail over a year old and not from people that wasn't checked for automated senders. */
+  oldUnchecked?: number;
+  /** The old Primary check stopped before it read every candidate. */
+  oldStopped?: boolean;
   kinds: Record<Kind, Bucket>;
   /** Mail left alone: from people, starred or important, recent updates, and the rest of Primary. */
   people: number;
@@ -51,6 +59,8 @@ export interface Scan {
   inboxMs: number;
   sentMs: number;
   classifyMs: number;
+  /** A full scan's phases: listing IDs, naming senders, checking old Primary mail, and how many Gmail calls it made. */
+  phases?: { listMs: number; sendersMs: number; oldMs: number; calls: number };
 }
 
 const list = (value: unknown): Record<string, any>[] => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
@@ -105,46 +115,273 @@ const INBOX = {
 };
 
 /**
- * Reads the requested inbox scope, newest first, and sorts every returned message into a kind or leaves it.
- * `progress` gets the run card's step after each page. An abort stops it between pages and throws.
+ * Reads the requested inbox scope and sorts every message it finds into a kind or leaves it. A preview reads the
+ * first page of metadata; a full scan goes through Gmail's search (fullScan). `progress` gets the run card's step.
+ * An abort stops it and throws.
  */
-export async function scanInbox(run: ScanRead, options: { scope?: InboxScope; signal?: AbortSignal; progress?: (step: string) => void; now?: number; limits?: typeof SCAN_LIMITS; clock?: () => number } = {}): Promise<Scan> {
+export async function scanInbox(run: ScanRead, options: { scope?: InboxScope; signal?: AbortSignal; progress?: (step: string) => void; now?: number; limits?: typeof SCAN_LIMITS; clock?: () => number; old?: boolean } = {}): Promise<Scan> {
+  if (options.scope !== "preview") return fullScan(run, options);
   const now = options.now ?? Date.now();
   const started = Date.now();
-  const preview = options.scope === "preview";
   const limits = options.limits ?? SCAN_LIMITS;
   options.signal?.throwIfAborted();
   let inbox: Scan["inbox"];
   const [, sent, read] = await Promise.all([
-    run("GMAIL_GET_LABEL", { id: "INBOX" }, options.signal).then((label: any) => {
-      const total = count(label?.messagesTotal ?? label?.messages_total);
-      const unread = count(label?.messagesUnread ?? label?.messages_unread);
-      if (total !== undefined && unread !== undefined) inbox = { total, unread };
-    }).catch(() => {}),
-    scanAll(async (tool, args, signal) => {
-      const page = await run(tool, args, signal) as { messages?: unknown; resultSizeEstimate?: unknown; result_size_estimate?: unknown } | undefined;
-      if (!Array.isArray(page?.messages) && (page?.messages != null || (page?.resultSizeEstimate ?? page?.result_size_estimate) !== 0 || SENT.next(page))) {
-        throw new Error("Gmail did not return sent-mail metadata");
-      }
-      return page;
-    }, SENT, { signal: options.signal, limits: SENT_LIMITS }),
-    scanAll(run, preview ? { ...INBOX, args: { ...INBOX.args, max_results: PREVIEW_PAGE } } : INBOX, {
-      signal: options.signal, limits, deadline: preview ? undefined : AbortSignal.timeout(limits.ms), maxPages: preview ? 1 : undefined, clock: options.clock,
-      key: (message) => String(message.messageId ?? message.id ?? "") || undefined,
-      progress: (n) => options.progress?.(preview ? `Checked ${counted(n, "inbox email")} on the first page`
-        : `Scanning your full inbox: ${fmt(n)}${inbox ? ` of ${fmt(inbox.total)}` : ""}`),
+    inboxLabel(run, options.signal).then((label) => { inbox = label; }),
+    scanAll(checkedPages(run), SENT, { signal: options.signal, limits: SENT_LIMITS }),
+    scanAll(run, { ...INBOX, args: { ...INBOX.args, max_results: PREVIEW_PAGE } }, {
+      signal: options.signal, limits, maxPages: 1, clock: options.clock, key: messageId,
+      progress: (n) => options.progress?.(`Checked ${counted(n, "inbox email")} on the first page`),
     }),
   ]);
   options.signal?.throwIfAborted();
   const classifying = Date.now();
   const known = new Set(sent.items.flatMap((message) => gmailAddresses(message.to)));
   const threads = new Set(sent.items.map((message) => String(message.threadId ?? "")).filter(Boolean));
-  const stopped = preview && read.stopped === "limit" ? "preview" : read.stopped ?? (inbox?.total !== read.scanned ? "incomplete" : undefined);
+  const stopped = read.stopped === "limit" ? "preview" : read.stopped ?? (inbox?.total !== read.scanned ? "incomplete" : undefined);
   const scan: Scan = { ...(inbox ? { inbox } : {}), scanned: read.scanned, ...(stopped ? { stopped } : {}),
     ...(sent.stopped === "error" || sent.stopped === "time" ? { sentIncomplete: true } : {}),
     kinds: empty(), people: 0, marked: 0, ms: 0, inboxPages: read.pages, inboxMs: read.ms, sentMs: sent.ms, classifyMs: 0 };
   for (const message of read.items) sort(scan, message, String(message.messageId ?? message.id), known, threads, now);
   scan.classifyMs = Date.now() - classifying;
+  scan.ms = Date.now() - started;
+  return scan;
+}
+
+const messageId = (message: Record<string, any>) => String(message.messageId ?? message.id ?? "") || undefined;
+
+/** Gmail's own count for the inbox, or undefined when it doesn't give one. */
+const inboxLabel = (run: ScanRead, signal?: AbortSignal): Promise<Scan["inbox"]> => Promise.resolve(run("GMAIL_GET_LABEL", { id: "INBOX" }, signal)).then((label: any) => {
+  const total = count(label?.messagesTotal ?? label?.messages_total);
+  const unread = count(label?.messagesUnread ?? label?.messages_unread);
+  return total !== undefined && unread !== undefined ? { total, unread } : undefined;
+}).catch(() => undefined);
+
+/** A list page that says it has results or another page but carries no list is a failed read, never an empty one. */
+const checkedPages = (run: ScanRead): ScanRead => async (tool, args, signal) => {
+  const page = await run(tool, args, signal) as { messages?: unknown; resultSizeEstimate?: unknown; result_size_estimate?: unknown } | undefined;
+  if (tool === "GMAIL_FETCH_EMAILS" && !Array.isArray(page?.messages)
+    && (page?.messages != null || (page?.resultSizeEstimate ?? page?.result_size_estimate) !== 0 || INBOX.next(page))) {
+    throw new Error("Gmail did not return a message list");
+  }
+  return page;
+};
+
+/**
+ * Gmail charges 5 quota units for each message's metadata and lets one person spend 250 a second, so reading every
+ * message tops out near 50 a second: 15,900 took 376 s (KAR-328). A page of up to 500 IDs costs 5. So the full scan
+ * asks Gmail's search for each set it needs, IDs only: each category, what's read, what's starred or important, mail
+ * from personal mailboxes and from people he writes to, and the threads he answered. It reads metadata only for his
+ * newest sent mail and a sample of clutter that names the biggest senders, whose exact counts come from search again.
+ */
+const IDS = { max_results: PAGE, ids_only: true, include_payload: false, verbose: false };
+const METADATA = { include_payload: false, verbose: false };
+/** Each query runs once per window between these edges (days), so a big category reads in parallel, not page after page. */
+const EDGES = [30, 90, 365, 730, 1460];
+/** The first window wholly over a year back, where Primary may hold old automated mail. */
+const OLD_WINDOW = 3;
+/** Gmail calls in flight at once. */
+const CONCURRENT = 8;
+/** How many of his newest sent emails tell who he writes to. */
+const SENT_PEOPLE = 200;
+/** Clutter metadata read per window to find the biggest senders, and how many of those are counted exactly. */
+const SAMPLE = 25;
+const TOP_SENDERS = 12;
+const FROM_CHUNK = 20;
+/** A full scan stops listing after this long and says so; it never offers what it didn't list. */
+export const FULL_LIMITS = { items: SCAN_LIMITS.items, ms: 45_000 };
+/** Gmail's categories in the precedence clutterCategories gives them. */
+const CLUTTER = ["promotions", "social", "forums", "updates"] as const;
+
+/** Gmail's own estimate of the inbox's clutter, all of it and the last 30 days': two searches of one ID each. Undefined when Gmail doesn't say. */
+export async function clutterEstimate(run: ScanRead, now = Date.now(), signal?: AbortSignal): Promise<{ total: number; month: number } | undefined> {
+  const clutter = `in:inbox {${CLUTTER.map((kind) => `category:${kind}`).join(" ")}}`;
+  const estimate = (query: string) => Promise.resolve(run("GMAIL_FETCH_EMAILS", { ...IDS, max_results: 1, query }, signal))
+    .then((page: any) => count(page?.resultSizeEstimate ?? page?.result_size_estimate));
+  const [total, month] = await Promise.all([estimate(clutter), estimate(`${clutter} after:${gmailDay(now - 30 * DAY)}`)]).catch(() => [undefined, undefined]);
+  return total === undefined ? undefined : { total, month: month ?? 0 };
+}
+
+const gmailDay = (at: number) => new Date(at).toISOString().slice(0, 10).replaceAll("-", "/");
+
+/** Search windows, newest first, each a day wider than its edges so no message falls between two; one in two belongs to the newer. */
+export function windows(now: number): string[] {
+  return [0, ...EDGES].map((from, i) => [
+    i < EDGES.length ? `after:${gmailDay(now - (EDGES[i] + 1) * DAY)}` : "",
+    from ? `before:${gmailDay(now - (from - 1) * DAY)}` : "",
+  ].filter(Boolean).join(" "));
+}
+
+/** `run` with at most `n` calls in flight; the rest wait their turn, `first` ones ahead of the others. */
+function limited(run: ScanRead, n: number): (first?: boolean) => ScanRead {
+  let active = 0;
+  const waiting: [(() => void)[], (() => void)[]] = [[], []];
+  return (first = false) => async (tool, args, signal) => {
+    if (active < n) active++;
+    else await new Promise<void>((resolve) => waiting[first ? 0 : 1].push(resolve));
+    try {
+      signal?.throwIfAborted();
+      return await run(tool, args, signal);
+    } finally {
+      const next = waiting[0].shift() ?? waiting[1].shift();
+      if (next) next(); else active--;
+    }
+  };
+}
+
+const search = (query: string, args: Record<string, unknown> = IDS) => ({ ...INBOX, args: { ...args, query } });
+const anyOf = (terms: string[]) => `{${terms.join(" ")}}`;
+const ids = (chains: Scanned<Record<string, any>>[]) => chains.flatMap((chain) => chain.items.map(messageId).filter((id): id is string => Boolean(id)));
+const stoppedOf = (chains: Scanned<unknown>[]) => (["error", "time", "limit"] as const).find((reason) => chains.some((chain) => chain.stopped === reason));
+
+async function fullScan(run: ScanRead, options: { signal?: AbortSignal; progress?: (step: string) => void; now?: number; limits?: typeof SCAN_LIMITS; clock?: () => number; old?: boolean }): Promise<Scan> {
+  const now = options.now ?? Date.now();
+  const started = Date.now();
+  const limits = options.limits ?? FULL_LIMITS;
+  options.signal?.throwIfAborted();
+  const deadline = AbortSignal.timeout(limits.ms);
+  let calls = 0;
+  const pool = limited(checkedPages((tool, args, signal) => { calls++; return run(tool, args, signal); }), CONCURRENT);
+  const gmail = pool();
+  const urgent = pool(true);
+  const spans = windows(now);
+  const read = { signal: options.signal, deadline, limits, clock: options.clock, key: messageId };
+  const list = (query: string, extra: Parameters<typeof scanAll>[2] = {}, via = gmail) => scanAll(via, search(query), { ...read, ...extra });
+  const each = (query: string, from = 0) => Promise.all(spans.slice(from).map((span) => list(`${query} ${span}`)));
+  const sample = (query: string, size: number) => scanAll(gmail, search(query, { ...METADATA, max_results: size }), { ...read, maxPages: 1 });
+
+  let inbox: Scan["inbox"];
+  let listedSoFar = 0;
+  const tally = () => {
+    let last = 0;
+    return (n: number) => {
+      if (n === last) return;
+      listedSoFar += n - last;
+      last = n;
+      options.progress?.(`Scanning your full inbox: ${fmt(inbox ? Math.min(listedSoFar, inbox.total) : listedSoFar)}${inbox ? ` of ${fmt(inbox.total)}` : ""}`);
+    };
+  };
+  const label = inboxLabel(gmail, options.signal).then((found) => { inbox = found; });
+  const categoryChains = Promise.all(CLUTTER.map((kind) => Promise.all(spans.map((span) => list(`in:inbox category:${kind} ${span}`, { progress: tally() }, urgent)))));
+  const firstLook = categoryChains.then((chains) => {
+    const found = new Set(ids(chains.flat())).size;
+    if (found) options.progress?.(`Found ${counted(found, "promotion, social, update or forum email", "promotions, social, updates and forum emails")}; checking which to keep`);
+  });
+  const lists = [
+    each(`in:inbox is:read ${anyOf(CLUTTER.map((kind) => `category:${kind}`))}`),
+    each(`in:inbox ${anyOf(["is:starred", "is:important"])}`),
+    each(`in:inbox ${anyOf([...PERSONAL].map((domain) => `from:${domain}`))}`),
+    each("in:inbox category:primary"),
+    each("in:sent"),
+  ] as const;
+  const sentPeople = sample("in:sent", SENT_PEOPLE);
+  const knownLists = sentPeople.then((found) => {
+    const addresses = [...new Set(found.items.flatMap((message) => gmailAddresses(message.to)))];
+    return Promise.all(Array.from({ length: Math.ceil(addresses.length / FROM_CHUNK) }, (_, i) =>
+      list(`in:inbox ${anyOf(addresses.slice(i * FROM_CHUNK, (i + 1) * FROM_CHUNK).map((address) => `from:${address}`))}`)));
+  });
+  const sampled = firstLook.then(() => Promise.all(spans.map((span) => sample(`in:inbox ${anyOf(CLUTTER.map((kind) => `category:${kind}`))} ${span}`, SAMPLE))));
+  const [, categories, reads, marked, personal, oldPrimary, threads, sent, knownChains, samples] = await Promise.all([
+    label, categoryChains, ...lists, sentPeople, knownLists, sampled, firstLook,
+  ]);
+  options.signal?.throwIfAborted();
+  const listMs = Date.now() - started;
+  const classifying = Date.now();
+
+  const where = new Map<string, { kind: typeof CLUTTER[number]; window: number; thread: string }>();
+  CLUTTER.forEach((kind, k) => categories[k].forEach((chain, window) => {
+    for (const message of chain.items) {
+      const id = messageId(message)!;
+      if (!where.has(id)) where.set(id, { kind, window, thread: String(message.threadId ?? "") });
+    }
+  }));
+  const markedIds = new Set(ids(marked));
+  const people = new Set([...ids(personal), ...ids(knownChains)]);
+  const answered = new Set(threads.flatMap((chain) => chain.items.map((message) => String(message.threadId ?? ""))).filter(Boolean));
+  const readIds = new Set(ids(reads));
+  const fromPeople = (id: string, thread: string) => people.has(id) || answered.has(thread);
+  const offered = (id: string) => {
+    const at = where.get(id);
+    return at && !markedIds.has(id) && !fromPeople(id, at.thread) && !(at.kind === "updates" && at.window === 0) ? at : undefined;
+  };
+  const listedChains = categories.flat();
+  const stopped = stoppedOf(listedChains);
+  const scan: Scan = { ...(inbox ? { inbox } : {}), scanned: new Set([...where.keys(), ...markedIds, ...ids(oldPrimary)]).size, ...(stopped ? { stopped } : {}),
+    ...([...threads, sent].some((chain) => chain.stopped === "error" || chain.stopped === "time") ? { sentIncomplete: true } : {}),
+    ...(stoppedOf([...marked, ...personal, ...knownChains, ...reads]) ? { keepIncomplete: true } : {}),
+    sampled: true, kinds: empty(), people: 0, marked: markedIds.size, ms: 0,
+    inboxPages: listedChains.reduce((sum, chain) => sum + chain.pages, 0), inboxMs: listMs, sentMs: Math.max(sent.ms, ...threads.map((chain) => chain.ms)), classifyMs: 0 };
+  const perWindow = spans.map(() => 0);
+  for (const [id, at] of where) {
+    if (markedIds.has(id)) continue;
+    if (fromPeople(id, at.thread)) { scan.people++; continue; }
+    if (!offered(id)) continue;
+    const bucket = scan.kinds[at.kind];
+    bucket.ids.push(id);
+    if (!readIds.has(id)) bucket.unread.push(id);
+    perWindow[at.window]++;
+  }
+  const old = new Set(oldPrimary.slice(OLD_WINDOW).flatMap((chain) => chain.items).filter((message) => {
+    const id = messageId(message)!;
+    return !where.has(id) && !markedIds.has(id) && !fromPeople(id, String(message.threadId ?? ""));
+  }).map((message) => messageId(message)!));
+  scan.classifyMs = Date.now() - classifying;
+  const eligible = CLUTTER.reduce((sum, kind) => sum + scan.kinds[kind].ids.length, 0);
+  if (eligible) options.progress?.(`Found ${counted(eligible, "email")} to clear${inbox ? ` in ${fmt(inbox.total)}` : ""}; naming the biggest senders`);
+
+  const naming = Date.now();
+  const sites = new Map<string, { hosts: Set<string>; names: Map<string, number>; weight: number; sample: string }>();
+  samples.forEach((chain, window) => {
+    const found = chain.items.filter((message) => offered(messageId(message) ?? "")?.window === window);
+    for (const message of found) {
+      const from = person(message.sender);
+      const host = from?.handle?.split("@")[1]?.toLowerCase();
+      if (!host) continue;
+      const domain = site(from!.handle!);
+      const entry = sites.get(domain) ?? { hosts: new Set<string>(), names: new Map<string, number>(), weight: 0, sample: messageId(message)! };
+      entry.hosts.add(host);
+      const name = spokenName(from!.name, domain);
+      entry.names.set(name, (entry.names.get(name) ?? 0) + 1);
+      entry.weight += perWindow[window] / found.length;
+      sites.set(domain, entry);
+    }
+  });
+  const top = [...sites.entries()].sort((a, b) => b[1].weight - a[1].weight).slice(0, TOP_SENDERS);
+  const counts = await Promise.all(top.map(([, entry]) => list(`in:inbox ${anyOf([...entry.hosts].map((host) => `from:${host}`))}`)));
+  options.signal?.throwIfAborted();
+  let attributed = 0;
+  top.forEach(([domain, entry], i) => {
+    if (counts[i].stopped && counts[i].stopped !== "limit") return;
+    const per = new Map<typeof CLUTTER[number], number>();
+    for (const id of ids([counts[i]])) {
+      const at = offered(id);
+      if (at) per.set(at.kind, (per.get(at.kind) ?? 0) + 1);
+    }
+    for (const [kind, n] of per) {
+      scan.kinds[kind].senders.set(domain, { names: entry.names, count: n, sample: entry.sample });
+      attributed += n;
+    }
+  });
+  scan.sampled = attributed < eligible;
+  const sendersMs = Date.now() - naming;
+
+  const checking = Date.now();
+  if (old.size && !options.old) scan.oldUnchecked = old.size;
+  if (old.size && options.old) {
+    options.progress?.(`Checking ${counted(old.size, "older Primary email")} for automated senders`);
+    const known = new Set(sent.items.flatMap((message) => gmailAddresses(message.to)));
+    const metadata = await scanAll(gmail, search(`in:inbox category:primary before:${gmailDay(now - (365 - 1) * DAY)}`, { ...METADATA, max_results: PAGE }), read);
+    options.signal?.throwIfAborted();
+    const checked: Scan = { ...scan, kinds: empty(), people: 0, marked: 0 };
+    for (const message of metadata.items) {
+      const id = messageId(message)!;
+      if (old.has(id)) sort(checked, message, id, known, answered, now);
+    }
+    scan.kinds.old = checked.kinds.old;
+    scan.people += checked.people;
+    if (metadata.stopped) scan.oldStopped = true;
+  }
+  scan.phases = { listMs, sendersMs, oldMs: Date.now() - checking, calls };
   scan.ms = Date.now() - started;
   return scan;
 }
@@ -193,7 +430,7 @@ const PHRASES: Record<Kind, (n: number) => string> = {
 };
 
 /** What he hears, and what his yes archives; nothing to archive when there's no clutter. */
-export function cleanupPlan(scan: Scan, kinds: Kind[] = DEFAULT_KINDS, compactPreview = false): { text: string; bulk?: Bulk } {
+export function cleanupPlan(scan: Scan, kinds: Kind[] = DEFAULT_KINDS, compact = false): { text: string; bulk?: Bulk } {
   const chosen = KINDS.filter((kind) => kinds.includes(kind) && scan.kinds[kind].ids.length);
   const head = scan.inbox ? `Your inbox has ${counted(scan.inbox.total, "email")}, ${fmt(scan.inbox.unread)} unread.` : `I read ${counted(scan.scanned, "email")} in your inbox.`;
   if (scan.stopped && !scan.scanned) return { text: "I couldn't check any emails. No emails were changed." };
@@ -203,17 +440,16 @@ export function cleanupPlan(scan: Scan, kinds: Kind[] = DEFAULT_KINDS, compactPr
     ? ` I couldn't verify the full inbox, so this only covers the ${counted(scan.scanned, "email")} I checked.`
     : scan.stopped
     ? ` I read ${fmt(scan.scanned)} before ${scan.stopped === "time" ? "I ran out of time" : scan.stopped === "limit" ? "I reached my limit" : "Gmail stopped answering"}, so this only covers those.` : "";
+  const unchecked = scan.oldUnchecked ?? 0;
   const older = !kinds.includes("old") && scan.kinds.old.ids.length
-    ? ` Another ${scan.kinds.old.ids.length === 1 ? "automated email in Primary is" : `${fmt(scan.kinds.old.ids.length)} automated emails in Primary are`} over a year old; say if you want ${scan.kinds.old.ids.length === 1 ? "it" : "those"} cleared too.` : "";
-  const kept = ` Mail from real people${scan.people ? ` (${fmt(scan.people)})` : ""}, starred and important mail and the rest of Primary stay put.`;
+    ? ` Another ${scan.kinds.old.ids.length === 1 ? "automated email in Primary is" : `${fmt(scan.kinds.old.ids.length)} automated emails in Primary are`} over a year old; say if you want ${scan.kinds.old.ids.length === 1 ? "it" : "those"} cleared too.`
+    : !kinds.includes("old") && unchecked
+    ? ` Another ${unchecked === 1 ? "email in Primary is" : `${fmt(unchecked)} emails in Primary are`} over a year old; say if you want me to check ${unchecked === 1 ? "it" : "those"} for automated mail.`
+    : kinds.includes("old") && scan.oldStopped ? " I couldn't check all the older Primary mail, so the old ones here are only those I checked." : "";
+  const kept = ` Mail from real people${scan.people ? ` (${fmt(scan.people)})` : ""}, starred and important mail${scan.marked ? ` (${fmt(scan.marked)})` : ""} and the rest of Primary stay put.`;
   if (!chosen.length) return { text: `${head}${partial} ${scan.stopped ? "I didn't find any clutter in the emails I checked." : "There's no clutter to clear."}${kept}${older}` };
   const ids = chosen.flatMap((kind) => scan.kinds[kind].ids);
   const unread = chosen.flatMap((kind) => scan.kinds[kind].unread);
-  const bulk = archive(ids, unread, scan.gmailAccount);
-  if (compactPreview) {
-    const categories = listed(chosen.map((kind) => kind === "updates" ? "older updates" : kind));
-    return { bulk, text: `I checked ${counted(scan.scanned, "email")} on Gmail's first page only. Personal, starred, important and Primary mail stays put. Archive and mark read ${counted(ids.length, "email")} (${categories})?` };
-  }
   const senders = new Map<string, Sender>();
   for (const kind of chosen) {
     for (const [domain, sender] of scan.kinds[kind].senders) {
@@ -223,21 +459,33 @@ export function cleanupPlan(scan: Scan, kinds: Kind[] = DEFAULT_KINDS, compactPr
       senders.set(domain, all);
     }
   }
+  const biggest = [...senders.values()].sort((a, b) => b.count - a.count)
+    .map((sender) => ({ label: [...sender.names].sort((a, b) => b[1] - a[1])[0][0], count: sender.count }));
+  const bulk = archive(ids, unread, scan.gmailAccount, biggest.slice(0, BREAKDOWN));
+  if (compact) {
+    const categories = listed(chosen.map((kind) => kind === "updates" ? "older updates" : kind));
+    const scope = scan.stopped === "preview" ? `I checked ${counted(scan.scanned, "email")} on Gmail's first page only.`
+      : scan.stopped ? `I checked ${counted(scan.scanned, "email")} before I had to stop.` : `I checked all ${counted(scan.scanned, "email")} in your inbox.`;
+    return { bulk, text: `${scope} Personal, starred, important and Primary mail stays put. Archive and mark read ${counted(ids.length, "email")} (${categories})?` };
+  }
   const parts = chosen.map((kind) => {
     const phrase = PHRASES[kind](scan.kinds[kind].ids.length);
-    return kind === "promotions" ? `${phrase} from ${counted(scan.kinds.promotions.senders.size, "sender")}` : phrase;
+    return kind === "promotions" && !scan.sampled ? `${phrase} from ${counted(scan.kinds.promotions.senders.size, "sender")}` : phrase;
   });
-  const top = [...senders.values()].sort((a, b) => b.count - a.count).slice(0, 3)
-    .map((sender) => `${[...sender.names].sort((a, b) => b[1] - a[1])[0][0]} (${fmt(sender.count)})`);
-  const text = `${head}${partial} Of those, ${listed(parts)}. ${top.length === 1 ? `They're all from ${top[0]}` : `The biggest senders are ${listed(top)}`}.${kept}${older} ${ids.length === 1 ? "Archive it and mark it read?" : `Archive those ${fmt(ids.length)} and mark them read?`}`;
+  const top = biggest.slice(0, 3).map((sender) => `${sender.label} (${fmt(sender.count)})`);
+  const named = !top.length ? "" : top.length === 1 ? (scan.sampled ? ` The biggest sender is ${top[0]}.` : ` They're all from ${top[0]}.`) : ` The biggest senders are ${listed(top)}.`;
+  const text = `${head}${partial} Of those, ${listed(parts)}.${named}${kept}${older} ${ids.length === 1 ? "Archive it and mark it read?" : `Archive those ${fmt(ids.length)} and mark them read?`}`;
   return { text, bulk };
 }
 
-/** Archive and mark read `ids`, 1,000 at a time; undo puts them all back in the inbox, and the `unread` ones back to unread. */
-export const archive = (ids: string[], unread: string[], account?: string): Bulk => ({
+/** How many of the biggest senders the confirm card lists with their counts. */
+const BREAKDOWN = 5;
+
+/** Archive and mark read `ids`, 1,000 at a time; undo puts them all back in the inbox, and the `unread` ones back to unread. `breakdown` is the biggest senders the card lists. */
+export const archive = (ids: string[], unread: string[], account?: string, breakdown: { label: string; count: number }[] = []): Bulk => ({
   app: "gmail", tool: "GMAIL_BATCH_MODIFY_MESSAGES", idsArg: "messageIds", batch: BATCH, args: { removeLabelIds: ["INBOX", "UNREAD"] },
   ids, noun: ids.length === 1 ? "email" : "emails", verb: "archived and marked read",
-  gmailCleanup: { account },
+  gmailCleanup: { account, ...(breakdown.length ? { breakdown } : {}) },
   undo: [
     { tool: "GMAIL_BATCH_MODIFY_MESSAGES", idsArg: "messageIds", batch: BATCH, args: { addLabelIds: ["INBOX"] } },
     { tool: "GMAIL_BATCH_MODIFY_MESSAGES", idsArg: "messageIds", batch: BATCH, args: { addLabelIds: ["UNREAD"] }, ids: unread },
@@ -315,7 +563,7 @@ export function unsubscribeOf(message: unknown, domain?: string): Pick<Unsubscri
 }
 
 /** The biggest newsletter senders (promotions and forums), each with how it takes an unsubscribe, read from one of its emails. */
-export async function unsubscribeTargets(run: Execute, scan: Scan, top = UNSUBSCRIBE_TOP): Promise<{ targets: Unsubscribe[]; without: string[]; senders: number; emails: number; scanned: number; stopped?: Scan["stopped"] }> {
+export async function unsubscribeTargets(run: Execute, scan: Scan, top = UNSUBSCRIBE_TOP): Promise<{ targets: Unsubscribe[]; without: string[]; senders: number; sampled?: boolean; emails: number; scanned: number; stopped?: Scan["stopped"] }> {
   const senders = new Map<string, Sender>();
   for (const kind of ["promotions", "forums"] as const) {
     for (const [domain, sender] of scan.kinds[kind].senders) {
@@ -331,6 +579,7 @@ export async function unsubscribeTargets(run: Execute, scan: Scan, top = UNSUBSC
     targets: read.filter((sender) => sender.how).map((sender) => ({ name: sender.name, count: sender.count, ...sender.how! })),
     without: read.filter((sender) => !sender.how).map((sender) => sender.name),
     senders: senders.size,
+    ...(scan.sampled ? { sampled: true } : {}),
     emails: scan.kinds.promotions.ids.length + scan.kinds.forums.ids.length,
     scanned: scan.scanned,
     ...(scan.stopped ? { stopped: scan.stopped } : {}),
@@ -340,7 +589,7 @@ export async function unsubscribeTargets(run: Execute, scan: Scan, top = UNSUBSC
 /** What he hears before an unsubscribe, ending with the exact action, and the action his yes runs; no action when no sender offers one. */
 export function unsubscribePlan(found: Awaited<ReturnType<typeof unsubscribeTargets>>): { text: string; action?: AppAction } {
   if (found.stopped && !found.scanned) return { text: "I couldn't check any emails. I didn't unsubscribe you from anything." };
-  const head = `${found.stopped ? `In the ${fmt(found.scanned)} inbox emails I could check` : `In all ${fmt(found.scanned)} emails in your inbox`}, newsletters come from ${counted(found.senders, "sender")} (${counted(found.emails, "email")}).`;
+  const head = `${found.stopped ? `In the ${fmt(found.scanned)} inbox emails I could check` : `In all ${fmt(found.scanned)} emails in your inbox`}, ${found.sampled ? `there are ${counted(found.emails, "newsletter email")}` : `newsletters come from ${counted(found.senders, "sender")} (${counted(found.emails, "email")})`}.`;
   const looked = found.targets.length + found.without.length;
   if (!found.targets.length) return { text: `${head} None of the biggest ${fmt(looked)} offer an unsubscribe I can do from here, so it has to be done from a link in one of their emails. I can archive their emails instead.` };
   const named = listed(found.targets.map((target) => target.mailto ? `${target.name} (an email to ${target.mailto.to})` : target.name));

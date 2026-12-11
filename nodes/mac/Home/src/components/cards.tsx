@@ -68,6 +68,16 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
           <span className={cn("ml-auto tabular transition-colors", late && "text-coral")}>Cancels in {countdown(confirm.expires_at, now)}</span>
         </div>
         <p className="mt-2 text-[13.5px] leading-[19px] text-pretty">{confirm.prompt}</p>
+        {confirm.breakdown?.length ? (
+          <ul aria-label="Biggest senders" className="mt-2 divide-y divide-border/60 rounded-[10px] border text-[12.5px] leading-[17px]">
+            {confirm.breakdown.map((row, i) => (
+              <li key={i} className="flex items-baseline gap-3 px-2.5 py-1.5">
+                <span className="min-w-0 flex-1 truncate" title={row.label}>{row.label}</span>
+                <span className="shrink-0 tabular text-muted-foreground">{row.count.toLocaleString("en-US")}</span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
         <div className="mt-2.5 flex gap-2">
           <Button size="sm" variant={confirm.kind === "delete" ? "destructive" : "default"} disabled={answering} onClick={() => answer(true)} className="rounded-full px-3.5 active:scale-[0.97]">
             {verbs[confirm.kind]}
