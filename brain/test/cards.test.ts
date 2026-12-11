@@ -331,6 +331,12 @@ test("a place keeps its street number and postal code but not a code in another 
   assert.equal(shownPlace("Union Station, Renter ID 48213"), undefined);
   assert.equal(shownPlace("Rivera Dental, CA 45210"), undefined);
   assert.equal(shownPlace("Rivera Dental, ACT 4521"), undefined);
+  assert.equal(shownPlace("Rivera Dental, ID 84213"), undefined);
+  assert.equal(shownPlace("Rivera Dental, ID 80412"), undefined);
+  assert.equal(shownPlace("Rivera Dental, ID 89977"), undefined);
+  assert.equal(shownPlace("Rivera Dental, ID 84213-2201"), undefined);
+  assert.equal(shownPlace("Salt Lake City, UT 84111"), "Salt Lake City, UT 84111");
+  assert.equal(shownPlace("Orlando, FL 32830-1000"), "Orlando, FL 32830-1000");
   assert.equal(shownPlace("4521 Way"), undefined);
   assert.equal(shownPlace("Boise, ID 83702"), "Boise, ID 83702");
   assert.equal(shownPlace("1 Martin Pl, Sydney NSW 2000"), "1 Martin Pl, Sydney NSW 2000");
