@@ -100,7 +100,9 @@ const weekday = (at: number, timeZone: string) => new Intl.DateTimeFormat("en-US
 const midnight = (at: number, timeZone: string) => startOfDay(nextDay(localDay(at, timeZone)), timeZone);
 
 /** Whether `settings` let `suggestion` through: its kind is on and its rule isn't stopped. */
-export const allowed = (settings: Settings, suggestion: Suggestion) => settings.kinds[suggestion.kind] && !settings.muted.some((muted) => muted.id === suggestion.rule.id);
+/** Whether `rule` is stopped, by itself or, for a typed email rule, by stopping all email next steps. */
+const muted = (settings: Settings, rule: string) => settings.muted.some((one) => one.id === rule || (isMailRule(rule) && one.id === MAIL_RULE.id));
+export const allowed = (settings: Settings, suggestion: Suggestion) => settings.kinds[suggestion.kind] && !muted(settings, suggestion.rule.id);
 
 /** What the rules find in the feed right now. */
 export function candidates(items: FeedItem[], now: number, timeZone: string): Candidate[] {
@@ -212,7 +214,7 @@ export function briefDue(now: number, timeZone: string, settings: Settings): str
 /** Whether any rule that reads the feed can still suggest something, so a check is worth its Composio reads. */
 export const readsFeed = (settings: Settings) =>
   Object.entries(RULES).some(([id, { kind }]) => kind !== "brief" && id !== CALENDAR_CONNECT_RULE.id
-    && settings.kinds[kind] && !settings.muted.some((muted) => muted.id === id || (isMailRule(id) && muted.id === MAIL_RULE.id)));
+    && settings.kinds[kind] && !muted(settings, id));
 
 /** The home's suggestions and their settings, in its SQLite. */
 export class Suggestions {
