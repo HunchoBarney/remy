@@ -1739,6 +1739,42 @@ test("important new offers reach a Mac that advertises offers.alert even when Ho
   }
 });
 
+test("a trip the 30-minute mail refresh finds first still reaches an offers.alert Mac, once", async () => {
+  const now = Date.now();
+  const day = new Date(now + 5 * DAY).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+  const found = new MailActions(memorySql()).candidates([{ id: "gmail:flight", thread: "flight", from: { name: "Airline", handle: "private@example.test" },
+    subject: "Fixture flight to Vancouver", text: `Airline confirmed your outbound flight on ${day}: 6:30 pm UTC.`, canReply: false, at: now - HOUR }],
+  now, {}, { timeZone: "UTC", localOnly: true });
+  assert.equal(found.length, 1);
+  const { instance, sent, stored, say, ws } = home();
+  const inside = instance as any;
+  inside.cloudReads = async () => ({ run: async () => ({}), gmail: [{ key: "fixture", account: "fixture", multi: true, run: async () => ({}) }], apps: ["gmail"], feedApps: ["gmail"] });
+  inside.checkMail = async () => found;
+  inside.admitted = async () => true;
+  stored.set("homeName", "owner");
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC", capabilities: ["mail.actions.v1", "offers.alert"] });
+  ws.serializeAttachment({ ...ws.deserializeAttachment() as object, home: "owner", install: "fixture-mac" });
+  const log = console.log;
+  console.log = () => {};
+  try {
+    sent.length = 0;
+    stored.set("mailCheckAt", now - 1);
+    await instance.alarm();
+    const alerts = sent.filter(({ type }) => type === "offer.alert");
+    assert.equal(alerts.length, 1, "the refresh that first sees the trip alerts it");
+    assert.equal(alerts[0].alert, "trip");
+    assert.equal(alerts[0].speak, true);
+
+    sent.length = 0;
+    stored.set("mailCheckAt", Date.now() - 1);
+    stored.set("checkAt", Date.now() - 1);
+    await instance.alarm();
+    assert.equal(sent.filter(({ type }) => type === "offer.alert").length, 0, "neither the next refresh nor the proactive check alerts it again");
+  } finally {
+    console.log = log;
+  }
+});
+
 test("“What should I know?” by voice gives a Mac with speech.items.v1 its top items for on-device speech, never in the reply text or history", async () => {
   const now = Date.now();
   const at = now - HOUR;
