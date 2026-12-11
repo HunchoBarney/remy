@@ -172,6 +172,8 @@ export class Turn {
   forgotAll = false;
   uncertain = false;
   unconfirmed?: string;
+  /** Where a step was already under way when the run was stopped ("in TextEdit"): a device can't call back a step it has started, and cua-driver 0.38 can't cancel a run_steps batch partway. */
+  midStep?: string;
   releasedMac?: { action: AppAction; result: NodeResult };
   recipient?: { args: Record<string, unknown>; question: string; final?: boolean };
   canDispatch?: () => boolean;
