@@ -32,6 +32,11 @@ struct VoiceReadinessTests {
         #expect(nextHour)
     }
 
+    /// A restart that fails leaves Listen on and tries again, sooner first, never more than every 30 s.
+    @Test func failedRestartsRetryWithBackoff() {
+        #expect((1...7).map { Voice.retryDelay(afterFailures: $0) } == [2, 4, 8, 16, 30, 30, 30])
+    }
+
     @Test func earlyLiveNeverStartsOnAMacSetToHearCommandsItself() {
         let defaults = UserDefaults(suiteName: "remy.earlyLive.onMac.\(UUID().uuidString)")!
         defaults.set(true, forKey: Voice.EarlyLive.key)
@@ -70,6 +75,8 @@ struct VoiceReadinessTests {
         }
 
         #expect(reason.contains("couldn't load the wake-word engine"))
+        #expect(detector.isListening)
+        #expect(!detector.isReady, "a failed load must not read as a working engine")
     }
 
     @Test func anOlderPlannerFetchCannotPublishAfterAccessChanges() async {
