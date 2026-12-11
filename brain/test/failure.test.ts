@@ -18,6 +18,9 @@ test("KAR-501: a Home request failure names what failed, why, and what to do", (
 test("KAR-501: a failed write never says to just try again", () => {
   assert.equal(windowFailure("feed.send", new TypeError("network connection lost")), "Couldn't send that reply: Remy's servers didn't answer in time. Check whether it went through before trying again.");
   assert.equal(windowFailure("calendar.create", new Error("boom")), "Couldn't change your calendar: Remy hit an error on its side. Check whether it went through before trying again.");
+  for (const type of ["tasks.create", "tasks.update", "tasks.complete"]) {
+    assert.equal(windowFailure(type, new TypeError("fetch failed")), "Couldn't update your to-dos: Remy's servers didn't answer in time. Check whether it went through before trying again.", type);
+  }
 });
 
 test("KAR-501: a failed approved action says why from the app's answer, never its text", () => {

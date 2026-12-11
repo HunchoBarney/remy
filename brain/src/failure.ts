@@ -16,7 +16,7 @@ const DOING: Record<string, string> = {
 };
 
 /** Requests that may change something in an app, where asking again could do it twice. */
-const WRITES = new Set(["feed.send", "feed.act", "confirm.answer", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "suggestion.act"]);
+const WRITES = new Set(["feed.send", "feed.act", "confirm.answer", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"]);
 
 /** The one sentence Home shows when a request failed without a Refusal of its own: what failed, why, and what to do, never the error's own text. */
 export function windowFailure(type: string, error: unknown): string {
