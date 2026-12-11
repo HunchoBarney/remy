@@ -106,7 +106,7 @@ final class BrainLink {
     /// Ended runs that stopped on a question to the person, by request id, until his yes starts the run that answers it.
     private var askers: [String: (tools: NodeTools, at: ContinuousClock.Instant)] = [:]
     /// Requests that never reached a socket, by id: they go out once the next connection has said what it supports,
-    /// or settle as not sent after `holdFor`. Nothing in here was ever seen by the brain, so sending it later is safe.
+    /// or settle as not sent after `holdFor`. A spoken approval must not outlive the question it answered.
     private var held: [String: [String: Any]] = [:]
     var holdFor: Duration = .seconds(20)
     /// Whether this connection's `features` arrived, and whether they echoed `receiptsCapability`.
@@ -343,7 +343,10 @@ final class BrainLink {
     /// A spoken request on a connection that also echoed `pipelineCapability` reserves and goes out in one frame,
     /// except a clarification answer, which the brain accepts only under a reservation it already holds.
     func submit(_ id: String, _ message: [String: Any]) {
-        guard connected, negotiated else { return hold(id, message) }
+        guard connected, negotiated else {
+            if Self.spokenApproval(message) { return settle(id, Self.notSentMessage) }
+            return hold(id, message)
+        }
         let startedAt = sentAt[id]
         guard receipts else {
             if requiresReceipts { return settle(id, Self.unconfirmedMessage) }
@@ -364,6 +367,22 @@ final class BrainLink {
             send(["type": "request.reserve", "request": request])
         }
         expectReceipt(id)
+    }
+
+    private static func spokenApproval(_ frame: [String: Any]) -> Bool {
+        guard frame["via"] as? String == "voice", frame["clarification"] == nil,
+              let text = frame["text"] as? String, !text.contains("?") else { return false }
+        let lower = text.lowercased()
+        let words = lower.replacingOccurrences(of: #"[^a-z' ]"#, with: " ", options: .regularExpression)
+        if LocalConsent.isYes(words) { return true }
+        let reply = lower.split { $0.isWhitespace || $0 == "\u{FEFF}" }.joined(separator: " ")
+            .replacingOccurrences(of: #"[.!]+$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?:,? (?:please|thanks|thank you))+$"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        if LocalConsent.isYes(reply) { return true }
+        guard let archive = reply.firstMatch(of: #/\barchive (?:them|it|(?:all )?(?:those|these)(?: [0-9][0-9,.]*)?(?: e-?mails?)?)(?: and mark (?:them|it) (?:as )?read)?$/#) else { return false }
+        let lead = reply[..<archive.range.lowerBound].trimmingCharacters(in: CharacterSet(charactersIn: " ,"))
+        return lead.isEmpty || lead == "and" || LocalConsent.isYes(lead)
     }
 
     /// A live connection can drop a receipt frame without answering (its rate limit, or admission it can't check),
@@ -404,6 +423,10 @@ final class BrainLink {
         receipt.lost = true
         receipt.dropped = dropped
         receipt.pending = false
+        if let frame = receipt.frame, Self.spokenApproval(frame) {
+            guard receipt.sent else { return close(id, uncertain(receipt)) }
+            receipt.frame = nil
+        }
         receiptOf[id] = receipt
         let startedAt = sentAt[id]
         scheduleReceiptTimer(reconcileFor) { [weak self] in
@@ -476,8 +499,9 @@ final class BrainLink {
             receiptOf[id] = receipt
             localOf[run] = id
         case "unsent":
-            guard receipt.lost, !receipt.stopping else { return }
-            if receipt.frame?["clarification"] != nil {
+            guard receipt.lost, !receipt.stopping, receipt.run == nil else { return }
+            guard let frame = receipt.frame else { return settle(id, Self.untakenMessage) }
+            if frame["clarification"] != nil {
                 return settle(id, "That clarification is no longer connected.")
             }
             receipt.lost = false
