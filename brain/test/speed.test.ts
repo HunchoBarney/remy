@@ -9,7 +9,7 @@ registerHooks({
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
     : next(specifier, context),
 });
-const { Home } = await import("../src/index.ts");
+const { Directory, Home } = await import("../src/index.ts");
 
 const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
 const says = (text: string) => Response.json({ id: "r", object: "response", status: "completed", usage,
@@ -22,6 +22,7 @@ function home(search: Promise<void>, answer: (call: number) => Response = () => 
   const work: Promise<unknown>[] = [];
   const events: string[] = [];
   const inputs: string[] = [];
+  const recorded: unknown[][] = [];
   const ctx = {
     storage: {
       sql: memorySql(),
@@ -38,6 +39,7 @@ function home(search: Promise<void>, answer: (call: number) => Response = () => 
   };
   const DIRECTORY = { idFromName: (name: string) => name, get: () => ({
     callsTake: async (_home: string, _service: string, count: number) => ({ granted: count }),
+    requestRecorded: async (...args: unknown[]) => { recorded.push(args); },
     spendCheck: async () => ({ held: 0 }), spendCharge: async () => {}, plan: async () => null, runStarted: async () => {}, runWorking: async () => {},
   }) };
   const KEYS = { fetch: async (request: Request) => {
@@ -77,7 +79,7 @@ function home(search: Promise<void>, answer: (call: number) => Response = () => 
     await instance.webSocketMessage(ws as never, JSON.stringify(message));
     while (work.length) await work.shift();
   };
-  return { say, sent, events, inputs, restore: () => { globalThis.fetch = original; } };
+  return { say, sent, events, inputs, recorded, restore: () => { globalThis.fetch = original; } };
 }
 
 const TOOLS = ["list_windows", "get_window_state", "run_steps"].map((name) => ({ name, description: name, input_schema: { type: "object", properties: {} } }));
@@ -129,4 +131,35 @@ test("KAR-523: the up-front window listing isn't a step the run took, so a model
   }
   assert.deepEqual(events.filter((event) => event.startsWith("call ") || event.startsWith("model")), ["call list_windows", "model with memory", "model with memory"]);
   assert.equal(sent.find((frame) => frame.type === "reply" && frame.id === "press")?.text, "Which one?");
+});
+
+test("KAR-523: each request's content-free timing reaches the Directory, which logs it as one brain_turn line", async (t) => {
+  const search = Promise.withResolvers<void>();
+  search.resolve();
+  const { say, recorded, restore } = home(search.promise);
+  try {
+    await say({ type: "hello", device: "mac", tools: TOOLS });
+    await say({ type: "request", id: "req-timing-1", text: "Open Issues", apps: ["Capy"], via: "voice", final: true });
+  } finally {
+    restore();
+  }
+  const [home_, summary, timing] = recorded.find(([, row]) => (row as { id: string }).id === "req-timing-1")!;
+  assert.equal(home_, "owner");
+  const log = t.mock.method(console, "log", () => {});
+  const directory = { requests: { recorded: () => {} }, scheduleDirectoryAlarm: async () => {} };
+  await Directory.prototype.requestRecorded.call(directory as never, "owner", summary as never, timing);
+  const lines = log.mock.calls.map((call) => JSON.parse(String(call.arguments[0])));
+  assert.equal(lines.length, 1);
+  const line = lines[0];
+  assert.equal(line.event, "brain_turn");
+  assert.equal("request" in line, false);
+  assert.ok(["done", "error"].includes(line.state));
+  assert.deepEqual(line.open_item, { verified: false });
+  assert.ok(Number.isInteger(line.ms) && Number.isInteger(line.context_ms) && Number.isInteger(line.first_model_ms) && Number.isInteger(line.first_call_ms));
+  assert.ok(line.by_family.agent >= 1);
+  assert.equal(line.model_calls, line.calls.length);
+  assert.equal(line.tools[0].tool, "list_windows");
+  assert.equal(line.tool_calls, line.tools.length);
+  const said = JSON.stringify(line);
+  for (const word of ["Issues", "Capy", "Fixture memory", "owner", "mac-fixture", "c1", "req-timing-1"]) assert.ok(!said.includes(word), word);
 });

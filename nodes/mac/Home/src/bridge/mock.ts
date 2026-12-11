@@ -221,6 +221,7 @@ function seed(now: number) {
     crash_reports: true,
     floating: true,
     menu_events: true,
+    alerts: { notify: true, speak: true, quiet_nights: true, permission: "on", focus_readable: true },
     eyes: { on: false, calibrated: false, camera: globalThis.location?.search.includes("camera=none") ? "unavailable" : "ask" },
     tv: { on: true, tv: { name: "Living Room TV", host: "192.168.1.40", brand: "fire_tv" } },
   }
@@ -776,13 +777,13 @@ export class MockBrain implements Bridge {
           const at = clock()
           this.emit({ type: "turn", turn: { id: message.id, conversation: "c-live", at, who: "you", via: "typed", text: offered.label } }, 60)
           if (offered.kind === "calendar" || offered.kind === "reminder" || offered.kind === "check_in_reminder") {
-            const prompt = offered.kind === "check_in_reminder" ? "Remind you when online check-in opens Dec 10 at 9:10 am Pacific?"
-              : offered.kind === "reminder" ? "Set a reminder for the internet bill due Dec 17?"
-              : s.id === "mail-preview-invite" ? "Add the winter studio open house to Calendar for Dec 12, 5–7 pm?"
-              : "Add the Dec 11 outbound and Dec 14 return flights to Calendar?"
-            const confirm: Confirm = { id: `mail-preview-${message.id}`, prompt, app: offered.kind === "calendar" ? "Calendar" : "Reminders", kind: "other", expires_at: at + 5 * MIN }
-            d.confirms.push(confirm)
-            this.emit({ type: "confirm", ...confirm }, 420)
+            const text = offered.kind === "check_in_reminder" ? "Done. I’ll remind you when online check-in opens Dec 10 at 9:10 am Pacific."
+              : offered.kind === "reminder" ? "Done. I added a reminder for the internet bill, due Dec 17."
+              : s.id === "mail-preview-invite" ? "Added the winter studio open house to your calendar, Dec 12, 5–7 pm."
+              : "Added both flights to your calendar: Dec 11 outbound and Dec 14 return."
+            this.emit({ type: "turn", turn: { id: `${message.id}:remy`, conversation: "c-live", at: at + 420, who: "remy", text } }, 420)
+            const left = s.mail_actions.filter(({ kind }) => kind !== offered.kind)
+            d.suggestions = left.length ? d.suggestions.map((x) => x.id === s.id ? { ...x, mail_actions: left } : x) : d.suggestions.filter((x) => x.id !== s.id)
           } else {
             const text = {
               rsvp: "Would you like to accept, decline, or say maybe to the winter studio open house?",
@@ -1144,7 +1145,10 @@ export class MockBrain implements Bridge {
       case "feedback.send":
         return this.emit({ type: "ok", id: message.id }, 600)
       case "settings.set":
-        d.settings = { ...d.settings, [message.key]: message.key === "login" ? (message.on ? "on" : "off") : message.on }
+        if (message.key.startsWith("alerts_") && d.settings.alerts) {
+          const field = ({ alerts_notify: "notify", alerts_speak: "speak", alerts_quiet_nights: "quiet_nights" } as const)[message.key as "alerts_notify" | "alerts_speak" | "alerts_quiet_nights"]
+          d.settings = { ...d.settings, alerts: { ...d.settings.alerts, [field]: message.on, ...(field === "notify" && message.on ? { permission: "on" } : {}) } }
+        } else d.settings = { ...d.settings, [message.key]: message.key === "login" ? (message.on ? "on" : "off") : message.on }
         return this.emit({ type: "settings", settings: d.settings }, 120)
       case "update.check":
       case "logs.export":

@@ -41,6 +41,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private let tools = NodeTools()
+    private let messages = MessagesVoiceLane()
     private let handsFreeTouches = HandsFreeTouchMonitor()
     private let tvPairing = TVPairing()
     private lazy var onboarding = Onboarding(tv: tvPairing, fresh: { _ in await ScreenRecordingGrant.fresh() })
@@ -63,6 +64,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var relinkTask: Task<Void, Never>?
     private lazy var home = HomeLink(brain: brain)
     private let nextEvent = NextEventItem()
+    private let offerAlerts = OfferAlerts()
+    private let localSpeech = LocalSpeech()
     private let place = MacPlace.shared
     private let eyes = Eyes()
     /// Whether the brain offers TV control to this home, which shows it in Labs.
@@ -101,6 +104,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.log.notice("launch mic=\(Permission.microphone.granted, privacy: .public) ax=\(Permission.accessibility.granted, privacy: .public) screen=\(Permission.screenRecording.granted, privacy: .public)")
         LegacyDefaults.migrateOnce()
+        wireOfferAlerts()
         diagnostics.start()
         handsFreeTouches.pruneOldFiles()
         OpenAtLogin.turnOnOnce()
@@ -141,6 +145,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let object = message.foundation as? [String: Any],
                self.remoteConfirmations.fromBrain(object) || self.deviceJoins.fromBrain(object) || self.resumeOffers.fromBrain(object)
                 || self.onboarding.apps.fromBrain(object) || self.onboarding.devices.fromBrain(object) { return }
+            if let object = message.foundation as? [String: Any], self.offerAlerts.fromBrain(object) { return }
             if !self.paused, !self.held { self.buddyConfirmation.fromBrain(message) }
             self.home.fromBrain(message)
         }
@@ -163,6 +168,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onRequestSent = { [weak self] id in self?.voice.timeSent(id) }
         brain.onToolTimed = { [weak self] id, started, ended in self?.voice.timeTool(id, started: started, ended: ended) }
         brain.onBrainMarks = { [weak self] id, marks in self?.voice.timeBrain(id, marks) }
+        brain.onLocalSpeech = { [weak self] id, text, pointer in
+            guard let self, !self.paused, !self.held, !self.local.contains(id), !self.home.isTyped(id) else { return }
+            self.voice.briefing(text, pointer: pointer) { self.localSpeech.say($0) }
+        }
         brain.onReply = { [weak self] id, text, state, _, quiet, brain in
             guard let self, !self.local.contains(id) else { return }
             if !self.paused, !self.home.isTyped(id) { self.voice.reply(to: id, text: text, quiet: quiet, brain: brain) }
@@ -205,6 +214,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.show(state)
         }
         voice.onConfirmedWake = { [weak self] in
+            self?.localSpeech.stop()
             self?.onboarding.confirmedWake()
             self?.handsFreeTouches.confirmedWake()
         }
@@ -229,9 +239,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.stop = { [weak self] run in
             guard let self, !self.paused else { return }
             guard let run else { return self.stopRun() }
+            if self.texting.contains(run) { self.messages.stop() }
             self.voice.cancelRequest(run)
             self.brain.stopRun(run)
         }
+        messages.sayQuestion = { [weak self] text, played in self?.voice.sayQuestion(text, played: played) ?? false }
+        messages.answered = { [weak self] run, asked, playout in self?.voice.answered(run, asked: asked, after: playout) ?? false }
+        messages.stopQuestion = { [weak self] text in self?.voice.stopQuestion(saying: text) }
         home.listen = { [weak self] in
             guard let self, self.started else { return "Finish setting up Remy to talk." }
             if let reason = self.startVoice() { return reason }
@@ -293,7 +307,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 login: OpenAtLogin.state,
                 crashReports: UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey),
                 floating: !UserDefaults.standard.bool(forKey: Self.buddyHiddenKey),
-                menuEvents: self?.nextEvent.on ?? true)
+                menuEvents: self?.nextEvent.on ?? true,
+                alerts: self?.offerAlerts.snapshot ?? .init())
         }
         home.setNative = { [weak self] key, on in
             guard let self else { return }
@@ -305,6 +320,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 UserDefaults.standard.set(!on, forKey: Self.buddyHiddenKey)
                 if on { self.buddy.show() } else { self.buddy.hide() }
             case .menuEvents: self.nextEvent.on = on
+            case .alertsNotify:
+                self.offerAlerts.settings.notify = on
+                if on { Task { await OfferAlerts.ask(); await self.offerAlerts.refreshPermission(); self.home.settingsChanged() } }
+            case .alertsSpeak: self.offerAlerts.settings.speak = on
+            case .alertsQuietNights: self.offerAlerts.settings.quietNights = on
             }
         }
         home.checkUpdates = { [weak self] in
@@ -537,6 +557,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        Task { await offerAlerts.refreshPermission(); home.settingsChanged() }
         home.refreshPermissions()
     }
 
@@ -734,8 +755,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Stops every request running on this Mac, telling Home why.
     private func cancelLocalWork(_ why: String) {
+        localSpeech.stop()
         voice.cancelTurnTiming()
         LocalConsent.shared.clear()
+        messages.stop()
         laneGeneration += 1
         windowLaneGeneration &+= 1
         minimizedWindow = nil
@@ -779,8 +802,23 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             : "Mic off. Open Remy with ⌃⌥Space."
     }
 
+    /// Important offers: notifications whose Open shows the offer in Home, and one spoken line when the moment allows.
+    private func wireOfferAlerts() {
+        OfferAlerts.register()
+        NotificationRouter.shared.onOpenOffer = { [weak self] id in
+            guard let self, !self.held else { return }
+            self.home.window.showOffer(id)
+        }
+        offerAlerts.paused = { [weak self] in self.map { $0.paused || $0.held } ?? true }
+        offerAlerts.conversing = { [weak self] in self.map { $0.voice.conversing || $0.localSpeech.speaking } ?? true }
+        offerAlerts.speak = { [weak self] line in self?.localSpeech.say(line) }
+        Task { await offerAlerts.refreshPermission() }
+    }
+
     @objc private func stopRun() {
+        localSpeech.stop()
         guard !paused else { return }
+        messages.stop()
         voice.cancelTurnTiming()
         voice.sleep()
         brain.stopRun()
@@ -796,6 +834,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var local: Set<String> = []
     private var sentToBrain: Set<String> = []
     private var laneTasks: [String: Task<Void, Never>] = [:]
+    /// Requests the Messages lane is working on, so stopping one stops its text (KAR-479).
+    private var texting: Set<String> = []
     private var laneGeneration = 0
     private var windowLaneGeneration = 0
     private var minimizedWindow: (target: Windows.MinimizedWindow, at: ContinuousClock.Instant)?
@@ -813,6 +853,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         handsFreeTouches.request(id)
         switch eyes.reply(id: id, text: text) {
         case .next(let said)?:
+            messages.forget()
             home.requested(id: id, text: text)
             if sentToBrain.remove(id) != nil { brain.stopRun(id) }
             guard local.insert(id).inserted else { return }
@@ -835,6 +876,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         handsFreeTouches.request(id)
+        if case .final(let quiet)? = speech, let work = messages.take(text, run: id, quiet: quiet) {
+            textOnMac(id: id, work)
+            return
+        }
+        if speech == nil { messages.forget() }
         guard let command = LaneCommand.match(text, scrolling: tools.scrolling, canRestoreMinimized: restorableWindow != nil, app: appNamed) else {
             windowLaneGeneration &+= 1
             minimizedWindow = nil
@@ -861,6 +907,27 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard laneGeneration == generation else { return }
                 voice.sleep()
             }
+        }
+    }
+
+    /// A spoken text, or the yes or no to one, handled here and never by the brain (KAR-479).
+    private func textOnMac(id: String, _ work: @escaping () async -> String?) {
+        if sentToBrain.remove(id) != nil { brain.stopRun(id) }
+        local.insert(id)
+        guard laneTasks[id] == nil else { return }
+        let generation = laneGeneration
+        texting.insert(id)
+        laneTasks[id] = Task {
+            let said = await work()
+            texting.remove(id)
+            guard laneGeneration == generation, !Task.isCancelled else { return }
+            laneTasks[id] = nil
+            guard var said else { return }
+            let asking = messages.ask(said, run: id)
+            if case .unasked(let instead) = asking { said = instead }
+            let failed = [MessagesOutcome.unconfirmed, .notSent, .accessDenied].contains { $0.spoken == said } || asking != .other && asking != .asking
+            home.replied(id: id, text: said, state: failed ? "error" : "done", onMac: true)
+            voice.reply(to: id, text: said, quiet: asking == .asking)
         }
     }
 

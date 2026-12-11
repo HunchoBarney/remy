@@ -87,6 +87,18 @@ final class Voice {
     private var heard: [LiveTranscriptDelta] = []
     /// The consent questions open when each fragment in `heard` arrived, by its start.
     private var openWhenHeard: [Int: Set<String>] = [:]
+    /// When each fragment in `heard` arrived, by its start, and the earliest arrival of each request's words, on the
+    /// systemUptime clock a question's playout is timed on (KAR-479).
+    private var arrivedWhenHeard: [Int: TimeInterval] = [:]
+    private var firstHeard: [String: TimeInterval] = [:]
+    /// When the last of each request's words arrived.
+    private var settledHeard: [String: TimeInterval] = [:]
+    /// When each request's delegation reached the Mac: speech after it is fenced off from answering a question it led to.
+    private var delegatedAt: [String: TimeInterval] = [:]
+    /// When Remy's recent lines began, out loud on the Mac or through Live: a yes after another line answers that line.
+    private var remySaid: [TimeInterval] = []
+    /// When the Mac's recent questions began: a newer one retires an older one's answer.
+    private var questionsAsked: [TimeInterval] = []
     private var openAtDelegation: [String: Set<String>] = [:]
     /// KAR-449: the brain's clarification question, said by the Mac so its end is known on the microphone's clock.
     private var clarificationVoice = ClarificationVoice()
@@ -100,7 +112,8 @@ final class Voice {
     private var spoke: [Int] = []
     private var speech: [Range<Int>] = []
     private var captureStart: TimeInterval?
-    private var working: Set<String> = []
+    /// Requests Live handed over whose spoken answer hasn't come back yet.
+    var working: Set<String> = []
     /// Whether this wake's Live connection was already retried once after failing to start.
     private var retriedStart = false
     /// When the person last spoke to Remy (a wake or a request) or Remy last
@@ -258,6 +271,7 @@ final class Voice {
 
     func disarm() {
         retireClarification(notify: true)
+        questionSpeaker.stop()
         armLifetime.stop()
         onDisarmed?()
         hearsOnMac = false
@@ -286,6 +300,9 @@ final class Voice {
         guard let session, sessionReady, !gated else { return false }
         let epoch = questionSession
         lastActivity = ProcessInfo.processInfo.systemUptime
+        said(at: lastActivity)
+        questionsAsked.append(lastActivity)
+        if questionsAsked.count > 32 { questionsAsked.removeFirst(questionsAsked.count - 32) }
         questionSpeaker.speak(text) { [weak self, weak session] began, finished in
             guard let self, let session, self.session === session, self.questionSession == epoch else { return }
             self.lastActivity = ProcessInfo.processInfo.systemUptime
@@ -297,6 +314,13 @@ final class Voice {
     /// Whether speech began after `playout` finished, with none while it played, in this voice session.
     func heardOnlyAfter(_ playout: QuestionPlayout) -> Bool {
         playout.session == questionSession && playout.answered(by: microphone.relay.timeline)
+    }
+
+    /// Whether request `run` answers `playout`, the question request `asked` led to (KAR-479): see `QuestionPlayout.approved`.
+    func answered(_ run: String, asked: String, after playout: QuestionPlayout) -> Bool {
+        playout.session == questionSession
+            && playout.approved(arrived: firstHeard[run], settled: settledHeard[run], fence: delegatedAt[asked], remySaid: remySaid,
+                                asked: questionsAsked, heard: microphone.relay.timeline)
     }
 
     func presentClarification(_ prompt: ClarificationPrompt) {
@@ -312,6 +336,16 @@ final class Voice {
         sayQuestion(prompt.spokenText) { [weak self] playout in
             self?.clarificationVoice.clarificationPresented(prompt.selection, at: playout)
         }
+    }
+
+    private func said(at moment: TimeInterval) {
+        remySaid.append(moment)
+        if remySaid.count > 32 { remySaid.removeFirst(remySaid.count - 32) }
+    }
+
+    /// Stops question `text` while it's still being said; another question keeps playing.
+    func stopQuestion(saying text: String) {
+        questionSpeaker.stop(saying: text)
     }
 
     func retireClarification(_ selection: ClarificationPrompt.Selection? = nil, notify: Bool = false) {
@@ -331,6 +365,9 @@ final class Voice {
         session?.send(LiveAppend(kind: quiet ? .thinking : .commentary, content: text, delegationID: delegated ? id : nil))
     }
 
+    /// A conversation is open or a request is being heard: Remy mustn't talk over it with something else.
+    var conversing: Bool { session != nil || onMac != nil }
+
     /// "Talk to Remy" in Home: as if the wake word was just heard. A
     /// conversation already open keeps going.
     func listenNow() -> Bool {
@@ -347,6 +384,30 @@ final class Voice {
         guard let session else { return }
         Self.log.notice("live_sleep")
         ended(closing: session)
+    }
+
+    /// Where a briefing goes: its items, said on this Mac with Live asleep, or, while another request's spoken answer is still
+    /// to come or he is mid-request on the Mac, only the reply's pointer to Home, which Live says after that answer. The items
+    /// never reach Live (docs/node-protocol.md).
+    enum Briefing: Equatable {
+        case local(String)
+        case live(String)
+
+        init(items: String, pointer: String, busy: Bool) {
+            self = busy ? .live(pointer) : .local(items)
+        }
+    }
+
+    /// Says the brain's on-device briefing: `local` speaks the items, or Live says the pointer when they'd cut in (`Briefing`).
+    func briefing(_ items: String, pointer: String, local: (String) -> Void) {
+        switch Briefing(items: items, pointer: pointer, busy: !working.isEmpty || requests.waiting || onMac != nil) {
+        case .live(let line):
+            lastActivity = ProcessInfo.processInfo.systemUptime
+            session?.send(LiveAppend(kind: .commentary, content: line, delegationID: nil))
+        case .local(let line):
+            sleep()
+            local(line)
+        }
     }
 
     func cancelRequest(_ id: String) {
@@ -450,6 +511,12 @@ final class Voice {
         retriedStart = false
         heard = []
         openWhenHeard = [:]
+        arrivedWhenHeard = [:]
+        firstHeard = [:]
+        settledHeard = [:]
+        delegatedAt = [:]
+        remySaid = []
+        questionsAsked = []
         openAtDelegation = [:]
         spoke = []
         speech = []
@@ -641,6 +708,7 @@ final class Voice {
         case .inputTranscript(let delta):
             record(turns.heard(delta, at: now))
             openWhenHeard[delta.startMs] = LocalConsent.shared.openTokens
+            arrivedWhenHeard[delta.startMs] = now
             if !requests.consume(delta) {
                 heard.append(delta)
                 ambient = true
@@ -656,6 +724,7 @@ final class Voice {
             spoke.append(delta.endMs)
             speech.append(delta.startMs..<max(delta.endMs, delta.startMs + 1))
             lastActivity = now
+            said(at: now)
             if let wokeAt {
                 Self.log.notice("live_first_word after=\(self.since(wokeAt), privacy: .public)s")
                 self.wokeAt = nil
@@ -680,6 +749,9 @@ final class Voice {
             let start = Addressed.request(mine, offsetMs: delegation.offsetMs, liveSpoke: spoke).startMs
             LocalConsent.shared.speechBegan(run: delegation.id, openAtStart: start.flatMap { openWhenHeard[$0] } ?? [])
             openAtDelegation[delegation.id] = LocalConsent.shared.openTokens
+            firstHeard[delegation.id] = mine.compactMap { arrivedWhenHeard[$0.startMs] }.min() ?? now
+            settledHeard[delegation.id] = mine.compactMap { arrivedWhenHeard[$0.startMs] }.max() ?? now
+            delegatedAt[delegation.id] = now
             let relayed = microphone.relay.stats
             record(turns.delegated(delegation, at: now, speechEnded: relayed.spoken > 0 ? now - relayed.quiet : nil))
             onState?(.thinking)
@@ -710,6 +782,7 @@ final class Voice {
         let next = requests.dispatch(id, at: .now, quiet: quiet) { request, text, aside in
             LocalConsent.shared.speechBegan(run: request.id, openAtStart: request.openAtStart(openWhenHeard, delegated: openAtDelegation.removeValue(forKey: request.id) ?? []))
             openWhenHeard = openWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
+            arrivedWhenHeard = arrivedWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
             let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.heard, speech)
             working.insert(request.id)
             guard !text.isEmpty else {
@@ -776,6 +849,7 @@ final class Voice {
 
     private func ended(closing: LiveSession? = nil, state: RemyState = .idle) {
         retireClarification(notify: true)
+        questionSpeaker.stop()
         record(turns.end())
         onMac?.cancel()
         onMac = nil
@@ -787,6 +861,12 @@ final class Voice {
         resetRequests()
         heard = []
         openWhenHeard = [:]
+        arrivedWhenHeard = [:]
+        firstHeard = [:]
+        settledHeard = [:]
+        delegatedAt = [:]
+        remySaid = []
+        questionsAsked = []
         openAtDelegation = [:]
         spoke = []
         speech = []
