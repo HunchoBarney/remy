@@ -128,3 +128,13 @@ describe("what a yes is bound to", () => {
     expect(await undoCard(client as never, applied, 2000, "home-a")).toMatchObject({ undone: 1, failed: 0 })
   })
 })
+
+describe("a lost reply", () => {
+  it("asks again with the same key and epoch, so the writer answers from its receipt instead of adding twice", async () => {
+    let calls = 0
+    const client = fake((m) => (++calls === 1 ? undefined : { type: "ok", id: "x", made: { id: "mac:e1", activity: "mac-" + m.key, verified: true, undo: true } }))
+    const done = await applyCard(client as never, "s1", card, new Set(["flights"]), { calendars: [cal("mac:home", "mac", { default: true })], lists: [], tasks: [] }, 1000, { account: "epoch-a", alive: () => true })
+    expect(client.sent.slice(0, 2).map((m) => [m.key, m.epoch, m.dedupe])).toEqual([["s1:1000:flights:0", "epoch-a", true], ["s1:1000:flights:0", "epoch-a", true]])
+    expect(done.steps[0].made.map((m) => m.id)).toEqual(["mac-s1:1000:flights:0", "mac-s1:1000:flights:1"])
+  })
+})

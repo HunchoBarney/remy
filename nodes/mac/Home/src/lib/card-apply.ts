@@ -10,7 +10,10 @@ export interface MadeItem { part: "mac" | "brain"; kind: "event" | "task"; id: s
 export interface AppliedStep { step: string; label: string; made: MadeItem[]; error?: string }
 export interface Applied { suggestion: string; at: number; steps: AppliedStep[]; account?: string }
 
-/** What a yes is bound to: the Home it was given in, checked before every write, and where each step's progress is kept as it lands. */
+/**
+ * What a yes is bound to: the Home it was given in (the Mac's settings epoch), sent with every write so the Mac refuses it
+ * once that Home is gone, and checked here before each write; and where each step's progress is kept as it lands.
+ */
 export interface ApplyScope { account?: string; alive?: () => boolean; progress?: (applied: Applied) => void }
 
 export type CardClient = Pick<RemyClient, "cardWrite">
@@ -50,6 +53,11 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
   const list = pickList(where.lists)
   const steps: AppliedStep[] = []
   const applied: Applied = { suggestion, at: now, steps, ...(scope.account ? { account: scope.account } : {}) }
+  type CardAdd = Extract<Parameters<CardClient["cardWrite"]>[0], { type: "calendar.create" | "tasks.create" }>
+  const write = async (message: CardAdd, key: string) => {
+    const frame = { ...message, dedupe: true as const, key: suggestion + ":" + now + ":" + key, ...(scope.account ? { epoch: scope.account } : {}) }
+    return await client.cardWrite(frame) ?? (scope.alive && !scope.alive() ? undefined : await client.cardWrite(frame))
+  }
   const gone = (done: AppliedStep) => {
     if (!scope.alive || scope.alive()) return false
     done.error = "Stopped: your Remy account changed."
@@ -62,9 +70,9 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
     scope.progress?.(applied)
     if (step.kind === "event") {
       if (!calendar) { done.error = "No calendar Remy can add to."; continue }
-      for (const event of step.events ?? []) {
+      for (const [n, event] of (step.events ?? []).entries()) {
         if (gone(done)) break
-        const response = await client.cardWrite({ type: "calendar.create", event: { ...event, calendar: calendar.id }, dedupe: true })
+        const response = await write({ type: "calendar.create", event: { ...event, calendar: calendar.id } }, step.id + ":" + n)
         const made = madeFrom(response)
         if (!made) { done.error = response?.type === "error" ? response.error : "Calendar didn't confirm it."; break }
         done.made.push(item(calendar.id, "event", event.title, made))
@@ -78,8 +86,8 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
     if (there) { done.made.push({ part: there.id.startsWith("mac:") ? "mac" : "brain", kind: "task", id: there.id, title: task.title, existing: true, verified: true, undo: false }); continue }
     if (!list) { done.error = "No reminders list Remy can add to."; continue }
     if (gone(done)) break
-    const response = await client.cardWrite({ type: "tasks.create", task: { list: list.id, title: task.title, ...(task.due !== undefined ? { due: task.due } : {}),
-      ...(task.due_all_day ? { due_all_day: true } : {}), ...(task.notes ? { notes: task.notes } : {}), ...(task.due !== undefined && !task.due_all_day ? { alert: true } : {}) }, dedupe: true })
+    const response = await write({ type: "tasks.create", task: { list: list.id, title: task.title, ...(task.due !== undefined ? { due: task.due } : {}),
+      ...(task.due_all_day ? { due_all_day: true } : {}), ...(task.notes ? { notes: task.notes } : {}), ...(task.due !== undefined && !task.due_all_day ? { alert: true } : {}) } }, step.id)
     const made = madeFrom(response)
     if (!made) { done.error = response?.type === "error" ? response.error : "Reminders didn't confirm it."; continue }
     done.made.push(item(list.id, "task", task.title, made))

@@ -834,3 +834,31 @@ test("a card's Undo refuses what no card added, what was changed since, and anyt
   assert.equal(undos.takeCard("a1"), undefined);
 });
 
+test("a card write retried with the same key gets its first answer and adds nothing; Remy's list skips a to-do already open", async () => {
+  const { sent, say } = home();
+  const task = { list: "remy", title: "Pack for San Francisco", due: FRIDAY - DAY };
+  await say({ type: "tasks.create", id: "r1", task, dedupe: true, key: "s1:1:pack" });
+  await say({ type: "tasks.create", id: "r2", task, dedupe: true, key: "s1:1:pack" });
+  const [first, again] = ["r1", "r2"].map((id) => sent.find((reply) => reply.id === id));
+  assert.deepEqual(again.made, first.made);
+  assert.equal(first.made.undo, true);
+  assert.equal(again.tasks.filter((one: { title: string }) => one.title === task.title).length, 1);
+  await say({ type: "tasks.create", id: "r3", task, dedupe: true, key: "s2:1:pack" });
+  const third = sent.find((reply) => reply.id === "r3").made;
+  assert.deepEqual([third.existing, third.undo], [true, false]);
+  assert.equal(sent.find((reply) => reply.id === "r3").tasks.filter((one: { title: string }) => one.title === task.title).length, 1);
+});
+
+test("a card's Google Undo is bound to the event's etag: a notes-only edit or a missing version keeps the event", async () => {
+  const calendar = new Calendar(memorySql(), () => NOW);
+  const account = { app: "googlecalendar", id: "me@example.com" };
+  const page = (etag: string) => ({ items: [{ id: "e1", etag, summary: "Flight", start: { dateTime: new Date(FRIDAY).toISOString() }, end: { dateTime: new Date(FRIDAY + HOUR).toISOString() } }] });
+  let etag = "v1";
+  const google = { account, key: "k", writable: true, run: async () => page(etag) } as never;
+  const action = { tool: REMY_DELETE_GOOGLE_EVENT, arguments: { calendar_id: "primary", event_id: "e1" }, account } as never;
+  const made = { title: "Flight", start: FRIDAY, end: FRIDAY + HOUR, version: "v1" };
+  assert.equal(await calendar.unchanged(action, made, PACIFIC, google), true);
+  etag = "v2";
+  assert.equal(await calendar.unchanged(action, made, PACIFIC, google), false);
+  assert.equal(await calendar.unchanged(action, { ...made, version: undefined }, PACIFIC, google), false);
+});

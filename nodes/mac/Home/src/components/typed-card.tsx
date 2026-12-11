@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react"
+import { useState, type ReactNode } from "react"
 import { toast } from "sonner"
 import { BadgeCheck, BedDouble, CalendarCheck, CalendarClock, Car, CircleAlert, Mail, Plane, Receipt, RefreshCw, Ticket, Undo2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -58,9 +58,7 @@ function Facts({ card }: { card: TypedCard }) {
 export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: TypedCard; feedback: ReactNode }) {
   const client = useClient()
   const { calendar, tasks, settings } = useRemyState()
-  const account = settings?.account?.home
-  const current = useRef(account)
-  current.current = account
+  const account = settings?.epoch
   const [chosen, setChosen] = useState(() => new Set(card.steps.filter((step) => step.checked).map((step) => step.id)))
   const [applied, setApplied] = useState<Applied | undefined>(() => loadApplied()[s.id])
   const [busy, setBusy] = useState<"adding" | "undoing">()
@@ -73,9 +71,9 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
   const add = async () => {
     if (busy || !count) return
     setBusy("adding")
-    const given = current.current
+    const given = client.state.settings?.epoch
     const done = await applyCard(client, s.id, card, chosen, { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [], tasks: tasks?.tasks ?? [] }, Date.now(),
-      { account: given, alive: () => current.current === given, progress: saveApplied })
+      { account: given, alive: () => client.state.settings?.epoch === given, progress: saveApplied })
     setBusy(undefined)
     setApplied(done)
     saveApplied(done)

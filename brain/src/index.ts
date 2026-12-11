@@ -201,13 +201,13 @@ type Inbound =
   | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }
   | { type: "memory.learning"; id: string; on: boolean }
   | { type: "calendar.get"; id: string; from: number; to: number }
-  | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown>; dedupe?: boolean }
+  | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown>; dedupe?: boolean; key?: string }
   | { type: "activity.undo"; id: string; activities: string[] }
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
   | { type: "tasks.get"; id: string }
   | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true }
-  | { type: "tasks.create" | "tasks.update"; id: string; task: Record<string, unknown>; dedupe?: boolean }
+  | { type: "tasks.create" | "tasks.update"; id: string; task: Record<string, unknown>; dedupe?: boolean; key?: string }
   | { type: "tasks.complete"; id: string; task: Record<string, unknown>; done: boolean }
   | { type: "suggestions.get"; id: string; shape?: number }
   | { type: "suggestion.act"; id: string; suggestion?: string; rule?: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number; mail_action?: unknown }
@@ -3024,11 +3024,20 @@ export class Home extends DurableObject<Env> {
       }
       case "calendar.create":
       case "calendar.update": {
+        const card = message.type === "calendar.create" && message.dedupe === true;
+        const key = card && typeof message.key === "string" ? message.key.slice(0, 200) : undefined;
+        const prior = key ? this.undos.receipt(key) : undefined;
+        if (prior) return send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)), made: prior });
         const { apps, run, google } = await this.cloudReads(home);
         const item = message.type === "calendar.create"
-          ? await this.calendar.create(apps, run, message.event, timeZone, message.dedupe === true, google) : await this.calendar.update(apps, run, message.event, timeZone, google);
-        if (message.type === "calendar.create" && message.dedupe === true && !item.existing && this.undos.peek(item.id)) this.undos.card(item.id, madeEvent(message.event));
-        send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)), ...(message.type === "calendar.create" ? { made: { activity: item.id, ...(item.existing ? { existing: true } : {}), verified: item.verified === true, undo: this.undos.peek(item.id) !== undefined } } : {}) });
+          ? await this.calendar.create(apps, run, message.event, timeZone, card, google) : await this.calendar.update(apps, run, message.event, timeZone, google);
+        const version = this.calendar.version(item.id);
+        const action = this.undos.peek(item.id);
+        const undo = Boolean(action) && !item.existing && (!card || action!.tool !== REMY_DELETE_GOOGLE_EVENT || version !== undefined);
+        if (card && undo) this.undos.card(item.id, { ...madeEvent(message.event), ...(version ? { version } : {}) });
+        const made = { activity: item.id, ...(item.existing ? { existing: true as const } : {}), verified: item.verified === true, undo };
+        if (key) this.undos.keepReceipt(key, made);
+        send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)), ...(message.type === "calendar.create" ? { made } : {}) });
         return send({ type: "activity", item });
       }
       case "calendar.delete": {
@@ -3057,11 +3066,18 @@ export class Home extends DurableObject<Env> {
       case "tasks.create":
       case "tasks.update":
       case "tasks.complete": {
+        const card = message.type === "tasks.create" && message.dedupe === true;
+        const key = card && typeof message.key === "string" ? message.key.slice(0, 200) : undefined;
+        const prior = key ? this.undos.receipt(key) : undefined;
+        if (prior) return send({ type: "tasks", id: message.id, ...(await this.tasksNow(home, timeZone)), made: prior });
         const { apps, run } = await this.cloud(home);
         const item = message.type === "tasks.complete" ? await this.tasks.complete(apps, run, message.task, message.done !== false, timeZone)
-          : message.type === "tasks.create" ? await this.tasks.create(apps, run, message.task, timeZone) : await this.tasks.update(apps, run, message.task, timeZone);
-        if (message.type === "tasks.create" && message.dedupe === true && this.undos.peek(item.id)) this.undos.card(item.id, madeTask(message.task));
-        send({ type: "tasks", id: message.id, ...(await this.tasksNow(home, timeZone)), ...(message.type === "tasks.create" ? { made: { activity: item.id, verified: item.verified === true, undo: this.undos.peek(item.id) !== undefined } } : {}) });
+          : message.type === "tasks.create" ? await this.tasks.create(apps, run, message.task, timeZone, card) : await this.tasks.update(apps, run, message.task, timeZone);
+        const undo = !item.existing && this.undos.peek(item.id) !== undefined;
+        if (card && undo) this.undos.card(item.id, madeTask(message.task));
+        const made = { activity: item.id, ...(item.existing ? { existing: true as const } : {}), verified: item.verified === true, undo };
+        if (key) this.undos.keepReceipt(key, made);
+        send({ type: "tasks", id: message.id, ...(await this.tasksNow(home, timeZone)), ...(message.type === "tasks.create" ? { made } : {}) });
         return send({ type: "activity", item });
       }
       case "activity.undo": {

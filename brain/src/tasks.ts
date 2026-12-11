@@ -300,10 +300,13 @@ export class Tasks {
     return named.id;
   }
 
-  async create(apps: string[], run: Execute | undefined, task: unknown, timeZone: string): Promise<ActivityItem> {
+  async create(apps: string[], run: Execute | undefined, task: unknown, timeZone: string, dedupe = false): Promise<ActivityItem> {
     const made = checked(task);
     const said = `Added "${made.title}" to your tasks${made.due === undefined || made.due === null ? "" : ` for ${when(made.due, timeZone, made.due_all_day, this.now())}`}`;
     if (made.list === REMY) {
+      const there = dedupe && this.sql.exec("SELECT id, due FROM remy_tasks WHERE done_at IS NULL AND lower(trim(title)) = lower(trim(?))", made.title).toArray()
+        .some((row) => (row.due === null ? null : Number(row.due)) === (made.due ?? null));
+      if (there) return activity({ app: REMY, text: `"${made.title}" is already in your tasks`, undoable: false, verified: true, existing: true });
       const id = "remy:" + crypto.randomUUID();
       this.sql.exec("INSERT INTO remy_tasks (id, title, due, due_all_day, notes, priority, done_at, at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)",
         id, made.title, made.due ?? null, made.due_all_day ? 1 : 0, made.notes || null, this.now());
