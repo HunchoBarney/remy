@@ -2,9 +2,28 @@ import Foundation
 import Testing
 @testable import Remy
 
+/// What Live said, as the lane's speech hooks see it: by default each line Remy says is heard whole before the next request.
+@MainActor
+final class LiveSpeech {
+    var conversation = 1
+    var lines: [String] = []
+    /// What the next request is said to have begun after; nil when it began while Remy was speaking or can't be placed.
+    var heard: ((MessagesVoiceLane.SpeechMark) -> String?)?
+
+    func wire(_ lane: MessagesVoiceLane) {
+        lane.speechMark = { [unowned self] in MessagesVoiceLane.SpeechMark(conversation: self.conversation, said: self.lines.count) }
+        lane.saidBefore = { [unowned self] mark, _ in
+            if let heard = self.heard { return heard(mark) }
+            guard mark.conversation == self.conversation else { return nil }
+            return self.lines.dropFirst(mark.said).joined(separator: " ")
+        }
+    }
+}
+
 @MainActor
 struct MessagesVoiceLaneTests {
     private let harbor = MessagesVoiceLane.Chat(name: "Harbor", id: MessagesFixture.chat)
+    private let live = LiveSpeech()
 
     private func lane(_ fixture: MessagesFixture, consent: LocalConsent, sent: @escaping (String) -> Void,
                       found: MessagesVoiceLane.Found? = nil) -> MessagesVoiceLane {
@@ -14,12 +33,19 @@ struct MessagesVoiceLaneTests {
             sent(body)
         }
         lane.delivery = MessagesReadbackTests.quick
+        live.wire(lane)
         return lane
     }
 
+    /// One settled request, and what Remy says back, the way RemyApp's textOnMac says it.
     private func say(_ lane: MessagesVoiceLane, _ text: String, run: String) async -> String?? {
         guard let work = lane.take(text, run: run, quiet: true) else { return .none }
-        return .some(await work())
+        let line = await work()
+        if let line {
+            lane.presenting(line, run: run)
+            live.lines.append(line)
+        }
+        return .some(line)
     }
 
     @Test func oneTextOneYesOneSendThenSent() async throws {
@@ -62,6 +88,76 @@ struct MessagesVoiceLaneTests {
         #expect(sent == 0)
     }
 
+    /// JARA-116: a yes whose words arrive after the question, but which began before Remy finished saying it, sends nothing.
+    @Test func aYesThatBeganBeforeTheQuestionWasSaidSendsNothing() async throws {
+        let fixture = try MessagesFixture()
+        let consent = LocalConsent()
+        var sent = 0
+        let lane = self.lane(fixture, consent: consent) { _ in sent += 1 }
+        _ = await say(lane, "Text Harbor saying hi", run: "ask")
+        live.heard = { _ in nil }
+        consent.speechBegan(run: "early", openAtStart: consent.openTokens)
+        #expect(await say(lane, "Yes", run: "early") == "I didn’t send it. Ask me again when you’re ready.")
+        #expect(await say(lane, "Yes", run: "late") == .none)
+        #expect(sent == 0)
+    }
+
+    /// Remy has to have said the words and who they're for. A paraphrase, a cut-off question or none at all sends nothing.
+    @Test func aYesToAQuestionRemyDidntSayWholeSendsNothing() async throws {
+        let fixture = try MessagesFixture()
+        var sent = 0
+        for said in ["Want me to send that to Harbor?", "Send “Blue lantern” to", "", "Send “Blue lantern, wait” to Harbor in Messages?"] {
+            let lane = self.lane(fixture, consent: LocalConsent()) { _ in sent += 1 }
+            _ = await say(lane, "Text Harbor saying Blue lantern, wait for the second bell.", run: "ask")
+            live.heard = { _ in said }
+            #expect(await say(lane, "Yes", run: "yes") == "I didn’t send it. Ask me again when you’re ready.", "\(said)")
+            live.heard = nil
+        }
+        let unasked = self.lane(fixture, consent: LocalConsent()) { _ in sent += 1 }
+        unasked.speechMark = { nil }
+        _ = await say(unasked, "Text Harbor saying hi", run: "ask")
+        #expect(await say(unasked, "Yes", run: "yes") == "I didn’t send it. Ask me again when you’re ready.", "no conversation to ask in")
+        #expect(sent == 0)
+        #expect(MessagesVoiceLane.heard(body: "Blue lantern, wait for the second bell.", name: "Harbor",
+                                        in: "Send “blue lantern wait for the second bell” to Harbor in Messages?"))
+        #expect(!MessagesVoiceLane.heard(body: "hi", name: "Harbor", in: "Send “high” to Harbor?"), "whole words only")
+    }
+
+    /// JARA-116 and Codex: Stop, or any other request, while Remy looks the person up leaves nothing to say yes to.
+    @Test func stopOrAnotherRequestDuringTheLookupAsksNothing() async throws {
+        let fixture = try MessagesFixture()
+        let harbor = harbor
+        var sent = 0
+        for stop in [true, false] {
+            let lane = MessagesVoiceLane(consent: LocalConsent(), reader: fixture.reader, find: { _ in
+                try? await Task.sleep(for: .milliseconds(100))
+                return .chat(harbor)
+            }) { _, _ in sent += 1 }
+            lane.delivery = MessagesReadbackTests.quick
+            live.wire(lane)
+            let work = try #require(lane.take("Text Harbor saying hi", run: "ask", quiet: true))
+            let asking = Task { await work() }
+            if stop { lane.stop() } else { #expect(lane.take("What's the weather", run: "other", quiet: true) == nil) }
+            #expect(await asking.value == nil)
+            #expect(await say(lane, "Yes", run: "yes") == .none)
+        }
+        #expect(sent == 0)
+    }
+
+    /// JARA-116: Stop, or a newer request, between the yes and the send keeps the text from going out.
+    @Test func stopOrANewerRequestAfterTheYesSendsNothing() async throws {
+        let fixture = try MessagesFixture()
+        var sent = 0
+        for stop in [true, false] {
+            let lane = self.lane(fixture, consent: LocalConsent()) { _ in sent += 1 }
+            _ = await say(lane, "Text Harbor saying hi", run: "ask")
+            let work = try #require(lane.take("Yes", run: "yes", quiet: true))
+            if stop { lane.stop() } else { #expect(lane.take("What's the weather", run: "other", quiet: true) == nil) }
+            #expect(await work() == MessagesOutcome.notSent.spoken)
+        }
+        #expect(sent == 0)
+    }
+
     @Test func anUnconfirmedSendIsNeverRetried() async throws {
         let fixture = try MessagesFixture()
         var sent = 0
@@ -95,6 +191,17 @@ struct MessagesVoiceLaneTests {
         let unknown = self.lane(fixture, consent: LocalConsent(), sent: { _ in sent += 1 }, found: .say("I can’t find Harbor in your contacts."))
         #expect(await say(unknown, "Text Harbor saying hi", run: "ask") == "I can’t find Harbor in your contacts.")
         #expect(sent == 0)
+    }
+
+    /// JARA-116 and Codex: the fence looks at every app a call or any step of its batch acts in, not just the first.
+    @Test func theFenceSeesEveryAppABatchActsIn() {
+        let apps: ([String: JSONValue]) -> [Int32] = { args in
+            if let pid = args["pid"]?.integer { return [Int32(pid)] }
+            return args["app"]?.string == "Mess" ? [7, 8] : []
+        }
+        #expect(NodeTools.actingIn(["pid": .number(1)], steps: [["pid": .number(2)], [:]], apps: apps, working: 9) == [1, 2, 1])
+        #expect(NodeTools.actingIn([:], steps: [[:], ["app": .string("Mess")]], apps: apps, working: 9) == [9, 9, 7, 8])
+        #expect(NodeTools.actingIn([:], steps: [], apps: apps, working: nil).isEmpty)
     }
 
     @Test func thePlannerCantSendATextAnyOtherWay() async {

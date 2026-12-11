@@ -41,24 +41,67 @@ enum MessagesOutcome: Equatable {
     }
 }
 
+/// One approved send's standing (KAR-479). Stop revokes it outright. Anything newer the person asks revokes it only until
+/// it has gone to Messages, since after that only the readback can say what happened. The writer claims it as it sends.
+final class MessagesSendGrant: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    private var superseded = false
+    private var sent = false
+
+    func stop() { locked { stopped = true } }
+    func supersede() { locked { superseded = true } }
+    var isCurrent: Bool { locked { !stopped && (sent || !superseded) } }
+
+    /// Claims the one send: false once it's revoked or already claimed.
+    func dispatch() -> Bool {
+        locked {
+            guard !stopped, !superseded, !sent else { return false }
+            sent = true
+            return true
+        }
+    }
+
+    private func locked<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+}
+
 /// One send, read back (KAR-479). It marks Messages' newest row, sends once, then looks for exactly one new outgoing row
-/// in the chat with exactly the approved text, watching the whole `window`. That row has to be marked sent within the
-/// window, and still be the only one at its end and `settle` after it was first seen. Anything else is unconfirmed, and
-/// nothing here ever sends twice. Without a readable database it doesn't send at all.
+/// in the chat with exactly the approved text, watching the whole `window`. A look that first finds that row, marked
+/// sent, has to finish inside the window, and a look that starts after both the window and `settle` since then has to
+/// find it still the only one. Anything else is unconfirmed, and nothing here ever sends twice. Without a readable
+/// database it doesn't send at all.
 struct MessagesDelivery {
     var window: Duration = .seconds(3)
     var settle: Duration = .seconds(1)
     var poll: Duration = .milliseconds(200)
 
-    @MainActor
-    func deliver(_ body: String, to route: MessagesReadback.Route, reader: MessagesReadback, isCurrent: () -> Bool,
-                 send: () async -> Void) async -> MessagesOutcome {
+    /// `send` says whether it sent: it may find its grant revoked at the last moment and not.
+    func deliver(_ body: String, to route: MessagesReadback.Route, reader: MessagesReadback, isCurrent: @Sendable () -> Bool,
+                 send: @Sendable () async -> Bool) async -> MessagesOutcome {
         let mark: MessagesReadback.Mark
         let from = Self.stamp(Date()) - 1_000_000_000
         let through = from + Self.nanoseconds(window + settle) + 3_000_000_000
         do {
             mark = try reader.watermark(route)
-            guard try reader.snapshot(after: mark, route: route, body: body, from: from, through: through) == .none else { return .notSent }
+        } catch MessagesReadback.Failure.accessDenied {
+            return .accessDenied
+        } catch {
+            return .notSent
+        }
+        return await deliver(isCurrent: isCurrent, send: send) {
+            try reader.snapshot(after: mark, route: route, body: body, from: from, through: through)
+        }
+    }
+
+    /// The send and its readback, given `look`: one read of the chat's rows after the mark.
+    func deliver(isCurrent: @Sendable () -> Bool, send: @Sendable () async -> Bool,
+                 look: @Sendable () throws -> MessagesReadback.Snapshot) async -> MessagesOutcome {
+        do {
+            guard try look() == .none else { return .notSent }
         } catch MessagesReadback.Failure.accessDenied {
             return .accessDenied
         } catch {
@@ -66,26 +109,28 @@ struct MessagesDelivery {
         }
         guard isCurrent(), !Task.isCancelled else { return .notSent }
         let deadline = ContinuousClock.now + window
-        await send()
+        guard await send() else { return .notSent }
         var seen: (row: Int64, at: ContinuousClock.Instant)?
         do {
             while true {
                 guard isCurrent(), !Task.isCancelled else { return .unconfirmed }
-                let now = ContinuousClock.now
-                switch try reader.snapshot(after: mark, route: route, body: body, from: from, through: through) {
+                let started = ContinuousClock.now
+                let found = try look()
+                let finished = ContinuousClock.now
+                switch found {
                 case .uncertain: return .unconfirmed
                 case .one(let row):
                     if let seen {
                         guard seen.row == row else { return .unconfirmed }
-                        if now >= deadline, now - seen.at >= settle {
+                        if started >= deadline, started - seen.at >= settle {
                             return isCurrent() && !Task.isCancelled ? .confirmed : .unconfirmed
                         }
                     } else {
-                        guard now < deadline else { return .unconfirmed }
-                        seen = (row, now)
+                        guard finished < deadline else { return .unconfirmed }
+                        seen = (row, finished)
                     }
                 case .none, .pending:
-                    guard seen == nil, now < deadline else { return .unconfirmed }
+                    guard seen == nil, finished < deadline else { return .unconfirmed }
                 }
                 let until = seen.map { max(deadline, $0.at + settle) } ?? deadline
                 try await Task.sleep(for: min(poll, max(.zero, until - ContinuousClock.now)))

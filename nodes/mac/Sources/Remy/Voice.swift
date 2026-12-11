@@ -88,6 +88,11 @@ final class Voice {
     private var openAtDelegation: [String: Set<String>] = [:]
     private var spoke: [Int] = []
     private var speech: [Range<Int>] = []
+    /// Live's own words this conversation, in order, and when each request in it began, so a spoken yes can be checked
+    /// against the question it answers (KAR-479).
+    private var ownWords: [LiveTranscriptDelta] = []
+    private var began: [String: Int] = [:]
+    private var conversation = 0
     private var captureStart: TimeInterval?
     private var working: Set<String> = []
     /// Whether this wake's Live connection was already retried once after failing to start.
@@ -268,6 +273,20 @@ final class Voice {
         ended(closing: session)
     }
 
+    /// Where Live's own speech has got to in this conversation; nil when none is open to say anything in.
+    var speechMark: MessagesVoiceLane.SpeechMark? {
+        session == nil ? nil : MessagesVoiceLane.SpeechMark(conversation: conversation, said: ownWords.count)
+    }
+
+    /// What Live said after `mark` that began before request `run` did, when both are in this conversation and none of
+    /// it was still playing when the request began; nil otherwise, or when it can't tell when the request began.
+    func said(since mark: MessagesVoiceLane.SpeechMark, before run: String) -> String? {
+        guard session != nil, mark.conversation == conversation, mark.said <= ownWords.count, let start = began[run] else { return nil }
+        let before = ownWords[mark.said...].filter { $0.startMs < start }
+        guard before.allSatisfy({ $0.endMs <= start }) else { return nil }
+        return before.map(\.text).joined()
+    }
+
     func cancelRequest(_ id: String) {
         cancelTurnTiming(id)
         if requests.cancel(id) { openAtDelegation.removeValue(forKey: id) }
@@ -371,6 +390,9 @@ final class Voice {
         openAtDelegation = [:]
         spoke = []
         speech = []
+        ownWords = []
+        began = [:]
+        conversation += 1
         resetRequests()
         lastActivity = ProcessInfo.processInfo.systemUptime
         onState?(.listening)
@@ -529,6 +551,7 @@ final class Voice {
         case .outputTranscript(let delta):
             turns.spoke(delta, at: now)
             spoke.append(delta.endMs)
+            ownWords.append(delta)
             speech.append(delta.startMs..<max(delta.endMs, delta.startMs + 1))
             lastActivity = now
             if let wokeAt {
@@ -572,6 +595,7 @@ final class Voice {
     private func finishRequest(_ id: String) {
         requests.dispatch(id, at: .now) { request, text, aside in
             LocalConsent.shared.speechBegan(run: id, openAtStart: request.openAtStart(openWhenHeard, delegated: openAtDelegation.removeValue(forKey: id) ?? []))
+            began[id] = Addressed.request(request.fragments, offsetMs: request.offsetMs, liveSpoke: request.spokenThrough).startMs
             openWhenHeard = openWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
             let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.fragments, speech)
             working.insert(id)
@@ -633,6 +657,9 @@ final class Voice {
         openAtDelegation = [:]
         spoke = []
         speech = []
+        ownWords = []
+        began = [:]
+        conversation += 1
         captureStart = nil
         working.removeAll()
         wokeAt = nil

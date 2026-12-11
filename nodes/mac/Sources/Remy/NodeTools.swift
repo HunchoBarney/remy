@@ -157,8 +157,23 @@ final class NodeTools {
 
     private func targetsMessages(_ tool: String, _ args: [String: JSONValue]) -> Bool {
         if tool == "type_focused", NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.MobileSMS" { return true }
+        let steps = tool == "run_steps" ? (args["steps"]?.array ?? []).map { Self.batchStep($0)?.1 ?? [:] } : []
+        if Self.actingIn(args, steps: steps, apps: apps(of:), working: workingPID)
+            .contains(where: { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier == "com.apple.MobileSMS" }) { return true }
         guard let app = targetApp(tool, args) else { return false }
         return app == "Messages" || NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").contains { $0.localizedName == app }
+    }
+
+    /// Every app a call, and each step of its batch, could act in, the way each finds its target: everything its own pid,
+    /// element token, window or app name resolves to, else the batch's, else the app Remy is working in.
+    static func actingIn(_ args: [String: JSONValue], steps: [[String: JSONValue]], apps: ([String: JSONValue]) -> [Int32],
+                         working: Int32?) -> [Int32] {
+        let batch = apps(args)
+        let fallback = batch.isEmpty ? [working].compactMap { $0 } : batch
+        return fallback + steps.flatMap { step in
+            let own = apps(step)
+            return own.isEmpty ? fallback : own
+        }
     }
 
     private static let clipboardTools: Set<String> = ["type_focused", "type_text", "clipboard_read", "clipboard_write",

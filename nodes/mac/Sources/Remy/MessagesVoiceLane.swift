@@ -2,9 +2,11 @@ import Foundation
 
 /// Hands-free texting, start to finish on this Mac (KAR-479), and the only way Remy sends a text. “Text Sam saying …”
 /// finds Sam's existing one-on-one chat, checks Remy can read that chat back, and asks once with the exact words. One
-/// spoken yes to that question, begun after it was asked, sends those words once to that chat. Remy says “Sent” only
-/// when Messages' history shows exactly one new outgoing row with exactly those words. Otherwise it says it couldn't
-/// confirm, and never sends again on its own. Any other request drops the waiting text.
+/// spoken yes, begun after Remy finished saying that question, words and name included, sends those words once to that
+/// chat. Remy says “Sent” only when Messages' history shows exactly one new outgoing row with exactly those words.
+/// Otherwise it says it couldn't confirm, and never sends again on its own. Any other request drops the waiting text and
+/// any lookup still running, and keeps an approved text that hasn't gone out yet from going out. Stop does all that too,
+/// and ends a readback in progress as unconfirmed.
 @MainActor
 final class MessagesVoiceLane {
     struct Chat: Equatable {
@@ -23,7 +25,14 @@ final class MessagesVoiceLane {
         let route: MessagesReadback.Route
         let question: String
         let step: String
-        let token: String
+        var token: String?
+        var mark: SpeechMark?
+    }
+
+    /// Where Remy's own speech had got to in one conversation: how many pieces of it Live had transcribed.
+    struct SpeechMark: Equatable {
+        let conversation: Int
+        let said: Int
     }
 
     nonisolated static let plannerRefusal = "To send a text, say “Text”, the person’s name, “saying”, then the message. I’ll read it back and wait for your yes."
@@ -33,8 +42,14 @@ final class MessagesVoiceLane {
     private let find: (String) async -> Found
     private let send: (String, String) async -> Void
     var delivery = MessagesDelivery()
+    /// Where Remy's speech is now; nil when no conversation is open to say a question in.
+    var speechMark: () -> SpeechMark? = { nil }
+    /// What Remy said after `mark` and before request `run` began, when both are in that conversation and Remy wasn't
+    /// speaking when the request began; nil otherwise.
+    var saidBefore: (SpeechMark, String) -> String? = { _, _ in nil }
     private var draft: Draft?
     private var generation = 0
+    private var sends: [MessagesSendGrant] = []
 
     init(consent: LocalConsent = .shared, reader: MessagesReadback = .messages,
          find: @escaping (String) async -> Found = MessagesVoiceLane.findChat,
@@ -54,30 +69,71 @@ final class MessagesVoiceLane {
             let mine = generation
             return { await self.prepare(request, run: run, generation: mine) }
         }
-        guard let waiting = draft else { return nil }
+        guard let waiting = draft, Self.isNo(text) || LocalConsent.isYes(text) else {
+            forget()
+            return nil
+        }
         if Self.isNo(text) {
             forget()
             return { "Okay, I won’t send it." }
         }
-        guard LocalConsent.isYes(text) else {
-            forget()
-            return nil
-        }
         draft = nil
-        generation += 1
+        forget()
         consent.heard(text, run: run, spoken: true, quiet: quiet)
-        guard consent.approves(waiting.token, question: waiting.question, step: waiting.step, run: run, tier: .spoken) else {
+        guard let token = waiting.token, let mark = waiting.mark, let said = saidBefore(mark, run), Self.heard(waiting, in: said),
+              consent.approves(token, question: waiting.question, step: waiting.step, run: run, tier: .spoken) else {
             consent.drop(waiting.token)
             return { "I didn’t send it. Ask me again when you’re ready." }
         }
-        return { await self.deliver(waiting) }
+        let grant = MessagesSendGrant()
+        sends.append(grant)
+        return {
+            defer { self.sends.removeAll { $0 === grant } }
+            return await self.deliver(waiting, grant: grant)
+        }
     }
 
-    /// Drops the text waiting for a yes, if any.
+    /// The line Remy is about to say for request `run`. When it's the waiting text's question, the question opens now,
+    /// marked where Remy's speech has got to, so only a yes begun after Remy said it can send.
+    func presenting(_ line: String, run: String) {
+        guard var waiting = draft, waiting.token == nil, line == waiting.question, let mark = speechMark() else { return }
+        waiting.mark = mark
+        waiting.token = consent.ask(waiting.question, step: waiting.step, by: run, tier: .spoken)
+        draft = waiting
+    }
+
+    /// Drops the text waiting for a yes and any lookup still running, and keeps an approved text that hasn't gone out
+    /// yet from going out.
     func forget() {
         generation += 1
         if let draft { consent.drop(draft.token) }
         draft = nil
+        for grant in sends { grant.supersede() }
+    }
+
+    /// Stop: everything `forget` does, and a readback still running ends unconfirmed.
+    func stop() {
+        forget()
+        for grant in sends { grant.stop() }
+    }
+
+    /// Whether what Remy said holds the whole question: the exact words, and who they're for.
+    static func heard(body: String, name: String, in said: String) -> Bool {
+        let said = spokenForm(said)
+        return [body, name].allSatisfy { part in
+            let part = spokenForm(part)
+            return !part.isEmpty && said.contains(part)
+        }
+    }
+
+    private static func heard(_ waiting: Draft, in said: String) -> Bool {
+        heard(body: waiting.body, name: waiting.chat.name, in: said)
+    }
+
+    /// Letters and digits only, lowercased, one space between words, padded so a match is whole words.
+    private static func spokenForm(_ text: String) -> String {
+        let words = text.lowercased().split { !$0.isLetter && !$0.isNumber }
+        return words.isEmpty ? "" : " " + words.joined(separator: " ") + " "
     }
 
     private func prepare(_ request: MessagesRequest, run: String, generation mine: Int) async -> String? {
@@ -98,18 +154,24 @@ final class MessagesVoiceLane {
         guard let route, let handle = Self.handle(of: chat.id), MessagesTool.sameHandle(route.handle, handle) || route.handle == handle else {
             return "I can’t check your chat with \(chat.name) in Messages, so I didn’t send it."
         }
-        guard mine == generation else { return nil }
+        guard mine == generation, !Task.isCancelled else { return nil }
         let question = "Send “\(request.body)” to \(chat.name) in Messages?"
         let step = "messages_verified|\(chat.id)|\(request.body)"
-        let token = consent.ask(question, step: step, by: run, tier: .spoken)
-        draft = Draft(body: request.body, chat: chat, route: route, question: question, step: step, token: token)
+        draft = Draft(body: request.body, chat: chat, route: route, question: question, step: step)
         return question
     }
 
-    private func deliver(_ waiting: Draft) async -> String {
-        await delivery.deliver(waiting.body, to: waiting.route, reader: reader, isCurrent: { !Task.isCancelled }) {
-            await self.send(waiting.body, waiting.chat.id)
+    private func deliver(_ waiting: Draft, grant: MessagesSendGrant) async -> String {
+        await delivery.deliver(waiting.body, to: waiting.route, reader: reader, isCurrent: { grant.isCurrent }) {
+            await self.dispatch(waiting, grant: grant)
         }.spoken
+    }
+
+    /// The writer: sends only while nothing has revoked the grant, and says whether it sent.
+    private func dispatch(_ waiting: Draft, grant: MessagesSendGrant) async -> Bool {
+        guard !Task.isCancelled, grant.dispatch() else { return false }
+        await send(waiting.body, waiting.chat.id)
+        return true
     }
 
     /// The other person's handle in a one-on-one chat id (“any;-;+15035550100”).

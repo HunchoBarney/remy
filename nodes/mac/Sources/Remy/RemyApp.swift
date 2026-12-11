@@ -204,9 +204,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.stop = { [weak self] run in
             guard let self, !self.paused else { return }
             guard let run else { return self.stopRun() }
+            if self.texting.contains(run) { self.messages.stop() }
             self.voice.cancelRequest(run)
             self.brain.stopRun(run)
         }
+        messages.speechMark = { [weak self] in self?.voice.speechMark }
+        messages.saidBefore = { [weak self] mark, run in self?.voice.said(since: mark, before: run) }
         home.listen = { [weak self] in
             guard let self, self.started else { return "Finish setting up Remy to talk." }
             if let reason = self.startVoice() { return reason }
@@ -711,7 +714,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func cancelLocalWork(_ why: String) {
         voice.cancelTurnTiming()
         LocalConsent.shared.clear()
-        messages.forget()
+        messages.stop()
         laneGeneration += 1
         windowLaneGeneration &+= 1
         minimizedWindow = nil
@@ -757,6 +760,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func stopRun() {
         guard !paused else { return }
+        messages.stop()
         voice.cancelTurnTiming()
         voice.sleep()
         brain.stopRun()
@@ -772,6 +776,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var local: Set<String> = []
     private var sentToBrain: Set<String> = []
     private var laneTasks: [String: Task<Void, Never>] = [:]
+    /// Requests the Messages lane is working on, so stopping one stops its text (KAR-479).
+    private var texting: Set<String> = []
     private var laneGeneration = 0
     private var windowLaneGeneration = 0
     private var minimizedWindow: (target: Windows.MinimizedWindow, at: ContinuousClock.Instant)?
@@ -851,13 +857,16 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         local.insert(id)
         guard laneTasks[id] == nil else { return }
         let generation = laneGeneration
+        texting.insert(id)
         laneTasks[id] = Task {
             let said = await work()
+            texting.remove(id)
             guard laneGeneration == generation, !Task.isCancelled else { return }
             laneTasks[id] = nil
             guard let said else { return }
             let failed = [MessagesOutcome.unconfirmed, .notSent, .accessDenied].contains { $0.spoken == said }
             home.replied(id: id, text: said, state: failed ? "error" : "done", onMac: true)
+            messages.presenting(said, run: id)
             voice.reply(to: id, text: said)
         }
     }

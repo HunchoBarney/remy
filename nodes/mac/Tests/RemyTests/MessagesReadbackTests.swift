@@ -68,28 +68,50 @@ final class MessagesFixture: @unchecked Sendable {
     static let helloArchive = "X'040B73747265616D747970656481E803840140848484124E5341747472696275746564537472696E67008484084E534F626A656374008592848484084E53537472696E67019484012B0548656C6C6F86840269490109928484840C4E5344696374696F6E6172790094840169019292965F5F6B494D4261736557726974696E67446972656374696F6E4174747269627574654E616D658692848484084E534E756D626572008484074E5356616C7565009484012A848401719DFF86928496961D5F5F6B494D4D657373616765506172744174747269627574654E616D658692849B9C9D9D00868686'"
 }
 
+/// A count or flag a send closure changes while the readback runs off the main actor.
+final class MessagesBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value
+    init(_ value: Value) { stored = value }
+    var value: Value {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            stored = newValue
+        }
+    }
+}
+
 @MainActor
 struct MessagesReadbackTests {
     static let quick = MessagesDelivery(window: .milliseconds(900), settle: .milliseconds(150), poll: .milliseconds(30))
     private let quick = MessagesReadbackTests.quick
 
     private func deliver(_ fixture: MessagesFixture, body: String = "Hello", delivery: MessagesDelivery? = nil,
-                         send: @escaping () async -> Void) async throws -> MessagesOutcome {
+                         send: @escaping @Sendable () async -> Void) async throws -> MessagesOutcome {
         let route = try #require(try fixture.reader.route(chat: MessagesFixture.chat))
-        return await (delivery ?? quick).deliver(body, to: route, reader: fixture.reader, isCurrent: { true }, send: send)
+        return await (delivery ?? quick).deliver(body, to: route, reader: fixture.reader, isCurrent: { true }) {
+            await send()
+            return true
+        }
     }
 
     @Test func oneNewExactRowIsSentAndIsSentOnce() async throws {
         let fixture = try MessagesFixture()
         try fixture.insert()
-        var sends = 0
+        let sends = MessagesBox(0)
         let outcome = try await deliver(fixture) {
-            sends += 1
+            sends.value += 1
             try? fixture.insert()
         }
         #expect(outcome == .confirmed)
         #expect(outcome.spoken == "Sent.")
-        #expect(sends == 1)
+        #expect(sends.value == 1)
     }
 
     @Test func theRouteIsTheOneChatWithOnePerson() throws {
@@ -180,26 +202,108 @@ struct MessagesReadbackTests {
     @Test func withoutAReadableDatabaseNothingIsSent() async throws {
         let fixture = try MessagesFixture()
         let route = try #require(try fixture.reader.route(chat: MessagesFixture.chat))
-        var sends = 0
+        let sends = MessagesBox(0)
         let missing = MessagesReadback(path: fixture.folder.appendingPathComponent("absent.db"))
-        #expect(await quick.deliver("Hello", to: route, reader: missing, isCurrent: { true }) { sends += 1 } == .notSent)
+        #expect(await quick.deliver("Hello", to: route, reader: missing, isCurrent: { true }) { sends.value += 1; return true } == .notSent)
         let moved = MessagesReadback.Route(chat: route.chat, row: route.row, handle: "+15035550101", service: route.service)
-        #expect(await quick.deliver("Hello", to: moved, reader: fixture.reader, isCurrent: { true }) { sends += 1 } == .notSent)
-        #expect(await quick.deliver("Hello", to: route, reader: fixture.reader, isCurrent: { false }) { sends += 1 } == .notSent)
-        #expect(sends == 0)
+        #expect(await quick.deliver("Hello", to: moved, reader: fixture.reader, isCurrent: { true }) { sends.value += 1; return true } == .notSent)
+        #expect(await quick.deliver("Hello", to: route, reader: fixture.reader, isCurrent: { false }) { sends.value += 1; return true } == .notSent)
+        #expect(sends.value == 0)
         #expect(MessagesOutcome.accessDenied.spoken.contains("Full Disk Access"))
         #expect(MessagesOutcome.accessDenied.spoken.hasPrefix("I didn’t send it."))
     }
 
     @Test func stoppingAfterTheSendIsUnconfirmed() async throws {
         let fixture = try MessagesFixture()
-        var current = true
+        let current = MessagesBox(true)
         let route = try #require(try fixture.reader.route(chat: MessagesFixture.chat))
-        let outcome = await quick.deliver("Hello", to: route, reader: fixture.reader, isCurrent: { current }) {
+        let outcome = await quick.deliver("Hello", to: route, reader: fixture.reader, isCurrent: { current.value }) {
             try? fixture.insert()
-            current = false
+            current.value = false
+            return true
         }
         #expect(outcome == .unconfirmed)
+    }
+
+    /// JARA-116: Stop or a newer request before the send keeps it from going out; after it, only Stop ends the readback.
+    @Test func aRevokedGrantNeverSendsAndStopEndsTheReadback() async throws {
+        let fixture = try MessagesFixture()
+        let route = try #require(try fixture.reader.route(chat: MessagesFixture.chat))
+        let sends = MessagesBox(0)
+        for revoke in [{ (grant: MessagesSendGrant) in grant.stop() }, { (grant: MessagesSendGrant) in grant.supersede() }] {
+            let grant = MessagesSendGrant()
+            revoke(grant)
+            #expect(await quick.deliver("Hello", to: route, reader: fixture.reader, isCurrent: { grant.isCurrent }) {
+                guard grant.dispatch() else { return false }
+                sends.value += 1
+                return true
+            } == .notSent)
+        }
+        let late = MessagesSendGrant()
+        let currentAtWriter = MessagesBox(false)
+        let lateOutcome = await quick.deliver("Hello", to: route, reader: fixture.reader, isCurrent: { late.isCurrent }) {
+            currentAtWriter.value = late.isCurrent
+            late.supersede()
+            return late.dispatch()
+        }
+        #expect(lateOutcome == .notSent, "revoked between the last check and the writer, nothing goes out")
+        #expect(currentAtWriter.value)
+        #expect(sends.value == 0)
+
+        let superseded = MessagesSendGrant()
+        let kept = try MessagesFixture()
+        let keptRoute = try #require(try kept.reader.route(chat: MessagesFixture.chat))
+        #expect(await quick.deliver("Hello", to: keptRoute, reader: kept.reader, isCurrent: { superseded.isCurrent }) {
+            guard superseded.dispatch() else { return false }
+            try? kept.insert()
+            superseded.supersede()
+            return true
+        } == .confirmed, "a newer request after the send doesn't hide a readback that's still good")
+        #expect(!superseded.dispatch(), "one grant, one send")
+
+        let stopped = MessagesSendGrant()
+        let ended = try MessagesFixture()
+        let endedRoute = try #require(try ended.reader.route(chat: MessagesFixture.chat))
+        #expect(await quick.deliver("Hello", to: endedRoute, reader: ended.reader, isCurrent: { stopped.isCurrent }) {
+            guard stopped.dispatch() else { return false }
+            try? ended.insert()
+            ended.later(.milliseconds(100)) { _ in stopped.stop() }
+            return true
+        } == .unconfirmed)
+    }
+
+    /// JARA-116: a look that first finds the row has to finish inside the window. One that straddles its end isn't timely.
+    @Test func aRowFirstFoundByALookThatEndsAfterTheWindowIsUnconfirmed() async throws {
+        let fixture = try MessagesFixture()
+        let reader = fixture.reader
+        let route = try #require(try reader.route(chat: MessagesFixture.chat))
+        let mark = try reader.watermark(route)
+        let from = MessagesDelivery.stamp(Date()) - 1_000_000_000, through = from + 30_000_000_000
+        let delivery = MessagesDelivery(window: .milliseconds(150), settle: .milliseconds(50), poll: .milliseconds(20))
+        let looks = MessagesBox(0)
+        let look: @Sendable () throws -> MessagesReadback.Snapshot = {
+            looks.value += 1
+            let found = try reader.snapshot(after: mark, route: route, body: "Hello", from: from, through: through)
+            if looks.value == 2 { Thread.sleep(forTimeInterval: 0.3) }
+            return found
+        }
+        let outcome = await delivery.deliver(isCurrent: { true }, send: {
+            try? fixture.insert()
+            return true
+        }, look: look)
+        #expect(outcome == .unconfirmed)
+        #expect(looks.value == 2)
+        looks.value = 0
+        let timely = try MessagesFixture()
+        let timelyReader = timely.reader
+        let timelyRoute = try #require(try timelyReader.route(chat: MessagesFixture.chat))
+        let timelyMark = try timelyReader.watermark(timelyRoute)
+        #expect(await delivery.deliver(isCurrent: { true }, send: {
+            try? timely.insert()
+            return true
+        }, look: {
+            try timelyReader.snapshot(after: timelyMark, route: timelyRoute, body: "Hello", from: from, through: through)
+        }) == .confirmed, "the same row seen in time is confirmed")
     }
 
     @Test func aSpokenTextGivesTheRecipientAndTheWholeMessage() {
