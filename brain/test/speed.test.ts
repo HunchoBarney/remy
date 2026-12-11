@@ -21,6 +21,7 @@ function home(search: Promise<void>) {
   const sockets: unknown[] = [];
   const work: Promise<unknown>[] = [];
   const events: string[] = [];
+  const inputs: string[] = [];
   const ctx = {
     storage: {
       sql: memorySql(),
@@ -41,6 +42,7 @@ function home(search: Promise<void>) {
   }) };
   const KEYS = { fetch: async (request: Request) => {
     const body = await request.json() as { input: { role?: string; content?: unknown }[] };
+    inputs.push(JSON.stringify(body.input));
     events.push(JSON.stringify(body.input).includes("Fixture memory.") ? "model with memory" : "model");
     return says("Which one?");
   } };
@@ -75,7 +77,7 @@ function home(search: Promise<void>) {
     await instance.webSocketMessage(ws as never, JSON.stringify(message));
     while (work.length) await work.shift();
   };
-  return { say, sent, events, restore: () => { globalThis.fetch = original; } };
+  return { say, sent, events, inputs, restore: () => { globalThis.fetch = original; } };
 }
 
 const TOOLS = ["list_windows", "get_window_state", "run_steps"].map((name) => ({ name, description: name, input_schema: { type: "object", properties: {} } }));
@@ -95,4 +97,22 @@ test("KAR-523: an open-item request lists the Mac's windows while the memory sea
   } finally {
     restore();
   }
+});
+
+test("KAR-523: a request that names an open app gets the Mac's windows before its first model call, so the planner needn't list them", async () => {
+  const search = Promise.withResolvers<void>();
+  search.resolve();
+  const { say, events, sent, restore, inputs } = home(search.promise);
+  try {
+    await say({ type: "hello", device: "mac", tools: TOOLS });
+    await say({ type: "request", id: "press", text: "In Capy, press New issue", apps: ["Capy", "Safari"], via: "voice", final: true });
+    await say({ type: "request", id: "chat", text: "What did I say about the trip?", apps: ["Capy", "Safari"], via: "voice", final: true });
+  } finally {
+    restore();
+  }
+  assert.deepEqual(events.filter((event) => event.startsWith("call ") || event.startsWith("model")).slice(0, 2), ["call list_windows", "model with memory"]);
+  assert.match(inputs[0], /The Mac's windows right now, from list_windows/);
+  assert.match(inputs[0], /Capy \(pid 501\)/);
+  assert.equal(sent.filter((frame) => frame.type === "call").length, 1);
+  assert.doesNotMatch(inputs.at(-1)!, /The Mac's windows right now/);
 });

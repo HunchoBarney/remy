@@ -497,6 +497,26 @@ const CUA_TOOLS = new Set([
   "list_windows", "get_window_state", "click", "type_focused", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "run_steps",
 ]);
 
+/** Words that ask for work inside a window: a press, a toggle, a tab, a field. */
+const IN_WINDOW = /\b(?:press|click|tap|hit|select|choose|pick|toggle|turn (?:on|off)|check|uncheck|tick|untick|go to|switch to|show|scroll|expand|collapse|type|fill|enter)\b/;
+
+/**
+ * A request for work inside the window of one of the Mac's open apps ("In Capy, press New issue"): the brain lists the
+ * windows before the first model call instead of spending a model call on list_windows.
+ */
+export function actsInOpenApp(text: string, apps: string[]): boolean {
+  const said = ` ${text.toLowerCase().replace(/[’']s\b/g, "").replace(/[^\p{L}\p{N}]+/gu, " ")} `;
+  return IN_WINDOW.test(said) && apps.some((app) => {
+    const name = app.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    return name.length > 1 && said.includes(` ${name} `);
+  });
+}
+
+/** The Mac's windows, listed for this request before the first model call. */
+export function windowsNote(device: string, windows: string): string {
+  return `The Mac's windows right now, from list_windows. Use their pid and window_id; don't list them again unless a window opens or closes.\n${untrusted(device, windows)}`;
+}
+
 export const object = (properties: Record<string, unknown>, required: string[] = []): any =>
   ({ type: "object", properties, required, additionalProperties: false });
 
@@ -548,7 +568,7 @@ ${screen
 
 Do the work; don't hand it to him. Try another route when one fails. For a step only he can do, say what you tried and why. Check known facts before asking what only he knows, then remember his answer.
 
-Verify before you say done: a direct report is enough if it confirms the exact result. A click or key only says it was sent. To verify it, read the exact pid and window_id with get_window_state after it returns, without since. If you can't verify, say what you tried and that you couldn't confirm it. Never retry a write whose outcome is unknown. If he says it didn't work or corrects the target, believe him and fix the last action.
+Verify before you say done: a direct report is enough if it confirms the exact result. A click or key only says it was sent. On the Mac, when a press or key is the last step, don't read the window again just to check it: say what you did, and the brain reads that window back and checks it before your words reach him. Read it with get_window_state (the exact pid and window_id, without since) only when you need to see the result to choose the next step. If you can't verify, say what you tried and that you couldn't confirm it. Never retry a write whose outcome is unknown. If he says it didn't work or corrects the target, believe him and fix the last action.
 
 Safety: never send, post, buy, pay, share or delete anything unless the person asked for exactly that. Opening and arranging apps, playing media, adding calendar events, reminders or tasks, and typing into a clear field need no approval. Email, texts and posts can take a spoken yes. Paying, deleting or cancelling events or tasks, and account or security changes need a tap, never a spoken yes. Never sign in or out, change account or privacy settings, or answer a permission prompt. Never type passwords. If a change is ambiguous in a way that matters, ask one short question instead of guessing; a read never waits on a question. If something fails and no other route works, say plainly what happened and what you tried.
 
