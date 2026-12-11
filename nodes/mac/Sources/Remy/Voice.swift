@@ -538,6 +538,15 @@ final class Voice {
         case .delegation(let delegation):
             guard let session else { return }
             let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
+            if requests.absorb(delegation.id, fragments: mine) {
+                lastActivity = now
+                heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
+                spoke.removeAll { $0 <= delegation.offsetMs }
+                Self.log.notice("live_delegation_continued")
+                session.send(LiveAppend(kind: .thinking, content: "The person was still finishing their previous request. This continues it; its answer comes with that one.",
+                                        delegationID: delegation.id))
+                return
+            }
             let readyAt = ContinuousClock.now + .milliseconds(Int(Self.trailing * 1000))
             guard requests.append(VoiceRequest(id: delegation.id, offsetMs: delegation.offsetMs, fragments: mine,
                                                spokenThrough: spoke, readyAt: readyAt)) else { return }
@@ -570,7 +579,8 @@ final class Voice {
     }
 
     private func finishRequest(_ id: String) {
-        requests.dispatch(id, at: .now) { request, text, aside in
+        let quiet = Duration.milliseconds(Int(microphone.relay.stats.quiet * 1000))
+        let next = requests.dispatch(id, at: .now, quiet: quiet) { request, text, aside in
             LocalConsent.shared.speechBegan(run: id, openAtStart: request.openAtStart(openWhenHeard, delegated: openAtDelegation.removeValue(forKey: id) ?? []))
             openWhenHeard = openWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
             let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.fragments, speech)
@@ -581,6 +591,12 @@ final class Voice {
             }
             turns.requested(id, at: ProcessInfo.processInfo.systemUptime)
             onRequest?(id, text, aside, .final(quiet: quiet))
+        }
+        guard let next, let session else { return }
+        Task { [weak self, weak session] in
+            do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
+            guard let self, let session, self.session === session else { return }
+            self.finishRequest(id)
         }
     }
 

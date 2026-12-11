@@ -59,3 +59,126 @@ struct VoiceRequestQueueTests {
         #expect(dispatched.isEmpty)
     }
 }
+
+/// KAR-449 end of speech, from the retained long-speech captures: Live's delegation is a guess that the person stopped.
+/// Times are milliseconds after the delegation arrived; offsets are on Live's own clock.
+@MainActor
+struct EndOfSpeechTests {
+    private let prefix = "Type into the fixture the first part of the sentence"
+    private let tail = " and retain the ending words of the sentence"
+    private let start = ContinuousClock.now
+    private func at(_ ms: Int) -> ContinuousClock.Instant { start + .milliseconds(ms) }
+    private func quiet(_ ms: Int) -> Duration { .milliseconds(ms) }
+
+    private func request(_ text: String, endMs: Int, offsetMs: Int, id: String = "first") -> VoiceRequest {
+        VoiceRequest(id: id, offsetMs: offsetMs, fragments: [LiveTranscriptDelta(text: text, startMs: 0, endMs: endMs)],
+                     spokenThrough: [], readyAt: at(600))
+    }
+
+    @Test(arguments: [1200, 1999])
+    func dictationWithANaturalPauseArrivesWholeOnce(pause: Int) {
+        let queue = VoiceRequestQueue()
+        var sent: [String] = []
+        let send: (VoiceRequest, String, String) -> Void = { _, text, _ in sent.append(text) }
+        #expect(queue.append(request(prefix, endMs: 1000, offsetMs: 1200)))
+        #expect(queue.dispatch("first", at: at(600), quiet: quiet(800), send) != nil, "Live delegated during the pause")
+        let resumed = pause - 800
+        #expect(queue.dispatch("first", at: at(resumed - 1), quiet: quiet(pause - 1), send) != nil)
+        #expect(queue.consume(LiveTranscriptDelta(text: tail, startMs: 1000 + pause, endMs: 1700 + pause), at: at(resumed + 900)))
+        #expect(queue.absorb("second", fragments: [], at: at(resumed + 1000)))
+        #expect(!queue.append(VoiceRequest(id: "second", offsetMs: 2000 + pause, fragments: [], spokenThrough: [], readyAt: at(resumed + 1600))))
+        #expect(queue.dispatch("first", at: at(resumed + 1800), quiet: quiet(1100), send) != nil)
+        #expect(sent.isEmpty)
+        #expect(queue.dispatch("first", at: at(resumed + 2700), quiet: quiet(2000), send) == nil)
+        queue.dispatch("first", at: at(resumed + 2800), quiet: quiet(2100), send)
+        #expect(sent == [prefix + tail])
+    }
+
+    @Test func aSpokenCorrectionAfterAPauseStaysInTheSameRequest() {
+        let queue = VoiceRequestQueue()
+        var sent: [String] = []
+        let draft = "Text Alex the fixture meeting moved to five tomorrow"
+        let correction = LiveTranscriptDelta(text: ", no, make it six.", startMs: 2600, endMs: 3400)
+        queue.append(request(draft, endMs: 1500, offsetMs: 1700))
+        queue.dispatch("first", at: at(600), quiet: quiet(900)) { _, text, _ in sent.append(text) }
+        #expect(queue.consume(correction, at: at(1500)))
+        queue.dispatch("first", at: at(2100), quiet: quiet(1000)) { _, text, _ in sent.append(text) }
+        #expect(sent.isEmpty)
+        queue.dispatch("first", at: at(3800), quiet: quiet(2000)) { _, text, _ in sent.append(text) }
+        #expect(sent == [draft + ", no, make it six."])
+    }
+
+    @Test func aTailPastTheCutoffJoinsAShortRequestThatKeptGoing() {
+        let queue = VoiceRequestQueue()
+        var sent: [String] = []
+        queue.append(request("Open the notes", endMs: 600, offsetMs: 700))
+        #expect(queue.consume(LiveTranscriptDelta(text: " for the fixture launch", startMs: 1000, endMs: 1500), at: at(450)))
+        #expect(queue.dispatch("first", at: at(600), quiet: quiet(100)) { _, text, _ in sent.append(text) } != nil)
+        #expect(queue.dispatch("first", at: at(1049), quiet: quiet(650)) { _, text, _ in sent.append(text) } != nil, "its transcript may still trail")
+        queue.dispatch("first", at: at(1050), quiet: quiet(650)) { _, text, _ in sent.append(text) }
+        #expect(sent == ["Open the notes for the fixture launch"])
+    }
+
+    @Test func soundWithoutWordsDelaysAShortCommandByOneTranscriptLagAtMost() {
+        let queue = VoiceRequestQueue()
+        var sent: [String] = []
+        queue.append(request("Open Safari", endMs: 500, offsetMs: 700))
+        #expect(queue.dispatch("first", at: at(1199), quiet: .zero) { _, text, _ in sent.append(text) } != nil)
+        #expect(queue.dispatch("first", at: at(1200), quiet: .zero) { _, text, _ in sent.append(text) } == nil)
+        #expect(sent == ["Open Safari"])
+    }
+
+    @Test(arguments: [600, 5000])
+    func aShortCommandInAQuietRoomKeepsTodaysTiming(micQuietMs: Int) {
+        let queue = VoiceRequestQueue()
+        var sent: [String] = []
+        queue.append(request("Open Safari", endMs: 500, offsetMs: 700))
+        #expect(queue.dispatch("first", at: at(599), quiet: quiet(micQuietMs)) { _, text, _ in sent.append(text) } != nil)
+        #expect(queue.dispatch("first", at: at(600), quiet: quiet(micQuietMs)) { _, text, _ in sent.append(text) } == nil)
+        #expect(sent == ["Open Safari"])
+    }
+
+    @Test func aPauseLongerThanDictationAllowsIsANewRequest() {
+        let queue = VoiceRequestQueue()
+        var sent: [String] = []
+        let send: (VoiceRequest, String, String) -> Void = { _, text, _ in sent.append(text) }
+        queue.append(request(prefix, endMs: 1000, offsetMs: 1200))
+        queue.dispatch("first", at: at(1400), quiet: quiet(2000), send)
+        #expect(sent == [prefix])
+        #expect(!queue.consume(LiveTranscriptDelta(text: tail, startMs: 3500, endMs: 4200), at: at(2600)))
+        #expect(!queue.absorb("second", fragments: []))
+    }
+
+    @Test func noiseWithoutWordsCannotHoldDictationOpen() {
+        let queue = VoiceRequestQueue()
+        var sent: [String] = []
+        queue.append(request(prefix, endMs: 1000, offsetMs: 1200))
+        #expect(queue.dispatch("first", at: at(3199), quiet: .zero) { _, text, _ in sent.append(text) } != nil)
+        queue.dispatch("first", at: at(3200), quiet: .zero) { _, text, _ in sent.append(text) }
+        #expect(sent == [prefix])
+    }
+
+    @Test func stopDuringTheHoldSendsNothingAndKeepsLaterWordsOut() {
+        let queue = VoiceRequestQueue()
+        var sent: [String] = []
+        queue.append(request(prefix, endMs: 1000, offsetMs: 1200))
+        #expect(queue.dispatch("first", at: at(600), quiet: quiet(800)) { _, text, _ in sent.append(text) } != nil)
+        #expect(queue.cancel("first"))
+        #expect(!queue.consume(LiveTranscriptDelta(text: tail, startMs: 2500, endMs: 3200), at: at(1500)))
+        #expect(!queue.absorb("second", fragments: []))
+        queue.dispatch("first", at: at(1600), quiet: quiet(100)) { _, text, _ in sent.append(text) }
+        #expect(sent.isEmpty)
+    }
+
+    @Test func aLateDuplicateOfTheHeardTailIsDroppedAfterDispatch() {
+        let queue = VoiceRequestQueue()
+        var sent: [String] = []
+        let piece = LiveTranscriptDelta(text: tail, startMs: 2500, endMs: 3200)
+        queue.append(request(prefix, endMs: 1000, offsetMs: 1200))
+        #expect(queue.consume(piece, at: at(1000)))
+        queue.dispatch("first", at: at(4000), quiet: quiet(2000)) { _, text, _ in sent.append(text) }
+        #expect(sent == [prefix + tail])
+        #expect(queue.consume(piece, at: at(4100)), "already sent, so never a request of its own")
+        #expect(!queue.consume(LiveTranscriptDelta(text: "Open Mail", startMs: 6000, endMs: 6400), at: at(5000)))
+    }
+}
