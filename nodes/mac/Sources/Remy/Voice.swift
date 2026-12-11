@@ -693,10 +693,9 @@ final class Voice {
     }
 
     /// Starting the billed session at the checker's early hit instead of its
-    /// confirm, about 0.7 s sooner (KAR-396). On unless `voice.earlyLive` is
-    /// set to false on this Mac (approved by the owner, Nov 30; KAR-505); an
-    /// unconfirmed early session closes within 2 s, and at most 20 start
-    /// early in an hour. A Mac set to hear exact commands
+    /// confirm, about 0.7 s sooner (KAR-396). Off unless `voice.earlyLive` is
+    /// set on this Mac; an unconfirmed early session closes within 2 s, and
+    /// at most 20 start early in an hour. A Mac set to hear exact commands
     /// itself (voice.onMac) never starts early, even before its speech model
     /// is ready: its wake waits to see whether the request needs Live at all.
     struct EarlyLive {
@@ -706,7 +705,7 @@ final class Voice {
         private(set) var starts: [TimeInterval] = []
 
         mutating func allow(at now: TimeInterval, _ defaults: UserDefaults = .standard) -> Bool {
-            guard defaults.object(forKey: Self.key) as? Bool ?? true, !defaults.bool(forKey: StreamingMacTranscript.flag) else { return false }
+            guard defaults.bool(forKey: Self.key), !defaults.bool(forKey: StreamingMacTranscript.flag) else { return false }
             starts.removeAll { now - $0 >= 3600 }
             guard starts.count < Self.perHour else { return false }
             starts.append(now)
