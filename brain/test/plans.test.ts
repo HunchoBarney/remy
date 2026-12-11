@@ -866,3 +866,13 @@ test("a card write's key is claimed before anything is sent, so a repeat while i
   await say({ type: "calendar.get", id: "p2", from: NOW, to: NOW + 7 * DAY });
   assert.ok(!sent.find((reply) => reply.id === "p2").events.some((one: { title: string }) => one.title === "Appointment"));
 });
+
+test("two cards' generic to-dos for the same minute are two to-dos; the same card's ref is one", async () => {
+  const { sent, say } = home();
+  const bill = (ref: string) => ({ list: "remy", title: "Pay a bill", due: FRIDAY, notes: "Due Fri\nRemy ref " + ref });
+  await say({ type: "tasks.create", id: "g1", task: bill("aaaaaa"), dedupe: true, key: "s1:1:todo" });
+  await say({ type: "tasks.create", id: "g2", task: bill("bbbbbb"), dedupe: true, key: "s2:1:todo" });
+  await say({ type: "tasks.create", id: "g3", task: bill("aaaaaa"), dedupe: true, key: "s1:2:todo" });
+  assert.deepEqual(["g1", "g2", "g3"].map((id) => sent.find((reply) => reply.id === id).made.existing ?? false), [false, false, true]);
+  assert.equal(sent.find((reply) => reply.id === "g3").tasks.filter((one: { title: string }) => one.title === "Pay a bill").length, 2);
+});

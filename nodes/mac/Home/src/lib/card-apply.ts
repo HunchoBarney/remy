@@ -34,11 +34,24 @@ export function pickList(lists: TaskList[]): TaskList | undefined {
   return writable.find((l) => l.source === "mac" && l.default) ?? writable.find((l) => l.source === "mac") ?? writable.find((l) => l.source === "remy")
 }
 
-/** Open to-dos that already say the same thing for the same minute, so a second yes doesn't add a copy. */
-export function sameTask(tasks: Task[], title: string, due?: number): Task | undefined {
+/**
+ * Open to-dos that already say the same thing for the same minute, so a second yes doesn't add a copy. With a card's
+ * ref, only one carrying that ref counts, so two cards' generic "Pay a bill" for the same minute stay two to-dos.
+ */
+export function sameTask(tasks: Task[], title: string, due?: number, ref?: string): Task | undefined {
   const t = title.trim().toLowerCase()
-  return tasks.find((task) => !task.done && task.title.trim().toLowerCase() === t && (due === undefined ? task.due === undefined : task.due !== undefined && Math.abs(task.due - due) < 60_000))
+  return tasks.find((task) => !task.done && task.title.trim().toLowerCase() === t && (due === undefined ? task.due === undefined : task.due !== undefined && Math.abs(task.due - due) < 60_000)
+    && (!ref || Boolean(task.notes?.includes(ref))))
 }
+
+/** A short opaque mark for one item of one card, written in its notes so writers can tell this card's item from another's with the same generic title. */
+export function cardRef(key: string): string {
+  let hash = 0x811c9dc5
+  for (const char of key) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0
+  return "Remy ref " + hash.toString(16).padStart(8, "0").slice(0, 6)
+}
+
+const withRef = (notes: string | undefined, ref?: string) => [notes, ref].filter(Boolean).join("\n") || undefined
 
 const madeFrom = (response: Inbound | undefined): CardMade | undefined =>
   response && (response.type === "ok" || response.type === "calendar" || response.type === "tasks") ? response.made : undefined
@@ -59,6 +72,7 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
     return client.cardWrite(frame)
   }
   const unsure = "No answer yet. Check before adding it again."
+  const generic = (item: { exact?: object }) => Boolean(item.exact) && !scope.exact
   const detail = <T extends { exact?: object }>(item: T): Omit<T, "exact"> => {
     const { exact, ...rest } = item
     return scope.exact && exact ? { ...rest, ...exact } : rest
@@ -77,7 +91,9 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
       if (!calendar) { done.error = "No calendar Remy can add to."; continue }
       for (const [n, event] of (step.events ?? []).entries()) {
         if (gone(done)) break
-        const response = await write({ type: "calendar.create", event: { ...detail(event), calendar: calendar.id } }, step.id + ":" + n)
+        const sent = detail(event)
+        const notes = withRef(sent.notes, generic(event) ? cardRef(suggestion + ":" + step.id + ":" + n) : undefined)
+        const response = await write({ type: "calendar.create", event: { ...sent, ...(notes ? { notes } : {}), calendar: calendar.id } }, step.id + ":" + n)
         const made = madeFrom(response)
         if (!made) { done.error = response?.type === "error" ? response.error : response ? "Calendar didn't confirm it." : unsure; break }
         done.made.push(item(calendar.id, "event", event.title, made))
@@ -87,13 +103,14 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
     }
     const task = step.task
     if (!task) continue
-    const there = sameTask(where.tasks, detail(task).title, task.due)
+    const ref = generic(task) ? cardRef(suggestion + ":" + step.id) : undefined
+    const there = sameTask(where.tasks, detail(task).title, task.due, ref)
     if (there) { done.made.push({ part: there.id.startsWith("mac:") ? "mac" : "brain", kind: "task", id: there.id, title: task.title, existing: true, verified: true, undo: false }); continue }
     if (!list) { done.error = "No reminders list Remy can add to."; continue }
     if (gone(done)) break
     const sent = detail(task)
     const response = await write({ type: "tasks.create", task: { list: list.id, title: sent.title, ...(sent.due !== undefined ? { due: sent.due } : {}),
-      ...(sent.due_all_day ? { due_all_day: true } : {}), ...(sent.notes ? { notes: sent.notes } : {}), ...(sent.due !== undefined && !sent.due_all_day ? { alert: true } : {}) } }, step.id)
+      ...(sent.due_all_day ? { due_all_day: true } : {}), ...(withRef(sent.notes, ref) ? { notes: withRef(sent.notes, ref) } : {}), ...(sent.due !== undefined && !sent.due_all_day ? { alert: true } : {}) } }, step.id)
     const made = madeFrom(response)
     if (!made) { done.error = response?.type === "error" ? response.error : response ? "Reminders didn't confirm it." : unsure; continue }
     done.made.push(item(list.id, "task", task.title, made))

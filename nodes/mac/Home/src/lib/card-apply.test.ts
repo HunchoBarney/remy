@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { CalendarSource, Inbound, TaskList, TypedCard } from "@/bridge/types"
-import { afterUndo, applyCard, destinations, pickCalendar, pickList, undoCard, UNDO_MS } from "./card-apply"
+import { afterUndo, applyCard, cardRef, destinations, pickCalendar, pickList, sameTask, undoCard, UNDO_MS } from "./card-apply"
 
 const cal = (id: string, source: string, extra: Partial<CalendarSource> = {}): CalendarSource => ({ id, name: id, source, color: "#000", writable: true, shown: true, ...extra })
 const list = (id: string, source: string, extra: Partial<TaskList> = {}): TaskList => ({ id, name: id, source, writable: true, ...extra })
@@ -150,13 +150,22 @@ describe("what a yes writes into a calendar or list that may be shared", () => {
     const plain = fake(ok)
     await applyCard(plain as never, "s1", shared, new Set(["visit", "bill"]), where, 1000)
     expect(plain.sent.map((m) => m.event ?? m.task)).toEqual([
-      { title: "Appointment", start: 1, end: 2, notes: "Added by Remy.", calendar: "mac:home" },
-      { list: "mac:reminders", title: "Pay Xfinity bill", due: 5, notes: "Due Thu", alert: true },
+      { title: "Appointment", start: 1, end: 2, notes: expect.stringMatching(/^Added by Remy\.\nRemy ref [0-9a-f]{6}$/), calendar: "mac:home" },
+      { list: "mac:reminders", title: "Pay Xfinity bill", due: 5, notes: expect.stringMatching(/^Due Thu\nRemy ref [0-9a-f]{6}$/), alert: true },
     ])
     const exact = fake(ok)
     await applyCard(exact as never, "s1", shared, new Set(["visit", "bill"]), where, 1000, { exact: true })
     expect(exact.sent.map((m) => (m.event ?? m.task).title)).toEqual(["Appointment with Dr. Rivera Dental", "Pay Xfinity bill, $48.00"])
     expect(exact.sent[0].event.place).toBe("12 Main St")
     expect(exact.sent[1].task.notes).toContain("mail.google.com")
+    expect(exact.sent[1].task.notes).not.toContain("Remy ref")
+  })
+
+  it("keeps two cards' generic to-dos for the same minute apart, while the same card's repeat still counts as there", () => {
+    const one = cardRef("s1:bill"), other = cardRef("s2:bill")
+    expect(one).not.toBe(other)
+    const tasks = [{ id: "mac:t1", list: "mac:reminders", title: "Pay a bill", due: 5, notes: "Due Thu\n" + one }]
+    expect(sameTask(tasks, "Pay a bill", 5, other)).toBeUndefined()
+    expect(sameTask(tasks, "Pay a bill", 5, one)?.id).toBe("mac:t1")
   })
 })

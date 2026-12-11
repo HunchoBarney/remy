@@ -415,6 +415,9 @@ function edited(event: CalEvent, before: CalEvent | undefined, place: string, no
 }
 
 /** The event the window or the voice tool sent, checked; a refusal says what's missing. */
+/** The mark Home writes in a card item's notes, so a dedupe tells one card's generic "Flight" or "Pay a bill" from another's. */
+export const cardRef = (notes: unknown) => typeof notes === "string" ? /Remy ref [0-9a-f]{6}/.exec(notes)?.[0] : undefined;
+
 /** An event a card adds, as the calendar keeps it, for its Undo's unchanged check. */
 export function madeEvent(event: unknown): CardMadeItem {
   const made = checked(event);
@@ -659,7 +662,9 @@ export class Calendar {
     const said = `Added "${made.title}" to your calendar for ${when(made.start, timeZone, made.all_day, this.now())}`;
     const already = (app: string) => activity({ app, undoable: false, verified: true, existing: true,
       text: `"${made.title}" is already on your calendar for ${when(made.start, timeZone, made.all_day, this.now())}` });
-    const same = (found: { title?: string; start: number }) => found.start === made.start && found.title?.trim().toLowerCase() === made.title.toLowerCase();
+    const ref = cardRef(made.notes);
+    const same = (found: { title?: string; start: number; notes?: string }) => found.start === made.start && found.title?.trim().toLowerCase() === made.title.toLowerCase()
+      && (!ref || Boolean(found.notes?.includes(ref)));
     if (made.calendar === REMY) {
       if (byRemy && this.own(made.start, made.start + 1).some(same)) return already(REMY);
       const id = "remy:" + crypto.randomUUID();

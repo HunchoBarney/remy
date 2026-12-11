@@ -1,4 +1,4 @@
-import { activity, type ActivityItem, instant, list, localDay, native, optional, PlanCache, proof, Refusal, REMY, startOfDay, text, Undos, when } from "./calendar.ts";
+import { activity, type ActivityItem, cardRef, instant, list, localDay, native, optional, PlanCache, proof, Refusal, REMY, startOfDay, text, Undos, when } from "./calendar.ts";
 import type { Execute } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 
@@ -304,8 +304,9 @@ export class Tasks {
     const made = checked(task);
     const said = `Added "${made.title}" to your tasks${made.due === undefined || made.due === null ? "" : ` for ${when(made.due, timeZone, made.due_all_day, this.now())}`}`;
     if (made.list === REMY) {
-      const there = dedupe && this.sql.exec("SELECT id, due FROM remy_tasks WHERE done_at IS NULL AND lower(trim(title)) = lower(trim(?))", made.title).toArray()
-        .some((row) => (row.due === null ? null : Number(row.due)) === (made.due ?? null));
+      const ref = cardRef(made.notes);
+      const there = dedupe && this.sql.exec("SELECT id, due, notes FROM remy_tasks WHERE done_at IS NULL AND lower(trim(title)) = lower(trim(?))", made.title).toArray()
+        .some((row) => (row.due === null ? null : Number(row.due)) === (made.due ?? null) && (!ref || String(row.notes ?? "").includes(ref)));
       if (there) return activity({ app: REMY, text: `"${made.title}" is already in your tasks`, undoable: false, verified: true, existing: true });
       const id = "remy:" + crypto.randomUUID();
       this.sql.exec("INSERT INTO remy_tasks (id, title, due, due_all_day, notes, priority, done_at, at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)",

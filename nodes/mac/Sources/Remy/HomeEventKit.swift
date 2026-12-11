@@ -103,8 +103,10 @@ final class HomeEventKit {
             let from = Date(timeIntervalSince1970: start / 1000), to = Date(timeIntervalSince1970: end / 1000)
             let window = store.predicateForEvents(withStart: from.addingTimeInterval(-1), end: to.addingTimeInterval(1), calendars: nil)
             let allDay = fields["all_day"] as? Bool == true
+            let ref = Self.cardRef(fields["notes"] as? String)
             if let same = store.events(matching: window).first(where: {
                 ($0.title ?? "").trimmingCharacters(in: .whitespaces).lowercased() == title
+                    && (ref == nil || ($0.notes ?? "").contains(ref!))
                     && (allDay ? $0.isAllDay && Calendar.current.isDate($0.startDate, inSameDayAs: from)
                         : $0.startDate == from && $0.endDate == to)
             }) {
@@ -220,6 +222,13 @@ final class HomeEventKit {
         return "Added “\(reminder.title ?? "the task")” to \(list.title)"
     }
 
+    /// The mark Home writes in a card item's notes, so two cards' generic
+    /// "Flight" or "Pay a bill" at the same time aren't taken for one.
+    static func cardRef(_ notes: String?) -> String? {
+        guard let notes, let range = notes.range(of: #"Remy ref [0-9a-f]{6}"#, options: .regularExpression) else { return nil }
+        return String(notes[range])
+    }
+
     /// The open reminders, for a card's add to find one already there.
     func openReminders() async -> [[String: Any]] {
         guard remindersAllowed, let store = allowedStore() else { return [] }
@@ -231,8 +240,10 @@ final class HomeEventKit {
     func addTaskMade(_ fields: [String: Any], open: [[String: Any]]) throws -> Made {
         let title = ((fields["title"] as? String) ?? "").trimmingCharacters(in: .whitespaces).lowercased()
         let due = fields["due"] as? Double
+        let ref = Self.cardRef(fields["notes"] as? String)
         if let same = open.first(where: { item in
             guard ((item["title"] as? String) ?? "").trimmingCharacters(in: .whitespaces).lowercased() == title else { return false }
+            if let ref, !((item["notes"] as? String) ?? "").contains(ref) { return false }
             guard let due else { return item["due"] == nil }
             guard let at = item["due"] as? Int else { return false }
             return abs(Double(at) - due) < 60_000
