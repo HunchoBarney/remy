@@ -3,6 +3,7 @@ import { type AppAction, unknownOutcome } from "./apps.ts";
 import { type Execute, person } from "./feed.ts";
 import { clutterCategories, gmailAddresses, gmailHeaders, gmailLabels } from "./gmail-metadata.ts";
 import { listed } from "./runs.ts";
+import type { Sql } from "./memory.ts";
 
 /**
  * Gmail inbox cleanup. A metadata-only read of a first page, or a full-inbox scan through Gmail's own search (IDs,
@@ -44,6 +45,8 @@ export interface Scan {
   sentIncomplete?: boolean;
   /** Gmail couldn't finish listing what stays (starred, important, read, from people), so nothing may be offered. */
   keepIncomplete?: boolean;
+  /** Remy hasn't finished learning who he writes to from his newest 2,000 sent emails, so nothing may be offered yet. */
+  peopleIncomplete?: boolean;
   /** Senders were named from a sample, so the buckets hold the biggest senders, not every one. */
   sampled?: boolean;
   /** Primary mail over a year old and not from people that wasn't checked for automated senders. */
@@ -106,6 +109,52 @@ const SENT = {
 };
 /** How much sent mail a cleanup reads to learn his people. */
 const SENT_LIMITS = { items: 2_000, ms: 60_000 };
+/** A full scan's read of who he writes to: his newest 2,000 sent emails, given longer, since it is done once per account. */
+const WRITTEN_TO_LIMITS = { items: 2_000, ms: 3 * 60_000 };
+
+/**
+ * Who he writes to, from the To lines of his newest 2,000 sent emails, or with `held` only those sent since its newest
+ * (a day's overlap). Undefined when Gmail couldn't finish. Reading 2,000 costs Gmail about 40 s of his quota, so a home
+ * keeps the result (WrittenTo) and pays it once.
+ */
+export async function readWrittenTo(run: ScanRead, held: { newest: number } | undefined, options: { signal?: AbortSignal; deadline?: AbortSignal; now?: number } = {}): Promise<{ addresses: string[]; newest: number } | undefined> {
+  const query = held ? `in:sent after:${gmailDay(held.newest - DAY)}` : "in:sent";
+  const sent = await scanAll(checkedPages(run), { ...SENT, args: { ...SENT.args, query } }, { signal: options.signal, deadline: options.deadline, limits: WRITTEN_TO_LIMITS, key: messageId });
+  options.signal?.throwIfAborted();
+  if (sent.stopped === "error" || sent.stopped === "time") return undefined;
+  const newest = Math.max(held?.newest ?? 0, ...sent.items.map((message) => Date.parse(String(message.messageTimestamp ?? "")) || 0));
+  return { addresses: [...new Set(sent.items.flatMap((message) => gmailAddresses(message.to)))], newest: newest || (options.now ?? Date.now()) };
+}
+
+/** Who he writes to, kept per Gmail account (its hash) in the home's SQLite; the addresses are only for searching his inbox and are never logged. */
+export class WrittenTo {
+  constructor(private readonly sql: Sql) {
+    sql.exec("CREATE TABLE IF NOT EXISTS written_to (account TEXT NOT NULL, address TEXT NOT NULL, PRIMARY KEY (account, address))");
+    sql.exec("CREATE TABLE IF NOT EXISTS written_to_read (account TEXT PRIMARY KEY, newest INTEGER NOT NULL, at INTEGER NOT NULL)");
+  }
+
+  /** When `account` was last read, if a full read ever finished. */
+  read(account: string): { newest: number; at: number } | undefined {
+    const row = this.sql.exec("SELECT newest, at FROM written_to_read WHERE account = ?", account).toArray()[0];
+    return row ? { newest: Number(row.newest), at: Number(row.at) } : undefined;
+  }
+
+  /**
+   * His addresses for `account`: a full read the first time, then only what he sent since, unless the last read is
+   * younger than `fresh` ms. Undefined until a full read finishes, or when the top-up can't, so nothing is offered on less.
+   */
+  async addresses(account: string, run: ScanRead, options: { signal?: AbortSignal; now?: number; fresh?: number } = {}): Promise<string[] | undefined> {
+    const now = options.now ?? Date.now();
+    const held = this.read(account);
+    if (!held || now - held.at >= (options.fresh ?? 0)) {
+      const found = await readWrittenTo(run, held, { signal: options.signal, now });
+      if (!found) return undefined;
+      for (const address of found.addresses) this.sql.exec("INSERT OR IGNORE INTO written_to (account, address) VALUES (?, ?)", account, address);
+      this.sql.exec("INSERT OR REPLACE INTO written_to_read (account, newest, at) VALUES (?, ?, ?)", account, found.newest, now);
+    }
+    return this.sql.exec("SELECT address FROM written_to WHERE account = ? ORDER BY address", account).toArray().map((row) => String(row.address));
+  }
+}
 
 /** The inbox, newest first, a page of metadata (sender, labels, date) at a time. */
 const INBOX = {
@@ -119,7 +168,7 @@ const INBOX = {
  * first page of metadata; a full scan goes through Gmail's search (fullScan). `progress` gets the run card's step.
  * An abort stops it and throws.
  */
-export async function scanInbox(run: ScanRead, options: { scope?: InboxScope; signal?: AbortSignal; progress?: (step: string) => void; now?: number; limits?: typeof SCAN_LIMITS; clock?: () => number; old?: boolean } = {}): Promise<Scan> {
+export async function scanInbox(run: ScanRead, options: { scope?: InboxScope; signal?: AbortSignal; progress?: (step: string) => void; now?: number; limits?: typeof SCAN_LIMITS; clock?: () => number; old?: boolean; people?: Promise<string[] | undefined> } = {}): Promise<Scan> {
   if (options.scope !== "preview") return fullScan(run, options);
   const now = options.now ?? Date.now();
   const started = Date.now();
@@ -182,8 +231,6 @@ const EDGES = [30, 90, 365, 730, 1460];
 const OLD_WINDOW = 3;
 /** Gmail calls in flight at once. */
 const CONCURRENT = 8;
-/** How many of his newest sent emails tell who he writes to. */
-const SENT_PEOPLE = 200;
 /** Clutter metadata read per window to find the biggest senders, and how many of those are counted exactly. */
 const SAMPLE = 25;
 const TOP_SENDERS = 12;
@@ -236,7 +283,7 @@ const anyOf = (terms: string[]) => `{${terms.join(" ")}}`;
 const ids = (chains: Scanned<Record<string, any>>[]) => chains.flatMap((chain) => chain.items.map(messageId).filter((id): id is string => Boolean(id)));
 const stoppedOf = (chains: Scanned<unknown>[]) => (["error", "time", "limit"] as const).find((reason) => chains.some((chain) => chain.stopped === reason));
 
-async function fullScan(run: ScanRead, options: { signal?: AbortSignal; progress?: (step: string) => void; now?: number; limits?: typeof SCAN_LIMITS; clock?: () => number; old?: boolean }): Promise<Scan> {
+async function fullScan(run: ScanRead, options: { signal?: AbortSignal; progress?: (step: string) => void; now?: number; limits?: typeof SCAN_LIMITS; clock?: () => number; old?: boolean; people?: Promise<string[] | undefined> }): Promise<Scan> {
   const now = options.now ?? Date.now();
   const started = Date.now();
   const limits = options.limits ?? FULL_LIMITS;
@@ -276,16 +323,15 @@ async function fullScan(run: ScanRead, options: { signal?: AbortSignal; progress
     each("in:inbox category:primary"),
     each("in:sent"),
   ] as const;
-  const sentPeople = sample("in:sent", SENT_PEOPLE);
-  const knownLists = sentPeople.then((found) => {
-    const addresses = [...new Set(found.items.flatMap((message) => gmailAddresses(message.to)))];
-    return Promise.all(Array.from({ length: Math.ceil(addresses.length / FROM_CHUNK) }, (_, i) =>
-      list(`in:inbox ${anyOf(addresses.slice(i * FROM_CHUNK, (i + 1) * FROM_CHUNK).map((address) => `from:${address}`))}`)));
-  });
+  const timedOut = new Promise<"pending">((resolve) => deadline.addEventListener("abort", () => resolve("pending"), { once: true }));
+  const writing = Promise.race([options.people ?? readWrittenTo(gmail, undefined, { signal: options.signal, deadline }).then((found) => found?.addresses), timedOut]);
+  const knownLists = writing.then((addresses): Promise<Scanned<Record<string, any>>[]> | undefined => !Array.isArray(addresses) ? undefined : Promise.all(Array.from({ length: Math.ceil(addresses.length / FROM_CHUNK) }, (_, i) =>
+    list(`in:inbox ${anyOf(addresses.slice(i * FROM_CHUNK, (i + 1) * FROM_CHUNK).map((address) => `from:${address}`))}`))));
   const sampled = firstLook.then(() => Promise.all(spans.map((span) => sample(`in:inbox ${anyOf(CLUTTER.map((kind) => `category:${kind}`))} ${span}`, SAMPLE))));
-  const [, categories, reads, marked, personal, oldPrimary, threads, sent, knownChains, samples] = await Promise.all([
-    label, categoryChains, ...lists, sentPeople, knownLists, sampled, firstLook,
+  const [, categories, reads, marked, personal, oldPrimary, threads, addresses, knownFound, samples] = await Promise.all([
+    label, categoryChains, ...lists, writing, knownLists, sampled, firstLook,
   ]);
+  const knownChains = knownFound ?? [];
   options.signal?.throwIfAborted();
   const listMs = Date.now() - started;
   const classifying = Date.now();
@@ -310,11 +356,12 @@ async function fullScan(run: ScanRead, options: { signal?: AbortSignal; progress
   const listedChains = categories.flat();
   const stopped = stoppedOf(listedChains);
   const scan: Scan = { ...(inbox ? { inbox } : {}), scanned: new Set([...where.keys(), ...markedIds, ...ids(oldPrimary)]).size, ...(stopped ? { stopped } : {}),
-    ...([...threads, sent].some((chain) => chain.stopped === "error" || chain.stopped === "time")
+    ...(addresses === undefined || threads.some((chain) => chain.stopped === "error" || chain.stopped === "time")
       || [...listedChains, ...threads].some((chain) => chain.items.some((message) => !message.threadId)) ? { sentIncomplete: true } : {}),
     ...(stoppedOf([...marked, ...personal, ...knownChains, ...reads, ...oldPrimary]) ? { keepIncomplete: true } : {}),
+    ...(addresses === "pending" ? { peopleIncomplete: true } : {}),
     sampled: true, kinds: empty(), people: 0, marked: markedIds.size, ms: 0,
-    inboxPages: listedChains.reduce((sum, chain) => sum + chain.pages, 0), inboxMs: listMs, sentMs: Math.max(sent.ms, ...threads.map((chain) => chain.ms)), classifyMs: 0 };
+    inboxPages: listedChains.reduce((sum, chain) => sum + chain.pages, 0), inboxMs: listMs, sentMs: Math.max(...threads.map((chain) => chain.ms)), classifyMs: 0 };
   const perWindow = spans.map(() => 0);
   for (const [id, at] of where) {
     if (markedIds.has(id) || primaryIds.has(id)) continue;
@@ -373,7 +420,7 @@ async function fullScan(run: ScanRead, options: { signal?: AbortSignal; progress
   if (old.size && !options.old) scan.oldUnchecked = old.size;
   if (old.size && options.old) {
     options.progress?.(`Checking ${counted(old.size, "older Primary email")} for automated senders`);
-    const known = new Set(sent.items.flatMap((message) => gmailAddresses(message.to)));
+    const known = new Set(Array.isArray(addresses) ? addresses : []);
     const metadata = await scanAll(gmail, search(`in:inbox category:primary before:${gmailDay(now - (365 - 1) * DAY)}`, { ...METADATA, max_results: PAGE }), read);
     options.signal?.throwIfAborted();
     const checked: Scan = { ...scan, kinds: empty(), people: 0, marked: 0 };

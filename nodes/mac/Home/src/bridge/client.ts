@@ -459,7 +459,8 @@ export class RemyClient {
   }
 
   /** One of `run`'s changes was undone from Activity: the run card keeps an Undo only for the changes still left. */
-  private undidChange(run: string, activity: string) {
+  private undidChange(server: string, activity: string) {
+    const run = this.state.runs.find((row) => row.changes?.some((change) => change.activity === activity))?.id ?? server
     const prior = this.reviewReceipts.get(run)
     const left = (this.state.runs.find((row) => row.id === run)?.changes ?? [])
       .flatMap((change) => change.activity && change.activity !== activity && (!prior?.remaining || prior.remaining.has(change.activity)) ? [change.activity] : [])

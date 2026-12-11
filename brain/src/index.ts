@@ -58,12 +58,12 @@ import { checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCh
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
-import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
+import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, isHandoff, listed, midStep, runLabel, runLimit, type Tier } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
-import { archiveReply, archiveResult, clutterEstimate, recheck, type InboxScope, isCleanup, KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
+import { archiveReply, archiveResult, clutterEstimate, recheck, WrittenTo, type InboxScope, isCleanup, KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
 import type { Cleanup, UndoOffer } from "./tools/inbox.ts";
 import { adjustsScreen, ASK_MS, asksScreen, cleanSignal, credentialSeconds, DAILY_MINUTES, type Day, dayRefusal, iceServers, JOIN_MS, type Pairings, revokeTurn, type ScreenOps,
   REVOKE_RETRY_MS, screenEnds, screensMode, screensTool, type Session, SESSION_MS, SIGNALS_PER_SESSION, thisDay, VIEWERS_PER_SOURCE } from "./screens.ts";
@@ -1079,7 +1079,9 @@ export class Home extends DurableObject<Env> {
   private errandsLooking = new Map<string, Promise<Errand>>();
   /** The last read of the Gmail inbox, until a bulk change or an undo makes it stale. */
   private inboxScan?: { at: number; scope: InboxScope; old: boolean; scan: Scan };
-  /** Clutter estimates in flight, one per Gmail account and day; a low one is kept per account (`cleanupChecked:<account>`) so a check doesn't ask again that day. */
+  private readonly writtenTo = new WrittenTo(this.ctx.storage.sql);
+  private readonly writtenToReads = new Map<string, Promise<string[] | undefined>>();
+  /** Clutter estimates in flight, one per Gmail account; when its next one is due is kept per account (`cleanupDue:<account>`). */
   private readonly cleanupEstimates = new Map<string, Promise<{ total: number; month: number } | undefined>>();
   /** The paid-service calls this home holds from the Directory for today (`metered`). */
   private allowances = new Map<Service, { day: string; left: number }>();
@@ -1970,19 +1972,19 @@ export class Home extends DurableObject<Env> {
     if (sources.length) found.push(...await this.checkMail(home, now, timeZone, sources, { legacyPartial: feed?.partial.some((app) => app === "gmail" || app === "outlook") }));
     if (gmail.length === 1 && reads && settings.kinds.offer && !settings.muted.some((muted) => muted.id === CLEANUP_RULE.id)) {
       const held = this.suggestions.get(cleanupId(now));
-      const slot = `cleanupChecked:${gmail[0].key}`;
-      const day = String(Math.floor(now / 86_400_000));
+      const slot = `cleanupDue:${gmail[0].key}`;
+      void this.writtenToFor(gmail[0].key, gmail[0].run, 6 * 60 * 60 * 1000);
       if (held) found.push({ app: "gmail", suggestion: held });
-      else if (await this.ctx.storage.get<string>(slot) !== day) {
-        const checked = `${gmail[0].key}:${day}`;
-        let estimate = this.cleanupEstimates.get(checked);
+      else if ((await this.ctx.storage.get<number>(slot) ?? 0) <= now) {
+        let estimate = this.cleanupEstimates.get(gmail[0].key);
         if (!estimate) {
-          estimate = clutterEstimate(gmail[0].run, now).finally(() => this.cleanupEstimates.delete(checked));
-          this.cleanupEstimates.set(checked, estimate);
+          estimate = clutterEstimate(gmail[0].run, now).finally(() => this.cleanupEstimates.delete(gmail[0].key));
+          this.cleanupEstimates.set(gmail[0].key, estimate);
         }
-        const offer = cleanupOffer(await estimate, now, timeZone);
+        const result = await estimate;
+        const offer = cleanupOffer(result, now, timeZone);
         if (offer) found.push(offer);
-        else await this.ctx.storage.put(slot, day);
+        else await this.ctx.storage.put(slot, nextEstimate(result, now));
       }
     }
     const mail = this.feed.mailScanState(sources);
@@ -3733,17 +3735,36 @@ export class Home extends DurableObject<Env> {
     if (!apps || !account) return undefined;
     if (this.inboxScan?.scan.gmailAccount === account && this.inboxScan.scope === scope && this.inboxScan.old === old && Date.now() - this.inboxScan.at < SCAN_FRESH_MS) return this.inboxScan.scan;
     const setupMs = Date.now() - started;
-    const scan = await scanInbox((tool, args, pageSignal) => apps.execute(tool, args, pageSignal, account), { signal, progress, scope, old });
+    const read: ScanRead = (tool, args, pageSignal) => apps.execute(tool, args, pageSignal, account);
+    const scan = await scanInbox(read, { signal, progress, scope, old, ...(scope === "full" ? { people: this.writtenToFor(await sha256(account), read, 0) } : {}) });
     scan.gmailAccount = account;
     console.log(JSON.stringify({
       event: "inbox_scanned", scope, scanned: scan.scanned, ms: scan.ms, setup_ms: setupMs, inbox_pages: scan.inboxPages, inbox_ms: scan.inboxMs,
       sent_ms: scan.sentMs, classify_ms: scan.classifyMs, ...(scan.stopped ? { stopped: scan.stopped } : {}),
       ...(scan.phases ? { list_ms: scan.phases.listMs, senders_ms: scan.phases.sendersMs, old_ms: scan.phases.oldMs, gmail_calls: scan.phases.calls } : {}),
       ...(scan.keepIncomplete ? { keep_incomplete: true } : {}),
+      ...(scan.peopleIncomplete ? { people_incomplete: true } : {}),
       ...Object.fromEntries(KINDS.map((kind) => [kind, scan.kinds[kind].ids.length])),
     }));
-    if (!scan.sentIncomplete && !scan.keepIncomplete && (!scan.stopped || scan.stopped === "preview")) this.inboxScan = { at: Date.now(), scope, old, scan };
+    if (!scan.sentIncomplete && !scan.keepIncomplete && !scan.peopleIncomplete && (!scan.stopped || scan.stopped === "preview")) this.inboxScan = { at: Date.now(), scope, old, scan };
     return scan;
+  }
+
+  /**
+   * Who he writes to for the Gmail account hashed as `account` (cleanup.ts WrittenTo): one read at a time per account,
+   * kept running after a scan stops waiting so the next one has it; `fresh` skips the top-up when it was read that recently.
+   */
+  private writtenToFor(account: string, run: ScanRead, fresh: number): Promise<string[] | undefined> {
+    let pending = this.writtenToReads.get(account);
+    if (!pending) {
+      pending = this.writtenTo.addresses(account, run, { fresh }).catch((error) => {
+        console.warn(JSON.stringify({ event: "written_to_failed", error: error instanceof Error ? error.name : "error" }));
+        return undefined;
+      }).finally(() => this.writtenToReads.delete(account));
+      this.writtenToReads.set(account, pending);
+      this.ctx.waitUntil(pending);
+    }
+    return pending;
   }
 
   /** One yes to a bulk change (src/bulk.ts): it runs in batches, the home keeps its undo, and its receipt goes to the run, whose Undo takes it back. */

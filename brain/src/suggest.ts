@@ -110,6 +110,9 @@ const about = (n: number) => {
   return Math.round(n / step) * step;
 };
 
+/** When an account's next clutter estimate is due after this one: a low estimate waits for the next UTC day, a failed one an hour. */
+export const nextEstimate = (estimate: { total: number } | undefined, now: number) => estimate ? (Math.floor(now / DAY) + 1) * DAY : now + 60 * 60 * 1000;
+
 /** This week's cleanup offer, so a check reuses it instead of asking Gmail again. */
 export const cleanupId = (now: number) => `${CLEANUP_RULE.id}:${Math.floor(now / (7 * DAY))}`;
 

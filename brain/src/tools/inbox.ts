@@ -1,7 +1,7 @@
 import { tool, type Tool } from "@openai/agents";
 import type { Turn } from "../agent.ts";
 import { type AppAction, ComposioError } from "../apps.ts";
-import { askBulk } from "../bulk.ts";
+import { askBulk, fmt } from "../bulk.ts";
 import { cleanupPlan, DEFAULT_KINDS, type InboxScope, type Kind, KINDS, type Scan, type unsubscribeTargets, unsubscribePlan } from "../cleanup.ts";
 import { untrusted } from "../untrusted.ts";
 
@@ -79,6 +79,10 @@ export function inboxTool(cleanup: Cleanup, turn: Turn): Tool {
       if (!scan) return "Gmail isn't connected. Connect it with the apps tool first.";
       if (scan.sentIncomplete) {
         return turn.finalText = "Gmail couldn't finish checking your sent mail for people and conversations to leave alone. No emails were changed.";
+      }
+      if (scan.peopleIncomplete) {
+        const found = DEFAULT_KINDS.reduce((sum, kind) => sum + scan.kinds[kind].ids.length, 0);
+        return turn.finalText = `${found ? `I found ${fmt(found)} promotions, social, updates and forum emails to clear. ` : ""}I'm still checking who you've written to, so I won't archive anything until that's done. Ask me again in a minute.`;
       }
       if (scan.keepIncomplete) {
         return turn.finalText = "Gmail couldn't finish listing what to leave alone (starred, important and people's mail). No emails were changed. Try again in a minute.";

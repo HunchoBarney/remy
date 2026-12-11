@@ -136,7 +136,7 @@ test("the plan groups clutter by Gmail's category and sender and leaves people, 
   const ids = plan.bulk!.ids;
   for (const kept of ["p4", "p5", "p6", "h1", "h2", "u1", "o1", "o2"]) assert.equal(ids.includes(kept), false, kept);
   assert.deepEqual(plan.bulk!.undo![1].ids, ["p1", "p2", "s1", "f1"]);
-  assert.ok(fake.executed.every((call) => call.tool === "GMAIL_GET_LABEL" || call.args.ids_only || call.args.max_results <= 200), "only a sample reads metadata");
+  assert.ok(fake.executed.every((call) => call.tool === "GMAIL_GET_LABEL" || call.args.ids_only || call.args.query === "in:sent" || call.args.max_results <= 200), "only sent mail and a sample read metadata");
   const old = await scanInbox(fake.run, { now: NOW, old: true });
   assert.deepEqual(old.kinds.old.ids, ["o1"]);
   assert.deepEqual(cleanupPlan(old, ["promotions", "old"]).bulk!.ids, ["p1", "p2", "p3", "o1"]);
@@ -366,9 +366,10 @@ test("the plan for a realistic 15,000-email inbox offers what reading every mess
   assert.deepEqual([...plan.bulk!.ids].sort(), everyMessage.sort());
   const unread = new Set(messages.filter((message) => message.labelIds.includes("UNREAD")).map((message) => message.messageId));
   assert.deepEqual([...plan.bulk!.undo![1].ids!].sort(), everyMessage.filter((id) => unread.has(id)).sort());
-  const metadata = fake.executed.filter((call) => call.tool === "GMAIL_FETCH_EMAILS" && !call.args.ids_only);
+  const metadata = fake.executed.filter((call) => call.tool === "GMAIL_FETCH_EMAILS" && !call.args.ids_only && call.args.query !== "in:sent");
   assert.ok(fake.executed.length <= 130, `${fake.executed.length} Gmail calls`);
   assert.ok(metadata.reduce((sum, call) => sum + call.args.max_results, 0) <= 400, "metadata only for sent mail and a sender sample");
+  assert.ok(fake.executed.filter((call) => call.args.query === "in:sent").length <= 4, "his newest 2,000 sent emails at most");
   assert.ok(!fake.executed.some((call) => call.tool === "GMAIL_BATCH_MODIFY_MESSAGES"));
 });
 
@@ -1395,4 +1396,46 @@ test("a typed yes with a count that isn't the plan's is a change, not approval",
   } finally {
     console.log = log;
   }
+});
+
+test("a contact he last wrote to more than 200 sent emails ago, but within his newest 2,000, starting a new thread in Promotions stays put", async () => {
+  const sent = Array.from({ length: 1_200 }, (_, i) => ({ to: i === 900 ? "Dana Accountant <dana@firm-cpa.com>" : `Vendor ${i} <v${i}@vendor${i}.com>`, messageTimestamp: new Date(NOW - (i + 1) * 60 * 60 * 1000).toISOString() }));
+  const inbox = [...SMALL, mail("dana-new", "Dana Accountant <dana@firm-cpa.com>", ["CATEGORY_PROMOTIONS", "UNREAD"], 40)];
+  const plan = cleanupPlan(await scanInbox(gmail(inbox, { sent }).run, { now: NOW }));
+  assert.deepEqual(plan.bulk?.ids, ["p1", "p2", "p3", "s1", "u2", "f1"]);
+  assert.equal(plan.bulk?.ids.includes("dana-new"), false);
+});
+
+test("who he writes to is read once per account; a later scan reads only what he sent since, and nothing is offered until the first read finishes", async () => {
+  const { WrittenTo } = await import("../src/cleanup.ts");
+  const store = new WrittenTo(memorySql());
+  const first = gmail([], { sent: [{ to: "Dana <dana@firm-cpa.com>", messageTimestamp: new Date(NOW - 5 * DAY).toISOString() }] });
+  assert.deepEqual(await store.addresses("acct", first.run, { now: NOW }), ["dana@firm-cpa.com"]);
+  assert.deepEqual(first.executed.map((call) => call.args.query), ["in:sent"]);
+  const later = gmail([], { sent: [
+    { to: "Dana <dana@firm-cpa.com>", messageTimestamp: new Date(NOW - 5 * DAY).toISOString() },
+    { to: "Lee <lee@newco.com>", messageTimestamp: new Date(NOW + DAY).toISOString() },
+  ] });
+  assert.deepEqual(await store.addresses("acct", later.run, { now: NOW + 2 * DAY }), ["dana@firm-cpa.com", "lee@newco.com"]);
+  assert.deepEqual(later.executed.map((call) => call.args.query), [`in:sent after:${new Date(NOW - 6 * DAY).toISOString().slice(0, 10).replaceAll("-", "/")}`]);
+  assert.deepEqual(await store.addresses("acct", later.run, { now: NOW + 2 * DAY, fresh: 60_000 }), ["dana@firm-cpa.com", "lee@newco.com"]);
+  assert.equal(later.executed.length, 1);
+  const broken = gmail([], { fail: () => new ComposioError(500, "/execute", "fixture") });
+  assert.equal(await new WrittenTo(memorySql()).addresses("other", broken.run, { now: NOW }), undefined);
+
+  const fake = gmail(SMALL, { sent: SENT });
+  const turn = new Turn(node, "cleanup");
+  const tool = inboxTool({ scan: (progress, signal, scope) => scanInbox(fake.run, { progress, signal, scope, now: NOW, limits: { items: SCAN_LIMITS.items, ms: 300 }, people: new Promise(() => {}) }), undo: async () => "" }, turn) as any;
+  await tool.invoke({}, JSON.stringify({ action: "plan" }));
+  assert.equal(turn.finalText, "I found 6 promotions, social, updates and forum emails to clear. I'm still checking who you've written to, so I won't archive anything until that's done. Ask me again in a minute.");
+  assert.equal(turn.consentAction, undefined);
+});
+
+test("the recheck keeps old Primary mail only when he asked for it", async () => {
+  const { recheck } = await import("../src/cleanup.ts");
+  const fake = gmail(SMALL, { sent: SENT });
+  const asked = await recheck(fake.run, archive(["p1", "o1"], ["p1"], "acct", [], ["o1"]), { now: NOW });
+  assert.deepEqual([asked?.bulk.ids, asked?.changed], [["p1", "o1"], 0]);
+  const not = await recheck(fake.run, archive(["p1", "o1"], ["p1"], "acct"), { now: NOW });
+  assert.deepEqual([not?.bulk.ids, not?.changed], [["p1"], 1]);
 });
