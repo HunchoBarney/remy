@@ -144,4 +144,40 @@ struct SpokenConfirmationTests {
         #expect(mac.frames.compactMap { $0["type"] as? String } == ["request.reserve"])
         #expect(mac.errors == ["answer"])
     }
+
+    @Test(arguments: ["expiry", "reconnect", "downgrade", "remote"])
+    func onlyTheOriginalLiveSocketAndQuestionCanUseACapture(change: String) {
+        let mac = Mac()
+        mac.ask("ada", remote: change == "remote", lifetime: change == "expiry" ? 2 : 300)
+        mac.now = 11.5
+        let original = mac.link.captureConfirmation(began: 11)
+        #expect((original == nil) == (change == "remote"))
+        if change == "reconnect" || change == "downgrade" {
+            mac.link.disconnect(message: "lost", reconnecting: true)
+            mac.open(change == "reconnect" ? ["voice.confirmation.v1"] : [])
+            mac.ask("ada")
+        }
+        mac.now = 14
+        mac.link.recordRequest("old")
+        mac.link.submitVoice("old", text: "yes", quiet: true, confirmation: original)
+        #expect(mac.frames.isEmpty)
+        #expect(mac.errors == ["old"])
+    }
+
+    @Test func aPipelinedApprovalStaysVoiceAndReconcilesWithoutReplay() throws {
+        let features = ["voice.confirmation.v1", BrainLink.receiptsCapability, BrainLink.pipelineCapability]
+        let mac = Mac(features)
+        mac.ask("plan")
+        mac.now = 12
+        mac.say("Go ahead and archive those", began: 11)
+        let frame = try #require(mac.frames.first)
+        let id = try #require(frame["id"] as? String)
+        #expect(frame["voice_confirmation"] as? String == "plan")
+        #expect(frame["reserve"] as? Bool == true)
+        #expect(frame["via"] as? String == "voice")
+        mac.link.disconnect(message: "lost", reconnecting: true)
+        mac.open(features)
+        #expect(mac.frames.compactMap { $0["type"] as? String } == ["request", "request.status"])
+        #expect(mac.frames.last?["request"] as? String == id)
+    }
 }

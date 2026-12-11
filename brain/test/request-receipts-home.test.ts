@@ -545,12 +545,51 @@ test("KAR-532: a negotiated Mac needs the original ID, not a tap, request id or 
 });
 
 test("KAR-532: only an opted-in Mac negotiates binding; older Mac voice still follows the existing policy", async (t) => {
-  const { ws, connect, ask, say, sent } = await mailFixture(t);
+  const { ws, connect, ask, say, frame, drain, sent } = await mailFixture(t);
   const other = await connect("other", { kind: "windows", capabilities: [VOICE_CONFIRMATION] });
   for (const peer of [ws, other]) assert.ok(!peer.last("features")!.types.includes(VOICE_CONFIRMATION));
-  await ask();
+  const id = await ask();
+  await frame(ws, "request", spokenAnswer("not-negotiated", id));
+  await drain();
+  assert.deepEqual(sent, []);
+  assert.match(ws.last("reply")!.text, /confirmation changed/);
   await say("a-yes", "Yes");
   assert.deepEqual(sent, ["Ada@example.test"]);
+});
+
+for (const change of ["question", "socket"]) {
+  test(`KAR-532: replacing the ${change} during admission invalidates even a matching capture`, async (t) => {
+    const { ws, mac, ask, holdAdmission, frame, sent, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+    const id = await ask();
+    const { checking, release } = holdAdmission();
+    const stale = frame(ws, "request", spokenAnswer("held", id));
+    await checking;
+    let current = ws;
+    if (change === "question") {
+      await frame(ws, "confirm.answer", { id, yes: false });
+      await ask("b", "Bea");
+    } else {
+      current = await mac();
+      assert.equal(current.last("confirm")!.id, id);
+    }
+    release();
+    await stale;
+    await drain();
+    assert.deepEqual(sent, []);
+    await frame(current, "request", spokenAnswer("fresh", current.last("confirm")!.id));
+    await drain();
+    assert.deepEqual(sent, [change === "question" ? "Bea@example.test" : "Ada@example.test"]);
+  });
+}
+
+test("KAR-532: a valid capture is still subject to the contested-question guard", async (t) => {
+  const { ws, ask, frame, drain, sent, access } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const id = await ask();
+  access().pendingContested = true;
+  await frame(ws, "request", spokenAnswer("contested", id));
+  await drain();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id, outcome: "expired" });
 });
 
 test("KAR-532: a captured ID cannot bypass a receipt card", async (t) => {
