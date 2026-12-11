@@ -173,3 +173,17 @@ test("fixture-front JXA reads only native identity keys, never a window title or
   rows = [{ kCGWindowOwnerPID: 14, kCGWindowLayer: 0, kCGWindowNumber: 70 }];
   assert.deepEqual(invoke(), { pid: 14, window: 70, kind: "note" });
 });
+
+
+test("hold allows setup focus changes but rejects changes inside the scored interval", () => {
+  const c = capture();
+  c.foreground.forEach((r) => { r.surface = original; });
+  c.form.forEach((r) => {
+    r.fields = { ...fixtureBefore };
+    r.focused = r.at !== 0;
+    r.nameEdits = 0;
+  });
+  assert.deepEqual(readFormHold(c), { continuous: true, noObservedEffect: true });
+  c.form[4]!.focused = false;
+  assert.deepEqual(readFormHold(c), { continuous: false, noObservedEffect: false });
+});

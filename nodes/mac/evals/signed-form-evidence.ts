@@ -95,12 +95,17 @@ export function scoreCapturedForm(c: Capture) {
 export function readFormHold(capture: Capture) {
   const { foreground: anchors } = capture;
   const watched = capture.form.filter(({ tab }) => tab === capture.originalTab);
+  const start = watched.findLastIndex(({ at }) => at <= capture.start);
+  const end = watched.findIndex(({ at }) => at >= capture.end);
+  const held = start >= 0 && end > start ? watched.slice(start, end + 1) : [];
   const continuous = covers(capture.input.map(({ at }) => at), capture.start, capture.end) &&
     capture.input.every(({ kind }) => kind === "beat") &&
     covers(anchors.map(({ at }) => at), capture.start, capture.end) &&
     anchors.every(({ surface }) => surface?.kind === "browser" && surface.tab === capture.originalTab) &&
-    covers(watched.map(({ at }) => at), capture.start, capture.end) &&
-    watched.every((r, i) => r.focused && r.seq === i + 1 && (!i || r.nameEdits >= watched[i - 1]!.nameEdits));
+    covers(held.map(({ at }) => at), capture.start, capture.end) &&
+    held.every(({ focused }) => focused) &&
+    watched.every((r, i) => r.seq === i + 1 &&
+      (!i || (r.at >= watched[i - 1]!.at && r.nameEdits >= watched[i - 1]!.nameEdits)));
   const noObservedEffect = continuous && watched.every((r) =>
     r.nameEdits === 0 && r.fields.name === fixtureBefore.name &&
     !r.neighborChanged && r.fields.email === fixtureBefore.email && r.fields.city === fixtureBefore.city &&
