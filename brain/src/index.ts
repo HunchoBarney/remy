@@ -2464,6 +2464,16 @@ export class Home extends DurableObject<Env> {
           break;
         }
         if (negotiated && (!validReceiptID(message.id) || typeof message.text !== "string" || !message.text.trim() || !this.receiptSocket(ws))) break;
+        const pipelined = negotiated && message.reserve === true && attachment.receiptsPipeline === true && !selected;
+        const early = pipelined ? await this.receiptAdmission(ws) : undefined;
+        if (early === null) break;
+        if (early) {
+          const known = this.requestReceipts.status(early.install, early.generation, message.id.toLowerCase(), (run) => this.receiptLive(run));
+          if (known.run || known.state === "completed") {
+            ws.send(JSON.stringify({ type: "request.receipt", request: message.id.toLowerCase(), ...known }));
+            break;
+          }
+        }
         if (!(await this.allow("request"))) {
           if (receipt) ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST }));
           ws.send(JSON.stringify({ type: "reply", id: message.id, text: TOO_FAST, state: "error", ms: 0, actions: [], history: false }));
@@ -2471,10 +2481,9 @@ export class Home extends DurableObject<Env> {
         }
         let id = message.id;
         let work: ReceiptWork | undefined;
-        const pipelined = negotiated && message.reserve === true && attachment.receiptsPipeline === true && !selected;
         let chosenPrompt: ClarificationPrompt | undefined;
         if (negotiated) {
-          const source = await this.receiptAdmission(ws);
+          const source = early ?? await this.receiptAdmission(ws);
           if (!source || !this.receiptSocket(ws)) break;
           const request = message.id.toLowerCase();
           if (clarificationScope && !sameClarificationScope(clarificationScope, this.clarificationScope(ws))) break;

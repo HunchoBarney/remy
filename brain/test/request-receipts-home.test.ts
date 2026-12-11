@@ -1311,3 +1311,25 @@ test("KAR-512: a pipelined run starts only after a Stop behind it clears its slo
   assert.equal(ws.last("call"), undefined);
   assert.deepEqual(sql.exec("SELECT dispatched, outcome FROM request_receipts WHERE id = ?", request).toArray().map((row) => ({ ...row })), [{ dispatched: 0, outcome: "stopped" }]);
 });
+
+test("KAR-512: a resent pipelined request the brain already ran gets its receipt, never the rate limit", async (t) => {
+  const { connect, frame, drain, access } = fixture(t);
+  access().answer = async () => {};
+  const first = await connect("pipelined-mac", { kind: "mac", capabilities: [PIPELINE] });
+  const request = crypto.randomUUID();
+  await frame(first, "request", { id: request, text: "send the report", via: "voice", reserve: true });
+  const run = receipt(first).run;
+  assert.equal(receipt(first).state, "accepted");
+  await drain();
+  access().allow = async (kind: string) => kind !== "request";
+  const again = await connect("pipelined-mac", { kind: "mac", capabilities: [PIPELINE] });
+  await frame(again, "request", { id: request, text: "send the report", via: "voice", reserve: true });
+  assert.equal(again.last("reply"), undefined);
+  assert.equal(receipt(again).request, request);
+  assert.equal(receipt(again).run, run);
+  assert.notEqual(receipt(again).state, "accepted");
+  const fresh = crypto.randomUUID();
+  await frame(again, "request", { id: fresh, text: "open Notes", via: "voice", reserve: true });
+  assert.equal(again.last("reply")?.id, fresh);
+  assert.equal(again.last("reply")?.state, "error");
+});
