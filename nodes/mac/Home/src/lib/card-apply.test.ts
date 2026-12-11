@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { CalendarSource, Inbound, TaskList, TypedCard } from "@/bridge/types"
-import { applyCard, pickCalendar, pickList, undoCard, UNDO_MS } from "./card-apply"
+import { afterUndo, applyCard, pickCalendar, pickList, undoCard, UNDO_MS } from "./card-apply"
 
 const cal = (id: string, source: string, extra: Partial<CalendarSource> = {}): CalendarSource => ({ id, name: id, source, color: "#000", writable: true, shown: true, ...extra })
 const list = (id: string, source: string, extra: Partial<TaskList> = {}): TaskList => ({ id, name: id, source, writable: true, ...extra })
@@ -72,18 +72,29 @@ describe("Undo", () => {
 
   it("removes exactly what the yes added, not what was already there", async () => {
     const client = fake((m) => ({ type: "undone", id: "x", undone: m.activities, failed: [] }))
-    expect(await undoCard(client as never, applied, 2000)).toEqual({ undone: 3, failed: 0 })
+    expect(await undoCard(client as never, applied, 2000)).toEqual({ undone: 3, failed: 0, removed: ["mac-e1", "mac-t1", "act-1"] })
     expect(client.sent).toEqual([{ type: "undo", activities: ["mac-e1", "mac-t1"] }, { type: "activity.undo", activities: ["act-1"] }])
   })
 
   it("does nothing after a day", async () => {
     const client = fake(() => ({ type: "ok", id: "x" }))
-    expect(await undoCard(client as never, applied, 1000 + UNDO_MS)).toEqual({ undone: 0, failed: 0 })
+    expect(await undoCard(client as never, applied, 1000 + UNDO_MS)).toEqual({ undone: 0, failed: 0, removed: [] })
     expect(client.sent).toEqual([])
   })
 
   it("counts what didn't come back as failed", async () => {
     const client = fake((m) => m.type === "activity.undo" ? { type: "undone", id: "x", undone: [], failed: m.activities } : undefined)
-    expect(await undoCard(client as never, applied, 2000)).toEqual({ undone: 0, failed: 3 })
+    expect(await undoCard(client as never, applied, 2000)).toEqual({ undone: 0, failed: 3, removed: [] })
+  })
+
+  it("keeps Undo for what a partial Undo couldn't remove, and only retries that", async () => {
+    const first = fake((m) => m.type === "undo" ? { type: "undone", id: "x", undone: ["mac-e1"], failed: ["mac-t1"] } : { type: "undone", id: "x", undone: m.activities, failed: [] })
+    const result = await undoCard(first as never, applied, 2000)
+    expect(result).toEqual({ undone: 2, failed: 1, removed: ["mac-e1", "act-1"] })
+    const next = afterUndo(applied, result.removed)
+    expect(next.steps.flatMap((s) => s.made).filter((m) => m.undo).map((m) => m.id)).toEqual(["mac-t1"])
+    const retry = fake((m) => ({ type: "undone", id: "x", undone: m.activities, failed: [] }))
+    expect(await undoCard(retry as never, next, 3000)).toEqual({ undone: 1, failed: 0, removed: ["mac-t1"] })
+    expect(retry.sent).toEqual([{ type: "undo", activities: ["mac-t1"] }])
   })
 })

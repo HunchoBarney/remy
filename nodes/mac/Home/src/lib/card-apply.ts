@@ -6,9 +6,9 @@ export const UNDO_MS = 24 * 60 * 60 * 1000
 const KEY = "remy.cards.applied"
 
 /** One item a card's yes made: which half made it and its activity id, so Undo removes exactly that. */
-export interface MadeItem { part: "mac" | "brain"; kind: "event" | "task"; id: string; title: string; existing?: boolean; verified?: boolean; undo: boolean }
+export interface MadeItem { part: "mac" | "brain"; kind: "event" | "task"; id: string; title: string; existing?: boolean; verified?: boolean; undo: boolean; removed?: boolean }
 export interface AppliedStep { step: string; label: string; made: MadeItem[]; error?: string }
-export interface Applied { suggestion: string; at: number; steps: AppliedStep[]; undone?: number }
+export interface Applied { suggestion: string; at: number; steps: AppliedStep[] }
 
 export type CardClient = Pick<RemyClient, "cardWrite">
 
@@ -77,19 +77,24 @@ function item(target: string, kind: "event" | "task", title: string, made: CardM
 }
 
 /** Takes back what a card's yes added, and nothing it found already there; within the day only. */
-export async function undoCard(client: CardClient, applied: Applied, now = Date.now()): Promise<{ undone: number; failed: number }> {
-  if (now - applied.at >= UNDO_MS) return { undone: 0, failed: 0 }
+export async function undoCard(client: CardClient, applied: Applied, now = Date.now()): Promise<{ undone: number; failed: number; removed: string[] }> {
+  if (now - applied.at >= UNDO_MS) return { undone: 0, failed: 0, removed: [] }
   const items = applied.steps.flatMap((step) => step.made).filter((one) => one.undo)
-  let undone = 0, failed = 0
+  let failed = 0
+  const removed: string[] = []
   for (const part of ["mac", "brain"] as const) {
     const activities = items.filter((m) => m.part === part).map((m) => m.id)
     if (!activities.length) continue
     const response = await client.cardWrite(part === "mac" ? { type: "undo", activities } : { type: "activity.undo", activities })
-    if (response?.type === "undone") { undone += response.undone.length; failed += response.failed.length }
+    if (response?.type === "undone") { removed.push(...response.undone); failed += response.failed.length }
     else failed += activities.length
   }
-  return { undone, failed }
+  return { undone: removed.length, failed, removed }
 }
+
+/** The card after a partial Undo: what was removed can't be undone again, and the rest keeps its Undo for a retry. */
+export const afterUndo = (applied: Applied, removed: string[]): Applied => ({ ...applied, steps: applied.steps.map((step) => ({ ...step,
+  made: step.made.map((m) => removed.includes(m.id) ? { ...m, undo: false, removed: true } : m) })) })
 
 /** Steps a person chose, counting each calendar step's events as items, for the button's "Add 4 items". */
 export const itemCount = (steps: CardStep[], chosen: Set<string>) => steps.filter((s) => chosen.has(s.id)).length

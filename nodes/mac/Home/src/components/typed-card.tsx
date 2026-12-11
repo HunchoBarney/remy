@@ -6,7 +6,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { CardType, Suggestion, TypedCard } from "@/bridge/types"
-import { applyCard, loadApplied, saveApplied, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
+import { afterUndo, applyCard, loadApplied, saveApplied, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { appName } from "./evidence"
@@ -23,11 +23,12 @@ const plural = (n: number, one: string) => n + " " + one + (n === 1 ? "" : "s")
 /** What the yes did, in one line: how many were added and checked, and anything that was already there or didn't go through. */
 export function appliedLine(applied: Applied): string {
   const made = applied.steps.flatMap((s) => s.made)
-  const added = made.filter((m) => !m.existing).length
+  const added = made.filter((m) => !m.existing && !m.removed).length
+  const removed = made.filter((m) => m.removed).length
   const there = made.filter((m) => m.existing).length
   const failed = applied.steps.filter((s) => s.error).length
   const unsure = made.filter((m) => !m.existing && m.verified === false).length
-  return [added ? "Added " + plural(added, "item") : "", there ? there + " already there" : "", unsure ? unsure + " not confirmed" : "", failed ? plural(failed, "step") + " didn't go through" : ""]
+  return [added ? "Added " + plural(added, "item") : "", removed ? removed + " removed" : "", there ? there + " already there" : "", unsure ? unsure + " not confirmed" : "", failed ? plural(failed, "step") + " didn't go through" : ""]
     .filter(Boolean).join(" · ") || "Nothing was added"
 }
 
@@ -63,7 +64,7 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
   const { label, Icon } = TYPES[card.type]
   const app = s.source?.[0]?.app ?? "gmail"
   const count = card.steps.filter((step) => chosen.has(step.id)).length
-  const canUndo = applied && !applied.undone && Date.now() - applied.at < UNDO_MS && applied.steps.some((step) => step.made.some((m) => m.undo))
+  const canUndo = applied && Date.now() - applied.at < UNDO_MS && applied.steps.some((step) => step.made.some((m) => m.undo))
   const toggle = (id: string, on: boolean) => setChosen((was) => { const next = new Set(was); if (on) next.add(id); else next.delete(id); return next })
   const add = async () => {
     if (busy || !count) return
@@ -73,14 +74,14 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
     setApplied(done)
     saveApplied(done)
     const failed = done.steps.some((step) => step.error)
-    toast[failed ? "error" : "success"](appliedLine(done), { description: card.title, ...(done.steps.some((step) => step.made.some((m) => m.undo)) ? { action: { label: "Undo", onClick: () => void undo(done) } } : {}) })
+    toast[failed ? "error" : "success"](appliedLine(done), { description: card.title, ...(done.steps.some((step) => step.made.some((m) => m.undo)) ? { action: { label: "Undo", onClick: () => void undo(loadApplied()[s.id]) } } : {}) })
   }
   const undo = async (what = applied) => {
     if (!what || busy) return
     setBusy("undoing")
-    const { undone, failed } = await undoCard(client, what)
+    const { undone, failed, removed } = await undoCard(client, what)
     setBusy(undefined)
-    const next = { ...what, undone }
+    const next = afterUndo(what, removed)
     if (failed) toast.error(plural(failed, "item") + " couldn't be removed", { description: "Remove it from Calendar or Reminders." })
     else toast("Removed " + plural(undone, "item"), { description: card.title })
     if (!failed) { setApplied(undefined); saveApplied({ suggestion: s.id, remove: true }) } else { setApplied(next); saveApplied(next) }
