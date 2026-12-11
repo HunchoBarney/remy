@@ -414,7 +414,7 @@ async function fullScan(run: ScanRead, options: { signal?: AbortSignal; progress
   if (eligible) options.progress?.(`Found ${counted(eligible, "email")} to clear${inbox ? ` in ${fmt(inbox.total)}` : ""}; naming the biggest senders`);
 
   const naming = Date.now();
-  const sites = new Map<string, { hosts: Set<string>; names: Map<string, number>; weight: number; sample: string }>();
+  const sites = new Map<string, { hosts: Set<string>; names: Map<string, number>; weight: number; letters: number; sample: string }>();
   samples.forEach((chain, window) => {
     const found = chain.items.filter((message) => offered(messageId(message) ?? "")?.window === window);
     for (const message of found) {
@@ -422,15 +422,17 @@ async function fullScan(run: ScanRead, options: { signal?: AbortSignal; progress
       const host = from?.handle?.split("@")[1]?.toLowerCase();
       if (!host) continue;
       const domain = site(from!.handle!);
-      const entry = sites.get(domain) ?? { hosts: new Set<string>(), names: new Map<string, number>(), weight: 0, sample: messageId(message)! };
+      const entry = sites.get(domain) ?? { hosts: new Set<string>(), names: new Map<string, number>(), weight: 0, letters: 0, sample: messageId(message)! };
       entry.hosts.add(host);
       const name = spokenName(from!.name, domain);
       entry.names.set(name, (entry.names.get(name) ?? 0) + 1);
       entry.weight += perWindow[window] / found.length;
+      if (NEWSLETTERS.includes(offered(messageId(message)!)!.kind)) entry.letters += perWindow[window] / found.length;
       sites.set(domain, entry);
     }
   });
-  const top = [...sites.entries()].sort((a, b) => b[1].weight - a[1].weight).slice(0, TOP_SENDERS);
+  const ranked = (by: "weight" | "letters") => [...sites.entries()].filter(([, entry]) => entry[by] > 0).sort((a, b) => b[1][by] - a[1][by]);
+  const top = [...new Map([...ranked("weight").slice(0, TOP_SENDERS), ...ranked("letters").slice(0, UNSUBSCRIBE_TOP)])];
   const counts = await Promise.all(top.map(([, entry]) => list(`in:inbox ${anyOf([...entry.hosts].map((host) => `from:${host}`))}`)));
   options.signal?.throwIfAborted();
   let attributed = 0;
@@ -648,6 +650,9 @@ export const REMY_UNSUBSCRIBE = "REMY_UNSUBSCRIBE";
 /** How many of the biggest newsletter senders an unsubscribe looks at. */
 export const UNSUBSCRIBE_TOP = 10;
 
+/** The kinds whose senders an unsubscribe looks at; the scan names their biggest senders apart from the others' so these always get looked at. */
+const NEWSLETTERS: readonly typeof CLUTTER[number][] = ["promotions", "forums"];
+
 /**
  * One sender and how it takes an unsubscribe: an RFC 8058 one-click POST, or an email to its list address. Either is
  * on the sender's own `domain` (its registrable part), so a newsletter can't point the person's Gmail at anyone else.
@@ -688,7 +693,7 @@ export function unsubscribeOf(message: unknown, domain?: string): Pick<Unsubscri
 /** The biggest newsletter senders (promotions and forums), each with how it takes an unsubscribe, read from one of its emails. */
 export async function unsubscribeTargets(run: Execute, scan: Scan, top = UNSUBSCRIBE_TOP): Promise<{ targets: Unsubscribe[]; without: string[]; senders: number; sampled?: boolean; emails: number; scanned: number; stopped?: Scan["stopped"] }> {
   const senders = new Map<string, Sender>();
-  for (const kind of ["promotions", "forums"] as const) {
+  for (const kind of NEWSLETTERS) {
     for (const [domain, sender] of scan.kinds[kind].senders) {
       const seen = senders.get(domain);
       senders.set(domain, seen ? { ...seen, count: seen.count + sender.count } : sender);

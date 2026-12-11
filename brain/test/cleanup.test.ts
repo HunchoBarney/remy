@@ -1501,3 +1501,19 @@ test("disconnecting Gmail while who he writes to is being read keeps nothing tha
   assert.deepEqual(rows(), [0, 0]);
   assert.deepEqual(await store.addresses("acct", run, { now: NOW }), ["dana@firm-cpa.com"]);
 });
+
+test("a newsletter is still looked at for an unsubscribe when more than a dozen social senders outnumber it", async () => {
+  const messages = [
+    ...Array.from({ length: 24 }, (_, n) => mail(`s${n}`, `Friend Feed ${n % 12} <notify@social${n % 12}.com>`, ["CATEGORY_SOCIAL", "UNREAD"])),
+    mail("letter", "Morning Brew <news@morningbrew.com>", ["CATEGORY_PROMOTIONS", "UNREAD"]),
+  ];
+  const fake = gmail(messages);
+  const run = async (tool: string, args: any) => tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID"
+    ? { payload: { headers: [{ name: "List-Unsubscribe", value: "<https://e.morningbrew.com/u/1>" }, { name: "List-Unsubscribe-Post", value: "List-Unsubscribe=One-Click" }] } }
+    : fake.run(tool, args);
+  const scan = await scanInbox(run, { now: NOW });
+  assert.equal(scan.kinds.social.ids.length, 24);
+  assert.deepEqual([...scan.kinds.promotions.senders.keys()], ["morningbrew.com"]);
+  const found = await unsubscribeTargets(run, scan);
+  assert.deepEqual(found.targets.map((target) => target.name), ["Morning Brew"]);
+});

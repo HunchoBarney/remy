@@ -97,3 +97,24 @@ it("Activity's Undo on one of a run's changes takes back only that one, and the 
   expect(await last).toMatchObject({ type: "ok" })
   expect(client.state.runs.find((run) => run.id === "r5")?.changes).toEqual([])
 })
+
+it("Activity's Undo on a receipt-backed request clears the run card the Mac keyed by its local request id, not the brain's server id", async () => {
+  let push: (message: Inbound) => void = () => {}
+  const outbound: Outbound[] = []
+  const bridge: Bridge = { send: (message) => outbound.push(message), subscribe: (listener) => { push = listener; return () => {} } }
+  const client = new RemyClient(bridge)
+  client.start()
+  push({ type: "features", types: ["run.review"] })
+  push({ type: "run", id: "local-7", title: "Clean up inbox", app: "Gmail", device: "Cloud", state: "done", changes: [{ app: "gmail", text: "Archived 12,974 emails", activity: "a-cleanup" }, { app: "gmail", text: "Archived 40 old emails", activity: "a-old" }] })
+
+  const first = client.undo("a-old", "srv-7")
+  expect(outbound.filter((m) => m.type === "run.review")).toMatchObject([{ type: "run.review", run: "srv-7", keep: false, activity: "a-old" }])
+  push({ type: "ok", id: outbound.filter((m) => m.type === "run.review").at(-1)!.id })
+  expect(await first).toMatchObject({ type: "ok" })
+  expect(client.state.runs.find((run) => run.id === "local-7")?.changes).toEqual([{ app: "gmail", text: "Archived 12,974 emails", activity: "a-cleanup" }])
+
+  const last = client.undo("a-cleanup", "srv-7")
+  push({ type: "ok", id: outbound.filter((m) => m.type === "run.review").at(-1)!.id })
+  expect(await last).toMatchObject({ type: "ok" })
+  expect(client.state.runs.find((run) => run.id === "local-7")?.changes).toEqual([])
+})
