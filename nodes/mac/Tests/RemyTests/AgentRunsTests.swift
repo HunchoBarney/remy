@@ -3,6 +3,12 @@ import Testing
 @testable import Remy
 
 @MainActor
+private final class Box<Value> {
+    var value: Value
+    init(_ value: Value) { self.value = value }
+}
+
+@MainActor
 struct AgentRunsTests {
     /// cua-driver's session palette, as cursor-overlay/src/theme.rs lists it.
     private let palette = ["#B284FF", "#F784AA", "#60DAAE", "#F4B242", "#4CCCE0", "#DD71EC", "#E85262", "#B8DC36", "#507EEC"]
@@ -143,6 +149,135 @@ struct AgentRunsTests {
         link.stopRun(id)
         let stopped = await waiting.value
         #expect(!stopped.ok)
+        await link.ending?.value
+    }
+
+    @Test func aSecondAgentsStepWaitsItsTurnInsteadOfFailing() async {
+        let turns = InputTurns()
+        #expect(await turns.take(live: { true }))
+        let order = Box<[String]>([])
+        let second = Task { @MainActor in
+            let got = await turns.take(live: { true })
+            order.value.append("second")
+            return got
+        }
+        while turns.waiting < 1 { await Task.yield() }
+        let third = Task { @MainActor in
+            let got = await turns.take(live: { true })
+            order.value.append("third")
+            return got
+        }
+        while turns.waiting < 2 { await Task.yield() }
+        order.value.append("first")
+        turns.end()
+        #expect(await second.value)
+        turns.end()
+        #expect(await third.value)
+        turns.end()
+        #expect(order.value == ["first", "second", "third"])
+        #expect(await turns.take(live: { true }))
+        turns.end()
+    }
+
+    @Test func aStoppedAgentLeavesTheQueueAndAStuckTurnGivesUpBeforeTheBrainDoes() async {
+        let turns = InputTurns()
+        #expect(await turns.take(live: { true }))
+        let live = Box(true)
+        let stopped = Task { @MainActor in await turns.take(live: { live.value }) }
+        while turns.waiting < 1 { await Task.yield() }
+        live.value = false
+        #expect(await stopped.value == false)
+        #expect(turns.waiting == 0)
+        let started = ContinuousClock.now
+        #expect(await turns.take(patience: .milliseconds(200), live: { true }) == false)
+        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(InputTurns.patience < .seconds(30))
+        turns.end()
+        #expect(await turns.take(live: { true }))
+        turns.end()
+    }
+
+    @Test func aStoppedRunKeepsItsAppUntilTheStepItWasOnEndsWithoutHoldingUpTheOthers() async {
+        let link = BrainLink(tools: NodeTools())
+        _ = await link.dispatchCall("test", [:], run: "going", slot: 1, label: "Desk") { _, _, _ in NodeResult(text: "ok") }
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let (entries, entered) = AsyncStream<Void>.makeStream()
+        let batch = Task {
+            await link.dispatchCall("run_steps", [:], run: "typing", slot: 0, label: "Notes") { target, _, _ in
+                try? target.claim(61)
+                entered.yield()
+                for await _ in gate { break }
+                return NodeResult(text: "run_steps: 3/3 steps ok")
+            }
+        }
+        var entry = entries.makeAsyncIterator()
+        _ = await entry.next()
+        link.stopRun("typing")
+        #expect(link.runs["typing"] == nil)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(AppLocks.owner(of: 61) == "typing")
+
+        let other = await link.dispatchCall("test", [:], run: "going", slot: 1, label: "Desk") { _, _, _ in NodeResult(text: "not held up") }
+        #expect(other.text == "not held up")
+        let fresh = await link.dispatchCall("test", [:], run: "fresh", slot: 0, label: "Notes") { target, _, _ in
+            do {
+                try target.claim(61)
+                return NodeResult(text: "walked in")
+            } catch {
+                return .failed("busy")
+            }
+        }
+        #expect(fresh.error == "busy")
+        let elsewhere = await link.dispatchCall("test", [:], run: "fresh", slot: 0, label: "Notes") { _, _, _ in NodeResult(text: "another app at once") }
+        #expect(elsewhere.ok)
+
+        open.yield()
+        _ = await batch.value
+        await link.ending?.value
+        #expect(AppLocks.owner(of: 61) == nil)
+        link.stopRun()
+        await link.ending?.value
+    }
+
+    @Test func aBatchWhoseReplyNeverCameKeepsItsAppsUntilCuaDriverHasStoppedActingOnIt() async {
+        #expect(NodeTools.batchBound >= .seconds(70))
+        let tools = NodeTools(run: AgentRun(id: "timed-out-batch", label: "Notes", slot: 2))
+        try? tools.claim(62)
+        tools.batchEnds = ContinuousClock.now + .seconds(60)
+        let teardown = Task { await tools.finishRun() }
+        for _ in 0..<5 { await Task.yield() }
+        #expect(AppLocks.owner(of: 62) == "timed-out-batch")
+        tools.batchEnds = nil
+        await teardown.value
+        #expect(AppLocks.owner(of: 62) == nil)
+    }
+
+    @Test func aTimedOutTypingStepKeepsItsAppsAsLongAsCuaDriverMayStillBeTypingIt() {
+        let long = String(repeating: "a", count: 2_000)
+        let click: JSONValue = .object(["tool": .string("click"), "args": .object([:])])
+        #expect(NodeTools.actingBound("run_steps", ["steps": .array([click])]) == NodeTools.batchBound)
+        let typed = NodeTools.actingBound("run_steps", ["steps": .array([click, .object(["tool": .string("type_text"), "args": .object(["text": .string(long)])])])])
+        #expect(typed.map { $0 >= .seconds(60) + .milliseconds(2_000 * 38) } == true)
+        let paced = NodeTools.actingBound("run_steps", ["steps": .array([.object(["type": .object(["text": .string(long), "delay_ms": .number(200)])])])])
+        #expect(paced.map { $0 >= .seconds(160) } == true)
+        #expect(NodeTools.actingBound("type_text", ["text": .string(long)]).map { $0 > .milliseconds(2_000 * 38) } == true)
+        #expect(NodeTools.actingBound("click", [:]) == nil)
+    }
+
+    @Test func aStopFromTheBrainEndsAQueuedStepBeforeItStarts() async {
+        let link = BrainLink(tools: NodeTools())
+        link.runs["queued-stop"] = NodeTools(run: AgentRun(id: "queued-stop", label: "Packing list", slot: 1))
+        #expect(await InputTurns.shared.take(live: { true }))
+        let queued = Task { await link.dispatchCall("click", [:], run: "queued-stop", slot: 1, label: "Packing list") }
+        while InputTurns.shared.waiting < 1 { await Task.yield() }
+        link.handle(.object(["type": .string("run.stopped"), "id": .string("queued-stop")]))
+        let result = await queued.value
+        InputTurns.shared.end()
+        #expect(!result.ok)
+        #expect(result.error == "This request was stopped or ended.")
+        #expect(link.runs["queued-stop"] == nil)
+        let late = await link.dispatchCall("click", [:], run: "queued-stop", slot: 1, label: "Packing list") { _, _, _ in NodeResult(text: "ran") }
+        #expect(!late.ok)
         await link.ending?.value
     }
 

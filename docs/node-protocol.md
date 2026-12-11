@@ -42,7 +42,7 @@ A device that is signed in to a home adds another device to it. The device being
 | Direction | Message |
 |---|---|
 | node → brain | `hello`, `request {id, text}`, `result {id, ok, text?, image?, error?}`, `asking {id, prompt?, kind?, app?, host?}`, `stop {run?}`, `confirm.answer {id, yes}` |
-| brain → node | `ready`, `call {id, tool, args, run?, label?, slot?, from?}`, `approval {id, yes}`, `cancel {id}`, `status {...}`, `activity {item}`, `confirm {...}`, `confirm.cleared {id, outcome}`, `reply {id, text, state, ms, quiet?, marks?}`, `ended {id}` |
+| brain → node | `ready`, `call {id, tool, args, run?, label?, slot?, from?}`, `approval {id, yes}`, `cancel {id}`, `status {...}`, `activity {item}`, `confirm {...}`, `confirm.cleared {id, outcome}`, `reply {id, text, state, ms, quiet?, marks?}`, `ended {id}`, `run.stopped {id}` |
 
 - `image` is a base64 PNG with no `data:` prefix.
 - **A result counts only from the socket the call went to.** A `result` or `asking` for a call id that went to another socket is dropped and logged as `result_refused`.
@@ -99,6 +99,7 @@ Off by default (`REQUEST_RECEIPTS=on`). A node that proved its registered instal
 - A run's `reply` may carry `marks {context_ms?, first_model_ms?, first_call_ms?}`: whole milliseconds after the brain began the request when its context was ready, its first model call answered, and its first `call` went out. Times only, never content; a part that didn't happen is left out, and a node that doesn't read them ignores them (KAR-506).
 - Colour slots 0–7 are unique across the home, so two devices' cursors never clash. A call to a device that said `runs: true` carries `run`, `label` and `slot`. The tier's run limit is per home.
 - A request from a node without `runs` stops only the runs that node asked for. `stop` with no run stops every run the sender asked for or that acts on it. `stop {run}` stops that run from any device.
+- When a run is stopped by voice or `stop`, every node that said `runs: true` gets `run.stopped {id}` at once, before the run's own `reply`: the node starts none of that run's queued steps. A node that doesn't know the id ignores it. A step already sent to cua-driver may still finish, and the stop's reply says where.
 - A replaced run sends `ended {id}` to the requester and to each device it acted on. A run that finishes, fails or is stopped sends `ended {id}` to each device it acted on, since only the requester gets its `reply`.
 
 ## Consent

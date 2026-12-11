@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, DEFAULT_LIMITS, freeSlot, isHandoff, runLabel, runLimit, SLOTS } from "../src/runs.ts";
+import { control, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, runLabel, runLimit, SLOTS } from "../src/runs.ts";
 
 const runs = [
   { id: "desk", request: "look for a standing desk on Amazon", label: "Standing desk", started: 1 },
@@ -70,6 +70,30 @@ test("voice stops one run by what it's about, the newest by default, or all of t
   assert.deepEqual(control("never mind", runs), { kind: "stop", runs: ["inbox"] });
 });
 
+test("a stop names the run that shares the most words with it, not every run sharing one", () => {
+  const lists = [
+    { id: "grocery", request: "open TextEdit and write a grocery list: eggs, milk, bread and coffee", label: "Grocery list", started: 1 },
+    { id: "packing", request: "also make a packing list for Disney World in Notes", label: "Packing list", started: 2 },
+  ];
+  assert.deepEqual(control("stop the packing list", lists), { kind: "stop", runs: ["packing"] });
+  assert.deepEqual(control("stop the grocery list", lists), { kind: "stop", runs: ["grocery"] });
+  assert.deepEqual(control("stop the lists", lists), { kind: "stop", runs: ["packing", "grocery"] });
+  assert.deepEqual(control("how's the packing list going?", lists), { kind: "status", runs: ["packing"] });
+});
+
+test("a stop that names two runs stops both, even when one shares more words with it", () => {
+  const going = [
+    { id: "grocery", request: "open TextEdit and write a grocery list: eggs, milk, bread and coffee", label: "Grocery list", started: 1 },
+    { id: "calendar", request: "find a free slot on my calendar next week", label: "Calendar", started: 2 },
+    { id: "packing", request: "also make a packing list for Disney World in Notes", label: "Packing list", started: 3 },
+  ];
+  assert.deepEqual(control("stop the grocery list and the calendar", going), { kind: "stop", runs: ["calendar", "grocery"] });
+  assert.deepEqual(control("cancel the grocery list, the calendar", going), { kind: "stop", runs: ["calendar", "grocery"] });
+  assert.deepEqual(control("stop the grocery and packing lists", going), { kind: "stop", runs: ["packing", "grocery"] });
+  assert.deepEqual(control("stop the packing list", going), { kind: "stop", runs: ["packing"] });
+  assert.deepEqual(control("how are the grocery list and the calendar going?", going), { kind: "status", runs: ["calendar", "grocery"] });
+});
+
 test("a stop about something no run is doing is a new request", () => {
   assert.equal(control("stop the music", runs), undefined);
   assert.equal(control("cancel all my meetings tomorrow", runs), undefined);
@@ -106,4 +130,12 @@ test("a correction replaces the newest run", () => {
   assert.deepEqual(control("no, not that one, the walnut one", runs), { kind: "redirect", run: "inbox" });
   assert.deepEqual(control("actually make it 9 instead", runs), { kind: "redirect", run: "inbox" });
   assert.equal(control("no", runs), undefined);
+});
+
+test("a stop says which stopped runs were partway through a step, since a started step can't be called back", () => {
+  assert.equal(midStep([], true), "");
+  assert.equal(midStep([{ name: "the grocery list one", place: "in TextEdit" }], true), "It was partway through a step in TextEdit, so that step may still finish.");
+  assert.equal(midStep([{ name: "the grocery list one", place: "in TextEdit" }], false), "The grocery list one was partway through a step in TextEdit, so that step may still finish.");
+  assert.equal(midStep([{ name: "the grocery list one", place: "in TextEdit" }, { name: "the dana one", place: "in Messages" }], false),
+    "The grocery list one and the dana one were partway through steps in TextEdit and in Messages, so those may still finish.");
 });
