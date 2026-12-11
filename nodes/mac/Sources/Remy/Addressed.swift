@@ -109,7 +109,6 @@ struct VoiceRequest {
     var fragments: [LiveTranscriptDelta]
     let spokenThrough: [Int]
     let readyAt: ContinuousClock.Instant
-    var confirmation: SpokenConfirmations.Capture?
     /// A later delegation Live made while this request still waited (KAR-449), with its words so far.
     struct Continued {
         let id: String
@@ -199,6 +198,10 @@ struct VoiceRequest {
     /// whatever was open when it was heard.
     func openAtStart(_ openWhenHeard: [Int: Set<String>], delegated: Set<String>) -> Set<String> {
         Addressed.request(fragments, offsetMs: offsetMs, liveSpoke: spokenThrough).startMs.flatMap { openWhenHeard[$0] }?.intersection(delegated) ?? []
+    }
+
+    func confirmation(in heard: [Int: SpokenConfirmations.Capture]) -> SpokenConfirmations.Capture? {
+        Addressed.request(fragments, offsetMs: offsetMs, liveSpoke: spokenThrough).startMs.flatMap { heard[$0] }
     }
 
     func finalized(at now: ContinuousClock.Instant) -> (request: String, aside: String)? {

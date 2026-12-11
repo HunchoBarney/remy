@@ -31,12 +31,13 @@ struct SpeechTimeline: Equatable, Sendable {
         runs.first { $0.lowerBound > moment }?.lowerBound
     }
 
-    func requestStart(capture: TimeInterval?, previous: TimeInterval?, firstHeard: TimeInterval) -> TimeInterval? {
-        guard let capture, capture <= firstHeard else { return nil }
-        guard let previous else { return capture }
-        guard previous >= capture, previous < firstHeard,
-              runs.count < Self.kept || runs[0].lowerBound <= previous else { return nil }
-        return runs.first { $0.upperBound >= previous && $0.lowerBound <= firstHeard }?.lowerBound
+    func requestStart(capture: TimeInterval?, firstOffsetMs: Int, startMs: Int, padding: TimeInterval, arrived: TimeInterval) -> TimeInterval? {
+        guard let capture, firstOffsetMs >= 0, startMs >= firstOffsetMs, capture <= arrived else { return nil }
+        let earliest = capture + max(0, Double(startMs - firstOffsetMs) / 1000 - padding)
+        if earliest == capture { return capture }
+        guard earliest <= arrived, runs.count < Self.kept || runs[0].lowerBound <= earliest,
+              let speech = runs.first(where: { $0.upperBound >= earliest && $0.lowerBound <= arrived }) else { return nil }
+        return min(earliest, speech.lowerBound)
     }
 }
 

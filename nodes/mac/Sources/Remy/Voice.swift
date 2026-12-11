@@ -89,6 +89,7 @@ final class Voice {
     /// The consent questions open when each fragment in `heard` arrived, by its start.
     private var openWhenHeard: [Int: Set<String>] = [:]
     private var confirmationWhenHeard: [Int: SpokenConfirmations.Capture] = [:]
+    private var firstInputOffsetMs: Int?
     /// When each fragment in `heard` arrived, by its start, and the earliest arrival of each request's words, on the
     /// systemUptime clock a question's playout is timed on (KAR-479).
     private var arrivedWhenHeard: [Int: TimeInterval] = [:]
@@ -514,6 +515,7 @@ final class Voice {
         heard = []
         openWhenHeard = [:]
         confirmationWhenHeard = [:]
+        firstInputOffsetMs = nil
         arrivedWhenHeard = [:]
         firstHeard = [:]
         settledHeard = [:]
@@ -705,18 +707,17 @@ final class Voice {
         if let wokeAt { Self.log.notice("live_started after=\(self.since(wokeAt), privacy: .public)s") }
     }
 
-    private func confirmation(at firstSignal: TimeInterval) -> SpokenConfirmations.Capture? {
-        let began = microphone.relay.timeline.requestStart(capture: captureStart, previous: delegatedAt.values.max(), firstHeard: firstSignal)
-        return captureConfirmation?(began)
-    }
-
     private func receive(_ event: LiveSessionEvent) {
         let now = ProcessInfo.processInfo.systemUptime
         switch event {
         case .inputTranscript(let delta):
             record(turns.heard(delta, at: now))
             openWhenHeard[delta.startMs] = LocalConsent.shared.openTokens
-            if arrivedWhenHeard[delta.startMs] == nil { confirmationWhenHeard[delta.startMs] = confirmation(at: now) }
+            if firstInputOffsetMs == nil { firstInputOffsetMs = delta.startMs }
+            if let firstInputOffsetMs, arrivedWhenHeard[delta.startMs] == nil {
+                let began = microphone.relay.requestStart(capture: captureStart, firstOffsetMs: firstInputOffsetMs, startMs: delta.startMs, arrived: now)
+                confirmationWhenHeard[delta.startMs] = captureConfirmation?(began)
+            }
             arrivedWhenHeard[delta.startMs] = now
             if !requests.consume(delta) {
                 heard.append(delta)
@@ -752,11 +753,10 @@ final class Voice {
                 return
             }
             let readyAt = ContinuousClock.now + .milliseconds(Int(Self.trailing * 1000))
-            let start = Addressed.request(mine, offsetMs: delegation.offsetMs, liveSpoke: spoke).startMs
-            let captured = mine.isEmpty ? confirmation(at: now) : start.flatMap { confirmationWhenHeard[$0] }
             guard requests.append(VoiceRequest(id: delegation.id, offsetMs: delegation.offsetMs, fragments: mine,
-                                               spokenThrough: spoke, readyAt: readyAt, confirmation: captured)) else { return }
+                                               spokenThrough: spoke, readyAt: readyAt)) else { return }
             lastActivity = now
+            let start = Addressed.request(mine, offsetMs: delegation.offsetMs, liveSpoke: spoke).startMs
             LocalConsent.shared.speechBegan(run: delegation.id, openAtStart: start.flatMap { openWhenHeard[$0] } ?? [])
             openAtDelegation[delegation.id] = LocalConsent.shared.openTokens
             firstHeard[delegation.id] = mine.compactMap { arrivedWhenHeard[$0.startMs] }.min() ?? now
@@ -790,6 +790,7 @@ final class Voice {
     private func finishRequest(_ id: String) {
         let quiet = Duration.milliseconds(Int(microphone.relay.stats.quiet * 1000))
         let next = requests.dispatch(id, at: .now, quiet: quiet) { request, text, aside in
+            let confirmation = request.confirmation(in: confirmationWhenHeard)
             LocalConsent.shared.speechBegan(run: request.id, openAtStart: request.openAtStart(openWhenHeard, delegated: openAtDelegation.removeValue(forKey: request.id) ?? []))
             openWhenHeard = openWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
             confirmationWhenHeard = confirmationWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
@@ -813,7 +814,7 @@ final class Voice {
                     return
                 }
             }
-            onRequest?(request.id, text, aside, .final(quiet: quiet, confirmation: request.confirmation))
+            onRequest?(request.id, text, aside, .final(quiet: quiet, confirmation: confirmation))
         }
         guard let next, let session else { return }
         Task { [weak self, weak session] in
@@ -873,6 +874,7 @@ final class Voice {
         heard = []
         openWhenHeard = [:]
         confirmationWhenHeard = [:]
+        firstInputOffsetMs = nil
         arrivedWhenHeard = [:]
         firstHeard = [:]
         settledHeard = [:]
