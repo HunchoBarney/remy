@@ -22,6 +22,8 @@
 - A request made while Remy is reconnecting no longer waits out the full reconnect delay, and Home then reads **Retrying now…** instead of counting down the old delay. Remy logs each voice turn's timing from your last word, locally and without your words. (#384, #402; KAR-506, KAR-501)
 - Your Mac asks the Brain to confirm it received each request before sending it, and the Brain says when a request reached it. A request that loses its connection before that is reported as not sent, and Remy doesn't send it again. (#372; KAR-475)
 - When several Remy agents work at once, each waits its turn at the keyboard and mouse instead of being refused. A spoken Stop now reaches the Mac, so a queued step doesn't start afterwards. Remy says it stopped only after a step that already started has finished, and stopping one run no longer stops another run whose name shares a word. (#380; KAR-197)
+- Before Remy deletes something, it reads the one item the delete acts on, names it in the question, and holds your yes to that exact item. If it can't tell which single item that is, for example because several are selected, it's a list or folder, or you named a different one, it doesn't delete and asks you which one. (#389; KAR-455)
+- Opening something by voice, such as “Open Issues”, ends as soon as Remy has checked the click landed, and Remy reads your memory and open windows at the same time. In local replay tests, these requests answered about a second sooner. This is a Brain change and takes effect when the Brain is deployed. (#405; KAR-523)
 - Fixes a timing problem in the app-connection tests that failed on slower Macs. (#373; KAR-499)
 - Fixes a build failure with Xcode 26.3. (#395)
 
