@@ -3,8 +3,10 @@ import Testing
 
 @MainActor
 struct HomeLinkTests {
+    private let defaults = UserDefaults(suiteName: "HomeLinkTests-\(UUID().uuidString)")!
+
     private func home() -> HomeLink {
-        let home = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent())))
+        let home = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent())), defaults: defaults)
         home.window.forgetStoredPage = {}
         return home
     }
@@ -128,13 +130,53 @@ struct HomeLinkTests {
         #expect(home.activity.isEmpty)
     }
 
-    @Test func forgetsTheSavedHomeOnAccountChange() {
+    @Test func signingOutMakesTheSavedHomeUnusableBeforeItIsPurged() {
+        let home = home()
+        let before = home.savedHomeKey()
+        #expect(before != nil)
+        home.held = { true }
+        var keyAtPurge: String?? = .none
+        home.window.forgetStoredPage = { keyAtPurge = .some(self.defaults.string(forKey: "RemySavedHomeKey")) }
+        home.accountChanged()
+        #expect(keyAtPurge == .some(nil))
+        home.held = { false }
+        #expect(home.savedHomeKey() != before)
+    }
+
+    @Test func aHomeHeldBySignInShowsNothingSaved() {
         let home = home()
         home.held = { true }
-        var forgotten = 0
-        home.window.forgetStoredPage = { forgotten += 1 }
-        home.accountChanged()
-        #expect(forgotten == 1)
+        #expect(home.savedHomeKey() == nil)
+        #expect(defaults.string(forKey: "RemySavedHomeKey") == nil)
+    }
+
+    @Test func aRevokedHomeForgetsItsSavedHome() {
+        let home = home()
+        let before = home.savedHomeKey()
+        var purged = 0
+        home.window.forgetStoredPage = { purged += 1 }
+        home.forgetSavedHome()
+        #expect(purged == 1)
+        #expect(defaults.string(forKey: "RemySavedHomeKey") == nil)
+        #expect(home.savedHomeKey() != before)
+    }
+
+    @Test func anotherAccountNeverSeesTheSavedHome() {
+        let home = home()
+        var purged = 0
+        home.window.forgetStoredPage = { purged += 1 }
+        home.savedHome(account: "acct_a")
+        let a = home.savedHomeKey()
+        home.savedHome(account: "acct_a")
+        #expect(purged == 0 && home.savedHomeKey() == a)
+        home.savedHome(account: "acct_b")
+        #expect(purged == 1)
+        #expect(home.savedHomeKey() != a)
+    }
+
+    @Test func thePageReadsTheSavedHomeKeyAsJSON() {
+        #expect(HomeWindow.savedHomeKeyScript("k\"1").source == "window.remyHomeKey = \"k\\\"1\";")
+        #expect(HomeWindow.savedHomeKeyScript(nil).source == "window.remyHomeKey = null;")
     }
 
     @Test func aCommandThatWorkedOnTheMacShowsOnce() {

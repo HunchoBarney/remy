@@ -96,10 +96,43 @@ final class HomeLink {
     private var runOrder: [String] = []
     private var lastFrame = ContinuousClock.now - .seconds(2)
 
-    init(brain: BrainLink, forward: Forward? = nil) {
+    init(brain: BrainLink, forward: Forward? = nil, defaults: UserDefaults = .standard) {
         self.brain = brain
         self.forward = forward ?? brain.forward
+        self.defaults = defaults
         window.onMessage = { [weak self] message in self?.receive(message) }
+        window.savedHomeKey = { [weak self] in self?.savedHomeKey() }
+    }
+
+    // MARK: the saved Home
+
+    private static let savedHomeKeyName = "RemySavedHomeKey"
+    private static let savedHomeAccountName = "RemySavedHomeAccount"
+    private let defaults: UserDefaults
+
+    /// The key the page saves its Home under and must match to show it. Minted
+    /// for a signed-in home; none while signed out or held by a sign-in problem.
+    func savedHomeKey() -> String? {
+        guard held?() != true else { return nil }
+        if let key = defaults.string(forKey: Self.savedHomeKeyName) { return key }
+        let key = UUID().uuidString
+        defaults.set(key, forKey: Self.savedHomeKeyName)
+        return key
+    }
+
+    /// Makes every saved Home unusable, durably and before anything else, then
+    /// clears the open page and purges the stored copy.
+    func forgetSavedHome() {
+        defaults.removeObject(forKey: Self.savedHomeKeyName)
+        defaults.removeObject(forKey: Self.savedHomeAccountName)
+        window.forgetSavedHome()
+    }
+
+    /// The brain says which account this Mac is signed in to: a saved Home from
+    /// another account is forgotten before it could show.
+    func savedHome(account: String) {
+        if let saved = defaults.string(forKey: Self.savedHomeAccountName), saved != account { forgetSavedHome() }
+        defaults.set(account, forKey: Self.savedHomeAccountName)
     }
 
     func isTyped(_ id: String) -> Bool { typed[id] != nil }
@@ -481,8 +514,9 @@ final class HomeLink {
         guard held?() != true else { return }
         let session = homeSession
         Task {
-            guard let account = await Account.details(), session == homeSession, held?() != true,
-                  let named = SettingsSnapshot.signedIn(account, fallback: NSFullUserName()), named != signedIn else { return }
+            guard let account = await Account.details(), session == homeSession, held?() != true else { return }
+            if let id = account["id"] as? String { savedHome(account: id) }
+            guard let named = SettingsSnapshot.signedIn(account, fallback: NSFullUserName()), named != signedIn else { return }
             signedIn = named
             settingsChanged()
         }
@@ -490,7 +524,7 @@ final class HomeLink {
 
     /// Signed out: nothing from the home it left (its chats, runs and their screenshots, its place) shows again.
     private func forgetHome() {
-        window.forgetSavedHome()
+        forgetSavedHome()
         homeSession += 1
         signedIn = nil
         sessionChat = []

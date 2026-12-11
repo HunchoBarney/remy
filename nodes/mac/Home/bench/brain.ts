@@ -34,6 +34,7 @@ const deliver = (message: Inbound) => {
 }
 brain.subscribe(deliver)
 
+window.remyHomeKey = "bench-home"
 window.webkit = {
   messageHandlers: {
     remy: {

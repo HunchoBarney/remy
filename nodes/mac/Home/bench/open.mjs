@@ -105,7 +105,7 @@ async function openOnce(clear) {
       skeletonMs: Math.round(r.skeletonMs), skeletonFrom: r.skeletonFirst, skeletonTo: r.skeletonLast,
       requests: out.length, order: out.map((l) => l.type),
       busyUntil: r.longTasks.reduce((a, [s, d]) => Math.max(a, s + d), 0), longTaskMs: r.longTasks.reduce((a, [, d]) => a + d, 0),
-      scriptMs: Math.round(metrics.ScriptDuration * 1000), stale: r.stale, log: log.map((l) => `${Math.round(l.t)} ${l.dir} ${l.type}`),
+      scriptMs: Math.round(metrics.ScriptDuration * 1000), stale: r.stale, log: log.map((l) => `${Math.round(l.t)} ${l.dir} ${l.type}`), rowsAt: r.rowsAt,
       feed: r.sections.feed ?? null, task: r.sections.task ?? null, event: r.sections.event ?? null, suggestion: r.sections.suggestion ?? null,
     },
   }

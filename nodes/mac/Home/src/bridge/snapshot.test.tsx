@@ -35,11 +35,11 @@ function open() {
 function firstOpen() {
   const { client, push } = open()
   push({ type: "connection", state: "online" })
-  push({ type: "feed", items: [item("a", "Lunch Friday?"), { ...item("b", "Invoice"), thread: [{ from: "Jo", text: "The whole thread", at: 1 }] }] })
-  push({ type: "suggestions", suggestions: [{ id: "s1", kind: "offer", title: "Block 2–4 PM", at: Date.now() }], used: 1 })
+  push({ type: "feed", items: [item("a", "Lunch Friday?"), { ...item("b", "Invoice"), from: { name: "Jo", email: "jo@example.com" }, snippet: "Your card ending 4242", draft: "Paid, thanks", thread: [{ from: "Jo", text: "The whole thread", at: 1 }] }] })
+  push({ type: "suggestions", suggestions: [{ id: "s1", kind: "offer", title: "Block 2–4 PM", detail: "Your afternoon is free", offer: { label: "Block it", request: "Block 2 to 4" }, at: Date.now() }], used: 1 })
   push({ type: "tasks", part: "mac", lists: [{ id: "mac-l", name: "Reminders", source: "mac", writable: true }], tasks: [{ id: "m1", list: "mac-l", title: "Call Mom", done: false }] })
   push({ type: "tasks", part: "brain", lists: [{ id: "b-l", name: "Todoist", source: "todoist", writable: true }], tasks: [{ id: "t1", list: "b-l", title: "File taxes", done: false }] })
-  push({ type: "calendar", part: "brain", from: today(), to: today() + 3 * 86_400_000, calendars: [{ id: "c", name: "Work", source: "googlecalendar", color: "#507EEC", writable: true, shown: true }], events: [{ id: "e1", calendar: "c", title: "Standup", start: today() + 9 * 3_600_000, end: today() + 9.5 * 3_600_000 }] })
+  push({ type: "calendar", part: "brain", from: today(), to: today() + 3 * 86_400_000, calendars: [{ id: "c", name: "Work", source: "googlecalendar", color: "#507EEC", writable: true, shown: true }], events: [{ id: "e1", calendar: "c", title: "Standup", start: today() + 9 * 3_600_000, end: today() + 9.5 * 3_600_000, notes: "Agenda: layoffs", attendees: [{ name: "Sam", email: "sam@example.com" }] }] })
   push({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] })
   vi.advanceTimersByTime(1000)
   client.dispose()
@@ -75,11 +75,20 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     expect(s.stale.feed).toBeLessThan(saved + 1000)
   })
 
-  it("keeps no mail thread, attachment list or send receipt on disk", () => {
+  it("keeps on disk only what the rows draw: no thread, snippet, draft, detail, notes, attendees or addresses", () => {
     firstOpen()
     const raw = localStorage.getItem(SNAPSHOT_KEY)!
     expect(raw).toContain("Invoice")
-    expect(raw).not.toContain("The whole thread")
+    expect(raw).toContain("Standup")
+    for (const secret of ["The whole thread", "4242", "Paid, thanks", "afternoon is free", "Block 2 to 4", "layoffs", "sam@example.com", "jo@example.com"]) expect(raw).not.toContain(secret)
+  })
+
+  it("deletes expired parts from disk, not only from the screen", () => {
+    firstOpen()
+    const saved = JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!)
+    localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({ ...saved, feed: { ...saved.feed, at: Date.now() - SNAPSHOT_MAX_AGE_MS - 1 } }))
+    expect(open().client.state.feed).toEqual([])
+    expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Invoice")
   })
 
   it("replaces each part in place as the brain sends it, and drops what has gone", () => {
@@ -191,6 +200,61 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     expect(client.state.feed).toEqual([])
     expect(client.state.stale).toEqual({})
     expect(client.state.loaded.feed).toBe(false)
+  })
+})
+
+describe("the saved Home belongs to the signed-in home on this Mac (KAR-525, Security)", () => {
+  const native = (key: string | null) => {
+    window.webkit = { messageHandlers: { remy: { postMessage: () => {} } } }
+    window.remyHomeKey = key
+  }
+  afterEach(() => {
+    delete window.webkit
+    delete window.remyHomeKey
+  })
+
+  it("restores under the Mac's key for the signed-in home", () => {
+    native("home-a")
+    firstOpen()
+    expect(open().client.state.feed.map((f) => f.id)).toEqual(["a", "b"])
+  })
+
+  it("shows nothing saved on a reopen after sign-out, and keeps nothing on disk", () => {
+    native("home-a")
+    firstOpen()
+    const { push } = open()
+    push({ type: "snapshot.clear" })
+    native(null)
+    const { client } = open()
+    expect(client.state.feed).toEqual([])
+    expect(client.state.stale).toEqual({})
+    expect(localStorage.getItem(SNAPSHOT_KEY)).toBeNull()
+  })
+
+  it("shows nothing saved on a reopen after the home was revoked, though the purge never ran", () => {
+    native("home-a")
+    firstOpen()
+    native(null)
+    const { client } = open()
+    expect(client.state.feed).toEqual([])
+    expect(client.state.tasks).toBeNull()
+    expect(localStorage.getItem(SNAPSHOT_KEY)).toBeNull()
+  })
+
+  it("never restores account A's Home under account B", () => {
+    native("home-a")
+    firstOpen()
+    native("home-b")
+    const { client } = open()
+    expect(client.state.feed).toEqual([])
+    expect(client.state.calendar).toBeNull()
+    expect(localStorage.getItem(SNAPSHOT_KEY)).toBeNull()
+  })
+
+  it("saves nothing without a key", () => {
+    native(null)
+    firstOpen()
+    expect(localStorage.getItem(SNAPSHOT_KEY)).toBeNull()
   })
 })
 

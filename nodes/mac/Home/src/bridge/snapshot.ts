@@ -1,8 +1,18 @@
+import { isNative } from "./native"
 import type { CalendarSource, CalEvent, ConnectedApp, Device, FeedItem, Inbound, Part, Suggestion, Task, TaskList } from "./types"
+
+declare global {
+  interface Window {
+    /** The signed-in home's key for the saved Home, set by the Mac before any of Home's code runs; null while signed out or held. */
+    remyHomeKey?: string | null
+  }
+}
 
 /**
  * The last Home the brain confirmed, kept on this Mac so the window opens with it at once and refreshes in place.
- * Each part keeps when the brain last sent it; a restored part stays stale until the brain sends it again.
+ * Each part keeps when the brain last sent it; a restored part stays stale until the brain sends it again. It is
+ * saved under the signed-in home's key from the Mac and shown only under that same key, and it keeps only what the
+ * rows draw: no draft, snippet, detail, notes or attendees.
  */
 export const SNAPSHOT_KEY = "remy.home.snapshot"
 /** Older than this, a part is too old to be worth showing even as stale. */
@@ -12,7 +22,8 @@ export type SnapshotPart = "feed" | "suggestions" | "tasks" | "calendar" | "apps
 type Halves<T> = Partial<Record<Part, T>>
 
 export interface Snapshot {
-  v: 1
+  v: 2
+  key: string
   feed?: { at: number; items: FeedItem[]; partial: string[] }
   suggestions?: { at: number; items: Suggestion[]; used: number }
   tasks?: { at: number; parts: Halves<{ lists: TaskList[]; tasks: Task[] }> }
@@ -23,27 +34,62 @@ export interface Snapshot {
 
 const parts: SnapshotPart[] = ["feed", "suggestions", "tasks", "calendar", "apps", "devices"]
 
-/** The saved Home, minus any part too old to show or (for the calendar) saved for a different day. */
-export function readSnapshot(now: number, today: number): Snapshot | null {
+/** The key this page may save and show a Home under: the Mac's for the signed-in home, none without one; the preview's own. */
+export function homeKey(): string | null {
+  if (typeof window === "undefined") return null
+  if (!isNative()) return "preview"
+  return typeof window.remyHomeKey === "string" && window.remyHomeKey ? window.remyHomeKey : null
+}
+
+/** The saved Home for this key, minus any part too old to show or (for the calendar) saved for a different day. A copy under another key, or none, is deleted, and so are expired parts. */
+export function readSnapshot(now: number, today: number, key: string | null): Snapshot | null {
   try {
     const raw = localStorage.getItem(SNAPSHOT_KEY)
-    const saved = raw ? (JSON.parse(raw) as Snapshot) : null
-    if (saved?.v !== 1) return null
-    const kept: Snapshot = { v: 1 }
+    if (!raw) return null
+    const saved = JSON.parse(raw) as Snapshot
+    if (!key || saved?.v !== 2 || saved.key !== key) {
+      clearSnapshot()
+      return null
+    }
+    const kept: Snapshot = { v: 2, key }
     for (const part of parts) {
       const value = saved[part]
       if (!value || typeof value.at !== "number" || now - value.at > SNAPSHOT_MAX_AGE_MS || value.at > now + 60_000) continue
       if (part === "calendar" && saved.calendar?.from !== today) continue
       Object.assign(kept, { [part]: value })
     }
-    return parts.some((part) => kept[part]) ? kept : null
+    if (!parts.some((part) => kept[part])) {
+      clearSnapshot()
+      return null
+    }
+    if (parts.some((part) => saved[part] && !kept[part])) localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(kept))
+    return kept
   } catch {
+    clearSnapshot()
     return null
   }
 }
 
+const feedRow = ({ id, app, kind, from, title, at, due_at, rank, chip, bundle, reply_expected }: FeedItem): FeedItem =>
+  ({ id, app, kind, from: from && { name: from.name, ...(from.id ? { id: from.id } : {}) }, title, at, due_at, rank, chip, bundle, reply_expected })
+const suggestionRow = ({ id, kind, title, at, expires_at, rule, catchup, mail_actions, items }: Suggestion): Suggestion =>
+  ({ id, kind, title, at, expires_at, rule, catchup, mail_actions: mail_actions?.map(({ kind, label }) => ({ kind, label })), items: items?.map(({ app, title, due_at }) => ({ app, title, why: "", due_at })) })
+const taskRow = ({ id, list, title, due, due_all_day, done, priority }: Task): Task => ({ id, list, title, due, due_all_day, done, priority })
+const eventRow = ({ id, calendar, title, start, end, all_day, place }: CalEvent): CalEvent => ({ id, calendar, title, start, end, all_day, place })
+const halves = <T, R>(value: Halves<T>, slim: (half: T) => R): Halves<R> =>
+  Object.fromEntries(Object.entries(value).filter(([, half]) => half).map(([part, half]) => [part, slim(half as T)]))
+
+/** Saves only what the rows draw. */
 export function writeSnapshot(snapshot: Snapshot) {
-  try { localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(snapshot)) } catch {}
+  const { feed, suggestions, tasks, calendar } = snapshot
+  const slim: Snapshot = {
+    ...snapshot,
+    ...(feed ? { feed: { ...feed, items: feed.items.map(feedRow) } } : {}),
+    ...(suggestions ? { suggestions: { ...suggestions, items: suggestions.items.map(suggestionRow) } } : {}),
+    ...(tasks ? { tasks: { ...tasks, parts: halves(tasks.parts, (half) => ({ lists: half.lists, tasks: half.tasks.map(taskRow) })) } } : {}),
+    ...(calendar ? { calendar: { ...calendar, parts: halves(calendar.parts, (half) => ({ calendars: half.calendars, events: half.events.map(eventRow) })) } } : {}),
+  }
+  try { localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(slim)) } catch {}
 }
 
 export function clearSnapshot() {

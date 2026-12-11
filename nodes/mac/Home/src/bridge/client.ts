@@ -1,7 +1,7 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
 import { toast } from "sonner"
-import { clearSnapshot, freshParts, readSnapshot, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
+import { clearSnapshot, freshParts, homeKey, readSnapshot, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
 import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
@@ -193,6 +193,8 @@ export class RemyClient {
   private saveTimer?: ReturnType<typeof setTimeout>
   private saved: unknown[] = []
   private onFreshFeed: (() => void)[] = []
+  /** The signed-in home's key the saved Home is read and written under; none means nothing is shown or saved. */
+  private key = homeKey()
 
   constructor(private bridge: Bridge) {
     this.state = { ...initial, weather: cachedWeather(), ...this.restore() }
@@ -200,7 +202,7 @@ export class RemyClient {
 
   /** The last Home the brain confirmed, shown at once; every part stays stale until the brain sends it again. */
   private restore(): Partial<RemyState> {
-    const snap = readSnapshot(Date.now(), new Date(clock()).setHours(0, 0, 0, 0))
+    const snap = readSnapshot(Date.now(), new Date(clock()).setHours(0, 0, 0, 0), this.key)
     if (!snap) return {}
     const stale: RemyState["stale"] = {}
     for (const part of ["feed", "suggestions", "tasks", "calendar", "apps", "devices"] as const) {
@@ -226,12 +228,13 @@ export class RemyClient {
   /** Keeps what the brain has confirmed for the next open, at most every SAVE_MS and only when a part changed. */
   private save() {
     const s = this.state
+    if (!this.key) return
     const now = [s.feed, s.partial, s.suggestions, s.tasks, s.calendar, s.apps, s.devices]
     if (now.every((value, i) => value === this.saved[i])) return
     this.saved = now
     const at = this.freshAt
-    const snap: Snapshot = { v: 1 }
-    if (at.feed) snap.feed = { at: at.feed, items: s.feed.map(({ thread: _thread, files: _files, history: _history, maybe_sent: _maybe, ...item }) => item), partial: s.partial }
+    const snap: Snapshot = { v: 2, key: this.key }
+    if (at.feed) snap.feed = { at: at.feed, items: s.feed, partial: s.partial }
     if (at.suggestions) snap.suggestions = { at: at.suggestions, items: s.suggestions, used: s.suggestionsUsed }
     if (at.tasks) snap.tasks = { at: at.tasks, parts: this.taskParts }
     if (at.calendar && s.calendar) snap.calendar = { at: at.calendar, from: s.calendar.from, to: s.calendar.to, parts: this.calParts }
@@ -284,6 +287,7 @@ export class RemyClient {
 
   /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
   private forgetSaved() {
+    this.key = null
     clearSnapshot()
     clearTimeout(this.saveTimer)
     this.saveTimer = undefined
