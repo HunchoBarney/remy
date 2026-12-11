@@ -143,17 +143,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     }
 
     #if DEBUG
-    /// For the debug harness: the window renders but stays off screen and
-    /// never takes focus.
-    func showHidden() {
-        let window = window ?? make()
-        window.alphaValue = 0
-        window.ignoresMouseEvents = true
-        window.setFrameOrigin(NSPoint(x: -6000, y: -6000))
-        window.orderBack(nil)
-    }
-
-    /// For the onboarding film: the page in a borderless window placed off
+    /// For the harnesses: the page in a borderless window placed off
     /// every display, which macOS never pulls back onto a screen the way it
     /// does a titled one, and never ordered to the front.
     func showOffDisplay() {
@@ -178,8 +168,6 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         let bottom = screens.map(\.minY).min() ?? 0
         return CGRect(x: left - 2 * size.width - 1000, y: bottom - 2 * size.height - 1000, width: size.width, height: size.height)
     }
-    #if DEBUG
-    #endif
 
     func windowWillClose(_ notification: Notification) {
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "remy")

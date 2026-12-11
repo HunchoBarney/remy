@@ -363,7 +363,7 @@ enum OnboardingHarness {
     /// display so nothing reaches the screen. Nil when the app's Home bundle
     /// isn't beside this build.
     private static func homeImage() -> CGImage? {
-        let home = HomeLink(brain: BrainLink(tools: NodeTools()))
+        let home = HomeLink.staged()
         home.window.showOffDisplay()
         RunLoop.main.run(until: Date().addingTimeInterval(3))
         let now = (Date().timeIntervalSince1970 * 1000).rounded()
