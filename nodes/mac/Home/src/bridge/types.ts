@@ -119,7 +119,11 @@ export interface BillingStatus {
 /** A paid home's month so far, in cents, from the brain. percent is the budget's share; live (Live voice, in seconds) and a trial's ends_at (ms) arrive with later brain changes. */
 export interface PlanUsage { plan: PlanId; month: string; budget: { cents: number; limit: number }; today: { cents: number; guard: number }; speed: { cents: number; allowance: number }; tasks: number; percent: number; live?: { seconds: number; limit: number }; ends_at?: number; payment_due?: true }
 
+/** The brain's connection scan after Gmail or Google Calendar connects (KAR-432); `id` only on a scan.status reply. */
+export interface ScanFrame { scan: string; source: "gmail" | "googlecalendar" | "outlook"; state: "running" | "partial" | "done" | "failed"; read: number; found: number; window_days: number; started_at: number; connected_at: number; deadline_at: number; first_offer_at?: number; retry?: true; found_by?: Record<string, number> }
+
 export type BrainIn =
+  | ({ type: "scan"; id?: string } & ScanFrame)
   | { type: "history"; id: string; turns: Turn[]; more: boolean }
   | { type: "turn"; turn: Turn }
   | { type: "memory"; id?: string; facts: Fact[]; learning: boolean; forgotten?: number }
@@ -209,6 +213,8 @@ export type BrainOut =
   | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
   | { type: "weather.get"; id: string }
+  | { type: "scan.status"; id: string }
+  | { type: "scan.retry"; id: string; scan: string }
   | { type: "suggestion.act"; id: string; suggestion: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number; draft?: string; mail_action?: MailActionKind }
   | { type: "suggestions.settings"; id: string; on?: boolean; brief_at?: string; kinds?: Partial<Record<SuggestionKind, boolean>>; unmute?: string }
   | { type: "memory.list"; id: string; query?: string; limit?: number }
