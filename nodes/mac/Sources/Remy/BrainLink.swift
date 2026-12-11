@@ -90,7 +90,9 @@ final class BrainLink {
     private var sessions: Set<String> = []
     /// Runs that ended here, so a late status from one never ends the run that took its slot.
     private var ended: Set<String> = []
-    /// Runs still ending their cua-driver session. Calls wait for it, since a run that carries on another's label and slot has the same session name.
+    /// Runs still ending: each waits for the step it was on, then frees its apps and ends its cua-driver session. No
+    /// agent run waits for this: an app a stopped run may still be acting in stays claimed until then, so another run
+    /// hears that app is busy (and the brain waits for it) while it works in any other app at once.
     private(set) var ending: Task<Void, Never>?
     /// Ended runs that stopped on a question to the person, by request id, until his yes starts the run that answers it.
     private var askers: [String: (tools: NodeTools, at: ContinuousClock.Instant)] = [:]
@@ -573,10 +575,18 @@ final class BrainLink {
             }
             guard isCurrent(generation) else { return }
             disconnect(message: Self.disconnectedMessage, reconnecting: true)
-            onRetry?(Date().addingTimeInterval(backoff))
-            guard await retry.wait(.seconds(backoff)) else { return }
+            guard await waitToRetry(seconds: backoff) else { return }
             backoff = min(backoff * 2, 30)
         }
+    }
+
+    /// Waits out the reconnect backoff, telling Home when the next try is, and again when a held request cuts the wait short.
+    func waitToRetry(seconds: Double) async -> Bool {
+        let cut = retry.cut
+        onRetry?(Date().addingTimeInterval(seconds))
+        guard await retry.wait(.seconds(seconds)) else { return false }
+        if retry.cut != cut { onRetry?(Date()) }
+        return true
     }
 
     private func isCurrent(_ generation: Int) -> Bool {
@@ -683,6 +693,9 @@ final class BrainLink {
             if let marks = BrainMarks(reply: message) { onBrainMarks?(id, marks) }
             if message["history"]?.bool == false { onReplyWithoutHistory?(id) }
             onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false, brain)
+        case "run.stopped":
+            guard let id = message["id"]?.string, runs[id] != nil else { return }
+            finish(id, keepQuestion: false)
         case "ended":
             guard let id = message["id"]?.string else { return }
             sentAt[id] = nil
@@ -736,10 +749,10 @@ final class BrainLink {
         let callSocket = socket
         let target = run.map { runs[$0] ?? start($0, slot: slot, label: label) } ?? tools
         if let acting { onStatus?(.acting(device: acting.device, app: target.targetApp(tool, args) ?? "", step: acting.step)) }
-        await ending?.value
+        if run == nil { await ending?.value }
         guard socket === callSocket, !Task.isCancelled else { return .failed("The brain disconnected.") }
         if let run, runs[run] !== target { return .failed("This request was stopped or ended.") }
-        let result = await execute(target, tool, args)
+        let result = await target.counting { await execute(target, tool, args) }
         if socket === callSocket, !Task.isCancelled,
            let action = HandsFreeTouchWindow.completedTool(tool, computerKind: args["action"]?["type"]?.string,
                                                            systemKind: args["action"]?.string, result: result) {
@@ -770,9 +783,10 @@ final class BrainLink {
         askers = askers.filter { now - $0.value.at < LocalConsent.questionLifetime }
         if keepQuestion, tools.asked { askers[run] = (tools, now) }
         let previous = ending
+        let teardown = Task { await tools.finishRun() }
         ending = Task {
             await previous?.value
-            await tools.finishRun()
+            await teardown.value
         }
     }
 

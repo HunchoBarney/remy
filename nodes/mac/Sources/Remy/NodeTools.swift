@@ -151,7 +151,6 @@ final class NodeTools {
 
     // MARK: dispatch
 
-    private static var clipboardInUse = false
     /// Tools that click, type or press keys. In Messages they could send a text around its one verified route
     /// (MessagesVoiceLane, KAR-479), so they're refused there.
     private static let messagesWrites: Set<String> = ["type_focused", "type_text", "set_value", "run_steps", "computer", "click",
@@ -218,10 +217,13 @@ final class NodeTools {
         if tool == "messages_send" || messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
         let usesClipboard = Self.clipboardTools.contains(tool) || Phone.names.contains(tool)
         if usesClipboard {
-            guard !Self.clipboardInUse else { return .failed("I was finishing another clipboard action, so this one didn't start.") }
-            Self.clipboardInUse = true
+            guard await InputTurns.shared.take(live: { [weak self] in self?.finished == false }) else {
+                return finished ? .failed("This request was stopped or ended.")
+                    : .failed("Another Remy agent was still mid-step for \(InputTurns.patience.components.seconds) s, so this step didn't start. Try it again.")
+            }
         }
-        defer { if usesClipboard { Self.clipboardInUse = false } }
+        defer { if usesClipboard { InputTurns.shared.end() } }
+        guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
         var result = await perform(tool, args, onMinimized: onMinimized)
         if result.ok, Self.screenTools.contains(tool) || Self.passthrough.contains(tool),
            result.text?.contains("Mission Control") != true, MissionControl.isOpen {
@@ -936,11 +938,65 @@ final class NodeTools {
         return ended
     }
 
-    /// This agent run is over: its windows are free, its cursor leaves the
-    /// screen, and its cua-driver connection closes.
+    /// Runs one of this run's calls, counted so a stopped run can wait for the step it was on.
+    func counting(_ call: () async -> NodeResult) async -> NodeResult {
+        going += 1
+        defer {
+            going -= 1
+            if going == 0 { wakeSettled() }
+        }
+        return await call()
+    }
+
+    /// How long a stopped run waits for the step it was on: cua-driver's own call timeout and a little more.
+    static let stepGrace: Duration = .seconds(35)
+
+    /// How long a run_steps batch can go on in cua-driver after it's sent: the driver starts steps for up to 60 s
+    /// (MAX_BATCH_MS in batch_tools.rs, 0.38 to 0.75) and the last one may take its 10 s timeout and delay. It ignores
+    /// MCP cancellation and our 30 s call timeout, and checks end_session only when a request comes in.
+    static let batchBound: Duration = .seconds(75)
+    /// When a call whose reply never came may still be acting, until then.
+    var batchEnds: ContinuousClock.Instant?
+
+    /// How long cua-driver 0.38 may go on acting on a call after it's sent, for the calls that can outlast our 30 s
+    /// timeout. A type_text it can't write through accessibility goes out as keys, up to 24 ms plus `delay_ms` (default
+    /// 30, at least 8) a character and a 2 s drain, which it admits for up to 100 s plus the 20 s it keeps for posting
+    /// them (SYNTHESIS_BUDGET_MS in type_text.rs), and a batch may start such a step just before its 60 s are up.
+    static func actingBound(_ tool: String, _ args: [String: JSONValue]) -> Duration? {
+        func typing(_ args: [String: JSONValue]) -> Duration {
+            let characters = args["text"]?.string?.unicodeScalars.count ?? 0
+            let each = 24 + max(min(args["delay_ms"]?.integer ?? 30, 120_000), 8)
+            return .milliseconds(min(characters * each + 2_000, 120_000))
+        }
+        switch tool {
+        case "type_text": return typing(args) + .seconds(5)
+        case "run_steps":
+            let typed = (args["steps"]?.array ?? []).compactMap { batchStep($0) }.filter { $0.0 == "type_text" }
+            return batchBound + (typed.map { typing($0.1) }.max() ?? .zero)
+        default: return nil
+        }
+    }
+
+    /// This agent run is over: nothing new starts, and once the step it was on is done its windows are free, its
+    /// cursor leaves the screen, and its cua-driver connection closes. cua-driver 0.38 can't cancel a run_steps batch
+    /// it has started, so until that batch ends the run keeps its apps, and no other agent walks into a window it is
+    /// still typing in, and keeps its cursor, so the screen shows it finishing. A batch or typing whose reply never came
+    /// (our call timed out) keeps them until its `actingBound` after it was sent, when cua-driver has stopped acting.
     func finishRun() async {
         guard let run else { return }
         finished = true
+        if going > 0 {
+            let grace = Task { [weak self] in
+                try? await Task.sleep(for: Self.stepGrace)
+                guard !Task.isCancelled else { return }
+                self?.wakeSettled()
+            }
+            await withCheckedContinuation { settled.append($0) }
+            grace.cancel()
+        }
+        while let ends = batchEnds, ContinuousClock.now < ends, !Task.isCancelled {
+            try? await Task.sleep(for: min(ends - ContinuousClock.now, .milliseconds(250)))
+        }
         AppLocks.release(run.id)
         guard let connection else { return }
         _ = try? await connection.callResult("end_session", arguments: ["session": .string(session)], timeout: 5)
@@ -949,6 +1005,16 @@ final class NodeTools {
     }
 
     func invalidate() { finished = true }
+
+    /// Calls of this run still going, and the stop waiting for them to end.
+    private(set) var going = 0
+    private var settled: [CheckedContinuation<Void, Never>] = []
+
+    private func wakeSettled() {
+        let waiting = settled
+        settled = []
+        waiting.forEach { $0.resume() }
+    }
 
     private var unlanded = FocusedTyping.Unlanded<AXUIElement>()
 
@@ -1882,9 +1948,14 @@ final class NodeTools {
         if let pid = args["pid"]?.integer { workingPID = Int32(pid) }
         if tool == "get_window_state" && !CGPreflightScreenCaptureAccess() { args["include_screenshot"] = .bool(false) }
         let result: CuaToolResult
+        let driver = try await cua()
+        let ends = Self.actingBound(tool, args).map { ContinuousClock.now + $0 }
+        if let ends { batchEnds = max(batchEnds ?? ends, ends) }
         do {
-            result = try await cua().callResult(tool, arguments: args)
+            result = try await driver.callResult(tool, arguments: args)
+            if batchEnds == ends { batchEnds = nil }
         } catch let error as DriverConnectionError {
+            if batchEnds == ends, error != .timedOut, error != .closed { batchEnds = nil }
             guard tool == "type_text", case .toolRefused(_, "background_unavailable", _) = error,
                   let typed = try await typeAtField(args) else { throw error }
             return typed
