@@ -67,8 +67,9 @@ struct PairTest: Equatable {
     }
 }
 
-/// The pair test's URLSession trust: the pinned leaf at the pinned origin, and nothing else.
-final class PairTrust: NSObject, URLSessionDelegate {
+/// The pair test's URLSession trust: the pinned leaf at the pinned origin, and nothing else. It follows no redirect, so
+/// nothing leaves that origin, not even for plain http that would never meet the pin.
+final class PairTrust: NSObject, URLSessionTaskDelegate {
     private let test: PairTest
 
     init(_ test: PairTest) { self.test = test }
@@ -82,6 +83,11 @@ final class PairTrust: NSObject, URLSessionDelegate {
             return completionHandler(.cancelAuthenticationChallenge, nil)
         }
         completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 #endif

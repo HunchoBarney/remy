@@ -60,5 +60,18 @@ struct PairTestTests {
         #expect(!test.accepts(host: "192.168.1.140", port: 8787, certificate: certificate))
         #expect(!test.accepts(host: "192.168.1.139", port: 443, certificate: certificate))
     }
+
+    @Test func thePairSessionFollowsNoRedirect() throws {
+        let test = try #require(try parse(["--pair-brain", "https://192.168.1.139:8787", "--pair-cert-sha256", Self.pin]))
+        let origin = URL(string: "https://192.168.1.139:8787/v1/account")!
+        let elsewhere = URL(string: "http://192.168.1.140:8787/v1/account")!
+        let response = try #require(HTTPURLResponse(url: origin, statusCode: 302, httpVersion: nil, headerFields: ["Location": elsewhere.absoluteString]))
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        var followed: URLRequest? = URLRequest(url: elsewhere)
+        PairTrust(test).urlSession(session, task: session.dataTask(with: origin), willPerformHTTPRedirection: response,
+                                   newRequest: URLRequest(url: elsewhere)) { followed = $0 }
+        #expect(followed == nil)
+    }
 }
 #endif
