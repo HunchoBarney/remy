@@ -1681,6 +1681,57 @@ test("voice stops the run it names and answers once for it", async () => {
   }
 });
 
+for (const via of ["voice", "home"] as const) {
+  test(`a stop (${via}) while an agent's batch is under way says that step may still finish`, async () => {
+    const { home, ws, sent, say, settle, stored, runs, done } = scriptedMac((_body, n) => n === 1
+      ? toolCall(n, "run_steps", { app: "TextEdit", steps: [{ tool: "type_text", args: { text: "eggs" } }] })
+      : modelSays("Done."), { runs: true, cancels: false });
+    stored.set("nodeTools:n1", [{ name: "run_steps", description: "Steps in one app", input_schema: { type: "object" } }]);
+    const send = ws.send;
+    const calls: any[] = [];
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type === "call") calls.push(frame);
+    };
+    try {
+      await say("r1", "write the grocery list in TextEdit");
+      await settle(() => calls.length === 1);
+      assert.equal(calls[0].tool, "run_steps");
+      if (via === "voice") {
+        await say("r2", "stop");
+        await settle(() => replies(sent).some((reply) => reply.id === "r2"));
+        assert.match(replies(sent).find((reply) => reply.id === "r2").text, /^Stopped the .+ one\. It was partway through a step in TextEdit, so that step may still finish\.$/);
+      } else {
+        await home.webSocketMessage(ws as never, JSON.stringify({ type: "stop", run: "r1" }));
+      }
+      await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: calls[0].id, ok: true, text: "run_steps: 1/1 steps ok" }));
+      await settle(() => replies(sent).some((reply) => reply.id === "r1"));
+      assert.equal(replies(sent).find((reply) => reply.id === "r1").text, "Okay, I stopped. It was partway through a step in TextEdit, so that step may still finish.");
+      assert.equal(runs().size, 0);
+    } finally {
+      await done();
+    }
+  });
+}
+
+test("a stop by voice or from Home tells a node that runs several at once, so a step it queued never starts", async () => {
+  const { ctx, say, settle, sent, ws, home, done } = setup({ runs: true });
+  ctx.getWebSockets = () => [ws];
+  try {
+    await say("r1", "write a grocery list in TextEdit");
+    await say("r2", "make a packing list in Notes");
+    await settle();
+    await say("r3", "stop the packing list");
+    await settle();
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "stop", run: "r1" }));
+    await settle();
+    assert.deepEqual(sent.filter((frame) => frame.type === "run.stopped").map((frame) => frame.id), ["r2", "r1"]);
+  } finally {
+    await done();
+  }
+});
+
 test("voice asks how a run is going and hears its last step", async () => {
   const { say, settle, sent, done, home, ws, runs } = setup({ runs: true });
   try {
@@ -1938,6 +1989,8 @@ for (const [name, text] of [
   ["generic selected item", "Could you delete the selected file?"],
   ["unresolved compound", "Please delete it and open Calendar."],
   ["move a pronoun to Trash", "Move it to the Trash."],
+  ["spoken correction", "No, delete that."],
+  ["restated correction", "Actually, I meant delete it."],
 ] as const) {
   test(`KAR-449: ${name} cannot ask the model to pick or act on a target`, async () => {
     let modelCalls = 0;

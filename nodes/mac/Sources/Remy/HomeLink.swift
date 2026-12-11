@@ -16,7 +16,7 @@ final class HomeLink {
         "apps.list", "apps.connect", "apps.disconnect", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
         "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "event.rsvp", "run.review", "usage.get",
-        "devices.link", "devices.list", "device.remove", "billing.open", "weather.get",
+        "devices.link", "devices.list", "device.remove", "billing.open", "weather.get", "scan.status", "scan.retry",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just
     /// come back empty, since Home already shows it's connecting.
@@ -56,6 +56,8 @@ final class HomeLink {
     var remove: (() -> Void)?
 
     private let brain: BrainLink
+    /// When the Mac next tries Remy's servers, while they're out of reach.
+    private var retryAt: Date?
     private let forward: Forward
     /// Set by the first Home message from the brain: from then on it sends
     /// Home's turns and questions itself.
@@ -81,6 +83,8 @@ final class HomeLink {
     private var signedIn: SettingsSnapshot.SignedIn?
     /// The Mac's calendars and Reminders, and the range Home last showed.
     private let eventKit = HomeEventKit()
+    /// The drive to the next event's place, for Home's Leave by.
+    var travelTime = TravelTime()
     private var range: (from: Int, to: Int)?
     private var eventKitObserver: NSObjectProtocol?
     private var eventKitAccess: (Bool, Bool)?
@@ -112,7 +116,19 @@ final class HomeLink {
             features = nil
             typed = typed.filter { $0.value != .mailOffer }
         }
-        window.send(["type": "connection", "state": up ? "online" : "connecting"])
+        if up { retryAt = nil }
+        window.send(connection(up))
+    }
+
+    private func connection(_ up: Bool) -> [String: Any] {
+        guard !up, let retryAt else { return ["type": "connection", "state": up ? "online" : "connecting"] }
+        return ["type": "connection", "state": "connecting", "retry_at": Int((retryAt.timeIntervalSince1970 * 1000).rounded())]
+    }
+
+    /// While Remy's servers are out of reach: when the Mac tries again, for Home's "Retrying in 10 s".
+    func retrying(at date: Date) {
+        retryAt = date
+        window.send(connection(false))
     }
 
     func show(_ state: RemyState) {
@@ -417,6 +433,15 @@ final class HomeLink {
             }
         case "reminder.complete":
             Task { await complete(reminder: message["reminder"] as? String ?? "", id: id) }
+        case "travel.get":
+            let event = message["event"] as? String ?? "", place = message["place"] as? String ?? ""
+            let start = Date(timeIntervalSince1970: ((message["start"] as? NSNumber)?.doubleValue ?? 0) / 1000)
+            guard !paused else { return window.send(TravelTime.frame(.noLocation, id: id, event: event)) }
+            Task {
+                guard !paused else { return window.send(TravelTime.frame(.noLocation, id: id, event: event)) }
+                let outcome = await travelTime.estimate(place: place, start: start)
+                window.send(TravelTime.frame(outcome, id: id, event: event))
+            }
         case "undo":
             window.send(["type": "error", "id": id, "error": "Remy can't undo that yet."])
         default:
@@ -426,7 +451,7 @@ final class HomeLink {
 
     /// Everything the Mac knows, sent whenever the page starts.
     private func hello() {
-        window.send(["type": "connection", "state": brain.connected ? "online" : "connecting"])
+        window.send(connection(brain.connected))
         if let features { window.send(["type": "features", "types": features]) }
         window.send(["type": "voice", "state": voiceState])
         window.send(["type": "paused", "paused": paused])
@@ -634,7 +659,7 @@ final class HomeLink {
             rememberActivity(item)
             window.send(["type": "activity", "item": item])
         } catch {
-            window.send(["type": "error", "id": id, "error": (error as? HomeError)?.message ?? "That didn't work."])
+            window.send(["type": "error", "id": id, "error": (error as? HomeError)?.message ?? "\(app) didn't save that: \(error.localizedDescription)"])
         }
         if app == "Calendar" { sendCalendar(id: nil) } else { Task { await sendTasks(id: nil) } }
     }

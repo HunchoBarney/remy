@@ -121,11 +121,20 @@ const REDIRECT = /^(?:no|nope|not that|wrong|actually|wait|i meant|instead)\b[,.
 const ADDRESS_FILLER = new Set([...FILLER, ...VERBS, "stop", "cancel", "kill", "end", "abort", "halt", "quit", "doing", "going", "go", "how", "what", "where",
   "is", "are", "was", "s", "status", "progress", "update", "news", "luck", "far", "done", "yet", "task", "job", "run", "thing"]);
 
-/** The runs whose request shares a meaningful word with `phrase`, newest first. */
+/**
+ * The runs each part of `phrase` names, newest first: a part names the runs whose request shares the most meaningful
+ * words with it, so "the packing list" is the packing list run, not the grocery list too, "the lists" is both, and
+ * "the grocery list and the calendar" is the grocery list run and the calendar run.
+ */
 function addressed(phrase: string, runs: Addressable[]): string[] {
-  const wanted = new Set(words(phrase).filter((word) => !ADDRESS_FILLER.has(word)).map(stem));
-  if (!wanted.size) return [];
-  return runs.filter((run) => words(`${run.request} ${run.label}`).some((word) => wanted.has(stem(word)))).map((run) => run.id);
+  const named = new Set(phrase.split(/,|&|\band\b|\bplus\b/i).flatMap((part) => {
+    const wanted = new Set(words(part).filter((word) => !ADDRESS_FILLER.has(word)).map(stem));
+    if (!wanted.size) return [];
+    const shared = runs.map((run) => ({ id: run.id, count: new Set(words(`${run.request} ${run.label}`).map(stem).filter((word) => wanted.has(word))).size }));
+    const most = Math.max(0, ...shared.map((run) => run.count));
+    return most ? shared.filter((run) => run.count === most).map((run) => run.id) : [];
+  }));
+  return runs.filter((run) => named.has(run.id)).map((run) => run.id);
 }
 
 /**
@@ -153,6 +162,18 @@ export function control(text: string, running: Addressable[], answering = false)
   }
   if (!answering && REDIRECT.test(said)) return { kind: "redirect", run: runs[0].id };
   return undefined;
+}
+
+/**
+ * What a stop says about steps its runs had already started, which can't be called back: a step on the device goes on,
+ * and cua-driver 0.38 can't cancel a run_steps batch partway, so it may still finish on screen. `alone`: one run was
+ * stopped, so it's "it".
+ */
+export function midStep(cut: { name: string; place: string }[], alone: boolean): string {
+  if (!cut.length) return "";
+  const capital = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
+  if (cut.length === 1) return `${alone ? "It" : capital(cut[0].name)} was partway through a step ${cut[0].place}, so that step may still finish.`;
+  return `${capital(listed(cut.map((run) => run.name)))} were partway through steps ${listed([...new Set(cut.map((run) => run.place))])}, so those may still finish.`;
 }
 
 /** "A, B and C". */

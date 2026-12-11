@@ -61,6 +61,8 @@ final class Voice {
     var holdOpen: (() -> Bool)?
     var canRestoreMinimizedWindow: (() -> Bool)?
     var runOnMac: (@MainActor (_ id: String, _ text: String) async -> LocalVoiceResult)?
+    /// Whether the Mac would run these words itself, as `runOnMac` would.
+    var takesOnMac: ((_ text: String) -> Bool)?
 
     private let microphone = LiveMicrophone()
     private var wakeWord = VoskWakeWordDetector()
@@ -86,6 +88,15 @@ final class Voice {
     /// The consent questions open when each fragment in `heard` arrived, by its start.
     private var openWhenHeard: [Int: Set<String>] = [:]
     private var openAtDelegation: [String: Set<String>] = [:]
+    /// KAR-449: the brain's clarification question, said by the Mac so its end is known on the microphone's clock.
+    private var clarificationVoice = ClarificationVoice()
+    /// A question the Mac says itself, and the voice session its playout belongs to.
+    private var questionSession = UUID()
+    private let questionSpeaker = QuestionSpeaker()
+    var onClarificationAnswer: ((String, ClarificationPrompt.Selection, String, Bool) -> Void)?
+    var onClarificationRetired: ((ClarificationPrompt.Selection) -> Void)?
+    /// The Mac can say a question and order its end against the next words heard.
+    let supportsClarification = true
     private var spoke: [Int] = []
     private var speech: [Range<Int>] = []
     private var captureStart: TimeInterval?
@@ -121,9 +132,22 @@ final class Voice {
     /// This clock hour's wake-word hits and confirmed wakes.
     private var wakeHour: (start: Date, hits: Int, confirms: Int) = (Date.distantPast, 0, 0)
     private var earlyLive = EarlyLive()
+    /// A session started at the Mac's pause that mustn't hear anything until the Mac hands the request over.
+    private var pauseHold = PauseHold()
     /// Wake checks in a row that heard no words at all.
     private var deafChecks = 0
-    private var recoveredAt: TimeInterval = 0
+    /// The soonest the watchdog may restart the microphone or wake engine again.
+    private var nextRecovery: TimeInterval = 0
+    /// Restarts in a row that failed; each waits twice as long, up to
+    /// `recoverEvery`, until the microphone runs and the wake engine is loaded.
+    private var failedRestarts = 0
+    /// The microphone couldn't start; the watchdog starts it again.
+    private var micFailed = false
+    /// The wake engine couldn't load; the watchdog loads a new one.
+    private var wakeFailed = false
+    /// A failure is showing, cleared once the microphone runs and the wake engine is loaded.
+    private var faulted = false
+    private static let recoverEvery: TimeInterval = 30
     /// The current speech turn and pending delegations, written as `turn` rows.
     private var turns = TurnLog()
     /// Apple's transcriber has its permission and model on this Mac.
@@ -138,6 +162,10 @@ final class Voice {
     func arm(allowSpeechAuthorization: Bool = false) throws {
         guard !armed else { return }
         health.withLock { $0 = MicHealth(now: ProcessInfo.processInfo.systemUptime) }
+        failedRestarts = 0
+        micFailed = false
+        wakeFailed = false
+        faulted = false
         hearInput()
         do {
             try microphone.start()
@@ -165,8 +193,15 @@ final class Voice {
                 let now = ProcessInfo.processInfo.systemUptime
                 if let problem = self.health.withLock({ $0.problem(at: now) }) {
                     self.recoverMicrophone(problem.rawValue, silence: problem == .digitalSilence)
-                } else if now - self.wakeWord.spottedAt > Self.wakeStalledFor {
-                    self.recoverMicrophone("wake_stalled", newEngine: true)
+                } else if self.wakeFailed || now - self.wakeWord.spottedAt > Self.wakeStalledFor {
+                    self.recoverMicrophone(self.wakeFailed ? "wake_failed" : "wake_stalled", newEngine: true)
+                } else if self.micFailed {
+                    self.recoverMicrophone("restart_failed")
+                } else if self.faulted, self.wakeWord.isReady {
+                    self.faulted = false
+                    self.failedRestarts = 0
+                    Self.log.notice("voice_recovered")
+                    self.onState?(.idle)
                 }
             }
         }
@@ -222,6 +257,7 @@ final class Voice {
     }
 
     func disarm() {
+        retireClarification(notify: true)
         armLifetime.stop()
         onDisarmed?()
         hearsOnMac = false
@@ -230,6 +266,7 @@ final class Voice {
         wakeCheck?.cancel()
         onMac?.cancel()
         onMac = nil
+        pauseHold.release()
         wakeWord.stop()
         resetRequests()
         working.removeAll()
@@ -239,6 +276,49 @@ final class Voice {
         let closing = session
         session = nil
         Task { _ = await closing?.close() }
+    }
+
+    /// Says a question on the Mac and reports its playout on the microphone's clock (KAR-449), so a spoken answer
+    /// can be bound to the question that finished playing (`heardOnlyAfter`). False, with no report, when no voice
+    /// session is ready; a question stopped, replaced or outlived by its session never reports.
+    @discardableResult
+    func sayQuestion(_ text: String, played: @escaping (QuestionPlayout) -> Void) -> Bool {
+        guard let session, sessionReady, !gated else { return false }
+        let epoch = questionSession
+        lastActivity = ProcessInfo.processInfo.systemUptime
+        questionSpeaker.speak(text) { [weak self, weak session] began, finished in
+            guard let self, let session, self.session === session, self.questionSession == epoch else { return }
+            self.lastActivity = ProcessInfo.processInfo.systemUptime
+            played(QuestionPlayout(session: epoch, began: began, at: finished))
+        }
+        return true
+    }
+
+    /// Whether speech began after `playout` finished, with none while it played, in this voice session.
+    func heardOnlyAfter(_ playout: QuestionPlayout) -> Bool {
+        playout.session == questionSession && playout.answered(by: microphone.relay.timeline)
+    }
+
+    func presentClarification(_ prompt: ClarificationPrompt) {
+        guard session != nil, sessionReady, !gated else {
+            onClarificationRetired?(prompt.selection)
+            return
+        }
+        guard clarificationVoice.offer(prompt) else {
+            sayQuestion(prompt.text) { _ in }
+            onClarificationRetired?(prompt.selection)
+            return
+        }
+        sayQuestion(prompt.spokenText) { [weak self] playout in
+            self?.clarificationVoice.clarificationPresented(prompt.selection, at: playout)
+        }
+    }
+
+    func retireClarification(_ selection: ClarificationPrompt.Selection? = nil, notify: Bool = false) {
+        guard let prompt = clarificationVoice.prompt, selection == nil || selection == prompt.selection else { return }
+        questionSpeaker.stop()
+        clarificationVoice.clear()
+        if notify { onClarificationRetired?(prompt.selection) }
     }
 
     /// Puts the brain's answer to one delegation into the conversation for
@@ -263,6 +343,7 @@ final class Voice {
 
     /// "Go to sleep": ends the conversation now; only the wake word listens.
     func sleep() {
+        retireClarification(notify: true)
         guard let session else { return }
         Self.log.notice("live_sleep")
         ended(closing: session)
@@ -291,8 +372,8 @@ final class Voice {
         let revision = wakeRevision
         try wakeWord.start(name: Self.name, onFailure: { [weak self] reason in
             guard let self, self.armLifetime.accepts(generation), self.wakeRevision == revision else { return }
-            self.disarm()
-            self.onState?(.error(reason))
+            self.wakeFailed = true
+            self.restartFailed(reason)
         }) { [weak self] event in
             guard let self, self.armLifetime.accepts(generation), self.wakeRevision == revision else { return }
             switch event {
@@ -361,6 +442,7 @@ final class Voice {
         wakeWord.stop()
         awaitingConfirm = false
         gated = false
+        pauseHold.release()
         microphone.relay.capture(since: moment)
         captureStart = moment - microphone.relay.lead
         record(turns.woke(phraseEnded: moment, at: ProcessInfo.processInfo.systemUptime, warm: session != nil))
@@ -380,6 +462,34 @@ final class Voice {
 
     private func openLive() {
         if let session, !starting { start(session) } else if session == nil { start(makeSession()) } else if sessionReady { startListening() }
+    }
+
+    /// The Mac heard him pause on words it won't run itself (KAR-506): the billed session starts connecting now instead
+    /// of after the Mac's final words and its try, but hears nothing until the Mac hands the request over. If the Mac
+    /// takes it after all, or keeps it past `EarlyLive.unconfirmedFor`, the session closes unused.
+    private func startHeld(_ session: LiveSession) {
+        Self.log.notice("live_early_pause")
+        pauseHold.hold(at: ProcessInfo.processInfo.systemUptime)
+        start(session)
+        let generation = armLifetime.generation
+        Task { [weak self, weak session] in
+            do { try await Task.sleep(for: .seconds(EarlyLive.unconfirmedFor)) } catch { return }
+            guard let self, let session, self.session === session, self.armLifetime.accepts(generation),
+                  self.pauseHold.expired(at: ProcessInfo.processInfo.systemUptime) else { return }
+            Self.log.notice("live_early_pause_unused")
+            self.dropHeld()
+        }
+    }
+
+    /// Closes a held session unused; the Mac's own decision carries on, and opens a fresh session if it needs Live.
+    private func dropHeld() {
+        guard pauseHold.holding, let session else { return }
+        pauseHold.release()
+        self.session = nil
+        sessionReady = false
+        starting = false
+        RequestLog.shared.write("live_early_pause_dropped", [:])
+        Task { _ = await session.close() }
     }
 
     /// Hears the breath on the Mac, with the session prepared but not
@@ -429,6 +539,11 @@ final class Voice {
                 return self.ended(closing: self.session)
             }
             let speechEnded = ProcessInfo.processInfo.systemUptime - stats.quiet
+            self.turns.settledOnMac(speechEnded: speechEnded, at: ProcessInfo.processInfo.systemUptime, heardOut: reason == "settled")
+            if reason == "settled", EarlyLive.on(), let session = self.session, !self.starting, self.takesOnMac?(transcript.soFar) == false,
+               self.earlyLive.allowAtPause(at: ProcessInfo.processInfo.systemUptime) {
+                self.startHeld(session)
+            }
             let rest = relay.captured(from: fed)
             let captured = Double(fed + rest.count) / relay.sampleRate
             let words = await transcript.finish(rest: rest, within: Self.decide)
@@ -438,7 +553,9 @@ final class Voice {
             let decided = ProcessInfo.processInfo.systemUptime
             self.turns.decidedOnMac(at: decided)
             let id = "mac-" + UUID().uuidString
+            let ack = text == nil ? nil : self.acknowledge(after: QuickAck.delay(lastWord: speechEnded, now: ProcessInfo.processInfo.systemUptime))
             let ran = if let text { await self.runOnMac?(id, text) ?? .retryInLive } else { LocalVoiceResult.retryInLive }
+            ack?.cancel()
             guard !Task.isCancelled else { return }
             let state: RemyState?
             switch ran {
@@ -448,7 +565,11 @@ final class Voice {
             }
             Self.log.notice("mac_heard reason=\(reason, privacy: .public) listened=\(self.since(began), privacy: .public)s decide=\(self.since(decided), privacy: .public)s words=\(text?.split(separator: " ").count ?? 0, privacy: .public) confidence=\(words?.confidence ?? 0, privacy: .public) handled=\(state != nil, privacy: .public)")
             self.onMac = nil
-            guard let state else { return self.openLive() }
+            guard let state else {
+                if !self.sessionReady, self.turns.heardOutOnMac { self.acknowledge() }
+                self.pauseHold.release()
+                return self.openLive()
+            }
             self.record(self.turns.ranOnMac(id, speechEnded: speechEnded, at: ProcessInfo.processInfo.systemUptime))
             self.ended(closing: self.session)
             self.onState?(state)
@@ -456,6 +577,9 @@ final class Voice {
     }
 
     private func makeSession() -> LiveSession {
+        retireClarification(notify: true)
+        clarificationVoice.reset()
+        questionSession = UUID()
         let session = LiveSession(transport: WebRTCLiveTransport(), broker: broker,
                                   config: LiveSessionConfig(instructions: Self.instructions, idleTimeoutS: 5))
         self.session = session
@@ -482,11 +606,12 @@ final class Voice {
                 Self.log.notice("live_start_steps \(steps, privacy: .public)")
                 guard let self, self.session === session else { return }
                 self.sessionReady = true
-                if !self.awaitingConfirm, !self.gated { self.startListening() }
+                if self.pauseHold.mayListen(awaitingConfirm: self.awaitingConfirm, gated: self.gated) { self.startListening() }
             } catch {
                 Self.log.error("live_start_failed \(error.localizedDescription, privacy: .public)")
                 guard let self, self.session === session else { return }
                 if self.awaitingConfirm { return self.dropPrewarm() }
+                if self.pauseHold.holding { return self.dropHeld() }
                 guard !self.retriedStart, self.armed, let woke = self.wokeAt else {
                     return self.ended(closing: session, state: .error("Remy's voice couldn't connect. Say “Hey Remy” to try again."))
                 }
@@ -514,7 +639,7 @@ final class Voice {
         let now = ProcessInfo.processInfo.systemUptime
         switch event {
         case .inputTranscript(let delta):
-            record(turns.heard(delta))
+            record(turns.heard(delta, at: now))
             openWhenHeard[delta.startMs] = LocalConsent.shared.openTokens
             if !requests.consume(delta) {
                 heard.append(delta)
@@ -538,6 +663,16 @@ final class Voice {
         case .delegation(let delegation):
             guard let session else { return }
             let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
+            if requests.absorb(delegation.id, offsetMs: delegation.offsetMs, fragments: mine, liveSpoke: spoke) {
+                lastActivity = now
+                heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
+                spoke.removeAll { $0 <= delegation.offsetMs }
+                Self.log.notice("live_delegation_continued")
+                turns.continued()
+                session.send(LiveAppend(kind: .thinking, content: "The person was still finishing their previous request. This continues it; its answer comes with that one.",
+                                        delegationID: delegation.id))
+                return
+            }
             let readyAt = ContinuousClock.now + .milliseconds(Int(Self.trailing * 1000))
             guard requests.append(VoiceRequest(id: delegation.id, offsetMs: delegation.offsetMs, fragments: mine,
                                                spokenThrough: spoke, readyAt: readyAt)) else { return }
@@ -563,6 +698,7 @@ final class Voice {
         case .usage(let usage):
             logUsage(usage, closed: nil)
         case .closed(let reason, _):
+            if pauseHold.holding { return dropHeld() }
             ended(state: Self.stateAfterLiveClosed(reason, listening: !awaitingConfirm && !gated, working: !working.isEmpty))
         case .started, .paused:
             break
@@ -570,17 +706,36 @@ final class Voice {
     }
 
     private func finishRequest(_ id: String) {
-        requests.dispatch(id, at: .now) { request, text, aside in
-            LocalConsent.shared.speechBegan(run: id, openAtStart: request.openAtStart(openWhenHeard, delegated: openAtDelegation.removeValue(forKey: id) ?? []))
+        let quiet = Duration.milliseconds(Int(microphone.relay.stats.quiet * 1000))
+        let next = requests.dispatch(id, at: .now, quiet: quiet) { request, text, aside in
+            LocalConsent.shared.speechBegan(run: request.id, openAtStart: request.openAtStart(openWhenHeard, delegated: openAtDelegation.removeValue(forKey: request.id) ?? []))
             openWhenHeard = openWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
-            let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.fragments, speech)
-            working.insert(id)
+            let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.heard, speech)
+            working.insert(request.id)
             guard !text.isEmpty else {
-                reply(to: id, text: "I didn't catch that. Say it again?")
+                reply(to: request.id, text: "I didn't catch that. Say it again?")
                 return
             }
-            turns.requested(id, at: ProcessInfo.processInfo.systemUptime)
-            onRequest?(id, text, aside, .final(quiet: quiet))
+            turns.continued()
+            turns.requested(request.id, at: ProcessInfo.processInfo.systemUptime)
+            if supportsClarification {
+                switch clarificationVoice.classify(text, session: questionSession, heard: microphone.relay.timeline) {
+                case .command: break
+                case .rejected:
+                    reply(to: request.id, text: "That question isn't waiting for that answer.")
+                    return
+                case .reply(let selection, let answer):
+                    onClarificationAnswer?(request.id, selection, answer, quiet)
+                    return
+                }
+            }
+            onRequest?(request.id, text, aside, .final(quiet: quiet))
+        }
+        guard let next, let session else { return }
+        Task { [weak self, weak session] in
+            do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
+            guard let self, let session, self.session === session else { return }
+            self.finishRequest(id)
         }
     }
 
@@ -590,7 +745,7 @@ final class Voice {
     /// "Hey Remy" needs no new connection, unless it heard speech that wasn't
     /// for Remy in the meantime (a TV, people talking): then it closes now.
     private func closeIfIdle() {
-        guard let session, onMac == nil, working.isEmpty, !awaitingConfirm, holdOpen?() != true else { return }
+        guard let session, onMac == nil, working.isEmpty, !requests.waiting, !awaitingConfirm, holdOpen?() != true else { return }
         let quiet = ProcessInfo.processInfo.systemUptime - lastActivity
         if quiet > Self.standbyFor {
             Self.log.notice("live_idle_close")
@@ -620,6 +775,7 @@ final class Voice {
     }
 
     private func ended(closing: LiveSession? = nil, state: RemyState = .idle) {
+        retireClarification(notify: true)
         record(turns.end())
         onMac?.cancel()
         onMac = nil
@@ -627,6 +783,7 @@ final class Voice {
         sessionReady = false
         awaitingConfirm = false
         gated = false
+        pauseHold.release()
         resetRequests()
         heard = []
         openWhenHeard = [:]
@@ -668,22 +825,63 @@ final class Voice {
     private func record(_ turn: [String: Any]?) {
         guard let turn else { return }
         RequestLog.shared.write("turn", turn)
+        if let timeline = turn["timeline"] as? [String: Any] { VoiceTimingLog.shared.write(timeline) }
     }
 
-    /// Starting the billed session at the checker's early hit instead of its
-    /// confirm, about 0.7 s sooner (KAR-396). Off unless `voice.earlyLive` is
-    /// set on this Mac; an unconfirmed early session closes within 2 s, and
-    /// at most 20 start early in an hour. A Mac set to hear exact commands
-    /// itself (voice.onMac) never starts early, even before its speech model
-    /// is ready: its wake waits to see whether the request needs Live at all.
+    /// Voice timing (KAR-506): the request's frame left for the brain, one of its tool calls ran here, the brain's marks.
+    func timeSent(_ id: String) { turns.sent(id, at: ProcessInfo.processInfo.systemUptime) }
+    func timeTool(_ id: String, started: TimeInterval, ended: TimeInterval) { turns.tool(id, started: started, ended: ended) }
+    func timeBrain(_ id: String, _ marks: BrainMarks) { turns.brain(id, marks) }
+
+    /// Sounds the quick acknowledgement once per turn (`QuickAck`), now or after `delay` unless cancelled first.
+    @discardableResult
+    private func acknowledge(after delay: TimeInterval = 0) -> Task<Void, Never>? {
+        guard QuickAck.enabled(), !turns.acknowledged else { return nil }
+        let generation = armLifetime.generation
+        guard delay > 0 else {
+            soundAck(generation)
+            return nil
+        }
+        return Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(Int(delay * 1000))) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.soundAck(generation)
+        }
+    }
+
+    private func soundAck(_ generation: Int) {
+        guard armLifetime.accepts(generation), !turns.acknowledged else { return }
+        QuickAck.play()
+        turns.acked(at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    /// Starting the billed session early (KAR-396), off unless `voice.earlyLive` is set on this Mac. At the checker's
+    /// early hit, about 0.7 s before its confirm; a Mac set to hear exact commands itself (voice.onMac) never starts
+    /// there, even before its speech model is ready: its wake waits to see whether the request needs Live at all. On
+    /// that Mac it starts instead at his pause, once the words it heard aren't a command it runs (KAR-506), held unheard
+    /// until the Mac hands the request over (`PauseHold`). Both share one cap of 20 early starts an hour, and an early
+    /// session nobody used closes within 2 s.
     struct EarlyLive {
         static let key = "voice.earlyLive"
         static let perHour = 20
         static let unconfirmedFor: TimeInterval = 2
         private(set) var starts: [TimeInterval] = []
 
+        static func on(_ defaults: UserDefaults = .standard) -> Bool { defaults.bool(forKey: key) }
+
+        /// At the wake checker's early hit.
         mutating func allow(at now: TimeInterval, _ defaults: UserDefaults = .standard) -> Bool {
-            guard defaults.bool(forKey: Self.key), !defaults.bool(forKey: StreamingMacTranscript.flag) else { return false }
+            guard !defaults.bool(forKey: StreamingMacTranscript.flag) else { return false }
+            return take(at: now, defaults)
+        }
+
+        /// At the Mac's pause, on words it won't run itself.
+        mutating func allowAtPause(at now: TimeInterval, _ defaults: UserDefaults = .standard) -> Bool {
+            take(at: now, defaults)
+        }
+
+        private mutating func take(at now: TimeInterval, _ defaults: UserDefaults) -> Bool {
+            guard Self.on(defaults) else { return false }
             starts.removeAll { now - $0 >= 3600 }
             guard starts.count < Self.perHour else { return false }
             starts.append(now)
@@ -691,15 +889,33 @@ final class Voice {
         }
     }
 
+    /// A session started at the Mac's pause (`EarlyLive.allowAtPause`): until the Mac hands the request over, the relay
+    /// sends it nothing, so Live can't act on a command the Mac runs itself; unused past `EarlyLive.unconfirmedFor`, it closes.
+    struct PauseHold {
+        private(set) var since: TimeInterval?
+        var holding: Bool { since != nil }
+
+        mutating func hold(at now: TimeInterval) { since = now }
+        /// The Mac handed the request to Live, took it itself, or the turn ended.
+        mutating func release() { since = nil }
+        func expired(at now: TimeInterval) -> Bool { since.map { now - $0 >= EarlyLive.unconfirmedFor } ?? false }
+        /// Whether a session that just connected may start hearing the relay.
+        func mayListen(awaitingConfirm: Bool, gated: Bool) -> Bool { !awaitingConfirm && !gated && !holding }
+    }
+
     /// The microphone stopped delivering audio, delivers only exact zeros,
     /// or delivers audio the wake check hears no words in twice in a row, or
-    /// the wake engine stopped looking at it: start it over, at most every
-    /// 30 s. Zeros from a Bluetooth or other non-built-in mic move Standby
-    /// to the built-in mic until the input changes (KAR-395).
+    /// the wake engine stopped looking at it or couldn't load: start it over,
+    /// at most every 30 s. Zeros from a Bluetooth or other non-built-in mic
+    /// move Standby to the built-in mic until the input changes (KAR-395).
+    /// Only a stuck or failed wake engine is replaced; otherwise the same
+    /// recognizers keep listening across the microphone's restart, so a
+    /// "Hey Remy" begun before it still completes after it (KAR-505).
     private func recoverMicrophone(_ reason: String, silence: Bool = false, newEngine: Bool = false) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard armed, session == nil, onMac == nil, now - recoveredAt > 30 else { return }
-        recoveredAt = now
+        guard armed, session == nil, onMac == nil, now >= nextRecovery else { return }
+        let newEngine = newEngine || wakeFailed
+        nextRecovery = now + Self.recoverEvery
         deafChecks = 0
         let fallback = silence && microphone.fallBackToBuiltIn()
         Self.log.notice("mic_recover reason=\(reason, privacy: .public) fallback=\(fallback, privacy: .public)")
@@ -711,20 +927,38 @@ final class Voice {
         if newEngine {
             wakeWord.stop()
             wakeWord = VoskWakeWordDetector()
+            wakeFailed = false
             hearInput()
         }
         do {
             try microphone.start()
-            try listenForWake()
+            if !wakeWord.isListening { try listenForWake() }
         } catch {
-            microphoneFailed(error)
+            return microphoneFailed(error)
         }
+        micFailed = false
+        Self.log.notice("mic_recovered seconds=\(self.since(now), privacy: .public)")
     }
 
+    /// Listen stays on: the watchdog tries again after 2, 4, 8 and 16 s,
+    /// then every 30 s, and the error clears once a restart works.
     private func microphoneFailed(_ error: Error) {
         Self.log.error("microphone_restart_failed \(error.localizedDescription, privacy: .private)")
-        disarm()
-        onState?(.error("The microphone stopped. Try Talk to Remy again."))
+        micFailed = true
+        restartFailed("The microphone stopped. Remy is starting it again.")
+    }
+
+    /// 2, 4, 8, 16 s, then every 30 s.
+    static func retryDelay(afterFailures failures: Int) -> TimeInterval {
+        min(recoverEvery, 2 * pow(2, Double(max(failures, 1) - 1)))
+    }
+
+    private func restartFailed(_ message: String) {
+        failedRestarts += 1
+        nextRecovery = ProcessInfo.processInfo.systemUptime + Self.retryDelay(afterFailures: failedRestarts)
+        RequestLog.shared.write("voice_restart_failed", ["attempt": failedRestarts])
+        faulted = true
+        onState?(.error(message))
     }
 
     /// Whole words only, so "not talking to your sister" isn't a dismissal.

@@ -186,7 +186,7 @@ describe("RemyClient", () => {
     const first = outbound.at(-1)!
     vi.advanceTimersByTime(15_000)
     const target = "feed-detail-gmail:work:1"
-    expect(client.state.errors[target]).toBe("Remy didn't answer. Try again in a moment.")
+    expect(client.state.errors[target]).toBe("Can't reach Remy's servers. It retries on its own; try again once it's back.")
 
     const stale = { type: "feed.detail", id: first.id, item: { ...selected, thread: [{ text: "Stale" }] } }
     push(stale)
@@ -509,5 +509,14 @@ describe("RemyClient", () => {
     expect(outbound.filter((message) => message.type === "open")).toHaveLength(0)
     push({ type: "billing.url", id: retry, action: "portal", url })
     expect(outbound.filter((message) => message.type === "open")).toMatchObject([{ type: "open", target: url }])
+  })
+  it("a timed-out write says to check before trying again; a timed-out read says to try again", () => {
+    const { client, push } = harness()
+    push({ type: "connection", state: "online" })
+    client.send({ type: "feed.act", item: "gmail:1", action: "archive" } as never, "act-1")
+    client.send({ type: "weather.get" } as never, "weather")
+    vi.advanceTimersByTime(15_000)
+    expect(client.state.errors["act-1"]).toBe("Remy's servers didn't answer in time. Check whether it went through before trying again.")
+    expect(client.state.errors.weather).toBe("Remy's servers didn't answer in time. Try again in a minute.")
   })
 })

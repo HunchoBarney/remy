@@ -58,6 +58,7 @@ final class LiveInputRelay: @unchecked Sendable {
         var quiet = 0
         var floor: Float = 0.001
         var loud: Float = 0
+        var timeline = SpeechTimeline()
     }
 
     private let lock = OSAllocatedUnfairLock(initialState: State())
@@ -80,6 +81,7 @@ final class LiveInputRelay: @unchecked Sendable {
             guard let began = state.inputBeganAt, end - Double(samples.count) / sampleRate >= began else { return false }
             if state.capturing {
                 if level >= Self.speechThreshold(state.floor) {
+                    state.timeline.heard(from: end - Double(samples.count) / sampleRate, to: end)
                     state.spoken += samples.count
                     state.quiet = 0
                     state.loud = level
@@ -196,6 +198,9 @@ final class LiveInputRelay: @unchecked Sendable {
             state.head = 0
         }
     }
+
+    /// Speech heard while capturing, on the systemUptime clock (KAR-449 clarification replies).
+    var timeline: SpeechTimeline { lock.withLock { $0.timeline } }
 
     var stats: Stats {
         lock.withLock { state in

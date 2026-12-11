@@ -2,9 +2,11 @@ import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
 import { mockMailOffers } from "./mock-mail"
 import { worstCase } from "./mock-worst"
-import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
+import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
 
 export type MockMode = "live" | "empty" | "loading" | "offline" | "worst"
+/** The connection scan the preview plays after Gmail connects. */
+export const scanScenes = [["running", "Looking, then finds 3"], ["found", "Found offers"], ["nothing", "Found nothing"], ["partial", "Partial, can retry"], ["failed", "Failed, can retry"]] as const
 
 /** A Pro home this month at the given share of its budget, with Live minutes a little behind; ?plan=trial makes it a trial with 5 days left. */
 function planUsage(percent: number, month = new Date(clock()).toISOString().slice(0, 7)): PlanUsage {
@@ -28,6 +30,15 @@ function conv(turns: RawTurn[]): Turn[] {
 
 const MIN = 60_000
 const HOUR = 60 * MIN
+/** Fixture drive times by place, in minutes, standing in for the Mac's Apple Maps ETA. */
+const drives: Record<string, number> = { "450 Sutter St": 22, "Souvla": 12, "Mission Cliffs": 20, "Nopa": 18, "Zazie": 15, "CVS": 9, "Room 4B": 25 }
+
+/** 9:08 this morning, or yesterday's when the preview clock is earlier. */
+function stoppedAt(now: number) {
+  const at = new Date(now)
+  at.setHours(9, 8, 0, 0)
+  return at.getTime() <= now ? at.getTime() : at.getTime() - 86_400_000
+}
 
 function seed(now: number) {
   const today = new Date(now)
@@ -179,6 +190,7 @@ function seed(now: number) {
   }
   events.push(
     { id: "design-review", calendar: "google:karan@hey.com", title: "Remy design review", start: now + 40 * MIN, end: now + 85 * MIN, link: "https://zoom.us/j/8812", place: "Zoom" },
+    { id: "mac:dentist", calendar: "mac:home", title: "Dentist", start: at(8, 45), end: at(9, 30), place: "Bright Smile Dental, 450 Sutter St" },
     { id: "mac:dinner", calendar: "mac:home", title: "Dinner with Maya", start: at(19, 0), end: at(21, 0), place: "Nopa, Divisadero", leave_by: at(18, 37), travel: "18 min drive, light traffic" },
     { id: "passport", calendar: "remy", title: "Passport photos", start: at(11, 0, 4), end: at(11, 30, 4), place: "CVS, Divisadero", notes: "Added by Remy when you said “remind me to get passport photos on Saturday”." },
     { id: "taxes", calendar: "remy", title: "Send tax docs to Lena", start: at(0, 0, 9), end: at(0, 0, 10), all_day: true },
@@ -220,7 +232,7 @@ function seed(now: number) {
     { slug: "googlecalendar", name: "Google Calendar", logo: logo("googlecalendar"), account: "karan@hey.com", status: "connected" },
     { slug: "github", name: "GitHub", logo: logo("github"), account: "karanvir", status: "connected" },
     { slug: "linear", name: "Linear", logo: logo("linear"), account: "Northwind", status: "connected" },
-    { slug: "notion", name: "Notion", logo: logo("notion"), status: "needs_auth", error: "Sign-in expired" },
+    { slug: "notion", name: "Notion", logo: logo("notion"), status: "needs_auth", error: "Sign-in expired", stopped_at: stoppedAt(now) },
   ]
 
   const feed: FeedItem[] = [
@@ -411,7 +423,7 @@ function seed(now: number) {
   const kept = suggestions.filter((s) => !drop.has(s.id)).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
   suggestions.splice(0, suggestions.length, ...kept)
   for (const e of events) {
-    if (e.id === "design-review") e.prep = [{ kind: "thread", app: "slack", title: "Onboarding v3 notes", at: now - 52 * MIN, meta: "#remy-launch · Priya" }, { kind: "thread", app: "figma", title: "Home rev 6", at: now - 2 * HOUR, meta: "Figma · edited 2 h ago", url: "https://figma.com" }]
+    if (e.id === "design-review") e.prep = [{ kind: "thread", app: "gmail", title: "Re: Home rev 6 feedback", at: now - 3 * HOUR, meta: "Priya Raman", url: "https://mail.google.com" }, { kind: "thread", app: "slack", title: "Onboarding v3 notes", at: now - 52 * MIN, meta: "#remy-launch · Priya" }, { kind: "thread", app: "figma", title: "Home rev 6", at: now - 2 * HOUR, meta: "Figma · edited 2 h ago", url: "https://figma.com" }]
     if (e.id === "dinner") e.prep = [{ kind: "thread", app: "opentable", title: "Nopa, table for 2", at: now - DAY, meta: "Confirmation #4471" }]
     if (e.id === "boardprep") e.prep = deck.files!.map((f) => ({ kind: "thread" as const, app: f.app, title: f.name, at: f.modified ?? now, meta: "24 slides" }))
   }
@@ -471,6 +483,8 @@ export class MockBrain implements Bridge {
   private pendingBoot: Outbound[] = []
   mode: MockMode = "live"
   private mailScene = false
+  private scanScene = ""
+  private scan?: ScanFrame
   private travelProfileAsked = false
   private paused = false
   private used = 0
@@ -520,6 +534,29 @@ export class MockBrain implements Bridge {
     this.emit({ type: "devices", devices: this.devices }, 0)
     this.manyRuns()
   }
+  /** Gmail's connection expires: it signs out, its items leave Needs you, and Home shows the one card at the top. */
+  signOut(slug = "gmail") {
+    this.data.apps = this.data.apps.map((a) => (a.slug === slug ? { ...a, status: "needs_auth", error: "Sign-in expired", stopped_at: clock(), account: undefined, lost: [{ account: a.account, stopped_at: clock() }] } : a))
+    this.data.feed = this.data.feed.filter((f) => f.app !== slug)
+    this.emit({ type: "apps", apps: this.data.apps }, 0)
+    this.emit({ type: "feed", items: this.feedItems() }, 0)
+  }
+
+  /** Nothing is waiting on him: Home says which apps it checked instead of sitting empty. */
+  quietDay() {
+    for (const confirm of this.data.confirms) this.emit({ type: "confirm.cleared", id: confirm.id, outcome: "no" }, 0)
+    this.data.feed = []
+    this.data.confirms = []
+    this.emit({ type: "feed", items: [] }, 0)
+  }
+
+  /** The Mac's reconnect loop while Remy's servers are out of reach: 10 s, then 20 s, then every 30 s. */
+  private retryLoop(delay = 10_000) {
+    if (this.mode !== "offline") return
+    this.emit({ type: "connection", state: "connecting", retry_at: Date.now() + delay }, 0)
+    this.later(() => this.retryLoop(Math.min(delay * 2, 30_000)), delay)
+  }
+
   /** The brain's devices push when a device connects or drops: flips the PC. */
   togglePC() {
     this.devices = this.devices.map((x) => (x.id !== "pc" ? x : x.online ? { ...x, online: false, seen_at: clock() } : { ...x, online: true, seen_at: undefined }))
@@ -534,7 +571,26 @@ export class MockBrain implements Bridge {
     this.timers.add(timer)
   }
 
-  setMode(mode: MockMode, mailScene = "") {
+  /** A running scan reads in steps, then lands with the offers it found. */
+  private playScan() {
+    const scan = this.scan
+    if (!scan || scan.state !== "running") return
+    const found = this.data.suggestions.length ? this.data.suggestions : seed(clock()).suggestions.filter((s) => s.kind !== "brief").slice(0, 3)
+    ;[[38, 0], [96, 1], [131, 2]].forEach(([read, hits], i) => this.later(() => {
+      if (this.scan?.scan !== scan.scan) return
+      this.scan = { ...this.scan, read, found: hits, ...(hits && !this.scan.first_offer_at ? { first_offer_at: clock() } : {}) }
+      this.emit({ type: "scan", ...this.scan }, 0)
+    }, 1_400 * (i + 1)))
+    this.later(() => {
+      if (this.scan?.scan !== scan.scan) return
+      this.scan = { ...this.scan, state: "done", read: 148, found: found.length }
+      this.data.suggestions = found
+      this.emit({ type: "suggestions", suggestions: found, used: found.length }, 0)
+      this.emit({ type: "scan", ...this.scan }, 0)
+    }, 5_600)
+  }
+
+  setMode(mode: MockMode, mailScene = "", scanScene = "") {
     this.timers.forEach(clearTimeout)
     this.timers.clear()
     this.mode = mode
@@ -553,6 +609,16 @@ export class MockBrain implements Bridge {
     if (mode === "worst") this.data = worstCase(this.data, clock())
     if (mailScene) {
       this.data = { ...this.data, turns: [], older: [], runs: [], confirms: [], feed: [], suggestions: mockMailOffers(mailScene, clock()) }
+    }
+    this.scanScene = scanScene
+    this.scan = undefined
+    if (scanScene) {
+      const at = clock()
+      const found = scanScene === "partial" ? 2 : scanScene === "found" ? 3 : 0
+      const state = scanScene === "found" || scanScene === "nothing" ? "done" : scanScene === "running" ? "running" : scanScene
+      this.scan = { scan: "scan-preview", source: "gmail", state: state as ScanFrame["state"], read: scanScene === "running" ? 0 : scanScene === "failed" ? 0 : scanScene === "partial" ? 61 : 148, found, window_days: 14, started_at: at - 4_000, connected_at: at - 5_000, deadline_at: at + 56_000, ...(scanScene === "partial" || scanScene === "failed" ? { retry: true as const } : {}) }
+      const offers = this.data.suggestions.filter((s) => s.kind !== "brief")
+      this.data.suggestions = scanScene === "running" ? [] : offers.slice(0, found)
     }
     this.usage = mode === "empty" ? null : planUsage(45)
     this.learning = true
@@ -602,14 +668,14 @@ export class MockBrain implements Bridge {
     }
     const writes = ["device.control", "reminder.complete", "feed.act", "apps.connect", "apps.disconnect", "history.delete", "request", "memory.update", "memory.forget", "memory.learning", "confirm.answer", "stop", "undo", "permission.request", "suggestion.act", "voice.start", "feed.send", "place.set", "quick.pin", "quick.remove", "pause", "suggestions.settings", "calendar.create", "calendar.update", "calendar.delete", "feed.unmute", "tasks.create", "tasks.update", "tasks.complete", "tv.settings", "tv.forget", "feedback.send", "settings.set", "update.check", "logs.export", "account.sign_out", "remy.remove"]
     if (writes.includes(message.type) && (this.failWrites || this.mode === "offline")) {
-      const text = this.mode === "offline" ? "Remy is offline. It'll retry when your Mac reconnects." : "Remy couldn't reach your Mac. Try again in a moment."
+      const text = this.mode === "offline" ? "Can't reach Remy's servers. It retries on its own; try again once it's back." : "Couldn't do that: Remy's servers didn't answer in time. Try again in a minute."
       return this.emit({ type: "error", id: message.id, error: text }, 420)
     }
     const d = this.data
     switch (message.type) {
       case "hello":
         if (this.mode === "offline") {
-          this.emit({ type: "connection", state: "connecting" }, 300)
+          this.later(() => this.retryLoop(), 300)
           this.emit({ type: "settings", settings: d.settings }, 0)
           this.emit({ type: "agenda", items: d.agenda }, 0)
           this.emit({ type: "activity", items: d.activity }, 0)
@@ -617,7 +683,7 @@ export class MockBrain implements Bridge {
           return
         }
         this.emit({ type: "connection", state: "online" }, 220)
-        this.emit({ type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link", "task.help", "task.errand"] }, 0)
+        this.emit({ type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link", "task.help", "task.errand", ...(this.scanScene ? ["scan.connect"] : [])] }, 0)
         this.locate()
         this.emit({ type: "settings", settings: d.settings }, 60)
         this.emit({ type: "agenda", items: d.agenda }, 90)
@@ -625,6 +691,7 @@ export class MockBrain implements Bridge {
         this.emit({ type: "quick", items: d.quick }, 120)
         this.emit({ type: "paused", paused: this.paused }, 60)
         d.runs.forEach((run) => this.emit({ type: "run", ...run }, 260))
+        this.playScan()
         d.confirms.forEach((confirm) => {
           this.emit({ type: "confirm", ...confirm }, 280)
           this.later(() => this.clearConfirm(confirm.id, "expired"), confirm.expires_at - clock())
@@ -683,6 +750,15 @@ export class MockBrain implements Bridge {
         const page = list.slice(start, start + limit).map((a) => ({ slug: a.s, name: a.n, logo: a.l ?? `https://logos.composio.dev/api/${a.s}`, description: a.d, categories: a.c, auth: a.a, status: status.get(a.s) }))
         const categories = message.cursor ? undefined : [...counts].sort((x, y) => y[1] - x[1]).map(([id, count]) => ({ id, name: (names[id] ?? id).replace(/\b(crm|ai|hr|seo|sms)\b/g, (w) => w.toUpperCase()).replace(/^./, (c) => c.toUpperCase()), count })).filter((c) => c.id !== "model-context-protocol")
         return this.emit({ type: "apps.catalog", id: message.id, apps: page, total: list.length, next: start + limit < list.length ? String(start + limit) : undefined, categories }, start ? 260 : 380)
+      }
+      case "scan.status":
+        return this.emit(this.scan ? { type: "scan", id: message.id, ...this.scan } : { type: "ok", id: message.id }, 160)
+      case "scan.retry": {
+        if (!this.scan?.retry || this.scan.scan !== message.scan) return this.emit({ type: "error", id: message.id, error: "That scan is no longer available. Reconnect the app to try again." }, 200)
+        const at = clock()
+        this.scan = { ...this.scan, scan: `scan-preview-${at}`, state: "running", read: 0, found: 0, started_at: at, deadline_at: at + 60_000, retry: undefined }
+        this.emit({ type: "scan", id: message.id, ...this.scan }, 200)
+        return this.playScan()
       }
       case "suggestions.get":
         if (this.mode === "offline") return
@@ -1080,6 +1156,12 @@ export class MockBrain implements Bridge {
       case "request":
         if (message.receipt && message.via === "typed") this.emit({ type: "ok", id: message.id }, 100)
         return this.answer(message.id, message.text, "typed")
+      case "travel.get": {
+        const minutes = Object.entries(drives).find(([name]) => message.place.includes(name))?.[1]
+        if (this.mode === "offline") return this.emit({ type: "travel", id: message.id, event: message.event, unavailable: "location" }, 300)
+        if (minutes === undefined) return this.emit({ type: "travel", id: message.id, event: message.event, unavailable: "place" }, 300)
+        return this.emit({ type: "travel", id: message.id, event: message.event, minutes, mode: "drive", leave_by: Math.floor((message.start - minutes * MIN) / (5 * MIN)) * 5 * MIN }, 300)
+      }
       case "open":
       case "window.close":
         return

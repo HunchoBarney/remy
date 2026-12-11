@@ -192,50 +192,76 @@ struct WakeClipDiagnostics {
     }
 }
 
+/// What the spotter needs from a recognizer: Vosk's in the app, a scripted one in tests.
+protocol WakeRecognizer: AnyObject {
+    func hear(_ samples: [Int16]) -> String
+    func words(in samples: [Int16]) -> [Vosk.Recognizer.Word]
+    func restart()
+}
+
+extension Vosk.Recognizer: WakeRecognizer {}
+
 final class WakePhraseSpotter {
     static let sampleRate = 16_000.0
     static let confidence = 0.6
 
     let phrase: [String]
-    private let listener: Vosk.Recognizer
-    private let checker: Vosk.Recognizer
+    private let listener: any WakeRecognizer
+    private let checker: any WakeRecognizer
     private let before = Int(sampleRate * 2.5)
     private let after = Int(sampleRate * 1.0)
-    /// When the checker takes its early look, after the listener's match.
+    /// When the checker takes its early look, after the listener's match;
+    /// also the least time between two listener matches that both count.
     private let early = Int(sampleRate * 0.3)
     private var recent: [Int16] = []
-    private var awaiting: Int?
-    private var previewing: Int?
+    /// Samples fed since the last reset.
+    private var fed = 0
+    /// The listener's matches the checker hasn't decided yet, oldest first.
+    /// The listener keeps hearing while one is checked, so "Hey Remy" said
+    /// just after a false "hey <word>" (130 an hour on TV audio, KAR-194)
+    /// is checked on its own clip instead of falling in a deaf second (KAR-505).
+    private var hits: [Hit] = []
     private var diagnostics = WakeClipDiagnostics()
-    private var listenerHit: (text: String, at: TimeInterval)?
+
+    private struct Hit {
+        let at: Int
+        let text: String
+        let uptime: TimeInterval
+        var previewed = false
+    }
 
     /// The listener heard the phrase and the checker is waiting for the
     /// second after it.
-    var confirming: Bool { awaiting != nil }
+    var confirming: Bool { !hits.isEmpty }
 
-    init(name: String, vosk: Vosk) throws {
+    convenience init(name: String, vosk: Vosk) throws {
         let words = Self.words(name)
         guard !words.isEmpty else { throw VoiceError("The assistant needs a name.") }
         if let unknown = words.first(where: { !vosk.knows($0) }) {
             throw VoiceError("The wake word can't hear \"\(unknown)\". Pick another name.")
         }
-        phrase = ["hey"] + words
+        let phrase = ["hey"] + words
         let wake = phrase.joined(separator: " ")
-        listener = try Vosk.Recognizer(vosk, sampleRate: Self.sampleRate, phrases: [wake])
-        checker = try Vosk.Recognizer(vosk, sampleRate: Self.sampleRate,
-                                      phrases: [wake] + (Self.rivals(excluding: Set(words + words.flatMap { Self.yields[$0] ?? [] }))
-                                                         + words.flatMap { Self.soundAlikes[$0] ?? [] })
-                                        .filter(vosk.knows).map { "hey \($0)" }, words: true)
+        let listener = try Vosk.Recognizer(vosk, sampleRate: Self.sampleRate, phrases: [wake])
+        let checker = try Vosk.Recognizer(vosk, sampleRate: Self.sampleRate,
+                                          phrases: [wake] + (Self.rivals(excluding: Set(words + words.flatMap { Self.yields[$0] ?? [] }))
+                                                             + words.flatMap { Self.soundAlikes[$0] ?? [] })
+                                            .filter(vosk.knows).map { "hey \($0)" }, words: true)
+        self.init(phrase: phrase, listener: listener, checker: checker)
+    }
+
+    init(phrase: [String], listener: any WakeRecognizer, checker: any WakeRecognizer) {
+        self.phrase = phrase
+        self.listener = listener
+        self.checker = checker
     }
 
     /// Forgets audio and any phrase still being confirmed, so audio heard
     /// before a stop can't complete a wake after the next start.
     func reset() {
         recent = []
-        awaiting = nil
-        previewing = nil
+        hits = []
         diagnostics = WakeClipDiagnostics()
-        listenerHit = nil
         listener.restart()
     }
 
@@ -274,27 +300,23 @@ final class WakePhraseSpotter {
         diagnostics.record(frames: samples.count, retaining: before + after, inputStart: inputStart, inputEnd: inputEnd, underrun: underrun)
         recent += samples
         if recent.count > before + after { recent.removeFirst(recent.count - before - after) }
-        if let remaining = awaiting {
-            guard remaining <= samples.count else {
-                awaiting = remaining - samples.count
-                return preview(samples.count)
-            }
-            awaiting = nil
-            previewing = nil
-            let heard = checker.words(in: checkerClip)
-            let end = confirmed(heard, window: recent)
-            logClip(phase: "confirm", matched: end != nil)
-            listenerHit = nil
-            guard let end else { return .unconfirmed(heardNothing: heard.isEmpty) }
-            return .confirmed(phraseEndedBefore: max(0, Double(recent.count) / Self.sampleRate - end))
-        }
+        fed += samples.count
         let text = listener.hear(samples)
-        guard Self.contains(phrase, in: text.split(separator: " ").map(String.init)) else { return nil }
-        listenerHit = (text, ProcessInfo.processInfo.systemUptime)
-        listener.restart()
-        awaiting = after
-        previewing = early
-        return nil
+        if Self.contains(phrase, in: text.split(separator: " ").map(String.init)) {
+            listener.restart()
+            if hits.last.map({ fed - $0.at >= early }) ?? true {
+                hits.append(Hit(at: fed, text: text, uptime: ProcessInfo.processInfo.systemUptime))
+            }
+        }
+        guard let hit = hits.first else { return nil }
+        guard fed - hit.at >= after else { return preview(hit) }
+        hits.removeFirst()
+        let heard = checker.words(in: checkerClip)
+        let end = confirmed(heard, window: recent)
+        logClip(hit, phase: "confirm", matched: end != nil)
+        guard let end else { return .unconfirmed(heardNothing: heard.isEmpty) }
+        hits = []
+        return .confirmed(phraseEndedBefore: max(0, Double(recent.count) / Self.sampleRate - end))
     }
 
     /// The listener, which knows only the wake phrase, matches any "hey
@@ -302,13 +324,12 @@ final class WakePhraseSpotter {
     /// match alone doesn't prewarm Live; `hit` comes only once the checker
     /// already hears the phrase 0.3 s in: once in those 7.3 h, while 294 of
     /// 295 synthetic "Hey Remy" wakes still prewarmed (KAR-194).
-    private func preview(_ count: Int) -> WakeEvent? {
-        guard let remaining = previewing else { return nil }
-        guard remaining <= count else { previewing = remaining - count; return nil }
-        previewing = nil
+    private func preview(_ hit: Hit) -> WakeEvent? {
+        guard !hit.previewed, fed - hit.at >= early else { return nil }
+        hits[0].previewed = true
         let heard = checker.words(in: checkerClip)
         let matched = Self.contains(phrase, in: heard.map(\.word))
-        logClip(phase: "preview", matched: matched)
+        logClip(hit, phase: "preview", matched: matched)
         return matched ? .hit : nil
     }
 
@@ -318,10 +339,9 @@ final class WakePhraseSpotter {
         diagnostics.record(frames: 0, retaining: before + after, inputStart: inputStart, inputEnd: inputEnd, underrun: true)
     }
 
-    private func logClip(phase: String, matched: Bool) {
-        guard let listenerHit else { return }
+    private func logClip(_ listenerHit: Hit, phase: String, matched: Bool) {
         let levels = WakeClipDiagnostics.levels(in: recent)
-        let elapsed = Int((ProcessInfo.processInfo.systemUptime - listenerHit.at) * 1_000)
+        let elapsed = Int((ProcessInfo.processInfo.systemUptime - listenerHit.uptime) * 1_000)
         let paddedFrames = recent.count + Int(Self.sampleRate / 2)
         Self.log.notice("wake_checker_clip phase=\(phase, privacy: .public) matched=\(matched, privacy: .public) clip_frames=\(paddedFrames, privacy: .public) mic_frames=\(self.recent.count, privacy: .public) peak_dbfs=\(levels.peakDBFS, privacy: .public) rms_dbfs=\(levels.rmsDBFS, privacy: .public) gaps=\(self.diagnostics.gaps, privacy: .public) underruns=\(self.diagnostics.underruns, privacy: .public) since_listener_ms=\(elapsed, privacy: .public) listener=\(listenerHit.text, privacy: .public)")
     }
@@ -359,6 +379,8 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
     private let spotted = OSAllocatedUnfairLock(initialState: ProcessInfo.processInfo.systemUptime)
     /// Its model is loading, which can take a while on a busy Mac.
     private let loading = OSAllocatedUnfairLock(initialState: false)
+    /// Started, with its model loaded.
+    private let ready = OSAllocatedUnfairLock(initialState: false)
     private let available: @Sendable () -> Bool
     private let makeSpotter: @Sendable (String) throws -> WakePhraseSpotter
     private var spotter: WakePhraseSpotter?
@@ -385,6 +407,7 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
         guard available() else { throw VoiceError("The wake-word engine is missing from this build.") }
         spotted.withLock { $0 = ProcessInfo.processInfo.systemUptime }
         listening.withLock { $0 = true }
+        ready.withLock { $0 = false }
         queue.async {
             do {
                 if let spotter = self.spotter, self.spotterName == name { spotter.reset() }
@@ -400,14 +423,22 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
                 self.converter = nil
                 self.heard = heard
                 self.spotted.withLock { $0 = ProcessInfo.processInfo.systemUptime }
+                self.ready.withLock { $0 = true }
             } catch {
                 Self.log.error("wake word unavailable: \(error.localizedDescription, privacy: .private)")
-                Task { @MainActor in onFailure("Remy couldn't load the wake-word engine. Try restarting Remy.") }
+                Task { @MainActor in onFailure("Remy couldn't load the wake-word engine. Starting it again.") }
             }
         }
     }
 
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "wake-word")
+
+    /// Started and not stopped since. A microphone restart leaves it so:
+    /// the same recognizers keep hearing across the gap (KAR-505).
+    var isListening: Bool { listening.withLock { $0 } }
+
+    /// Listening with its model loaded: a restart that replaced it worked.
+    var isReady: Bool { isListening && ready.withLock { $0 } }
 
     /// When the engine last looked at a buffer (or was started); infinitely
     /// far ahead while it isn't listening or its model is loading, so a slow
@@ -426,6 +457,7 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
 
     func stop() {
         listening.withLock { $0 = false }
+        ready.withLock { $0 = false }
         queue.async { self.heard = nil }
     }
 
