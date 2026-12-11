@@ -55,7 +55,7 @@ final class MessagesFixture: @unchecked Sendable {
 
     func insert(chat: Int = 1, handle: String = "1", service: String = "iMessage", outgoing: Int = 1, text: String = "'Hello'",
                 body: String = "NULL", error: String = "0", sent: Int = 1, date: Int64? = nil) throws {
-        let date = date ?? MessagesDelivery.stamp(Date())
+        let date = date ?? MessagesDelivery.stamp(clock.readback.date())
         try exec("""
             INSERT INTO message (guid, text, attributedBody, handle_id, service, is_from_me, date, error, is_sent)
             VALUES ('\(UUID())', \(text), \(body), \(handle), '\(service)', \(outgoing), \(date), \(error), \(sent));
@@ -97,6 +97,7 @@ final class StepClock: Clock, @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    private let origin = Date()
     private var current = Instant(offset: .zero)
     private var due: [(at: Duration, run: () -> Void)] = []
 
@@ -117,7 +118,8 @@ final class StepClock: Clock, @unchecked Sendable {
 
     /// This clock as the readback reads it.
     var readback: ReadbackClock {
-        ReadbackClock(now: { self.now.offset }, sleep: { try await self.sleep(until: self.now.advanced(by: $0), tolerance: nil) })
+        ReadbackClock(now: { self.now.offset }, sleep: { try await self.sleep(until: self.now.advanced(by: $0), tolerance: nil) },
+                      date: { self.origin.addingTimeInterval(self.now.offset / .seconds(1)) })
     }
 
     func sleep(until deadline: Instant, tolerance: Duration?) async throws {
@@ -385,7 +387,7 @@ struct MessagesReadbackTests {
         let reader = fixture.reader
         let route = try #require(try reader.route(chat: MessagesFixture.chat))
         let mark = try reader.watermark(route)
-        let from = MessagesDelivery.stamp(Date()) - 1_000_000_000, through = from + 30_000_000_000
+        let from = MessagesDelivery.stamp(fixture.clock.readback.date()) - 1_000_000_000, through = from + 30_000_000_000
         let delivery = MessagesDelivery(window: .milliseconds(150), settle: .milliseconds(50), poll: .milliseconds(20))
         let looks = MessagesBox(0)
         let look: @Sendable () throws -> MessagesReadback.Snapshot = {
