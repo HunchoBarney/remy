@@ -25,6 +25,8 @@ final class MessagesVoiceLane {
         let route: MessagesReadback.Route
         let question: String
         let step: String
+        /// The request that drafted it.
+        let run: String
         var token: String?
         var playout: QuestionPlayout?
     }
@@ -51,8 +53,10 @@ final class MessagesVoiceLane {
     var clock: ReadbackClock = .continuous
     /// Says a question out loud on this Mac, word for word, and reports when its playout finished; false when it can't.
     var sayQuestion: (_ text: String, _ played: @escaping (QuestionPlayout) -> Void) -> Bool = { _, _ in false }
-    /// Whether request `run` answers `playout`: said only after the question finished playing, with nothing over it.
-    var answered: (_ run: String, _ playout: QuestionPlayout) -> Bool = { _, _ in false }
+    /// Whether request `run` answers `playout`, the question request `asked` led to (`QuestionPlayout.approved`).
+    var answered: (_ run: String, _ asked: String, _ playout: QuestionPlayout) -> Bool = { _, _, _ in false }
+    /// Stops this question if the Mac is still saying it, so a dropped text isn't read out.
+    var stopQuestion: (_ text: String) -> Void = { _ in }
     private var draft: Draft?
     private var generation = 0
     private var sends: [MessagesSendGrant] = []
@@ -86,7 +90,7 @@ final class MessagesVoiceLane {
         draft = nil
         forget()
         consent.heard(text, run: run, spoken: true, quiet: quiet)
-        guard let token = waiting.token, let playout = waiting.playout, answered(run, playout),
+        guard let token = waiting.token, let playout = waiting.playout, answered(run, waiting.run, playout),
               consent.approves(token, question: waiting.question, step: waiting.step, run: run, tier: .spoken) else {
             consent.drop(waiting.token)
             return { "I didn’t send it. Ask me again when you’re ready." }
@@ -121,7 +125,10 @@ final class MessagesVoiceLane {
     /// yet from going out.
     func forget() {
         generation += 1
-        if let draft { consent.drop(draft.token) }
+        if let draft {
+            consent.drop(draft.token)
+            if draft.playout == nil { stopQuestion(draft.question) }
+        }
         draft = nil
         for grant in sends { grant.supersede() }
     }
@@ -153,7 +160,7 @@ final class MessagesVoiceLane {
         guard mine == generation, !Task.isCancelled else { return nil }
         let question = "Send “\(request.body)” to \(chat.name) in Messages?"
         let step = "messages_verified|\(chat.id)|\(request.body)"
-        draft = Draft(body: request.body, chat: chat, route: route, question: question, step: step)
+        draft = Draft(body: request.body, chat: chat, route: route, question: question, step: step, run: run)
         return question
     }
 

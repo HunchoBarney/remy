@@ -13,23 +13,39 @@ final class LiveSpeech {
     var holds = false
     /// Whether a yes was said only after the question finished playing, with nothing over it.
     var answeredAfter = true
-    private var playing: [() -> Void] = []
+    struct Checked: Equatable {
+        let run: String
+        let asked: String
+    }
+    /// Each yes checked, and the request whose question it was checked against.
+    var checked: [Checked] = []
+    /// The questions stopped while the Mac was still saying them.
+    var stopped: [String] = []
+    private var playing: [(text: String, finish: () -> Void)] = []
 
     func wire(_ lane: MessagesVoiceLane) {
         lane.sayQuestion = { [unowned self] text, played in
             guard self.speaks else { return false }
             self.asked.append(text)
             let finish = { played(QuestionPlayout(session: UUID(), began: 1, at: 2)) }
-            if self.holds { self.playing.append(finish) } else { finish() }
+            if self.holds { self.playing.append((text, finish)) } else { finish() }
             return true
         }
-        lane.answered = { [unowned self] _, _ in self.answeredAfter }
+        lane.stopQuestion = { [unowned self] text in
+            guard self.playing.contains(where: { $0.text == text }) else { return }
+            self.stopped.append(text)
+            self.playing.removeAll { $0.text == text }
+        }
+        lane.answered = { [unowned self] run, asked, _ in
+            self.checked.append(Checked(run: run, asked: asked))
+            return self.answeredAfter
+        }
     }
 
     func finish() {
         let done = playing
         playing = []
-        done.forEach { $0() }
+        done.forEach { $0.finish() }
     }
 }
 
@@ -71,6 +87,7 @@ struct MessagesVoiceLaneTests {
             == "Send “Blue lantern, wait for the second bell.” to Harbor in Messages?")
         #expect(await say(lane, "Yes, go ahead", run: "yes") == "Sent.")
         #expect(sent == ["Blue lantern, wait for the second bell."])
+        #expect(live.checked == [LiveSpeech.Checked(run: "yes", asked: "ask")], "the yes is held to the question its text's request led to")
         #expect(await say(lane, "Yes", run: "again") == .none, "a second yes has nothing to send")
         #expect(sent.count == 1)
     }
@@ -125,6 +142,27 @@ struct MessagesVoiceLaneTests {
         #expect(await say(lane, "Yes", run: "early") == "I didn’t send it. Ask me again when you’re ready.")
         live.finish()
         #expect(await say(lane, "Yes", run: "late") == .none, "the text went with the early yes")
+        #expect(sent == 0)
+    }
+
+    /// JARA-116: Stop, or any other request, while the Mac is still saying the question cuts it off, and it never opens.
+    @Test func stopOrAnotherRequestMidQuestionStopsSayingIt() async throws {
+        let fixture = try MessagesFixture()
+        var sent = 0
+        let question = "Send “hi” to Harbor in Messages?"
+        for stop in [true, false] {
+            let live = LiveSpeech()
+            let lane = MessagesVoiceLane(consent: LocalConsent(), reader: fixture.reader, find: { [harbor] _ in .chat(harbor) }) { _, _, claim in
+                if claim() { sent += 1 }
+            }
+            live.wire(lane)
+            live.holds = true
+            #expect(await say(lane, "Text Harbor saying hi", run: "ask") == question)
+            if stop { lane.stop() } else { #expect(lane.take("What's the weather", run: "other", quiet: true) == nil) }
+            #expect(live.stopped == [question])
+            live.finish()
+            #expect(await say(lane, "Yes", run: "yes") == .none, "nothing opened")
+        }
         #expect(sent == 0)
     }
 

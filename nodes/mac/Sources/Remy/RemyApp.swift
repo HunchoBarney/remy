@@ -228,7 +228,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.brain.stopRun(run)
         }
         messages.sayQuestion = { [weak self] text, played in self?.voice.sayQuestion(text, played: played) ?? false }
-        messages.answered = { [weak self] run, playout in self?.voice.answered(run, after: playout) ?? false }
+        messages.answered = { [weak self] run, asked, playout in self?.voice.answered(run, asked: asked, after: playout) ?? false }
+        messages.stopQuestion = { [weak self] text in self?.voice.stopQuestion(saying: text) }
         home.listen = { [weak self] in
             guard let self, self.started else { return "Finish setting up Remy to talk." }
             if let reason = self.startVoice() { return reason }
