@@ -116,6 +116,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
   const messages = item.thread ?? (item.from && replyable ? [{ from: item.from, at: item.at, text: item.snippet ?? item.title, app: item.app }] : [])
   const openApp = () => client.send({ type: "open", target: item.url ?? item.app })
   const yes = yesOf(item)
+  const composes = replyable && (yes.kind === "reply" || yes.kind === "nudge" || yes.kind === "follow_up")
   const place = item.from?.handle && /@|^#/.test(item.from.handle) && item.from.handle !== item.from.name ? item.from.handle : undefined
   const by = deadlineOf(item)
   const source = [...messages].reverse().find((m) => Boolean(m.from.you) === (item.kind === "waiting" || item.kind === "promised")) ?? messages.at(-1)
@@ -130,12 +131,12 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
       info={item.why}
       footer={!unavailable && (
         <>
-          {replyable && item.maybe_sent ? (
+          {composes && item.maybe_sent ? (
             <>
               <Button size="sm" className="rounded-full px-3.5" onClick={openApp}>Check in {name} <ArrowUpRight /></Button>
               <Button size="sm" variant="ghost" className="rounded-full px-3" disabled={!text.trim() || sending} onClick={send}>{sending ? "Sending…" : "Send anyway"}</Button>
             </>
-          ) : replyable ? (
+          ) : composes ? (
             <Button size="sm" className="rounded-full px-3.5" disabled={!text.trim() || drafting || sending} onClick={send}>{sending ? "Sending…" : "Send"}</Button>
           ) : yes.kind === "rsvp" ? (
             <Button size="sm" className="rounded-full px-3.5" onClick={() => act("rsvp", { answer: "yes" })}>{yes.label}</Button>
@@ -144,7 +145,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
           ) : yes.kind === "open" ? (
             <Button size="sm" className="rounded-full px-3.5" onClick={openApp}>{yes.label} <ArrowUpRight /></Button>
           ) : null}
-          {!item.maybe_sent && !(yes.kind === "open" && !replyable) && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={openApp}>Open in {name} <ArrowUpRight /></Button>}
+          {!item.maybe_sent && !(yes.kind === "open" && !composes) && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={openApp}>Open in {name} <ArrowUpRight /></Button>}
           <More>
             <DropdownMenuItem onSelect={async () => { if (await act("done")) toast("Cleared from Inbox") }}>Mark done</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => act("snooze", { until: tonight.getTime() })}>Snooze until 6 PM</DropdownMenuItem>
@@ -212,7 +213,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
           )}
         </>
       ) : messages.length ? <Conversation messages={messages} /> : item.why && item.kind !== "invite" && <p className="rounded-card bg-muted/55 px-3 py-2.5 text-body text-pretty">{item.why}</p>}
-      {replyable && (
+      {composes && (
         <div className="relative mt-5">
           {drafting ? (
             <div className="grid min-h-28 place-items-start rounded-card border px-3 py-2.5"><TextShimmer as="span" duration={1.4} className="text-body">Drafting</TextShimmer></div>
