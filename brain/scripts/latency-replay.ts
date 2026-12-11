@@ -80,7 +80,8 @@ const SCENARIOS: Scenario[] = [
     } },
 ];
 
-let seed = Number(flag("seed") ?? 7);
+const SEED = Number(flag("seed") ?? 7);
+let seed = SEED;
 const random = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
 /** A delay around `median`: ±35%, with one call in ten taking up to twice as long. */
 const jitter = (median: number) => Math.round(median * (random() < 0.1 ? 1.4 + random() * 0.6 : 0.65 + random() * 0.7));
@@ -279,6 +280,7 @@ if (argv.includes("--compare")) {
   const samples: Sample[] = [];
   for (const scenario of SCENARIOS.filter((scenario) => !only || only.includes(scenario.name))) {
     for (let i = 0; i < runs; i++) {
+      seed = SEED * 7919 + SCENARIOS.indexOf(scenario) * 1009 + i;
       console.log = console.warn = console.error = () => {};
       try {
         samples.push(await once(scenario));
