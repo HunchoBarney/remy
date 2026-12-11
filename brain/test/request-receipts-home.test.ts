@@ -824,3 +824,20 @@ test("KAR-475: the local Mac receipt pair refuses a plain request sent before it
   assert.match(early.last("reply")!.text, /wasn't sent/);
   assert.equal(models(), 0);
 });
+
+test("KAR-475: a Mac that requires receipts can't finish a resumed request outside a receipt, while an ordinary Mac still can", async (t) => {
+  const { connect, frame, drain, access } = fixture(t);
+  const answered: string[] = [];
+  access().answer = async (_ws: unknown, id: string) => { answered.push(id); };
+  const offer = (ws: Socket, name: string) => access().resumes.set(name, { slug: "gmail", request: "archive it", conn: ws.attachment.conn, turn: "turn-1", at: Date.now(), offer: name });
+  const required = await connect("required-mac", { kind: "mac", capabilities: [REQUIRED] });
+  offer(required, "offer-required");
+  await frame(required, "resume.run", { id: "resume-1", offer: "offer-required", source: "tap" });
+  await drain();
+  assert.match(required.last("error")!.error, /wasn't sent/);
+  const ordinary = await connect("ordinary-mac", { kind: "mac" });
+  offer(ordinary, "offer-ordinary");
+  await frame(ordinary, "resume.run", { id: "resume-2", offer: "offer-ordinary", source: "tap" });
+  await drain();
+  assert.deepEqual(answered, ["resume-2"]);
+});

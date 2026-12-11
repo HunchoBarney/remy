@@ -1494,6 +1494,7 @@ export class Home extends DurableObject<Env> {
     const fail = (error: string) => ws.send(JSON.stringify({ type: "error", id, error }));
     const { conn, node, kind } = attached(ws);
     if (source !== "tap" || kind !== "mac") return fail("tap_required");
+    if (attached(ws).receiptsRequired) return fail("That request wasn't sent: this connection can't confirm requests.");
     const find = () => {
       this.sweepResumes();
       return [...this.resumes].find(([, resume]) => resume.offer === offer && resume.conn === conn);
