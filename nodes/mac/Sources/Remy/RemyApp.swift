@@ -756,6 +756,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Stops every request running on this Mac, telling Home why.
     private func cancelLocalWork(_ why: String) {
+        localSpeech.stop()
         voice.cancelTurnTiming()
         LocalConsent.shared.clear()
         messages.stop()
