@@ -89,3 +89,5 @@ hours for 120 s of idle, needs AC power, and skips the night otherwise.
 Run `npm test` from this directory with Node 24. The observer checks an unsent form, a Notes stand-in and the return to the original tab. It compares the complete name field before leaving and after returning, checks the other fields and the fixture's mutation and submit counters, and requires continuous fixture input evidence. A missing read or a gap fails the check; a matching title or a reply from Remy cannot pass it.
 
 The portable controls supply in-memory observations using the existing local form's fields. They do not launch or drive a browser, Notes or Remy, use an account or a provider, or monitor physical inputs. These checks validate the observer only. The typed Mac runner is unchanged; signed spoken acceptance and installed readback remain separate.
+
+For the signed-session evidence bridge, see [the scratch-form run sheet](SIGNED-FORM.md).
