@@ -151,6 +151,14 @@ test("bills and renewals become one to-do with the due date and amount from the 
   assert.equal(readDue({ ...F.billMail, subject: "Thank you for your payment", from: "Xfinity" }, home), undefined);
 });
 
+test("a bill's amount is read whole, with or without thousands separators", () => {
+  const amount = (text: string) => readDue({ id: "gmail:fx-amount", subject: "Your bill", text, at: now, from: "Hydro" }, home)?.amount;
+  assert.equal(amount("Amount due: $1234.56 by Dec 17, 2026"), "$1234.56");
+  assert.equal(amount("Amount due: $1000.00 by Dec 17, 2026"), "$1000.00");
+  assert.equal(amount("Amount due: $1,234.56 by Dec 17, 2026"), "$1,234.56");
+  assert.equal(amount("Amount due: 1234.56 USD by Dec 17, 2026"), "1234.56 USD");
+});
+
 test("Home gets one typed card per trip with its own rule, and no separate offers for the emails in it", () => {
   const actions = new MailActions(memorySql());
   const items = [F.flightMail, F.carMail, F.hotelMail, F.ticketMail, F.billMail, F.saleMail, F.appointmentMail].map((one) => mail(one));

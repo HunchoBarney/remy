@@ -331,7 +331,7 @@ export function readDue(mail: ReadableMail & { from?: string }, home: string): D
   if (!found) return;
   const due = zonedInstant(found.day.value.y, found.day.value.m, found.day.value.d, 9, 0, home);
   const near = text.slice(Math.max(0, found.at - 120), found.day.end + 60);
-  const amount = /(?:[$€£]|CA\$|US\$)\s?\d{1,3}(?:,\d{3})*(?:\.\d{2})?|\b\d{1,3}(?:,\d{3})*\.\d{2}\s?(?:USD|CAD|EUR|GBP)\b/.exec(near)?.[0];
+  const amount = /(?:[$€£]|CA\$|US\$)\s?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?(?![\d,.]?\d)|\b(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}\s?(?:USD|CAD|EUR|GBP)\b/.exec(near)?.[0];
   const auto = /\bauto-?pay(?:ment)?\s+(?:is\s+)?(on|off|enabled|disabled|set up|not set up)\b/i.exec(all)?.[1]?.toLowerCase();
   const who = mail.from?.trim() || mail.subject.slice(0, 40);
   return {
