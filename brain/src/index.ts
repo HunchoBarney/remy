@@ -5242,6 +5242,15 @@ export class Home extends DurableObject<Env> {
       turn.openItem = desktopOpen.item ?? (turn.opening && !turn.opening.launch
         ? { label: turn.opening.label, appFallback: turn.opening.appFallback } : undefined);
     }
+    const lane = !view && !mailScope && !approvedCleanup && !chosenRecipient && !turn.pending && !background && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
+    const memory = this.memoryFor(attached(ws).home);
+    const recalled = Date.now();
+    const remembers = !(view || turn.openItem?.app || mailScope || passportPrivate || approvedCleanup || replay || chosenRecipient);
+    const recalling = remembers && !lane ? memory.context(text).then((facts) => ({ facts, ms: Date.now() - recalled })) : undefined;
+    recalling?.catch(() => {});
+    const listing = turn.openItem && !turn.openItem.app && !lane && !mailScope && link.tools.some((tool) => tool.name === "list_windows")
+      ? turn.call("list_windows", {}, "Looking for the requested item") : undefined;
+    listing?.catch(() => {});
     const away = await Promise.all((picked && !view ? [picked] : []).map(async (device) => {
       const socket = this.ctx.getWebSockets().find((other) => attached(other).conn === device.conn)!;
       const other = await this.link(socket, id, started, attached(socket).runs ? tag : undefined, ws);
@@ -5288,7 +5297,6 @@ export class Home extends DurableObject<Env> {
       const pinned = macPlace || attachment.ipPlace ? undefined : await this.ctx.storage.get<Place>("placeSet");
       turn.location = requestLocation(macPlace, attachment.ipPlace, pinned, deviceZone);
     }
-    const memory = this.memoryFor(attachment.home);
     const connected = view ? undefined : await this.apps(attachment.home, true, canDispatch);
     const cloud = connected && recording(connected, (step) => {
       turn.steps.push(step);
@@ -5329,7 +5337,6 @@ export class Home extends DurableObject<Env> {
     const weatherPlace = turn.location && "lat" in turn.location ? turn.location : undefined;
     const weatherZone = weatherPlace?.tz ?? timeZone;
     const forecast = weatherPlace && WEATHER.test(text) ? this.weather.get(weatherPlace, weatherZone).then(({ forecast }) => forecast) : undefined;
-    const lane = !view && !mailScope && !approvedCleanup && !chosenRecipient && !turn.pending && !background && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
     let simple: string | undefined;
     if (lane === "weather") {
       const weather = await forecast;
@@ -5340,9 +5347,11 @@ export class Home extends DurableObject<Env> {
           return undefined;
         });
     }
-    const recalled = Date.now();
-    const facts = view || turn.openItem?.app || mailScope || passportPrivate || approvedCleanup || replay || chosenRecipient || simple || turn.abort.signal.aborted ? "" : await memory.context(text);
-    const memoryMs = Date.now() - recalled;
+    const lateRecall = Date.now();
+    const recall = turn.abort.signal.aborted ? undefined : recalling ? await recalling
+      : remembers && !simple ? await memory.context(text).then((facts) => ({ facts, ms: Date.now() - lateRecall })) : undefined;
+    const facts = recall?.facts ?? "";
+    const memoryMs = recall?.ms ?? 0;
     const weather = simple ? undefined : await forecast;
     let learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
     turn.learning = learning;
@@ -5503,7 +5512,8 @@ export class Home extends DurableObject<Env> {
         if (turn.openItem) {
           input.push(system(openItemNote(turn.openItem)));
           if (!turn.openItem.app) {
-            if (link.tools.some((tool) => tool.name === "list_windows")) await turn.call("list_windows", {}, "Looking for the requested item");
+            if (listing) await listing;
+            else if (link.tools.some((tool) => tool.name === "list_windows")) await turn.call("list_windows", {}, "Looking for the requested item");
             if (turn.openItem.windows) input.push(system(untrusted(link.device, turn.openItem.windows)));
             else if (link.screen) {
               const looked = await turn.call("computer", { action: { type: "screenshot" } }, "Looking for the requested item");
