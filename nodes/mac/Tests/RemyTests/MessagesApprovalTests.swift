@@ -61,6 +61,8 @@ struct MessagesApprovalTests {
         #expect(!approves(remySaid: [1.2, 2.9, 3]), "a line begun with it")
         #expect(!approves(arrived: 8.2, settled: 8.6, remySaid: [1.2, 2.9, 6.6], heard: [0...0.6, 6.2...6.3, 7.8...8.1]),
                 "a cough, Remy's other line, then a yes")
+        #expect(!approves(arrived: 8.2, settled: 8.5, remySaid: [1.2, 2.9, 6.6], heard: [0...0.6, 6.2...6.3, 7.8...8.8]),
+                "JARA-116: a reply still going when the words were in doesn't fall back to the cough")
     }
 
     /// JARA-116 at 41ca2049 and JARA-310-B: a newer question the Mac says retires this one, whenever it began.
