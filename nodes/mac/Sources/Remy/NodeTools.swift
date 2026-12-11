@@ -150,12 +150,26 @@ final class NodeTools {
     // MARK: dispatch
 
     private static var clipboardInUse = false
+    /// Tools that click, type or press keys. In Messages they could send a text around its one verified route
+    /// (MessagesVoiceLane, KAR-479), so they're refused there.
+    private static let messagesWrites: Set<String> = ["type_focused", "type_text", "set_value", "run_steps", "computer", "click",
+                                                      "double_click", "right_click", "press_key", "hotkey", "invoke_menu"]
+
+    private func targetsMessages(_ tool: String, _ args: [String: JSONValue]) -> Bool {
+        if tool == "type_focused", NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.MobileSMS" { return true }
+        guard let app = targetApp(tool, args) else { return false }
+        return app == "Messages" || NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").contains { $0.localizedName == app }
+    }
+
     private static let clipboardTools: Set<String> = ["type_focused", "type_text", "clipboard_read", "clipboard_write",
                                                        "run_steps", "computer", "click", "double_click", "right_click",
                                                        "press_key", "hotkey", "invoke_menu"]
 
     func run(_ tool: String, _ args: [String: JSONValue], onMinimized: ((Windows.MinimizedWindow) -> Void)? = nil) async -> NodeResult {
         guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
+        if tool == "messages_send" || (Self.messagesWrites.contains(tool) && args["action"]?["type"]?.string != "screenshot" && targetsMessages(tool, args)) {
+            return .failed(MessagesVoiceLane.plannerRefusal)
+        }
         let usesClipboard = Self.clipboardTools.contains(tool) || Phone.names.contains(tool)
         if usesClipboard {
             guard !Self.clipboardInUse else { return .failed("I was finishing another clipboard action, so this one didn't start.") }

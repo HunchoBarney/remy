@@ -41,6 +41,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private let tools = NodeTools()
+    private let messages = MessagesVoiceLane()
     private let handsFreeTouches = HandsFreeTouchMonitor()
     private let tvPairing = TVPairing()
     private lazy var onboarding = Onboarding(tv: tvPairing, fresh: { _ in await ScreenRecordingGrant.fresh() })
@@ -710,6 +711,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func cancelLocalWork(_ why: String) {
         voice.cancelTurnTiming()
         LocalConsent.shared.clear()
+        messages.forget()
         laneGeneration += 1
         windowLaneGeneration &+= 1
         minimizedWindow = nil
@@ -809,6 +811,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         handsFreeTouches.request(id)
+        if case .final(let quiet)? = speech, let work = messages.take(text, run: id, quiet: quiet) {
+            textOnMac(id: id, work)
+            return
+        }
+        if speech == nil { messages.forget() }
         guard let command = LaneCommand.match(text, scrolling: tools.scrolling, canRestoreMinimized: restorableWindow != nil, app: appNamed) else {
             windowLaneGeneration &+= 1
             minimizedWindow = nil
@@ -835,6 +842,23 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard laneGeneration == generation else { return }
                 voice.sleep()
             }
+        }
+    }
+
+    /// A spoken text, or the yes or no to one, handled here and never by the brain (KAR-479).
+    private func textOnMac(id: String, _ work: @escaping () async -> String?) {
+        if sentToBrain.remove(id) != nil { brain.stopRun(id) }
+        local.insert(id)
+        guard laneTasks[id] == nil else { return }
+        let generation = laneGeneration
+        laneTasks[id] = Task {
+            let said = await work()
+            guard laneGeneration == generation, !Task.isCancelled else { return }
+            laneTasks[id] = nil
+            guard let said else { return }
+            let failed = [MessagesOutcome.unconfirmed, .notSent, .accessDenied].contains { $0.spoken == said }
+            home.replied(id: id, text: said, state: failed ? "error" : "done", onMac: true)
+            voice.reply(to: id, text: said)
         }
     }
 
