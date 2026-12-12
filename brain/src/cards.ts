@@ -14,14 +14,18 @@ export interface CardFact { label: string; value: string; quote?: string; url?: 
  */
 export interface CardEvent { title: string; start: number; end: number; all_day?: boolean; place?: string; notes?: string }
 export interface CardTask { title: string; due?: number; due_all_day?: boolean; notes?: string; exact?: { title?: string; notes?: string } }
+
+function airportPlace(code: string | undefined): string | undefined {
+  return code && AIRPORTS[code] ? `${AIRPORTS[code][1]} (${code})` : undefined;
+}
+
 /**
  * A place from an email as a calendar that may be shared can show it: only a known airport, named from the catalog by its code.
  * Mail text is never written as a location, since no reading of it can tell an address from an instruction, code or fee; the
  * full place stays on the card.
  */
 export function shownPlace(place: string | undefined): string | undefined {
-  const code = place && /\(([A-Z]{3})\)/.exec(place)?.[1];
-  return code && AIRPORTS[code] ? `${AIRPORTS[code][1]} (${code})` : undefined;
+  return airportPlace(place && /\(([A-Z]{3})\)/.exec(place)?.[1]);
 }
 
 /**
@@ -101,7 +105,8 @@ function fact(segment: Segment, home: string): CardFact {
     return { label: "Hotel", value: `${segment.place ?? "Hotel"} · ${span(segment.start, segment.end, home)} · ${nights(segment.start, segment.end)} night${nights(segment.start, segment.end) === 1 ? "" : "s"}`, quote: segment.quote };
   }
   if (segment.kind === "car") {
-    const back = segment.end_known ? `; return ${day(segment.end, zone)} ${clock(segment.end, zone)}` : "";
+    const returnZone = AIRPORTS[segment.to!]?.[0] ?? zone;
+    const back = segment.end_known ? `; return ${day(segment.end, returnZone)} ${clock(segment.end, returnZone)}` : "";
     return { label: "Car", value: `${segment.company ?? "Rental car"} · pick up ${day(segment.start, zone)} ${clock(segment.start, zone)}${segment.place ? ", " + segment.place : ""}${back}`, quote: segment.quote };
   }
   const when = segment.all_day ? span(segment.start, segment.end, home) : `${day(segment.start, zone)} ${clock(segment.start, zone)}`;
@@ -149,11 +154,11 @@ export function tripCard(trip: Segment[], now: number, home: string, sourced: Ma
   };
   const note = (one: Segment) => [one.end_known ? "" : "End time not in the email.", "Added by Remy from your email."].filter(Boolean).join("\n");
   add("flight", (n) => n === 1 ? "Add the flight to your calendar" : `Add ${n} flights to your calendar`,
-    (one) => [{ title: one.title, start: one.start, end: one.end, place: AIRPORTS[one.from!] ? `${AIRPORTS[one.from!][1]} (${one.from})` : undefined, notes: note(one) }]);
+    (one) => [{ title: one.title, start: one.start, end: one.end, place: airportPlace(one.from), notes: note(one) }]);
   add("hotel", () => "Add the hotel stay", (one) => [{ title: shown(one.title, "Hotel stay"), start: one.start, end: one.end, all_day: true, place: shownPlace(one.place), notes: note(one) }]);
   add("car", () => "Add car pick-up and return", (one) => [
-    { title: `Pick up ${shown(one.company, "rental")} car`, start: one.start, end: one.start + 30 * 60_000, place: shownPlace(one.place), notes: note(one) },
-    ...(one.end_known ? [{ title: `Return ${shown(one.company, "rental")} car`, start: one.end, end: one.end + 30 * 60_000, place: shownPlace(one.place), notes: note(one) }] : []),
+    { title: `Pick up ${shown(one.company, "rental")} car`, start: one.start, end: one.start + 30 * 60_000, place: airportPlace(one.from), notes: note(one) },
+    ...(one.end_known ? [{ title: `Return ${shown(one.company, "rental")} car`, start: one.end, end: one.end + 30 * 60_000, place: airportPlace(one.to), notes: note(one) }] : []),
   ]);
   add("event", (n) => n === 1 ? `Add ${future.find((one) => one.kind === "event")!.title} to your calendar` : `Add ${n} events to your calendar`,
     (one) => [{ title: shown(one.title, "Event"), start: one.start, end: one.end, ...(one.all_day ? { all_day: true } : {}), place: shownPlace(one.place), notes: note(one) }]);

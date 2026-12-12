@@ -158,7 +158,8 @@ export function timesIn(text: string): Found<number>[] {
   return found.sort((a, b) => a.at - b.at);
 }
 
-const plain = (text: string) => text.replace(/<(?:br|\/p|\/div|\/tr|\/td|\/th|\/li|\/h\d)[^>]*>/gi, "\n").replace(/<[^>]+>/g, " ")
+const plain = (text: string, cellBreak = "\n") => text.replace(/<\/t[dh]\b[^>]*>/gi, cellBreak)
+  .replace(/<(?:br|\/p|\/div|\/tr|\/li|\/h\d)[^>]*>/gi, "\n").replace(/<[^>]+>/g, " ")
   .replace(/&rarr;|&#8594;/g, "→").replace(/&nbsp;|&#160;/g, " ").replace(/&amp;/g, "&").replace(/[ \t]+/g, " ");
 const instant = (day: Day, minutes: number, zone: string) => zonedInstant(day.y, day.m, day.d, Math.floor(minutes / 60), minutes % 60, zone);
 const allDay = (day: Day, zone: string) => zonedInstant(day.y, day.m, day.d, 0, 0, zone);
@@ -263,6 +264,12 @@ function hotel(text: string, subject: string, source: string, sentAt: number, ho
   };
 }
 
+function rentalAirport(place: string | undefined): string | undefined {
+  if (!place) return;
+  const code = /\(([A-Z]{3})\)/.exec(place)?.[1] ?? /\b([A-Z]{3})\b/.exec(place)?.[1];
+  return code && AIRPORTS[code] ? code : undefined;
+}
+
 function car(text: string, subject: string, source: string, sentAt: number, zone: string): Segment | undefined {
   const all = subject + " " + text;
   const company = RENTALS.find((name) => new RegExp(`\\b${name}\\b`).test(all));
@@ -273,15 +280,17 @@ function car(text: string, subject: string, source: string, sentAt: number, zone
   if (!pick || pick.minutes === undefined) return;
   const drop = labelled(text, "drop[- ]?off|return", dates, times);
   const where = /\bpick[- ]?up (?:location|at|from)\s*:?\s*([^.;\n]{3,80}?)(?=\s+(?:drop|return|pick)\b|[.;\n]|$)/i.exec(text)?.[1]?.trim();
-  const airport = /\(([A-Z]{3})\)|\b([A-Z]{3})\b/.exec(where ?? "");
-  const code = airport?.[1] ?? airport?.[2];
-  const local = code && AIRPORTS[code] ? AIRPORTS[code][0] : zone;
+  const returnPlace = /\b(?:drop[- ]?off|return) location\b\s*:?\s*([^.;\n]*?)(?=\s+(?:drop|return|pick)\b|[.;\n]|$)/i.exec(text)?.[1]?.trim()
+    ?? /\b(?:drop[- ]?off|return) (?:at|to)\s+(?!\d{1,2}[:.])([^.;\n]+)/i.exec(text)?.[1]?.trim();
+  const from = rentalAirport(where);
+  const to = returnPlace === undefined && !/\bone[- ]way\b/i.test(all) ? from : rentalAirport(returnPlace);
+  const local = from ? AIRPORTS[from][0] : zone;
   const start = instant(pick.day.value, pick.minutes, local);
-  const end = drop && drop.minutes !== undefined ? instant(drop.day.value, drop.minutes, local) : NaN;
+  const end = drop && drop.minutes !== undefined ? instant(drop.day.value, drop.minutes, to ? AIRPORTS[to][0] : local) : NaN;
   const known = Number.isFinite(end) && end > start && end - start <= 60 * DAY;
   return {
     kind: "car", source, title: `${company ?? "Rental car"} pick-up`, start, end: known ? end : start + 1_800_000, zone: local,
-    ...(company ? { company } : {}), ...(where ? { place: where } : {}), end_known: known, quote: quote(text, pick.at, (drop?.day.end ?? pick.day.end) + 12),
+    ...(company ? { company } : {}), ...(where ? { place: where } : {}), from, to, end_known: known, quote: quote(text, pick.at, (drop?.day.end ?? pick.day.end) + 12),
   };
 }
 
@@ -372,16 +381,17 @@ export function readDue(mail: ReadableMail & { from?: string }, home: string): D
 export interface ReadableMail { id: string; subject: string; text: string; body?: string; at: number }
 
 /**
- * Every trip segment one email states. Flight times are local to their airports; a car uses its pick-up airport,
+ * Every trip segment one email states. Flight and rental times are local to their airports; a car falls back to its pick-up airport,
  * else the flight's destination in the same email, else `home`; all-day stays and tickets are dates in `home`,
  * the person's own zone, which is how both calendars store all-day events.
  */
 export function readItinerary(mail: ReadableMail, home: string): Segment[] {
-  const text = plain(mail.body ?? mail.text);
+  const body = mail.body ?? mail.text;
+  const text = plain(body);
   const head = mail.subject + " " + text.slice(0, 400);
   if (CANCELLED.test(head) || !BOOKED.test(mail.subject + " " + text)) return [];
   const code = confirmation(text) ?? confirmation(mail.subject);
-  const air = flights(text, mail.id, mail.at);
+  const air = flights(/<\/t[dh]\b/i.test(body) ? plain(body, " ") : text, mail.id, mail.at);
   const there = air[0] ? AIRPORTS[air[0].to!][0] : home;
   const found: Segment[] = [...air, ...[hotel(text, mail.subject, mail.id, mail.at, home), car(text, mail.subject, mail.id, mail.at, there)]
     .filter((one): one is Segment => Boolean(one))];

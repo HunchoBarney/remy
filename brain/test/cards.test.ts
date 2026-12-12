@@ -36,6 +36,19 @@ test("a schedule change keeps the new times and drops the superseded ones", () =
   assert.equal(legs[0].start, readItinerary(F.flightMail, home)[0].start);
 });
 
+test("a labeled flight across table cells still offers its flight, check-in, leave and packing steps", () => {
+  const cells = ["Fri, Dec 18, 2026", "Flight AC 563", "departs 7:05 AM", "YVR", "arrives 9:31 AM", "SFO"];
+  const body = `<table><tr><td>${cells.join("</td><td>")}</td></tr></table>`;
+  const item = mail(F.flightMail, { text: "Booking confirmed", body });
+  const card = new MailActions(memorySql()).candidates([item], now, {}, { timeZone: home, localOnly: true })[0]?.suggestion.card;
+  assert.equal(card?.title, "Flight to SFO, Fri 7:05 am");
+  assert.deepEqual(card.steps.map((step) => step.label), ["Add the flight to your calendar", "Check-in reminder", "Leave-by reminder", "Packing list"]);
+  const flight = card.steps[0].events![0];
+  assert.equal(flight.title, "Flight AC 563 YVR → SFO");
+  assert.equal(flight.start, readItinerary(F.flightMail, home)[0].start);
+  assert.equal(iso(flight.end), "2026-12-18T17:31:00.000Z");
+});
+
 test("cancelled bookings, fare sales and bills give no trip", () => {
   for (const one of [F.cancelledMail, F.saleMail, F.billMail]) assert.deepEqual(readItinerary(one, home), [], one.id);
 });
@@ -88,6 +101,25 @@ test("flight, car and hotel emails make one trip card that one yes can act on", 
   assert.equal(card.facts.at(-1)!.value, "QX7K2M (flight) · H48211907 (car) · 77301459 (hotel)");
   assert.ok(!card.facts.some((one) => one.label === "Weather"));
   assert.ok(!card.steps.some((one) => one.label === "Documents to check"));
+});
+
+test("rental pickup and return use their own airports and local times, without guessing a one-way drop-off", () => {
+  const rental = (extra: string) => {
+    const item = mail(F.carMail, { text: F.carMail.text.replace("Vehicle:", extra + " Vehicle:") });
+    const [offer] = new MailActions(memorySql()).candidates([item], now, {}, { timeZone: home, localOnly: true });
+    return offer.suggestion.card!;
+  };
+  const places = (extra: string) => rental(extra).steps[0].events!.map((event) => event.place);
+  const pickup = "San Francisco (SFO)";
+  assert.deepEqual(places(""), [pickup, pickup]);
+  assert.deepEqual(places("Return location: Los Angeles International Airport (LAX)."), [pickup, "Los Angeles (LAX)"]);
+  assert.deepEqual(places("Drop-off location: Downtown office."), [pickup, undefined]);
+  assert.deepEqual(places("One-way rental."), [pickup, undefined]);
+  const trip = rental("Drop-off location: JFK.");
+  const back = trip.steps[0].events![1];
+  assert.equal(back.place, "New York (JFK)");
+  assert.equal(iso(back.start), "2026-12-21T21:00:00.000Z");
+  assert.match(trip.facts[0].value, /return Mon, Dec 21 4:00 pm/);
 });
 
 test("weather and documents appear only with a citation, and an uncited claim is never used", () => {
