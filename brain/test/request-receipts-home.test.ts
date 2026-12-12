@@ -1605,7 +1605,7 @@ for (const [where, text, source] of [
   }
 });
 
-for (const source of ["voice", "tap"]) for (const refusal of ["Stop", "No on card", "Stop between sends", "none"]) {
+for (const source of ["voice", "tap"]) for (const refusal of ["Stop", "No on card", "Stop between sends", "uncertain", "none"]) {
   test(`KAR-537: ${refusal} during ${source} Yes on an unsubscribe covers both Gmail sends`, async (t) => {
     const between = refusal === "Stop between sends";
     const first = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
@@ -1626,6 +1626,10 @@ for (const source of ["voice", "tap"]) for (const refusal of ["Stop", "No on car
           const headers = [{ name: "From", value: `Team <team@${domain}>` }, { name: "List-Unsubscribe", value: `<mailto:unsubscribe@${domain}>` }];
           return Response.json({ result_type: "completed", data: { successful: true, data: { payload: { headers } } } });
         }
+        if (refusal === "uncertain" && call.arguments.recipient_email === "unsubscribe@bea.test") {
+          sent.push(call.arguments.recipient_email);
+          return Response.json({ message: "unavailable" }, { status: 503 });
+        }
       }
       return fetch(input, init);
     });
@@ -1639,7 +1643,7 @@ for (const source of ["voice", "tap"]) for (const refusal of ["Stop", "No on car
     assert.equal(access().pendingAction.tool, "REMY_UNSUBSCRIBE");
     assert.equal(access().pendingAction.arguments.targets.length, 2);
     const id = ws.last("confirm")!.id;
-    const dispatch = holdDispatch(), admission = refusal === "none" || between ? undefined : holdAdmission();
+    const dispatch = holdDispatch(), admission = refusal === "none" || refusal === "uncertain" || between ? undefined : holdAdmission();
     try {
       const replied = refusal === "Stop" ? untilReply("withdraw") : undefined;
       const no = admission && (refusal === "Stop" ? frame(ws, "request", spokenAnswer("withdraw", undefined, refusal))
@@ -1665,6 +1669,14 @@ for (const source of ["voice", "tap"]) for (const refusal of ["Stop", "No on car
         assert.match(turn.actions[0].summary, /Unsubscribed from 1 of 2 senders; stopped\./);
         const history = JSON.stringify(stored.get("history"));
         assert.match(history, /REMY_UNSUBSCRIBE: Unsubscribed from 1 of 2 senders; stopped\./);
+        assert.doesNotMatch(history, /REMY_UNSUBSCRIBE: done/);
+      }
+      if (refusal === "uncertain") {
+        const turn = ws.last("turn")!.turn;
+        assert.match(turn.text, /1 of 2 senders; 1 unconfirmed/);
+        assert.match(turn.actions[0].summary, /1 of 2 senders; 1 unconfirmed/);
+        const history = JSON.stringify(stored.get("history"));
+        assert.match(history, /REMY_UNSUBSCRIBE: .*1 of 2 senders; 1 unconfirmed/);
         assert.doesNotMatch(history, /REMY_UNSUBSCRIBE: done/);
       }
       await frame(ws, "confirm.answer", { id, source: "tap", yes: true });
@@ -1713,6 +1725,47 @@ for (const bulk of [false, true]) for (const text of ["Stop", "No", "none"]) tes
   } finally {
     admission?.release();
     dispatch.release();
+    await frame(ws, "stop");
+    await drain();
+  }
+});
+
+for (const source of ["voice", "tap"]) test(`KAR-537: Stop after a partial Notion ${source} approval records the edited count`, async (t) => {
+  const { ws, hooks, models, say, frame, untilReply, drain, stored } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const writes: string[] = [];
+  const first = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    if (input.endsWith("/tools/NOTION_UPDATE_PAGE")) return Response.json({ toolkit: { name: "Notion", slug: "notion" } });
+    assert.ok(input.endsWith("/execute"));
+    writes.push(JSON.parse(String(init.body)).arguments.page_id);
+    first.resolve();
+    await resume.promise;
+    return Response.json({ result_type: "completed", data: { successful: true } });
+  });
+  const model = hooks.model;
+  hooks.model = async () => appsCall({ action: "bulk", tool: "NOTION_UPDATE_PAGE", ids: ["page-1", "page-2"], id_arg: "page_id",
+    arguments: { title: "Review" }, noun: "pages", verb: "renamed", plan: "Rename 2 pages?" }, models());
+  await say("edit", "Rename both my Notion pages to Review");
+  hooks.model = model;
+  const id = ws.last("confirm")!.id;
+  try {
+    const yes = source === "tap" ? frame(ws, "confirm.answer", { id, source, yes: true }) : frame(ws, "request", spokenAnswer("yes", id));
+    await first.promise;
+    const stopped = untilReply("stop");
+    await frame(ws, "request", spokenAnswer("stop", undefined, "Stop"));
+    await stopped;
+    resume.resolve();
+    await yes;
+    await drain();
+    assert.deepEqual(writes, ["page-1"]);
+    const turn = ws.last("turn")!.turn;
+    assert.match(turn.text, /stopped after 1 of 2 pages/i);
+    assert.match(turn.actions[0].summary, /stopped after 1 of 2 pages/i);
+    const history = JSON.stringify(stored.get("history"));
+    assert.match(history, /REMY_BULK: .*stopped after 1 of 2 pages/i);
+    assert.doesNotMatch(history, /REMY_BULK: done/);
+  } finally {
+    resume.resolve();
     await frame(ws, "stop");
     await drain();
   }
@@ -1989,6 +2042,57 @@ for (const [tool, text, via, request] of [
   }
 });
 
+for (const tool of ["click", "press_key"]) for (const text of ["Stop everything", "No on card", "none"]) {
+  test(`KAR-537: ${text} follows the queued Mac ${tool} across a replacement card`, async (t) => {
+    const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
+    const f = await mailFixture(t, undefined, capabilities);
+    const { ws, frame, access, hooks, models, untilReply, holdAdmission, drain, say } = f;
+    await frame(ws, "hello", { device: "mac", runs: true, capabilities, tools: [{ name: tool, input_schema: { type: "object" }, description: tool }] });
+    const queued = Promise.withResolvers<{ id: string; run: string }>();
+    const args = tool === "click" ? { pid: 1, window_id: 9, element_token: "s00000001:1" } : { key: "Return", pid: 1, window_id: 9 };
+    const consent = tool === "click" ? "Pressing “Send” sends this to other people. Send it? Say “yes, send it”, or “not yet”."
+      : "That key in “Message” could submit it, and “Send” is right there. Do you want me to press it? Say “yes”, or “not yet”.";
+    const model = hooks.model;
+    hooks.model = async (request) => models() === 1 ? modelReply([{ type: "function_call", id: "press", call_id: "press",
+      name: tool, status: "completed", arguments: JSON.stringify(args) }]) : model(request);
+    const send = ws.send.bind(ws);
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const event = JSON.parse(raw);
+      if (event.type !== "call") return;
+      if (event.args.approval) queued.resolve(event);
+      else queueMicrotask(() => void frame(ws, "result", { id: event.id, ok: false, consent, consent_token: "press", consent_tier: "spoken" }));
+    });
+    await say("ask", "Send the email to Ada");
+    const id = ws.last("confirm")!.id;
+    await frame(ws, "request", spokenAnswer("approve", id));
+    const call = await queued.promise;
+    const admission = text === "none" ? undefined : holdAdmission();
+    try {
+      const replied = text === "Stop everything" ? untilReply("withdraw") : undefined;
+      const stop = admission && (replied ? frame(ws, "request", spokenAnswer("withdraw", undefined, text))
+        : frame(ws, "confirm.answer", { id, yes: false, source: "tap" }));
+      await admission?.checking;
+      const next = await calendarSuccessor(t, f);
+      admission?.release();
+      await Promise.all([stop, replied]);
+      assert.equal(access().pendingConfirm.id, next);
+      assert.equal(call.run, "approve");
+      assert.equal(access().runs.get(call.run).turn.abort.signal.aborted, false);
+      assert.deepEqual(ws.sent.filter((event) => event.type === "run.stopped").map((event) => event.id), admission ? [call.run] : []);
+      await frame(ws, "result", { id: call.id, ...(admission ? { ok: false, error: "This request was stopped or ended." } : { ok: true, text: "Sent.", effect: "confirmed" }) });
+      await drain();
+      assert.equal(access().pendingConfirm.id, next);
+      assert.equal(ws.sent.filter((event) => event.type === "call" && event.args.approval).length, 1);
+    } finally {
+      admission?.release();
+      await frame(ws, "result", { id: call.id, ok: false });
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
 for (const action of ["tap", "type"]) for (const overlap of ["admission", "Gmail", "none"]) {
   test(`KAR-537: mirrored phone ${action} needs an unwithdrawn approval (overlap: ${overlap})`, async (t) => {
     const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
@@ -2155,8 +2259,12 @@ async function pcQuestion(t: TestContext, shortcut = false, pair = false) {
   return { ...f, pc, launch };
 }
 
-for (const text of ["Stop everything", "Stop", "Don't send it", "none"]) test(`KAR-537: a second PC hold waits for ${text} on the same job`, async (t) => {
-  const { ws, pc, frame, launch, access, holdAdmission, untilReply, drain } = await pcQuestion(t, false, true);
+for (const [text, shortcut] of [
+  ["Stop everything"], ["Stop"], ["Don't send it"], ["none"],
+  ["Stop the email to Bea, not the email to Ada"], ["Stop the email to Bea, not the email to Ada", true],
+  ["Stop the email to Ada, not the email to Bea"], ["Stop the email to Ada, not the email to Bea", true],
+] as const) test(`KAR-537: a second PC hold waits for ${text} on the same job${shortcut ? " via Ctrl+Enter" : ""}`, async (t) => {
+  const { ws, pc, frame, launch, access, holdAdmission, untilReply, drain } = await pcQuestion(t, shortcut, true);
   const preparing = Promise.withResolvers<void>(), publish = Promise.withResolvers<void>();
   const first = await launch("send");
   const prepare = access().directory().prepareRemote;
@@ -2179,6 +2287,7 @@ for (const text of ["Stop everything", "Stop", "Don't send it", "none"]) test(`K
   await release(first);
   await preparing.promise;
   const admission = text === "none" ? undefined : holdAdmission();
+  const withdraw = !!admission && text !== "Stop the email to Ada, not the email to Bea";
   try {
     const replied = admission && untilReply("withdraw");
     const stop = admission && frame(ws, "request", spokenAnswer("withdraw", undefined, text));
@@ -2186,19 +2295,19 @@ for (const text of ["Stop everything", "Stop", "Don't send it", "none"]) test(`K
     publish.resolve();
     await new Promise<void>((ready) => setImmediate(ready));
     const next = ws.last("confirm")!;
-    if (admission) {
+    if (withdraw) {
       assert.equal(next.id, first.id);
-      admission.release();
-      await Promise.all([stop, replied]);
     } else {
       assert.notEqual(next.id, first.id);
-      assert.equal(next.prompt, "PC: Send the email to Bea?");
-      await release(next);
+      assert.equal(next.prompt, shortcut ? "PC: Pressing “Ctrl+Enter” sends this to other people. Send it?" : "PC: Send the email to Bea?");
     }
+    admission?.release();
+    await Promise.all([stop, replied]);
+    if (!withdraw) await release(next);
     await drain();
-    assert.equal(ws.sent.filter((message) => message.type === "confirm").length, admission ? 1 : 2);
-    assert.equal(pc.sent.filter((message) => message.type === "approval" && message.yes).length, admission ? 1 : 2);
-    assert.deepEqual(ws.sent.filter((message) => message.type === "call").map((message) => message.tool), admission ? [] : ["add_reminder"]);
+    assert.equal(ws.sent.filter((message) => message.type === "confirm").length, withdraw ? 1 : 2);
+    assert.equal(pc.sent.filter((message) => message.type === "approval" && message.yes).length, withdraw ? 1 : 2);
+    assert.deepEqual(ws.sent.filter((message) => message.type === "call").map((message) => message.tool), withdraw ? [] : ["add_reminder"]);
   } finally {
     admission?.release();
     publish.resolve();
@@ -2257,10 +2366,54 @@ for (const [shortcut, text, withdraw] of [
     await approve(next);
     await drain();
     assert.equal(released(), withdraw ? 1 : 2);
+    if (withdraw) {
+      const reply = ws.sent.find((event) => event.type === "reply" && event.id === "withdraw")!.text;
+      assert.match(reply, /earlier send went through/i);
+      assert.doesNotMatch(reply, /stopped the email ada/i);
+    }
     assert.deepEqual(ws.sent.filter((event) => event.type === "call").map((event) => event.tool), withdraw ? [] : ["add_reminder"]);
   } finally {
     admission.release();
     resume.resolve();
+    await frame(ws, "stop");
+    await drain();
+  }
+});
+
+test("KAR-537: Stop everything on a second requester cannot abort the original PC hold", async (t) => {
+  const { ws, pc, connect, access, launch, frame, sent, holdDispatch, hooks, untilReply, drain } = await pcQuestion(t);
+  const other = await connect("mac-2", { kind: "mac", runs: true, capabilities: [VOICE_CONFIRMATION] });
+  const asked = untilReply("ask", other);
+  await frame(other, "request", spokenAnswer("ask", undefined, "Email Bea"));
+  await asked;
+  const dispatch = holdDispatch();
+  const yes = frame(other, "confirm.answer", { id: other.last("confirm")!.id, source: "tap", yes: true });
+  try {
+    await dispatch.preparing;
+    hooks.get = async () => {};
+    const card = await launch("send");
+    const job = access().runs.get("pc");
+    const replied = untilReply("stop", other);
+    await frame(other, "request", spokenAnswer("stop", undefined, "Stop everything"));
+    await replied;
+    assert.equal(job.turn.abort.signal.aborted, false);
+    assert.equal(access().remoteHolds.get(card.id).job, job);
+    assert.equal(pc.sent.some((event) => event.type === "cancel" || event.type === "run.stopped"), false);
+    const released = Promise.withResolvers<string>(), send = pc.send.bind(pc);
+    t.mock.method(pc, "send", (raw: string) => {
+      send(raw);
+      const event = JSON.parse(raw);
+      if (event.type === "approval" && event.yes) released.resolve(event.id);
+    });
+    await frame(ws, "confirm.answer", { id: card.id, action: card.action, source: "tap", yes: true });
+    await frame(pc, "result", { id: await released.promise, ok: true, effect: "confirmed", text: "Sent." });
+    dispatch.release();
+    await yes;
+    await drain();
+    assert.equal(pc.sent.filter((event) => event.type === "approval" && event.yes).length, 1);
+    assert.deepEqual(sent, []);
+  } finally {
+    dispatch.release();
     await frame(ws, "stop");
     await drain();
   }
@@ -3022,6 +3175,48 @@ for (const bulk of [false, true]) for (const status of [404, 410, 503]) test(`KA
 });
 
 for (const source of ["voice", "tap"]) {
+  for (const status of [404, 410]) for (const recipient of ["Ada", "Bea"]) {
+    test(`KAR-537: ${source} batch refresh after ${status} cannot send to withdrawn ${recipient}`, async (t) => {
+      const { ws, frame, sent, say, untilReply, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+      await say("bulk", "Email Ada and Bea");
+      const id = ws.last("confirm")!.id;
+      const first = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+      const original = globalThis.fetch;
+      const attempts: string[][] = [];
+      t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+        const path = new URL(input).pathname;
+        if (path.endsWith("/execute")) {
+          attempts.push([path.split("/").at(-2)!, JSON.parse(String(init.body)).arguments.recipient_email]);
+          if (attempts.length === 1) {
+            first.resolve();
+            await resume.promise;
+            return Response.json({ message: "session unavailable" }, { status });
+          }
+        }
+        if (path.endsWith("/tool_router/session")) return Response.json({ session_id: "fresh-session" });
+        return original(input, init);
+      });
+      try {
+        const yes = source === "tap" ? frame(ws, "confirm.answer", { id, yes: true, source }) : frame(ws, "request", spokenAnswer("approve", id));
+        await first.promise;
+        const keep = recipient === "Ada" ? "Bea" : "Ada";
+        const replied = untilReply("withdraw");
+        await frame(ws, "request", spokenAnswer("withdraw", undefined, `Stop the email to ${recipient}, not the email to ${keep}`));
+        await replied;
+        resume.resolve();
+        await yes;
+        await drain();
+        const kept = `${keep.toLowerCase()}@example.test`;
+        assert.deepEqual(attempts, [["fixture-session", "ada@example.test"], ["fresh-session", kept]]);
+        assert.deepEqual(sent, [kept]);
+        assert.match(ws.last("turn")!.turn.text, /stopped after 1 of 2 emails/i);
+      } finally {
+        resume.resolve();
+        await frame(ws, "stop");
+        await drain();
+      }
+    });
+  }
   for (const [text, withdraw] of [
     ["Stop the email to Bea", true],
     ["Stop the email to Bea, not the email to Ada", true],

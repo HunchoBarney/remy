@@ -466,14 +466,14 @@ export function nextSendAction(previous: StopAction, request: string, tool: stri
 
 function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], generic = false) {
   if (!actions.length) return;
-  const cards = actions.flatMap((action) => {
+  const cards = actions.flatMap<{ action: StopAction; card: StopAction; index?: number }>((action) => {
     if (action.nextRecipient === undefined) return [{ action, card: action }];
-    return action.recipients.slice(Math.min(action.nextRecipient, action.recipients.length - 1))
-      .map((recipient) => ({ action, card: { ...action, recipients: [recipient] } }));
+    const start = Math.min(action.nextRecipient, action.recipients.length - 1);
+    return action.recipients.slice(start).map((recipient, i) => ({ action, card: { ...action, recipients: [recipient] }, index: start + i }));
   });
   const resolved = resolveNames(phrase, runs, cards.map(({ card }) => card));
   const { requested, protectedNames, names } = resolved;
-  const decisions = cards.map(({ action, card }) => {
+  const decisions = cards.map(({ action, card, index }) => {
     if (generic && card.sending && ![...requested, ...protectedNames].some((name) => matches(name, card))) {
       const identity = new Set([...card.words, "message"]);
       card = { ...card, words: identity, subjects: identity };
@@ -482,21 +482,29 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
       && name.terms.every((word) => card.subjects.has(word)) && !names.some((task) => matches(name, task))
       && !cards.some((other) => matches(name, other.card))));
     const protectedCard = protectedNames.some((name) => matches(name, card) && !targets.some((target) => moreSpecific(target, name)));
-    return { card, action, targets, protectedCard };
+    return { card, action, index, targets, protectedCard };
   });
   if (!decisions.some(({ targets, protectedCard }) => targets.length || protectedCard)) return;
   const steer = namedStop(phrase, runs, true, decisions.map(({ card }) => card), resolved);
   const selected = steer?.kind === "stop" ? names.filter(({ run }) => steer.runs.includes(run.id)) : [];
   const stopped = new Set<string>();
   const declines = new Set<StopAction>();
+  const recipients = new Map<StopAction, Set<number>>();
   for (const name of requested) {
     const jobs = selected.filter((task) => matches(name, task));
     const withdraw = decisions.filter(({ card, targets, protectedCard }) => !protectedCard && targets.includes(name)
       && (name.recipient.length || jobs.length !== 1 || (!card.recipients[0].length && card.label.length && card.label.every((word) => name.terms.includes(word)))));
     if (!withdraw.length) for (const job of jobs) stopped.add(job.run.id);
-    for (const { action } of withdraw) declines.add(action);
+    for (const { action, index } of withdraw) {
+      declines.add(action);
+      if (index !== undefined && name.recipient.length) {
+        const selected = recipients.get(action) ?? new Set<number>();
+        selected.add(index);
+        recipients.set(action, selected);
+      }
+    }
   }
-  return { stopped, declines };
+  return { stopped, declines, recipients };
 }
 
 export function stopTargets(text: string, running: Addressable[], actions: StopAction[], focus?: StopAction,

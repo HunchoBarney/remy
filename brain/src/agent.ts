@@ -818,7 +818,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
           const app = apps && !turn.receipted?.(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
           if (app) turn.node.activity?.({ id: crypto.randomUUID(), at: Date.now(), ...receipt(action, app, result) });
           const stopped = turn.finishApproval && await turn.finishApproval();
-          turn.actions.push(`${action.tool}: ${stopped ?? (result.ok ? "done" : result.unsure ? "unconfirmed, it may have gone through" : `failed (${result.text.slice(0, 160)})`)}`);
+          turn.actions.push(`${action.tool}: ${stopped ?? (result.unsure ? "unconfirmed, it may have gone through" : result.ok ? "done" : `failed (${result.text.slice(0, 160)})`)}`);
           const name = app?.name ?? "the app";
           const source = app?.name ?? "app";
           answered = result.unsure && result.ok ? `Approved, but not every change confirmed. Say exactly this: ${untrusted(source, result.text)}`
