@@ -1,63 +1,68 @@
 import Foundation
 
-/// Back, checked. Remy reads what the window shows, presses Back once, and
-/// reads it again: it says it went back only when the same window shows a
-/// different view. When the view stays the same it tries the app's own Back
-/// button once, if the window has exactly one, and then says plainly that it
-/// couldn't. When it can't read the view it says so. It never presses Back
-/// again after a press that might have landed.
 enum BackCheck {
-    /// What one window shows, as accessibility reports it: the window's
-    /// title, and the page and page title of its web area when it has one.
-    /// Nil fields are ones the app didn't report.
-    struct View: Equatable, Sendable {
+    struct View<Target: Equatable>: Equatable {
+        var target: Target?
         var title: String?
         var page: String?
         var pageTitle: String?
+        var back: String?
+        var forward: String?
+
+        var hasDistinctPredecessor: Bool {
+            guard target != nil, let page, !page.isEmpty, let back, !back.isEmpty else { return false }
+            return page != back && forward != back && forward != page
+        }
     }
 
     enum Outcome: Equatable, Sendable { case wentBack, unchanged, unreadable }
+    enum Key { case attempted, notSent }
 
-    /// A field that differs means a different view. Matching fields mean the
-    /// same view only when both reads report the same fields, the page among
-    /// them: a field that appears or disappears (a web area still loading)
-    /// proves nothing, and neither do titles alone, which many apps keep
-    /// across views (Music, a web app with one title).
-    static func compare(_ before: View?, _ after: View?) -> Outcome {
-        guard let before, let after else { return .unreadable }
-        let pairs = [(before.title, after.title), (before.page, after.page), (before.pageTitle, after.pageTitle)]
-        if pairs.contains(where: { pair in pair.0 != nil && pair.1 != nil && pair.0 != pair.1 }) { return .wentBack }
-        guard before.page != nil, pairs.allSatisfy({ pair in (pair.0 == nil) == (pair.1 == nil) }) else { return .unreadable }
-        return .unchanged
+    static func compare<T>(_ before: View<T>?, _ after: View<T>?) -> Outcome {
+        guard let before, before.hasDistinctPredecessor, let after, after.target == before.target else { return .unreadable }
+        if after.page == before.back, after.forward == before.page, after.back != before.page { return .wentBack }
+        return before == after ? .unchanged : .unreadable
     }
 
-    /// Reads after a press until the view changes or `reads` reads pass; the last read decides otherwise.
     @MainActor
-    static func watch(from before: View, reads: Int, pause: Duration, read: () async -> View?) async throws -> Outcome {
-        var last = Outcome.unreadable
+    private static func watch<T>(from before: View<T>, reads: Int, pause: Duration,
+                                 read: @MainActor () async throws -> View<T>?) async throws -> Outcome {
+        var unchanged = reads > 0
         for _ in 0..<reads {
             try await Task.sleep(for: pause)
-            last = compare(before, await read())
-            if last == .wentBack { return last }
+            let after = try await read()
+            try Task.checkCancellation()
+            guard before.hasDistinctPredecessor else { return .unreadable }
+            if let after, after.target != before.target { return .unreadable }
+            switch compare(before, after) {
+            case .wentBack: return .wentBack
+            case .unchanged: break
+            case .unreadable:
+                if let page = after?.page, page != before.page, page != before.back { return .unreadable }
+                unchanged = false
+            }
         }
-        return last
+        return unchanged ? .unchanged : .unreadable
     }
 
-    /// `press` is the app's history command (⌘[), `pressOther` its own Back
-    /// button, which reports false when it pressed nothing. Each runs at most
-    /// once, and the button only after the view read unchanged.
     @MainActor
-    static func goBack(read: () async -> View?, press: () async throws -> Void, pressOther: () async throws -> Bool,
-                       reads: Int = 16, pause: Duration = .milliseconds(125)) async throws -> Outcome {
-        let before = await read()
-        var sent = true
-        do { try await press() } catch let error as RunEnded { throw error } catch let error as CancellationError { throw error } catch { sent = false }
+    static func goBack<T>(read: @MainActor () async throws -> View<T>?, press: @MainActor (View<T>?) async throws -> Key,
+                          pressOther: @MainActor (View<T>) throws -> Bool,
+                          reads: Int = 16, pause: Duration = .milliseconds(125)) async throws -> Outcome {
+        let before = try await read()
+        try Task.checkCancellation()
+        let key: Key?
+        do { key = try await press(before) }
+        catch let error as RunEnded { throw error }
+        catch let error as CancellationError { throw error }
+        catch { key = nil }
         guard let before else { return .unreadable }
         let outcome = try await watch(from: before, reads: reads, pause: pause, read: read)
-        guard sent else { return outcome == .wentBack ? .wentBack : .unreadable }
-        guard outcome == .unchanged else { return outcome }
+        guard let key else { return outcome == .wentBack ? .wentBack : .unreadable }
+        guard key == .notSent else { return outcome }
+        guard outcome == .unchanged else { return .unreadable }
         try Task.checkCancellation()
-        guard try await pressOther() else { return outcome }
+        guard try pressOther(before) else { return .unreadable }
         return try await watch(from: before, reads: reads, pause: pause, read: read)
     }
 
@@ -76,5 +81,11 @@ enum BackCheck {
         let plain = label.lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: "<‹←⟵◀︎◀ ").union(.whitespacesAndNewlines))
         return plain == "back" || plain == "go back"
+    }
+
+    static func isForwardLabel(_ label: String?) -> Bool {
+        guard let label else { return false }
+        let plain = label.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        return plain == "forward" || plain == "go forward"
     }
 }
