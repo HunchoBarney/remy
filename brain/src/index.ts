@@ -3898,23 +3898,29 @@ export class Home extends DurableObject<Env> {
     return this.pending !== undefined && this.pendingNode === attached(ws).node && this.pendingConfirm !== undefined && Date.now() - this.pendingConfirm.at <= CONFIRM_TTL_MS;
   }
 
+  private sendDestinations(action?: AppAction) {
+    if (action?.tool === REMY_BULK && this.messageSend(action)) {
+      const destinations = [...bulkCalls(action.arguments as unknown as Bulk)].flatMap(({ args, label }) =>
+        (Array.isArray(args.recipient_email) ? args.recipient_email : [args.recipient_email]).map((mailbox) => ({ mailbox, label })));
+      if (destinations.some(({ mailbox, label }) => label || (typeof mailbox === "string" && mailbox.trim()))) {
+        return { labels: destinations.map(({ label }) => label), mailbox: destinations.map(({ mailbox }) => mailbox) };
+      }
+    }
+    return { mailbox: action?.arguments.recipient_email };
+  }
+
   private stopIdentity(card: NonNullable<Home["pendingConfirm"]>, action = this.pendingAction): StopAction {
     if (card.stopAction) return card.stopAction;
     const mac = action?.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
     const request = card.continued ? undefined : card.mac?.request;
     const unsubscribe = action?.tool === REMY_UNSUBSCRIBE && Array.isArray(action.arguments.targets)
       && action.arguments.targets.some((target) => target.mailto);
-    const destinations = action?.tool === REMY_BULK && this.messageSend(action)
-      ? [...bulkCalls(action.arguments as unknown as Bulk)].flatMap(({ args, label }) =>
-        (Array.isArray(args.recipient_email) ? args.recipient_email : [args.recipient_email]).map((mailbox) => ({ mailbox, label }))) : undefined;
     return card.stopAction = stopAction({
       tool: mac?.tool ?? (action && connectorTool(action)), sending: this.messageSend(action, card.mac?.tier, card.sent?.prompt) || unsubscribe,
       request, label: card.continued ? undefined : this.pendingRun?.label,
       contact: mac?.tool === "messages_send" && mac.args?.group !== true ? mac.args?.chat : card.requestedTo,
       recipient: card.recipient, display: card.display,
-      labels: destinations?.map(({ label }) => label),
-      mailbox: card.mailbox ?? (destinations?.some(({ mailbox, label }) => label || (typeof mailbox === "string" && mailbox.trim()))
-        ? destinations.map(({ mailbox }) => mailbox) : action?.arguments.recipient_email),
+      ...(card.mailbox ? { mailbox: card.mailbox } : this.sendDestinations(action)),
     });
   }
 
@@ -3988,7 +3994,7 @@ export class Home extends DurableObject<Env> {
       const step = stopAction({ tool: mac?.tool ?? connectorTool(action), sending: true, request,
         contact: mac?.tool === "messages_send" && mac.args.group !== true ? mac.args.chat : job.turn.consentRecipient,
         recipient: job.editOf?.recipient ?? stopRecipient(request, mac?.args ?? action.arguments, job.turn.openApps),
-        mailbox: action.arguments.recipient_email });
+        ...this.sendDestinations(action) });
       prepared.set(job, step);
       if (!pinned) options.push(step);
     }

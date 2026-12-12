@@ -216,7 +216,7 @@ const termsOf = (raw: string[]) => raw.filter(meaningful).map(nameStem);
 const stopTerms = (part: string) => termsOf(words(part));
 
 interface StopName { words: ReadonlySet<string>; subjects: ReadonlySet<string>; recipients: string[][]; addressed?: string[] }
-export interface StopAction extends StopName { label: string[]; sending: boolean; completed?: boolean; nextRecipient?: number; aliases?: string[][]; unknownRecipient?: boolean }
+export interface StopAction extends StopName { label: string[]; sending: boolean; completed?: boolean; nextRecipient?: number; aliases?: string[][]; unassigned?: string[]; unknownRecipient?: boolean }
 interface Reference { literal?: ReturnType<typeof stopName>; terms: string[]; recipient: string[] }
 
 function stopName(part: string) {
@@ -267,6 +267,11 @@ function taskSubject(clause: string[]) {
   return { request, subject, first };
 }
 
+function recipientWords(clause: string[], start = 0, total?: number) {
+  const body = clause.indexOf("saying", start + 1);
+  return clause.slice(start, body > 0 && (total === undefined || body + 1 < total) ? body : undefined);
+}
+
 function taskName(run: Addressable, resolveAddress = false) {
   const raw = taskWords(run);
   const clause = taskWords(run, true);
@@ -282,10 +287,9 @@ function taskName(run: Addressable, resolveAddress = false) {
   const address = channel >= 0 ? channel : subject.findIndex((word) => MESSAGING.has(word));
   const start = clause.indexOf(request[address]) + 1;
   const to = start + (clause[start] === "to" || clause[start] === "from" ? 1 : 0);
-  const body = clause.indexOf("saying", to + 1);
   const recipient = run.chat ? tokens(run.chat) : run.editOf ? run.editOf.recipient
     : leading ? clause.slice(leading.start, leading.end)
-    : address >= 0 ? clause.slice(to, body > 0 && body + 1 < raw.length ? body : undefined)
+    : address >= 0 ? recipientWords(clause, to, raw.length)
     : COMPOSING.has(first) && [...heading].some((word) => CHANNEL.has(word)) ? [] : undefined;
   return { run, heading, subject: run.editOf?.subject ?? subject, recipient, words: new Set([...raw, ...words(run.label)].map(nameStem)) };
 }
@@ -533,8 +537,12 @@ export function stopAction(pending: PendingTask): StopAction {
   if (pending.tool === "messages_send") identity.add("text");
   if (pending.sending && Array.isArray(pending.mailbox) && pending.mailbox.length) {
     const recipients = pending.mailbox.map((mailbox) => typeof mailbox === "string" ? words(mailbox) : []);
-    return { words: identity, subjects: identity, recipients, label, sending: true, nextRecipient: 0,
-      aliases: pending.labels?.map((name) => words(name ?? "")) };
+    const aliases = pending.labels?.map((name) => words(name ?? ""));
+    const known = [...recipients, ...(aliases ?? [])];
+    const unassigned = recipientWords(pending.recipient ?? []).join(" ").split(NAME_SEPARATOR).map(words)
+      .filter((name) => name.length && !known.some((address) => name.every((word, i) => word === address[i])))
+      .map((name) => name.join(" "));
+    return { words: identity, subjects: identity, recipients, label, sending: true, nextRecipient: 0, aliases, unassigned };
   }
   const recipients = [pending.contact, pending.display, pending.mailbox].flatMap((value) =>
     typeof value === "string" && value.trim() ? [words(value)] : []);
@@ -580,7 +588,7 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
       const identity = new Set([...card.words, "message"]);
       card = { ...card, words: identity, subjects: identity };
     }
-    const targets = requested.filter((name) => matches(name, card) || (card.unknownRecipient && name.recipient.length
+    const targets = requested.filter((name) => matches(name, card) || ((card.unknownRecipient || card.unassigned?.includes(name.recipient.join(" "))) && name.recipient.length
       && name.terms.every((word) => card.subjects.has(word)) && !names.some((task) => matches(name, task))
       && !cards.some((other) => matches(name, other.card))));
     const protectedCard = protectedNames.some((name) => matches(name, card) && !targets.some((target) => moreSpecific(target, name)));

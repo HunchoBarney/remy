@@ -2185,6 +2185,68 @@ for (const command of ["Stop everything", "Stop the email to Bea", "none"]) {
   });
 }
 
+for (const route of ["email", "opaque email", "reply", "opaque reply"]) for (const previous of [false, true]) {
+  for (const command of ["Stop the email to Bea, not the email to Ada", "Stop the email to Ada, not the email to Bea", "Stop the email to Bea", "none"]) {
+    test(`KAR-537: prepared ${route} batch respects ${command} before publication (calendar: ${previous})`, async (t) => {
+      const grouped = route.endsWith("reply"), tool = grouped ? "GMAIL_REPLY_TO_THREAD" : "GMAIL_SEND_EMAIL";
+      const f = await mailFixture(t, undefined, [VOICE_CONFIRMATION], tool);
+      const { ws, frame, access, hooks, models, holdAdmission, untilReply, drain, sent } = f;
+      const model = hooks.model;
+      const addresses = route.startsWith("opaque") ? ["a17@example.test", "b42@example.test"] : ["ada@example.test", "bea@example.test"];
+      if (grouped) hooks.model = async (input) => models() === 1 ? appsCall({
+        action: "bulk", tool, id_arg: "thread_id", arguments: { message_body: "Hi" }, noun: "emails", verb: "sent", plan: "Send 2 emails to Ada and Bea?",
+        groups: addresses.map((recipient_email, i) => ({ ids: [`t${i + 1}`], label: i ? "Bea" : "Ada", arguments: { recipient_email } })),
+      }) : model(input);
+      else if (route === "opaque email") hooks.model = async (input) => models() === 1 ? appsCall({
+        action: "bulk", tool, ids: addresses, id_arg: "recipient_email", arguments: { subject: "Lunch", body: "Hi" },
+        noun: "emails", verb: "sent", plan: "Send 2 emails?",
+      }) : model(input);
+      const ready = Promise.withResolvers<void>(), publish = Promise.withResolvers<void>();
+      hooks.get = async (key) => {
+        if (key === "learning" && access().runs.get("ask")?.turn.consent) {
+          ready.resolve();
+          await publish.promise;
+        }
+      };
+      const request = grouped ? "Reply to the emails from Ada and Bea" : route === "opaque email" ? "Email Ada and Bea saying Hi" : "Email Ada and Bea";
+      await frame(ws, "request", spokenAnswer("ask", undefined, request));
+      await ready.promise;
+      const prepared = access().runs.get("ask").turn.consentAction;
+      assert.equal(prepared.arguments.tool, tool);
+      assert.equal(prepared.arguments.ids.length, 2);
+      const old = previous ? await calendarSuccessor(t, f) : undefined;
+      const admission = command === "none" ? undefined : holdAdmission();
+      try {
+        const replied = admission && untilReply("stop");
+        const stop = admission && frame(ws, "request", spokenAnswer("stop", undefined, command));
+        await admission?.checking;
+        publish.resolve();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        const before = access().pendingConfirm?.id;
+        admission?.release();
+        await Promise.all([replied, stop]);
+        await drain();
+        const card = ws.sent.find((event) => event.type === "confirm" && event.id !== old);
+        assert.deepEqual(sent, []);
+        if (card) await frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true });
+        await drain();
+        assert.deepEqual(sent, admission ? [] : addresses);
+        assert.equal(!!card, !admission);
+        if (admission) {
+          assert.equal(before, old);
+          assert.equal(access().pendingConfirm?.id, old);
+          assert.deepEqual(ws.sent.filter((event) => event.type === "run.stopped").map((event) => event.id), ["ask"]);
+        }
+      } finally {
+        admission?.release();
+        publish.resolve();
+        await frame(ws, "stop");
+        await drain();
+      }
+    });
+  }
+}
+
 for (const via of ["tap", "voice"]) for (const fresh of [false, true]) {
   test(`KAR-537: Stop everything at publication ${fresh ? "spares a later job" : "gates a selected job"} during ${via} Yes`, async (t) => {
     const { ws, frame, ask, access, hooks, holdDispatch, holdAdmission, untilReply, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
@@ -4818,6 +4880,35 @@ for (const source of ["voice", "tap"]) {
     } finally {
       finish.resolve();
       admission.release();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+  for (const known of [true, false]) test(`KAR-537: an unassigned batch name cannot pass ${source} withdrawal (known exclusion: ${known})`, async (t) => {
+    const { ws, frame, say, hooks, models, holdDispatch, untilReply, sent, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+    const model = hooks.model;
+    const ids = ["b42@example.test", known ? "ada@example.test" : "a17@example.test"];
+    hooks.model = async (input) => models() === 1 ? appsCall({
+      action: "bulk", tool: "GMAIL_SEND_EMAIL", ids, id_arg: "recipient_email", arguments: { subject: "Lunch", body: "Hi" },
+      noun: "emails", verb: "sent", plan: "Send 2 emails?",
+    }) : model(input);
+    await say("bulk", "Email Ada and Bea");
+    const id = ws.last("confirm")!.id;
+    const dispatch = holdDispatch();
+    try {
+      const yes = source === "tap" ? frame(ws, "confirm.answer", { id, yes: true, source }) : frame(ws, "request", spokenAnswer("approve", id));
+      await dispatch.preparing;
+      assert.equal(ws.last("confirm.cleared")?.outcome, "yes");
+      assert.deepEqual(sent, []);
+      const replied = untilReply("stop");
+      await frame(ws, "request", spokenAnswer("stop", undefined, "Stop the email to Bea, not the email to Ada"));
+      await replied;
+      dispatch.release();
+      await yes;
+      await drain();
+      assert.deepEqual(sent, known ? ["ada@example.test"] : []);
+    } finally {
+      dispatch.release();
       await frame(ws, "stop");
       await drain();
     }
