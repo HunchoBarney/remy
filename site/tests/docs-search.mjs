@@ -19,14 +19,26 @@ try {
       const list = row.parentElement.getBoundingClientRect();
       return rect.top >= list.top - 1 && rect.bottom <= list.bottom + 1;
     });
-  await search.fill("plans");
-  await search.press("Enter");
-  await page.waitForTimeout(300);
+  const pending = await search.evaluate(async (input) => {
+    const change = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    ).set;
+    change.call(input, "plans");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await Promise.resolve();
+    const options = document.querySelectorAll("[role=option]").length;
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    return options;
+  });
+  await page.getByRole("option", { name: /Plans/ }).waitFor({ timeout: 5000 });
   const stale = new URL(page.url()).pathname !== "/docs";
-  console.log({ visible, stale });
+  console.log({ visible, pending, stale });
+  assert.equal(pending, 0);
   assert.equal(stale, false);
   assert.equal(visible, true);
-  await page.getByRole("option", { name: /Plans/ }).waitFor();
   await search.press("Enter");
   await page.waitForURL(`${origin}/docs/plans`);
 } finally {
