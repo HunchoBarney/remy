@@ -61,7 +61,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Control, control, declines, freeSlot, type InterruptedDraft, isHandoff, listed, midStep, runLabel, runLimit, sendRoles, type Tier, trackRecipientLookup } from "./runs.ts";
+import { type Control, control, declines, freeSlot, type InterruptedDraft, isHandoff, listed, midStep, runLabel, runLimit, sendRoles, steeringTask, type Tier, trackRecipientLookup } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -5097,7 +5097,7 @@ export class Home extends DurableObject<Env> {
     this.runs.delete(run.id);
     ws.send(JSON.stringify({ type: "ended", id: run.id }));
     for (const other of this.ctx.getWebSockets()) if (run.on.has(attached(other).conn ?? "")) other.send(JSON.stringify({ type: "ended", id: run.id }));
-    return { label: run.label, slot: run.slot, sendHints };
+    return { label: steeringTask(run).label, slot: run.slot, sendHints };
   }
 
   /** Appends to the conversation one write at a time, so runs that finish together keep each other's turns. */
@@ -6126,7 +6126,7 @@ async function drafts(client: OpenAI, model: string, items: Kept[]): Promise<str
 }
 
 /** How voice names a run: "the desk one". */
-const named = (run: { label: string }) => `the ${run.label.toLowerCase()} one`;
+const named = (run: Run) => `the ${steeringTask(run).label.toLowerCase()} one`;
 
 /** A follow-through that says a file is attached or the thing is done, which only the person can make true. */
 const CLAIMED = /\b(attached|attaching|enclosed)\b|\bi(['’]ve| have) (just |now |already )?(sent|attached|shared|finished|done|completed)\b|\b(it['’]?s|it is|all) (done|finished|sent)\b/i;

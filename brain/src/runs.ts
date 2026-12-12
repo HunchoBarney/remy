@@ -275,20 +275,29 @@ function correctedCommand(text: string) {
   return text;
 }
 
+function correction(run: Addressable) {
+  const request = correctedCommand(run.request);
+  if (request === run.request) return;
+  const [verb, ...object] = taskWords({ ...run, request }, true);
+  const subject = object.find((word) => !FILLER.has(word));
+  const edit = subject && (verb === "make" || verb === "fix" || verb === "update")
+    && (CHANNEL.has(subject) || COMPOSING.has(subject));
+  const independent = VERBS.has(verb) || object.some((word) => BREAK.has(word));
+  const retained = !independent || object[0] === "it" || THIS.test(object.join(" ")) || edit;
+  return { request, retained };
+}
+
+export function steeringTask(run: Addressable): Addressable {
+  const change = correction(run);
+  if (!change || change.retained) return run;
+  const request = change.request.replace(/\s+instead[.!?]*$/i, "");
+  return { ...run, request, label: runLabel(withoutDevice(request) || request, run.turn?.openApps) };
+}
+
 export function sendRoles(run: Addressable, classify?: (text: string) => string | undefined) {
   if (run.sendHints && !classify) return run.sendHints;
-  if (run.sendHints) {
-    const request = correctedCommand(run.request);
-    if (request !== run.request) {
-      const [verb, ...object] = taskWords({ ...run, request }, true);
-      const subject = object.find((word) => !FILLER.has(word));
-      const edit = subject && (verb === "make" || verb === "fix" || verb === "update")
-        && (CHANNEL.has(subject) || COMPOSING.has(subject));
-      const independent = VERBS.has(verb) || object.some((word) => BREAK.has(word));
-      const retained = !independent || object[0] === "it" || THIS.test(object.join(" ")) || edit;
-      run = { ...run, request, label: runLabel(request, run.turn?.openApps), sendHints: retained ? run.sendHints : undefined };
-    }
-  }
+  const change = run.sendHints && correction(run);
+  if (change) run = { ...run, request: change.request, label: runLabel(change.request, run.turn?.openApps), sendHints: change.retained ? run.sendHints : undefined };
   const { heading, subject } = taskName(run);
   const roles = new Set(run.sendHints);
   const messaging = (word: string) => MESSAGING.has(word) && word !== "call" && word !== "ring";
@@ -398,7 +407,7 @@ export function declines(text: string, running: Addressable[], sending: boolean)
  * question, so only a stop that names runs or all of them steers.
  */
 export function control(text: string, running: Addressable[], answering = false, approval = false): Control | undefined {
-  const runs = [...running].sort((a, b) => b.started - a.started);
+  const runs = running.map(steeringTask).sort((a, b) => b.started - a.started);
   if (!runs.length) return undefined;
   const said = text.trim().replace(/[.!?]+$/, "");
   const correction = !answering && REDIRECT.test(said);

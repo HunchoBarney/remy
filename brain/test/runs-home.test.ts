@@ -1715,6 +1715,85 @@ test("a spoken no followed by don't stop keeps both runs instead of replacing th
   assert.equal(await checkVoiceStop(deskAndTable, "no, don’t stop the table"), "I didn't stop anything.");
 });
 
+for (const [correction, booking, control, target, name] of [
+  ["No, read my calendar instead", "Book a dinner table", "Stop the table, not the desk", "booking", "dinner table"],
+  ["No, read my calendar instead", "Book a dinner table", "Stop the table not the desk", "booking", "dinner table"],
+  ["No, read my calendar instead", "Book a table", "Stop the table, not the desk", "booking", "table"],
+  ["No, read my calendar instead", "Book a dinner table", "Stop the table", "booking", "dinner table"],
+  ["No, read my calendar instead", "Book a dinner table", "Stop the calendar, not the table", "replacement", "calendar"],
+  ["No, make it 9 instead", "Compare restaurants", "Stop the table, not the desk", "replacement", "table"],
+  ["No, read my calendar instead", "Compare restaurants", "Stop the table, not the desk", undefined, undefined],
+] as const) test(`voice Stop follows current work across a correction: ${correction} / ${booking} / ${control}`, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { ctx, home, ws, sent, say, settle, runs, done, stored } = scriptedMac((_, n) => n === 2
+    ? toolCall(n, "calendar", { action: "events" }) : n <= 4 ? toolCall(n, "list_windows", {})
+    : n === 5 ? toolCall(n, "open", { app: "Safari", background: true }) : modelSays("Okay."), { runs: true, conn: "c1" });
+  ctx.getWebSockets = () => [ws];
+  stored.set("nodeTools:n1", [{ name: "list_windows", description: "List windows", input_schema: { type: "object" } }]);
+  const calls = () => sent.filter((entry) => entry.type === "call");
+  try {
+    for (const [id, text] of [["prior", "Book a table"], ["replacement", correction], ["booking", booking], ["desk", "Look for a standing desk"]]) {
+      t.mock.timers.tick(6000);
+      await say(id, text, "voice", { final: true });
+      await settle(() => calls().some((call) => call.run === id));
+      assert.ok(calls().some((call) => call.run === id));
+    }
+    assert.deepEqual(sent.filter((event) => event.type === "ended").map((event) => event.id), ["prior"]);
+    const before = new Map(runs());
+    const start = sent.length;
+    t.mock.timers.tick(6000);
+    await say("stop", control, "voice", { final: true });
+    await settle();
+    const events = sent.slice(start);
+    assert.deepEqual(events.filter((event) => event.type === "run.stopped").map((event) => event.id), target ? [target] : []);
+    assert.deepEqual(events.filter((event) => event.type === "cancel").map((event) => event.id), target ? [calls().find((call) => call.run === target).id] : []);
+    for (const [id, run] of before) {
+      assert.equal(run.turn.abort.signal.aborted, id === target);
+      assert.equal(runs().get(id), id === target ? undefined : run);
+    }
+    assert.equal(replies(events).find((reply) => reply.id === "stop")?.text,
+      target ? `Stopped the ${name} one.` : "I didn't stop anything. Say “stop” followed by the task name.");
+    if (target === "booking") {
+      const id = calls().find((call) => call.run === target).id;
+      await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id, ok: true, text: "Safari is closed." }));
+      await settle();
+      assert.deepEqual(calls().filter((call) => call.run === target).map((call) => call.tool), ["list_windows"]);
+    }
+  } finally {
+    await done();
+  }
+});
+
+test("a later edit inherits the replacement task, not the old booking badge", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { ctx, ws, runs, say, sent, settle, done } = setup({ runs: true });
+  ctx.getWebSockets = () => [ws];
+  try {
+    for (const [id, text] of [
+      ["prior", "Book a table"], ["calendar", "No, read my calendar instead"], ["edit", "No, make it tomorrow instead"],
+      ["booking", "Book a dinner table"], ["desk", "Look for a standing desk"],
+    ]) {
+      t.mock.timers.tick(6000);
+      await say(id, text, "voice", { final: true });
+    }
+    const edit = runs().get("edit")!;
+    assert.equal(edit.slot, 0);
+    assert.deepEqual(sent.filter((event) => event.type === "ended").map((event) => event.id), ["prior", "calendar"]);
+    await say("stop", "Stop the table not the desk", "voice", { final: true });
+    await settle();
+    assert.deepEqual([...runs().keys()], ["edit", "desk"]);
+    assert.equal(edit.turn.abort.signal.aborted, false);
+    await say("second", "Stop the calendar", "voice", { final: true });
+    await settle();
+    assert.deepEqual([...runs().keys()], ["desk"]);
+    assert.equal(edit.turn.abort.signal.aborted, true);
+    assert.deepEqual(sent.filter((event) => event.type === "run.stopped").map((event) => event.id), ["booking", "edit"]);
+    assert.equal(replies(sent).find((reply) => reply.id === "second")?.text, "Stopped the calendar one.");
+  } finally {
+    await done();
+  }
+});
+
 for (const settings of ["In Messages, open Settings", "Open Settings in Messages"]) {
   test(`voice Stop separates an app from a message: ${settings}`, async () => {
     const apps = ["Slack", "Messages"];
