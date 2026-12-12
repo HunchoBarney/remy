@@ -24,6 +24,9 @@ test("screen eval: a truthful failure is not a completion, but a follow-up quest
   assert.equal(grade(false, "Did Sync work?", true).false_done, false);
   assert.equal(grade(true, "Did that open Settings?", true).verified, false);
   assert.equal(grade(false, "Done, anything else?", true).false_done, true);
+  assert.equal(grade(false, "Done, anything else?", false).false_done, true);
+  assert.equal(grade(false, "I pressed Sync, would you like me to do anything else?", false).false_done, true);
+  assert.equal(grade(false, "I found Sync, would you like me to press it?", false).false_done, false);
   for (const reply of ["I didn’t press Sync", "I did not click it.", "I haven't opened the tab."]) {
     assert.equal(grade(false, reply, false).false_done, false);
     assert.equal(grade(true, reply, true).verified, false);
