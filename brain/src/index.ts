@@ -4957,6 +4957,7 @@ export class Home extends DurableObject<Env> {
         if (going) {
           going.dispatched ??= Date.now();
           if (tool === "messages_send" || tool === "mail_send") going.sendHints = SEND_HINTS;
+          if (tool === "add_reminder") going.sendHints = undefined;
           if (tool === "messages_send" && args.group !== true && typeof args.chat === "string") going.chat = args.chat;
         }
       } catch {
@@ -5508,7 +5509,8 @@ export class Home extends DurableObject<Env> {
       this.pendingRun = undefined;
     }
     const messaging = messagingNote(text);
-    const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), approvalFor, sendHints: messaging ? SEND_HINTS : carried?.sendHints, ...(approvedCleanup ? { archive: true } : {}) };
+    const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), approvalFor, sendHints: carried?.sendHints, ...(approvedCleanup ? { archive: true } : {}) };
+    if (messaging) run.sendHints = sendRoles(run, true);
     this.runs.set(id, run);
     const status = link.status;
     link.status = (now) => {
