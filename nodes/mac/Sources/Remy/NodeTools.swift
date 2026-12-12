@@ -2121,8 +2121,12 @@ final class NodeTools {
             if batchEnds == ends { batchEnds = nil }
         } catch let error as DriverConnectionError {
             if batchEnds == ends, error != .timedOut, error != .closed { batchEnds = nil }
-            guard tool == "type_text", case .toolRefused(_, "background_unavailable", _) = error,
-                  let typed = try await typeAtField(args) else { throw error }
+            guard tool == "type_text", case .toolRefused("type_text", "background_unavailable", _) = error else { throw error }
+            let typed = try await typeAtField(args, capture: { request in
+                guard CGPreflightScreenCaptureAccess() else { return nil }
+                return try await driver.callResult("get_window_state", arguments: request).structured
+            }, secure: Self.secureField, call: cuaCall)
+            guard let typed else { throw error }
             return typed
         }
         if tool == "clipboard_read" {
@@ -2312,57 +2316,29 @@ final class NodeTools {
     /// Types where a field sits when cua-driver won't type into it by element
     /// in the background, as in Electron apps and web pages: its pixel form
     /// clicks the field and types in one call, measured on a fresh capture of
-    /// the window. When that fails too, the text is pasted into the field and
-    /// his clipboard put back. Nil when the field's position isn't known.
-    private func typeAtField(_ args: [String: JSONValue]) async throws -> NodeResult? {
+    /// the window. Nil when the field's position isn't known.
+    func typeAtField(_ args: [String: JSONValue], capture: @MainActor ([String: JSONValue]) async throws -> JSONValue?,
+                     secure: @MainActor (Int, CGPoint) -> Bool,
+                     call: @MainActor (String, [String: JSONValue]) async throws -> NodeResult) async throws -> NodeResult? {
         guard let token = args["element_token"]?.string, let field = fields[token] else { return nil }
-        let text = args["text"]?.string ?? ""
         let window: [String: JSONValue] = ["pid": .number(Double(field.pid)), "window_id": .number(Double(field.window)), "session": .string(session)]
-        var focus: [String: JSONValue] = ["element_token": .string(token), "session": .string(session)]
+        guard let shot = try await capture(window.merging(["include_screenshot": .bool(true), "include_accessibility_tree": .bool(false)]) { $1 }),
+              let bounds = shot["window_bounds"], let left = bounds["x"]?.double, let top = bounds["y"]?.double,
+              let width = bounds["width"]?.double, let height = bounds["height"]?.double, width > 0, height > 0,
+              let pixelsWide = shot["screenshot_width"]?.double, let pixelsHigh = shot["screenshot_height"]?.double else { return nil }
         var center = CGPoint(x: field.rect.midX, y: field.rect.midY)
-        let pixels = CGPreflightScreenCaptureAccess()
-        if pixels {
-            let shot = try await cua().callResult("get_window_state", arguments: window.merging(["include_screenshot": .bool(true), "include_accessibility_tree": .bool(false)]) { $1 }).structured
-            guard let bounds = shot["window_bounds"], let left = bounds["x"]?.double, let top = bounds["y"]?.double,
-                  let width = bounds["width"]?.double, let height = bounds["height"]?.double, width > 0, height > 0,
-                  let pixelsWide = shot["screenshot_width"]?.double, let pixelsHigh = shot["screenshot_height"]?.double else { return nil }
-            if let origin = field.origin { center = CGPoint(x: left + center.x - origin.x, y: top + center.y - origin.y) }
-            focus = window.merging(["x": .number((center.x - left) * pixelsWide / width),
-                                    "y": .number((center.y - top) * pixelsHigh / height)]) { $1 }
+        if let origin = field.origin { center = CGPoint(x: left + center.x - origin.x, y: top + center.y - origin.y) }
+        if field.secure || secure(field.pid, center) { return .failed("Refused: I never type passwords.") }
+        let target = window.merging(["x": .number((center.x - left) * pixelsWide / width),
+                                     "y": .number((center.y - top) * pixelsHigh / height),
+                                     "text": .string(args["text"]?.string ?? "")]) { $1 }
+        let unconfirmed = NodeResult.unsure("I couldn't confirm the background edit, so I stopped without pasting.")
+        do {
+            let result = try await call("type_text", target)
+            return result.effect == "confirmed" ? result : unconfirmed
+        } catch is DriverConnectionError {
+            return unconfirmed
         }
-        if field.secure || Self.secureField(pid: field.pid, at: center) { return .failed("Refused: I never type passwords.") }
-        if pixels {
-            do {
-                return try await cuaCall("type_text", focus.merging(["text": .string(text)]) { $1 })
-            } catch let error as DriverConnectionError {
-                switch error {
-                case .toolRefused, .refused: Self.log.notice("type_at_field_keys_failed \(error.localizedDescription, privacy: .public)")
-                default: throw error
-                }
-            }
-        }
-        return try await paste(text, focus: focus, window: window)
-    }
-
-    /// The pasteboard is shared by every run's tools, so pastes go one at a time: a run never pastes another's text,
-    /// and each puts back the clipboard it found.
-    private func paste(_ text: String, focus: [String: JSONValue], window: [String: JSONValue]) async throws -> NodeResult {
-        let board = NSPasteboard.general
-        let saved = (board.pasteboardItems ?? []).map { item in
-            let copy = NSPasteboardItem()
-            for type in item.types { if let data = item.data(forType: type) { copy.setData(data, forType: type) } }
-            return copy
-        }
-        board.clearContents()
-        board.setString(text, forType: .string)
-        defer {
-            board.clearContents()
-            if !saved.isEmpty { board.writeObjects(saved) }
-        }
-        _ = try await cuaCall("click", focus)
-        _ = try await cuaCall("hotkey", window.merging(["keys": .array([.string("cmd"), .string("v")])]) { $1 })
-        try? await Task.sleep(for: .milliseconds(300))
-        return NodeResult(text: "Pasted the text into the field.")
     }
 
     /// Whether the element at a screen point in an app is a password field,
