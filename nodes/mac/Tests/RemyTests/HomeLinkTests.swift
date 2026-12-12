@@ -1,9 +1,18 @@
+import Foundation
+import WebKit
 import Testing
 @testable import Remy
 
 @MainActor
 struct HomeLinkTests {
-    private func home() -> HomeLink { HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent()))) }
+    private let defaults = UserDefaults(suiteName: "HomeLinkTests-\(UUID().uuidString)")!
+
+    private func home() -> HomeLink {
+        let home = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent())), defaults: defaults)
+        home.window.forgetStoredPage = {}
+        home.localSignIn = { "install-token-a" }
+        return home
+    }
 
     @Test func nativeShowCallsOnlyKnownViewsAndReturnsTheWindowVerdict() async {
         let tools = NodeTools(consent: LocalConsent())
@@ -122,6 +131,83 @@ struct HomeLinkTests {
         #expect(home.activity.first?["at"] as? Double == 201)
         home.accountChanged()
         #expect(home.activity.isEmpty)
+    }
+
+    @Test func signingOutMakesTheSavedHomeUnusableBeforeItIsPurged() {
+        let home = home()
+        let before = home.savedHomeKey()
+        #expect(before != nil)
+        home.held = { true }
+        var keyAtPurge: String?? = .none
+        home.window.forgetStoredPage = { keyAtPurge = .some(self.defaults.string(forKey: "RemySavedHomeKey")) }
+        home.accountChanged()
+        #expect(keyAtPurge == .some(nil))
+        home.held = { false }
+        #expect(home.savedHomeKey() != before)
+    }
+
+    @Test func noLocalSignInGetsNoKeyAtLaunch() {
+        let home = home()
+        let before = home.savedHomeKey()
+        #expect(before != nil)
+        home.localSignIn = { nil }
+        #expect(home.savedHomeKey() == nil)
+        #expect(HomeWindow.savedHomeKeyScript(home.savedHomeKey()).source == "window.remyHomeKey = null;")
+    }
+
+    @Test func anotherLocalSignInNeverGetsTheOldKey() {
+        let home = home()
+        let a = home.savedHomeKey()
+        #expect(a != nil && home.savedHomeKey() == a)
+        home.localSignIn = { "install-token-b" }
+        let b = home.savedHomeKey()
+        #expect(b != nil && b != a)
+        home.localSignIn = { "install-token-a" }
+        #expect(home.savedHomeKey() != a)
+        #expect(defaults.dictionaryRepresentation().values.compactMap { $0 as? String }.allSatisfy { !$0.contains("install-token") })
+    }
+
+    @Test func theHarnessHomeNeverReadsThisMacsSignIn() {
+        let staged = HomeLink.staged(brain: BrainLink(tools: NodeTools(consent: LocalConsent())))
+        #expect(staged.localSignIn() == nil)
+        #expect(staged.held?() == true)
+        #expect(staged.savedHomeKey() == nil)
+    }
+
+    @Test func aHomeHeldBySignInShowsNothingSaved() {
+        let home = home()
+        home.held = { true }
+        #expect(home.savedHomeKey() == nil)
+        #expect(defaults.string(forKey: "RemySavedHomeKey") == nil)
+    }
+
+    @Test func aRevokedHomeForgetsItsSavedHome() {
+        let home = home()
+        let before = home.savedHomeKey()
+        var purged = 0
+        home.window.forgetStoredPage = { purged += 1 }
+        home.forgetSavedHome()
+        #expect(purged == 1)
+        #expect(defaults.string(forKey: "RemySavedHomeKey") == nil)
+        #expect(home.savedHomeKey() != before)
+    }
+
+    @Test func anotherAccountNeverSeesTheSavedHome() {
+        let home = home()
+        var purged = 0
+        home.window.forgetStoredPage = { purged += 1 }
+        home.savedHome(account: "acct_a")
+        let a = home.savedHomeKey()
+        home.savedHome(account: "acct_a")
+        #expect(purged == 0 && home.savedHomeKey() == a)
+        home.savedHome(account: "acct_b")
+        #expect(purged == 1)
+        #expect(home.savedHomeKey() != a)
+    }
+
+    @Test func thePageReadsTheSavedHomeKeyAsJSON() {
+        #expect(HomeWindow.savedHomeKeyScript("k\"1").source == "window.remyHomeKey = \"k\\\"1\";")
+        #expect(HomeWindow.savedHomeKeyScript(nil).source == "window.remyHomeKey = null;")
     }
 
     @Test func aCommandThatWorkedOnTheMacShowsOnce() {

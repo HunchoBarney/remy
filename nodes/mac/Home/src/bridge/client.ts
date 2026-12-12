@@ -1,6 +1,7 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
 import { toast } from "sonner"
+import { clearSnapshot, freshParts, homeKey, readSnapshot, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
 import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
@@ -76,6 +77,10 @@ export interface RemyState {
   replyEdits: Record<string, string>
   /** When each target's latest write was answered with ok. */
   sent: Record<string, number>
+  /** Parts shown from the saved Home that the brain hasn't sent again yet, with when it last sent each. */
+  stale: Partial<Record<SnapshotPart, number>>
+  /** The Mac has sent its own reminders or events again this open, so those count as fresh while the brain's half is still the saved one. */
+  macFresh: Partial<Record<"tasks" | "calendar", true>>
 }
 
 const initial: RemyState = {
@@ -127,6 +132,8 @@ const initial: RemyState = {
   composerDraft: "",
   replyEdits: {},
   sent: {},
+  stale: {},
+  macFresh: {},
 }
 
 let seq = 0
@@ -136,6 +143,8 @@ const list = <T,>(next: T[] | undefined, kept: T[]) => (Array.isArray(next) ? ne
 const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
 
 const CONNECT_MS = 5_000
+/** How often, at most, the Home on screen is saved for the next open. */
+const SAVE_MS = 500
 /** Requests that may change something in an app, where asking again after a timeout could do it twice. */
 const SENT_WRITES = new Set<string>(["feed.send", "feed.act", "confirm.answer", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"])
 /** How long an action waits for its answer before it says so. */
@@ -179,9 +188,114 @@ export class RemyClient {
   private calParts: Partial<Record<Part, { calendars: CalendarSource[]; events: CalEvent[] }>> = {}
   private taskParts: Partial<Record<Part, { lists: TaskList[]; tasks: Task[] }>> = {}
   private unsubscribe = () => {}
+  /** When the brain last sent each part, so the next open knows how old what it shows is. */
+  private freshAt: Partial<Record<SnapshotPart, number>> = {}
+  private saveTimer?: ReturnType<typeof setTimeout>
+  private saved: unknown[] = []
+  private onFreshFeed: (() => void)[] = []
+  /** The signed-in home's key the saved Home is read and written under; none means nothing is shown or saved. */
+  private key = homeKey()
 
   constructor(private bridge: Bridge) {
-    this.state = { ...initial, weather: cachedWeather() }
+    this.state = { ...initial, weather: cachedWeather(), ...this.restore() }
+  }
+
+  /** The last Home the brain confirmed, shown at once; every part stays stale until the brain sends it again. */
+  private restore(): Partial<RemyState> {
+    const snap = readSnapshot(Date.now(), new Date(clock()).setHours(0, 0, 0, 0), this.key)
+    if (!snap) return {}
+    const stale: RemyState["stale"] = {}
+    for (const part of ["feed", "suggestions", "tasks", "calendar", "apps", "devices"] as const) {
+      const at = snap[part]?.at
+      if (at !== undefined) stale[part] = this.freshAt[part] = at
+    }
+    const merged = <T, K extends keyof T>(halves: Partial<Record<Part, T>>, keys: K[]) =>
+      Object.fromEntries(keys.map((key) => [key, [halves.mac, halves.brain].flatMap((half) => (half?.[key] as unknown[]) ?? [])])) as { [P in K]: T[P] }
+    if (snap.tasks) this.taskParts = snap.tasks.parts
+    if (snap.calendar) this.calParts = snap.calendar.parts
+    return {
+      stale,
+      loaded: { ...initial.loaded, feed: Boolean(snap.feed), tasks: Boolean(snap.tasks), apps: Boolean(snap.apps) },
+      ...(snap.feed ? { feed: snap.feed.items, partial: snap.feed.partial } : {}),
+      ...(snap.suggestions ? { suggestions: snap.suggestions.items, suggestionsUsed: snap.suggestions.used } : {}),
+      ...(snap.tasks ? { tasks: merged(snap.tasks.parts, ["lists", "tasks"]) } : {}),
+      ...(snap.calendar ? { calendar: { from: snap.calendar.from, to: snap.calendar.to, ...merged(snap.calendar.parts, ["calendars", "events"]), loading: false } } : {}),
+      ...(snap.apps ? { apps: snap.apps.items } : {}),
+      ...(snap.devices ? { devices: snap.devices.items } : {}),
+    }
+  }
+
+  /** Keeps what the brain has confirmed for the next open, at most every SAVE_MS and only when a part changed. */
+  private save() {
+    const s = this.state
+    if (!this.key) return
+    const now = [s.feed, s.partial, s.suggestions, s.tasks, s.calendar, s.apps, s.devices]
+    if (now.every((value, i) => value === this.saved[i])) return
+    this.saved = now
+    const at = this.freshAt
+    const snap: Snapshot = { v: 2, key: this.key }
+    if (at.feed) snap.feed = { at: at.feed, items: s.feed, partial: s.partial }
+    if (at.suggestions) snap.suggestions = { at: at.suggestions, items: s.suggestions, used: s.suggestionsUsed }
+    if (at.tasks) snap.tasks = { at: at.tasks, parts: this.taskParts }
+    if (at.calendar && s.calendar) snap.calendar = { at: at.calendar, from: s.calendar.from, to: s.calendar.to, parts: this.calParts }
+    if (at.apps) snap.apps = { at: at.apps, items: s.apps }
+    if (at.devices && s.devices) snap.devices = { at: at.devices, items: s.devices }
+    writeSnapshot(snap)
+  }
+
+  private markFresh(message: Inbound) {
+    if ((message.type === "tasks" || message.type === "calendar") && message.part === "mac" && !this.state.macFresh[message.type]) {
+      const c = this.state.calendar
+      const whole = message.type === "tasks" ? Array.isArray(message.tasks) : Array.isArray(message.events) && c?.from === message.from && c.to === message.to
+      if (whole) this.set({ macFresh: { ...this.state.macFresh, [message.type]: true } })
+    }
+    const parts = freshParts(message, this.state.calendar)
+    if (!parts.length) return
+    const stale = { ...this.state.stale }
+    for (const part of parts) {
+      this.freshAt[part] = Date.now()
+      delete stale[part]
+    }
+    if (Object.keys(stale).length !== Object.keys(this.state.stale).length) this.set({ stale })
+    if (parts.includes("feed")) this.onFreshFeed.splice(0).forEach((run) => run())
+  }
+
+  /**
+   * A change to an item shown from the saved Home waits until the brain sends its part again, wherever it is pressed,
+   * so nothing acts on an item that has gone or changed. The Mac's own reminders and events count once the Mac sent them again.
+   */
+  private heldForStale(message: Write) {
+    const { stale, macFresh } = this.state
+    const mac = (part: "tasks" | "calendar", id: string) =>
+      Boolean(macFresh[part] && (part === "tasks" ? this.taskParts.mac?.tasks : this.calParts.mac?.events)?.some((item) => item.id === id))
+    const held = (() => {
+      switch (message.type) {
+        case "feed.act": case "feed.send": return stale.feed !== undefined
+        case "feed.draft": return Boolean(message.explicit) && stale.feed !== undefined
+        case "suggestion.act": return stale.suggestions !== undefined
+        case "tasks.update": return stale.tasks !== undefined && !mac("tasks", message.task.id)
+        case "tasks.complete": return stale.tasks !== undefined && !mac("tasks", message.task)
+        case "calendar.update": return stale.calendar !== undefined && !mac("calendar", message.event.id)
+        case "calendar.delete": return stale.calendar !== undefined && !mac("calendar", typeof message.event === "string" ? message.event : message.event.id)
+        case "event.rsvp": return stale.calendar !== undefined && !mac("calendar", message.event)
+        default: return false
+      }
+    })()
+    if (held) toast(this.state.connection === "offline" ? "This is from before Remy lost its connection. Try again once it's back." : "Remy is still refreshing this. Try again in a moment.", { id: "stale-held" })
+    return held
+  }
+
+  /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
+  private forgetSaved() {
+    this.key = null
+    clearSnapshot()
+    clearTimeout(this.saveTimer)
+    this.saveTimer = undefined
+    this.freshAt = {}
+    this.taskParts = {}
+    this.calParts = {}
+    this.onFreshFeed = []
+    this.set({ feed: [], partial: [], suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {}, loaded: { ...this.state.loaded, feed: false, tasks: false, apps: false } })
   }
 
   start() {
@@ -264,10 +378,21 @@ export class RemyClient {
   private set(patch: Partial<RemyState>) {
     this.state = { ...this.state, ...patch }
     this.listeners.forEach((listener) => listener())
+    this.saveTimer ??= setTimeout(() => {
+      this.saveTimer = undefined
+      this.save()
+    }, SAVE_MS)
   }
 
   write<T extends Inbound["type"]>(message: Write, target: string, reply: T, timeout = ANSWER_MS): Promise<Extract<Inbound, { type: T }> | undefined> {
     if (this.state.writing[target]) return Promise.resolve(undefined)
+    if (message.type === "feed.draft" && !message.explicit && this.state.stale.feed !== undefined) {
+      return new Promise((resolve) => this.onFreshFeed.push(() => {
+        const items = message.items.filter((item) => this.state.feed.some((f) => f.id === item))
+        resolve(items.length ? this.write({ ...message, items }, target, reply, timeout) : undefined)
+      }))
+    }
+    if (this.heldForStale(message)) return Promise.resolve(undefined)
     const id = "write-" + nextId()
     return new Promise((resolve) => {
       const finish = (response?: Inbound) => {
@@ -368,6 +493,7 @@ export class RemyClient {
 
   send(message: Write, target?: string) {
     const id = message.id ?? nextId()
+    if (this.heldForStale(message)) return id
     if (message.type === "open") target = "open"
     if (target) {
       this.pending.set(id, target)
@@ -594,6 +720,7 @@ export class RemyClient {
     const id = "id" in message ? message.id : undefined
     const target = id ? this.pending.get(id) : undefined
     this.apply(message)
+    this.markFresh(message)
     if (id && !this.pending.has(id)) this.release(target)
     if ("id" in message && message.id) this.writes.get(message.id)?.(message)
   }
@@ -639,6 +766,8 @@ export class RemyClient {
         }
         return
       }
+      case "snapshot.clear":
+        return this.forgetSaved()
       case "voice":
         return this.set({ voice: { state: message.state, level: message.level ?? 0, partial: message.partial ?? "" } })
       case "history": {

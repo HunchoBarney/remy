@@ -19,7 +19,7 @@ enum HomeHarness {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        let home = HomeLink(brain: BrainLink(tools: NodeTools()))
+        let home = HomeLink.staged()
         home.ask = { id, text, receipt in
             home.requested(id: id, text: text)
             if receipt { home.ok(id) }

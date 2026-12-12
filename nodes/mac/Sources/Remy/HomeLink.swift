@@ -1,5 +1,6 @@
 import AppKit
 import CoreFoundation
+import CryptoKit
 import EventKit
 
 /// What the Home window says and hears. Brain messages pass through
@@ -101,11 +102,68 @@ final class HomeLink {
     private var runOrder: [String] = []
     private var lastFrame = ContinuousClock.now - .seconds(2)
 
-    init(brain: BrainLink, forward: Forward? = nil) {
+    init(brain: BrainLink, forward: Forward? = nil, defaults: UserDefaults = .standard) {
         self.brain = brain
         self.forward = forward ?? brain.forward
+        self.defaults = defaults
         window.onMessage = { [weak self] message in self?.receive(message) }
+        window.savedHomeKey = { [weak self] in self?.savedHomeKey() }
     }
+
+    // MARK: the saved Home
+
+    private static let savedHomeKeyName = "RemySavedHomeKey"
+    private static let savedHomeAccountName = "RemySavedHomeAccount"
+    private static let savedHomeSignInName = "RemySavedHomeSignIn"
+    private let defaults: UserDefaults
+
+    /// This Mac's own sign-in, read from its Keychain when a page loads. Tests replace it.
+    var localSignIn: @MainActor () -> String? = { Services.storedInstallToken }
+
+    /// The key the page saves its Home under and must match to show it, bound to
+    /// the sign-in this Mac holds locally: none without one or while held by a
+    /// sign-in problem, and another sign-in never gets the old key back.
+    func savedHomeKey() -> String? {
+        guard held?() != true, let token = localSignIn() else { return nil }
+        let signIn = SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+        if defaults.string(forKey: Self.savedHomeSignInName) != signIn {
+            defaults.removeObject(forKey: Self.savedHomeKeyName)
+            defaults.removeObject(forKey: Self.savedHomeAccountName)
+            defaults.set(signIn, forKey: Self.savedHomeSignInName)
+        }
+        if let key = defaults.string(forKey: Self.savedHomeKeyName) { return key }
+        let key = UUID().uuidString
+        defaults.set(key, forKey: Self.savedHomeKeyName)
+        return key
+    }
+
+    /// Makes every saved Home unusable, durably and before anything else, then
+    /// clears the open page and purges the stored copy.
+    func forgetSavedHome() {
+        defaults.removeObject(forKey: Self.savedHomeKeyName)
+        defaults.removeObject(forKey: Self.savedHomeAccountName)
+        defaults.removeObject(forKey: Self.savedHomeSignInName)
+        window.forgetSavedHome()
+    }
+
+    /// The brain says which account this Mac is signed in to: a saved Home from
+    /// another account is forgotten before it could show.
+    func savedHome(account: String) {
+        if let saved = defaults.string(forKey: Self.savedHomeAccountName), saved != account { forgetSavedHome() }
+        defaults.set(account, forKey: Self.savedHomeAccountName)
+    }
+
+    #if DEBUG
+    /// The harnesses' Home, on stand-in data only: held, so it looks up no
+    /// account, and it never reads this Mac's sign-in or its saved Home.
+    static func staged(brain: BrainLink? = nil) -> HomeLink {
+        let home = HomeLink(brain: brain ?? BrainLink(tools: NodeTools()), defaults: UserDefaults(suiteName: "RemyHomeHarness")!)
+        home.held = { true }
+        home.localSignIn = { nil }
+        home.window.forgetStoredPage = {}
+        return home
+    }
+    #endif
 
     func isTyped(_ id: String) -> Bool { typed[id] != nil }
 
@@ -492,8 +550,9 @@ final class HomeLink {
         guard held?() != true else { return }
         let session = homeSession
         Task {
-            guard let account = await Account.details(), session == homeSession, held?() != true,
-                  let named = SettingsSnapshot.signedIn(account, fallback: NSFullUserName()), named != signedIn else { return }
+            guard let account = await Account.details(), session == homeSession, held?() != true else { return }
+            if let id = account["id"] as? String { savedHome(account: id) }
+            guard let named = SettingsSnapshot.signedIn(account, fallback: NSFullUserName()), named != signedIn else { return }
             signedIn = named
             settingsChanged()
         }
@@ -501,6 +560,7 @@ final class HomeLink {
 
     /// Signed out: nothing from the home it left (its chats, runs and their screenshots, its place) shows again.
     private func forgetHome() {
+        forgetSavedHome()
         homeSession += 1
         homeEpoch = UUID().uuidString
         UserDefaults.standard.removeObject(forKey: Self.undoKey)
