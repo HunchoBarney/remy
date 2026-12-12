@@ -46,7 +46,8 @@ export const siteConfig = {
     url: `https://updates.heyremy.net/windows/${windowsInstaller}`,
     filename: windowsInstaller,
     sha256: "0f50e7c62577bfe49ca0ba0fd09cf4404cf939e333890400a11dea071507f66b",
-    ready: true,
+    // An isolated docs review build offers no downloads.
+    ready: import.meta.env?.VITE_DOCS_PREVIEW !== "1",
   },
   /** The site's one call to action, in the header, the hero and the
    * download page. Invites go out from the waitlist. */
@@ -56,6 +57,7 @@ export const siteConfig = {
     { label: "Devices", href: "/devices" },
     { label: "Pricing", href: "/pricing" },
     { label: "FAQ", href: "/faq" },
+    { label: "Docs", href: "/docs" },
     { label: "Download", href: "/download" },
   ],
   footer: [
@@ -73,6 +75,7 @@ export const siteConfig = {
       title: "Help",
       links: [
         { label: "FAQ", href: "/faq" },
+        { label: "Docs", href: "/docs" },
         { label: "What's included", href: "/whats-included" },
         { label: "Support", href: "/support" },
       ],
