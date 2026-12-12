@@ -3959,6 +3959,45 @@ for (const source of ["voice", "tap"]) {
       await drain();
     }
   });
+  for (const target of ["Ada", "Bea"]) test(`KAR-537: withdrawing ${target} after ${source} Yes does not count skipped threads as failed sends`, async (t) => {
+    const tool = "GMAIL_REPLY_TO_THREAD";
+    const { ws, frame, say, hooks, models, sent, untilReply, holdDispatch, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION], tool);
+    const groups = [
+      { label: "Ada", ids: ["a1", "a2", "a3"], arguments: { recipient_email: "ada@example.test" } },
+      { label: "Bea", ids: ["b1"], arguments: { recipient_email: "bea@example.test" } },
+    ];
+    const model = hooks.model, fetch = globalThis.fetch;
+    const calls: string[] = [];
+    t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+      if (input.endsWith("/execute")) calls.push(JSON.parse(String(init.body)).arguments.thread_id);
+      return fetch(input, init);
+    });
+    hooks.model = async (input) => models() === 1 ? appsCall({
+      action: "bulk", tool, id_arg: "thread_id", groups, arguments: { message_body: "Hi" }, noun: "emails", verb: "sent", plan: "Send 4 emails to Ada and Bea?",
+    }) : model(input);
+    await say("ask", "Reply to the emails from Ada and Bea");
+    const id = ws.last("confirm")!.id;
+    const dispatch = holdDispatch();
+    try {
+      const yes = source === "tap" ? frame(ws, "confirm.answer", { id, yes: true, source }) : frame(ws, "request", spokenAnswer("approve", id));
+      await dispatch.preparing;
+      assert.equal(ws.last("confirm.cleared")?.outcome, "yes");
+      const keep = groups.find((group) => group.label !== target)!;
+      const replied = untilReply("stop");
+      await frame(ws, "request", spokenAnswer("stop", undefined, `Stop the email to ${target}, not the email to ${keep.label}`));
+      await replied;
+      dispatch.release();
+      await yes;
+      await drain();
+      assert.deepEqual(calls, keep.ids);
+      assert.deepEqual(sent, keep.ids.map(() => keep.arguments.recipient_email));
+      assert.equal(ws.last("turn")!.turn.text, `I stopped after ${keep.ids.length} of 4 emails.`);
+    } finally {
+      dispatch.release();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
   for (const target of ["Ada", "Bea"]) for (const early of [false, true]) {
     test(`KAR-537: ${source} Yes preserves the excluded reply when stopping ${target} ${early ? "before" : "during"} grouped dispatch`, async (t) => {
       const first = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();

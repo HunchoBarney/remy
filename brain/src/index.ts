@@ -62,7 +62,7 @@ import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
 import { type Addressable, type Control, control, declines, freeSlot, isHandoff, listed, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendRoles, type StopAction, stopAction, stopRecipient, stopTargets, type Tier } from "./runs.ts";
-import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
+import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
 import { archiveReply, archiveResult, clutterEstimate, recheck, WrittenTo, type InboxScope, isCleanup, KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
@@ -1798,7 +1798,7 @@ export class Home extends DurableObject<Env> {
           try {
             if (send.nextRecipient !== undefined && send.blockedRecipients) {
               for (let i = send.nextRecipient; i < send.nextRecipient + count; i++) {
-                if (send.blockedRecipients.has(i)) throw new Refusal("That recipient's approval was withdrawn.");
+                if (send.blockedRecipients.has(i)) throw new WithdrawnRecipient("That recipient's approval was withdrawn.");
               }
             }
             send.dispatched = true;
