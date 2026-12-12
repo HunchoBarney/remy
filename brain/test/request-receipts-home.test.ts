@@ -7247,3 +7247,86 @@ for (const phase of ["publication", "waiting", "tap", "voice", "crossing Yes"]) 
     });
   }
 }
+
+for (const continued of [false, true]) for (const [route, target, withdrawn] of [
+  ["group", "Bea", true], ["direct", "Bea", true], ["direct", "Ada", false],
+  ["click", "Bea", true], ["press_key", "Bea", true], ["delete", "Bea", false],
+  ["copies", "Bea", true], ["mail", "Ada", false], ["mail", "Bea", true],
+] as const) {
+  test(`KAR-537: Stop for ${target} crosses the ${continued ? "next" : "first"} Mac proposal (${route})`, async (t) => {
+    const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
+    const { ws, frame, say, access, hooks, models, untilReply, holdAdmission, drain, sent } = await mailFixture(t, undefined, capabilities);
+    const group = route === "group", messages = group || route === "direct", mail = route === "copies" || route === "mail";
+    const tool = messages ? "messages" : mail ? "mail" : route === "delete" ? "click" : route;
+    if (!messages && !mail) await frame(ws, "hello", { device: "mac", runs: true, capabilities,
+      tools: [{ name: tool, input_schema: { type: "object" }, description: tool }] });
+    const args = messages ? { action: "send", group, chat: group ? "Team" : "Bea", text: "Hi", final: false }
+      : mail ? { action: "send", draft_id: 42, final: false }
+      : tool === "click" ? { pid: 1, window_id: 9, element_token: "s00000001:1" } : { key: "Return", pid: 1, window_id: 9 };
+    const consent = group ? "Send “Hi” to the group Team in Messages?" : messages ? "Send “Hi” to Bea, one-on-one, in Messages?"
+      : route === "delete" ? "“Delete” would delete “Lunch”. Do you want me to delete it? Say “yes”, or “not yet”."
+      : route === "copies" ? "Send the email to Ada <ada@example.test>, copying bea@example.test, saying “Hi”?"
+      : mail ? "Send the email to Bea <bea@example.test>, saying “Hi”?" : "Pressing “Send” sends this to other people. Send it?";
+    const model = hooks.model, proposal = continued ? 3 : 1;
+    hooks.model = async (request) => {
+      if (models() < proposal || models() > proposal + 1) return model(request);
+      const first = models() === proposal;
+      return modelReply([{ type: "function_call", id: `step${models()}`, call_id: `step${models()}`, status: "completed",
+        name: first ? tool : "reminders", arguments: JSON.stringify(first ? args : { action: "add", title: "milk", final: true }) }], models());
+    };
+    const asked = Promise.withResolvers<string>(), busy = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+    const send = ws.send.bind(ws), calls: string[] = [];
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      if (!call.args.approval && call.tool !== "add_reminder") return asked.resolve(call.id);
+      calls.push(call.tool);
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ok: true, text: "Done.", effect: "confirmed" }));
+    });
+    const names = route === "direct" || route === "mail" ? "Bea" : "Ada and Bea";
+    const noun = messages ? "text" : "email";
+    const next = route === "delete" ? "click Delete on Lunch" : `${noun} ${names} saying Hi`;
+    const request = `${continued ? "Email Ada and then " : ""}${next} and then remind me to get milk`;
+    if (continued) await say("ask", request);
+    const earlier = ws.last("confirm")?.id;
+    await frame(ws, "request", spokenAnswer("step", earlier, continued ? "Yes" : request));
+    const call = await asked.promise;
+    const admission = holdAdmission();
+    try {
+      const reply = untilReply("stop");
+      const text = route === "delete" ? "Don't send it" : `Stop the ${noun} to ${target}, not the ${noun} to ${target === "Bea" ? "Ada" : "Bea"}`;
+      const stop = frame(ws, "request", spokenAnswer("stop", undefined, text));
+      await admission.checking;
+      await frame(ws, "result", { id: call, ok: false, consent, consent_token: "next", consent_tier: route === "delete" ? "tap" : "spoken" });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const shown = access().pendingConfirm?.id;
+      hooks.get = async (key) => {
+        if (key === "learning" && access().pendingConfirm?.busy) {
+          busy.resolve();
+          await finish.promise;
+        }
+      };
+      const yes = shown && shown !== earlier && frame(ws, "confirm.answer", { id: shown, source: "tap", yes: true, request: "early" });
+      if (yes) await busy.promise;
+      admission.release();
+      await Promise.all([stop, reply]);
+      assert.deepEqual(calls, []);
+      finish.resolve();
+      await yes;
+      await drain();
+      const card = ws.last("confirm")?.id;
+      if (card) for (const request of ["late", "duplicate"]) {
+        await frame(ws, "confirm.answer", { id: card, source: "tap", yes: true, request });
+        await drain();
+      }
+      assert.deepEqual(sent, continued ? ["Ada@example.test"] : []);
+      assert.deepEqual(calls, withdrawn ? [] : [messages ? "messages_send" : mail ? "mail_send" : tool, "add_reminder"]);
+    } finally {
+      admission.release();
+      finish.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}

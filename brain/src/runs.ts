@@ -519,6 +519,14 @@ function matches({ terms, recipient, literal }: Reference, task: StopName): bool
   return match && (!at || at === task.addressed?.length);
 }
 
+export function namesCurrentChat(text: string, action: StopAction) {
+  const stop = STOP.exec(text.trim().replace(REQUEST_PREFIX, ""));
+  if (!stop) return false;
+  const [target] = (stop[1] ?? stop[2] ?? "").split(STOP_EXCLUSION);
+  const chat = { ...action, addressed: action.recipients[0] };
+  return references(target, [], [chat], true).requested.some((name) => name.recipient.length && matches(name, chat));
+}
+
 function moreSpecific(target: Reference, exclusion: Reference): boolean {
   const role = (word: string) => word === "text" ? "message" : word;
   return target.recipient.length > exclusion.recipient.length

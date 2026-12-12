@@ -61,7 +61,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Addressable, type Control, control, declines, editIdentity, followingSend, freeSlot, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
+import { type Addressable, type Control, control, declines, editIdentity, followingSend, freeSlot, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, runLabel, runLimit, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, bulkCalls, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -180,7 +180,7 @@ type ClarificationPrompt = ClarificationSelection & {
 type RequestContext = {
   clarificationScope: ClarificationScope | null; prompt?: ClarificationPrompt; confirmation?: string;
   voiceConfirmation?: string | null;
-  withdrawal?: { send?: SendApproval; remotes?: RemoteHold[]; jobs: Run[]; targets: SendApproval[]; recipients?: Map<StopAction, Set<number>>; wholeSend?: boolean; release?(): void };
+  withdrawal?: { send?: SendApproval; remotes?: RemoteHold[]; jobs: Run[]; targets: SendApproval[]; recipients?: Map<StopAction, Set<number>>; wholeSend?: boolean; proposals?: Map<Run | SendApproval, Promise<StopAction | undefined>>; release?(): void };
   admission?: { live(): boolean; finish(): void }; started?: boolean;
 };
 function sameClarificationScope(a: ClarificationScope | null, b: ClarificationScope | null): boolean {
@@ -293,7 +293,8 @@ interface ReceiptWork { abort: AbortController; conn?: string; node?: string; cl
 interface RunBudget { handoff: boolean; steps: number }
 const SEND_HINTS = ["message", "send"];
 const sendWork = (tool: string) => tool === "messages_send" || tool === "mail_send" || remoteSendEffect(tool);
-interface Run extends Addressable { slot: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approval?: SendApproval; afterSend?: string; checks?: Set<Promise<void>>; interrupted?: InterruptedDraft; proposed?: AppAction }
+interface MacProposal { identity: StopAction; resolved?: Promise<StopAction | undefined> }
+interface Run extends Addressable { slot: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approval?: SendApproval; afterSend?: string; checks?: Set<Promise<void>>; interrupted?: InterruptedDraft; proposed?: AppAction; proposing?: MacProposal }
 
 interface SendApproval extends StopAction {
   id: string; node: string; action: AppAction; receipt?: string;
@@ -325,6 +326,36 @@ function mailEnvelope(prompt?: string) {
 const sendPress = (tool: string, args: Record<string, unknown>, tier?: NodeResult["consent_tier"], prompt?: unknown) =>
   (screenWrite(tool, args) || tool === "phone_tap" || (tool === "phone_type" && args.submit === true))
   && !(tier === "tap" && typeof prompt === "string" && / would delete “.+”(?:, the item open in that window)?\. Do you want me to delete it\? Say “yes”, or “not yet”\.$/su.test(prompt));
+
+function mailAddress(prompt: string) {
+  const to = /^Send the email to ([^,]+),/.exec(prompt)?.[1]?.trim();
+  const named = /^(.+?)\s*<([^<>]+)>$/.exec(to ?? "");
+  return { display: named?.[1] ?? (to?.includes("@") ? undefined : to), mailbox: named?.[2] ?? (to?.includes("@") ? to : undefined) };
+}
+
+function messageAddress(prompt: string, args: Record<string, unknown>) {
+  const parts = /^Send “([\s\S]*)” to (.+?)(?:, one-on-one)?,? in Messages\?$/.exec(prompt);
+  const fresh = /^Start a new chat with (.+?) and send “([\s\S]*)”\?$/.exec(prompt);
+  const who = parts?.[2] ?? fresh?.[1] ?? (typeof args.chat === "string" && args.chat.trim() ? args.chat : undefined);
+  const title = /^(?:the chat “(.+)”|the group (.+))$/.exec(parts?.[2] ?? "");
+  return { who, chat: title?.[1] ?? title?.[2] ?? who, text: parts?.[1] ?? fresh?.[2] ?? args.text };
+}
+
+function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, prompt = "") {
+  const previous = job.approval?.completed ? job.approval : undefined;
+  const task = steeringTask(job);
+  const request = previous ? undefined : task.request;
+  const envelope = tool === "mail_send" ? mailEnvelope(prompt) : undefined;
+  if (previous && tool !== "mail_send" && (tool !== "messages_send" || args.group === true)) {
+    const next = nextSendAction(previous, undefined, tool, tool === "messages_send" ? "" : prompt);
+    if (tool !== "messages_send" || next.opaqueGroup) return next;
+  }
+  const recipient = tool === "messages_send" ? messageAddress(prompt, args) : envelope ? { recipient_email: envelope.mailbox } : args;
+  return stopAction({ tool, sending: true, request, group: !previous ? intendedGroup(task) : undefined,
+    contact: tool === "messages_send" && args.group !== true ? args.chat : job.turn.consentRecipient,
+    recipient: stopRecipient(request ?? "", recipient, job.turn.openApps, previous ? undefined : job.editOf),
+    ...(tool === "mail_send" ? envelope ?? mailAddress(prompt) : {}) });
+}
 
 async function finishApproval(approval: SendApproval, turn: Turn) {
   approval.completed = true;
@@ -3996,13 +4027,20 @@ export class Home extends DurableObject<Env> {
     const localFocus = local?.sending || !active.length ? local : !local && active.length === 1 ? active[0] : undefined;
     const focus = pinned ? bound ? remoteFocus : local
       : !choices.length ? localFocus : remoteFocus?.sending || !actions.some((action) => action.sending) ? remoteFocus : undefined;
+    const proposals = new Map<Run | SendApproval, Promise<StopAction | undefined>>();
+    const answeringSend = waiting?.sending && declines(text, [], true);
     const current = (action: SendApproval) => !pinned && action.preparing ? action.preparing : action;
     const options: StopAction[] = actions.map(current);
     if (other) options.push(other);
     options.push(...choices.map(({ action }) => action));
     const prepared = new Map<Run, StopAction>();
-    const answeringSend = waiting?.sending && declines(text, [], true);
     for (const job of others) {
+      if (!pinned && !answeringSend && job.node === node && job.proposing
+          && (!job.chat || (!waiting && others.length === 1) || namesCurrentChat(text, job.proposing.identity))) {
+        prepared.set(job, job.proposing.identity);
+        options.push(job.proposing.identity);
+        continue;
+      }
       const { consent, consentAction, consentTier } = job.turn;
       const action = consent ? consentAction : answeringSend ? undefined : job.proposed;
       if (job.node !== node || !action || (!this.messageSend(action, consentTier, consent) && !unsubscribeMail(action).length)) continue;
@@ -4041,7 +4079,11 @@ export class Home extends DurableObject<Env> {
     for (const hold of remotes) jobs.push(hold.job);
     const recipients = "recipients" in selected ? selected.recipients : undefined;
     const wholeSend = !selected.stopped.size && selected.declines.size === 1 && [...selected.declines].some((step) => step.opaqueGroup && recipients?.has(step));
-    return { send, remotes, jobs, targets, recipients, wholeSend,
+    if (!all && !pinned) for (const job of running) {
+      const proposal = job.proposing;
+      if (proposal?.resolved && selected.declines.has(proposal.identity)) proposals.set(job.approval ?? job, proposal.resolved);
+    }
+    return { send, remotes, jobs, targets, recipients, wholeSend, proposals,
       release: targets.length || jobs.length ? pauseDispatch([...remotes, ...targets, ...jobs]) : undefined };
   }
 
@@ -5168,6 +5210,18 @@ export class Home extends DurableObject<Env> {
       let released: SendApproval | undefined;
       let closing: Set<Promise<void>> | undefined;
       let relayStarted = false;
+      let proposal: MacProposal | undefined;
+      let resolveProposal: ((identity?: StopAction) => void) | undefined;
+      if (going?.request && !requester && (attachment.kind ?? "mac") === "mac" && !args.approved && !args.approval
+          && (!going.approval || going.approval.completed) && (tool === "messages_send" || tool === "mail_send" || sendPress(tool, args))) {
+        const identity = macSendIdentity(going, tool, args);
+        const known = tool === "messages_send" && (identity.opaqueGroup || (args.group !== true && args.chat));
+        proposal = going.proposing = known ? { identity } : {
+          identity: { ...identity, recipients: [[]], unknownRecipient: true, opaqueGroup: false, nextRecipient: undefined },
+          resolved: new Promise<StopAction | undefined>((resolve) => { resolveProposal = resolve; }),
+        };
+        if (going.approval) going.approval.preparing = proposal.identity;
+      }
       const clear = (outcome: RemoteOutcome) => {
         const held = confirm && this.remoteHolds.get(confirm);
         if (!held) return;
@@ -5176,6 +5230,17 @@ export class Home extends DurableObject<Env> {
         try { origin && origin.send(JSON.stringify({ type: "confirm.cleared", id: confirm, outcome })); } catch {}
       };
       const settle = (result: NodeResult) => {
+        if (going && proposal) {
+          const sending = tool === "messages_send" || tool === "mail_send" || sendPress(tool, args, result.consent_tier, result.consent);
+          const actual = sending && (result.consent || result.busy) ? macSendIdentity(going, tool, args, result.consent) : undefined;
+          resolveProposal?.(actual);
+          if (going.proposing === proposal) {
+            going.proposing = result.consent && actual ? { identity: actual } : undefined;
+            if (going.approval?.preparing === proposal.identity) {
+              going.approval.preparing = actual ?? (result.consent ? stopAction({ tool, sending: false }) : undefined);
+            }
+          }
+        }
         clear("expired");
         clearTimeout(timer);
         abort?.removeEventListener("abort", stopped);
@@ -5574,16 +5639,25 @@ export class Home extends DurableObject<Env> {
     const withdrawal = ingress?.withdrawal;
     if (withdrawal) {
       const { send, remotes = [], jobs, targets } = withdrawal;
+      const excluded = new Set<Run | SendApproval>();
+      for (const [target, proposal] of withdrawal.proposals ?? []) {
+        const actual = await proposal;
+        const decision = actual && stopTargets(text, [], [actual], actual, { bound: false });
+        if (actual && decision?.declines.has(actual)) {
+          if (actual.opaqueGroup && "recipients" in decision && decision.recipients?.has(actual)) withdrawal.wholeSend = true;
+        } else excluded.add(target);
+      }
+      if (ingress?.admission?.live() === false || work?.abort.signal.aborted) return stoppedBeforeRun();
       const node = attached(ws).node;
       if (!node || this.wiped || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws) || (send && node !== send.node)) return;
       const held = remotes.filter((remote) => this.remoteCurrent(remote, ws));
       const running = this.steeringRuns();
       const live = this.activeSends(node, ws, running);
       const waiting = (target: SendApproval) => target === this.pendingConfirm?.send && target.action === this.pendingAction && this.waiting(ws);
-      const selected = targets.filter((target) => live.includes(target) || waiting(target));
-      const stopped = new Set(jobs.filter((job) => running.includes(job)
+      const selected = targets.filter((target) => !excluded.has(target) && (live.includes(target) || waiting(target)));
+      const stopped = new Set(jobs.filter((job) => !excluded.has(job) && running.includes(job)
         && !remotes.some((remote) => remote.job === job && !held.includes(remote))));
-      if (!stopped.size && !held.length && !selected.length && (targets.length || remotes.length || (send && !live.includes(send) && !waiting(send)))) return void await confirmationChanged();
+      if (!stopped.size && !held.length && !selected.length && !excluded.size && (targets.length || remotes.length || (send && !live.includes(send) && !waiting(send)))) return void await confirmationChanged();
       let dispatched = false, declined = false;
       for (const target of selected) {
         const recipients = withdrawal.recipients?.get(target);
@@ -6467,21 +6541,14 @@ export class Home extends DurableObject<Env> {
         reminder = `${what}. Tap Approve on the Mac to ${verb ? `${verb} it` : "continue"}.`;
       }
       if (name === "messages_send") {
-        const parts = /^Send “([\s\S]*)” to (.+?)(?:, one-on-one)?,? in Messages\?$/.exec(reply);
-        const fresh = /^Start a new chat with (.+?) and send “([\s\S]*)”\?$/.exec(reply);
-        const who = parts?.[2] ?? fresh?.[1] ?? (typeof args.chat === "string" && args.chat.trim() ? args.chat : undefined);
-        const body = parts?.[1] ?? fresh?.[2] ?? args.text;
-        const title = /^(?:the chat “(.+)”|the group (.+))$/.exec(parts?.[2] ?? "");
-        confirm.recipient = stopRecipient(confirm.continued ? "" : request, { chat: title?.[1] ?? title?.[2] ?? who, text: body }, apps);
+        const { who, chat, text: body } = messageAddress(reply, args);
+        confirm.recipient = stopRecipient(confirm.continued ? "" : request, { chat, text: body }, apps);
         confirm.following = followingSend(confirm.continued ? approval?.following ?? [] : { request, turn }, { text: body });
         if (typeof body === "string") reminder = `Text to ${who ?? "the open chat"}: “${body}”. Tap Approve on the Mac to send it.`;
       }
       if (name === "mail_send") {
         confirm.requestedTo = turn.consentRecipient ?? (turn.releasedMac ? undefined : replay?.requestedTo);
-        const to = /^Send the email to ([^,]+),/.exec(reply)?.[1]?.trim();
-        const named = /^(.+?)\s*<([^<>]+)>$/.exec(to ?? "");
-        confirm.display = named?.[1] ?? (to?.includes("@") ? undefined : to);
-        confirm.mailbox = named?.[2] ?? (to?.includes("@") ? to : undefined);
+        Object.assign(confirm, mailAddress(reply));
         const body = /, saying “([\s\S]*?)…?”\?$/.exec(reply)?.[1];
         confirm.following = followingSend(confirm.continued ? approval?.following ?? [] : { request, turn }, { body });
         if (!confirm.continued && (!confirm.requestedTo || confirm.requestedTo.includes("@"))) confirm.recipient = requestedRecipient({ body }, request);
