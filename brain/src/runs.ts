@@ -243,6 +243,11 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean): Con
   const label = words(targets).join(" ");
   const exact = runs.filter((run) => words(run.label).join(" ") === label);
   if (!exclusions.length) {
+    if (exact.length && (label === "message" || label === "send")) {
+      if (answering) return;
+      const live = runs.filter((run) => sendRoles(run).includes(label));
+      return live.length === 1 ? { kind: "stop", runs: [live[0].id] } : { kind: "clarify" };
+    }
     const named = exact.length === 1 ? [exact[0].id] : addressed(phrase, runs);
     return named.length ? { kind: "stop", runs: named } : undefined;
   }

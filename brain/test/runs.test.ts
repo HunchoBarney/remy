@@ -204,6 +204,17 @@ test("while Remy waits on a yes or no, a bare stop or a correction answers it in
   assert.deepEqual(control("stop everything", runs, true), { kind: "stop", runs: ["inbox", "table", "desk"] });
 });
 
+test("a generic message badge cannot select a replacement or break a tie between live messages", () => {
+  const calendar = { id: "calendar", request: "No, read my calendar instead", label: "Message", started: 1, sendHints: [] };
+  const send = { id: "send", request: "Message Bea", label: "Message Bea", started: 2, sendHints: ["message", "send"] };
+  const draft = { id: "draft", request: "Draft a message", label: "Message", started: 3, sendHints: ["message"] };
+  assert.deepEqual(control("Cancel the message", [calendar]), { kind: "clarify" });
+  assert.deepEqual(control("Cancel the message", [calendar, send]), { kind: "stop", runs: ["send"] });
+  assert.deepEqual(control("Cancel the message", [draft]), { kind: "stop", runs: ["draft"] });
+  assert.deepEqual(control("Cancel the message", [send, draft]), { kind: "clarify" });
+  assert.equal(control("Cancel the message", [calendar, send], true), undefined);
+});
+
 test("no, don't stop is not a correction and leaves an actual decline to its question", () => {
   for (const text of ["no, don’t stop the table", "no don't stop the table", "no dont stop the table", "no do not stop the table"]) {
     assert.deepEqual(control(text, runs), { kind: "keep" });
