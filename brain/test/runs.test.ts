@@ -240,6 +240,22 @@ test("a qualified message Stop cannot decline an unresolved or explicitly exclud
   }
 });
 
+test("a message Stop isn't a definite card refusal if another task could own it", () => {
+  const search = { id: "search", request: "Search my messages for a tracking number", label: "Messages", started: 1 };
+  for (const [request, label] of [
+    ["No, make it 9 instead", "Message Bea"],
+    ["Actually, make it tomorrow", "Slack message"],
+    ["Draft a Slack message to Bea", "Slack message"],
+    ["Send Bea a message", "Bea"],
+  ]) {
+    const draft = { id: "draft", request, label, started: 2 };
+    for (const text of ["Cancel the message", "Cancel the message, not the search"]) {
+      assert.equal(declines(text, [search, draft], true), false);
+      assert.equal(declines(text, [search], true), true);
+    }
+  }
+});
+
 test("a correction replaces the newest run", () => {
   assert.deepEqual(control("no, not that one, the walnut one", runs), { kind: "redirect", run: "inbox" });
   assert.deepEqual(control("actually make it 9 instead", runs), { kind: "redirect", run: "inbox" });

@@ -161,7 +161,7 @@ function stopName(part: string) {
 
 function taskName(run: Addressable) {
   const raw = words(withoutDevice(run.request));
-  const request = raw.filter(meaningful);
+  const request = raw.filter((word) => !FILLER.has(word));
   const first = nameStem(request[0] ?? "");
   const subject = request.slice(0, COMPOSING.has(first) || (MESSAGING.has(first) && !CHANNEL.has(first)) ? 2 : 1).map(nameStem);
   const channel = subject.findIndex((word) => CHANNEL.has(word));
@@ -169,6 +169,19 @@ function taskName(run: Addressable) {
   const start = raw.indexOf(request[address]) + 1;
   const recipient = address >= 0 ? raw.slice(start + (raw[start] === "to" || raw[start] === "from" ? 1 : 0)) : undefined;
   return { run, subject, recipient, words: new Set(words(`${run.request} ${run.label}`).map(nameStem)) };
+}
+
+function couldNameTask(run: Addressable, role: string) {
+  const { subject } = taskName(run);
+  if (subject.includes(role)) return true;
+  if (REDIRECT.test(run.request) && words(run.label).some((word) => nameStem(word) === role)) return true;
+  if (!COMPOSING.has(subject[0])) return false;
+  const raw = words(withoutDevice(run.request));
+  const first = raw.findIndex((word) => !FILLER.has(word));
+  for (let i = first + 1; i < raw.length && !BREAK.has(raw[i]); i++) {
+    if (nameStem(raw[i]) === role) return true;
+  }
+  return false;
 }
 
 function namedStop(phrase: string, runs: Addressable[], answering: boolean): Control | undefined {
@@ -236,11 +249,11 @@ export function declines(text: string, running: Addressable[], sending: boolean)
   const qualified = exclusions.length && !(exclusions.length === 1 && /\bnot (?:now|yet)$/.test(said));
   if (THIS.test(target.trim())) return !qualified;
   if (!sending || !(subject === "send" || subject === "message")) return false;
-  if (running.some((run) => taskName(run).subject.includes(subject))) return false;
+  if (running.some((run) => couldNameTask(run, subject))) return false;
   if (qualified) {
     const roles = exclusions.flatMap(words).filter((word) => !ADDRESS_FILLER.has(word));
     if (roles.length !== 1 || !VERBS.has(roles[0]) || CHANNEL.has(roles[0]) || MESSAGING.has(roles[0]) || COMPOSING.has(roles[0])) return false;
-    if (running.filter((run) => words(withoutDevice(run.request)).filter(meaningful).slice(0, 2).includes(roles[0])).length !== 1) return false;
+    if (running.filter((run) => words(withoutDevice(run.request)).filter((word) => !FILLER.has(word)).slice(0, 2).includes(roles[0])).length !== 1) return false;
   }
   return control(text, running, true) === undefined;
 }

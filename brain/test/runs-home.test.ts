@@ -1716,6 +1716,11 @@ test("a spoken no followed by don't stop keeps both runs instead of replacing th
 });
 
 for (const text of ["Cancel the messages, not the email", "Cancel the messages not the email"]) {
+  test(`voice Stop keeps the action in a spreadsheet update: ${text}`, async () => {
+    const tasks = { count: "Please update the message count in my spreadsheet", email: "Draft an email to Ada" };
+    await checkVoiceStop({ ...tasks, dana: "Draft messages to Dana" }, text, "dana");
+    assert.match(await checkVoiceStop(tasks, text), /task name/);
+  });
   test(`voice Stop ignores an exact search label when choosing drafts: ${text}`, async () => {
     const tasks = { search: "Search my messages for the tracking number", draft: "Draft messages to Dana" };
     await checkVoiceStop({ ...tasks, email: "On my Mac draft an email to Ada" }, text, "draft");
@@ -1864,6 +1869,35 @@ test("voice Stop does not assume a different description means the only draft is
 });
 
 for (const voiceConfirmations of [false, true]) {
+  for (const corrected of [true, false]) test(`a competing ${corrected ? "corrected" : "app-qualified"} message protects an unrelated send at capacity (bound: ${voiceConfirmations})`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const { ctx, ws, home, say, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations });
+    ctx.getWebSockets = () => [ws];
+    try {
+      await say("search", "Search my messages for the tracking number");
+      t.mock.timers.tick(1000);
+      await say("original", corrected ? "Draft a message to Bea saying I’ll arrive at eight" : "Draft a Slack message to Bea");
+      if (corrected) {
+        await say("correction", "No, make it 9 instead");
+        assert.equal(runs().get("correction")?.label, "Message Bea");
+        assert.equal(runs().has("original"), false);
+      }
+      for (let i = 2; i < 8; i++) await say(`job-${i}`, `research topic ${i}`);
+      assert.equal(runs().size, 8);
+      const pendingConfirm = { id: "ada", at: Date.now(), sent: { kind: "send" } };
+      Object.assign(home, { pending: "Email Ada?", pendingNode: "n1", pendingConfirm,
+        pendingAction: { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "Ada@example.test" } } });
+      const fields = { final: true, ...(voiceConfirmations ? { voice_confirmation: pendingConfirm.id } : {}) };
+      await say("cancel", voiceConfirmations ? "Cancel the message" : "Cancel the message, not the search", "voice", fields);
+      assert.equal((home as unknown as { pendingConfirm: unknown }).pendingConfirm, pendingConfirm);
+      assert.equal(sent.some((entry) => entry.type === "confirm.cleared" || entry.type === "call"), false);
+      assert.equal(runs().get("search")?.turn.abort.signal.aborted, false);
+      assert.doesNotMatch(replies(sent).find((reply) => reply.id === "cancel")?.text, /won't do that/);
+    } finally {
+      await done();
+    }
+  });
+
   for (const [tool, kind, text, decline] of [
     ["CONVEYOR_POST_FOLDER", "send", "Cancel the message", false],
     ["CONVEYOR_POST_FOLDER", "send", "Don't send it", false],
