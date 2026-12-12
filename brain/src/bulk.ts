@@ -186,17 +186,21 @@ const idsOf = (value: unknown): Id[] => (Array.isArray(value)
   ? value.filter((id): id is Id => (typeof id === "string" && id.length > 0) || (typeof id === "number" && Number.isFinite(id))) : []);
 
 const bulkParts = (bulk: BulkStep & Pick<Bulk, "groups">) => bulk.groups?.length
-  ? bulk.groups.map((group) => ({ args: { ...bulk.args, ...group.args }, ids: idsOf(group.ids) }))
-  : [{ args: bulk.args, ids: idsOf(bulk.ids) }];
+  ? bulk.groups.map((group) => ({ args: { ...bulk.args, ...group.args }, ids: idsOf(group.ids), label: group.label }))
+  : [{ args: bulk.args, ids: idsOf(bulk.ids), label: undefined }];
 const batchSize = (step: BulkStep) => Math.max(1, Math.floor(step.batch ?? 1));
 const batchArgs = (idsArg: string, args: Record<string, unknown> | undefined, size: number, batch: Id[]) =>
   ({ ...args, [idsArg]: size === 1 ? batch[0] : batch });
 
-export function* bulkArguments(bulk: BulkStep & Pick<Bulk, "groups">): IterableIterator<Record<string, unknown>> {
+export function* bulkCalls(bulk: BulkStep & Pick<Bulk, "groups">) {
   const size = batchSize(bulk);
-  for (const { args, ids } of bulkParts(bulk)) {
-    for (let at = 0; at < ids.length; at += size) yield batchArgs(bulk.idsArg, args, size, ids.slice(at, at + size));
+  for (const { args, ids, label } of bulkParts(bulk)) {
+    for (let at = 0; at < ids.length; at += size) yield { args: batchArgs(bulk.idsArg, args, size, ids.slice(at, at + size)), label };
   }
+}
+
+export function* bulkArguments(bulk: BulkStep & Pick<Bulk, "groups">): IterableIterator<Record<string, unknown>> {
+  for (const { args } of bulkCalls(bulk)) yield args;
 }
 
 /** One-at-a-time changes stop after this many failures in a row, so a broken app isn't asked hundreds of times. */

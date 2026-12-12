@@ -153,7 +153,7 @@ const termsOf = (raw: string[]) => raw.filter(meaningful).map(nameStem);
 const stopTerms = (part: string) => termsOf(words(part));
 
 interface StopName { words: ReadonlySet<string>; subjects: ReadonlySet<string>; recipients: string[][]; addressed?: string[] }
-export interface StopAction extends StopName { label: string[]; sending: boolean; completed?: boolean; nextRecipient?: number; unknownRecipient?: boolean }
+export interface StopAction extends StopName { label: string[]; sending: boolean; completed?: boolean; nextRecipient?: number; aliases?: string[][]; unknownRecipient?: boolean }
 interface Reference { literal?: ReturnType<typeof stopName>; terms: string[]; recipient: string[] }
 
 function stopName(part: string) {
@@ -444,7 +444,7 @@ export function declines(text: string, running: Addressable[], sending: boolean)
 
 interface PendingTask {
   request?: string; label?: string; tool?: string; sending?: boolean;
-  recipient?: string[]; contact?: unknown; display?: string; mailbox?: unknown;
+  recipient?: string[]; contact?: unknown; display?: string; mailbox?: unknown; labels?: (string | undefined)[];
 }
 
 export function stopAction(pending: PendingTask): StopAction {
@@ -459,7 +459,8 @@ export function stopAction(pending: PendingTask): StopAction {
   if (pending.tool === "messages_send") identity.add("text");
   if (pending.sending && Array.isArray(pending.mailbox) && pending.mailbox.length) {
     const recipients = pending.mailbox.map((mailbox) => typeof mailbox === "string" ? words(mailbox) : []);
-    return { words: identity, subjects: identity, recipients, label, sending: true, nextRecipient: 0 };
+    return { words: identity, subjects: identity, recipients, label, sending: true, nextRecipient: 0,
+      aliases: pending.labels?.map((name) => words(name ?? "")) };
   }
   const recipients = [pending.contact, pending.display, pending.mailbox].flatMap((value) =>
     typeof value === "string" && value.trim() ? [words(value)] : []);
@@ -469,17 +470,18 @@ export function stopAction(pending: PendingTask): StopAction {
     unknownRecipient: pending.sending && !recipients.some((name) => name.length) };
 }
 
-export function nextSendAction(previous: StopAction, request: string | undefined, tool: string, prompt: string, prior = previous.recipients[0]): StopAction {
-  if (stopRecipient(prompt).length) return stopAction({ request: prompt, tool, sending: true });
+export function nextSendAction(previous: StopAction, request: string | undefined, tool: string, prompt: string, prior = previous.recipients[0], mailbox?: unknown): StopAction {
+  if (stopRecipient(prompt).length) return stopAction({ request: prompt, tool, sending: true, mailbox });
   const end = prior.findIndex((word) => BREAK.has(word));
   if (end > 0) {
     const next = prior.slice(end + 1);
     const address = messageAddress(next);
     if (address && address.start < address.end) {
-      return stopAction({ request: address.role, recipient: next.slice(address.start, address.end), tool, sending: true });
+      return stopAction({ request: address.role, recipient: next.slice(address.start, address.end), tool, sending: true, mailbox });
     }
   }
-  const action = stopAction({ request, tool, sending: true });
+  const action = stopAction({ request, tool, sending: true, mailbox });
+  if (mailbox && !action.unknownRecipient) return action;
   if (!request && ![...action.subjects].some((word) => CHANNEL.has(word))) {
     action.words = action.subjects = new Set([...action.subjects, ...[...previous.subjects].filter((word) => CHANNEL.has(word))]);
   }
@@ -491,7 +493,11 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
   const cards = actions.flatMap<{ action: StopAction; card: StopAction; index?: number }>((action) => {
     if (action.nextRecipient === undefined) return [{ action, card: action }];
     const start = Math.min(action.nextRecipient, action.recipients.length - 1);
-    return action.recipients.slice(start).map((recipient, i) => ({ action, card: { ...action, recipients: [recipient] }, index: start + i }));
+    return action.recipients.slice(start).map((recipient, i) => {
+      const index = start + i;
+      const alias = action.aliases?.[index];
+      return { action, card: { ...action, recipients: alias?.length ? [recipient, alias] : [recipient] }, index };
+    });
   });
   const resolved = resolveNames(phrase, runs, cards.map(({ card }) => card));
   const { requested, protectedNames, names } = resolved;

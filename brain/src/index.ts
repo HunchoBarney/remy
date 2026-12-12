@@ -62,7 +62,7 @@ import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
 import { type Addressable, type Control, control, declines, freeSlot, isHandoff, listed, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendRoles, type StopAction, stopAction, stopRecipient, stopTargets, type Tier } from "./runs.ts";
-import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
+import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, bulkCalls, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
 import { archiveReply, archiveResult, clutterEstimate, recheck, WrittenTo, type InboxScope, isCleanup, KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
@@ -297,8 +297,17 @@ interface Run extends Addressable { slot: number; turn: Turn; status: Status; di
 
 interface SendApproval extends StopAction {
   id: string; node: string; action: AppAction; receipt?: string;
+  preparing?: StopAction;
   requester?: WebSocket; batches?: ReturnType<typeof bulkArguments>; blockedRecipients?: Set<number>;
+  batch?: { args: string; count: number; used: boolean };
   checks: Set<Promise<void>>; dispatched?: boolean; withdrawn?: boolean; confirmed?: string; refresh?: string; partial?: string; unconfirmed?: string;
+}
+
+function checkRecipients(send: SendApproval) {
+  if (send.nextRecipient === undefined || !send.blockedRecipients || !send.batch) return;
+  for (let i = send.nextRecipient; i < send.nextRecipient + send.batch.count; i++) {
+    if (send.blockedRecipients.has(i)) throw new WithdrawnRecipient("That recipient's approval was withdrawn.");
+  }
 }
 
 const connectorTool = (action: AppAction) => action.tool === REMY_BULK ? String(action.arguments.tool) : action.tool;
@@ -1772,14 +1781,19 @@ export class Home extends DurableObject<Env> {
         ? JSON.parse(init.body) : undefined;
       const send = approval && execution?.tool_slug === connectorTool(approval.action) ? approval : undefined;
       for (;;) {
+        if (approval?.checks.size && execution) {
+          await Promise.all(approval.checks);
+          continue;
+        }
+        if (execution && approval?.withdrawn) throw new Refusal("That approval is no longer available.");
+        if (send) {
+          if (send.batches && send.batch?.args !== JSON.stringify(execution.arguments)) throw new Refusal("That batch is no longer approved.");
+          if ((send.batches ? send.batch?.used : send.dispatched) && !send.refresh) throw new Refusal("That approval is no longer available.");
+          checkRecipients(send);
+        }
         const day = new Date().toISOString().slice(0, 10);
         const held = this.allowances.get(service);
         if (held?.day === day && held.left > 0) {
-          if (approval?.checks.size && execution) {
-            await Promise.all(approval.checks);
-            continue;
-          }
-          if ((execution && approval?.withdrawn) || (send?.dispatched && !send.batches && !send.refresh)) throw new Refusal("That approval is no longer available.");
           if (canDispatch && (all || init?.method === "POST" && /\/(execute|auth_configs|link)$/.test(String(input))) && !canDispatch()) {
             throw new Error("The request was stopped or its approval expired before dispatch.");
           }
@@ -1798,24 +1812,13 @@ export class Home extends DurableObject<Env> {
           if (refreshing) {
             if (send.refresh !== body) throw new Refusal("That retry is not approved.");
             send.refresh = undefined;
-          } else if (send.batches) {
-            const batch = send.batches.next();
-            if (batch.done || JSON.stringify(batch.value) !== JSON.stringify(execution.arguments)) throw new Refusal("That batch is no longer approved.");
           }
-          const count = Array.isArray(execution.arguments?.recipient_email) ? execution.arguments.recipient_email.length : 1;
-          try {
-            if (send.nextRecipient !== undefined && send.blockedRecipients) {
-              for (let i = send.nextRecipient; i < send.nextRecipient + count; i++) {
-                if (send.blockedRecipients.has(i)) throw new WithdrawnRecipient("That recipient's approval was withdrawn.");
-              }
-            }
-            send.dispatched = true;
-            const response = await fetch(input, init);
-            if (!refreshing && (response.status === 404 || response.status === 410) && typeof body === "string") send.refresh = body;
-            return response;
-          } finally {
-            if (send.nextRecipient !== undefined && !send.refresh) send.nextRecipient += count;
-          }
+          checkRecipients(send);
+          if (send.batch) send.batch.used = true;
+          send.dispatched = true;
+          const response = await fetch(input, init);
+          if (!refreshing && (response.status === 404 || response.status === 410) && typeof body === "string") send.refresh = body;
+          return response;
         }
         let refill = this.refills.get(service);
         if (!refill) {
@@ -3895,21 +3898,23 @@ export class Home extends DurableObject<Env> {
     return this.pending !== undefined && this.pendingNode === attached(ws).node && this.pendingConfirm !== undefined && Date.now() - this.pendingConfirm.at <= CONFIRM_TTL_MS;
   }
 
-  private stopIdentity(card: NonNullable<Home["pendingConfirm"]>): StopAction {
+  private stopIdentity(card: NonNullable<Home["pendingConfirm"]>, action = this.pendingAction): StopAction {
     if (card.stopAction) return card.stopAction;
-    const action = this.pendingAction;
     const mac = action?.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
     const request = card.continued ? undefined : card.mac?.request;
     const unsubscribe = action?.tool === REMY_UNSUBSCRIBE && Array.isArray(action.arguments.targets)
       && action.arguments.targets.some((target) => target.mailto);
-    const mailboxes = action?.tool === REMY_BULK && this.messageSend(action)
-      ? [...bulkArguments(action.arguments as unknown as Bulk)].flatMap((batch) => batch.recipient_email) : undefined;
+    const destinations = action?.tool === REMY_BULK && this.messageSend(action)
+      ? [...bulkCalls(action.arguments as unknown as Bulk)].flatMap(({ args, label }) =>
+        (Array.isArray(args.recipient_email) ? args.recipient_email : [args.recipient_email]).map((mailbox) => ({ mailbox, label }))) : undefined;
     return card.stopAction = stopAction({
-      tool: mac?.tool ?? (action && connectorTool(action)), sending: this.messageSend(action) || (!!mac && sendPress(mac.tool, mac.args)) || unsubscribe,
+      tool: mac?.tool ?? (action && connectorTool(action)), sending: this.messageSend(action) || unsubscribe,
       request, label: card.continued ? undefined : this.pendingRun?.label,
       contact: mac?.tool === "messages_send" && mac.args?.group !== true ? mac.args?.chat : card.requestedTo,
       recipient: card.recipient, display: card.display,
-      mailbox: card.mailbox ?? (mailboxes?.some((value) => typeof value === "string" && value.trim()) ? mailboxes : action?.arguments.recipient_email),
+      labels: destinations?.map(({ label }) => label),
+      mailbox: card.mailbox ?? (destinations?.some(({ mailbox, label }) => label || (typeof mailbox === "string" && mailbox.trim()))
+        ? destinations.map(({ mailbox }) => mailbox) : action?.arguments.recipient_email),
     });
   }
 
@@ -3970,12 +3975,14 @@ export class Home extends DurableObject<Env> {
     const localFocus = local?.sending || !active.length ? local : !local && active.length === 1 ? active[0] : undefined;
     const focus = pinned ? bound ? remoteFocus : local
       : !choices.length ? localFocus : remoteFocus?.sending || !actions.some((action) => action.sending) ? remoteFocus : undefined;
-    const options: StopAction[] = [...actions];
+    const current = (action: SendApproval) => !pinned && action.preparing ? action.preparing : action;
+    const options: StopAction[] = actions.map(current);
     if (other) options.push(other);
     options.push(...choices.map(({ action }) => action));
     const continuations = running.filter((run) => run.approval?.completed && active.includes(run.approval));
     const selected = send || choices.some(({ action }) => action.sending)
-      ? stopTargets(text, others, options, focus, { bound: pinned, choosing, waiting: !!waiting && !active.includes(waiting), continuations }) : undefined;
+      ? stopTargets(text, others, options, focus === send && send ? current(send) : focus,
+        { bound: pinned, choosing, waiting: !!waiting && !active.includes(waiting), continuations }) : undefined;
     if (!selected) {
       if (pinned || ingress.confirmation || !others.length) return;
       const ordinary = control(text, others);
@@ -3986,7 +3993,7 @@ export class Home extends DurableObject<Env> {
     }
     const jobs = others.filter((run) => selected.stopped.has(run.id));
     const all = "all" in selected && selected.all;
-    const targets = all ? [...new Set([...actions, ...active])] : actions.filter((action) => selected.declines.has(action));
+    const targets = all ? [...new Set([...actions, ...active])] : actions.filter((action) => selected.declines.has(current(action)));
     const remotes = all ? held : choices.filter(({ action }) => selected.declines.has(action)).map(({ hold }) => hold);
     if ((all && ingress.confirmation) || (other && selected.declines.has(other))) {
       if (!all && !targets.length && !remotes.length) return;
@@ -4046,7 +4053,9 @@ export class Home extends DurableObject<Env> {
 
   private messageSend(action?: AppAction): boolean {
     if (!action) return false;
-    return action.tool === REMY_MAC ? action.arguments.tool === "messages_send" || action.arguments.tool === "mail_send" : remoteSendEffect(connectorTool(action));
+    if (action.tool !== REMY_MAC) return remoteSendEffect(connectorTool(action));
+    const { tool, args } = action.arguments as { tool: string; args: Record<string, unknown> };
+    return tool === "messages_send" || tool === "mail_send" || sendPress(tool, args);
   }
 
   private approvalTier(action: AppAction | undefined, tier?: NodeResult["consent_tier"], question = "", consentTiers = false): "tap" | "trusted" | "spoken" {
@@ -4167,7 +4176,24 @@ export class Home extends DurableObject<Env> {
       return { ok: false, text: "I couldn't verify the Gmail account in that cleanup plan, so I archived 0 emails. Ask me for a fresh plan." };
     }
     this.inboxScan = undefined;
-    const run: ScanRead = (tool, args, signal) => apps.execute(tool, args, signal ?? context.signal, account);
+    const run: ScanRead = async (tool, args, signal) => {
+      const send = context.approval;
+      if (!send?.batches || tool !== bulk.tool) return apps.execute(tool, args, signal ?? context.signal, account);
+      const batch = send.batches.next();
+      const body = JSON.stringify(args);
+      if (batch.done || JSON.stringify(batch.value) !== body) throw new Refusal("That batch is no longer approved.");
+      const count = Array.isArray(args.recipient_email) ? args.recipient_email.length : 1;
+      send.batch = { args: body, count, used: false };
+      try {
+        if (send.withdrawn) throw new Refusal("That approval is no longer available.");
+        checkRecipients(send);
+        return await apps.execute(tool, args, signal ?? context.signal, account);
+      } finally {
+        send.refresh = undefined;
+        send.batch = undefined;
+        if (send.nextRecipient !== undefined) send.nextRecipient += count;
+      }
+    };
     const prepare: Prepare | undefined = bulk.gmailCleanup ? async (batch) => {
       const fresh = await recheck(run, { ...bulk, ids: batch }, { signal: context.signal });
       console.log(JSON.stringify({ event: "cleanup_rechecked", ok: Boolean(fresh), ...(fresh ? { kept: fresh.bulk.ids.length, changed: fresh.changed } : {}) }));
@@ -5434,6 +5460,7 @@ export class Home extends DurableObject<Env> {
       for (const run of runs) this.stopRun(run);
       const cut = runs.flatMap((run) => run.turn.midStep ? [{ name: named(run), place: run.turn.midStep }] : []);
       const said = runs.length === 1 && runs[0].afterSend ? runs[0].afterSend
+        : runs.length === 1 && runs[0].approval?.preparing ? "I stopped before the next send."
         : runs.length > 1 && runs.length === this.runs.size ? `Stopped all ${runs.length}.` : `Stopped ${listed(runs.map(named))}.`;
       return this.say(ws, id, text, via, prefix + (cut.length ? `${said} ${midStep(cut, runs.length === 1)}` : said));
     }
@@ -5514,7 +5541,7 @@ export class Home extends DurableObject<Env> {
           declined = true;
           dispatched = this.retireQuestion(ws, this.pendingConfirm!) || dispatched;
         } else {
-          if (target.dispatched) dispatched = true;
+          if (target.dispatched && !target.preparing) dispatched = true;
           const approving = running.find((run) => run.approval === target);
           if (approving && (!target.dispatched || target.completed)) stopped.add(approving);
           else if (approving && target.action.tool === REMY_MAC) this.runStopped(approving.id);
@@ -6251,6 +6278,21 @@ export class Home extends DurableObject<Env> {
       && turn.consentToken === admittedToken && turn.consentTier === admittedTier;
     const keepConfirm = sameConsent && !unconfirmed && this.pendingConfirm === replay ? replay : undefined;
     const confirm: NonNullable<Home["pendingConfirm"]> = keepConfirm ?? { id: crypto.randomUUID(), at: Date.now() };
+    if (state === "confirm" && !keepConfirm) {
+      confirm.continued = !!(turn.releasedMac || replay?.continued || (admittedCard && !replay && turn.consequential));
+      const action = turn.consentAction;
+      if (confirm.continued && createdDraft && approval && action?.tool === "GMAIL_SEND_DRAFT" && !action.arguments.recipient_email
+          && action.arguments.draft_id === createdDraft && action.account?.id === approval.action.account?.id) {
+        confirm.stopAction = stopAction({ tool: action.tool, sending: true, recipient: admittedCard?.continuation, mailbox: approval.action.arguments.recipient_email });
+      } else if (confirm.continued && approval?.sending && action) {
+        const mac = action.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
+        if (mac ? sendPress(mac.tool, mac.args) : action.tool !== REMY_BULK && this.messageSend(action)) {
+          confirm.stopAction = nextSendAction(approval, undefined, mac?.tool ?? action.tool, turn.consent ?? "",
+            admittedCard?.continuation ?? admittedCard?.recipient, action.arguments.recipient_email);
+        }
+      }
+      if (approval?.completed && action && this.messageSend(action)) approval.preparing = this.stopIdentity({ ...confirm }, action);
+    }
     if (!run.replaced && !unconfirmed && state === "confirm" && this.receiptOpen(id) && remoteCloud && turn.consentAction && turn.consentAction.tool !== REMY_MAC) {
       const { node, home, keyed } = attachment;
       const { tool, arguments: args } = turn.consentAction;
@@ -6328,20 +6370,6 @@ export class Home extends DurableObject<Env> {
       reply = turn.recipient.question;
       this.pendingRecipient = waitingRecipient;
       if (voiceQuestions) presentedClarification = this.presentClarification(ws, id, reply, waitingRecipient);
-    }
-    if (state === "confirm" && !keepConfirm) {
-      confirm.continued = !!(turn.releasedMac || replay?.continued || (admittedCard && !replay && turn.consequential));
-      const action = turn.consentAction;
-      if (confirm.continued && createdDraft && approval && action?.tool === "GMAIL_SEND_DRAFT" && !action.arguments.recipient_email
-          && action.arguments.draft_id === createdDraft && action.account?.id === approval.action.account?.id) {
-        confirm.stopAction = stopAction({ tool: action.tool, sending: true, recipient: admittedCard?.continuation, mailbox: approval.action.arguments.recipient_email });
-      } else if (confirm.continued && approval?.sending && action) {
-        const mac = action.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
-        const unnamed = mac ? sendPress(mac.tool, mac.args)
-          : action.tool !== REMY_BULK && this.messageSend(action) && !action.arguments.recipient_email;
-        if (unnamed) confirm.stopAction = nextSendAction(approval, undefined, mac?.tool ?? action.tool, turn.consent ?? "",
-          admittedCard?.continuation ?? admittedCard?.recipient);
-      }
     }
     if (state === "confirm" && !keepConfirm && turn.consentAction?.tool === REMY_MAC && link.kind === "mac") {
       const { tool: name, args } = turn.consentAction.arguments as { tool: string; args: Record<string, unknown> };
