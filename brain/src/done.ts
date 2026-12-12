@@ -65,7 +65,8 @@ export function batchObservation(args: Record<string, unknown>, text: string | u
 }
 
 interface Scope { pid: number; window_id: number }
-interface Snapshot extends Scope { rows: Set<number>; controls?: Controls }
+interface Snapshot extends Scope { rows: Set<number> }
+interface Outline extends Scope { controls: Controls }
 interface Control { label: string; role?: string; identifier?: string }
 type Controls = Map<string, { token: string; control: Control } | null>;
 interface Presses { scope: Scope; remaining: Control[]; consumed: Set<string>; token?: string }
@@ -98,6 +99,7 @@ const targetRead = (args: Record<string, unknown>) =>
 function controls(id: string, body: string) {
   const rows: Controls = new Map();
   const identifiers = new Map<string, number>();
+  let complete = true;
   for (const line of body.split("\n").slice(1)) {
     if (!line) continue;
     const invalidated = /^Invalidated snapshots (s[0-9a-f]{8}(?:, s[0-9a-f]{8})*): their element_tokens are stale\.$/.exec(line);
@@ -105,7 +107,10 @@ function controls(id: string, body: string) {
     const hint = /^element_token for row \[N\] = (s[0-9a-f]{8}):N \(row \[(\d+)\] is "\1:\2"\)$/.exec(line);
     if (hint?.[1] === id) continue;
     const row = /^[ \t]*- (?:\[(\d+)\] )?AX(\w+)(?: (.*))?$/.exec(line);
-    if (!row) return;
+    if (!row) {
+      complete = false;
+      continue;
+    }
     if (!row[3] || (!row[1] && row[2] !== "Button" && row[2] !== "Link")) continue;
     for (const [, id] of row[3].matchAll(/(?:^| )\[id=([\w.:-]+)(?= |\])/g)) {
       identifiers.set(id, (identifiers.get(id) ?? 0) + 1);
@@ -121,7 +126,7 @@ function controls(id: string, body: string) {
   for (const [label, row] of rows) {
     if (row?.control.identifier && identifiers.get(row.control.identifier) !== 1) rows.set(label, null);
   }
-  return rows;
+  return { rows, complete };
 }
 
 function trackControls(remaining: Control[], rows: Controls): boolean {
@@ -135,7 +140,7 @@ function trackControls(remaining: Control[], rows: Controls): boolean {
   return true;
 }
 
-function intendedPresses(batch: Record<string, unknown>, reads: Iterable<Snapshot>, original?: Snapshot): Presses | null {
+function intendedPresses(batch: Record<string, unknown>, reads: Outline[], original?: Outline): Presses | null {
   if (!only(batch, "pid", "window_id", "steps", "observe") || !Array.isArray(batch.steps) || !batch.steps.length
     || (batch.observe !== undefined && !only(batch.observe, "include_screenshot"))) return null;
   const remaining: Control[] = [];
@@ -145,7 +150,7 @@ function intendedPresses(batch: Record<string, unknown>, reads: Iterable<Snapsho
       : only(step, "click") ? step.click : only(step, "press") ? step.press : undefined;
     if (!only(press, "pid", "window_id", "name", "label", "role", "element_token")) return null;
     if (press.element_token !== undefined) {
-      if (!original?.controls || typeof press.element_token !== "string" || !only(press, "pid", "window_id", "element_token")) return null;
+      if (!original || typeof press.element_token !== "string" || !only(press, "pid", "window_id", "element_token")) return null;
       const control = [...original.controls.values()].find((row) => row?.token === press.element_token)?.control;
       if (!control?.identifier || (scope && !sameScope(scope, original))) return null;
       scope = original;
@@ -162,7 +167,7 @@ function intendedPresses(batch: Record<string, unknown>, reads: Iterable<Snapsho
   }
   if (!scope || new Set(remaining.map((step) => step.label)).size !== remaining.length) return null;
   for (const read of reads) {
-    if (read.controls && sameScope(read, scope) && !trackControls(remaining, read.controls)) return null;
+    if (sameScope(read, scope) && !trackControls(remaining, read.controls)) return null;
   }
   return { scope, remaining, consumed: new Set() };
 }
@@ -190,10 +195,10 @@ function exactNativeValue(write: MacWrite, result: NodeResult): boolean {
 
 export class MacScreenProof {
   write?: MacWrite;
-  private readonly snapshots = new Map<NodeLink, { latest: number; scopes: Map<string, Snapshot> }>();
+  private readonly snapshots = new Map<NodeLink, { latest: number; scopes: Map<string, Snapshot>; outlines: Outline[] }>();
   private inFlight = 0;
   private sequence = 0;
-  private lastRead?: { node: NodeLink; read: Snapshot };
+  private lastRead?: { node: NodeLink; read: Outline };
   private recovery?: Presses | null;
 
   get recovering() { return this.recovery !== undefined; }
@@ -218,7 +223,7 @@ export class MacScreenProof {
     if ((node.kind ?? "mac") !== "mac") return;
     const writing = screenWrite(tool, args);
     if (!writing && tool !== "get_window_state") return;
-    const snapshots = this.snapshots.get(node) ?? { latest: 0, scopes: new Map<string, Snapshot>() };
+    const snapshots = this.snapshots.get(node) ?? { latest: 0, scopes: new Map<string, Snapshot>(), outlines: [] as Outline[] };
     this.snapshots.set(node, snapshots);
     const exclusive = this.inFlight++ === 0;
     const sequence = ++this.sequence;
@@ -259,7 +264,7 @@ export class MacScreenProof {
           this.recovery = null;
           if (!previous && isolated && !result.unsure && !result.consent && !result.busy && !result.effect && !result.text) {
             write.outcome = "not-started";
-            this.recovery = intendedPresses(args, snapshots.scopes.values(), original?.node === node ? original.read : undefined);
+            this.recovery = intendedPresses(args, snapshots.outlines, original?.node === node ? original.read : undefined);
             return;
           }
         }
@@ -295,16 +300,17 @@ export class MacScreenProof {
       snapshots.latest = ordinal;
       const read = (!hint || !header?.[4] || hint[1] === header[4]) && result.text.length < 20_000 && body !== undefined
         ? snapshot(body, header) : undefined;
-      if (!read) return;
-      snapshots.scopes.set(id, read);
-      if (!writing && isolated && targetRead(args) && sameScope(windowScope(args), read) && read.rows.size === Number(header?.[3])
-        && !result.busy && !result.error && !result.effect) {
-        const rows = controls(id, raw);
-        if (rows && !previous) {
-          read.controls = rows;
-          this.lastRead = { node, read };
+      const requested = windowScope(args);
+      if (!writing && isolated && requested && header?.index === 0 && Number(header[1]) === requested.window_id
+        && Number(header[2]) === requested.pid && !result.busy && !result.error && !result.effect) {
+        const { rows, complete } = controls(id, raw.slice(0, 20_000));
+        const usable = complete && read && targetRead(args) && read.rows.size === Number(header[3]);
+        if (!previous) {
+          const outline = { ...requested, controls: rows };
+          snapshots.outlines.push(outline);
+          if (usable) this.lastRead = { node, read: outline };
         }
-        if (rows && recovery && sameScope(recovery.scope, read) && trackControls(recovery.remaining, rows)) {
+        if (usable && recovery && sameScope(recovery.scope, requested) && trackControls(recovery.remaining, rows)) {
           const next = recovery.remaining[0];
           const token = next && rows.get(next.label)?.token;
           const distinct = next?.identifier ? !recovery.consumed.has(next.identifier)
@@ -312,6 +318,8 @@ export class MacScreenProof {
           if (!next || (token && distinct)) this.recovery = { ...recovery, token };
         }
       }
+      if (!read) return;
+      snapshots.scopes.set(id, read);
       const candidate = write ?? prior;
       if (!isolated || !candidate || candidate !== this.write
         || (writing ? !batchScoped || !batchObservation(args, raw) || !fullOutline(batch.observe as Record<string, unknown>)

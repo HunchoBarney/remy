@@ -641,6 +641,38 @@ test("KAR-397: unrelated reads before refusal cannot erase the intended window's
   }
 });
 
+test("KAR-397: an earlier narrow or incomplete outline constrains a named press but cannot supply its token", async () => {
+  for (const [options, suffix] of [
+    [{ query: "Preview" }, ""], [{ tree_format: "markdown" }, ""], [{ full_output: true }, ""], [{ max_elements: 300 }, ""],
+    [{}, "\nTree truncated at max_elements=2 (1 more node(s) not shown)."],
+    [{}, '\n- AXStaticText = "Line one\nLine two"'], [{}, `\n- AXStaticText = "${"x".repeat(20_000)}"`],
+  ] as const) {
+    for (const route of ["stable", "new ID", "new role", "earlier token"]) {
+      const { node, calls } = mac();
+      const forward = node.call;
+      const row = `${previewRow} [id=original actions=[press]]`;
+      const hint = "tree_format" in options ? 'element_token for row [N] = s00000001:N (row [4] is "s00000001:4")\n\n' : "";
+      const before = "query" in options ? row : `${hint}${row}\n- [5] AXButton "Details" [id=details]${suffix}`;
+      const after = route === "new ID" ? row.replace("original", "replacement")
+        : route === "new role" ? row.replace("AXButton", "AXLink") : row;
+      const reads = [state(1, before).replace("elements=1", "elements=2").slice(0, 20_000), state(2, after)];
+      node.call = async (name, args) => {
+        if (name === "run_steps") return { ok: false, result_code: "batch_needs_target" };
+        if (name === "get_window_state") return { ok: true, text: reads.shift() };
+        return forward(name, args);
+      };
+      const turn = new Turn(node, ASKED);
+      await turn.call("get_window_state", { ...scope, ...options }, "");
+      const click = route === "earlier token" ? BUTTON : { name: "Preview" };
+      await turn.call("run_steps", { ...scope, steps: [{ click }] }, "");
+      await turn.call("get_window_state", scope, "");
+      await turn.call("click", { element_token: "s00000002:4" }, "");
+      assert.deepEqual(calls.map((call) => call.args.element_token), route === "stable" ? ["s00000002:4"] : [],
+        JSON.stringify({ options, suffix: suffix.slice(0, 35), route }));
+    }
+  }
+});
+
 test("KAR-397: a completed control cannot rename itself to the next step", async () => {
   for (const id of ["details", "", "preview"]) {
     const { node, calls } = mac();
