@@ -1222,8 +1222,9 @@ async function pcQuestion(t: TestContext) {
     const at = input.findLastIndex((entry) => entry.role === "user");
     if (!JSON.stringify(input[at]).includes("On my PC")) return model(request);
     const next = input.slice(at).some((entry) => entry.type === "function_call_output");
-    return modelReply([{ type: "function_call", id: "call", call_id: "call", name: next ? "reminders" : "pc__computer",
-      arguments: JSON.stringify(next ? { action: "add", title: "milk", final: true } : { action: { type: "click", x: 1, y: 2 } }), status: "completed" }]);
+    const n = f.models();
+    return modelReply([{ type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: next ? "reminders" : "pc__computer",
+      arguments: JSON.stringify(next ? { action: "add", title: "milk", final: true } : { action: { type: "click", x: 1, y: 2 } }), status: "completed" }], n);
   };
   const launch = async (kind: "send" | "other") => {
     const forward = pc.send.bind(pc);
