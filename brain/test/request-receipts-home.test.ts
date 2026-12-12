@@ -1010,6 +1010,86 @@ for (const [phase, description, direct] of [
   });
 }
 
+for (const kind of ["spreadsheet", "reminder", "text"]) test(`a full-slot refusal uses the active ${kind} role across an edit`, async (t) => {
+  const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
+  const previous = kind === "reminder" ? ["Draft a message to Bea in Slack", "No, remind me to call Bea at five instead"]
+    : [kind === "text" ? "Text Bea saying I’ll arrive at eight" : "Write the message count in my spreadsheet"];
+  const prior = previous.map(() => Promise.withResolvers<void>());
+  const release = Promise.withResolvers<void>(), paused = Promise.withResolvers<string>();
+  const send = ws.send.bind(ws);
+  t.mock.method(ws, "send", (raw: string) => {
+    send(raw);
+    const event = JSON.parse(raw);
+    if (event.type !== "call") return;
+    if (event.tool === "messages_send") queueMicrotask(() => void frame(ws, "result", { id: event.id,
+      ok: false, consent: "Send the message to Bea?", consent_tier: "spoken", consent_token: "bea" }));
+    else paused.resolve(event.id);
+  });
+  const model = hooks.model;
+  const edit = "No, make it 9 instead";
+  let step = 0;
+  hooks.model = async (request) => {
+    const was = prior[models() - 1];
+    if (was) {
+      was.resolve();
+      await release.promise;
+      return model(request);
+    }
+    const { input } = await request.clone().json() as { input: any[] };
+    if (!JSON.stringify(input.findLast((item) => item.role === "user")).includes(edit)) return model(request);
+    if (kind === "spreadsheet") {
+      paused.resolve("");
+      await release.promise;
+      return model(request);
+    }
+    if (step && kind === "reminder") return model(request);
+    const open = !step && kind === "text";
+    const args = open ? { app: "Messages", background: true } : kind === "text"
+      ? { action: "send", chat: "Bea", text: "I’ll arrive at nine" } : { action: "list" };
+    step++;
+    return modelReply([{ type: "function_call", id: `tool-${step}`, call_id: `call-${step}`,
+      name: open ? "open" : kind === "text" ? "messages" : "reminders", status: "completed", arguments: JSON.stringify(args) }], models());
+  };
+  try {
+    for (const [i, text] of previous.entries()) {
+      t.mock.timers.tick(6000);
+      await frame(ws, "request", spokenAnswer(`old-${i}`, undefined, text));
+      await prior[i].promise;
+    }
+    t.mock.timers.tick(6000);
+    await frame(ws, "request", spokenAnswer("edit", undefined, edit));
+    const call = await paused.promise;
+    if (call) assert.equal(ws.last("call")?.tool, kind === "text" ? "open_app" : "reminders");
+    assert.deepEqual(ws.sent.filter((event) => event.type === "ended").map((event) => event.id), previous.map((_, i) => `old-${i}`));
+    const job = jobs.get("edit");
+    await say("ask", "Email Ada");
+    const card = ws.last("confirm")!.id;
+    fill();
+    await say("decline", "Cancel the message", card);
+    assert.equal(access().pendingConfirm?.id, kind === "text" ? card : undefined);
+    assert.equal(jobs.get("edit"), job);
+    assert.equal(job.turn.abort.signal.aborted, false);
+    assert.equal(ws.sent.some((event) => event.type === "run.stopped" || event.type === "cancel"), false);
+    assert.deepEqual(sent, []);
+    jobs.delete("job-7");
+    await say("late", "Yes", card);
+    if (call) await frame(ws, "result", { id: call, ok: true, text: "Ready." });
+    release.resolve();
+    await drain();
+    if (kind === "text") {
+      assert.notEqual(access().pendingConfirm?.id, card);
+      assert.equal(access().pendingAction.arguments.tool, "messages_send");
+      assert.equal(access().pendingAction.arguments.args.chat, "Bea");
+    }
+    assert.deepEqual(sent, kind === "text" ? ["Ada@example.test"] : []);
+  } finally {
+    clear();
+    release.resolve();
+    await frame(ws, "stop");
+    await drain();
+  }
+});
+
 for (const action of ["draft", "reply"]) test(`a full-slot refusal protects a competing Mail ${action} before mail_send`, async (t) => {
   const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
   const drafting = Promise.withResolvers<string>();

@@ -225,9 +225,8 @@ export function sendRoles(run: Addressable, classify?: (text: string) => string 
       const edit = subject && (verb === "make" || verb === "fix" || verb === "update")
         && (CHANNEL.has(subject) || COMPOSING.has(subject));
       const independent = VERBS.has(verb) || object.some((word) => BREAK.has(word));
-      if (independent && object[0] !== "it" && !THIS.test(object.join(" ")) && !edit) {
-        run = { ...run, request, label: runLabel(request, run.turn?.openApps), sendHints: undefined };
-      }
+      const retained = !independent || object[0] === "it" || THIS.test(object.join(" ")) || edit;
+      run = { ...run, request, label: runLabel(request, run.turn?.openApps), sendHints: retained ? run.sendHints : undefined };
     }
   }
   const { heading, subject } = taskName(run);
