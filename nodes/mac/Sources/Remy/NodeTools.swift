@@ -2174,6 +2174,7 @@ final class NodeTools {
         if messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
         if let system = await systemKeys(tool, args) { return system }
         if tool == "run_steps" {
+            if let stop = batchPressRefusal(args) { return stop }
             var questions: [NodeResult] = []
             var acted = false
             let lines = (CodeSurfaces.typed, CodeSurfaces.unsure)
@@ -2277,6 +2278,39 @@ final class NodeTools {
             text = "Element tokens from this read are \(snapshot):<index>, like \(snapshot):1.\n" + text
         }
         return NodeResult(text: String(text.prefix(20_000)), effect: result.structured["effect"]?.string)
+    }
+
+    func batchPressRefusal(_ batch: [String: JSONValue]) -> NodeResult? {
+        let stop = NodeResult(ok: false, error: "No steps ran. Read the intended window with get_window_state and press the exact element_token in a separate call. Read it again before another press.", resultCode: "batch_needs_target")
+        let navigation: Set<String> = ["tab", "escape", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"]
+        for (index, step) in (batch["steps"]?.array ?? []).enumerated() {
+            guard let (name, args, _) = Self.batchStep(step) else { continue }
+            let click = CuaPolicy.pressTools.contains(name) || name == "right_click"
+            let key = name == "press_key" || name == "hotkey"
+            let typed = CuaPolicy.typingTools.contains(name)
+            if click || key || typed, ["name", "label", "role", "nth", "element_index", "x", "y"].contains(where: { args[$0] != nil }) { return stop }
+            if key {
+                if let chord = args["keys"]?.string {
+                    guard navigation.contains(Self.keyName(chord)) else { return stop }
+                    continue
+                }
+                let keys = CuaPolicy.keyNames(args)
+                if keys.count == 1, let only = keys.first, navigation.contains(Self.keyName(only)) { continue }
+            }
+            let newline = typed && (args["text"] ?? args["value"])?.string?.contains(where: \.isNewline) == true
+            guard click || key || newline || name == "drag" else { continue }
+            guard index == 0, step["wait_for"] == nil else { return stop }
+            guard click else { continue }
+            guard args["button"]?.string != "middle", let token = args["element_token"]?.string, let field = fields[token],
+                  labels[token]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+                  let snapshot = latestRead[field.window], token.hasPrefix(snapshot + ":") else { return stop }
+            for scope in [batch, args] {
+                guard scope["app"] == nil, scope["window"] == nil, scope["target"] == nil,
+                      scope["pid"] == nil || scope["pid"]?.integer == field.pid,
+                      scope["window_id"] == nil || scope["window_id"]?.integer == field.window else { return stop }
+            }
+        }
+        return nil
     }
 
     /// Desktop scope would take the person's own pointer, so it's refused.

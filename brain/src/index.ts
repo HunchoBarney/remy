@@ -4982,6 +4982,7 @@ export class Home extends DurableObject<Env> {
         const busy = result.busy;
         const abort = this.runs.get(id)?.turn.abort.signal;
         if (tool === REMY_SHOW_VIEW || !busy || !abort || this.waitsFor(busy.run, id)) return result;
+        if (tool === "click" && this.runs.get(id)?.turn.singleUsePress) return result;
         const was = last;
         node.status({ state: "acting", device: attachment.device ?? "mac", app: busy.app, step: `Waiting for the other agent in ${busy.app}` });
         const until = Date.now() + APP_WAIT_MS;
