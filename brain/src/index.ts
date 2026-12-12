@@ -5274,12 +5274,14 @@ export class Home extends DurableObject<Env> {
         recent.push(`${tool} ${JSON.stringify(args)}`);
         if (recent.length > 3) recent.shift();
         const approval = this.pendingConfirm?.answers?.has(id) ? this.pendingConfirm : undefined;
-        const send = this.runs.get(id)?.approval ?? approval?.send;
-        while (send?.checks.size) await Promise.all(send.checks);
-        if (send?.withdrawn || (approval && this.pendingConfirm !== approval)) return { ok: false, error: "That approval is no longer current." };
+        const job = this.runs.get(id);
+        const send = job?.approval ?? approval?.send;
+        const stale = () => this.runs.get(id) !== job || send?.withdrawn || (approval && this.pendingConfirm !== approval);
+        while (job?.checks?.size || send?.checks.size) await Promise.all([...(job?.checks ?? []), ...(send?.checks ?? [])]);
+        if (stale()) return { ok: false, error: "That approval is no longer current." };
         let result = await ask(tool, args);
         const busy = result.busy;
-        const abort = this.runs.get(id)?.turn.abort.signal;
+        const abort = job?.turn.abort.signal;
         if (tool === REMY_SHOW_VIEW || !busy || !abort || this.waitsFor(busy.run, id)) return result;
         const was = last;
         node.status({ state: "acting", device: attachment.device ?? "mac", app: busy.app, step: `Waiting for the other agent in ${busy.app}` });
@@ -5289,8 +5291,8 @@ export class Home extends DurableObject<Env> {
             this.waits.set(id, result.busy.run);
             await new Promise((resolve) => setTimeout(resolve, APP_POLL_MS));
             finished = Date.now();
-            while (send?.checks.size) await Promise.all(send.checks);
-            if (send?.withdrawn || (approval && this.pendingConfirm !== approval)) return { ok: false, error: "That approval is no longer current." };
+            while (job?.checks?.size || send?.checks.size) await Promise.all([...(job?.checks ?? []), ...(send?.checks ?? [])]);
+            if (stale()) return { ok: false, error: "That approval is no longer current." };
             if (abort.aborted || this.runs.has(result.busy.run)) continue;
             if (tool === "run_steps" || (WHERE_IT_IS.has(tool) && typeof args.element_token !== "string")) {
               node.status(was);
@@ -5831,7 +5833,7 @@ export class Home extends DurableObject<Env> {
     const turn = new Turn(link, text, work?.abort, mailScope);
     const spent = mailScope?.offer;
     if (spent) turn.onMailWrite = () => this.mail.wrote(spent, mailScope!.kind);
-    const canDispatch = () => !turn.abort.signal.aborted && !turn.uncertain && !run.approval?.withdrawn && !run.approval?.checks.size
+    const canDispatch = () => !turn.abort.signal.aborted && !turn.uncertain && !run.checks?.size && !run.approval?.withdrawn && !run.approval?.checks.size
       && (!clarification || sameClarificationScope(clarification.scope, this.clarificationScope(requester))) && this.receiptDispatch(id);
     turn.canDispatch = canDispatch;
     if (work) work.close = link.close;
@@ -5945,7 +5947,13 @@ export class Home extends DurableObject<Env> {
       turn.steps.push(step);
       if (step.app) turn.working?.(step.app);
     });
-    if (approval) turn.finishApproval = (confirmed) => {
+    let createdDraft: string | undefined;
+    if (approval) turn.finishApproval = (confirmed, data) => {
+      if (confirmed && approval.action.tool === "GMAIL_CREATE_EMAIL_DRAFT") {
+        const result = data as { id?: unknown; data?: { id?: unknown } } | undefined;
+        const draft = result?.data?.id ?? result?.id;
+        if (typeof draft === "string" && draft.trim()) createdDraft = draft;
+      }
       if (confirmed && !approval.sending && !this.receipted(approval.action)) approval.confirmed = "Done.";
       return finishApproval(approval, turn);
     };
@@ -5962,7 +5970,7 @@ export class Home extends DurableObject<Env> {
     const model: ModelStats = { calls: 0, ms: 0, tiered: 0, usage: [] };
     const plans = {
       calendar: this.calendar, tasks: this.tasks, timeZone, cloud: async (calendar?: boolean) => {
-        while (run.approval?.checks.size) await Promise.all(run.approval.checks);
+        while (run.checks?.size || run.approval?.checks.size) await Promise.all([...(run.checks ?? []), ...(run.approval?.checks ?? [])]);
         turn.abort.signal.throwIfAborted();
         return calendar ? this.cloudReads(attachment.home, true, canDispatch, work?.abort.signal) : this.cloud(attachment.home, canDispatch, work?.abort.signal);
       },
@@ -6298,7 +6306,10 @@ export class Home extends DurableObject<Env> {
     if (state === "confirm" && !keepConfirm) {
       confirm.continued = !!(turn.releasedMac || replay?.continued || (admittedCard && !replay && turn.consequential));
       const action = turn.consentAction;
-      if (confirm.continued && approval?.sending && action) {
+      if (confirm.continued && createdDraft && approval && action?.tool === "GMAIL_SEND_DRAFT" && !action.arguments.recipient_email
+          && action.arguments.draft_id === createdDraft && action.account?.id === approval.action.account?.id) {
+        confirm.stopAction = stopAction({ tool: action.tool, sending: true, recipient: admittedCard?.continuation, mailbox: approval.action.arguments.recipient_email });
+      } else if (confirm.continued && approval?.sending && action) {
         const mac = action.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
         const unnamed = mac ? sendPress(mac.tool, mac.args)
           : action.tool !== REMY_BULK && this.messageSend(action) && !action.arguments.recipient_email;
@@ -6398,6 +6409,7 @@ export class Home extends DurableObject<Env> {
         } : {}),
       };
       if (!confirm.mac && !confirm.continued && this.messageSend(this.pendingAction)) confirm.recipient = stopRecipient(text, this.pendingAction?.arguments, apps);
+      if (!confirm.continued && this.pendingAction?.tool === "GMAIL_CREATE_EMAIL_DRAFT") confirm.continuation = stopRecipient(text, this.pendingAction.arguments, apps);
       if (!this.wiped && !confirm.cloud && this.pendingNode && isCleanup(this.pendingAction)) {
         const saved: SavedCleanup = { node: this.pendingNode, prompt: reply, action: this.pendingAction, run: runTag,
           confirm: { id: confirm.id, at: confirm.at, sent: this.pendingConfirm.sent }, contested: this.pendingContested };

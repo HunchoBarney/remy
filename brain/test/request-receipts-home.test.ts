@@ -1773,6 +1773,133 @@ for (const via of ["tap", "voice"]) for (const fresh of [false, true]) {
   });
 }
 
+for (const [action, busy] of [["reminders", false], ["reminders", true], ["add_task", false]] as const) for (const fresh of [false, true]) {
+  test(`KAR-537: Stop everything at admission ${fresh ? "spares a later" : "pauses a selected"} ${action} ${busy ? "retry" : "write"}`, async (t) => {
+    const { ws, frame, access, hooks, models, untilReply, holdAdmission, drain, sql, ask, sent, holdDispatch } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+    const card = await ask();
+    const dispatch = holdDispatch();
+    await frame(ws, "confirm.answer", { id: card, source: "tap", yes: true });
+    await dispatch.preparing;
+    hooks.get = async () => {};
+    t.mock.method(access(), "tasksNow", async () => ({}));
+    const fetch = globalThis.fetch;
+    t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) =>
+      new URL(input).pathname.endsWith("/toolkits") ? Response.json({ items: [] }) : fetch(input, init));
+    const send = ws.send.bind(ws), held = Promise.withResolvers<void>();
+    let retried = false;
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const event = JSON.parse(raw);
+      if (event.type !== "call") return;
+      if (busy && !retried) {
+        retried = true;
+        queueMicrotask(() => void frame(ws, "result", { id: event.id, ok: false, busy: { app: "Reminders", run: "holder" } }).then(held.resolve));
+      } else queueMicrotask(() => void frame(ws, "result", { id: event.id, ok: true, text: "Reminder added." }));
+    });
+    const planning = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    hooks.model = async () => {
+      planning.resolve();
+      await resume.promise;
+      return modelReply([{ type: "function_call", id: "milk", call_id: "milk", name: action, status: "completed",
+        arguments: JSON.stringify({ ...(action === "reminders" ? { action: "add" } : {}), title: "milk", final: true }) }], models());
+    };
+    const start = async () => {
+      await frame(ws, "request", spokenAnswer("follow", undefined, action === "add_task" ? "Please add milk to my tasks" : "Please remind me to get milk"));
+      await planning.promise;
+      if (busy) {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        resume.resolve();
+        await held.promise;
+        await new Promise<void>((done) => setImmediate(done));
+      }
+    };
+    const calls = () => ws.sent.filter((event) => event.type === "call").map((event) => event.tool);
+    const rows = () => sql.exec("SELECT title FROM remy_tasks").toArray().map((row) => row.title);
+    if (!fresh) await start();
+    const admission = holdAdmission();
+    try {
+      const reply = untilReply("stop");
+      const stop = frame(ws, "request", spokenAnswer("stop", undefined, "Stop everything"));
+      await admission.checking;
+      if (fresh) await start();
+      resume.resolve();
+      if (busy) t.mock.timers.tick(1100);
+      await new Promise<void>((done) => setImmediate(done));
+      if (!fresh) {
+        assert.deepEqual(calls(), busy ? ["add_reminder"] : []);
+        assert.deepEqual(rows(), []);
+      }
+      admission.release();
+      await Promise.all([reply, stop]);
+      dispatch.release();
+      await drain();
+      assert.deepEqual(calls(), [...(busy ? ["add_reminder"] : []), ...(fresh && action === "reminders" ? ["add_reminder"] : [])]);
+      assert.deepEqual(rows(), fresh && action === "add_task" ? ["milk"] : []);
+      assert.deepEqual(sent, []);
+    } finally {
+      admission.release();
+      dispatch.release();
+      resume.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
+for (const source of ["voice", "tap"]) for (const [draft, text, allowed] of [
+  ["d2", "Stop the email to Bea", false],
+  ["d2", "Stop the email to Bea, not the email to Ada", false],
+  ["d2", "Stop the email to Ada, not the email to Bea", true],
+  ["d3", "Stop the email to Ada, not the email to Bea", false],
+  ["d2", "", true],
+] as const) {
+  test(`KAR-537: draft identity at ${source} Yes for ${draft}: ${text || "no Stop"}`, async (t) => {
+    const { ws, frame, hooks, models, say, holdDispatch, untilReply, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+    const create = "GMAIL_CREATE_EMAIL_DRAFT", send = "GMAIL_SEND_DRAFT";
+    const email = { recipient_email: "b42@example.test", subject: "Lunch", body: "Hi" };
+    const calls: string[] = [];
+    const model = hooks.model;
+    hooks.model = async (input) => models() === 1 ? appsCall({ action: "run", tool: create, arguments: email })
+      : models() === 3 ? appsCall({ action: "run", tool: send, arguments: { draft_id: draft } }, 3) : model(input);
+    t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+      if (input.includes("/tools/")) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
+      assert.ok(input.endsWith("/execute"));
+      const call = JSON.parse(String(init.body));
+      calls.push(call.tool_slug);
+      assert.deepEqual(call.arguments, call.tool_slug === create ? email : { draft_id: draft });
+      return Response.json({ result_type: "completed", data: { successful: true, data: { id: call.tool_slug === create ? "d2" : "m2" } } });
+    });
+    await say("ask", "Draft an email to Bea and send it");
+    const first = ws.last("confirm")!.id;
+    await frame(ws, "request", spokenAnswer("yes", first));
+    await drain();
+    const second = ws.last("confirm")!.id;
+    assert.notEqual(first, second);
+    assert.deepEqual(calls, [create]);
+    const dispatch = holdDispatch();
+    try {
+      const yes = source === "tap" ? frame(ws, "confirm.answer", { id: second, source, yes: true }) : frame(ws, "request", spokenAnswer("approve", second));
+      await dispatch.preparing;
+      assert.deepEqual(calls, [create]);
+      if (text) {
+        const reply = untilReply("stop");
+        await frame(ws, "request", spokenAnswer("stop", source === "tap" ? second : undefined, text));
+        await reply;
+      }
+      dispatch.release();
+      await yes;
+      await drain();
+      await frame(ws, "confirm.answer", { id: second, yes: true, source: "tap" });
+      await drain();
+      assert.deepEqual(calls, allowed ? [create, send] : [create]);
+    } finally {
+      dispatch.release();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
 for (const source of ["voice", "tap"]) for (const tool of ["GMAIL_SEND_DRAFT", "SLACK_SEND_MESSAGE"]) for (const withdraw of [true, false]) {
   test(`KAR-537: a continued ${tool} without a mailbox is ${withdraw ? "withdrawn" : "protected"} after ${source} Yes`, async (t) => {
     const { ws, frame, hooks, models, say, holdDispatch, untilReply, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
@@ -3955,6 +4082,29 @@ for (const source of ["voice", "tap"]) {
     } finally {
       finish.resolve();
       admission.release();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+  for (const keep of ["Ada", "Bea"]) test(`KAR-537: a broad cancellation after ${source} Yes keeps the independent email to ${keep}`, async (t) => {
+    const { ws, frame, say, holdDispatch, untilReply, sent, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+    await say("bulk", "Email Ada and Bea");
+    const id = ws.last("confirm")!.id;
+    const dispatch = holdDispatch();
+    try {
+      const yes = source === "tap" ? frame(ws, "confirm.answer", { id, yes: true, source }) : frame(ws, "request", spokenAnswer("approve", id));
+      await dispatch.preparing;
+      assert.deepEqual(sent, []);
+      const reply = untilReply("stop");
+      await frame(ws, "request", spokenAnswer("stop", undefined, `Cancel the emails, not the email to ${keep}`));
+      await reply;
+      dispatch.release();
+      await yes;
+      await drain();
+      assert.deepEqual(sent, [`${keep.toLowerCase()}@example.test`]);
+      assert.match(ws.last("turn")!.turn.text, /stopped after 1 of 2 emails/i);
+    } finally {
+      dispatch.release();
       await frame(ws, "stop");
       await drain();
     }

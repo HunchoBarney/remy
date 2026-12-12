@@ -460,7 +460,8 @@ export function stopAction(pending: PendingTask): StopAction {
     typeof value === "string" && value.trim() ? [words(value)] : []);
   if (pending.recipient?.length) recipients.push(pending.recipient);
   if (!recipients.length) recipients.push(stopRecipient(pending.request ?? ""));
-  return { words: identity, subjects: identity, recipients, label, sending: !!pending.sending };
+  return { words: identity, subjects: identity, recipients, label, sending: !!pending.sending,
+    unknownRecipient: pending.sending && !recipients.some((name) => name.length) };
 }
 
 export function nextSendAction(previous: StopAction, request: string | undefined, tool: string, prompt: string, prior = previous.recipients[0]): StopAction {
@@ -506,6 +507,7 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
   const stopped = new Set<string>();
   const declines = new Set<StopAction>();
   const recipients = new Map<StopAction, Set<number>>();
+  const protectedActions = new Set(decisions.filter(({ protectedCard }) => protectedCard).map(({ action }) => action));
   for (const name of requested) {
     const jobs = selected.filter((task) => matches(name, task));
     const withdraw = decisions.filter(({ card, targets, protectedCard }) => !protectedCard && targets.includes(name)
@@ -513,7 +515,7 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
     if (!withdraw.length) for (const job of jobs) stopped.add(job.run.id);
     for (const { action, index } of withdraw) {
       declines.add(action);
-      if (index !== undefined && name.recipient.length) {
+      if (index !== undefined && (name.recipient.length || protectedActions.has(action))) {
         const selected = recipients.get(action) ?? new Set<number>();
         selected.add(index);
         recipients.set(action, selected);
