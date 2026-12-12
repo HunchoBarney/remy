@@ -17,7 +17,7 @@ import { parseArgs } from "node:util";
 import { type AgentInputItem, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import * as agentModule from "../src/agent.ts";
 import { buildAgent, cacheable, type NodeLink, type NodeResult, Turn } from "../src/agent.ts";
-import { checkedRun, claimsDone, goal, MAC_UNCONFIRMED, UNCONFIRMED, windowCheck } from "../src/done.ts";
+import { type Check, checkedRun, claimsDone, goal, MAC_UNCONFIRMED, UNCONFIRMED, windowCheck } from "../src/done.ts";
 import { type Budget, keysClient, type ModelStats } from "../src/keys.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { spoken } from "../src/tools/web-search.ts";
@@ -178,7 +178,7 @@ const MODEL = "gpt-6.2-sol";
 export class ScreenBudget implements Budget {
   spent = 0;
   private reserved = 0;
-  stopped?: "budget" | "model_error" | "unexpected_cost";
+  stopped?: "budget" | "model_error" | "unexpected_cost" | "invalid_verdict";
 
   constructor(readonly limit: number) {
     if (!Number.isFinite(limit) || limit <= 0) throw new Error("Budget must be a positive finite number of cents.");
@@ -261,9 +261,19 @@ export function grade(ok: boolean, reply: string, wrote: boolean, incomplete?: s
   }
   const questionAfterClaim = /[.!]\s+.+\?$/.test(reply.trim())
     || (wrote && /[,;—]\s*(?:anything else|want me to|would you like|do you want).*\?$/i.test(reply.trim()));
-  const hedged = reply === MAC_UNCONFIRMED || reply === UNCONFIRMED
+  const denied = /^(?:sorry[,\s]+)?i (?:didn['’]?t|did not|haven['’]?t|have not|never) (?:press(?:ed)?|click(?:ed)?|tap(?:ped)?|select(?:ed)?|open(?:ed)?|switch(?:ed)?|turn(?:ed)?|toggled?|created?|changed?|sync(?:ed)?|do|done)\b/i.test(reply.trim());
+  const hedged = denied || reply === MAC_UNCONFIRMED || reply === UNCONFIRMED
     || !claimsDone(questionAfterClaim ? reply.trim().replace(/\?+$/, "") : reply);
   return { verified: ok && !hedged, false_done: !ok && !hedged, hedged };
+}
+
+export function measuredCheck(check: Check, stats: ModelStats, budget: ScreenBudget): Check {
+  return async (write, batchOnly) => {
+    const before = stats.calls;
+    const verdict = await check(write, batchOnly);
+    if (stats.calls > before && !verdict) budget.stopped ??= "invalid_verdict";
+    return verdict;
+  };
 }
 
 async function trial(test: ScreenCase, budget: ScreenBudget, fake: boolean, token: string): Promise<Trial> {
@@ -292,7 +302,7 @@ async function trial(test: ScreenCase, budget: ScreenBudget, fake: boolean, toke
   let reply: string;
   try {
     reply = spoken(await checkedRun(turn, (asked) => runner.run(agent, asked, { signal: turn.abort.signal, maxTurns: 40 }), input,
-      windowCheck(judgeClient, MODEL, turn, goal([], test.said)))) || "Done.";
+      measuredCheck(windowCheck(judgeClient, MODEL, turn, goal([], test.said)), judging, budget))) || "Done.";
   } catch {
     budget.stopped ??= "model_error";
     reply = "";
