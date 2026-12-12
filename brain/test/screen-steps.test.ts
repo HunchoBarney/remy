@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { instructions, actsInOpenApp } from "../src/agent.ts";
+import { instructions, windowApp } from "../src/agent.ts";
 
 test("KAR-523: a request acts in an open app when it names the app by its whole name and asks for work in its window", () => {
   const apps = ["Capy", "Google Chrome", "Notes", "Calendar", "X"];
-  assert.equal(actsInOpenApp("In Capy, press New issue", apps), true);
-  assert.equal(actsInOpenApp("click the blue button in google chrome", apps), true);
-  assert.equal(actsInOpenApp("in Notes’ sidebar select Groceries", apps), true);
-  assert.equal(actsInOpenApp("turn on Capy's dark mode", apps), true);
-  assert.equal(actsInOpenApp("what's on my calendar", apps), false);
-  assert.equal(actsInOpenApp("add lunch to my calendar", apps), false);
-  assert.equal(actsInOpenApp("click the capybara", apps), false);
-  assert.equal(actsInOpenApp("press x", apps), false);
-  assert.equal(actsInOpenApp("In Capy, press New issue", []), false);
+  assert.equal(windowApp("In Capy, press New issue", apps), "Capy");
+  assert.equal(windowApp("click the blue button in google chrome", apps), "Google Chrome");
+  assert.equal(windowApp("in Notes’ sidebar select Groceries", apps), "Notes");
+  assert.equal(windowApp("turn on Capy's dark mode", apps), "Capy");
+  assert.equal(windowApp("what's on my calendar", apps), undefined);
+  assert.equal(windowApp("add lunch to my calendar", apps), undefined);
+  assert.equal(windowApp("click the capybara", apps), undefined);
+  assert.equal(windowApp("press x", apps), undefined);
+  assert.equal(windowApp("In Capy, press New issue", []), undefined);
 });
 
 test("KAR-523: the guide leaves a final press's check to the brain and reads only to choose the next step", () => {

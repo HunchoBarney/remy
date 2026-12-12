@@ -5,7 +5,7 @@ import { BotFollowups, type Followup } from "./bot-followups.ts";
 import type { ContactWork } from "./contacts.ts";
 import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
-import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, actsInOpenApp, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn, windowsNote } from "./agent.ts";
+import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn, windowHint } from "./agent.ts";
 import { type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, unknownOutcome } from "./apps.ts";
 import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
@@ -8222,11 +8222,8 @@ export class Home extends DurableObject<Env> {
     const listing = turn.openItem && !turn.openItem.app && !lane && !mailScope && link.tools.some((tool) => tool.name === "list_windows")
       ? turn.call("list_windows", {}, "Looking for the requested item") : undefined;
     listing?.catch(() => {});
-    const screenTools = (attached(ws).kind ?? "mac") === "mac" && ["list_windows", "get_window_state"].every((name) => link.tools.some((tool) => tool.name === name));
-    const windows = !listing && screenTools && !turn.openItem && !view && !lane && !mailScope && !remoteCloud && !picked && !replay && !approvedCleanup
-      && !chosenRecipient && !turn.pending && !passportPrivate && !windowNote(text) && actsInOpenApp(text, apps)
-      ? turn.call("list_windows", {}, "Looking at your windows") : undefined;
-    windows?.catch(() => {});
+    const hint = !turn.openItem && !view && !lane && !mailScope && !remoteCloud && !picked && !replay && !approvedCleanup
+      && !chosenRecipient && !turn.pending && !passportPrivate && !windowNote(text) ? windowHint(turn).catch(() => "") : "";
     const away = await Promise.all((picked && !view ? [picked] : []).map(async (device) => {
       const socket = this.ctx.getWebSockets().find((other) => attached(other).conn === device.conn)!;
       const other = await this.link(socket, id, started, attached(socket).runs ? tag : undefined, ws);
@@ -8412,7 +8409,6 @@ export class Home extends DurableObject<Env> {
     let state: "done" | "confirm" | "error" = "done";
     let failure: string | undefined;
     let stopped = false;
-    let listedSteps = 0;
     let unsure = false;
     let legacyRearmed = false;
     const context = mailScope ? [] : history;
@@ -8435,7 +8431,7 @@ export class Home extends DurableObject<Env> {
           if (turn.macProof.write && !turn.consent && !turn.abort.signal.aborted && !turn.uncertain) {
             return MAC_UNCONFIRMED;
           }
-          if (turn.consent || turn.abort.signal.aborted || (!turn.screenFailed && (retried || turn.actions.length > listedSteps || !transient(error)))) throw error;
+          if (turn.consent || turn.abort.signal.aborted || (!turn.screenFailed && (retried || turn.actions.length || !transient(error)))) throw error;
         }
       }
       if (turn.screenFailed && turn.finalText === undefined && !turn.uncertain && !turn.macProof.write) {
@@ -8448,11 +8444,9 @@ export class Home extends DurableObject<Env> {
     };
     try {
       if (mailScope?.app === "outlook") turn.outlookSource = await this.outlookMessageFor(attachment.home, mailScope, turn.abort.signal, canDispatch);
-      const listed = windows && await windows.catch(() => undefined);
-      if (windows) listedSteps = turn.actions.length;
       const notes = [
         facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "",
-        ...(link.appOnly ? [] : [apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messaging, windowNote(text), listed?.ok && listed.text ? windowsNote(link.device, listed.text) : "", gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : ""]), tapOnly ? VOICE_NOTE : "", task ?? "",
+        ...(link.appOnly ? [] : [apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messaging, windowNote(text), await hint, gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : ""]), tapOnly ? VOICE_NOTE : "", task ?? "",
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
         clock(new Date(), timeZone),
       ].filter(Boolean).join("\n\n");
@@ -8600,7 +8594,7 @@ export class Home extends DurableObject<Env> {
         }));
         const code = (error as { code?: unknown } | null | undefined)?.code;
         failure = typeof code === "string" && limitReply(error) ? code : error instanceof ComposioError ? "app_error" : errorClass(error, "run_failed");
-        reply = limitReply(error) ?? (turn.screenless && turn.screenFailed ? screenTrouble(turn.screenFailed) : failedReply(error, turn.actions.length > listedSteps));
+        reply = limitReply(error) ?? (turn.screenless && turn.screenFailed ? screenTrouble(turn.screenFailed) : failedReply(error, turn.actions.length > 0));
         state = "error";
       }
     } finally {
