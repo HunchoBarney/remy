@@ -1143,6 +1143,78 @@ for (const [action, send] of [
   });
 }
 
+for (const [request, final, drafting] of [
+  ["What does the text Sam sent me mean?"], ["What does the text Sam sent me mean?", false],
+  ["What does the text Sam sent me mean?", true], ["Read the message Sam sent me"],
+  ["Draft a reply to Sam", false, true],
+] as const) test(`a full-slot refusal checks intent during messages_read: ${request} (final: ${final})`, async (t) => {
+  const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
+  const reading = Promise.withResolvers<void>(), send = ws.send.bind(ws);
+  t.mock.method(ws, "send", (raw: string) => {
+    send(raw);
+    const event = JSON.parse(raw);
+    if (event.type === "call" && event.tool === "messages_read") reading.resolve();
+  });
+  const model = hooks.model;
+  hooks.model = async (input) => models() === 1 ? modelReply([{
+    type: "function_call", id: "read", call_id: "read", name: "messages", status: "completed",
+    arguments: JSON.stringify({ action: "read", chat: "Sam", final }),
+  }]) : model(input);
+  try {
+    await frame(ws, "request", spokenAnswer("read", undefined, request));
+    await reading.promise;
+    await say("ask", "Email Ada");
+    const card = ws.last("confirm")!.id;
+    fill();
+    await say("decline", "Cancel the message", card);
+    assert.equal(access().pendingConfirm?.id, drafting ? card : undefined);
+    assert.deepEqual(ws.sent.filter((event) => event.type === "confirm.cleared").map((event) => [event.id, event.outcome]), drafting ? [] : [[card, "no"]]);
+    assert.equal(jobs.get("read").turn.abort.signal.aborted, false);
+    assert.equal(ws.sent.some((event) => event.type === "run.stopped" || event.type === "cancel"), false);
+    jobs.delete("job-7");
+    await say("yes", "Yes", card);
+    assert.deepEqual(sent, drafting ? ["Ada@example.test"] : []);
+  } finally {
+    clear();
+    await frame(ws, "stop");
+    await drain();
+  }
+});
+
+for (const subject of ["message", "send"]) test(`voice Stop reaches the only active ${subject} without a matching badge`, async (t) => {
+  const { ws, frame, hooks, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
+  const sending = Promise.withResolvers<string>(), send = ws.send.bind(ws);
+  t.mock.method(ws, "send", (raw: string) => {
+    send(raw);
+    const event = JSON.parse(raw);
+    if (event.type === "call" && event.tool === "messages_send") sending.resolve(event.id);
+  });
+  hooks.model = async () => modelReply([{
+    type: "function_call", id: "work", call_id: "work", name: "messages", status: "completed",
+    arguments: JSON.stringify({ action: "send", chat: "Bea", text: "I’ll arrive at eight", final: true }),
+  }]);
+  try {
+    await frame(ws, "request", spokenAnswer("bea", undefined, "Send Bea a message saying I’ll arrive at eight"));
+    const call = await sending.promise;
+    const job = jobs.get("bea");
+    assert.equal(job.label, "Bea");
+    fill();
+    await say("stop", `Cancel the ${subject}`);
+    assert.equal(job.turn.abort.signal.aborted, true);
+    assert.deepEqual(ws.sent.filter((event) => event.type === "run.stopped").map((event) => event.id), ["bea"]);
+    assert.deepEqual(ws.sent.filter((event) => event.type === "cancel").map((event) => event.id), [call]);
+    assert.match(ws.last("reply")?.text, /stopped .*bea/i);
+    await frame(ws, "result", { id: call, ok: false, consent: "Send the message to Bea?", consent_tier: "spoken", consent_token: "bea" });
+    await drain();
+    assert.equal(ws.last("confirm"), undefined);
+    assert.deepEqual(sent, []);
+  } finally {
+    clear();
+    await frame(ws, "stop");
+    await drain();
+  }
+});
+
 for (const previous of ["Message Will hello", "Send the draft"]) for (const calendar of [false, true]) {
   const subject = previous.startsWith("Message") ? "message" : "send";
   test(`voice Stop checks current work before the ${subject} badge on a replacement ${calendar ? "calendar" : "reminder"}`, async (t) => {

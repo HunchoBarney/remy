@@ -230,9 +230,11 @@ export function sendRoles(run: Addressable, classify?: (text: string) => string 
     const clause = taskWords(run, true);
     const via = clause.findIndex((word) => word === "by" || word === "via" || word === "using");
     if (via > 0 && messaging(nameStem(clause[via + 1] ?? "")) && !clause.slice(0, via).includes("to")) roles.add("send");
-    const named = new Set([...words(primary), ...words(run.label)].map(nameStem));
-    if (named.has("send")) roles.add("send");
-    if ([...named].some(messaging)) roles.add("message");
+    if (REDIRECT.test(run.request)) {
+      const inherited = words(run.label).map(nameStem);
+      if (inherited.includes("send")) roles.add("send");
+      if (inherited.some(messaging)) roles.add("message");
+    }
   }
   if (roles.has("send") || subject.some(messaging) || messaging([...heading].at(-1) ?? "")) roles.add("message");
   return [...roles];
@@ -243,7 +245,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean): Con
   const label = words(targets).join(" ");
   const exact = runs.filter((run) => words(run.label).join(" ") === label);
   if (!exclusions.length) {
-    if (exact.length && (label === "message" || label === "send")) {
+    if (label === "message" || label === "send") {
       if (answering) return;
       const live = runs.filter((run) => sendRoles(run).includes(label));
       return live.length === 1 ? { kind: "stop", runs: [live[0].id] } : { kind: "clarify" };
