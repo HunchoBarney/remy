@@ -88,7 +88,7 @@ export function BetaInvite() {
   return (
     <div className="h-final-form beta-invite">
       {done ? (
-        <div role="status" className="beta-invite-success">
+        <div role="status" className="beta-invite-success [&_input]:flex-1!">
           <h3 ref={success} tabIndex={-1}>
             {preview ? "Invite request simulated." : "Beta invite requested."}
           </h3>

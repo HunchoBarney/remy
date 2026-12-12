@@ -10,9 +10,9 @@ const fakeEmail = "invite@example.invalid";
 
 async function verify(browser, width) {
   const page = await browser.newPage({
-    viewport: { width, height: width === 390 ? 844 : 900 },
-    hasTouch: width === 390,
-    isMobile: width === 390,
+    viewport: { width, height: width <= 390 ? 844 : 900 },
+    hasTouch: width <= 390,
+    isMobile: width <= 390,
     reducedMotion: "reduce",
     serviceWorkers: "block",
   });
@@ -100,6 +100,14 @@ async function verify(browser, width) {
   }
   const link = page.getByLabel("Your private leave link");
   assert.ok((await link.inputValue()) === `${origin}/leave#beta.${beta}`);
+  const copy = page.getByRole("button", { name: "Copy", exact: true });
+  assert.ok(
+    await copy.evaluate((button) => {
+      const bounds = button.getBoundingClientRect();
+      return bounds.right <= button.parentElement.getBoundingClientRect().right;
+    }),
+    `Copy must fit inside the private link row at ${width}px`,
+  );
   assert.equal(await page.locator("#waitlist input[type=email]").count(), 0);
   assert.equal(
     await page.evaluate(() => document.documentElement.scrollWidth),
@@ -148,7 +156,7 @@ for (const engine of [chromium, webkit]) {
     engine === chromium ? { channel: "chrome" } : {},
   );
   try {
-    for (const width of [390, 1440]) await verify(browser, width);
+    for (const width of [320, 390, 1440]) await verify(browser, width);
   } finally {
     await browser.close();
   }
