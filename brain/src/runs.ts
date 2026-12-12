@@ -108,6 +108,7 @@ export interface Addressable { id: string; request: string; label: string; start
 /** What a request says about the runs already going. `runs` are ids, newest first. */
 export type Control =
   | { kind: "stop"; runs: string[] }
+  | { kind: "keep" }
   | { kind: "status"; runs: string[] }
   | { kind: "redirect"; run: string };
 
@@ -119,6 +120,7 @@ const EVERY = /^(?:(?:all|everything|every|both|them|of|the|my|your|you|you're|a
 const EVERY_WORD = /\b(?:all|everything|every|both|them|agents)\b/i;
 const THIS = /^(?:it|that|this|that one|this one|the agent|the task|what you'?re doing|what you are doing|now|please|right now)?$/i;
 const REDIRECT = /^(?:no|nope|not that|wrong|actually|wait|i meant|instead)\b[,.!]?\s+\S/i;
+const KEEP_RUNNING = /^(?:no|nope)[,.!\s]+(?:please\s+)?(?:don['’]?t|do\s+not)\s+stop\b/i;
 const ADDRESS_FILLER = new Set([...FILLER, ...VERBS, "stop", "cancel", "kill", "end", "abort", "halt", "quit", "doing", "going", "go", "how", "what", "where",
   "is", "are", "was", "s", "status", "progress", "update", "news", "luck", "far", "done", "yet", "task", "job", "run", "thing"]);
 
@@ -163,6 +165,7 @@ export function control(text: string, running: Addressable[], answering = false)
     if (named.length) return { kind: "status", runs: named };
     return /\b(?:agents|everything|all|you|it|things|stuff)\b|^(?:status|update)\b|\bthe status\b/i.test(said) ? { kind: "status", runs: runs.map((run) => run.id) } : undefined;
   }
+  if (!answering && KEEP_RUNNING.test(said)) return { kind: "keep" };
   if (!answering && REDIRECT.test(said)) return { kind: "redirect", run: runs[0].id };
   return undefined;
 }

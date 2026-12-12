@@ -142,6 +142,14 @@ test("while Remy waits on a yes or no, a bare stop or a correction answers it in
   assert.deepEqual(control("stop everything", runs, true), { kind: "stop", runs: ["inbox", "table", "desk"] });
 });
 
+test("no, don't stop is not a correction and leaves an actual decline to its question", () => {
+  for (const text of ["no, don’t stop the table", "no don't stop the table", "no dont stop the table", "no do not stop the table"]) {
+    assert.deepEqual(control(text, runs), { kind: "keep" });
+    assert.equal(control(text, runs, true), undefined);
+  }
+  assert.deepEqual(control("no, make it 9 instead", runs), { kind: "redirect", run: "inbox" });
+});
+
 test("a correction replaces the newest run", () => {
   assert.deepEqual(control("no, not that one, the walnut one", runs), { kind: "redirect", run: "inbox" });
   assert.deepEqual(control("actually make it 9 instead", runs), { kind: "redirect", run: "inbox" });

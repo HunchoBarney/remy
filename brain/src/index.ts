@@ -5100,6 +5100,7 @@ export class Home extends DurableObject<Env> {
 
   /** A spoken stop or progress question about the runs going now, answered from their state. */
   private async steer(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, steer: Exclude<Control, { kind: "redirect" }>): Promise<void> {
+    if (steer.kind === "keep") return this.say(ws, id, text, via, "I didn't stop anything.");
     const runs = steer.runs.map((run) => this.runs.get(run)).filter((run): run is Run => run !== undefined);
     if (steer.kind === "stop") {
       for (const run of runs) {

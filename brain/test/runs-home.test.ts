@@ -1704,6 +1704,26 @@ for (const text of ["stop the table, not the desk", "stop the table not the desk
   });
 }
 
+test("a spoken no followed by don't stop keeps both runs instead of replacing the newest", async () => {
+  const { ctx, ws, say, settle, runs, sent, done } = setup({ runs: true });
+  ctx.getWebSockets = () => [ws];
+  try {
+    await say("desk", "look for a standing desk", "voice", { final: true });
+    await say("table", "book a table", "voice", { final: true });
+    const desk = runs().get("desk")!.turn.abort.signal;
+    const table = runs().get("table")!.turn.abort.signal;
+    await say("keep", "no, don’t stop the table", "voice", { final: true });
+    await settle();
+    assert.equal(desk.aborted, false);
+    assert.equal(table.aborted, false);
+    assert.deepEqual([...runs().keys()], ["desk", "table"]);
+    assert.deepEqual(sent.filter((frame) => frame.type === "run.stopped" || frame.type === "ended"), []);
+    assert.deepEqual(replies(sent).map((reply) => [reply.id, reply.text]), [["keep", "I didn't stop anything."]]);
+  } finally {
+    await done();
+  }
+});
+
 for (const via of ["voice", "home"] as const) {
   test(`a stop (${via}) while an agent's batch is under way says that step may still finish`, async () => {
     const { home, ws, sent, say, settle, stored, runs, done } = scriptedMac((_body, n) => n === 1
