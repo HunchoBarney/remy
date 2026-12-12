@@ -518,6 +518,36 @@ const CUA_TOOLS = new Set([
   "list_windows", "get_window_state", "click", "type_focused", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "run_steps",
 ]);
 
+export function windowApp(text: string, apps: string[]): string | undefined {
+  const said = text.trim().toLowerCase().replace(/[.!]$/, "").replace(/^please /, "");
+  const name = /^in ([^,?]+?)(?:['’]s? sidebar)?,? (?:press|click|tap|select|toggle|go to|switch to|(?:open settings and )?turn (?:on|off)) [^?]+$/.exec(said)?.[1]
+    ?? /^(?:press|click|tap|select|toggle) [^?]+ in ([^,?]+)$/.exec(said)?.[1]
+    ?? /^turn (?:on|off) ([^,?]+?)['’]s [^?]+$/.exec(said)?.[1];
+  if (!name || name.length < 2 || !/^[\p{L}\p{N}][\p{L}\p{N} .-]*$/u.test(name)) return;
+  const matches = apps.filter((app) => app.toLowerCase().includes(name));
+  if (matches.length === 1 && matches[0].toLowerCase() === name) return matches[0];
+}
+
+export async function windowHint(turn: Turn): Promise<string> {
+  const { node, request, openApps } = turn;
+  if (node.kind !== "mac" || turn.private || turn.agent || turn.abort.signal.aborted
+    || !node.tools.some((t) => t.name === "get_window_state")) return "";
+  const schema = node.tools.find((t) => t.name === "list_windows")?.input_schema;
+  const filters = schema?.properties as Record<string, { type?: string }> | undefined;
+  if (filters?.app?.type !== "string" || filters.on_screen_only?.type !== "boolean") return "";
+  const app = windowApp(request, openApps);
+  if (!app) return "";
+  const start = Date.now();
+  const result = await node.call("list_windows", { app, on_screen_only: true, private: true }).catch(() => undefined);
+  const ms = Date.now() - start;
+  turn.toolMs += ms;
+  turn.steps.push({ tool: "list_windows", ms, ok: !!result?.ok });
+  if (!result?.ok || result.unsure || turn.abort.signal.aborted) return "";
+  const match = /^Found 1 window\(s\)\.\n- (.+?) \(pid ([1-9]\d*)\) (?:"[^"\r\n]*"|\(no title\)) \[window_id: ([1-9]\d*)\]$/.exec(result.text ?? "");
+  if (!match || match[1] !== app || !Number.isSafeInteger(+match[2]) || !Number.isSafeInteger(+match[3])) return "";
+  return `Use the requested app's one visible window from list_windows; don't list again unless it changes: pid ${match[2]}, window_id: ${match[3]}.`;
+}
+
 export const object = (properties: Record<string, unknown>, required: string[] = []): any =>
   ({ type: "object", properties, required, additionalProperties: false });
 
@@ -569,7 +599,7 @@ ${screen
 
 Do the work; don't hand it to him. Try another route when one fails. For a step only he can do, say what you tried and why. Check known facts before asking what only he knows, then remember his answer.
 
-Verify before you say done: a direct report is enough if it confirms the exact result. A click or key only says it was sent. To verify it, read the exact pid and window_id with get_window_state after it returns, without since. If you can't verify, say what you tried and that you couldn't confirm it. Never retry a write whose outcome is unknown. If he says it didn't work or corrects the target, believe him and fix the last action.
+Verify before you say done: a direct report is enough if it confirms the exact result. A click or key only says it was sent. On the Mac, when a press or key is the last step, don't read the window again just to check it: say what you did, and the brain reads that window back and checks it before your words reach him. Read it with get_window_state (the exact pid and window_id, without since) only when you need to see the result to choose the next step. If you can't verify, say what you tried and that you couldn't confirm it. Never retry a write whose outcome is unknown. If he says it didn't work or corrects the target, believe him and fix the last action.
 
 Safety: never send, post, buy, pay, share or delete anything unless the person asked for exactly that. Opening and arranging apps, playing media, adding calendar events, reminders or tasks, and typing into a clear field need no approval. Email, texts and posts can take a spoken yes. Paying, deleting or cancelling events or tasks, and account or security changes need a tap, never a spoken yes. Never sign in or out, change account or privacy settings, or answer a permission prompt. Never type passwords. If a change is ambiguous in a way that matters, ask one short question instead of guessing; a read never waits on a question. If something fails and no other route works, say plainly what happened and what you tried.
 
