@@ -52,7 +52,7 @@ enum BackCheck {
         case unknown, disabled, destination(String)
 
         init(enabled: Bool?, url: String?) {
-            if enabled == false { self = .disabled }
+            if enabled == false { self = url == nil ? .disabled : .unknown }
             else if enabled == true, let url, addressKey(url) != nil { self = .destination(url) }
             else { self = .unknown }
         }

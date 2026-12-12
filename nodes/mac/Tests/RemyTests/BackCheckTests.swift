@@ -352,6 +352,19 @@ struct BackCheckTests {
         }
     }
 
+    @Test func aDisabledControlWithADestinationCannotRuleOutAHistoryLoop() async throws {
+        var leaving = issues
+        leaving.forward = .init(enabled: false, url: thread.page)
+        var arrived = thread
+        arrived.back = .init(enabled: false, url: issues.page)
+        #expect(BackCheck.compare(leaving, thread) == .unreadable)
+        #expect(BackCheck.compare(issues, arrived) == .unreadable)
+        let refused = Window([leaving], button: .some(thread))
+        refused.pressError = notSent
+        let result = try await refused.run()
+        #expect(!result.ok && result.unsure && refused.buttonPresses == 0)
+    }
+
     @Test func relativeOrEquivalentNeighborsCannotProveDirectionOrAuthorizeFallback() async throws {
         let aliases = [
             (" ", "%20"),
