@@ -1819,6 +1819,61 @@ for (const comma of [",", ""]) for (const mail of [true, false]) {
   });
 }
 
+for (const comma of [",", ""]) for (const phase of ["mail", "send", "read", "edited read"]) {
+  for (const negative of [true, false]) test(`voice Stop separates message content from the recipient: ${phase}, negative: ${negative}, comma: ${!!comma}`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const mail = phase === "mail", edited = phase === "edited read", reading = phase.endsWith("read");
+    const body = negative ? "I am not available today" : reading ? "I’ll arrive at eight" : "I am available today";
+    const request = mail ? `Draft an email to Alex: ${body}` : `Send messages to Dana saying ${body}`;
+    const stop = mail ? `Stop the email to Alex${comma} not to Dana` : `Cancel Dana’s messages${comma} not the email`;
+    const { ctx, home, ws, sent, say, settle, runs, done, stored } = scriptedMac((_, n) => {
+      const step = edited ? n - 1 : n;
+      if (!step) return toolCall(n, "list_windows", {});
+      if (step === 1 && reading) return toolCall(n, "messages", { action: "read", chat: "Dana", final: false });
+      if (step === 2) return toolCall(n, "mail", { action: "search", query: mail ? "Dana" : "Ada" });
+      if (!mail) return toolCall(n, "messages", { action: "send", chat: "Dana", text: edited ? "I’ll arrive at nine" : body });
+      if (step === 1) return toolCall(n, "mail", { action: "search", query: "Alex" });
+      return toolCall(n, "mail", { action: "draft", to: "Alex@example.test", subject: "Arrival", body, send: false });
+    }, { runs: true, conn: "c1" });
+    ctx.getWebSockets = () => [ws];
+    stored.set("nodeTools:n1", [{ name: "list_windows", description: "List windows", input_schema: { type: "object" } }]);
+    const call = (id: string) => sent.find((event) => event.type === "call" && event.run === id);
+    const start = async (id: string, text: string) => {
+      t.mock.timers.tick(6000);
+      await say(id, text, "voice", { final: true });
+      await settle(() => !!call(id));
+      assert.ok(call(id));
+    };
+    try {
+      if (edited) await start("prior", request);
+      await start("target", edited ? "No, make it 9 instead" : request);
+      await start("peer", mail ? "Draft an email to Dana" : "Draft an email to Ada");
+      const { id, tool, args } = call("target");
+      assert.equal(tool, mail ? "mail_search" : reading ? "messages_read" : "messages_send");
+      assert.equal(mail ? args.query : args.chat, mail ? "Alex" : "Dana");
+      const target = runs().get("target")!, peer = runs().get("peer")!;
+      const mark = sent.length;
+      t.mock.timers.tick(6000);
+      await say("stop", stop, "voice", { final: true });
+      await settle();
+      const result = mail ? { ok: true, text: "id 81: from Alex <Alex@example.test>, “Friday”, Tue, Nov 24 at 9:12 AM." }
+        : reading ? { ok: true, text: "Dana: OK." }
+        : { ok: false, consent: "Send this message to Dana?", consent_token: "example", consent_tier: "spoken" };
+      await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id, ...result }));
+      await settle();
+      const events = sent.slice(mark);
+      assert.deepEqual(events.filter((event) => event.type === "call" || event.type === "confirm"), []);
+      assert.deepEqual(events.filter((event) => event.type === "run.stopped").map((event) => event.id), ["target"]);
+      assert.deepEqual(events.filter((event) => event.type === "cancel").map((event) => event.id), [id]);
+      assert.equal(target.turn.abort.signal.aborted, true);
+      assert.equal(peer.turn.abort.signal.aborted, false);
+      assert.equal(runs().get("peer"), peer);
+    } finally {
+      await done();
+    }
+  });
+}
+
 test("a later edit inherits the replacement task, not the old booking badge", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const { ctx, ws, runs, say, sent, settle, done } = setup({ runs: true });

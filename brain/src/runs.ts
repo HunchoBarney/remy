@@ -267,8 +267,10 @@ function taskName(run: Addressable) {
   const channel = subject.findIndex((word) => CHANNEL.has(word));
   const address = channel >= 0 ? channel : subject.findIndex((word) => MESSAGING.has(word));
   const start = clause.indexOf(request[address]) + 1;
+  const to = start + (clause[start] === "to" || clause[start] === "from" ? 1 : 0);
+  const body = clause.indexOf("saying", to + 1);
   const recipient = run.chat ? tokens(run.chat) : run.editOf ? run.editOf.recipient
-    : address >= 0 ? clause.slice(start + (clause[start] === "to" || clause[start] === "from" ? 1 : 0))
+    : address >= 0 ? clause.slice(to, body > 0 && body + 1 < raw.length ? body : undefined)
     : COMPOSING.has(first) && [...heading].some((word) => CHANNEL.has(word)) ? [] : undefined;
   return { run, heading, subject: run.editOf?.subject ?? subject, recipient, words: new Set([...raw, ...words(run.label)].map(nameStem)) };
 }
@@ -346,7 +348,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean): Con
   const candidates = names.filter((task) => requested.some((name) => matches(name, task)));
   if (!candidates.length) return answering ? undefined : { kind: "clarify" };
   const description = (text: string) => words(text.replace(/\b(?:don['’]?t|do\s+not)\b/gi, "not")).filter((word) => !FILLER.has(word));
-  const descriptions = candidates.map(({ run }) => ({ id: run.id, words: description(run.request) }));
+  const descriptions = candidates.filter(({ recipient }) => !recipient).map(({ run }) => ({ id: run.id, words: description(run.request) }));
   if (descriptions.some(({ words }) => STOP_EXCLUSION.test(words.join(" ")))) {
     const asked = description(phrase);
     const literal = descriptions.filter(({ words }) => {
