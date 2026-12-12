@@ -7169,3 +7169,81 @@ for (const source of ["tap", "voice"]) for (const target of ["Ada", "Bea", "Cara
     }
   });
 }
+
+for (const phase of ["publication", "waiting", "tap", "voice", "crossing Yes"]) {
+  for (const [names, chat, target] of [["Ada and Bea", "Ada and Bea", "Bea"], ["Ada, Bea", "Team", "Bea"],
+    ["Ada & Bea", "Ada", "Bea"], ["Ada and Bea", "Ada and Bea", "Cara"], ["Ada", "Ada", "Bea"]]) {
+    test(`KAR-537: after Gmail, withdraw ${target} from the next text to ${names} (${phase})`, async (t) => {
+      const { ws, frame, say, access, hooks, models, holdAdmission, untilReply, drain, sent } =
+        await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+      const group = names !== "Ada", withdraw = group && target === "Bea";
+      const consent = group ? `Send “Hi” to the group ${chat} in Messages?` : "Send “Hi” to Ada, one-on-one, in Messages?";
+      const model = hooks.model;
+      hooks.model = async (request) => {
+        if (models() < 3) return model(request);
+        const message = models() === 3;
+        const args = message ? { action: "send", group, chat, text: "Hi", final: false } : { action: "add", title: "milk", final: true };
+        return modelReply([{ type: "function_call", id: `step${models()}`, call_id: `step${models()}`, status: "completed",
+          name: message ? "messages" : "reminders", arguments: JSON.stringify(args) }], models());
+      };
+      const send = ws.send.bind(ws), calls: unknown[] = [];
+      t.mock.method(ws, "send", (raw: string) => {
+        send(raw);
+        const call = JSON.parse(raw);
+        if (call.type !== "call") return;
+        if (call.args.approval || call.tool === "add_reminder") calls.push([call.tool, call.args.chat ?? call.args.title]);
+        const result = call.tool === "add_reminder" ? { ok: true, text: "Added milk." } : call.args.approval
+          ? { ok: true, text: "Sent.", effect: "confirmed" } : { ok: false, consent, consent_token: "text", consent_tier: "spoken" };
+        queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+      });
+      const body = chat === "Team" || names === "Ada & Bea" ? " saying Hi" : "";
+      await say("ask", `Email Ada${body} and then text ${names} saying Hi and then remind me to get milk`);
+      const first = ws.last("confirm")!.id;
+      const ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      const publishing = phase === "publication", busy = phase !== "waiting" && !publishing;
+      hooks.get = async (key) => {
+        if (key === "learning" && (publishing ? access().runs.get("first")?.turn.consent : busy && access().pendingConfirm?.busy)) {
+          ready.resolve();
+          await release.promise;
+        }
+      };
+      await frame(ws, "request", spokenAnswer("first", first));
+      if (publishing) await ready.promise;
+      else await drain();
+      assert.deepEqual(sent, ["Ada@example.test"]);
+      const card = ws.last("confirm")!;
+      if (!publishing) assert.equal(card.prompt, consent);
+      const admission = phase === "crossing Yes" ? holdAdmission() : undefined;
+      try {
+        const reply = untilReply("stop");
+        const stop = () => frame(ws, "request", spokenAnswer("stop", undefined, `Stop the text to ${target}, not the text to Ada`));
+        const early = admission && stop();
+        await admission?.checking;
+        const yes = busy && (phase === "voice" ? frame(ws, "request", spokenAnswer("yes", card.id, "Yes, send it"))
+          : frame(ws, "confirm.answer", { id: card.id, yes: true, source: "tap", request: "yes" }));
+        if (busy) await ready.promise;
+        admission?.release();
+        await Promise.all([early ?? stop(), reply]);
+        assert.deepEqual(calls, []);
+        release.resolve();
+        await yes;
+        await drain();
+        const second = ws.last("confirm")!.id;
+        if (publishing) assert.equal(second === first, withdraw);
+        if (!busy) assert.equal(access().pendingConfirm?.id, withdraw ? undefined : second);
+        for (const request of ["late", "duplicate"]) {
+          await frame(ws, "confirm.answer", { id: second, yes: true, source: "tap", request });
+          await drain();
+        }
+        assert.deepEqual(sent, ["Ada@example.test"]);
+        assert.deepEqual(calls, withdraw ? [] : [["messages_send", chat], ["add_reminder", "milk"]]);
+        if (withdraw) assert.match(ws.sent.find((x) => x.type === "reply" && x.id === "stop")!.text, /stopped the whole send/i);
+      } finally {
+        admission?.release();
+        release.resolve();
+        await frame(ws, "stop");
+        await drain();
+      }
+    });
+  }
+}

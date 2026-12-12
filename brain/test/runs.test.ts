@@ -1,6 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, declines, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, SLOTS, stopAction, stopRecipient, stopTargets } from "../src/runs.ts";
+import { control, declines, DEFAULT_LIMITS, followingSend, freeSlot, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, SLOTS, stopAction, stopRecipient, stopTargets } from "../src/runs.ts";
+
+test("KAR-537: the next opaque send uses the requested list, not the earlier body or a partial caption", () => {
+  const prior = stopAction({ tool: "computer", sending: true, request: "Email Cara" });
+  for (const body of ["and then text Ada and Bea", "then text Ada and Bea", "text Ada and Bea"]) {
+    assert.deepEqual(followingSend({ request: "Email Cara and then text Ada and Bea" }, { body }), []);
+  }
+  for (const body of ["Hi", "Hi & bye", "and then email Dina and Eve"]) {
+    const request = `Email Cara saying ${body} and then text Ada, Bea saying Hi and then email Pat & Lee`;
+    prior.following = followingSend({ request }, { body });
+    const text = nextSendAction(prior, undefined, "messages_send", "");
+    assert.deepEqual(text.recipients, [["ada"], ["bea"]]);
+    text.following = followingSend(prior.following, { text: "Hi" });
+    const mail = nextSendAction(text, undefined, "computer", "Send the email to Pat?");
+    assert.deepEqual(mail.recipients, [["pat"], ["lee"]]);
+    assert.equal(mail.opaqueGroup, true);
+  }
+});
 
 test("KAR-537: generic targeting follows live work after an approval, not the completed send", () => {
   const prior = { ...stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true, mailbox: "Ada@example.test" }), completed: true };

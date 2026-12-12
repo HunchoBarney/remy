@@ -218,7 +218,7 @@ const stopTerms = (part: string) => termsOf(words(part));
 interface StopName { words: ReadonlySet<string>; subjects: ReadonlySet<string>; recipients: string[][]; addressed?: string[] }
 export interface StopAction extends StopName {
   label: string[]; sending: boolean; completed?: boolean; unknownRecipient?: boolean; opaqueGroup?: boolean;
-  nextRecipient?: number; members?: { alias: string[]; local: string[] }[]; unassigned?: string[][];
+  nextRecipient?: number; members?: { alias: string[]; local: string[] }[]; unassigned?: string[][]; following?: string[];
 }
 interface Reference { literal?: ReturnType<typeof stopName>; terms: string[]; recipient: string[] }
 
@@ -434,6 +434,32 @@ export function stopRecipient(request: string, args?: Record<string, unknown>, o
   return end > 0 ? spoken.slice(0, end) : spoken;
 }
 
+export function followingSend(run: Pick<Addressable, "request" | "turn"> | string[], args?: Record<string, unknown>) {
+  const raw = Array.isArray(run) ? run : taskWords(run, true, true);
+  const address = messageAddress(raw);
+  if (!address) return [];
+  const content = args?.body ?? args?.message_body ?? args?.text;
+  const body = typeof content === "string" ? tokens(content.replace(/[,&]/g, " and ")) : [];
+  const tail = raw.slice(address.start + 1);
+  const at = tail.findIndex((word, i) => body[0] === word && body.every((part, j) => tail[i + j] === part));
+  for (let i = 0; i < tail.length; i++) {
+    if (i === at) {
+      i += body.length - 1;
+      continue;
+    }
+    if (!BREAK.has(tail[i])) continue;
+    const next = tail.slice(i + 1);
+    const target = messageAddress(next);
+    if (target) {
+      if (at < i || at >= i + 1 + target.start) return next;
+      i = at + body.length - 1;
+      continue;
+    }
+    if (!NAME_SEPARATOR.test(tail[i]) || VERBS.has(next[0])) break;
+  }
+  return [];
+}
+
 function subjects(raw: string[]): string[] {
   const { subject, first } = taskSubject(raw);
   const address = COMPOSING.has(first) && messageAddress(raw);
@@ -638,15 +664,14 @@ export function stopAction(pending: PendingTask): StopAction {
 
 export function nextSendAction(previous: StopAction, request: string | undefined, tool: string, prompt: string, prior = previous.recipients[0],
   destinations: Pick<PendingTask, "mailbox" | "labels"> = {}): StopAction {
-  if (stopRecipient(prompt).length) return stopAction({ request: prompt, tool, sending: true, ...destinations });
   const end = prior.findIndex((word) => BREAK.has(word));
-  if (end > 0) {
-    const next = prior.slice(end + 1);
-    const address = messageAddress(next);
-    if (address && address.start < address.end) {
-      const recipient = next.slice(address.start, address.end);
-      return stopAction({ request: address.role, recipient, tool, sending: true, group: addressedGroup(address.role, recipient), ...destinations });
-    }
+  const next = previous.following ?? (end > 0 ? prior.slice(end + 1) : []);
+  const address = messageAddress(next);
+  const recipient = address ? next.slice(address.start, address.end) : [];
+  const group = address && addressedGroup(address.role, recipient);
+  if ((!group || destinations.mailbox) && stopRecipient(prompt).length) return stopAction({ request: prompt, tool, sending: true, ...destinations });
+  if (address && recipient.length) {
+    return stopAction({ request: address.role, recipient, tool, sending: true, group, ...destinations });
   }
   const action = stopAction({ request, tool, sending: true, ...destinations });
   if (destinations.mailbox && !action.unknownRecipient) return action;
