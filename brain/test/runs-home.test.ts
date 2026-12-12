@@ -1681,6 +1681,29 @@ test("voice stops the run it names and answers once for it", async () => {
   }
 });
 
+for (const text of ["stop the table, not the desk", "stop the table not the desk"]) {
+  test(`voice keeps the excluded run going: ${text}`, async () => {
+    const { ctx, ws, say, settle, runs, sent, done } = setup({ runs: true });
+    ctx.getWebSockets = () => [ws];
+    try {
+      await say("desk", "look for a standing desk", "voice", { final: true });
+      await say("table", "book a table", "voice", { final: true });
+      await settle();
+      const desk = runs().get("desk")!.turn.abort.signal;
+      const table = runs().get("table")!.turn.abort.signal;
+      await say("stop", text, "voice", { final: true });
+      await settle(() => !runs().has("table"));
+      assert.equal(table.aborted, true);
+      assert.equal(desk.aborted, false);
+      assert.deepEqual([...runs().keys()], ["desk"]);
+      assert.deepEqual(sent.filter((frame) => frame.type === "run.stopped").map((frame) => frame.id), ["table"]);
+      assert.deepEqual(replies(sent).map((reply) => [reply.id, reply.text, reply.quiet]), [["stop", "Stopped the table one.", undefined], ["table", "Okay, I stopped.", true]]);
+    } finally {
+      await done();
+    }
+  });
+}
+
 for (const via of ["voice", "home"] as const) {
   test(`a stop (${via}) while an agent's batch is under way says that step may still finish`, async () => {
     const { home, ws, sent, say, settle, stored, runs, done } = scriptedMac((_body, n) => n === 1

@@ -94,6 +94,22 @@ test("a stop that names two runs stops both, even when one shares more words wit
   assert.deepEqual(control("how are the grocery list and the calendar going?", going), { kind: "status", runs: ["calendar", "grocery"] });
 });
 
+test("a stop matches only affirmative names, even when an excluded name shares more words", () => {
+  assert.deepEqual(control("stop the table not the standing desk", runs), { kind: "stop", runs: ["table"] });
+  assert.deepEqual(control("Cancel the desk and the inbox, but NOT the table.", runs, true), { kind: "stop", runs: ["inbox", "desk"] });
+  assert.deepEqual(control("stop the table, don’t stop the desk", runs), { kind: "stop", runs: ["table"] });
+  assert.equal(control("stop the music, not the desk", runs), undefined);
+  assert.equal(control("stop not the inbox", runs), undefined);
+  assert.equal(control("don't stop the desk one", runs), undefined);
+});
+
+test("an exclusion breaks a naming tie without promoting a weaker match", () => {
+  const lamp = { id: "lamp", request: "find a desk lamp", label: "Desk lamp", started: 4 };
+  assert.deepEqual(control("stop the desk ones, not the lamp", [...runs, lamp]), { kind: "stop", runs: ["desk"] });
+  assert.deepEqual(control("stop the desk ones except the lamp", [...runs, lamp]), { kind: "stop", runs: ["desk"] });
+  assert.equal(control("stop the desk lamp, not the lamp", [...runs, lamp]), undefined);
+});
+
 test("a stop about something no run is doing is a new request", () => {
   assert.equal(control("stop the music", runs), undefined);
   assert.equal(control("cancel all my meetings tomorrow", runs), undefined);
