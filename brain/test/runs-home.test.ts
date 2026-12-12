@@ -2725,6 +2725,80 @@ for (const [tool, request, args, consent, withdrawal] of [
   });
 }
 
+for (const phase of ["mail", "read", "send"] as const) for (const edit of [false, true]) {
+  for (const first of [false, true]) for (const comma of [",", ""]) {
+    test(`KAR-537: Stop keeps the excluded Mail card through a ${phase} result (edit: ${edit}, name first: ${first}, comma: ${!!comma})`, async (t) => {
+      t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+      const mail = phase === "mail", peer = mail ? "Dana" : "Ada";
+      const address = mail ? (first ? "Draft Alex an email:" : "Draft an email to Alex:")
+        : first ? "Send Dana a message saying" : "Send messages to Dana saying";
+      const request = `${address} I am not available today`;
+      const stop = mail ? `Stop the email to Alex${comma} not to Dana` : `Cancel Dana’s messages${comma} not the email`;
+      const { ctx, home, ws, sent, say, settle, runs, done, stored } = scriptedMac((_, n) => {
+        const step = edit ? n - 1 : n;
+        if (!step) return toolCall(n, "list_windows", {});
+        if (step === 2) return toolCall(n, "mail", { action: "send", draft_id: 7, final: true });
+        if (step > 3) return modelSays("Okay.");
+        if (mail) return toolCall(n, "mail", step === 1 ? { action: "search", query: "Alex" }
+          : { action: "draft", to: "Alex@example.test", subject: "Arrival", body: "Not available", send: false });
+        return toolCall(n, "messages", step === 1 && phase === "read" ? { action: "read", chat: "Dana", final: false }
+          : { action: "send", chat: "Dana", text: "Not available" });
+      }, { runs: true, conn: "c1", consentTiers: true, voiceConfirmations: true });
+      ctx.getWebSockets = () => [ws];
+      stored.set("nodeTools:n1", [{ name: "list_windows", description: "List windows", input_schema: { type: "object" } }]);
+      const start = async (id: string, text: string) => {
+        t.mock.timers.tick(6000);
+        await say(id, text, "voice", { final: true });
+        const call = () => sent.find((event) => event.type === "call" && event.run === id);
+        await settle(() => !!call());
+        assert.ok(call());
+        return call();
+      };
+      const result = (id: string, fields: Record<string, unknown>) =>
+        home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id, ...fields }));
+      try {
+        if (edit) await start("prior", request);
+        const active = await start("target", edit ? "No, make it 9 instead" : request);
+        assert.equal(active.tool, mail ? "mail_search" : phase === "read" ? "messages_read" : "messages_send");
+        assert.equal(mail ? active.args.query : active.args.chat, mail ? "Alex" : "Dana");
+        const target = runs().get("target")!;
+        const excluded = await start("peer", `Send the email to ${peer}`);
+        assert.equal(excluded.tool, "mail_send");
+        await result(excluded.id, { ok: false, consent: `Send the email to ${peer} <to@example.test>, “Test”, saying “Ok”?`,
+          consent_token: "peer-proof", consent_tier: "spoken" });
+        await settle(() => sent.some((event) => event.type === "confirm"));
+        const card = sent.find((event) => event.type === "confirm");
+        assert.ok(card?.id);
+        const fields = { final: true, voice_confirmation: card.id };
+        const mark = sent.length;
+        t.mock.timers.tick(6000);
+        await say("stop", stop, "voice", fields);
+        await settle();
+        await result(active.id, mail ? { ok: true, text: "id 81: from Alex <Alex@example.test>, “Friday”, Tue, Nov 24 at 9:12 AM." }
+          : phase === "read" ? { ok: true, text: "Dana: OK." }
+          : { ok: false, consent: "Send this message to Dana?", consent_token: "target-proof", consent_tier: "spoken" });
+        await settle();
+        const events = sent.slice(mark);
+        assert.deepEqual(events.filter((event) => event.type === "run.stopped").map((event) => event.id), ["target"]);
+        assert.deepEqual(events.filter((event) => event.type === "cancel").map((event) => event.id), [active.id]);
+        assert.equal(target.turn.abort.signal.aborted, true);
+        assert.deepEqual(events.filter((event) => ["call", "confirm", "confirm.cleared"].includes(event.type)), []);
+        assert.equal((home as any).pendingConfirm?.id, card.id);
+        t.mock.timers.tick(6000);
+        await say("yes", "Yes", "voice", fields);
+        const approved = () => sent.slice(mark).filter((event) => event.type === "call");
+        await settle(() => !!approved().length);
+        assert.deepEqual(approved().map((event) => [event.tool, event.args.draft_id, event.args.approval]), [["mail_send", 7, "peer-proof"]]);
+        await result(approved()[0].id, { ok: true, text: "Sent.", effect: "confirmed" });
+        await settle();
+        assert.equal(approved().length, 1);
+      } finally {
+        await done();
+      }
+    });
+  }
+}
+
 for (const busy of [false, true]) {
   for (const [tool, request, tasks, text, withdraw, selected] of [
     ["mail_send", "Send the email to Ada", ["Draft a text to Dana"], "No, cancel the email, not the text.", true],

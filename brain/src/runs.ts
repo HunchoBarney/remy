@@ -267,7 +267,7 @@ function taskSubject(clause: string[]) {
   return { request, subject, first };
 }
 
-function taskName(run: Addressable) {
+function taskName(run: Addressable, resolveAddress = false) {
   const raw = taskWords(run);
   const clause = taskWords(run, true);
   const { request, subject, first } = taskSubject(clause);
@@ -275,12 +275,16 @@ function taskName(run: Addressable) {
   if (COMPOSING.has(first)) {
     for (let i = raw.indexOf(request[0]) + 1; i < raw.length && !BREAK.has(raw[i]); i++) heading.add(nameStem(raw[i]));
   }
+  const target = resolveAddress && COMPOSING.has(first) ? messageAddress(clause) : undefined;
+  const leading = target && target.end < clause.length ? target : undefined;
+  if (leading) subject.push(leading.role);
   const channel = subject.findIndex((word) => CHANNEL.has(word));
   const address = channel >= 0 ? channel : subject.findIndex((word) => MESSAGING.has(word));
   const start = clause.indexOf(request[address]) + 1;
   const to = start + (clause[start] === "to" || clause[start] === "from" ? 1 : 0);
   const body = clause.indexOf("saying", to + 1);
   const recipient = run.chat ? tokens(run.chat) : run.editOf ? run.editOf.recipient
+    : leading ? clause.slice(leading.start, leading.end)
     : address >= 0 ? clause.slice(to, body > 0 && body + 1 < raw.length ? body : undefined)
     : COMPOSING.has(first) && [...heading].some((word) => CHANNEL.has(word)) ? [] : undefined;
   return { run, heading, subject: run.editOf?.subject ?? subject, recipient, words: new Set([...raw, ...words(run.label)].map(nameStem)) };
@@ -294,7 +298,7 @@ function correctedCommand(text: string) {
 export function editIdentity(run: Addressable, text: string): TaskIdentity | undefined {
   const [verb, ...object] = taskWords({ ...run, request: correctedCommand(text) }, true);
   if (verb !== "make" && verb !== "fix" && verb !== "update") return;
-  const { subject, recipient } = taskName(steeringTask(run));
+  const { subject, recipient } = taskName(steeringTask(run), true);
   const target = nameStem(object.find((word) => !FILLER.has(word)) ?? "");
   if (object[0] !== "it" && !((CHANNEL.has(target) || COMPOSING.has(target)) && subject.includes(target))) return;
   return { subject, recipient };
@@ -374,15 +378,15 @@ function subjects(raw: string[]): string[] {
 }
 
 function stopTask(run: Addressable, competing: boolean) {
+  const { subject, recipient, words } = taskName(run, competing);
   if (!competing) {
-    const { subject, recipient, words } = taskName(run);
     return { run, words, subjects: new Set(subject), recipients: [], addressed: recipient };
   }
-  const primary = subjects(taskWords(run, true));
+  const primary = run.editOf ? [...subject] : subjects(taskWords(run, true));
   if (primary.includes("text") || primary.includes("message")) primary.push("text", "message");
-  const chat = run.chat ? tokens(run.chat) : undefined;
+  const addressed = recipient?.length ? recipient : undefined;
   return { run, words: new Set([...stopTerms(run.label), ...primary]), subjects: new Set(primary),
-    recipients: [chat ?? stopRecipient(run.request, undefined, run.turn?.openApps)], addressed: chat };
+    recipients: [addressed ?? stopRecipient(run.request, undefined, run.turn?.openApps)], addressed };
 }
 
 function references(targets: string, exclusions: string[], names: StopName[], competing: boolean) {
@@ -637,7 +641,14 @@ export function stopTargets(text: string, running: Addressable[], actions: StopA
   if (waiting && actions.length === 1 && focus?.sending && (role === "message" || role === "send")
       && running.some((run) => sendRoles(run).includes(role))) return;
   const generic = actions.length === 1 && focus?.sending && !answering && declines(text, running, true);
-  return actionStop(phrase, [...running].sort((a, b) => b.started - a.started), actions, generic);
+  const selected = actionStop(phrase, [...running].sort((a, b) => b.started - a.started), actions, generic);
+  if (!selected && waiting && focus?.sending) {
+    const target = words(phrase.split(STOP_EXCLUSION, 1)[0]).join(" ");
+    if ((target === "message" || target === "send") && running.some((run) => run.editOf && sendRoles(run).includes(target))) {
+      return { stopped: new Set<string>(), declines: new Set<StopAction>() };
+    }
+  }
+  return selected;
 }
 
 function selectedRuns(running: Addressable[], selected: NonNullable<ReturnType<typeof stopTargets>>) {
