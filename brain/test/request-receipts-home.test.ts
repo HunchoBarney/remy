@@ -506,6 +506,61 @@ const spokenAnswer = (id: string, confirmation: unknown, text = "Yes") => ({
   id, text, via: "voice", final: true, quiet: true, voice_confirmation: confirmation,
 });
 
+test("an older choice cannot hide the newer Gmail card from a refusal at capacity", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { ws, access, hooks, frame, sent, models, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const started = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const call = Promise.withResolvers<string>(), asked = Promise.withResolvers<void>();
+  const send = ws.send.bind(ws);
+  t.mock.method(ws, "send", (raw: string) => {
+    send(raw);
+    const message = JSON.parse(raw);
+    if (message.type === "call" && message.tool === "messages_send") call.resolve(message.id);
+    if (message.type === "reply" && message.id === "alex") asked.resolve();
+  });
+  const model = hooks.model;
+  hooks.model = async (request) => {
+    if (models() === 1) return modelReply([{ type: "function_call", id: "text", call_id: "text", name: "messages",
+      arguments: JSON.stringify({ action: "send", chat: "Alex", text: "hello" }), status: "completed" }]);
+    if (models() === 2) {
+      started.resolve();
+      await resume.promise;
+    }
+    return model(request);
+  };
+  const jobs = access().runs;
+  try {
+    await frame(ws, "request", spokenAnswer("alex", undefined, "Text Alex hello"));
+    const id = await call.promise;
+    await frame(ws, "request", spokenAnswer("ada", undefined, "Email Ada"));
+    await started.promise;
+    await frame(ws, "result", { id, ok: false, error: "Which one: Alex Kim or Alex Rivera?" });
+    await asked.promise;
+    t.mock.timers.tick(1000);
+    resume.resolve();
+    await drain();
+    const card = ws.last("confirm")!.id;
+    assert.equal(access().pendingConfirm.id, card);
+    assert.ok(access().pendingRecipient.at < access().pendingConfirm.at);
+    for (let i = 0; i < 8; i++) jobs.set(`job-${i}`, { id: `job-${i}`, request: `Research topic ${i}`, label: `Topic ${i}`,
+      slot: i, started: Date.now(), from: "other", turn: { abort: new AbortController() }, on: new Set() });
+    await frame(ws, "request", spokenAnswer("no", undefined, "No"));
+    await drain();
+    assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: card, outcome: "no" });
+    assert.equal(access().pendingConfirm, undefined);
+    assert.equal(access().pendingRecipient, undefined);
+    jobs.delete("job-7");
+    await frame(ws, "request", spokenAnswer("late", card));
+    await drain();
+    assert.match(ws.last("reply")?.text, /confirmation changed/i);
+    assert.deepEqual(sent, []);
+  } finally {
+    resume.resolve();
+    for (let i = 0; i < 8; i++) jobs.delete(`job-${i}`);
+    await drain();
+  }
+});
+
 test("a delayed voice decline cannot retire a different send than the one at ingress", async (t) => {
   const { ws, ask, frame, holdAdmission, sent, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
   const first = await ask();

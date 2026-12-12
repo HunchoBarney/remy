@@ -106,7 +106,7 @@ function capitalised(label: string): string {
 }
 
 /** A run as voice addresses it. */
-export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[] }; sendHints?: string[] }
+export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[] }; sendHints?: string[]; chat?: string }
 
 /** What a request says about the runs already going. `runs` are ids, newest first. */
 export type Control =
@@ -193,7 +193,7 @@ function taskName(run: Addressable) {
   const channel = subject.findIndex((word) => CHANNEL.has(word));
   const address = channel >= 0 ? channel : subject.findIndex((word) => MESSAGING.has(word));
   const start = clause.indexOf(request[address]) + 1;
-  const recipient = address >= 0 ? clause.slice(start + (clause[start] === "to" || clause[start] === "from" ? 1 : 0))
+  const recipient = run.chat ? tokens(run.chat) : address >= 0 ? clause.slice(start + (clause[start] === "to" || clause[start] === "from" ? 1 : 0))
     : COMPOSING.has(first) && [...heading].some((word) => CHANNEL.has(word)) ? [] : undefined;
   return { run, heading, subject, recipient, words: new Set([...raw, ...words(run.label)].map(nameStem)) };
 }
@@ -222,12 +222,13 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean): Con
   const names = runs.map(taskName);
   const matches = (name: ReturnType<typeof stopName>, task: typeof names[number]) => {
     let at = 0;
-    return name.every(({ word: raw, person }) => {
+    const match = name.every(({ word: raw, person }) => {
       if (person && task.recipient) return task.recipient[at++] === raw;
       const word = nameStem(raw);
       if (VERBS.has(word) || CHANNEL.has(word)) return task.subject.includes(word);
       return task.recipient ? task.recipient[at++] === raw : task.words.has(word);
     });
+    return match && (!at || at === task.recipient?.length);
   };
   const requested = targets.split(NAME_SEPARATOR).map(stopName).filter((name) => name.length);
   const candidates = names.filter((task) => requested.some((name) => matches(name, task)));

@@ -1778,10 +1778,40 @@ for (const text of ["Cancel Dana’s messages, not the email", "Cancel Dana's me
 }
 
 for (const comma of [",", ""]) {
+  test(`voice Stop uses the full name of the active Messages call (comma: ${!!comma})`, async () => {
+    const { ctx, home, ws, say, sent, runs, settle, done } = scriptedMac((_body, n) => n <= 2
+      ? toolCall(n, "messages", { action: "send", chat: n === 1 ? "Dana" : "Dana Lee", text: n === 1 ? "First" : "Second" })
+      : modelSays("Okay."), { runs: true, conn: "c1" });
+    ctx.getWebSockets = () => [ws];
+    const calls = () => sent.filter((entry) => entry.type === "call");
+    try {
+      await say("dana", "Send messages to Dana saying First", "voice", { final: true });
+      await settle(() => calls().length === 1);
+      await say("lee", "Send a message to Dana Lee saying Second", "voice", { final: true });
+      await settle(() => calls().length === 2);
+      assert.deepEqual(calls().map((call) => [call.tool, call.args.chat, call.args.approval]),
+        [["messages_send", "Dana", undefined], ["messages_send", "Dana Lee", undefined]]);
+      const email = { id: "email", request: "Draft an email to Ada", label: "Email Ada", started: Date.now(), slot: 2,
+        turn: { abort: new AbortController() }, on: new Set() };
+      (home as any).runs.set("email", email);
+      const lee = runs().get("lee")!;
+      await say("stop", `Cancel Dana’s messages${comma} not the email`, "voice", { final: true });
+      await settle(() => !runs().has("dana"));
+      assert.deepEqual(sent.filter((entry) => entry.type === "run.stopped").map((entry) => entry.id), ["dana"]);
+      assert.deepEqual(sent.filter((entry) => entry.type === "cancel").map((entry) => entry.id), [calls()[0].id]);
+      assert.equal(runs().get("lee"), lee);
+      assert.equal(lee.turn.abort.signal.aborted, false);
+      assert.equal(email.turn.abort.signal.aborted, false);
+    } finally {
+      (home as any).runs.delete("email");
+      await done();
+    }
+  });
   test(`voice Stop distinguishes a contact from the contact's assistant (comma: ${!!comma})`, async () => {
     const tasks = { assistant: "Draft a message to Dana’s assistant", email: "Draft an email to Ada" };
     const text = `Cancel Dana’s messages${comma} not the email`;
     await checkVoiceStop({ ...tasks, dana: "Draft messages to Dana" }, text, "dana");
+    await checkVoiceStop({ ...tasks, dana: "Draft messages to Dana", lee: "Draft messages to Dana Lee" }, text, "dana");
     assert.match(await checkVoiceStop(tasks, text), /task name/);
   });
   test(`voice Stop ends the recipient at the start of the message body (comma: ${!!comma})`, async () => {
@@ -2118,7 +2148,8 @@ for (const voiceConfirmations of [false, true]) {
     ["a cancel excluding the search at capacity", "Search my messages for the tracking number", "Cancel the message not the search", true],
     ["a cancel naming the pending send at capacity", "Search my messages for the tracking number", "Cancel the message", true],
     ["a decline at capacity", deskAndTable.desk, voiceConfirmations ? "No" : "Cancel, not now", true],
-  ] as const) test(`${title} declines the waiting send before a late yes (bound: ${voiceConfirmations})`, async () => {
+  ] as const) test(`${title} declines the waiting send before a late yes (bound: ${voiceConfirmations})`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
     const { ctx, ws, home, say, settle, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations });
     ctx.getWebSockets = () => [ws];
     const send = ws.send;
@@ -2151,6 +2182,8 @@ for (const voiceConfirmations of [false, true]) {
       }
       await say("decline", decline, "voice", { final: true });
       assert.deepEqual(sent.filter((frame) => frame.type === "confirm.cleared"), [{ type: "confirm.cleared", id: "card", outcome: "no" }]);
+      assert.equal((home as any).pendingConfirm, undefined);
+      assert.equal((home as any).pendingAction, undefined);
       assert.deepEqual([...runs().keys()], before);
       assert.ok([...runs().values()].every((run) => !run.turn.abort.signal.aborted));
       assert.equal(replies(sent).find((reply) => reply.id === "decline")?.text, "Okay, I won't do that.");
@@ -2159,8 +2192,12 @@ for (const voiceConfirmations of [false, true]) {
         await settle(() => !runs().has("last"));
         assert.equal(runs().size, 7);
       }
+      t.mock.timers.tick(6000);
       await say("late", "Yes", "voice", { final: true, ...(voiceConfirmations ? { voice_confirmation: "card" } : {}) });
       await settle();
+      const late = replies(sent).find((reply) => reply.id === "late");
+      if (voiceConfirmations) assert.match(late?.text, /confirmation changed/i);
+      else assert.ok(runs().has("late") || late?.state === "done");
       assert.equal(desk.aborted, false);
       assert.deepEqual(sent.filter((frame) => frame.type === "call").map((frame) => frame.tool), []);
       assert.deepEqual(sent.filter((frame) => frame.type === "confirm.cleared"), [{ type: "confirm.cleared", id: "card", outcome: "no" }]);

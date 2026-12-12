@@ -288,7 +288,7 @@ interface Attachment { device: string; timeZone: string; locationTimeZone?: stri
 interface ReceiptWork { abort: AbortController; conn?: string; node?: string; close?: () => void }
 interface RunBudget { handoff: boolean; steps: number }
 const SEND_HINTS = ["message", "send"];
-interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approvalFor?: string; sendHints?: string[] }
+interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approvalFor?: string; sendHints?: string[]; chat?: string }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
 interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; canDispatch?: () => boolean; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
@@ -4844,7 +4844,10 @@ export class Home extends DurableObject<Env> {
         clearTimeout(timer);
         abort?.removeEventListener("abort", stopped);
         going?.turn.abort.signal.removeEventListener("abort", cutOff);
-        if (going) going.asking = false;
+        if (going) {
+          going.asking = false;
+          if (tool === "messages_send" && going.chat === args.chat) going.chat = undefined;
+        }
         this.calls.delete(call);
         resolve(result);
       };
@@ -4953,6 +4956,7 @@ export class Home extends DurableObject<Env> {
         if (going) {
           going.dispatched ??= Date.now();
           if (tool === "messages_send" || tool === "mail_send") going.sendHints = SEND_HINTS;
+          if (tool === "messages_send" && typeof args.chat === "string") going.chat = args.chat;
         }
       } catch {
         if (going && isReceiptRun(id)) {
@@ -5355,12 +5359,13 @@ export class Home extends DurableObject<Env> {
       else if (steer) return void await this.steer(ws, id, text, via, steer);
     }
     if (install && ingress && !separate && !clarification && fresh === undefined && !approving && !archive && !this.pendingConfirm?.cloud
-        && !recipient && !held.length && !approvingRun
+        && (!recipient || (this.pendingConfirm && recipient.at < this.pendingConfirm.at)) && !held.length && !approvingRun
         && (via === "typed" || (via === "voice" && speechFinal)) && waiting() && !this.pendingConfirm?.busy
         && declines(text, running, this.messageSend(admittedAction))) {
       if (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester)) return;
       const card = this.pendingConfirm;
       if (!card || card.id !== ingress.confirmation) return void await confirmationChanged();
+      if (recipient && this.pendingRecipient === recipient) this.pendingRecipient = undefined;
       this.clearConfirm();
       ws.send(JSON.stringify({ type: "confirm.cleared", id: card.id, outcome: "no" }));
       return void await this.say(ws, id, text, via, "Okay, I won't do that.");
