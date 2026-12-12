@@ -2320,10 +2320,12 @@ final class NodeTools {
     func typeAtField(_ args: [String: JSONValue], capture: @MainActor ([String: JSONValue]) async throws -> JSONValue?,
                      secure: @MainActor (Int, CGPoint) -> Bool,
                      call: @MainActor (String, [String: JSONValue]) async throws -> NodeResult) async throws -> NodeResult? {
+        guard !finished, !Task.isCancelled else { throw RunEnded() }
         guard let token = args["element_token"]?.string, let field = fields[token] else { return nil }
         let window: [String: JSONValue] = ["pid": .number(Double(field.pid)), "window_id": .number(Double(field.window)), "session": .string(session)]
-        guard let shot = try await capture(window.merging(["include_screenshot": .bool(true), "include_accessibility_tree": .bool(false)]) { $1 }),
-              let bounds = shot["window_bounds"], let left = bounds["x"]?.double, let top = bounds["y"]?.double,
+        let shot = try await capture(window.merging(["include_screenshot": .bool(true), "include_accessibility_tree": .bool(false)]) { $1 })
+        guard !finished, !Task.isCancelled else { throw RunEnded() }
+        guard let shot, let bounds = shot["window_bounds"], let left = bounds["x"]?.double, let top = bounds["y"]?.double,
               let width = bounds["width"]?.double, let height = bounds["height"]?.double, width > 0, height > 0,
               let pixelsWide = shot["screenshot_width"]?.double, let pixelsHigh = shot["screenshot_height"]?.double else { return nil }
         var center = CGPoint(x: field.rect.midX, y: field.rect.midY)

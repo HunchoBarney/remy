@@ -33,6 +33,27 @@ struct BackgroundTypingTests {
         #expect(result == nil)
     }
 
+    @Test(arguments: [false, true])
+    func stopBeforeOrDuringCapturePreventsFurtherReadsAndInput(_ duringCapture: Bool) async {
+        let tools = target()
+        if !duringCapture { tools.invalidate() }
+        var captures = 0
+        await #expect(throws: RunEnded.self) {
+            try await tools.typeAtField(input, capture: { args in
+                captures += 1
+                tools.invalidate()
+                return capture(args)
+            }, secure: { _, _ in
+                Issue.record("Unexpected field read after Stop")
+                return false
+            }) { tool, _ in
+                Issue.record("Unexpected input after Stop: \(tool)")
+                return NodeResult()
+            }
+        }
+        #expect(captures == (duringCapture ? 1 : 0))
+    }
+
     @Test func aSecureFieldStillRefusesBeforeInput() async throws {
         let result = try await target().typeAtField(input, capture: capture, secure: { _, _ in true }) { tool, _ in
             Issue.record("Unexpected input: \(tool)")
