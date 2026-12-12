@@ -33,6 +33,9 @@
 - If Stop reaches Remy before it hands a message to the sending service, Remy cancels the pending send. A later “yes” can’t revive it. This needs the Brain update. (#414; KAR-531)
 - If a spoken “yes” isn’t tied to a specific question, your Mac no longer saves it to send or repeat when it reconnects. (#415; KAR-532)
 - For approvals handled by the Brain, Remy checks which question was open when you started answering. If there wasn’t exactly one, or if it changed or expired, your “yes” won’t approve anything. (#416; KAR-532)
+- Stop now catches a task whose first action is already waiting on your Mac but hasn’t started yet, whether you stop one task or all of them. (#420; KAR-535)
+- When Remy sends several actions to a background window, clicks and key presses written in shorthand no longer ask to use the foreground. An app can refuse the action instead of taking focus. (#422; KAR-535)
+- If typing into a background window fails, Remy no longer replaces your clipboard and presses Command-V to try again. If it can’t verify an edit, it stops rather than risk typing twice. (#421; KAR-536)
 - Fixes a timing problem in the app-connection tests that failed on slower Macs. (#373; KAR-499)
 - Fixes a build failure with Xcode 26.3. (#395)
 - Fixes voice-timing tests that failed when the Mac was busy. (#406, #407; KAR-471)
@@ -40,6 +43,7 @@
 ### Known limits
 
 - None of these changes has been checked yet in the signed app with the real microphone.
+- Stop can’t recall input once Remy has sent it to the Mac’s input driver. Typing in the frontmost app can still use your clipboard. We haven’t yet verified on a live Mac that you can use the trackpad and copy text uninterrupted while Remy works in another window. (#420, #421, #422; KAR-535, KAR-536)
 - The new approval check needs both Mac 0.1.8 and the updated Brain. Until your Mac connects to that Brain, it refuses spoken approvals it can’t verify. Ordinary voice requests still work. Older Macs keep their previous behavior. This doesn’t change approvals handled locally in Messages. (#416; KAR-532)
 - In Messages, a yes said just before Remy's question reaches the Mac can still count as approval. This happens when Live delivers that yes a few seconds late and a short sound (up to about 1.5 s) follows the question. A real Messages send hasn't been checked yet. (#371; KAR-479)
 - Remy reads Focus from a system file that needs Full Disk Access. Without it, Remy never speaks a heads-up, though notifications still follow Focus. Alerts and spoken items also need the 0.1.8 Brain deploy. (#386; KAR-500)
