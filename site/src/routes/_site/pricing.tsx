@@ -87,7 +87,7 @@ export const Route = createFileRoute("/_site/pricing")({
       title: "Remy pricing: voice assistant plans",
       titleSuffix: null,
       description:
-        "See the upcoming Remy, Remy Pro and Remy Max plans. Join the waitlist to reserve a spot without paying.",
+        "See the upcoming Remy, Remy Pro and Remy Max plans. Requesting a beta invite does not reserve a plan.",
       path: "/pricing",
       image: pricingImage,
     }),
@@ -103,7 +103,7 @@ function Pricing() {
         title={["Plans", "and", "pricing"]}
         subtitle="Paid plans aren’t open yet."
         plans={plans}
-        cta={{ label: "Join the waitlist", href: "/#waitlist" }}
+        cta={{ label: "Request a beta invite", href: "/#waitlist" }}
       />
 
       <div className="mx-auto max-w-3xl px-5 pb-16 md:px-6 md:pb-24">

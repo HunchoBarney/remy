@@ -32,21 +32,48 @@ function Leave() {
   );
   const [error, setError] = useState("");
   useEffect(() => {
-    const value = window.location.hash.slice(1);
-    setToken(/^[A-Za-z0-9_-]{43}$/.test(value) ? value : "");
+    const readLink = () => {
+      const value = window.location.hash.slice(1);
+      setToken(/^(?:beta\.)?[A-Za-z0-9_-]{43}$/.test(value) ? value : "");
+      setState("ready");
+      setError("");
+    };
+    readLink();
+    window.addEventListener("hashchange", readLink);
+    return () => window.removeEventListener("hashchange", readLink);
   }, []);
+  const beta = token?.startsWith("beta.");
 
   const leave = async () => {
-    if (!token) return;
+    if (!token || token !== window.location.hash.slice(1) || state !== "ready")
+      return;
     setState("busy");
     setError("");
     try {
-      const removed = await leaveWaitlist(token);
-      setState(removed ? "left" : "gone");
+      if (beta) {
+        const response = await fetch("/api/beta-leave", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ leaveToken: token.slice(5) }),
+          signal: AbortSignal.timeout(15000),
+        });
+        const data = (await response.json()) as { ok?: unknown };
+        if (!response.ok || data.ok !== true)
+          throw new Error("Couldn’t withdraw your request. Please try again.");
+        if (token !== window.location.hash.slice(1)) return;
+        setState("left");
+      } else {
+        const removed = await leaveWaitlist(token);
+        if (token !== window.location.hash.slice(1)) return;
+        setState(removed ? "left" : "gone");
+      }
       history.replaceState(null, "", window.location.pathname);
     } catch (err) {
+      if (token !== window.location.hash.slice(1)) return;
       setError(
-        err instanceof Error ? err.message : "Something went wrong. Try again.",
+        !beta && err instanceof Error
+          ? err.message
+          : "Something went wrong. Try again.",
       );
       setState("ready");
     }
@@ -59,13 +86,23 @@ function Leave() {
     >
       <header className="py-16 md:py-24">
         <h1 className="text-5xl leading-[1.05] font-semibold tracking-[-0.035em] md:text-7xl">
-          Leave the waitlist
+          {beta ? "Withdraw a beta invite request" : "Leave the waitlist"}
         </h1>
       </header>
       {state === "left" ? (
         <p role="status" className="text-lg">
-          You&rsquo;ve left the list. Your waitlist entry and any reservation
-          are deleted.
+          {beta ? (
+            <>
+              No beta invite request remains for this link. If you requested an
+              invite earlier, use your original link or email <SupportContact />
+              . Your launch waitlist entry and any reservation are unaffected.
+            </>
+          ) : (
+            <>
+              You&rsquo;ve left the list. Your waitlist entry and any
+              reservation are deleted.
+            </>
+          )}
         </p>
       ) : state === "gone" ? (
         <p role="status" className="text-lg">
@@ -75,8 +112,9 @@ function Leave() {
       ) : token ? (
         <>
           <p className="text-lg text-fg-muted">
-            This deletes your waitlist entry, your answers and any reservation.
-            You can join again later.
+            {beta
+              ? "This removes only the beta invite request made with this link. It won’t affect the launch waitlist or any reservation."
+              : "This deletes your waitlist entry, your answers and any reservation. You can join again later."}
           </p>
           <button
             type="button"
@@ -84,7 +122,11 @@ function Leave() {
             disabled={state === "busy"}
             onClick={leave}
           >
-            {state === "busy" ? "Leaving…" : "Leave the waitlist"}
+            {state === "busy"
+              ? "Leaving…"
+              : beta
+                ? "Withdraw request"
+                : "Leave the waitlist"}
           </button>
           {error && (
             <p role="alert" className="mt-3 text-sm font-medium">

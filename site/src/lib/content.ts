@@ -96,6 +96,6 @@ export const faqs: ReadonlyArray<{ question: string; answer: string }> = [
   {
     question: "How do I get Remy?",
     answer:
-      "Request a beta invite for Mac or Windows, or join the launch waitlist. A waitlist reservation does not charge you or make iPhone or Fire TV available.",
+      "Request a beta invite for Mac or Windows. This doesn’t reserve a plan or make iPhone or Fire TV available.",
   },
 ];
