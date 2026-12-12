@@ -5101,7 +5101,7 @@ export class Home extends DurableObject<Env> {
   }
 
   /** A spoken stop or progress question about the runs going now, answered from their state. */
-  private async steer(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, steer: Exclude<Control, { kind: "redirect" }>): Promise<void> {
+  private async steer(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, steer: Exclude<Control, { kind: "redirect" }>, prefix = ""): Promise<void> {
     if (steer.kind === "keep") return this.say(ws, id, text, via, "I didn't stop anything.");
     if (steer.kind === "clarify") return this.say(ws, id, text, via, "I didn't stop anything. Say “stop” followed by the task name.");
     const runs = steer.runs.map((run) => this.runs.get(run)).filter((run): run is Run => run !== undefined);
@@ -5115,7 +5115,7 @@ export class Home extends DurableObject<Env> {
       }
       const cut = runs.flatMap((run) => run.turn.midStep ? [{ name: named(run), place: run.turn.midStep }] : []);
       const said = runs.length > 1 && runs.length === this.runs.size ? `Stopped all ${runs.length}.` : `Stopped ${listed(runs.map(named))}.`;
-      return this.say(ws, id, text, via, cut.length ? `${said} ${midStep(cut, runs.length === 1)}` : said);
+      return this.say(ws, id, text, via, prefix + (cut.length ? `${said} ${midStep(cut, runs.length === 1)}` : said));
     }
     const now = Date.now();
     return this.say(ws, id, text, via, runs.map((run) => {
@@ -5295,14 +5295,15 @@ export class Home extends DurableObject<Env> {
       const card = this.pendingConfirm;
       if (!card || card.id !== ingress.confirmation || !waiting()) return void await confirmationChanged();
       if (response.kind !== "decline") return void await this.steer(ws, id, text, via, response);
-      if (card.busy && [...(card.answers ?? [])].some((answer) => this.runs.get(answer)?.dispatched !== undefined)) {
-        card.withdrawn = true;
-        this.clearConfirm(true);
-        return void await this.say(ws, id, text, via, "That step has already started and may still finish.");
+      const dispatched = card.busy && [...(card.answers ?? [])].some((answer) => this.runs.get(answer)?.dispatched !== undefined);
+      if (dispatched) card.withdrawn = true;
+      this.clearConfirm(dispatched);
+      if (!dispatched) ws.send(JSON.stringify({ type: "confirm.cleared", id: card.id, outcome: "no" }));
+      const warning = "That step has already started and may still finish.";
+      if (response.runs?.length) {
+        return void await this.steer(ws, id, text, via, { kind: "stop", runs: response.runs }, dispatched ? warning + " " : "I declined the pending action. ");
       }
-      this.clearConfirm();
-      ws.send(JSON.stringify({ type: "confirm.cleared", id: card.id, outcome: "no" }));
-      return void await this.say(ws, id, text, via, "Okay, I won't do that.");
+      return void await this.say(ws, id, text, via, dispatched ? warning : "Okay, I won't do that.");
     }
     const held = owned.filter((run) => run.asking);
     if (held.length && !confirmId && (affirmative(text) || archiveAnswer === "yes" || /^\s*(?:no|nope|don't|do not|cancel|never mind)[\s.!]*$/i.test(text))) {

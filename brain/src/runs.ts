@@ -154,6 +154,12 @@ function subjects(request: string): string[] {
   return terms.slice(0, COMPOSING.has(terms[0]) ? 2 : 1);
 }
 
+function taskName(run: Addressable, competing: boolean) {
+  const primary = subjects(run.request);
+  const words = new Set([...stopTerms(run.label), ...(competing ? primary : stopTerms(run.request))]);
+  return { run, words, subjects: new Set(primary) };
+}
+
 function matches(name: string[], task: StopName): boolean {
   const vocabulary = name.length === 1 && (CHANNEL.has(name[0]) || name[0] === "send") ? task.subjects : task.words;
   return name.length > 0 && name.every((word) => vocabulary.has(word));
@@ -167,16 +173,15 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     const named = exact.length === 1 ? [exact[0].id] : addressed(phrase, runs);
     return named.length ? { kind: "stop", runs: named } : undefined;
   }
-  const names = runs.map((run) => {
-    const primary = subjects(run.request);
-    const words = new Set([...stopTerms(run.label), ...(card ? primary : stopTerms(run.request))]);
-    return { run, words, subjects: new Set(primary) };
-  });
+  const names = runs.map((run) => taskName(run, !!card));
   const requested = targets.split(NAME_SEPARATOR).map(stopTerms).filter((name) => name.length);
   const candidates = names.filter((task) => requested.some((name) => matches(name, task)));
   if (!candidates.length) return answering ? undefined : { kind: "clarify" };
   const specific = exact.length === 1 ? candidates.find(({ run }) => run === exact[0]) : undefined;
-  if (!exclusions.length) return specific ? { kind: "stop", runs: [specific.run.id] } : undefined;
+  if (!exclusions.length) {
+    if (requested.length > 1) return { kind: "stop", runs: candidates.map(({ run }) => run.id) };
+    return specific ? { kind: "stop", runs: [specific.run.id] } : undefined;
+  }
   const description = (text: string) => words(text.replace(/\b(?:don['’]?t|do\s+not)\b/gi, "not")).filter((word) => !FILLER.has(word));
   const descriptions = candidates.map(({ run }) => ({ id: run.id, words: description(run.request) }));
   if (descriptions.some(({ words }) => STOP_EXCLUSION.test(words.join(" ")))) {
@@ -210,27 +215,37 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
 
 interface PendingTask { request?: string; label?: string; tool?: string; sending?: boolean }
 
-export function pendingReply(text: string, running: Addressable[], pending: PendingTask = {}): Extract<Control, { kind: "stop" | "clarify" }> | { kind: "decline" } | undefined {
+export function pendingReply(text: string, running: Addressable[], pending: PendingTask = {}): Extract<Control, { kind: "stop" | "clarify" }> | { kind: "decline"; runs?: string[] } | undefined {
   const command = text.trim().replace(REQUEST_PREFIX, "").replace(/[.!?]+$/, "");
   const said = words(command).join(" ").replace(/ (?:please|thanks|thank you)$/, "");
   if (/^(?:(?:no|nope) )?(?:no|nope|not (?:now|yet)|(?:don't|dont|do not)(?: (?:send|do) (?:it|that))?)$/.test(said)) return { kind: "decline" };
   const stop = STOP.exec(command);
   if (!stop) return;
   const [target, ...exclusions] = (stop[1] ?? stop[2] ?? "").split(STOP_EXCLUSION);
-  const identity = new Set([...stopTerms(pending.tool ?? ""), ...stopTerms(pending.label ?? ""),
-    ...subjects(pending.request ?? ""), ...stopTerms(pending.request ? runLabel(pending.request) : "")]);
+  const label = stopTerms(pending.label ?? (pending.request ? runLabel(pending.request) : ""));
+  const identity = new Set([...stopTerms(pending.tool ?? ""), ...label, ...subjects(pending.request ?? "")]);
   if (pending.sending) identity.add("send");
   const card = { words: identity, subjects: identity };
   const requested = target.split(NAME_SEPARATOR).map(stopTerms);
   const protectedNames = alternatives(exclusions);
   if (identity.has("send") && ![...requested, ...protectedNames].some((name) => matches(name, card))) identity.add("message");
-  const targeted = requested.some((name) => matches(name, card));
-  const protectedCard = protectedNames.some((name) => matches(name, card));
-  const answer = targeted || THIS.test(words(target).join(" ")) || /\bnot (?:now|yet)$/.test(said);
+  const targets = requested.filter((name) => matches(name, card));
+  const identifiesCard = (name: string[]) => label.length > 0 && label.every((word) => name.includes(word));
+  const protectedCard = protectedNames.some((name) => matches(name, card)) && !targets.some(identifiesCard);
+  const answer = targets.length || THIS.test(words(target).join(" ")) || /\bnot (?:now|yet)$/.test(said);
   if (!answer && !protectedCard) return;
   const steer = control(text, running, true, card);
-  if (steer?.kind === "stop" && (!answer || steer.runs.length === 1)) return steer;
-  return answer ? { kind: "decline" } : { kind: "clarify" };
+  if (protectedCard) return steer?.kind === "stop" ? steer : { kind: "clarify" };
+  if (steer?.kind !== "stop") return { kind: "decline" };
+  const selected = running.filter((run) => steer.runs.includes(run.id)).map((run) => taskName(run, true));
+  const independent = new Set<string>();
+  let decline = false;
+  for (const name of requested) {
+    const jobs = selected.filter((task) => matches(name, task));
+    if (matches(name, card) && (identifiesCard(name) || jobs.length !== 1)) decline = true;
+    else for (const job of jobs) independent.add(job.run.id);
+  }
+  return decline ? { kind: "decline", runs: steer.runs.filter((id) => independent.has(id)) } : steer;
 }
 
 /**

@@ -3,6 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { memorySql } from "./sqlite.ts";
 import { MAC_UNCONFIRMED, screenWrite } from "../src/done.ts";
+import { runLabel } from "../src/runs.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
 registerHooks({
@@ -1879,7 +1880,7 @@ function heldApproval(voiceConfirmations = true) {
 }
 
 for (const busy of [false, true]) {
-  for (const [tool, request, tasks, text, withdraw] of [
+  for (const [tool, request, tasks, text, withdraw, selected] of [
     ["mail_send", "Send the email to Ada", ["Draft a text to Dana"], "No, cancel the email, not the text.", true],
     ["mail_send", "Send the email to Ada", ["Draft an email to Dana", "Draft an email to Bea", "Draft a text to Dana"], "Cancel the email not the text", true],
     ["mail_send", "Send the email to Ada", ["Draft a text to Dana"], "Cancel the text not the email", false],
@@ -1889,6 +1890,11 @@ for (const busy of [false, true]) {
     ["mail_send", "Send the email to Ada", ["Search my email for the tracking number", "Set a reminder to send the email at five"], "No, cancel sending the email, not the search", true],
     ["mail_send", "Send the draft", ["Search my email for the tracking number", "Set a reminder to review the draft at five"], "No, cancel the draft, not the search.", true],
     ["mail_send", "Send the email to Ada", ["Draft messages to Dana", "Draft messages to Bea"], "Cancel the messages, not the email.", false],
+    ["mail_send", "Send the email to Ada", ["Draft an email to Dana", "Draft an email to Bea"], "Cancel the emails, not the email to Ada.", false],
+    ["mail_send", "Send the email to Ada", ["Draft an email to Ada", "Search my email for the tracking number"], "No, cancel the email to Ada, not the search", true],
+    ["mail_send", "Send the email to Ada", ["Draft an email to Dana"], "No, cancel the email to Ada, not the other email", true],
+    ["mail_send", "Send the email to Ada", ["Draft a text to Dana", "Search my email for the tracking number"], "No, cancel the email to Ada and the text to Dana, not the search.", true, [0]],
+    ["messages_send", "Text Sam hello", ["Draft an email to Dana", "Search my email for the tracking number"], "Cancel the email to Dana and the text to Sam not the search", true, [0]],
     ["click", "Send the email to Ada", ["Write a note to Dana"], "Stop the note, not the email", false],
     ["press_key", "Send the email to Ada", ["Write a note to Dana"], "Stop the note, not the email", false],
     ["move_event", "Move the meeting to noon", ["Write a note to Dana"], "Stop the note, not the meeting", false],
@@ -1908,15 +1914,21 @@ for (const busy of [false, true]) {
       for (const [i, task] of tasks.entries()) await say(`job-${i}`, task, "voice", { final: true });
       const signals = [...runs().values()].map((run) => run.turn.abort.signal);
       assert.equal(signals.length, tasks.length);
-      Object.assign(home, pending);
+      Object.assign(home, pending, { pendingRun: { id: "original", label: runLabel(request), slot: tasks.length, budget: { handoff: false, steps: 0 } } });
       if (busy) {
         await say("approve", "Yes", "voice", fields);
         await checking.promise;
       }
       await say("control", text, "voice", fields);
+      const stopped: readonly number[] = selected ?? (withdraw ? [] : tasks.map((_, i) => i));
       assert.deepEqual(sent.filter((entry) => entry.type === "confirm.cleared"), withdraw ? [{ type: "confirm.cleared", id: "card", outcome: "no" }] : []);
-      assert.deepEqual(sent.filter((entry) => entry.type === "run.stopped").map((entry) => entry.id).sort(), withdraw ? [] : tasks.map((_, i) => `job-${i}`));
-      assert.deepEqual(signals.map((signal) => signal.aborted), tasks.map(() => !withdraw));
+      assert.deepEqual(sent.filter((entry) => entry.type === "run.stopped").map((entry) => entry.id).sort(), stopped.map((i) => `job-${i}`));
+      assert.deepEqual(signals.map((signal) => signal.aborted), tasks.map((_, i) => stopped.includes(i)));
+      if (selected) {
+        const answers = replies(sent).filter((reply) => reply.id === "control");
+        assert.equal(answers.length, 1);
+        assert.match(answers[0].text, /declined.*stopped/i);
+      }
       release.resolve();
       if (busy) await settle(() => replies(sent).some((reply) => reply.id === "approve"));
       else if (withdraw) await say("late", "Yes", "voice", fields);
