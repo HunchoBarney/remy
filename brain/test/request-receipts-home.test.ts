@@ -1171,6 +1171,61 @@ for (const [action, send] of [
   });
 }
 
+for (const card of [false, true]) for (const request of ["In Slack, draft a message to Bea", "In Slack draft a message to Bea"]) {
+  test(`a draft opening an app competes with ${card ? "a waiting card" : "an active send"}: ${request}`, async (t) => {
+    const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
+    const opening = Promise.withResolvers<void>(), sending = Promise.withResolvers<void>();
+    const send = ws.send.bind(ws);
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const event = JSON.parse(raw);
+      if (event.type !== "call") return;
+      if (event.tool === "open_app") opening.resolve();
+      if (event.tool === "messages_send") sending.resolve();
+    });
+    const model = hooks.model;
+    hooks.model = async (input) => {
+      const first = models() === 1;
+      if (!first && (card || models() !== 2)) return model(input);
+      const args = first ? { app: "Slack", background: true } : { action: "send", chat: "Sam", text: "I'm running late" };
+      return modelReply([{ type: "function_call", id: "step", call_id: "step", name: first ? "open" : "messages",
+        status: "completed", arguments: JSON.stringify(args) }], models());
+    };
+    try {
+      await frame(ws, "request", { ...spokenAnswer("draft", undefined, request), apps: ["Messages"] });
+      await opening.promise;
+      const draft = jobs.get("draft");
+      if (card) {
+        await say("ask", "Email Ada");
+        fill();
+      } else {
+        await frame(ws, "request", spokenAnswer("sam", undefined, "Message Sam that I'm running late"));
+        await sending.promise;
+      }
+      const id = ws.last("confirm")?.id, sam = jobs.get("sam");
+      assert.equal(!!id, card);
+      await say("stop", "Cancel the message", id);
+      assert.equal(access().pendingConfirm?.id, id);
+      assert.equal(draft.turn.abort.signal.aborted, false);
+      if (!card) {
+        assert.equal(sam.turn.abort.signal.aborted, false);
+        assert.match(ws.last("reply")?.text, /didn't stop anything/i);
+      }
+      assert.equal(ws.sent.some((event) => ["run.stopped", "cancel", "confirm.cleared"].includes(event.type)), false);
+      assert.deepEqual(sent, []);
+      if (card) {
+        jobs.delete("job-7");
+        await say("yes", "Yes", id);
+        assert.deepEqual(sent, ["Ada@example.test"]);
+      }
+    } finally {
+      clear();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
 for (const [request, final, drafting] of [
   ["What does the text Sam sent me mean?"], ["What does the text Sam sent me mean?", false],
   ["What does the text Sam sent me mean?", true], ["Read the message Sam sent me"],

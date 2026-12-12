@@ -178,6 +178,11 @@ function taskWords(run: Pick<Addressable, "request" | "turn">, bounded = false) 
     const end = first + name.length;
     if (end > start && (placed || VERBS.has(raw[end])) && name.every((word, i) => raw[first + i] === word)) start = end;
   }
+  if (placed && start === first && !VERBS.has(raw[first])) {
+    for (let i = first + 1; i < raw.length && !BREAK.has(raw[i]) && !FILLER.has(raw[i]); i++) {
+      if (VERBS.has(raw[i])) { start = i; break; }
+    }
+  }
   if (placed && start === first && CHANNEL.has(raw[first])) start++;
   if (!bounded) return raw.slice(start);
   const at = [...source.matchAll(/[\p{L}\p{N}'’]+/gu)][start]?.index;
