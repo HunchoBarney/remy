@@ -615,6 +615,32 @@ test("KAR-397: a known token can't change control identity behind the same title
   }
 });
 
+test("KAR-397: unrelated reads before refusal cannot erase the intended window's known ID", async () => {
+  for (const intervening of [{ ...scope, window_id: 78 }, { ...scope, query: "Details" }]) {
+    for (const identifier of ["original", "replacement"]) {
+      const { node, calls } = mac();
+      const forward = node.call;
+      const reads = [
+        state(1, `${previewRow} [id=original]`),
+        state(2, intervening.window_id === 78 ? `${previewRow} [id=foreign]` : '- [5] AXButton "Details"', intervening),
+        state(3, `${previewRow} [id=${identifier}]`),
+      ];
+      node.call = async (name, args) => {
+        if (name === "run_steps") return { ok: false, result_code: "batch_needs_target" };
+        if (name === "get_window_state") return { ok: true, text: reads.shift() };
+        return forward(name, args);
+      };
+      const turn = new Turn(node, ASKED);
+      await turn.call("get_window_state", scope, "");
+      await turn.call("get_window_state", intervening, "");
+      await turn.call("run_steps", refused, "");
+      await turn.call("get_window_state", scope, "");
+      await turn.call("click", { ...scope, element_token: "s00000003:4" }, "");
+      assert.deepEqual(calls.map((call) => call.args.element_token), identifier === "original" ? ["s00000003:4"] : []);
+    }
+  }
+});
+
 test("KAR-397: a completed control cannot rename itself to the next step", async () => {
   for (const id of ["details", "", "preview"]) {
     const { node, calls } = mac();
