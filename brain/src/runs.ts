@@ -166,6 +166,10 @@ function messageAddress(raw: string[]) {
   const end = FILLER.has(raw[channel - 1]) ? channel - 1 : channel;
   const role = nameStem(raw[channel]);
   if (end > first + 1) return { role, start: first + 1, end };
+  if (!CHANNEL.has(role)) {
+    const from = raw.findIndex((word, i) => i > channel && word === "from" && CHANNEL.has(raw[i - 1]));
+    if (from !== -1) return { role, start: from + 1, end: raw.length };
+  }
   return { role, start: channel + (raw[channel + 1] === "to" || raw[channel + 1] === "from" ? 2 : 1), end: raw.length };
 }
 
@@ -191,6 +195,7 @@ function subjects(request: string): string[] {
 
 function taskName(run: Addressable, competing: boolean) {
   const primary = subjects(run.request);
+  if (competing && (primary.includes("text") || primary.includes("message"))) primary.push("text", "message");
   const words = new Set([...stopTerms(run.label), ...(competing ? primary : stopTerms(run.request))]);
   return { run, words, subjects: new Set(primary), recipients: [stopRecipient(run.request)] };
 }
@@ -225,7 +230,9 @@ function matches({ terms, recipient }: Reference, task: StopName): boolean {
 }
 
 function moreSpecific(target: Reference, exclusion: Reference): boolean {
-  return target.recipient.length > exclusion.recipient.length && exclusion.terms.every((word) => target.terms.includes(word));
+  const role = (word: string) => word === "text" ? "message" : word;
+  return target.recipient.length > exclusion.recipient.length
+    && exclusion.terms.every((word) => target.terms.some((term) => role(term) === role(word)));
 }
 
 function namedStop(phrase: string, runs: Addressable[], answering: boolean, card?: StopName): Control | undefined {
@@ -292,16 +299,14 @@ export function pendingReply(text: string, running: Addressable[], pending: Pend
   const label = stopTerms(pending.label ?? (pending.request ? runLabel(pending.request) : ""));
   const identity = new Set([...stopTerms(pending.tool ?? ""), ...label, ...subjects(pending.request ?? "")]);
   if (pending.sending) identity.add("send");
+  if (pending.tool === "messages_send") identity.add("text");
   const recipients = typeof pending.chat === "string" && pending.chat.trim() ? [words(pending.chat)] : [];
   if (pending.recipient?.length) recipients.push(pending.recipient);
-  if (!recipients.length) recipients.push(stopRecipient(pending.request ?? ""));
+  if (!recipients.length || pending.tool === "mail_send") recipients.push(stopRecipient(pending.request ?? ""));
   const card = { words: identity, subjects: identity, recipients };
   const names = running.map((run) => taskName(run, true));
   const { requested, protectedNames } = references(target, exclusions, [...names, card]);
-  if (identity.has("send") && ![...requested, ...protectedNames].some((name) => matches(name, card))) {
-    identity.add("message");
-    if (pending.tool === "messages_send") identity.add("text");
-  }
+  if (identity.has("send") && ![...requested, ...protectedNames].some((name) => matches(name, card))) identity.add("message");
   const targets = requested.filter((name) => matches(name, card));
   const identifiesCard = (name: Reference) => name.recipient.length > 0 || (!recipients[0].length && label.length > 0 && label.every((word) => name.terms.includes(word)));
   const protectedCard = protectedNames.some((name) => matches(name, card)

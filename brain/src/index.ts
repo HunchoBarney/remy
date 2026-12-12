@@ -5936,9 +5936,11 @@ export class Home extends DurableObject<Env> {
         const fresh = /^Start a new chat with (.+?) and send “([\s\S]*)”\?$/.exec(reply);
         const who = parts?.[2] ?? fresh?.[1] ?? (typeof args.chat === "string" && args.chat.trim() ? args.chat : undefined);
         const body = parts?.[1] ?? fresh?.[2] ?? args.text;
-        confirm.recipient = stopRecipient(request, { chat: who, text: body });
+        const title = /^(?:the chat “(.+)”|the group (.+))$/.exec(parts?.[2] ?? "");
+        confirm.recipient = stopRecipient(request, { chat: title?.[1] ?? title?.[2] ?? who, text: body });
         if (typeof body === "string") reminder = `Text to ${who ?? "the open chat"}: “${body}”. Tap Approve on the Mac to send it.`;
       }
+      if (name === "mail_send" && reply.startsWith("Send the email to ")) confirm.recipient = stopRecipient(reply);
       confirm.mac = { request, reminder: turn.private ? masked(reminder) : reminder,
         reminded: (!!replay && !turn.releasedMac) || turn.consentTier === "tap", tier: turn.consentTier, consentTiers: attachment.consentTiers, mailScope,
         ...(turn.outlookSource ? { outlookSource: turn.outlookSource.fingerprint } : {}) };

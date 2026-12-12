@@ -1879,32 +1879,39 @@ function heldApproval(voiceConfirmations = true) {
   return { ...fixture, pending, checking, release };
 }
 
-test("a named withdrawal uses the recipient shown for the open Messages chat", async () => {
-  const { home, ctx, ws, say, sent, settle, done } = scriptedMac((_body, n) => n === 1
-    ? toolCall(n, "messages", { action: "send", text: "I'm outside", final: true }) : modelSays("Okay."), { runs: true, consentTiers: true });
-  ctx.getWebSockets = () => [ws];
-  const send = ws.send;
-  ws.send = (raw) => {
-    send(raw);
-    const frame = JSON.parse(raw);
-    if (frame.type === "call") queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({
-      type: "result", id: frame.id, ok: false, consent: "Send “I'm outside” to Sam Woods, one-on-one, in Messages?", consent_tier: "spoken", consent_token: "sam-token",
-    })));
-  };
-  try {
-    await say("original", "text her that I'm outside", "voice", { final: true });
-    await settle(() => replies(sent).some((reply) => reply.id === "original"));
-    const id = sent.find((frame) => frame.type === "confirm")?.id;
-    assert.ok(id);
-    await say("withdraw", "No, cancel the text to Sam Woods, not the other text", "voice", { final: true });
-    assert.deepEqual(sent.filter((frame) => frame.type === "confirm.cleared"), [{ type: "confirm.cleared", id, outcome: "no" }]);
-    await say("late", "Yes", "voice", { final: true });
-    await settle(() => replies(sent).some((reply) => reply.id === "late"));
-    assert.deepEqual(sent.filter((frame) => frame.type === "call").map((frame) => frame.args), [{ text: "I'm outside" }]);
-  } finally {
-    await done();
-  }
-});
+for (const [tool, request, args, consent, withdrawal] of [
+  ...["Sam Woods, one-on-one,", "the chat “Sam Woods”", "the group Sam Woods"].map((who) => [
+    "messages", "text her that I'm outside", { text: "I'm outside" }, `Send “I'm outside” to ${who} in Messages?`, "No, cancel the text to Sam Woods, not the other text",
+  ] as const),
+  ["mail", "reply to jordan saying I'm in for saturday", { draft_id: 7 }, "Send the email to Jordan Lee, “Re: Dinner Saturday?”, “I'm in for Saturday.”?", "Cancel the email to Jordan Lee, not the other email"],
+] as const) {
+  test(`a named withdrawal uses the recipient shown on the card: ${consent}`, async () => {
+    const { home, ctx, ws, say, sent, settle, done } = scriptedMac((_body, n) => n === 1
+      ? toolCall(n, tool, { action: "send", ...args, final: true }) : modelSays("Okay."), { runs: true, consentTiers: true });
+    ctx.getWebSockets = () => [ws];
+    const send = ws.send;
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type === "call") queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({
+        type: "result", id: frame.id, ok: false, consent, consent_tier: "spoken", consent_token: "fixture-token",
+      })));
+    };
+    try {
+      await say("original", request, "voice", { final: true });
+      await settle(() => replies(sent).some((reply) => reply.id === "original"));
+      const id = sent.find((frame) => frame.type === "confirm")?.id;
+      assert.ok(id);
+      await say("withdraw", withdrawal, "voice", { final: true });
+      assert.deepEqual(sent.filter((frame) => frame.type === "confirm.cleared"), [{ type: "confirm.cleared", id, outcome: "no" }]);
+      await say("late", "Yes", "voice", { final: true });
+      await settle(() => replies(sent).some((reply) => reply.id === "late"));
+      assert.deepEqual(sent.filter((frame) => frame.type === "call").map((frame) => frame.args), [args]);
+    } finally {
+      await done();
+    }
+  });
+}
 
 for (const busy of [false, true]) {
   for (const [tool, request, tasks, text, withdraw, selected] of [
@@ -1932,9 +1939,15 @@ for (const busy of [false, true]) {
     ["mail_send", "Send the email to Ada Woods", ["Draft an email to Ada Wood"], "Cancel the email to Ada Woods, not the email to Ada Wood", true],
     ["mail_send", "Send the email to Ada saying I am running late", ["Draft an email to Dana"], "No, cancel the email to Ada, not the other email", true],
     ["mail_send", "Send the email to Ada saying I am running late", ["Draft an email to Ada", "Search my email for the tracking number"], "No cancel the email to Ada not the search", true],
+    ["mail_send", "Reply to the email from Ada", ["Draft an email to Dana"], "No, cancel the email to Ada, not the other email.", true],
+    ["mail_send", "Reply to the email from Ada Smith", ["Draft an email to Dana", "Draft an email to Bea"], "Cancel the emails not the email to Ada Smith", false],
     ["messages_send", "text Sam I'm running late", ["Draft a text to Dana"], "No, cancel the text to Sam, not the other text.", true],
     ["messages_send", "text her that I'm outside", ["Draft a text to Dana"], "No, cancel the text to Sam, not the other text.", true],
     ["messages_send", "text her that I'm outside", ["Draft a text to Dana", "Draft a text to Bea"], "Cancel the texts not the text to Sam", false],
+    ["messages_send", "message this person hello", ["Draft a message to Dana"], "Cancel the text to Sam, not the other message", true],
+    ["messages_send", "message this person hello", ["Draft a message to Dana"], "Cancel the messages, not the text to Sam", false],
+    ["messages_send", "text Sam hello", ["Draft a text to Dana"], "Cancel the message to Sam not the other text", true],
+    ["messages_send", "text Sam hello", ["Draft a text to Dana"], "Cancel the texts not the message to Sam", false],
     ["messages_send", "Text Sam hello", ["Draft an email to Dana", "Search my email for the tracking number"], "Cancel the email to Dana and the text to Sam not the search", true, [0]],
     ["messages_send", "Send Sam a text saying hello", ["Draft an email to Dana", "Search my email for the tracking number"], "Cancel the email to Dana and the text to Sam not the search", true, [0]],
     ["messages_send", "Send Sam a text saying hello", ["Draft a text to Dana", "Search my email for the tracking number", "Book a table"], "No, cancel the text to Sam, not the other text", true],
