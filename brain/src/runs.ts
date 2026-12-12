@@ -414,7 +414,7 @@ export function stopAction(pending: PendingTask): StopAction {
   const label = pending.sending ? [] : stopTerms(pending.label ?? (pending.request ? runLabel(pending.request) : ""));
   const identity = new Set([...stopTerms(pending.tool ?? ""), ...label, ...subjects(taskWords({ request: pending.request ?? "" }))]);
   if (pending.sending) identity.add("send");
-  if (pending.tool === "mail_send" || (pending.sending && /^(?:GMAIL|OUTLOOK)_/.test(pending.tool ?? ""))) {
+  if (pending.tool === "mail_send" || (pending.sending && (pending.tool === "REMY_UNSUBSCRIBE" || /^(?:GMAIL|OUTLOOK)_/.test(pending.tool ?? "")))) {
     identity.add("email");
     identity.delete("message");
     identity.delete("text");
@@ -475,8 +475,8 @@ export function stopTargets(text: string, running: Addressable[], actions: StopA
   }
   if (!stop) return;
   const phrase = (stop[1] ?? stop[2] ?? "").trim().replace(/^(?:the|my|your)\s+/i, "");
-  if (EVERY_WORD.test(phrase) && EVERY.test(phrase) && actions.some((action) => action.sending)) {
-    return { stopped: new Set(running.map((run) => run.id)), declines: new Set(actions) };
+  if (EVERY_WORD.test(phrase) && EVERY.test(phrase) && actions.length) {
+    return { stopped: new Set(running.map((run) => run.id)), declines: new Set(actions), all: true };
   }
   const generic = actions.length === 1 && focus?.sending && !answering && declines(text, running, true);
   return actionStop(phrase, [...running].sort((a, b) => b.started - a.started), actions, generic);

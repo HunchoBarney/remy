@@ -736,29 +736,29 @@ export function unsubscribePlan(found: Awaited<ReturnType<typeof unsubscribeTarg
 }
 
 /** Runs an approved unsubscribe: a one-click POST through `post`, or an email to the list address, one sender at a time. */
-export async function runUnsubscribe(run: Execute, post: (url: string) => Promise<boolean>, targets: Unsubscribe[], signal?: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean }> {
+export async function runUnsubscribe(run: Execute, post: (url: string) => Promise<boolean>, targets: Unsubscribe[], signal?: AbortSignal, withdrawn = () => false): Promise<{ ok: boolean; text: string; unsure?: boolean }> {
   const failed: string[] = [];
   let done = 0;
   let unconfirmed = 0;
   for (const target of targets) {
-    if (signal?.aborted) break;
+    if (signal?.aborted || withdrawn()) break;
     try {
       const ours = (host: string) => Boolean(target.domain) && site(`x@${host}`) === target.domain;
       if (target.post && publicHost(new URL(target.post)) && ours(new URL(target.post).hostname.replace(/\.$/, ""))) {
-        if (await post(target.post)) done++; else failed.push(target.name);
+        if (await post(target.post)) done++; else if (!withdrawn()) failed.push(target.name);
       } else if (target.mailto && ours(target.mailto.to.split("@")[1] ?? "")) {
         await run("GMAIL_SEND_EMAIL", { recipient_email: target.mailto.to, ...UNSUBSCRIBE_MAIL });
         done++;
       } else failed.push(target.name);
     } catch (error) {
       if (unknownOutcome(error)) unconfirmed++;
-      else failed.push(target.name);
+      else if (!withdrawn()) failed.push(target.name);
     }
   }
   console.log(JSON.stringify({ event: "unsubscribed", done, failed: failed.length }));
   return {
     ok: done > 0,
     ...(unconfirmed ? { unsure: true } : {}),
-    text: `Unsubscribed from ${fmt(done)} of ${counted(targets.length, "sender")}${failed.length ? `; ${listed(failed)} didn't take it` : ""}${unconfirmed ? `; ${fmt(unconfirmed)} unconfirmed` : ""}${signal?.aborted ? "; stopped" : ""}. Senders can take a few days to stop.`,
+    text: `Unsubscribed from ${fmt(done)} of ${counted(targets.length, "sender")}${failed.length ? `; ${listed(failed)} didn't take it` : ""}${unconfirmed ? `; ${fmt(unconfirmed)} unconfirmed` : ""}${signal?.aborted || (withdrawn() && done < targets.length) ? "; stopped" : ""}. Senders can take a few days to stop.`,
   };
 }

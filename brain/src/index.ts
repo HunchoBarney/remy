@@ -296,7 +296,7 @@ interface Run extends Addressable { slot: number; turn: Turn; status: Status; di
 interface SendApproval extends StopAction {
   id: string; node: string; action: AppAction; receipt?: string;
   requester?: WebSocket; batches?: ReturnType<typeof bulkArguments>;
-  checks: Set<Promise<void>>; dispatched?: boolean; withdrawn?: boolean; confirmed?: boolean; refresh?: string; partial?: string;
+  checks: Set<Promise<void>>; dispatched?: boolean; withdrawn?: boolean; confirmed?: string; refresh?: string; partial?: string;
 }
 
 const connectorTool = (action: AppAction) => action.tool === REMY_BULK ? String(action.arguments.tool) : action.tool;
@@ -1766,7 +1766,7 @@ export class Home extends DurableObject<Env> {
             await Promise.all(approval.checks);
             continue;
           }
-          if (send?.withdrawn || (send?.dispatched && !send.batches && !send.refresh)) throw new Refusal("That approval is no longer available.");
+          if ((execution && approval?.withdrawn) || (send?.dispatched && !send.batches && !send.refresh)) throw new Refusal("That approval is no longer available.");
           if (canDispatch && (all || init?.method === "POST" && /\/(execute|auth_configs|link)$/.test(String(input))) && !canDispatch()) {
             throw new Error("The request was stopped or its approval expired before dispatch.");
           }
@@ -1779,6 +1779,7 @@ export class Home extends DurableObject<Env> {
           if (service === "supermemory" && init?.method === "POST" && typeof body === "string" && String(input).endsWith("/document")) {
             this.ctx.waitUntil(this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).spendCharge(home, body.length * INGEST_CENTS_PER_CHAR));
           }
+          if (approval?.action.tool === REMY_UNSUBSCRIBE && execution?.tool_slug === "GMAIL_SEND_EMAIL") approval.dispatched = true;
           if (!send) return fetch(input, init);
           const refreshing = send.refresh !== undefined;
           if (refreshing) {
@@ -3317,7 +3318,8 @@ export class Home extends DurableObject<Env> {
         const name = app?.name ?? "The app";
         const stopped = !unsure && approval?.withdrawn ? approval.partial ?? (!approval.dispatched ? "Stopped before the step was sent." : undefined) : undefined;
         const actions = [`${action.tool}: ${stopped ?? (unsure ? "unconfirmed" : result.ok ? "done" : "failed")}`];
-        const turn = this.transcript.add({ who: "remy", text: stopped ?? (isCleanup(action) ? result.text : unsure ? `${name} didn't say whether it went through. Check ${name} before trying again.` : result.ok ? "Done." : actionFailed(app?.name, result.text)), actions });
+        const confirmed = approval?.withdrawn && !unsure ? approval.confirmed : undefined;
+        const turn = this.transcript.add({ who: "remy", text: stopped ?? confirmed ?? (isCleanup(action) ? result.text : unsure ? `${name} didn't say whether it went through. Check ${name} before trying again.` : result.ok ? "Done." : actionFailed(app?.name, result.text)), actions });
         const history = await this.history();
         history.push(system(`The person approved this in the Home window. ${action.tool}: ${stopped ?? (unsure ? "unconfirmed: it may have gone through, so don't run it again until the person has checked" : result.ok ? "done" : `failed (${untrusted(app?.name ?? "app", result.text.slice(0, 160))})`)}`), assistant(turn.text));
         await this.ctx.storage.put({ history: history.slice(-HISTORY_ITEMS), historyAt: Date.now() });
@@ -3873,8 +3875,10 @@ export class Home extends DurableObject<Env> {
     const mac = action?.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
     const request = card.continued ? undefined : card.mac?.request;
     const sendPress = mac && (screenWrite(mac.tool, mac.args) || mac.tool === "phone_tap" || (mac.tool === "phone_type" && mac.args.submit === true));
+    const unsubscribe = action?.tool === REMY_UNSUBSCRIBE && Array.isArray(action.arguments.targets)
+      && action.arguments.targets.some((target) => target.mailto);
     return card.stopAction ??= stopAction({
-      tool: mac?.tool ?? (action && connectorTool(action)), sending: this.messageSend(action) || !!sendPress,
+      tool: mac?.tool ?? (action && connectorTool(action)), sending: this.messageSend(action) || !!sendPress || unsubscribe,
       request, label: card.continued ? undefined : this.pendingRun?.label,
       contact: mac?.tool === "messages_send" && mac.args?.group !== true ? mac.args?.chat : card.requestedTo,
       recipient: card.recipient, display: card.display, mailbox: card.mailbox ?? action?.arguments.recipient_email,
@@ -3884,7 +3888,7 @@ export class Home extends DurableObject<Env> {
   private pendingSend(ws: WebSocket, selected = false): SendApproval | undefined {
     const card = this.pendingConfirm, action = this.pendingAction, node = this.pendingNode;
     if (!node || !card || !action || (card.cloud && card.cloud.requester !== ws)) return;
-    if (!selected && !card.send?.checks.size && action.tool !== REMY_MAC && !this.messageSend(action)) return;
+    if (!selected && !card.send?.checks.size && this.receipted(action) && action.tool !== REMY_UNSUBSCRIBE && !this.messageSend(action)) return;
     if (card.send && (card.send.action !== action || card.send.node !== node || card.send.id !== card.id)) return;
     const receipt = this.pendingRun && isReceiptRun(this.pendingRun.id) ? this.pendingRun.id : undefined;
     return card.send ??= { id: card.id, node, action, receipt, ...this.stopIdentity(card), checks: new Set(),
@@ -3943,7 +3947,8 @@ export class Home extends DurableObject<Env> {
     const selected = stopTargets(text, others, options, focus, { bound: pinned, choosing });
     if (!selected) return;
     const jobs = others.filter((run) => selected.stopped.has(run.id));
-    const targets = actions.filter((action) => selected.declines.has(action));
+    const all = "all" in selected && selected.all;
+    const targets = all ? [...new Set([...actions, ...active])] : actions.filter((action) => selected.declines.has(action));
     const remotes = choices.filter(({ action }) => selected.declines.has(action)).map(({ hold }) => hold);
     if (other && selected.declines.has(other)) {
       if (!targets.length && !remotes.length) return;
@@ -4134,9 +4139,10 @@ export class Home extends DurableObject<Env> {
     });
     console.log(JSON.stringify({ event: "bulk_ran", app: bulk.app, tool: bulk.tool, done: done.done, ok: done.ok, ...(done.unsure ? { unsure: true } : {}), ...(done.skipped ? { skipped: done.skipped } : {}), ...(done.unchecked ? { unchecked: done.unchecked } : {}) }));
     const planned = Array.isArray(bulk.ids) ? bulk.ids.length : 0;
-    if (context.approval?.withdrawn && !done.unsure && done.done < planned) {
+    if (context.approval?.sending && !done.unsure) {
       const noun = /^(?:GMAIL|OUTLOOK)_/.test(bulk.tool) ? "emails" : "messages";
-      context.approval.partial = `I stopped after ${fmt(done.done)} of ${fmt(planned)} ${noun}.`;
+      if (done.ok && done.done === planned) context.approval.confirmed = `Sent ${fmt(done.done)} ${noun}.`;
+      else if (context.approval.withdrawn && done.done < planned) context.approval.partial = `I stopped after ${fmt(done.done)} of ${fmt(planned)} ${noun}.`;
     }
     if (!done.done && done.unchecked === planned) return { ok: false, text: "Gmail couldn't recheck your inbox right before archiving, so I archived 0 emails. Try again in a minute." };
     if (!done.done && done.skipped === planned) return { ok: false, text: "Those emails have all left your inbox, been starred or moved to Primary since the plan, so I archived 0 emails." };
@@ -4153,13 +4159,17 @@ export class Home extends DurableObject<Env> {
     const apps = context.apps ?? await this.apps(context.home, true, context.canDispatch);
     if (!apps) return { ok: false, text: "Cloud apps aren't available." };
     const post = async (url: string) => {
-      if (context.canDispatch?.() === false) return false;
+      while (context.approval?.checks.size) await Promise.all(context.approval.checks);
+      if (context.approval?.withdrawn || context.canDispatch?.() === false) return false;
       const deadline = AbortSignal.timeout(15_000);
+      if (context.approval) context.approval.dispatched = true;
       const reply = await fetch(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "List-Unsubscribe=One-Click", redirect: "manual", signal: context.signal ? AbortSignal.any([context.signal, deadline]) : deadline });
       return reply.status < 400;
     };
     context.status?.("Unsubscribing");
-    const done = await runUnsubscribe((tool, args) => apps.execute(tool, args, context.signal), post, (action.arguments.targets ?? []) as Unsubscribe[], context.signal);
+    const done = await runUnsubscribe((tool, args) => apps.execute(tool, args, context.signal), post,
+      (action.arguments.targets ?? []) as Unsubscribe[], context.signal, () => !!context.approval?.withdrawn);
+    if (context.approval && done.ok && !done.unsure) context.approval.confirmed = done.text;
     context.receipt?.(activity({ app: "gmail", text: done.text, undoable: false, afterYes: true, verified: false }));
     return done;
   }
@@ -4902,7 +4912,9 @@ export class Home extends DurableObject<Env> {
     const [requester, target] = await Promise.all([this.admitted(ws, true), this.admitted(hold.target, true)]);
     const verdict = requester && target && this.remoteLive(hold)
       ? await this.directory().verifyRemote(hold.step, message.signature).catch(() => "refused" as const) : "refused";
-    while (hold.checks.size) await Promise.all(hold.checks);
+    while (hold.checks.size || hold.job.approval?.checks.size) {
+      await Promise.all([...hold.checks, ...(hold.job.approval?.checks ?? [])]);
+    }
     if (verdict !== "ok") return hold.finish(verdict);
     if (!this.remoteLive(hold)) return hold.finish("expired");
     const now = Date.now();
@@ -5054,7 +5066,7 @@ export class Home extends DurableObject<Env> {
         }
         this.calls.delete(call);
         if (released && going) {
-          released.confirmed = result.ok && !result.unsure && result.effect === "confirmed";
+          if (result.ok && !result.unsure && result.effect === "confirmed") released.confirmed = "Sent.";
           return resolve(finishApproval(released, going.turn).then(() => result));
         }
         if (closing) return resolve(Promise.all(closing).then(() => result));
@@ -5144,7 +5156,9 @@ export class Home extends DurableObject<Env> {
             going.asking = true;
             this.ctx.waitUntil((async () => {
               const fields = await this.directory().prepareRemote(step);
+              while (going.approval?.checks.size) await Promise.all(going.approval.checks);
               if (!this.calls.has(call)) return;
+              if (going.approval?.withdrawn) return finish("no");
               if (!fields || (payment && !fields.approval)) return finish(payment ? "approval_key_required" : "refused");
               const hold: RemoteHold = { step: { ...step, ...fields }, run: id, job: going, requester: origin, target: ws, busy: false, checks: new Set(), finish };
               confirm = step.confirm;
@@ -6187,8 +6201,8 @@ export class Home extends DurableObject<Env> {
       state = "error";
       reply = turn.unconfirmed ?? "I didn't confirm whether a step went through. Check what already happened before trying again.";
     } else if (stopped && run.approval?.withdrawn && run.approval.confirmed) {
-      reply = "Sent.";
-    } else if (stopped && approvalFor && asked) {
+      reply = run.approval.confirmed;
+    } else if (stopped && (approvalFor || run.approval?.withdrawn) && asked) {
       const sent = remoteSendEffect(asked.tool) && turn.steps.some((step) => step.tool === asked.tool && step.ok);
       const macSent = turn.releasedMac?.result.ok && !turn.releasedMac.result.unsure && ["mail_send", "messages_send"].includes(String(asked.arguments.tool));
       if (sent || macSent) reply = "Sent.";
