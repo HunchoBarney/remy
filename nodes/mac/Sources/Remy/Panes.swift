@@ -31,6 +31,19 @@ enum Panes {
         }
     }
 
+    static func focusedArea<Node>(from focus: Node?, parent: (Node) -> Node?, role: (Node) -> String?,
+                                  isTargetWindow: (Node) -> Bool) -> Node? {
+        var node = focus
+        var area: Node?
+        for _ in 0..<32 {
+            guard let current = node, let kind = role(current) else { return nil }
+            if kind == "AXWindow" { return isTargetWindow(current) ? area : nil }
+            if area == nil, kind == "AXScrollArea" || kind == "AXWebArea" { area = current }
+            node = parent(current)
+        }
+        return nil
+    }
+
     /// The first element under `root` whose title, value or description
     /// contains `text` and that shows inside `visible`.
     static func find(_ text: String, under root: AXUIElement, visible: CGRect?) -> Hit? {

@@ -86,6 +86,22 @@ struct DoneCheckTests {
         #expect(unknownStart.ok && unknownStart.text == "Fixture is at the bottom.")
     }
 
+    @MainActor @Test func endChecksTheFocusedPaneInTheTargetWindowNotItsLargerNeighbor() async {
+        let parent = ["row": "sidebar", "sidebar": "window", "editor": "main", "main": "window"]
+        let roles = ["row": "AXRow", "sidebar": "AXScrollArea", "editor": "AXTextArea", "main": "AXScrollArea", "window": "AXWindow"]
+        func pane(_ focus: String?, in window: String = "window") -> String? {
+            Panes.focusedArea(from: focus, parent: { parent[$0] }, role: { roles[$0] }, isTargetWindow: { $0 == window })
+        }
+        let positions = ["sidebar": 0.3, "main": 1.0]
+        let sidebar = pane("row")
+        #expect(sidebar == "sidebar")
+        #expect(pane("editor") == "main")
+        #expect(pane("row", in: "otherWindow") == nil)
+        #expect(pane(nil) == nil)
+        let result = await DoneCheck.scrollToEdge(before: 0.1, down: true, app: "Fixture") { sidebar.flatMap { positions[$0] } }
+        #expect(!result.ok && result.unsure)
+    }
+
     @Test func aSkipIsDoneOnlyOnADifferentTrack() {
         let one = PlayerScript.State(playing: true, trackID: "spotify:track:1", track: "One", artist: "A")
         let two = PlayerScript.State(playing: true, trackID: "spotify:track:2", track: "Two", artist: "B")
