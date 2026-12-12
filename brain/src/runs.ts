@@ -106,7 +106,7 @@ function capitalised(label: string): string {
 }
 
 /** A run as voice addresses it. */
-export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[] }; priorRoles?: string[] }
+export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[] }; sendHints?: string[] }
 
 /** What a request says about the runs already going. `runs` are ids, newest first. */
 export type Control =
@@ -200,7 +200,7 @@ function taskName(run: Addressable) {
 
 export function sendRoles(run: Addressable) {
   const { heading, subject, words: named } = taskName(run);
-  const roles = new Set(run.priorRoles);
+  const roles = new Set(run.sendHints);
   const messaging = (word: string) => MESSAGING.has(word) && word !== "call" && word !== "ring";
   if (subject[0] === "send" || messaging(subject[0])) roles.add("send");
   if (roles.has("send") || [...heading].some(messaging)) roles.add("message");

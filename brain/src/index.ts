@@ -287,7 +287,8 @@ interface Attachment { device: string; timeZone: string; locationTimeZone?: stri
 /** `from`: the connection that asked; `on`: the other devices' connections it has called; `asking`: one of them holds a call while it asks the person for a yes. */
 interface ReceiptWork { abort: AbortController; conn?: string; node?: string; close?: () => void }
 interface RunBudget { handoff: boolean; steps: number }
-interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approvalFor?: string; priorRoles?: string[] }
+const SEND_HINTS = ["message", "send"];
+interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approvalFor?: string; sendHints?: string[] }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
 interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; canDispatch?: () => boolean; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
@@ -4949,7 +4950,10 @@ export class Home extends DurableObject<Env> {
       });
       try {
         ws.send(JSON.stringify({ type: "call", id: call, tool, args, ...(run ? { run: id, label: run.label, slot: run.slot } : {}), ...(from ? { from } : {}) }));
-        if (going) going.dispatched ??= Date.now();
+        if (going) {
+          going.dispatched ??= Date.now();
+          if (tool === "messages_send" || tool === "mail_send") going.sendHints = SEND_HINTS;
+        }
       } catch {
         if (going && isReceiptRun(id)) {
           going.turn.uncertain = true;
@@ -5063,14 +5067,14 @@ export class Home extends DurableObject<Env> {
    * A newer request takes over `run`: it ends without a word, and its label and colour are free to carry on. The node
    * hears it ended, so its cursor leaves and the apps it held are free even when the newer request takes another slot.
    */
-  private replace(run: Run, ws: WebSocket): { label: string; slot: number; priorRoles: string[] } {
+  private replace(run: Run, ws: WebSocket): { label: string; slot: number; sendHints: string[] } {
     run.replaced = true;
     this.cancelReceipt(run.id);
     run.turn.abort.abort();
     this.runs.delete(run.id);
     ws.send(JSON.stringify({ type: "ended", id: run.id }));
     for (const other of this.ctx.getWebSockets()) if (run.on.has(attached(other).conn ?? "")) other.send(JSON.stringify({ type: "ended", id: run.id }));
-    return { label: run.label, slot: run.slot, priorRoles: sendRoles(run) };
+    return { label: run.label, slot: run.slot, sendHints: sendRoles(run) };
   }
 
   /** Appends to the conversation one write at a time, so runs that finish together keep each other's turns. */
@@ -5341,7 +5345,7 @@ export class Home extends DurableObject<Env> {
       const presented = clarification !== undefined && this.presentClarification(ws, id, recipient.question, recipient);
       return void await this.say(ws, id, text, via, recipient.question, !clarification, presented);
     }
-    let carried: { label: string; slot: number; priorRoles?: string[] } | undefined;
+    let carried: { label: string; slot: number; sendHints?: string[] } | undefined;
     const running = concurrent ? [...this.runs.values()] : [];
     const approvingRun = running.some((run) => run.asking || run.approvalFor !== undefined || run.turn.pendingAction !== undefined);
     if (!clarification && concurrent && fresh === undefined) {
@@ -5351,8 +5355,9 @@ export class Home extends DurableObject<Env> {
       else if (steer) return void await this.steer(ws, id, text, via, steer);
     }
     if (install && ingress && !separate && !clarification && fresh === undefined && !approving && !archive && !this.pendingConfirm?.cloud
+        && !held.length && !approvingRun
         && (via === "typed" || (via === "voice" && speechFinal)) && waiting() && !this.pendingConfirm?.busy
-        && declines(text, running, !approvingRun && this.messageSend(admittedAction))) {
+        && declines(text, running, this.messageSend(admittedAction))) {
       if (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester)) return;
       const card = this.pendingConfirm;
       if (!card || card.id !== ingress.confirmation) return void await confirmationChanged();
@@ -5496,7 +5501,8 @@ export class Home extends DurableObject<Env> {
       this.pendingAction = undefined;
       this.pendingRun = undefined;
     }
-    const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), approvalFor, priorRoles: carried?.priorRoles, ...(approvedCleanup ? { archive: true } : {}) };
+    const messaging = messagingNote(text);
+    const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), approvalFor, sendHints: messaging ? SEND_HINTS : carried?.sendHints, ...(approvedCleanup ? { archive: true } : {}) };
     this.runs.set(id, run);
     const status = link.status;
     link.status = (now) => {
@@ -5682,7 +5688,7 @@ export class Home extends DurableObject<Env> {
     try {
       if (mailScope?.app === "outlook") turn.outlookSource = await this.outlookMessageFor(attachment.home, mailScope, turn.abort.signal, canDispatch);
       const notes = [
-        facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text), windowNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : "", task ?? "",
+        facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messaging, windowNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : "", task ?? "",
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
         clock(new Date(), timeZone),
       ].filter(Boolean).join("\n\n");

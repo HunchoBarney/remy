@@ -632,6 +632,8 @@ test("remote yes stays on the keyed requester and matches the held call; stop re
 
 for (const [title, request, text] of [
   ["a refusal while the PC is verifying approval cancels that hold before a local card", "On my PC send the message", "No"],
+  ["a Stop during PC verification cannot decline a calendar move at capacity", "On my PC send the message", "Stop"],
+  ["a generic refusal during PC verification cannot decline a calendar move at capacity", "On my PC send the message", "Don't do it"],
   ["a named Stop reaches the held PC email even when its body contains not", "On my PC send an email to Ada saying I am not available today", "No, cancel the email to Ada, not the text"],
   ["a named Stop reaches the held PC text without stopping another draft", "On my PC send a text to Sam", "No, cancel the text to Sam, not the other text"],
 ] as const) test(title, async (t) => {
@@ -649,7 +651,8 @@ for (const [title, request, text] of [
   for (const ws of [mac, pc]) ws.serializeAttachment({ ...ws.deserializeAttachment(), keyed: true });
   const abort = new AbortController();
   const draft = new AbortController();
-  if (text !== "No") (instance as any).runs.set("draft", { id: "draft", request: "Draft a text to Dana", label: "Text Dana",
+  const generic = text === "Stop" || text === "Don't do it";
+  if (text !== "No" && !generic) (instance as any).runs.set("draft", { id: "draft", request: "Draft a text to Dana", label: "Text Dana",
     started: Date.now() - 1, turn: { abort: draft }, on: new Set(), from: "mac-1" });
   (instance as any).runs.set("remote-run", { id: "remote-run", request, label: "Message", started: Date.now(),
     turn: { abort }, on: new Set(), from: "mac-1" });
@@ -671,9 +674,17 @@ for (const [title, request, text] of [
   try {
     const result = link.call("computer", { action: { type: "click", x: 1, y: 2 } });
     const id = calls(pc).at(-1).id;
-    const local = text === "No" ? { id: "local", at: Date.now(), sent: { kind: "send" } } : undefined;
+    const local = text === "No" ? { id: "local", at: Date.now(), sent: { kind: "send" } }
+      : generic ? { id: "move", at: Date.now(), sent: { kind: "other" } } : undefined;
     if (local) Object.assign(instance, { pending: "Send the email?", pendingNode: mac.deserializeAttachment().node, pendingConfirm: local,
       pendingAction: { tool: "REMY_MAC", arguments: { tool: "mail_send", args: { draft_id: 7 } } } });
+    if (generic) {
+      Object.assign(instance, { pending: "Move Standup to 3?",
+        pendingAction: { tool: "REMY_MAC", arguments: { tool: "move_event", args: { title: "Standup" } } } });
+      for (let i = 1; i < 8; i++) (instance as any).runs.set(`job-${i}`, { id: `job-${i}`, request: `Research topic ${i}`,
+        label: `Topic ${i}`, slot: i, started: Date.now(), turn: { abort: new AbortController() }, from: "other", on: new Set() });
+      assert.equal((instance as any).runs.size, 8);
+    }
     await tell(pc, { type: "asking", id, kind: "send", prompt: "Send the message?", app: "mail.exe" });
     const confirm = await question.promise;
     const answer = tell(mac, { type: "confirm.answer", id: confirm.id, action: confirm.action, yes: true, source: "tap" });
@@ -683,6 +694,16 @@ for (const [title, request, text] of [
     ready.resolve();
     await answer;
     await settled();
+    if (generic) {
+      assert.notEqual(confirm.id, local?.id);
+      assert.equal((instance as any).pendingConfirm, local);
+      assert.deepEqual(mac.sent.filter((entry) => entry.type === "confirm.cleared" && entry.id === local?.id), []);
+      assert.doesNotMatch(mac.sent.find((entry) => entry.type === "reply" && entry.id === "no")?.text, /won't do that/);
+      const frames = pc.sent.filter((entry) => entry.type === "approval" || entry.type === "cancel");
+      assert.deepEqual(frames.map((frame) => frame.id), [id]);
+      assert.equal((await result).ok, frames[0].yes === true);
+      return;
+    }
     assert.deepEqual(pc.sent.filter((message) => message.type === "approval" && message.yes), []);
     assert.equal(pc.sent.find((message) => message.type === "cancel")?.id, id);
     assert.deepEqual(await result, { ok: false, error: "stopped" });

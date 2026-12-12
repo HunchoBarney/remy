@@ -1921,10 +1921,15 @@ for (const voiceConfirmations of [false, true]) {
     ["corrected recipient-first", "Send Bea a message saying I’ll arrive at eight", "Bea"],
     ["corrected text", "Text Bea saying I’ll arrive at eight", "Text Bea"],
     ["app-qualified", "Draft a Slack message to Bea", undefined],
+    ["Messages request", "Tell Priya I'll be there at 6", undefined],
+    ["iMessage request", "iMessage Biggest K good game", undefined],
+    ["in-flight Mac", "Let Priya know I'm running late", undefined],
   ] as const) test(`a competing ${kind} message protects an unrelated send at capacity (bound: ${voiceConfirmations})`, async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
     const { ctx, ws, home, say, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations });
     ctx.getWebSockets = () => [ws];
+    let held: Promise<unknown> | undefined;
+    let link: { close(): void } | undefined;
     try {
       await say("search", "Search my messages for the tracking number");
       t.mock.timers.tick(1000);
@@ -1936,16 +1941,30 @@ for (const voiceConfirmations of [false, true]) {
       }
       for (let i = 2; i < 8; i++) await say(`job-${i}`, `research topic ${i}`);
       assert.equal(runs().size, 8);
+      if (kind === "in-flight Mac") {
+        const mac = await (home as any).link(ws, "original", Date.now(), { label: "Priya", slot: 1 });
+        link = mac;
+        held = mac.call("messages_send", { chat: "Priya", text: "I'm running late" });
+        assert.equal(sent.find((entry) => entry.type === "call" && entry.run === "original")?.tool, "messages_send");
+      }
       const pendingConfirm = { id: "ada", at: Date.now(), sent: { kind: "send" } };
       Object.assign(home, { pending: "Email Ada?", pendingNode: "n1", pendingConfirm,
         pendingAction: { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "Ada@example.test" } } });
       const fields = { final: true, ...(voiceConfirmations ? { voice_confirmation: pendingConfirm.id } : {}) };
       await say("cancel", voiceConfirmations ? "Cancel the message" : "Cancel the message, not the search", "voice", fields);
       assert.equal((home as unknown as { pendingConfirm: unknown }).pendingConfirm, pendingConfirm);
-      assert.equal(sent.some((entry) => entry.type === "confirm.cleared" || entry.type === "call"), false);
+      assert.equal(sent.some((entry) => entry.type === "confirm.cleared"), false);
+      assert.equal(sent.filter((entry) => entry.type === "call").length, held ? 1 : 0);
       assert.equal(runs().get("search")?.turn.abort.signal.aborted, false);
+      assert.equal(runs().get(correctedLabel ? "correction" : "original")?.turn.abort.signal.aborted, false);
       assert.doesNotMatch(replies(sent).find((reply) => reply.id === "cancel")?.text, /won't do that/);
     } finally {
+      if (held) {
+        const call = sent.find((entry) => entry.type === "call" && entry.run === "original");
+        await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: call.id, ok: false, error: "fixture stopped" }));
+        await held;
+        link?.close();
+      }
       await done();
     }
   });
