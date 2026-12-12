@@ -1449,11 +1449,12 @@ test("KAR-475: the local Mac receipt pair takes only hello, Stop and its refused
   assert.equal(early.last("ready"), undefined);
 
   const held = await upgrade();
-  let release!: () => void;
-  hooks.localKey = () => new Promise((resolve) => { release = () => resolve(KEY); });
+  const keyRequested = Promise.withResolvers<() => void>();
+  hooks.localKey = () => new Promise((resolve) => keyRequested.resolve(() => resolve(KEY)));
   const hello = frame(held, "hello", { device: { kind: "mac", name: "mac" }, capabilities: [CAP, REQUIRED] });
-  for (let i = 0; i < 100 && !release; i++) await new Promise((resolve) => setImmediate(resolve));
-  assert.ok(release, "hello is waiting on the pair's key admission");
+  const deadline = setTimeout(() => keyRequested.reject(new Error("hello timed out before requesting the pair's key")), 5_000);
+  const release = await Promise.race([keyRequested.promise, hello]).finally(() => clearTimeout(deadline));
+  assert.ok(release, "hello ended before requesting the pair's key");
   assert.notEqual(held.attachment.requestReceipts, true);
   const request = crypto.randomUUID();
   await frame(held, "request.reserve", { request });
