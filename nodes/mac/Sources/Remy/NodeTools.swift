@@ -2053,15 +2053,36 @@ final class NodeTools {
         if messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
         if let system = await systemKeys(tool, args) { return system }
         if tool == "run_steps" {
+            let steps = args["steps"]?.array ?? []
+            let actions = steps.compactMap(Self.batchStep)
+            guard actions.count == steps.count else {
+                return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
+            }
+            if actions.contains(where: { $0.typedWindow }) {
+                func namesWindow(_ fields: [String: JSONValue]) -> Bool {
+                    ["pid", "window_id", "app", "window"].contains { fields[$0] != nil }
+                }
+                var inherited = namesWindow(args)
+                for (step, action) in zip(steps, actions) {
+                    if action.typedWindow {
+                        guard !inherited, !namesWindow(step["wait_for"]?.object ?? [:]),
+                              action.args["app"] == nil, action.args["window"] == nil else {
+                            return .failed("A window target can't inherit another window. Run this step separately.")
+                        }
+                    } else if namesWindow(action.args) { inherited = true }
+                    if Self.checks(step.object ?? [:]).contains(where: namesWindow) { inherited = true }
+                }
+                if !inherited, let observe = args["observe"], observe != .null,
+                   observe["pid"] == nil || observe["window_id"] == nil {
+                    return .failed("Give observe its own pid and window_id. It can't inherit a typed window target.")
+                }
+            }
             var questions: [NodeResult] = []
             var acted = false
             let lines = (CodeSurfaces.typed, CodeSurfaces.unsure)
             var batchRuns = false
             defer { if !batchRuns { (CodeSurfaces.typed, CodeSurfaces.unsure) = lines } }
-            for step in args["steps"]?.array ?? [] {
-                guard let (name, stepArgs) = Self.batchStep(step) else {
-                    return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
-                }
+            for (step, (name, stepArgs, _)) in zip(steps, actions) {
                 let targets = stepArgs.merging(["wait_for": step["wait_for"], "expect": step["expect"]].compactMapValues { $0 }) { $1 }
                 try claimTargets(targets)
                 guard !name.isEmpty else { continue }
@@ -2222,7 +2243,7 @@ final class NodeTools {
     /// the tool ("return"), and "triple_click". Each step then gets the
     /// checks its direct call would. An empty name is a step that only
     /// waits or checks; nil is a step Remy can't read, which is refused.
-    private static func batchStep(_ step: JSONValue) -> (String, [String: JSONValue])? {
+    private static func batchStep(_ step: JSONValue) -> (name: String, args: [String: JSONValue], typedWindow: Bool)? {
         guard let object = step.object else { return nil }
         let actions = object.filter { key, value in
             if stepKeys.contains(key) { return false }
@@ -2231,7 +2252,7 @@ final class NodeTools {
         }
         var name: String, args: [String: JSONValue]
         switch (object["tool"], actions.count) {
-        case (nil, 0): return ("", [:])
+        case (nil, 0): return ("", [:], false)
         case (nil, 1): (name, args) = (actions.first!.key, actions.first!.value.object ?? [:])
         case (.string(let tool)?, 0): (name, args) = (tool, object["args"]?.object ?? [:])
         default: return nil
@@ -2248,7 +2269,7 @@ final class NodeTools {
             name = aliases[name] ?? name
         }
         guard batchable.contains(name), let checked = windowForChecks(args) else { return nil }
-        return (name, checked)
+        return (name, checked, args["target"]?["kind"] == .string("window"))
     }
 
     /// A token from Eyes' read becomes this run's own, with its labels, so the

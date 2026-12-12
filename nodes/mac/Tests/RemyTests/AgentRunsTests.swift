@@ -436,11 +436,53 @@ struct AgentRunsTests {
             ["target": target, "pid": .number(1_500_000_003), "x": .number(10), "y": .number(20)],
             ["target": .object(["kind": .string("window"), "pid": .number(Double(1 << 40)), "window_id": .number(23)])],
         ] {
-            let result = try await tools.passthrough("click", args, approval: nil) { _, _ in
-                Issue.record("Dispatched a conflicting or invalid window")
+            for (tool, request): (String, [String: JSONValue]) in [
+                ("click", args),
+                ("run_steps", ["steps": .array([.object(["tool": .string("click"), "args": .object(args)])])]),
+                ("run_steps", ["steps": .array([.object(["click": .object(args)])])]),
+            ] {
+                let result = try await tools.passthrough(tool, request, approval: nil) { _, _ in
+                    Issue.record("Dispatched a conflicting or invalid window")
+                    return NodeResult()
+                }
+                #expect(!result.ok)
+            }
+        }
+    }
+
+    @Test func aTypedWindowInARefusedBatchDoesNotReserveTheApp() async throws {
+        let first = NodeTools(run: AgentRun(id: "window-first", label: "First", slot: 0))
+        let second = NodeTools(run: AgentRun(id: "window-second", label: "Second", slot: 1))
+        defer { AppLocks.release("window-first"); AppLocks.release("window-second") }
+        let pid: Int32 = 1_500_000_012
+        let flat: [String: JSONValue] = ["pid": .number(Double(pid)), "window_id": .number(456)]
+        let target = JSONValue.object(flat.merging(["kind": .string("window")]) { $1 })
+        let click: JSONValue = .object(["target": target, "x": .number(10), "y": .number(20)])
+        for step: JSONValue in [.object(["tool": .string("click"), "args": click]), .object(["click": click])] {
+            let previous: JSONValue = .object(["click": .object(flat.merging(["x": .number(10), "y": .number(20)]) { $1 })])
+            for request: [String: JSONValue] in [
+                flat.merging(["steps": .array([step])]) { $1 },
+                ["steps": .array([previous, step])],
+                ["steps": .array([step]), "observe": .bool(true)],
+                ["steps": .array([step]), "observe": .object([:])],
+            ] {
+                let result = try await first.passthrough("run_steps", request, approval: nil) { _, _ in
+                    Issue.record("Left an incompatible window for the driver to reject")
+                    return .failed("No action ran")
+                }
+                #expect(!result.ok)
+                #expect(AppLocks.owner(of: pid) == nil)
+                #expect(throws: Never.self) { try second.claimTargets(flat) }
+                AppLocks.release("window-first")
+                AppLocks.release("window-second")
+            }
+            let explicit: [String: JSONValue] = ["steps": .array([step]), "observe": .object(flat)]
+            let allowed = try await first.passthrough("run_steps", explicit, approval: nil) { _, args in
+                #expect(args["observe"] == .object(flat))
                 return NodeResult()
             }
-            #expect(!result.ok)
+            #expect(allowed.ok)
+            AppLocks.release("window-first")
         }
     }
 
