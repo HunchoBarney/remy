@@ -52,6 +52,16 @@ enum DoneCheck {
         return .still
     }
 
+    @MainActor static func scrollToEdge(before: Double?, down: Bool, app: String, position: () -> Double?) async -> NodeResult {
+        let edge = down ? "bottom" : "top"
+        let goal = down ? 1.0 : 0.0
+        guard await settles(within: .milliseconds(600), { position() == goal }) else {
+            return .unsure("I couldn't confirm \(app) reached the \(edge).")
+        }
+        guard let before else { return NodeResult(text: "\(app) is at the \(edge).") }
+        return NodeResult(text: before == goal ? "\(app) is already at the \(edge)." : "Went to the \(edge).")
+    }
+
     /// Whether a skip landed on another track: a different track id read after it than before.
     static func skipped(before: PlayerScript.State?, after: PlayerScript.State?) -> Bool {
         guard let after, !after.trackID.isEmpty else { return false }

@@ -51,6 +51,41 @@ struct DoneCheckTests {
         #expect(DoneCheck.scroll(before: "bar:0.2", after: "", down: true) == .unread)
     }
 
+    @MainActor @Test(arguments: [
+        ("scroll to the bottom", 0.1, 0.3),
+        ("scroll to the top", 0.9, 0.7),
+        ("scroll to the bottom", 0.1, 0.9999),
+        ("scroll to the top", 0.9, 1.0),
+        ("scroll to the bottom", 0.5, 0.5),
+        ("scroll to the top", 0.0, nil),
+    ] as [(String, Double, Double?)])
+    func aScrollToAnEdgeNeedsThatEdgeInTheFinalRead(_ phrase: String, before: Double, after: Double?) async {
+        guard case .scroll(let direction, let amount) = LaneCommand.match(phrase, scrolling: false) else {
+            Issue.record("Expected a local scroll for \(phrase)")
+            return
+        }
+        let result = await DoneCheck.scrollToEdge(before: before, down: direction == "down", app: "Fixture") { after }
+        #expect(!result.ok && result.unsure)
+        #expect(result.error == "I couldn't confirm Fixture reached the \(amount).")
+    }
+
+    @MainActor @Test func aScrollToTheBottomWaitsForTheBarToArrive() async {
+        var positions = [0.3, 1.0].makeIterator()
+        let result = await DoneCheck.scrollToEdge(before: 0.1, down: true, app: "Fixture") { positions.next() }
+        #expect(result.ok && !result.unsure)
+        #expect(result.text == "Went to the bottom.")
+        #expect(positions.next() == nil)
+    }
+
+    @MainActor @Test func theTopAndAnAlreadyReachedEdgeAreConfirmed() async {
+        let top = await DoneCheck.scrollToEdge(before: 0.9, down: false, app: "Fixture") { 0.0 }
+        #expect(top.ok && top.text == "Went to the top.")
+        let bottom = await DoneCheck.scrollToEdge(before: 1.0, down: true, app: "Fixture") { 1.0 }
+        #expect(bottom.ok && bottom.text == "Fixture is already at the bottom.")
+        let unknownStart = await DoneCheck.scrollToEdge(before: nil, down: true, app: "Fixture") { 1.0 }
+        #expect(unknownStart.ok && unknownStart.text == "Fixture is at the bottom.")
+    }
+
     @Test func aSkipIsDoneOnlyOnADifferentTrack() {
         let one = PlayerScript.State(playing: true, trackID: "spotify:track:1", track: "One", artist: "A")
         let two = PlayerScript.State(playing: true, trackID: "spotify:track:2", track: "Two", artist: "B")
