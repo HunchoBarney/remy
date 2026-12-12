@@ -1,6 +1,6 @@
 import { tool, type Tool } from "@openai/agents";
 import type { Direct, Turn } from "../agent.ts";
-import type { GmailMatches } from "../runs.ts";
+import type { MailMatches } from "../runs.ts";
 import { type App, type AppAction, type Apps, appRead, asksFirst, ComposioError, longestList, pagingOf, question, tooLarge, unknownOutcome } from "../apps.ts";
 import { askBulk, type Bulk, type Execute, fmt, type Id, inverseOf, scanAll } from "../bulk.ts";
 import { stripReserved, untrusted } from "../untrusted.ts";
@@ -18,13 +18,24 @@ const FALSE = ["hasNextPage", "has_next_page", "has_more", "hasMore"];
 
 export interface Where { path: string; op?: "eq" | "ne" | "lt" | "lte" | "gt" | "gte" | "contains" | "exists"; value?: unknown }
 
-function rememberMessages(gmail: GmailMatches, items: unknown) {
+function rememberMessages(found: MailMatches, items: unknown) {
   if (!Array.isArray(items)) return;
   for (const item of items) {
     const id = item?.messageId ?? item?.id;
-    if (typeof id === "string" && id) gmail.messages.add(id);
-    if (typeof item?.threadId === "string" && item.threadId) gmail.threads.add(item.threadId);
+    if (typeof id === "string" && id) found.messages.add(id);
+    if (typeof item?.threadId === "string" && item.threadId) found.threads.add(item.threadId);
   }
+}
+
+function rememberPage(found: MailMatches, result: unknown) {
+  const data = connectorData(result);
+  if (!data || typeof data !== "object") return;
+  const list = "response_data" in data ? data.response_data : data;
+  if (!list || typeof list !== "object") return;
+  rememberMessages(found, "messages" in list ? list.messages : "value" in list ? list.value : undefined);
+  const next = "next_page_token" in data ? data.next_page_token
+    : "nextPageToken" in list ? list.nextPageToken : "next_page_token" in list ? list.next_page_token : undefined;
+  if (typeof next === "string" && next) found.next = next;
 }
 
 /** The values at a dotted path, through any lists on the way. */
@@ -129,27 +140,27 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
     } as any,
     strict: false,
     execute: async (args: any) => {
-      const finished = args.action === "find" ? turn.onTool?.("find", false, false, { query: args.task })
+      const activity = args.action === "find" ? turn.onTool?.("find", false, false, { query: args.task })
         : args.action === "run" || args.action === "bulk" || args.action === "scan"
           ? turn.onTool?.(String(args.tool ?? ""), false, false, {
             query: args.arguments?.query, where: args.action === "scan" && Array.isArray(args.where) ? args.where : undefined,
             id: args.tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? args.arguments?.thread_id : args.arguments?.message_id,
+            user: args.arguments?.user_id, page: args.action === "run" ? args.arguments?.page_token ?? args.arguments?.pageToken : undefined,
           }) : undefined;
-      const gmail = finished && args.tool === "GMAIL_FETCH_EMAILS" ? { messages: new Set<string>(), threads: new Set<string>() } : undefined;
       try {
-        return await act(args, gmail);
+        return await act(args, activity?.matches);
       } catch (error) {
         if (turn.abort.signal.aborted) throw error;
         const logged = error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error";
         console.error(JSON.stringify({ event: "apps_failed", action: args.action, tool: args.tool, error: logged }));
         return `Failed: ${untrusted("Composio", error instanceof Error ? error.message : String(error))}`;
       } finally {
-        if (!turn.consentAction && !turn.uncertain) finished?.(gmail);
+        if (!turn.consentAction && !turn.uncertain) activity?.finished?.();
       }
     },
   });
 
-  async function act(args: any, gmail?: GmailMatches): Promise<string> {
+  async function act(args: any, found?: MailMatches): Promise<string> {
     const mail = turn.mailScope;
     if (mail && args.action !== "run") return "That operation isn't available from an email offer.";
     switch (args.action) {
@@ -175,7 +186,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
       case "find":
         return untrusted("Composio", await apps.find(String(args.task ?? "")));
       case "scan":
-        return scan(args, gmail);
+        return scan(args, found);
       case "bulk":
         return bulk(args);
       case "undo": {
@@ -225,10 +236,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
         if (!read && turn.canDispatch?.() === false) return "The previous change is unconfirmed. Don't run it again.";
         const running = apps.run(action, turn.abort.signal, action.tool.startsWith("GMAIL_") ? mail?.account : undefined);
         const result = await (read ? running : attempted(running));
-        if (gmail && result.ok) {
-          const data = connectorData(result.data);
-          if (data && typeof data === "object" && "messages" in data) rememberMessages(gmail, data.messages);
-        }
+        if (found && result.ok) rememberPage(found, result.data);
         turn.actions.push(`${app.name} ${action.tool}: ${result.ok ? "done" : `failed (${result.text.slice(0, 160)})`}`);
         return result.ok ? untrusted(app.name, result.text) : `Failed: ${untrusted(app.name, result.text)}`;
       }
@@ -238,7 +246,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
   }
 
   /** Every page of a list tool, kept for bulk, and what the model needs to hear about it: how many, of what total, and the first few. */
-  async function scan(args: any, gmail?: GmailMatches): Promise<string> {
+  async function scan(args: any, found?: MailMatches): Promise<string> {
     const tool = String(args.tool ?? "");
     const base = stripReserved((args.arguments ?? {}) as Record<string, unknown>, "connector");
     const app = await apps.appOf(tool);
@@ -283,7 +291,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
       },
     }, { signal: turn.abort.signal, limits: SCAN, key: (item) => { const id = idField ? idOf(item, idField) : undefined; return id === undefined ? JSON.stringify(item) : String(id); } });
     const matched = result.items.filter((item) => matches(item, where));
-    if (gmail) rememberMessages(gmail, matched);
+    if (found) rememberMessages(found, matched);
     scans.push({ tool, app, items: matched, idField });
     const number = scans.length;
     turn.actions.push(`${app.name} ${tool}: read ${result.scanned}${result.stopped ? ` (stopped early: ${result.stopped})` : ""}, ${matched.length} matched`);

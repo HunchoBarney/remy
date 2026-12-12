@@ -61,7 +61,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Control, control, declines, freeSlot, type InterruptedDraft, isHandoff, listed, looksUpRecipient, midStep, runLabel, runLimit, sendRoles, type Tier } from "./runs.ts";
+import { type Control, control, declines, freeSlot, type InterruptedDraft, isHandoff, listed, midStep, runLabel, runLimit, sendRoles, type Tier, trackRecipientLookup } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -5540,18 +5540,16 @@ export class Home extends DurableObject<Env> {
       if (hints) {
         run.interrupted = undefined;
         run.sendHints = hints;
-        return () => retireAttempt(run, hints);
+        return { finished: () => retireAttempt(run, hints) };
       }
       if (final || tool === "add_reminder" || tool === "add_event" || tool === "add_task" || tool === "set_timer") {
         run.interrupted = undefined;
         run.sendHints = [];
       } else if (run.interrupted && (tool === "find" || nodeRead(tool, {}) || appRead(tool))) {
         const draft = run.interrupted;
-        const supporting = looksUpRecipient(draft, tool, lookup);
+        const supporting = trackRecipientLookup(draft, tool, lookup);
         run.sendHints = supporting ? draft.hints : [];
-        if (supporting && tool === "GMAIL_FETCH_EMAILS") return (gmail) => {
-          if (run.interrupted === draft) draft.gmail = gmail;
-        };
+        if (typeof supporting === "object") return { matches: supporting };
       }
     };
     this.runs.set(id, run);

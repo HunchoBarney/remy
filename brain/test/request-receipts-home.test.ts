@@ -1577,7 +1577,7 @@ for (const phase of ["missing tool", "empty batch", "failed lookup", "address se
   }
 }
 
-for (const [phase, next, supports] of [
+for (const [phase, next, supports, pages] of [
   ["completed draft", { action: "events" }, false],
   ["completed reply", { action: "events" }, false],
   ["creation failed", { action: "search", query: "Priya" }, false],
@@ -1611,6 +1611,18 @@ for (const [phase, next, supports] of [
   ["thread as message", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "th1" } }, false],
   ["matched scan ID", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, true],
   ["filtered scan ID", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g82" } }, false],
+  ["first page", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, true, "next"],
+  ["first thread", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", arguments: { thread_id: "th1" } }, true, "next"],
+  ["second page", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g82" } }, true, "next"],
+  ["empty page", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, true, "empty"],
+  ["neither page", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g83" } }, false, "next"],
+  ["fresh search", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, false, "fresh"],
+  ["different token", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, false, "other"],
+  ["long token", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, true, "long"],
+  ["truncated token", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, false, "truncated"],
+  ["Outlook ID", { action: "run", tool: "OUTLOOK_GET_MESSAGE", arguments: { user_id: "me", message_id: "o81" } }, true],
+  ["other Outlook ID", { action: "run", tool: "OUTLOOK_GET_MESSAGE", arguments: { user_id: "me", message_id: "o82" } }, false],
+  ["other Outlook user", { action: "run", tool: "OUTLOOK_GET_MESSAGE", arguments: { user_id: "other", message_id: "o81" } }, false],
 ] as const) {
   for (const refusal of ["Cancel the message", "Cancel the send", undefined]) {
     test(`a settled Mail step keeps only a supporting lookup: ${phase} / ${refusal ?? "no card"}`, async (t) => {
@@ -1618,7 +1630,9 @@ for (const [phase, next, supports] of [
       const paused = Promise.withResolvers<string | undefined>(), resume = Promise.withResolvers<void>();
       const send = ws.send.bind(ws), fetch = globalThis.fetch, model = hooks.model;
       const completed = next.action === "events";
-      const gmailRead = next.action === "run" && next.tool !== "GMAIL_FETCH_EMAILS";
+      const followUp = next.action === "run" && next.tool !== "GMAIL_FETCH_EMAILS";
+      const outlook = followUp && next.tool === "OUTLOOK_GET_MESSAGE";
+      const token = pages === "long" || pages === "truncated" ? "page".repeat(90) : "next";
       t.mock.method(ws, "send", (raw: string) => {
         send(raw);
         const call = JSON.parse(raw);
@@ -1634,22 +1648,34 @@ for (const [phase, next, supports] of [
       });
       t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
         if (input.includes("/tools/GMAIL_FETCH")) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
+        if (input.includes("/tools/OUTLOOK_")) return Response.json({ toolkit: { name: "Outlook", slug: "outlook" } });
         const tool = input.endsWith("/execute") ? JSON.parse(String(init.body)).tool_slug : undefined;
-        if (gmailRead && tool === "GMAIL_FETCH_EMAILS") {
+        if (outlook && tool === "OUTLOOK_LIST_MESSAGES") {
+          return Response.json({ result_type: "completed", data: { value: [{ id: "o81", from: { emailAddress: { name: "Priya" } } }] } });
+        }
+        if (followUp && tool === "GMAIL_FETCH_EMAILS") {
+          if (pages && models() === 3) {
+            return Response.json({ result_type: "completed", data: { messages: pages === "empty" ? [] : [{ id: "g82", threadId: "th2" }] } });
+          }
           const messages = [{ id: "g81", threadId: "th1", sender: "Priya" }];
           if (phase.endsWith("scan ID")) messages.push({ id: "g82", threadId: "th2", sender: "Sam" });
           if (phase === "wrapped Gmail ID") return Response.json({ result_type: "completed", data: { successful: true, data: { messages } } });
-          return Response.json({ result_type: "completed", data: { messages } });
+          return Response.json({ result_type: "completed", data: { messages, nextPageToken: pages ? token : undefined } });
         }
-        if (!input.endsWith("/search") && !(tool === "GMAIL_FETCH_EMAILS" || (gmailRead && tool === next.tool))) return fetch(input, init);
+        if (!input.endsWith("/search") && !(tool === "GMAIL_FETCH_EMAILS" || (followUp && tool === next.tool))) return fetch(input, init);
         paused.resolve(undefined);
         await resume.promise;
         return Response.json(input.endsWith("/search") ? { results: [] } : { result_type: "completed", data: { items: [] } });
       });
       hooks.model = async (request) => {
         const n = models();
-        if (n > (next.action === "read" || gmailRead ? 3 : 2)) return model(request);
-        if (n === 2 && gmailRead) return appsCall(phase.endsWith("scan ID")
+        if (n > (pages ? 4 : next.action === "read" || followUp ? 3 : 2)) return model(request);
+        if (n === 2 && outlook) return appsCall({ action: "scan", tool: "OUTLOOK_LIST_MESSAGES", arguments: { user_id: "me" },
+          where: [{ path: "from.emailAddress.name", value: "Priya" }] }, n);
+        if (n === 3 && pages) return appsCall({ action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: {
+          query: "from:Priya", ids_only: true, page_token: pages === "fresh" ? undefined : pages === "other" ? "wrong" : pages === "truncated" ? token.slice(0, 300) : token,
+        } }, n);
+        if (n === 2 && followUp) return appsCall(phase.endsWith("scan ID")
           ? { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [{ path: "sender", op: "contains", value: "Priya" }] }
           : { action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: { query: "from:Priya", ids_only: true } }, n);
         const args = n === 1 ? phase === "completed reply" ? { action: "reply", id: 7, send: false, body: "Running late" }

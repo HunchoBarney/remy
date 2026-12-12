@@ -28,7 +28,7 @@ import type { Location } from "./location.ts";
 import { MAX_SEARCHES, SEARCH_SOURCES_INCLUDE, type Source } from "./sources.ts";
 import { isRemyViewAlias, REMY_SHOW_VIEW, REMY_VIEW_FALLBACK } from "./remy-views.ts";
 import { type OpenItem, openItemNote, type OpenRequest, sameOpenName } from "./open-item.ts";
-import type { GmailMatches, RecipientLookup } from "./runs.ts";
+import type { MailMatches, RecipientLookup } from "./runs.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step, and `consent_token` the
  * node's one-time key for that step, which the brain sends back as `approval` only after the person's yes; `busy` names the app
@@ -193,7 +193,7 @@ export class Turn {
   asksForget?: ForgetTarget;
   /** A direct tool's report that answers the whole request; the run ends on it without another model call. */
   finalText?: string;
-  onTool?: (name: string, final: boolean, draftForSend?: boolean, lookup?: RecipientLookup) => ((gmail?: GmailMatches) => void) | undefined;
+  onTool?: (name: string, final: boolean, draftForSend?: boolean, lookup?: RecipientLookup) => { finished?: () => void; matches?: MailMatches } | undefined;
   /** The app whose sign-in this turn opened so it could finish the request: the request runs again once that sign-in lands. */
   resume?: string;
   /** False when the request means something only with a note this turn carries (a task's buttons), so it's never kept to run again on its own. */

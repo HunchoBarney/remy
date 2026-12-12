@@ -58,16 +58,33 @@ const tokens = (text: string) => text.toLowerCase().replace(/[’']/g, "'").spli
 const wordOf = (token: string) => token.replace(/'s$/, "");
 const words = (text: string) => tokens(text).map(wordOf);
 
-export interface RecipientLookup { query?: unknown; id?: unknown; where?: Where[] }
-export interface GmailMatches { messages: Set<string>; threads: Set<string> }
-export interface InterruptedDraft { recipient: string; hints: string[]; messages?: Set<number>; gmail?: GmailMatches }
+export interface RecipientLookup { query?: unknown; id?: unknown; where?: Where[]; user?: unknown; page?: unknown }
+export interface MailMatches { user?: unknown; query?: unknown; next?: string; messages: Set<string>; threads: Set<string> }
+export interface InterruptedDraft { recipient: string; hints: string[]; messages?: Set<number>; gmail?: MailMatches; outlook?: MailMatches }
 
-export function looksUpRecipient(draft: InterruptedDraft, tool: string, lookup?: RecipientLookup): boolean {
+export function trackRecipientLookup(draft: InterruptedDraft, tool: string, lookup?: RecipientLookup): boolean | MailMatches {
   if (!lookup) return false;
   if (tool === "mail_read") return typeof lookup.id === "number" && draft.messages?.has(lookup.id) === true;
-  if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") return typeof lookup.id === "string" && draft.gmail?.messages.has(lookup.id) === true;
-  if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return typeof lookup.id === "string" && draft.gmail?.threads.has(lookup.id) === true;
-  const name = draft.recipient.toLowerCase(), recipient = words(name);
+  if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" || tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" || tool === "OUTLOOK_GET_MESSAGE") {
+    const results = tool === "OUTLOOK_GET_MESSAGE" ? draft.outlook : draft.gmail;
+    const ids = tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? results?.threads : results?.messages;
+    return typeof lookup.id === "string" && results?.user === lookup.user && ids?.has(lookup.id) === true;
+  }
+  const source = tool === "GMAIL_FETCH_EMAILS" ? "gmail" : tool === "OUTLOOK_LIST_MESSAGES" ? "outlook" : undefined;
+  if (!source) return seeksContact(draft.recipient, tool, lookup);
+  const previous = draft[source];
+  if (previous?.next && previous.next === lookup.page && previous.user === lookup.user
+      && (lookup.query === undefined || previous.query === lookup.query)) {
+    previous.next = undefined;
+    return previous;
+  }
+  draft[source] = undefined;
+  if (!seeksContact(draft.recipient, tool, lookup)) return false;
+  return draft[source] = { user: lookup.user, query: lookup.query, messages: new Set<string>(), threads: new Set<string>() };
+}
+
+function seeksContact(addressed: string, tool: string, lookup: RecipientLookup): boolean {
+  const name = addressed.toLowerCase(), recipient = words(name);
   if (!recipient.length) return false;
   const at = (parts: string[], i: number) => recipient.every((part, j) => parts[i + j] === part);
   const matches = (value: unknown) => {
