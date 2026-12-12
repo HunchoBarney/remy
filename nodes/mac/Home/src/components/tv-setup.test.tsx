@@ -2,7 +2,7 @@
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { MotionConfig } from "motion/react"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { Inbound, Outbound, Tv } from "@/bridge/types"
 import { RemyProvider } from "@/state"
@@ -13,7 +13,10 @@ delete (Element.prototype as Partial<Element>).animate
 
 const tv: Tv = { host: "10.0.0.20", name: "Living Room", brand: "fire_tv" }
 const unmounts: (() => void)[] = []
-afterEach(() => unmounts.splice(0).forEach((unmount) => unmount()))
+afterEach(() => {
+  unmounts.splice(0).forEach((unmount) => unmount())
+  vi.useRealTimers()
+})
 
 function setup(previous: Inbound[] = []) {
   let receive: (message: Inbound) => void = () => {}
@@ -24,12 +27,13 @@ function setup(previous: Inbound[] = []) {
   const el = document.createElement("div")
   document.body.append(el)
   const root = createRoot(el)
-  act(() => root.render(<MotionConfig reducedMotion="always"><RemyProvider client={client}><TVSetup onDone={() => {}} /></RemyProvider></MotionConfig>))
+  const onDone = vi.fn()
+  act(() => root.render(<MotionConfig reducedMotion="always"><RemyProvider client={client}><TVSetup onDone={onDone} /></RemyProvider></MotionConfig>))
   unmounts.push(() => { act(() => root.unmount()); client.dispose(); el.remove() })
   const push = (message: Inbound) => act(() => receive(message))
   const scan = sent.find((m) => m.type === "tv.scan")!
   const pairs = () => sent.filter((m) => m.type === "tv.pair")
-  return { el, push, scan, pairs, client }
+  return { el, push, scan, pairs, client, onDone }
 }
 
 describe("TV setup", () => {
@@ -57,6 +61,31 @@ describe("TV setup", () => {
     push({ type: "tv.found", tvs: [tv], done: true })
     expect(pairs()).toHaveLength(0)
     expect(el.querySelector('[aria-label="Living Room, 10.0.0.20"]')).not.toBeNull()
+  })
+
+  it("ignores a queued connection from the previous attempt after the new scan starts", () => {
+    vi.useFakeTimers()
+    const { el, push, scan, pairs, onDone } = setup()
+    push({ type: "tv.pairing", host: tv.host, state: "connected" })
+    push({ type: "ok", id: scan.id })
+    push({ type: "tv.found", tvs: [tv], done: false })
+    push({ type: "tv.found", tvs: [tv], done: true })
+    act(() => vi.advanceTimersByTime(2_000))
+    expect(el.textContent).not.toMatch(/Connected|Done/)
+    expect(onDone).not.toHaveBeenCalled()
+    expect(pairs()).toHaveLength(0)
+    const row = el.querySelector<HTMLElement>('[aria-label="Living Room, 10.0.0.20"]')!
+    act(() => row.click())
+    expect(pairs()).toHaveLength(1)
+  })
+
+  it("still follows an explicit row choice while the search is in progress", () => {
+    const { el, push, pairs } = setup()
+    push({ type: "tv.found", tvs: [tv], done: false })
+    act(() => el.querySelector<HTMLElement>('[aria-label="Living Room, 10.0.0.20"]')!.click())
+    push({ type: "tv.pairing", host: tv.host, state: "waiting_for_allow" })
+    expect(el.textContent).toContain("Waiting for OK on the TV")
+    expect(pairs()).toHaveLength(1)
   })
 
   it("follows timely automatic pairing from the Mac without requesting a second attempt", () => {

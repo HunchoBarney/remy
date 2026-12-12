@@ -785,6 +785,7 @@ export class RemyClient {
         this.tvAnswered()
         return this.set({ tv: { ...s.tv, found: list(message.tvs, s.tv.found), scanning: !message.done } })
       case "tv.pairing": {
+        if (s.tv.scanning && !s.tv.pairing) return
         this.tvAnswered()
         const host = message.host || s.tv.pairing?.host || ""
         const was = s.tv.pairing?.host === host ? s.tv.pairing : null
