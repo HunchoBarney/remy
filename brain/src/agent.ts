@@ -518,24 +518,34 @@ const CUA_TOOLS = new Set([
   "list_windows", "get_window_state", "click", "type_focused", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "run_steps",
 ]);
 
-/** Words that ask for work inside a window: a press, a toggle, a tab, a field. */
-const IN_WINDOW = /\b(?:press|click|tap|hit|select|choose|pick|toggle|turn (?:on|off)|check|uncheck|tick|untick|go to|switch to|show|scroll|expand|collapse|type|fill|enter)\b/;
-
-/**
- * A request for work inside the window of one of the Mac's open apps ("In Capy, press New issue"): the brain lists the
- * windows before the first model call instead of spending a model call on list_windows.
- */
-export function actsInOpenApp(text: string, apps: string[]): boolean {
-  const said = ` ${text.toLowerCase().replace(/[’']s\b/g, "").replace(/[^\p{L}\p{N}]+/gu, " ")} `;
-  return IN_WINDOW.test(said) && apps.some((app) => {
-    const name = app.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-    return name.length > 1 && said.includes(` ${name} `);
-  });
+export function windowApp(text: string, apps: string[]): string | undefined {
+  const said = text.trim().toLowerCase().replace(/[.!]$/, "").replace(/^please /, "");
+  const name = /^in ([^,?]+?)(?:['’]s? sidebar)?,? (?:press|click|tap|select|toggle|go to|switch to|(?:open settings and )?turn (?:on|off)) [^?]+$/.exec(said)?.[1]
+    ?? /^(?:press|click|tap|select|toggle) [^?]+ in ([^,?]+)$/.exec(said)?.[1]
+    ?? /^turn (?:on|off) ([^,?]+?)['’]s [^?]+$/.exec(said)?.[1];
+  if (!name || name.length < 2 || !/^[\p{L}\p{N}][\p{L}\p{N} .-]*$/u.test(name)) return;
+  const matches = apps.filter((app) => app.toLowerCase().includes(name));
+  if (matches.length === 1 && matches[0].toLowerCase() === name) return matches[0];
 }
 
-/** The Mac's windows, listed for this request before the first model call. */
-export function windowsNote(device: string, windows: string): string {
-  return `The Mac's windows right now, from list_windows. Use their pid and window_id; don't list them again unless a window opens or closes.\n${untrusted(device, windows)}`;
+export async function windowHint(turn: Turn): Promise<string> {
+  const { node, request, openApps } = turn;
+  if (node.kind !== "mac" || turn.private || turn.agent || turn.abort.signal.aborted || turn.canDispatch?.() === false
+    || !node.tools.some((t) => t.name === "get_window_state")) return "";
+  const schema = node.tools.find((t) => t.name === "list_windows")?.input_schema;
+  const filters = schema?.properties as Record<string, { type?: string }> | undefined;
+  if (filters?.app?.type !== "string" || filters.on_screen_only?.type !== "boolean") return "";
+  const app = windowApp(request, openApps);
+  if (!app) return "";
+  const start = Date.now();
+  const result = await node.call("list_windows", { app, on_screen_only: true }).catch(() => undefined);
+  const ms = Date.now() - start;
+  turn.toolMs += ms;
+  turn.steps.push({ tool: "list_windows", ms, ok: !!result?.ok });
+  if (!result?.ok || result.unsure || turn.abort.signal.aborted) return "";
+  const match = /^Found 1 window\(s\)\.\n- (.+?) \(pid ([1-9]\d*)\) (?:"[^"\r\n]*"|\(no title\)) \[window_id: ([1-9]\d*)\]$/.exec(result.text ?? "");
+  if (!match || match[1] !== app || !Number.isSafeInteger(+match[2]) || !Number.isSafeInteger(+match[3])) return "";
+  return `Use the requested app's one visible window from list_windows; don't list again unless it changes: pid ${match[2]}, window_id: ${match[3]}.`;
 }
 
 export const object = (properties: Record<string, unknown>, required: string[] = []): any =>
