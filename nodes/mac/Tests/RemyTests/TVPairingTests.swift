@@ -255,6 +255,41 @@ struct TVPairingTests {
     }
 
     @Test(arguments: [false, true])
+    func rejectedHomeCodeRepliesWithoutRetryingOrTakingAnotherTVsCode(alreadyFailed: Bool) async {
+        let defaults = UserDefaults(suiteName: "tv-rejected-code-\(UUID().uuidString)")!
+        defaults.set(true, forKey: "tv.enabled")
+        let tv = TVFound(name: "Den", host: "192.168.1.80", brand: .googleTV)
+        let calls = OSAllocatedUnfairLock(initialState: [String]())
+        let pairing = TVPairing(find: { _ in [tv] }, pairGoogle: { _, code in
+            calls.withLock { $0.append("pair") }
+            if alreadyFailed { throw TVError.lost }
+            let entered = await code()
+            calls.withLock { $0.append(entered ?? "cancelled") }
+        })
+        defer { pairing.cancel() }
+        _ = await pairing.handle("tv.scan", ["id": "search"], defaults: defaults)
+        let active: TVPairing.State = alreadyFailed ? .failed(tv, TVError.lost.localizedDescription) : .needsCode(tv, length: 6)
+        #expect(await until(pairing) { $0 == active })
+        let host = alreadyFailed ? tv.host : "192.168.1.81"
+        var replies: [[String: Any]] = []
+        _ = await pairing.handle("tv.code", ["id": "rejected", "host": host, "code": "B1B2B3"],
+                                 defaults: defaults, reply: { replies.append($0) })
+        #expect(replies.count == 1)
+        #expect(replies.first?["type"] as? String == "tv.pairing")
+        #expect(replies.first?["id"] as? String == "rejected")
+        #expect(replies.first?["host"] as? String == host)
+        #expect(replies.first?["state"] as? String == "failed")
+        #expect(replies.first?["message"] as? String == (alreadyFailed ? TVError.lost.localizedDescription : nil))
+        #expect(pairing.state == active)
+        #expect(pairing.homeEvent(pairing.state)?["id"] as? String == "search")
+        if !alreadyFailed {
+            _ = await pairing.handle("tv.code", ["id": "valid", "host": tv.host, "code": "A1B2C3"], defaults: defaults)
+            #expect(await until(pairing) { $0 == .connected(tv) })
+        }
+        #expect(calls.withLock { $0 } == (alreadyFailed ? ["pair"] : ["pair", "A1B2C3"]))
+    }
+
+    @Test(arguments: [false, true])
     func finderCannotSelectADeviceAtTheDeadlineBeforeTheTimerRuns(partialFirst: Bool) async {
         let tv = living
         let origin = ContinuousClock.now

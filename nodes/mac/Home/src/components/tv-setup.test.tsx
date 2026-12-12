@@ -40,7 +40,8 @@ function setup(previouslyConnected = false) {
   const push = (message: Inbound) => act(() => receive(message))
   const scan = scans().at(-1)!
   const pairs = () => sent.filter((m) => m.type === "tv.pair")
-  return { el, push, scan, scans, pairs, client, onDone }
+  const codes = () => sent.filter((m) => m.type === "tv.code")
+  return { el, push, scan, scans, pairs, codes, client, onDone }
 }
 
 describe("TV setup", () => {
@@ -122,6 +123,31 @@ describe("TV setup", () => {
     push({ type: "tv.pairing", id: scan.id, host: tv.host, state: "waiting_for_allow" })
     expect(el.textContent).toContain("Waiting for OK on the TV")
     expect(pairs()).toHaveLength(0)
+  })
+
+  it("offers retry without pairing again when the TV code expired just before submission", () => {
+    vi.useFakeTimers()
+    const { el, push, scan, pairs, codes, onDone } = setup()
+    push({ type: "tv.found", id: scan.id, tvs: [{ ...tv, brand: "google_tv" }], done: true })
+    push({ type: "tv.pairing", id: scan.id, host: tv.host, state: "needs_code", length: 6 })
+    const input = el.querySelector<HTMLInputElement>('[aria-label="Code"]')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "A1B2C3")
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    expect(codes()).toHaveLength(1)
+    const { id } = codes()[0]
+    const failure = { type: "tv.pairing", host: tv.host, state: "failed", message: "Code expired." } as const
+    push({ ...failure, id: scan.id })
+    push({ type: "ok", id })
+    expect(el.textContent).toContain("Connecting")
+    push({ ...failure, id })
+    act(() => vi.advanceTimersByTime(20_000))
+    expect(el.textContent).toContain("Code expired.")
+    expect(el.textContent).toContain("Try again")
+    expect(onDone).not.toHaveBeenCalled()
+    expect(pairs()).toHaveLength(0)
+    expect(codes()).toHaveLength(1)
   })
 
   it("never pairs after an empty scan, multiple results or disabled control", () => {

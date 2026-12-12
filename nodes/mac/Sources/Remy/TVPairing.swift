@@ -375,6 +375,7 @@ extension TVPairing {
 
     /// Runs one of Home's tv.* requests. True when the saved settings changed.
     func handle(_ type: String, _ message: [String: Any], defaults: UserDefaults = .standard,
+                reply: ([String: Any]) -> Void = { _ in },
                 forget: () async -> Void = {
                     await TVLink.shared.forget()
                     KeychainGoogleTVPairing.forget()
@@ -394,11 +395,11 @@ extension TVPairing {
                 await disconnect()
             }
             return true
-        case "tv.scan", "tv.pair", "tv.code":
+        case "tv.scan", "tv.pair":
             guard defaults.bool(forKey: "tv.enabled") else { return false }
-            switch type {
-            case "tv.scan": start(homeRequest: message["id"] as? String)
-            case "tv.pair":
+            if type == "tv.scan" {
+                start(homeRequest: message["id"] as? String)
+            } else {
                 homeRequest = message["id"] as? String
                 let host = (message["host"] as? String ?? "").trimmingCharacters(in: .whitespaces)
                 if let tv = current, tv.host == host {
@@ -406,11 +407,19 @@ extension TVPairing {
                     return false
                 }
                 if let tv = listed.first(where: { $0.host == host }) { pick(tv) } else { pick(address: host) }
-            default:
-                guard case .needsCode(let tv, _) = state, message["host"] as? String == tv.host else { return false }
-                homeRequest = message["id"] as? String
-                enter(code: message["code"] as? String ?? "")
             }
+        case "tv.code":
+            guard let id = message["id"] as? String, !id.isEmpty else { return false }
+            let host = message["host"] as? String ?? ""
+            guard defaults.bool(forKey: "tv.enabled"), case .needsCode(let tv, _) = state,
+                  tv.host == host, waitingCode != nil, let code = message["code"] as? String else {
+                var failure = ["type": "tv.pairing", "id": id, "host": host, "state": "failed"]
+                if case .failed(let failed?, let reason) = state, failed.host == host { failure["message"] = reason }
+                reply(failure)
+                return false
+            }
+            homeRequest = id
+            enter(code: code)
         case "tv.cancel":
             cancel()
         case "tv.forget":
