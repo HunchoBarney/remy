@@ -126,10 +126,11 @@ async function latest(access: string, live: () => boolean): Promise<Latest> {
   };
   const sleeps = await read(`activity/sleep?limit=5&start=${encodeURIComponent(new Date(since).toISOString())}`);
   if (!sleeps.ok) return "unavailable";
-  const { records } = await sleeps.json<{ records: RecordData[] }>();
+  const { records, next_token } = await sleeps.json<{ records: RecordData[]; next_token?: string }>();
   if (!Array.isArray(records)) return "unavailable";
-  const sleep = records.find((entry) => entry?.nap === false);
-  if (!sleep) return "missing";
+  const sleep = records.find((entry) => entry?.nap !== true);
+  if (sleep === undefined) return next_token ? "unavailable" : "missing";
+  if (sleep?.nap !== false) return "unavailable";
   const ended = Date.parse(sleep.end ?? "");
   if (!sleep.id || !Number.isSafeInteger(sleep.cycle_id) || !Number.isSafeInteger(sleep.user_id)
       || !Number.isFinite(ended) || ended < since || ended > Date.now()) return "unavailable";

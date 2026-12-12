@@ -316,6 +316,17 @@ test("missing, unscored, mismatched, invalid, and pending measurements do not tu
   assert.equal((await read([sleep], { ...recovery, score: { recovery_score: 0 } })).recovery, 0);
 });
 
+test("a partial sleep page cannot prove that three days had no main sleep or that an older sleep is the latest", async (t) => {
+  const { mac, calls, provider, authorize } = await fixture(t);
+  await authorize();
+  const naps = Array.from({ length: 5 }, (_, i) => ({ ...night(i + 1), nap: true }));
+  for (const page of [{ records: naps, next_token: "another-page" }, { records: [null, night(24)] }]) {
+    provider.reply = async () => Response.json(page);
+    assert.equal((await mac.ask("apps.list", "latest")).latest, "unavailable");
+  }
+  assert.deepEqual(calls.slice(1).map((req) => new URL(req.url).pathname), Array(2).fill("/developer/v2/activity/sleep"));
+});
+
 test("sleep stage minutes add up; incomplete or invalid fields never manufacture a total, a score or a heart measurement", async (t) => {
   const { mac, provider, authorize } = await fixture(t);
   await authorize();
