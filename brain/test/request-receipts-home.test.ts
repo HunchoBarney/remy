@@ -1096,6 +1096,205 @@ test("KAR-537: Stop everything includes an approved tap in addition to both live
   }
 });
 
+for (const tool of ["click", "press_key"]) for (const text of ["Stop everything", "Don't send it"]) {
+  test(`KAR-537: ${text} covers the Gmail tap and a Mac Send ${tool}`, async (t) => {
+    const { ws, ask, frame, access, hooks, sent, holdDispatch, untilReply, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+    await frame(ws, "hello", { device: { kind: "mac", name: "mac" }, runs: true, capabilities: [VOICE_CONFIRMATION, "consent.tiers.v1"],
+      tools: [{ name: tool, input_schema: { type: "object" }, description: tool }] });
+    const id = await ask();
+    const hold = holdDispatch();
+    const yes = frame(ws, "confirm.answer", { id, yes: true, source: "tap" });
+    const checking = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    try {
+      await hold.preparing;
+      hooks.get = async () => {};
+      const send = ws.send.bind(ws);
+      t.mock.method(ws, "send", (raw: string) => {
+        send(raw);
+        const call = JSON.parse(raw);
+        if (call.type !== "call") return;
+        const result = call.args.approval ? { ok: true, text: "Sent.", effect: "confirmed" }
+          : { ok: false, consent: "Send the email to Bea?", consent_token: "one", consent_tier: "spoken" };
+        queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+      });
+      const args = tool === "click" ? { pid: 1, window_id: 9, element_token: "s00000001:1" } : { key: "Return", pid: 1, window_id: 9 };
+      hooks.model = async () => modelReply([{ type: "function_call", id: "send", call_id: "send", name: tool, status: "completed", arguments: JSON.stringify(args) }]);
+      const asked = untilReply("bea");
+      await frame(ws, "request", spokenAnswer("bea", undefined, "Send the email to Bea"));
+      await asked;
+      const card = ws.last("confirm")!;
+      assert.equal(card.prompt, "Send the email to Bea?");
+      hooks.get = async (key) => {
+        if (key === "learning" && access().pendingConfirm?.busy) {
+          checking.resolve();
+          await release.promise;
+        }
+      };
+      await frame(ws, "request", spokenAnswer("approve", card.id));
+      await checking.promise;
+      hooks.get = async () => {};
+      const replied = untilReply("withdraw");
+      await frame(ws, "request", spokenAnswer("withdraw", undefined, text));
+      await replied;
+      release.resolve();
+      hold.release();
+      await yes;
+      await drain();
+      assert.deepEqual(sent, []);
+      assert.deepEqual(ws.sent.filter((entry) => entry.type === "call").map((entry) => [entry.tool, entry.args.approval]), [[tool, undefined]]);
+      assert.deepEqual(ws.sent.filter((entry) => entry.type === "confirm.cleared" && entry.id === card.id).map((entry) => entry.outcome), ["no"]);
+    } finally {
+      release.resolve();
+      hold.release();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
+for (const source of ["tap", "voice"]) test(`KAR-537: a newer recipient choice cannot hide a named Stop from ${source} Yes`, async (t) => {
+  const { ws, frame, untilReply, access, holdDispatch, hooks, models, sent, drain, holdAdmission } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const call = Promise.withResolvers<string>();
+  const send = ws.send.bind(ws);
+  t.mock.method(ws, "send", (raw: string) => {
+    send(raw);
+    const message = JSON.parse(raw);
+    if (message.type === "call" && message.tool === "messages_send") call.resolve(message.id);
+  });
+  const model = hooks.model;
+  hooks.model = async (request) => models() === 1 ? modelReply([{ type: "function_call", id: "alex", call_id: "alex", name: "messages",
+    status: "completed", arguments: JSON.stringify({ action: "send", chat: "Alex", text: "hello" }) }]) : model(request);
+  await frame(ws, "request", spokenAnswer("alex", undefined, "Text Alex hello"));
+  const alex = await call.promise;
+  const asked = untilReply("ada");
+  await frame(ws, "request", spokenAnswer("ada", undefined, "Email Ada"));
+  await asked;
+  const card = ws.last("confirm")!;
+  await frame(ws, "result", { id: alex, ok: false, error: "Which one: Alex Kim or Alex Rivera?" });
+  await drain();
+  assert.equal(access().pendingConfirm.id, card.id);
+  assert.ok(access().pendingRecipient.at >= access().pendingConfirm.at);
+  const dispatch = holdDispatch(), admission = holdAdmission();
+  try {
+    const replied = untilReply("withdraw");
+    const stop = frame(ws, "request", spokenAnswer("withdraw", card.id, "Stop the email to Ada"));
+    await admission.checking;
+    const yes = source === "voice" ? frame(ws, "request", spokenAnswer("approve", card.id))
+      : frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true });
+    await dispatch.preparing;
+    dispatch.release();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(sent, []);
+    admission.release();
+    await Promise.all([stop, replied, yes]);
+    await drain();
+    assert.deepEqual(sent, []);
+    assert.doesNotMatch(ws.sent.find((entry) => entry.type === "reply" && entry.id === "withdraw")?.text, /confirmation changed/i);
+  } finally {
+    admission.release();
+    dispatch.release();
+    await drain();
+  }
+});
+
+async function pcQuestion(t: TestContext) {
+  const f = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const { ws, frame, access, connect, hooks } = f;
+  const keys = new ApprovalKeys(memorySql());
+  access().env.REMOTE_YES_HOMES = "owner@2099-04-20";
+  access().directory().prepareRemote = (step: RemoteStep) => remoteConfirm(keys, step);
+  access().directory().verifyRemote = (step: RemoteStep & RemoteFields, signature: unknown) => remoteYes(keys, step, signature, false);
+  await frame(ws, "hello", { device: { kind: "mac", name: "mac" }, remote_requester: true, runs: true, capabilities: [VOICE_CONFIRMATION] });
+  const pc = await connect("pc-1", { kind: "windows", runs: true });
+  await frame(pc, "hello", { device: { kind: "windows", name: "PC", remote: true }, runs: true,
+    tools: [{ name: "computer", description: "click", input_schema: { type: "object", properties: { action: { type: "object" } } } }] });
+  const question = Promise.withResolvers<{ id: string; action: string }>();
+  const send = ws.send.bind(ws);
+  t.mock.method(ws, "send", (raw: string) => {
+    send(raw);
+    const event = JSON.parse(raw);
+    if (event.type === "confirm" && event.remote) question.resolve(event);
+    if (event.type === "call") queueMicrotask(() => void frame(ws, "result", { id: event.id, ok: true, text: "Reminder added." }));
+  });
+  const model = hooks.model;
+  hooks.model = async (request) => {
+    const { input } = await request.clone().json() as { input: any[] };
+    const at = input.findLastIndex((entry) => entry.role === "user");
+    if (!JSON.stringify(input[at]).includes("On my PC")) return model(request);
+    const next = input.slice(at).some((entry) => entry.type === "function_call_output");
+    return modelReply([{ type: "function_call", id: "call", call_id: "call", name: next ? "reminders" : "pc__computer",
+      arguments: JSON.stringify(next ? { action: "add", title: "milk", final: true } : { action: { type: "click", x: 1, y: 2 } }), status: "completed" }]);
+  };
+  const launch = async (kind: "send" | "other") => {
+    const forward = pc.send.bind(pc);
+    t.mock.method(pc, "send", (raw: string) => {
+      forward(raw);
+      const event = JSON.parse(raw);
+      if (event.type === "call") queueMicrotask(() => void frame(pc, "asking", {
+        id: event.id, kind, prompt: kind === "send" ? "Send the email to Ada?" : "Move the file?", app: kind === "send" ? "mail.exe" : "explorer.exe",
+      }));
+    });
+    await frame(ws, "request", spokenAnswer("pc", undefined,
+      kind === "send" ? "On my PC send an email to Ada then remind me to get milk" : "On my PC move the file to Documents"));
+    return question.promise;
+  };
+  return { ...f, pc, launch };
+}
+
+for (const text of ["Stop the email to Ada", "Stop everything"]) test(`KAR-537: ${text} reaches the tap alongside an unrelated PC question`, async (t) => {
+  const { ws, frame, access, launch, untilReply, ask, sent, holdDispatch, hooks, drain } = await pcQuestion(t);
+  const first = await ask();
+  const held = holdDispatch();
+  const yes = frame(ws, "confirm.answer", { id: first, source: "tap", yes: true });
+  try {
+    await held.preparing;
+    hooks.get = async () => {};
+    const card = await launch("other");
+    const replied = untilReply("withdraw");
+    await frame(ws, "request", spokenAnswer("withdraw", undefined, text));
+    await replied;
+    held.release();
+    await yes;
+    assert.deepEqual(sent, []);
+    assert.equal(access().remoteHolds.has(card.id), text !== "Stop everything");
+  } finally {
+    held.release();
+    await frame(ws, "stop");
+    await drain();
+  }
+});
+
+for (const via of ["voice", "tap", "none"]) test(`KAR-537: the released PC send keeps its ID until the result (withdrawal: ${via})`, async (t) => {
+  const { ws, frame, pc, launch, untilReply, drain } = await pcQuestion(t);
+  try {
+    const card = await launch("send");
+    const ready = Promise.withResolvers<void>(), forward = pc.send.bind(pc);
+    t.mock.method(pc, "send", (raw: string) => {
+      forward(raw);
+      if (JSON.parse(raw).type === "approval") ready.resolve();
+    });
+    await frame(ws, "confirm.answer", { source: "tap", yes: true, id: card.id, action: card.action });
+    await ready.promise;
+    const approval = pc.last("approval")!;
+    assert.equal(approval.yes, true);
+    if (via === "voice") {
+      const replied = untilReply("withdraw");
+      await frame(ws, "request", spokenAnswer("withdraw", card.id, "Stop"));
+      await replied;
+    } else if (via === "tap") {
+      await frame(ws, "confirm.answer", { source: "tap", yes: false, id: card.id, action: card.action });
+    }
+    await frame(pc, "result", { id: approval.id, ok: true, text: "Sent.", effect: "confirmed" });
+    await drain();
+    assert.deepEqual(pc.sent.filter((entry) => entry.type === "approval" || entry.type === "cancel"), [approval]);
+    assert.deepEqual(ws.sent.filter((entry) => entry.type === "call").map((entry) => entry.tool), via === "none" ? ["add_reminder"] : []);
+    if (via !== "none") assert.equal(ws.sent.find((entry) => entry.type === "reply" && entry.id === "pc")?.text, "Sent.");
+  } finally {
+    await frame(ws, "stop");
+    await drain();
+  }
+});
+
 for (const when of ["verifying", "preparing", "approved"]) test(`KAR-537: remote cloud card withdrawal while ${when}`, async (t) => {
   const { connect, access, frame, holdAdmission, holdDispatch, sent, drain } = await mailFixture(t);
   const pc = await connect("pc-fixture", { kind: "windows", runs: true });
@@ -1224,6 +1423,67 @@ for (const via of ["voice", "tap"]) test(`KAR-537: ${via} withdrawal after Gmail
     await drain();
   }
 });
+
+for (const target of ["own", "todoist"]) for (const via of ["voice", "tap", "none"]) {
+  test(`KAR-537: a ${target} task after Gmail waits for withdrawal admission (${via})`, async (t) => {
+    const requested = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const { ws, frame, hooks, say, models, holdAdmission, drain, sent, sql } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+    const original = globalThis.fetch;
+    const writes: string[] = [];
+    t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+      const path = new URL(input).pathname;
+      if (path.endsWith("/toolkits")) return Response.json({ items: target === "own" ? [] : [
+        { slug: "todoist", name: "Todoist", connected_account: { id: "fixture" } },
+      ] });
+      if (path.endsWith("/execute")) {
+        const { tool_slug } = JSON.parse(String(init.body));
+        if (tool_slug.startsWith("TODOIST_")) {
+          const projects = tool_slug === "TODOIST_GET_ALL_PROJECTS";
+          if (!projects) writes.push(tool_slug);
+          const data = projects ? { projects: [{ id: "i", name: "Inbox", inbox_project: true }] } : { id: "written" };
+          return Response.json({ result_type: "completed", data: { successful: true, data } });
+        }
+      }
+      return original(input, init);
+    });
+    const model = hooks.model;
+    hooks.model = async (request) => {
+      if (models() !== 3) return model(request);
+      requested.resolve();
+      await resume.promise;
+      return modelReply([{ type: "function_call", id: "task", call_id: "task", name: "add_task", status: "completed",
+        arguments: JSON.stringify({ title: "milk", final: true }) }], 3);
+    };
+    await say("ask", "Email Ada hello and then add milk to my tasks");
+    const id = ws.last("confirm")!.id;
+    await frame(ws, "request", spokenAnswer("approve", id));
+    await requested.promise;
+    assert.deepEqual(sent, ["Ada@example.test"]);
+    const admission = via === "none" ? undefined : holdAdmission();
+    const rows = () => sql.exec("SELECT title FROM remy_tasks").toArray().map((row) => row.title);
+    try {
+      const stop = via === "none" ? undefined : via === "tap" ? frame(ws, "confirm.answer", { id, yes: false, source: "tap" })
+        : frame(ws, "request", spokenAnswer("withdraw", id, "Stop"));
+      await admission?.checking;
+      resume.resolve();
+      if (admission) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.deepEqual(rows(), []);
+        assert.deepEqual(writes, []);
+        admission.release();
+      }
+      await stop;
+      await drain();
+      assert.deepEqual(rows(), via === "none" && target === "own" ? ["milk"] : []);
+      assert.deepEqual(writes, via === "none" && target === "todoist" ? ["TODOIST_CREATE_TASK"] : []);
+      if (admission) assert.equal(ws.sent.find((entry) => entry.type === "reply" && entry.id === "approve")?.text, "Sent.");
+    } finally {
+      resume.resolve();
+      admission?.release();
+      await drain();
+    }
+  });
+}
 
 for (const via of ["voice", "tap"]) test(`KAR-537: ${via} withdrawal follows the Messages replay past a calendar successor`, async (t) => {
   const f = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);

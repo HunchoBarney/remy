@@ -449,23 +449,24 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
   return { stopped, declines };
 }
 
-export function stopTargets(text: string, running: Addressable[], actions: StopAction[], focus?: StopAction) {
+export function stopTargets(text: string, running: Addressable[], actions: StopAction[], focus?: StopAction,
+  { bound = true, choosing = false }: { bound?: boolean; choosing?: boolean } = {}) {
   const command = text.trim().replace(REQUEST_PREFIX, "").replace(/[.!?]+$/, "");
   const stop = STOP.exec(command);
   const competing = running.some((run) => run.approvalFor !== undefined || run.asking || run.turn?.pendingAction !== undefined);
   if (!competing && !stop && declines(text, running, true) && !declines(text, running, false)) {
     const sends = actions.filter((action) => action.sending);
-    if (sends.length) return { stopped: new Set<string>(), declines: new Set(focus?.sending ? [focus] : sends) };
+    if (sends.length) return { stopped: new Set<string>(), declines: new Set(bound && focus?.sending ? [focus] : sends) };
   }
-  if (!competing && declines(text, running, !stop && (focus?.sending ?? actions.every((action) => action.sending)))) {
+  if (!choosing && !competing && declines(text, running, !stop && (focus?.sending ?? actions.every((action) => action.sending)))) {
     return { stopped: new Set<string>(), declines: new Set(focus ? [focus] : actions) };
   }
   if (!stop) return;
   const phrase = (stop[1] ?? stop[2] ?? "").trim().replace(/^(?:the|my|your)\s+/i, "");
   if (EVERY_WORD.test(phrase) && EVERY.test(phrase) && actions.some((action) => action.sending)) {
-    return { stopped: new Set(running.map((run) => run.id)), declines: new Set(actions.filter((action) => action.sending)) };
+    return { stopped: new Set(running.map((run) => run.id)), declines: new Set(actions) };
   }
-  const generic = actions.length === 1 && focus?.sending && !competing && declines(text, running, true);
+  const generic = actions.length === 1 && focus?.sending && !competing && !choosing && declines(text, running, true);
   return actionStop(phrase, [...running].sort((a, b) => b.started - a.started), actions, generic);
 }
 
