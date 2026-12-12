@@ -28,6 +28,7 @@ import type { Location } from "./location.ts";
 import { MAX_SEARCHES, SEARCH_SOURCES_INCLUDE, type Source } from "./sources.ts";
 import { isRemyViewAlias, REMY_SHOW_VIEW, REMY_VIEW_FALLBACK } from "./remy-views.ts";
 import { type OpenItem, openItemNote, type OpenRequest, sameOpenName } from "./open-item.ts";
+import type { MailMatches, RecipientLookup } from "./runs.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step, and `consent_token` the
  * node's one-time key for that step, which the brain sends back as `approval` only after the person's yes; `busy` names the app
@@ -192,6 +193,7 @@ export class Turn {
   asksForget?: ForgetTarget;
   /** A direct tool's report that answers the whole request; the run ends on it without another model call. */
   finalText?: string;
+  onTool?: (name: string, final: boolean, draftForSend?: boolean, lookup?: RecipientLookup) => { finished?: () => void; matches?: MailMatches } | undefined;
   /** The app whose sign-in this turn opened so it could finish the request: the request runs again once that sign-in lands. */
   resume?: string;
   /** False when the request means something only with a note this turn carries (a task's buttons), so it's never kept to run again on its own. */
@@ -288,7 +290,7 @@ export class Turn {
     if ((proof.args.observe as Record<string, unknown>).query == null) return proof.observed;
   }
 
-  async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node, final = false): Promise<NodeResult> {
+  async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node, final = false, draftForSend?: boolean): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
     if (this.mailScope?.app === "outlook" && (!this.outlookSource?.stillLinked() || this.canDispatch?.() === false || tool === "new_event")) {
       return { ok: false, error: "That Outlook action is no longer available. Nothing was changed." };
@@ -329,6 +331,7 @@ export class Turn {
     let result: NodeResult;
     this.openItemCalls++;
     try {
+      this.onTool?.(tool, final, draftForSend, tool === "mail_search" ? { query: args.query } : tool === "mail_read" ? { id: args.id } : undefined);
       result = await this.node.call(tool, {
         ...args,
         ...(this.approved ? { approved: this.approved, ...(this.approval ? { approval: this.approval } : {}) } : {}),
@@ -604,7 +607,7 @@ export const FINAL = { type: "boolean", description: "True if this completes the
 const OPEN_AND_ARRANGE = new Set(["left", "right", "top", "bottom", "fill", "center", "move", "resize", "display", "full_screen"]);
 
 /** Runs one direct tool on the node and returns its report; with final: true the report is the answer. */
-export type Direct = (name: string, args: Record<string, unknown>, step: string) => Promise<string>;
+export type Direct = (name: string, args: Record<string, unknown>, step: string, draftForSend?: boolean) => Promise<string>;
 
 const COMPUTER_STEPS: Record<string, string> = {
   screenshot: "Looking at the screen", click: "Clicking", double_click: "Double-clicking", type: "Typing", keypress: "Pressing keys", scroll: "Scrolling", move: "Moving the pointer", drag: "Dragging",
@@ -636,7 +639,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     && ((name === "open_app" && isRemyViewAlias(args.name)) || (name === "window" && args.action === "show_app" && isRemyViewAlias(args.app)));
   const call = (name: string, args: Record<string, unknown>, step: string) => turn.call(name, args, step).then(report);
   const appMissing = (result: NodeResult) => !result.ok && !result.unsure && !result.busy && /\bno app (?:is )?called\b/i.test(result.error ?? "");
-  const direct: Direct = async (name, args, step) => {
+  const direct: Direct = async (name, args, step, draftForSend) => {
     const { final, ...rest } = args;
     if (remyAlias(turn.node, name, rest)) return REMY_VIEW_FALLBACK;
     const item = turn.openItem;
@@ -659,7 +662,8 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       } else if (appMissing(result)) item.inspected = true;
       return directReport(result, false);
     }
-    const result = await turn.call(name, rest, step, turn.node, final === true && !turn.openItem);
+    const last = final === true && !turn.openItem;
+    const result = await turn.call(name, rest, step, turn.node, last, draftForSend);
     if (name === "open_app" && turn.opening?.launch && !turn.openItem && appMissing(result)) {
       turn.openItem = { label: turn.opening.label };
       if (turn.node.tools.some((tool) => tool.name === "list_windows")) {
