@@ -625,7 +625,8 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     const { final, ...rest } = args;
     if (remyAlias(turn.node, name, rest)) return REMY_VIEW_FALLBACK;
     const item = turn.openItem;
-    if (item?.app && (name === "open_app" || name === "open_url" || (name === "window" && rest.action === "show_app"))) {
+    const opening = name === "open_app" || name === "open_url" || (name === "window" && rest.action === "show_app");
+    if (item?.app && opening) {
       const key = name === "open_app" ? "name" : "app";
       if (!sameOpenName(rest[key], item.app)) return openItemNote(item);
       rest[key] = item.app;
@@ -645,7 +646,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       return directReport(result, false);
     }
     const last = final === true && !turn.openItem;
-    if (last || !nodeRead(name, rest)) turn.onTool?.(name, last);
+    if (last || (!opening && !nodeRead(name, rest))) turn.onTool?.(name, last);
     const result = await turn.call(name, rest, step, turn.node, last);
     if (name === "open_app" && turn.opening?.launch && !turn.openItem && appMissing(result)) {
       turn.openItem = { label: turn.opening.label };
