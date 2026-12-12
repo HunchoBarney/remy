@@ -1726,12 +1726,15 @@ test("voice Stop preserves 'not to' in the requested reminder", async () => {
   await checkVoiceStop(reminders, "stop the reminder not to forget the groceries", "groceries");
   await checkVoiceStop(reminders, "stop the reminder not to forget the groceries, please.", "groceries");
   await checkVoiceStop(reminders, "stop the reminder not to forget groceries", "groceries");
+  await checkVoiceStop({ ...reminders, groceries: "set a reminder to not forget the groceries" }, "stop the reminder to not forget the groceries", "groceries");
+  await checkVoiceStop({ ...reminders, groceries: "set a reminder for tomorrow not to forget the groceries" }, "stop the reminder not to forget the groceries", "groceries");
 });
 
 test("voice Stop resolves a correction's command before replacing the newest task", async () => {
   const newestDesk = { table: deskAndTable.table, desk: deskAndTable.desk };
   assert.equal(await checkVoiceStop(newestDesk, "Actually, stop the table, not the desk", "table"), "Stopped the table one.");
   assert.equal(await checkVoiceStop(newestDesk, "No, wait, don’t stop the desk"), "I didn't stop anything.");
+  assert.equal(await checkVoiceStop(newestDesk, "No, please wait, don’t stop the desk"), "I didn't stop anything.");
 });
 
 test("voice Stop distinguishes a flight search from a flight booking", async () => {
@@ -1755,6 +1758,7 @@ test("voice Stop distinguishes drafts by channel even when both name the same pe
   const drafts = { email: "draft an email to Dana", text: "draft a text to Dana" };
   assert.equal(await checkVoiceStop(drafts, "stop the Dana drafts, not the email", "text"), "Stopped the text dana one.");
   assert.equal(await checkVoiceStop({ ...drafts, call: "call Dana" }, "stop the Dana draft, not the email", "text"), "Stopped the text dana one.");
+  assert.equal(await checkVoiceStop(drafts, "Stop Text Dana", "text"), "Stopped the text dana one.");
 });
 
 test("voice Stop ignores an absent packing list rather than protecting the grocery list", async () => {
@@ -1779,7 +1783,40 @@ test("voice Stop does not assume a different description means the only draft is
   const tasks = { desk: deskAndTable.desk, message: "draft a message to Dana" };
   assert.equal(await checkVoiceStop(tasks, "stop the drafts, except the messages"), repeatStop);
   assert.equal(await checkVoiceStop(tasks, "stop the drafts, except the most recent one"), repeatStop);
+  const email = { desk: tasks.desk, email: "draft an email to Dana" };
+  assert.equal(await checkVoiceStop(email, "Stop Dana’s drafts, except the most recent draft"), repeatStop);
 });
+
+for (const voiceConfirmations of [false, true]) {
+  test(`a non-task cancel declines the waiting send before a late yes (bound: ${voiceConfirmations})`, async () => {
+    const { ctx, ws, home, say, settle, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", consentTiers: true, voiceConfirmations });
+    ctx.getWebSockets = () => [ws];
+    const send = ws.send;
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type === "call") queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ok: true, text: "Sent." })));
+    };
+    try {
+      await say("desk", deskAndTable.desk, "voice", { final: true });
+      const desk = runs().get("desk")!.turn.abort.signal;
+      Object.assign(home, {
+        pending: "Send the message?", pendingNode: "n1", pendingToken: "fixture-token",
+        pendingAction: { tool: "REMY_MAC", arguments: { tool: "messages_send", args: messageArgs, step: "Messaging", final: true } },
+        pendingConfirm: { id: "card", at: Date.now(), mac: { request: "Send the message", tier: "spoken", consentTiers: true } },
+      });
+      await say("decline", voiceConfirmations ? "No, cancel it, not now" : "Cancel, not now", "voice", { final: true });
+      assert.deepEqual(sent.filter((frame) => frame.type === "confirm.cleared"), [{ type: "confirm.cleared", id: "card", outcome: "no" }]);
+      await say("late", "Yes", "voice", { final: true, ...(voiceConfirmations ? { voice_confirmation: "card" } : {}) });
+      await settle();
+      assert.equal(desk.aborted, false);
+      assert.deepEqual(sent.filter((frame) => frame.type === "call").map((frame) => frame.tool), []);
+      assert.deepEqual(sent.filter((frame) => frame.type === "confirm.cleared"), [{ type: "confirm.cleared", id: "card", outcome: "no" }]);
+    } finally {
+      await done();
+    }
+  });
+}
 
 for (const via of ["voice", "home"] as const) {
   test(`a stop (${via}) while an agent's batch is under way says that step may still finish`, async () => {

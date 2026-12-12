@@ -120,7 +120,7 @@ const PROGRESS = /\b(?:going|doing|coming along|progress|status|done|finished|up
 const EVERY = /^(?:(?:all|everything|every|both|them|of|the|my|your|you|you're|are|it|that|those|these|agents?|tasks?|runs?|ones?|doing|going|now|right|please)\b[\s,]*)*$/i;
 const EVERY_WORD = /\b(?:all|everything|every|both|them|agents)\b/i;
 const THIS = /^(?:it|that|this|that one|this one|the agent|the task|what you'?re doing|what you are doing|now|please|right now)?$/i;
-const REDIRECT = /^(?:(?:no|nope|not that|wrong|actually|wait|i meant|instead)\b[,.!]?\s+)+(\S.*)/i;
+const REDIRECT = /^(?:no|nope|not that|wrong|actually|wait|i meant|instead)\b[,.!]?\s+(?=\S)/i;
 const NEGATED = /^(?:don['’]?t|do\s+not)\s+(.+)/i;
 const NAME_SEPARATOR = /,|&|\band\b|\bplus\b/i;
 const ADDRESS_FILLER = new Set([...FILLER, "stop", "cancel", "kill", "end", "abort", "halt", "quit", "doing", "going", "go", "how", "what", "where",
@@ -142,16 +142,35 @@ function addressed(phrase: string, runs: Addressable[]): string[] {
   return runs.filter((run) => named.has(run.id)).map((run) => run.id);
 }
 
-function contrastedStop(targets: string, exclusions: string[], runs: Addressable[]): Control {
+function namedStop(phrase: string, runs: Addressable[], answering: boolean): Control | undefined {
+  const [targets, ...exclusions] = phrase.split(STOP_EXCLUSION);
+  const label = words(targets).join(" ");
+  const exact = runs.filter((run) => words(run.label).join(" ") === label);
+  if (!exclusions.length) {
+    const named = exact.length === 1 ? [exact[0].id] : addressed(phrase, runs);
+    return named.length ? { kind: "stop", runs: named } : undefined;
+  }
   const nameStem = (word: string) => CHANNEL.has(word) ? word.replace(/s$/, "") : stem(word.replace(/ies$/, "y"));
   const terms = (part: string) => words(part).filter((word) => word !== "ones" && !ADDRESS_FILLER.has(word)).map(nameStem);
-  const names = runs.map((run) => ({ id: run.id, words: new Set(words(`${run.request} ${run.label}`).map(nameStem)) }));
+  const names = runs.map((run) => ({ run, words: new Set(words(`${run.request} ${run.label}`).map(nameStem)) }));
   const matches = (name: string[], vocabulary: Set<string>) => name.every((word) => vocabulary.has(word));
   const requested = targets.split(NAME_SEPARATOR).map(terms).filter((name) => name.length);
-  const selected = names.filter((run) => requested.some((name) => matches(name, run.words)));
+  const candidates = names.filter(({ words }) => requested.some((name) => matches(name, words)));
+  if (!candidates.length) return answering ? undefined : { kind: "clarify" };
+  if (/\b(?:not\s+to|to\s+not)\b/i.test(phrase)) {
+    const description = words(phrase).filter((word) => !FILLER.has(word));
+    const literal = candidates.filter(({ run }) => {
+      let next = 0;
+      for (const word of words(run.request)) if (word === description[next]) next++;
+      return next === description.length;
+    });
+    if (literal.length === 1) return { kind: "stop", runs: [literal[0].run.id] };
+    if (candidates.some(({ words }) => words.has("not"))) return { kind: "clarify" };
+  }
+  const selected = exact.length === 1 ? candidates.filter(({ run }) => run === exact[0]) : candidates;
   const alternatives = exclusions.flatMap((phrase) => phrase.split(/,|&|\b(?:and|plus|or)\b/i))
     .map((part) => part.trim()).filter((part) => part && !/^please$/i.test(part));
-  if (!selected.length || !alternatives.length) return { kind: "clarify" };
+  if (!alternatives.length) return { kind: "clarify" };
   const excluded = new Set<string>();
   for (const part of alternatives) {
     const name = terms(part);
@@ -159,13 +178,13 @@ function contrastedStop(targets: string, exclusions: string[], runs: Addressable
     const found = names.filter((run) => matches(name, run.words));
     if (found.length > 1) return { kind: "clarify" };
     if (!found.length) {
-      if (selected.length !== 1 || requested.length !== 1) return { kind: "clarify" };
+      if (exact.length !== 1 || requested.length !== 1 || name.some((word) => NOT_WHO.has(word))) return { kind: "clarify" };
       const [target] = requested;
       const shared = name.filter((word) => selected[0].words.has(word));
       if (!shared.length || shared.some((word) => !target.includes(word)) || target.every((word) => name.includes(word))) return { kind: "clarify" };
-    } else excluded.add(found[0].id);
+    } else excluded.add(found[0].run.id);
   }
-  const stopped = selected.filter((run) => !excluded.has(run.id)).map((run) => run.id);
+  const stopped = selected.filter(({ run }) => !excluded.has(run.id)).map(({ run }) => run.id);
   return stopped.length ? { kind: "stop", runs: stopped } : { kind: "clarify" };
 }
 
@@ -179,8 +198,9 @@ export function control(text: string, running: Addressable[], answering = false)
   const runs = [...running].sort((a, b) => b.started - a.started);
   if (!runs.length) return undefined;
   const said = text.trim().replace(/[.!?]+$/, "");
-  const correction = !answering && REDIRECT.exec(said);
-  const command = correction ? correction[1].replace(REQUEST_PREFIX, "") : said;
+  let command = said;
+  while (!answering && REDIRECT.test(command)) command = command.replace(REDIRECT, "").replace(REQUEST_PREFIX, "");
+  const correction = command !== said;
   const negated = correction && NEGATED.exec(command);
   if (negated && STOP.test(negated[1])) return { kind: "keep" };
   const stop = STOP.exec(command);
@@ -189,16 +209,7 @@ export function control(text: string, running: Addressable[], answering = false)
     const [all, exception] = rest.split(/\bbut\b/i, 2);
     if (EVERY_WORD.test(all) && EVERY.test(all)) return exception === undefined ? { kind: "stop", runs: runs.map((run) => run.id) } : { kind: "clarify" };
     if (THIS.test(rest)) return answering ? undefined : { kind: "stop", runs: [runs[0].id] };
-    const [targets, ...exclusions] = rest.split(STOP_EXCLUSION);
-    if (targets.trim() && /\bnot\s+to\b/i.test(rest)) {
-      const description = (text: string) => ` ${words(text).filter((word) => !FILLER.has(word)).join(" ")} `;
-      const phrase = description(rest);
-      const literal = runs.filter((run) => description(run.request).includes(phrase));
-      if (literal.length === 1) return { kind: "stop", runs: [literal[0].id] };
-    }
-    if (exclusions.length) return contrastedStop(targets, exclusions, runs);
-    const named = addressed(rest, runs);
-    return named.length ? { kind: "stop", runs: named } : undefined;
+    return namedStop(rest, runs, answering);
   }
   if (QUESTION.test(said) && PROGRESS.test(said)) {
     const named = addressed(said, runs);
