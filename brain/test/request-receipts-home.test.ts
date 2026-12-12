@@ -880,6 +880,90 @@ for (const kind of ["run", "bulk", "draft", "corrected draft"]) test(`a full-slo
   }
 });
 
+for (const phase of ["calendar planning", "calendar discovery", "draft discovery", "address lookup", "address read"]) {
+  test(`a full-slot refusal distinguishes a replacement from a supporting read: ${phase}`, async (t) => {
+    const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
+    const started = Promise.withResolvers<void>(), paused = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const draft = !phase.startsWith("calendar");
+    const pause = async (at: string) => {
+      if (at !== phase) return;
+      paused.resolve();
+      await release.promise;
+    };
+    const fetch = globalThis.fetch;
+    t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+      if (input.endsWith("/search")) {
+        await pause(draft ? "draft discovery" : "calendar discovery");
+        return Response.json({ results: [{ primary_tool_slugs: draft ? ["GMAIL_FETCH_EMAILS", "GMAIL_CREATE_EMAIL_DRAFT"] : ["GOOGLECALENDAR_EVENTS_LIST"] }] });
+      }
+      if (input.endsWith("/tools/GMAIL_FETCH_EMAILS") || input.endsWith("/tools/GMAIL_CREATE_EMAIL_DRAFT")) {
+        if (input.endsWith("GMAIL_FETCH_EMAILS")) await pause("address lookup");
+        return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
+      }
+      if (input.endsWith("/execute") && JSON.parse(String(init.body)).tool_slug === "GMAIL_FETCH_EMAILS") {
+        await pause("address read");
+        return Response.json({ result_type: "completed", data: { items: [{ from: "Priya@example.test" }] } });
+      }
+      return fetch(input, init);
+    });
+    const model = hooks.model;
+    const correction = draft ? "No, make it 9 instead" : "No, read my calendar instead";
+    let step = 0;
+    hooks.model = async (request) => {
+      const n = models();
+      if (n === 1) {
+        started.resolve();
+        await release.promise;
+        return model(request);
+      }
+      const { input } = await request.clone().json() as { input: any[] };
+      if (!JSON.stringify(input.findLast((entry) => entry.role === "user")).includes(correction)) return model(request);
+      if (++step === 1) {
+        await pause("calendar planning");
+        return appsCall({ action: "find", task: draft ? "Look up Priya’s address for the draft" : "Read my Google calendar" }, n);
+      }
+      if (!draft) return model(request);
+      if (step === 2) return appsCall({ action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: { query: "from:Priya" } }, n);
+      return appsCall({ action: "run", tool: "GMAIL_CREATE_EMAIL_DRAFT", arguments: { recipient_email: "Priya@example.test", body: "I’ll arrive at nine" } }, n);
+    };
+    try {
+      await frame(ws, "request", spokenAnswer("old", undefined, draft ? "Draft a message to Priya saying I’ll arrive at eight" : "Send Bea a message saying I’ll arrive at eight"));
+      await started.promise;
+      await frame(ws, "request", spokenAnswer("work", undefined, correction));
+      await paused.promise;
+      const work = jobs.get("work");
+      assert.equal(ws.last("ended")?.id, "old");
+      await say("ask", "Email Ada");
+      const card = ws.last("confirm")!.id;
+      fill();
+      await say("decline", "Cancel the message", card);
+      assert.equal(access().pendingConfirm?.id, draft ? card : undefined);
+      assert.deepEqual(ws.last("confirm.cleared"), draft ? undefined : { type: "confirm.cleared", id: card, outcome: "no" });
+      assert.equal(jobs.get("work"), work);
+      assert.equal(work.turn.abort.signal.aborted, false);
+      assert.equal(ws.sent.some((entry) => entry.type === "run.stopped" || entry.type === "cancel"), false);
+      assert.deepEqual(sent, []);
+      jobs.delete("job-7");
+      await say("late", "Yes", card);
+      assert.deepEqual(sent, draft ? ["Ada@example.test"] : []);
+      if (!draft) assert.match(ws.last("reply")?.text, /confirmation changed/i);
+      release.resolve();
+      await drain();
+      if (draft) {
+        assert.ok(access().pendingConfirm?.id && access().pendingConfirm.id !== card);
+        assert.equal(access().pendingAction.tool, "GMAIL_CREATE_EMAIL_DRAFT");
+        assert.equal(access().pendingAction.arguments.recipient_email, "Priya@example.test");
+      }
+      assert.deepEqual(sent, draft ? ["Ada@example.test"] : []);
+    } finally {
+      clear();
+      release.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
 for (const action of ["draft", "reply"]) test(`a full-slot refusal protects a competing Mail ${action} before mail_send`, async (t) => {
   const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
   const drafting = Promise.withResolvers<string>();

@@ -199,8 +199,22 @@ function taskName(run: Addressable) {
   return { run, heading, subject, recipient, words: new Set([...raw, ...words(run.label)].map(nameStem)) };
 }
 
+function correctedCommand(text: string) {
+  while (REDIRECT.test(text)) text = text.replace(REDIRECT, "").replace(REQUEST_PREFIX, "");
+  return text;
+}
+
 export function sendRoles(run: Addressable, classify?: (text: string) => string | undefined) {
   if (run.sendHints && !classify) return run.sendHints;
+  if (run.sendHints) {
+    const request = correctedCommand(run.request);
+    if (request !== run.request) {
+      const [verb, object] = taskWords({ ...run, request });
+      if (VERBS.has(verb) && object && !THIS.test(object)) {
+        run = { ...run, request, label: runLabel(request, run.turn?.openApps), sendHints: undefined };
+      }
+    }
+  }
   const { heading, subject } = taskName(run);
   const roles = new Set(run.sendHints);
   const messaging = (word: string) => MESSAGING.has(word) && word !== "call" && word !== "ring";
@@ -303,9 +317,8 @@ export function control(text: string, running: Addressable[], answering = false,
   const runs = [...running].sort((a, b) => b.started - a.started);
   if (!runs.length) return undefined;
   const said = text.trim().replace(/[.!?]+$/, "");
-  let command = said;
   const correction = !answering && REDIRECT.test(said);
-  while (!answering && !approval && REDIRECT.test(command)) command = command.replace(REDIRECT, "").replace(REQUEST_PREFIX, "");
+  const command = !answering && !approval ? correctedCommand(said) : said;
   const negated = correction && NEGATED.exec(command);
   if (negated && STOP.test(negated[1])) return { kind: "keep" };
   const stop = STOP.exec(command);
