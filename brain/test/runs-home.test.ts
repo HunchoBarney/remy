@@ -1886,6 +1886,9 @@ for (const busy of [false, true]) {
     ["messages_send", "Text Sam hello", ["Draft an email to Dana"], "Cancel the text not the email", true],
     ["messages_send", "Text Sam hello", ["Draft an email to Dana"], "Cancel the email not the text", false],
     ["mail_send", "Send the email to Ada", ["Search my email for the tracking number", "Set a reminder to send the invoice at five"], "No, cancel the send, not the search.", true],
+    ["mail_send", "Send the email to Ada", ["Search my email for the tracking number", "Set a reminder to send the email at five"], "No, cancel sending the email, not the search", true],
+    ["mail_send", "Send the draft", ["Search my email for the tracking number", "Set a reminder to review the draft at five"], "No, cancel the draft, not the search.", true],
+    ["mail_send", "Send the email to Ada", ["Draft messages to Dana", "Draft messages to Bea"], "Cancel the messages, not the email.", false],
     ["click", "Send the email to Ada", ["Write a note to Dana"], "Stop the note, not the email", false],
     ["press_key", "Send the email to Ada", ["Write a note to Dana"], "Stop the note, not the email", false],
     ["move_event", "Move the meeting to noon", ["Write a note to Dana"], "Stop the note, not the meeting", false],
@@ -1912,7 +1915,7 @@ for (const busy of [false, true]) {
       }
       await say("control", text, "voice", fields);
       assert.deepEqual(sent.filter((entry) => entry.type === "confirm.cleared"), withdraw ? [{ type: "confirm.cleared", id: "card", outcome: "no" }] : []);
-      assert.deepEqual(sent.filter((entry) => entry.type === "run.stopped").map((entry) => entry.id), withdraw ? [] : ["job-0"]);
+      assert.deepEqual(sent.filter((entry) => entry.type === "run.stopped").map((entry) => entry.id).sort(), withdraw ? [] : tasks.map((_, i) => `job-${i}`));
       assert.deepEqual(signals.map((signal) => signal.aborted), tasks.map(() => !withdraw));
       release.resolve();
       if (busy) await settle(() => replies(sent).some((reply) => reply.id === "approve"));
