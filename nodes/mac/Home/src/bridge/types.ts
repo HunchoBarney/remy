@@ -170,9 +170,9 @@ export type NodeIn =
   | { type: "paused"; paused: boolean }
   | { type: "settings"; settings: Settings }
   /** Every TV a scan has found so far; done when the browse ends. */
-  | { type: "tv.found"; tvs: Tv[]; done: boolean }
+  | { type: "tv.found"; id: string; tvs: Tv[]; done: boolean }
   /** length: how many characters the code shown on the TV has, while needs_code. */
-  | { type: "tv.pairing"; host: string; state: TvPairState; brand?: TvBrand; length?: number; message?: string }
+  | { type: "tv.pairing"; id: string; host: string; state: TvPairState; brand?: TvBrand; length?: number; message?: string }
   | { type: "ok"; id: string; made?: CardMade }
   /** The drive to an event's place from this Mac, or why there isn't one: Location off or no fix yet, a place Maps can't find, or Maps failing. */
   | ({ type: "travel"; id?: string; event: string } & Omit<Travel, "at" | "place" | "start">)
