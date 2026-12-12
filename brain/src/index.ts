@@ -288,6 +288,8 @@ interface Attachment { device: string; timeZone: string; locationTimeZone?: stri
 interface ReceiptWork { abort: AbortController; conn?: string; node?: string; close?: () => void }
 interface RunBudget { handoff: boolean; steps: number }
 const SEND_HINTS = ["message", "send"];
+const messageWork = (tool: string) => tool === "messages_send" || tool === "mail_send" || tool === "mail_draft" || tool === "mail_reply"
+  || tool === "GMAIL_CREATE_EMAIL_DRAFT" || remoteSendEffect(tool);
 interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approvalFor?: string; sendHints?: string[]; chat?: string }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
@@ -4956,7 +4958,7 @@ export class Home extends DurableObject<Env> {
         ws.send(JSON.stringify({ type: "call", id: call, tool, args, ...(run ? { run: id, label: run.label, slot: run.slot } : {}), ...(from ? { from } : {}) }));
         if (going) {
           going.dispatched ??= Date.now();
-          if (tool === "messages_send" || tool === "mail_send" || tool === "mail_draft" || tool === "mail_reply") going.sendHints = SEND_HINTS;
+          if (messageWork(tool)) going.sendHints = SEND_HINTS;
           if (tool === "messages_send" && args.group !== true && typeof args.chat === "string") going.chat = args.chat;
         }
       } catch {
@@ -5517,7 +5519,7 @@ export class Home extends DurableObject<Env> {
     if (approvalFor) run.sendHints = [];
     else if (messaging || carried?.sendHints) run.sendHints = sendRoles(run, messagingNote);
     turn.onTool = (tool, final) => {
-      if (remoteSendEffect(tool)) run.sendHints = SEND_HINTS;
+      if (messageWork(tool)) run.sendHints = SEND_HINTS;
       else if (final || tool === "add_reminder" || (carried?.sendHints && !tool.startsWith("messages_") && !tool.startsWith("mail_"))) run.sendHints = [];
     };
     this.runs.set(id, run);

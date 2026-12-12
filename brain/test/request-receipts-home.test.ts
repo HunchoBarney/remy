@@ -717,6 +717,8 @@ for (const [background, refusal, planning, prior, replacement, peer] of [
   ["No, remind me to call Bea at five instead", "Cancel the message", false, "draft"],
   ["No, read my calendar instead", "Cancel the message", false, "draft", "calendar_events"],
   ["No, read my calendar instead", "Cancel the message", false, "draft", "GOOGLECALENDAR_EVENTS_LIST"],
+  ["No, add Arrival to my calendar at eight instead", "Cancel the message", false, "draft", "add_event"],
+  ["No, add Contact Bea to my tasks instead", "Cancel the message", false, "draft", "add_task"],
   ["No, read my reminders instead", "Cancel the message", false, "draft", "reminders"],
   ["No, set a timer for five minutes instead", "Cancel the message", false, "draft", "set_timer"],
 ] as const) test(`a full-slot refusal leaves the unrelated job live: ${background} / ${refusal}${planning ? " before the call" : ""}${prior ? ` after ${prior}` : ""}${replacement === "GOOGLECALENDAR_EVENTS_LIST" ? " (cloud)" : ""}`, async (t) => {
@@ -739,6 +741,19 @@ for (const [background, refusal, planning, prior, replacement, peer] of [
       return Response.json({ result_type: "completed", data: { items: [] } });
     });
   }
+  if (replacement === "add_event" || replacement === "add_task") {
+    const calendar = replacement === "add_event";
+    const run = async (tool: string) => {
+      if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: "primary", summary: "Primary", primary: true, accessRole: "owner" }] };
+      if (tool === "GOOGLECALENDAR_EVENTS_LIST") return { items: [] };
+      if (tool === "TODOIST_GET_ALL_PROJECTS") return { results: [{ id: "inbox", name: "Inbox", inbox_project: true }] };
+      assert.equal(tool, calendar ? "GOOGLECALENDAR_CREATE_EVENT" : "TODOIST_CREATE_TASK");
+      running.resolve();
+      await release.promise;
+      return { id: "work" };
+    };
+    t.mock.method(access(), calendar ? "cloudReads" : "cloud", async () => ({ apps: [calendar ? "googlecalendar" : "todoist"], run }));
+  }
   const model = hooks.model;
   hooks.model = async (request) => {
     if (prior === "draft" && models() === 1) {
@@ -748,6 +763,10 @@ for (const [background, refusal, planning, prior, replacement, peer] of [
     }
     if (models() !== (prior ? 2 : 1)) return model(request);
     if (replacement === "GOOGLECALENDAR_EVENTS_LIST") return appsCall({ action: "run", tool: replacement, arguments: { calendar_id: "primary" } }, models());
+    if (replacement === "add_event" || replacement === "add_task") return modelReply([{
+      type: "function_call", id: "job", call_id: "job", name: replacement, status: "completed",
+      arguments: JSON.stringify(replacement === "add_event" ? { title: "Arrival", start: "2026-12-14T20:00:00-08:00", final: true } : { title: "Contact Bea" }),
+    }], models());
     if (!planning && !background.startsWith("Write")) {
       const args = replacement === "calendar_events" ? { action: "events" } : replacement === "reminders" ? { action: "list" }
         : replacement === "set_timer" ? { action: "set_timer", seconds: 300 }
@@ -800,23 +819,40 @@ for (const [background, refusal, planning, prior, replacement, peer] of [
   }
 });
 
-for (const action of ["run", "bulk"]) test(`a full-slot refusal protects the competing Gmail ${action} during tool lookup`, async (t) => {
+for (const kind of ["run", "bulk", "draft", "corrected draft"]) test(`a full-slot refusal protects the competing Gmail ${kind} during tool lookup`, async (t) => {
   const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
   const looking = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const corrected = kind === "corrected draft";
+  const tool = kind.endsWith("draft") ? "GMAIL_CREATE_EMAIL_DRAFT" : "GMAIL_SEND_EMAIL";
+  const action = kind === "bulk" ? "bulk" : "run";
   const fetch = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
-    assert.ok(input.endsWith("/tools/GMAIL_SEND_EMAIL"));
+    assert.ok(input.endsWith(`/tools/${tool}`));
     looking.resolve();
     await release.promise;
-    return fetch(input, init);
+    if (tool === "GMAIL_SEND_EMAIL") return fetch(input, init);
+    return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
   }, { times: 1 });
   const model = hooks.model;
-  const recipients = action === "run" ? { arguments: { recipient_email: "Priya@example.test", body: "Running late" } }
+  const started = Promise.withResolvers<void>();
+  const recipients = action === "run" ? { arguments: { recipient_email: "Priya@example.test", body: corrected ? "I’ll arrive at nine" : "Running late" } }
     : { arguments: { body: "Running late" }, ids: ["Priya@example.test", "Bea@example.test"], id_arg: "recipient_email", noun: "emails", verb: "sent", plan: "Send 2 emails?" };
-  hooks.model = async (request) => models() === 1 ? appsCall({ action, tool: "GMAIL_SEND_EMAIL", ...recipients }) : model(request);
+  hooks.model = async (request) => {
+    if (corrected && models() === 1) {
+      started.resolve();
+      await release.promise;
+      return model(request);
+    }
+    return models() === (corrected ? 2 : 1) ? appsCall({ action, tool, ...recipients }, models()) : model(request);
+  };
   try {
-    await frame(ws, "request", spokenAnswer("mail", undefined, `Let Priya${action === "bulk" ? " and Bea" : ""} know I'm running late by email`));
+    if (corrected) {
+      await frame(ws, "request", spokenAnswer("draft", undefined, "Draft a message to Priya saying I’ll arrive at eight"));
+      await started.promise;
+    }
+    await frame(ws, "request", spokenAnswer("mail", undefined, corrected ? "No, make it 9 instead" : `Let Priya${action === "bulk" ? " and Bea" : ""} know I'm running late by email`));
     await looking.promise;
+    if (corrected) assert.equal(ws.last("ended")?.id, "draft");
     const work = jobs.get("mail");
     await say("ask", "Email Ada");
     const card = ws.last("confirm")!.id;
@@ -833,7 +869,8 @@ for (const action of ["run", "bulk"]) test(`a full-slot refusal protects the com
     release.resolve();
     await drain();
     assert.ok(access().pendingConfirm?.id && access().pendingConfirm.id !== card);
-    assert.equal(action === "run" ? access().pendingAction.tool : access().pendingAction.arguments.tool, "GMAIL_SEND_EMAIL");
+    assert.equal(action === "run" ? access().pendingAction.tool : access().pendingAction.arguments.tool, tool);
+    if (action === "run") assert.equal(access().pendingAction.arguments.recipient_email, "Priya@example.test");
     assert.deepEqual(sent, ["Ada@example.test"]);
   } finally {
     clear();
