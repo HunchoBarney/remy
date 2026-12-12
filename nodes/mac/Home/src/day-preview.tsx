@@ -43,7 +43,7 @@ function Reading({ sample }: { sample: Sample }) {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button ref={toggle} className="sample-reading">
+        <button ref={toggle} className="sample-reading" aria-label={`WHOOP sample, ${date}. ${complete ? "7h 24m asleep, 1h below sample goal, HRV 64 ms." : "Partial sleep data."} 72% Recovery, resting heart rate 52 bpm.`}>
           <span className="sample-sleep">
             <span><MoonStar size={18} /><b>{complete ? "7h 24m" : "Partial"}</b> {complete ? "asleep" : "sleep data"}</span>
             {complete ? "1h below sample goal" : "Deep not reported"}
@@ -94,7 +94,7 @@ export default function DayPreview() {
       <div className="day-preview" data-reduce={reduce}>
         <div className="preview-controls">
           <label>WHOOP sample
-            <select value={sample} onChange={(e) => setSample(e.target.value as Sample)}>
+            <select aria-label="WHOOP sample" value={sample} onChange={(e) => setSample(e.target.value as Sample)}>
               {Object.entries(samples).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
             </select>
           </label>
