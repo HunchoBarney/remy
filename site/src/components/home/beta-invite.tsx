@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { regexes } from "zod";
 import { LeaveLink } from "@/components/launch-waitlist";
 import { SupportContact } from "@/components/pending";
 import { useTurnstile } from "@/components/use-turnstile";
@@ -24,7 +25,8 @@ export function BetaInvite() {
     if (busy) return;
     const form = event.currentTarget;
     const input = form.querySelector<HTMLInputElement>("#invite-email")!;
-    if (!input.validity.valid) {
+    const email = input.value.trim();
+    if (!input.validity.valid || !regexes.email.test(email)) {
       setError("Enter a valid email address.");
       input.focus();
       return;
@@ -36,7 +38,6 @@ export function BetaInvite() {
       timer.current = window.setTimeout(() => setDone(true), 450);
       return;
     }
-    const email = input.value.trim();
     const remy_hp = new FormData(form).get("remy_hp");
     let confirmed = false;
     try {

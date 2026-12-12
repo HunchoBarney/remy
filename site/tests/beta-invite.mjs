@@ -68,9 +68,14 @@ async function verify(browser, width) {
   assert.equal(await consent.locator('a[href="/privacy"]').count(), 1);
   assert.equal(await email.getAttribute("aria-describedby"), "invite-consent");
   assert.equal(await page.evaluate(() => window.challengeAction), undefined);
-  await email.fill("invalid");
-  await send.click();
-  await form.getByText("Enter a valid email address.").waitFor();
+  for (const invalid of ["invalid", "invite@example"]) {
+    await email.fill(invalid);
+    await send.click();
+    assert.equal(
+      await form.getByRole("alert").innerText(),
+      "Enter a valid email address.",
+    );
+  }
   assert.equal(await page.evaluate(() => window.challengeAction), "waitlist");
   await email.fill(fakeEmail);
   await send.click();
