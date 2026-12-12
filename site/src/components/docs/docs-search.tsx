@@ -5,7 +5,7 @@ import type { DocsResult } from "@/lib/docs-search";
 
 type State =
   | { kind: "empty" }
-  | { kind: "results"; rows: DocsResult[] }
+  | { kind: "results"; query: string; rows: DocsResult[] }
   | { kind: "error" };
 
 const isEditable = (el: EventTarget | null) =>
@@ -67,7 +67,7 @@ export function DocsSearch() {
         .then(({ searchDocs }) => searchDocs(q))
         .then((rows) => {
           if (!live) return;
-          setState({ kind: "results", rows });
+          setState({ kind: "results", query: q, rows });
           setActive(0);
         })
         .catch(() => live && setState({ kind: "error" }));
@@ -90,13 +90,18 @@ export function DocsSearch() {
     [navigate],
   );
 
-  const rows = state.kind === "results" ? state.rows : [];
+  const rows =
+    state.kind === "results" && state.query === query.trim() ? state.rows : [];
   const onInputKey = (e: React.KeyboardEvent) => {
     if (e.nativeEvent.isComposing || !rows.length) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const step = e.key === "ArrowDown" ? 1 : -1;
-      setActive((i) => (i + step + rows.length) % rows.length);
+      const next = (active + step + rows.length) % rows.length;
+      setActive(next);
+      document
+        .getElementById(`${listId}-${next}`)
+        ?.scrollIntoView({ block: "nearest" });
     } else if (e.key === "Enter") {
       e.preventDefault();
       go(rows[active]);
@@ -104,15 +109,17 @@ export function DocsSearch() {
   };
 
   const status =
-    state.kind === "error"
-      ? "Search is unavailable. Try again, or browse the guides."
-      : state.kind === "empty"
-        ? "Search by topic, or try “microphone” or “updates.”"
-        : rows.length === 0
-          ? "No results. Try a different word, or browse the guides."
-          : rows.length === 1
-            ? "1 result"
-            : `${rows.length} results`;
+    state.kind === "results" && state.query !== query.trim()
+      ? ""
+      : state.kind === "error"
+        ? "Search is unavailable. Try again, or browse the guides."
+        : state.kind === "empty"
+          ? "Search by topic, or try “microphone” or “updates.”"
+          : rows.length === 0
+            ? "No results. Try a different word, or browse the guides."
+            : rows.length === 1
+              ? "1 result"
+              : `${rows.length} results`;
 
   return (
     <Dialog.Root
