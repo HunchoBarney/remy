@@ -469,7 +469,9 @@ export function nextSendAction(previous: StopAction, request: string | undefined
     }
   }
   const action = stopAction({ request, tool, sending: true });
-  if (!request) action.words = action.subjects = new Set([...action.subjects, ...[...previous.subjects].filter((word) => CHANNEL.has(word))]);
+  if (!request && ![...action.subjects].some((word) => CHANNEL.has(word))) {
+    action.words = action.subjects = new Set([...action.subjects, ...[...previous.subjects].filter((word) => CHANNEL.has(word))]);
+  }
   return { ...action, recipients: [[]], unknownRecipient: true };
 }
 
