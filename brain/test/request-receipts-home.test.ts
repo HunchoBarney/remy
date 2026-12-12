@@ -6970,3 +6970,78 @@ for (const command of ["Cancel the message", "Don't send it", "Stop the email to
     }
   });
 }
+
+for (const route of ["to", "copying", "blind-copying", "reply all", "display"]) {
+  for (const phase of ["waiting", "crossing Yes", "busy", "sent", "protected", "positive"]) {
+    test(`KAR-537: Mail recipients on one draft (${route}, ${phase})`, async (t) => {
+      const { ws, frame, hooks, models, say, access, untilReply, holdAdmission, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+      const reply = route === "reply all";
+      const other = route === "display" ? "Bea <b42@example.test>" : route === "to" ? "Bea <bea@example.test>"
+        : `${reply ? "copying" : route} bea@example.test`;
+      const description = `to Ada <ada@example.test>, ${other}, from cara@example.test, attaching cara@example.test, “Cara”, saying “Hi Cara”`;
+      const consent = `Send the email ${description}?`;
+      const model = hooks.model;
+      hooks.model = async (request) => {
+        const body = await request.clone().json() as { input: any[] };
+        if (JSON.stringify(body.input.findLast((item) => item.role === "user")?.content).includes("Stop")) return model(request);
+        const mail = models() === 1;
+        const args = reply ? { action: "reply", reply_all: true, id: 31, body: "Hi", send: true } : { action: "send", draft_id: 7, final: false };
+        return modelReply([{ type: "function_call", id: "f" + models(), call_id: "f" + models(), name: mail ? "mail" : "reminders",
+          status: "completed", arguments: JSON.stringify(mail ? args : { action: "add", title: "milk", final: true }) }], models());
+      };
+      const send = ws.send.bind(ws), ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      const calls: unknown[] = [];
+      t.mock.method(ws, "send", (raw: string) => {
+        send(raw);
+        const call = JSON.parse(raw);
+        if (call.type !== "call") return;
+        if (call.args.approval) calls.push([call.tool, call.args.draft_id]);
+        if (call.tool === "add_reminder") calls.push([call.tool, call.args.title]);
+        const result = call.tool === "mail_reply" ? { ok: true, text: `Drafted a reply as draft 7: ${description}. It's open in Mail. Ask before sending it.` }
+          : call.tool === "add_reminder" ? { ok: true, text: "Added milk." }
+          : call.args.approval ? { ok: true, text: `Sent the email ${description}.`, effect: "confirmed" }
+          : { ok: false, consent, consent_token: "draft", consent_tier: "spoken" };
+        if (phase === "sent" && call.args.approval) {
+          ready.resolve();
+          void release.promise.then(() => frame(ws, "result", { id: call.id, ...result }));
+        } else queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+      });
+      await say("ask", (reply ? "Reply all to the email from Ada" : "Send the email to Ada and Bea") + " and then remind me to get milk");
+      const card = ws.last("confirm")!;
+      assert.equal(card.prompt, consent);
+      assert.deepEqual(calls, []);
+      const busy = phase !== "waiting" && phase !== "sent";
+      if (busy) hooks.get = async (key) => {
+        if (key === "learning" && access().pendingConfirm?.busy) {
+          ready.resolve();
+          await release.promise;
+        }
+      };
+      const admission = phase === "crossing Yes" ? holdAdmission() : undefined;
+      const who = phase === "protected" ? "Cara" : "Bea";
+      const stop = () => frame(ws, "request", spokenAnswer("stop", undefined, `Stop the email to ${who}, not the email to Ada`));
+      try {
+        const replied = phase !== "positive" ? untilReply("stop") : undefined;
+        const early = admission && stop();
+        await admission?.checking;
+        const yes = phase !== "waiting" ? frame(ws, "request", spokenAnswer("yes", card.id)) : undefined;
+        if (yes) await ready.promise;
+        admission?.release();
+        if (replied) await Promise.all([early ?? stop(), replied]);
+        assert.deepEqual(calls, phase === "sent" ? [["mail_send", 7]] : []);
+        release.resolve();
+        await yes;
+        await drain();
+        await frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true });
+        await drain();
+        const keep = phase === "positive" || phase === "protected";
+        assert.deepEqual(calls, keep ? [["mail_send", 7], ["add_reminder", "milk"]] : phase === "sent" ? [["mail_send", 7]] : []);
+      } finally {
+        admission?.release();
+        release.resolve();
+        await frame(ws, "stop");
+        await drain();
+      }
+    });
+  }
+}

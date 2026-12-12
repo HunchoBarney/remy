@@ -311,6 +311,14 @@ function checkRecipients(send: SendApproval) {
 }
 
 const connectorTool = (action: AppAction) => action.tool === REMY_BULK ? String(action.arguments.tool) : action.tool;
+function mailEnvelope(prompt?: string) {
+  const recipients = /^Send the email to (.+?)(?=, (?:from |attaching |“|saying “))/s.exec(prompt ?? "")?.[1];
+  if (!recipients) return;
+  const addresses = [...recipients.matchAll(/(?:^|, )(?:(?:blind-)?copying )?(?:([^@<>]+?) <)?([^<>,\s]+@[^<>,\s]+)>?(?=, |$)/g)];
+  if (addresses.length < 2 && !recipients.includes(", copying ") && !recipients.includes(", blind-copying ")) return;
+  return { mailbox: addresses.map((match) => match[2]), labels: addresses.map((match) => match[1]?.trim()) };
+}
+
 const sendPress = (tool: string, args: Record<string, unknown>, tier?: NodeResult["consent_tier"], prompt?: unknown) =>
   (screenWrite(tool, args) || tool === "phone_tap" || (tool === "phone_type" && args.submit === true))
   && !(tier === "tap" && typeof prompt === "string" && / would delete “.+”(?:, the item open in that window)?\. Do you want me to delete it\? Say “yes”, or “not yet”\.$/su.test(prompt));
@@ -3992,10 +4000,11 @@ export class Home extends DurableObject<Env> {
       if (job.node !== node || !action || !this.messageSend(action, consentTier, consent)) continue;
       const mac = action.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
       const request = steeringTask(job).request;
+      const envelope = mac?.tool === "mail_send" ? mailEnvelope(consent) : undefined;
       const step = stopAction({ tool: mac?.tool ?? connectorTool(action), sending: true, request,
         contact: mac?.tool === "messages_send" && mac.args.group !== true ? mac.args.chat : job.turn.consentRecipient,
-        recipient: stopRecipient(request, mac?.args ?? action.arguments, job.turn.openApps, job.editOf),
-        ...this.sendDestinations(action) });
+        recipient: stopRecipient(request, envelope ? { recipient_email: envelope.mailbox } : mac?.args ?? action.arguments, job.turn.openApps, job.editOf),
+        ...(envelope ?? this.sendDestinations(action)) });
       prepared.set(job, step);
       if (!pinned) options.push(step);
     }
@@ -6338,7 +6347,10 @@ export class Home extends DurableObject<Env> {
     if (state === "confirm" && !keepConfirm) {
       confirm.continued = !!(turn.releasedMac || replay?.continued || (admittedCard && !replay && turn.consequential));
       const action = turn.consentAction;
-      if (confirm.continued && action) confirm.stopAction = continuation(action, turn.consent, turn.consentTier);
+      const envelope = action?.tool === REMY_MAC && action.arguments.tool === "mail_send" ? mailEnvelope(turn.consent) : undefined;
+      if (envelope) confirm.stopAction = stopAction({ tool: "mail_send", sending: true, ...envelope,
+        recipient: confirm.continued ? undefined : requestedRecipient({ recipient_email: envelope.mailbox }) });
+      else if (confirm.continued && action) confirm.stopAction = continuation(action, turn.consent, turn.consentTier);
       if (approval?.completed && action && this.messageSend(action, turn.consentTier, turn.consent)) approval.preparing = this.stopIdentity({ ...confirm }, action);
     }
     if (!run.replaced && !unconfirmed && state === "confirm" && this.receiptOpen(id) && remoteCloud && turn.consentAction && turn.consentAction.tool !== REMY_MAC) {
