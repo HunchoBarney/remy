@@ -453,7 +453,7 @@ export function stopTargets(text: string, running: Addressable[], actions: StopA
   const command = text.trim().replace(REQUEST_PREFIX, "").replace(/[.!?]+$/, "");
   const stop = STOP.exec(command);
   const competing = running.some((run) => run.approvalFor !== undefined || run.asking || run.turn?.pendingAction !== undefined);
-  if (!stop && declines(text, running, true) && !declines(text, running, false)) {
+  if (!competing && !stop && declines(text, running, true) && !declines(text, running, false)) {
     const sends = actions.filter((action) => action.sending);
     if (sends.length) return { stopped: new Set<string>(), declines: new Set(focus?.sending ? [focus] : sends) };
   }
