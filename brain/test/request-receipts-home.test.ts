@@ -3088,6 +3088,139 @@ for (const tool of ["click", "press_key"]) for (const text of ["Stop everything"
   });
 }
 
+for (const tool of ["click", "press_key", "messages"]) for (const [prior, command, bound] of [
+  ["none", "Don't send it"], ["Gmail", "Don't send it"], ["calendar", "Don't send it"],
+  ["calendar", "Stop everything"], ["calendar", "Stop everything", true], ["none", "Cancel the send"],
+] as const) test(`KAR-537: ${command} during ${tool} publication with ${prior}${bound ? " bound" : ""}`, async (t) => {
+  const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
+  const f = await mailFixture(t, undefined, capabilities);
+  const { ws, frame, access, hooks, models, holdAdmission, untilReply, drain, sent } = f;
+  await frame(ws, "hello", { device: { kind: "mac", name: "mac" }, runs: true, capabilities,
+    tools: [{ name: tool, input_schema: { type: "object" }, description: tool }] });
+  const gmail = prior === "Gmail" ? await f.ask() : undefined;
+  const held = gmail && f.holdDispatch();
+  if (gmail && held) {
+    await frame(ws, "confirm.answer", { id: gmail, source: "tap", yes: true });
+    await held.preparing;
+  }
+  const ready = Promise.withResolvers<void>(), publish = Promise.withResolvers<void>();
+  const args = tool === "click" ? { pid: 1, window_id: 9, element_token: "s00000001:1" }
+    : tool === "messages" ? { action: "send", chat: "Bea", text: "Hi", final: true } : { key: "Return", pid: 1, window_id: 9 };
+  hooks.model = async () => modelReply([{
+    type: "function_call", id: "step", call_id: "step", name: tool, status: "completed", arguments: JSON.stringify(args),
+  }], models());
+  hooks.get = async (key) => {
+    if (key === "learning" && access().runs.get("ask")?.turn.consent) {
+      ready.resolve();
+      await publish.promise;
+    }
+  };
+  const send = ws.send.bind(ws);
+  t.mock.method(ws, "send", (raw: string) => {
+    send(raw);
+    const call = JSON.parse(raw);
+    if (call.type !== "call") return;
+    const result = call.args.approval ? { ok: true, text: "Sent.", effect: "confirmed" }
+      : { ok: false, consent: tool === "messages" ? "Send “Hi” to Bea in Messages?" : "Pressing “Send” sends this to other people. Send it?",
+        consent_token: "send", consent_tier: "spoken" };
+    queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+  });
+  await frame(ws, "request", spokenAnswer("ask", undefined, tool === "click" ? "Click the blue button" : tool === "messages" ? "Text Bea saying Hi" : "Press Return"));
+  await ready.promise;
+  const previous = prior === "calendar" ? await calendarSuccessor(t, f) : undefined;
+  const admission = holdAdmission();
+  try {
+    const replied = untilReply("withdraw");
+    const stop = frame(ws, "request", spokenAnswer("withdraw", bound ? previous : undefined, command));
+    await admission.checking;
+    publish.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const before = access().pendingConfirm?.id;
+    admission.release();
+    await Promise.all([replied, stop]);
+    if (held) held.release();
+    await drain();
+    const next = access().pendingConfirm?.id;
+    if (next && next !== previous) await frame(ws, "confirm.answer", { id: next, source: "tap", yes: true });
+    await drain();
+    assert.deepEqual(ws.sent.filter((event) => event.type === "call").map((event) => event.args.approval), [undefined]);
+    assert.deepEqual(sent, []);
+    assert.equal(before, previous);
+    assert.equal(next, command === "Stop everything" ? undefined : previous);
+    assert.deepEqual(ws.sent.filter((event) => event.type === "run.stopped").map((event) => event.id), ["ask"]);
+  } finally {
+    admission.release();
+    publish.resolve();
+    if (held) held.release();
+    await frame(ws, "stop");
+    await drain();
+  }
+});
+
+for (const busy of [false, true]) test(`KAR-537: a send-only refusal preserves a confirmed Delete press (busy: ${busy})`, async (t) => {
+  const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
+  const { ws, ask, frame, access, hooks, models, holdDispatch, untilReply, drain, sent } = await mailFixture(t, undefined, capabilities);
+  await frame(ws, "hello", { device: { kind: "mac", name: "mac" }, runs: true, capabilities,
+    tools: [{ name: "click", input_schema: { type: "object" }, description: "Click" }] });
+  const id = await ask(), held = holdDispatch();
+  await frame(ws, "confirm.answer", { id, source: "tap", yes: true });
+  await held.preparing;
+  hooks.get = async () => {};
+  const send = ws.send.bind(ws);
+  const consent = "“Delete” would delete “Lunch”. Do you want me to delete it? Say “yes”, or “not yet”.";
+  t.mock.method(ws, "send", (raw: string) => {
+    send(raw);
+    const call = JSON.parse(raw);
+    if (call.type !== "call") return;
+    const result = call.args.approval ? { ok: true, text: "Done.", effect: "confirmed" }
+      : { ok: false, consent, consent_token: "delete", consent_tier: "tap" };
+    queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+  });
+  let first = true;
+  hooks.model = async () => {
+    if (!first) return modelReply([{ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text: "OK." }] }], models());
+    first = false;
+    return modelReply([{ type: "function_call", id: "step", call_id: "step", name: "click", status: "completed",
+      arguments: JSON.stringify({ pid: 1, window_id: 9, element_token: "s00000001:1" }) }], models());
+  };
+  const asked = untilReply("ask");
+  await frame(ws, "request", spokenAnswer("ask", undefined, "Click Delete on Lunch"));
+  await asked;
+  const card = ws.last("confirm")!;
+  assert.equal(card.prompt, consent);
+  const ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  try {
+    if (busy) {
+      hooks.get = async (key) => {
+        if (key === "learning" && access().pendingConfirm?.busy) {
+          ready.resolve();
+          await release.promise;
+        }
+      };
+      await frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true, request: "busy" });
+      await ready.promise;
+      hooks.get = async () => {};
+    }
+    const replied = untilReply("withdraw");
+    await frame(ws, "request", spokenAnswer("withdraw", undefined, "Don't send it"));
+    await replied;
+    assert.equal(access().pendingConfirm?.id, card.id);
+    release.resolve();
+    held.release();
+    await drain();
+    await frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true, request: "late" });
+    await drain();
+    assert.deepEqual(sent, []);
+    assert.deepEqual(ws.sent.filter((event) => event.type === "call").map((event) => [event.tool, event.args.approval]),
+      [["click", undefined], ["click", "delete"]]);
+  } finally {
+    release.resolve();
+    held.release();
+    await frame(ws, "stop");
+    await drain();
+  }
+});
+
 for (const tool of ["click", "press_key"]) test(`KAR-537: Stop everything before publication gates the first ${tool} approval`, async (t) => {
   const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
   const { ws, frame, access, hooks, models, holdAdmission, untilReply, drain } = await mailFixture(t, undefined, capabilities);

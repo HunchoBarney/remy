@@ -311,7 +311,9 @@ function checkRecipients(send: SendApproval) {
 }
 
 const connectorTool = (action: AppAction) => action.tool === REMY_BULK ? String(action.arguments.tool) : action.tool;
-const sendPress = (tool: string, args: Record<string, unknown>) => screenWrite(tool, args) || tool === "phone_tap" || (tool === "phone_type" && args.submit === true);
+const sendPress = (tool: string, args: Record<string, unknown>, tier?: NodeResult["consent_tier"], prompt?: unknown) =>
+  (screenWrite(tool, args) || tool === "phone_tap" || (tool === "phone_type" && args.submit === true))
+  && !(tier === "tap" && typeof prompt === "string" && / would delete “.+”(?:, the item open in that window)?\. Do you want me to delete it\? Say “yes”, or “not yet”\.$/su.test(prompt));
 
 async function finishApproval(approval: SendApproval, turn: Turn) {
   approval.completed = true;
@@ -3906,7 +3908,7 @@ export class Home extends DurableObject<Env> {
       ? [...bulkCalls(action.arguments as unknown as Bulk)].flatMap(({ args, label }) =>
         (Array.isArray(args.recipient_email) ? args.recipient_email : [args.recipient_email]).map((mailbox) => ({ mailbox, label }))) : undefined;
     return card.stopAction = stopAction({
-      tool: mac?.tool ?? (action && connectorTool(action)), sending: this.messageSend(action) || unsubscribe,
+      tool: mac?.tool ?? (action && connectorTool(action)), sending: this.messageSend(action, card.mac?.tier, card.sent?.prompt) || unsubscribe,
       request, label: card.continued ? undefined : this.pendingRun?.label,
       contact: mac?.tool === "messages_send" && mac.args?.group !== true ? mac.args?.chat : card.requestedTo,
       recipient: card.recipient, display: card.display,
@@ -3977,9 +3979,22 @@ export class Home extends DurableObject<Env> {
     const options: StopAction[] = actions.map(current);
     if (other) options.push(other);
     options.push(...choices.map(({ action }) => action));
+    const prepared = new Map<Run, StopAction>();
+    for (const job of others) {
+      const { consent, consentAction: action, consentTier } = job.turn;
+      if (job.node !== node || !consent || !action || !this.messageSend(action, consentTier, consent)) continue;
+      const mac = action.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
+      const request = steeringTask(job).request;
+      const step = stopAction({ tool: mac?.tool ?? connectorTool(action), sending: true, request,
+        contact: mac?.tool === "messages_send" && mac.args.group !== true ? mac.args.chat : job.turn.consentRecipient,
+        recipient: job.editOf?.recipient ?? stopRecipient(request, mac?.args ?? action.arguments, job.turn.openApps),
+        mailbox: action.arguments.recipient_email });
+      prepared.set(job, step);
+      if (!pinned) options.push(step);
+    }
     const continuations = running.filter((run) => run.approval?.completed && active.includes(run.approval));
-    const selected = send || choices.some(({ action }) => action.sending)
-      ? stopTargets(text, others, options, focus === send && send ? current(send) : focus,
+    const selected = send || prepared.size || choices.some(({ action }) => action.sending)
+      ? stopTargets(text, pinned ? others : others.filter((run) => !prepared.has(run)), options, focus === send && send ? current(send) : focus,
         { bound: pinned, choosing, waiting: !!waiting && !active.includes(waiting), continuations }) : undefined;
     if (!selected) {
       if (pinned || ingress.confirmation || !others.length) return;
@@ -3989,12 +4004,12 @@ export class Home extends DurableObject<Env> {
       if (!jobs.some((run) => run.node === node && (this.messageSend(run.turn.consentAction) || sendRoles(run).includes("send")))) return;
       return { jobs, targets: [], release: pauseDispatch(jobs) };
     }
-    const jobs = others.filter((run) => selected.stopped.has(run.id));
+    const jobs = others.filter((run) => selected.stopped.has(run.id) || (prepared.has(run) && selected.declines.has(prepared.get(run)!)));
     const all = "all" in selected && selected.all;
     const targets = all ? [...new Set([...actions, ...active])] : actions.filter((action) => selected.declines.has(current(action)));
     const remotes = all ? held : choices.filter(({ action }) => selected.declines.has(action)).map(({ hold }) => hold);
     if ((all && ingress.confirmation) || (other && selected.declines.has(other))) {
-      if (!all && !targets.length && !remotes.length) return;
+      if (!all && !targets.length && !remotes.length && !jobs.length) return;
       const pending = this.pendingSend(ws, true);
       if (pending && !targets.includes(pending)) targets.push(pending);
     }
@@ -4049,11 +4064,11 @@ export class Home extends DurableObject<Env> {
     return { live: () => this.localWork.has(work), finish: () => this.localWork.delete(work) };
   }
 
-  private messageSend(action?: AppAction): boolean {
+  private messageSend(action?: AppAction, tier?: NodeResult["consent_tier"], prompt?: unknown): boolean {
     if (!action) return false;
     if (action.tool !== REMY_MAC) return remoteSendEffect(connectorTool(action));
     const { tool, args } = action.arguments as { tool: string; args: Record<string, unknown> };
-    return tool === "messages_send" || tool === "mail_send" || sendPress(tool, args);
+    return tool === "messages_send" || tool === "mail_send" || sendPress(tool, args, tier, prompt);
   }
 
   private approvalTier(action: AppAction | undefined, tier?: NodeResult["consent_tier"], question = "", consentTiers = false): "tap" | "trusted" | "spoken" {
@@ -6285,6 +6300,8 @@ export class Home extends DurableObject<Env> {
       && turn.consentToken === admittedToken && turn.consentTier === admittedTier;
     const keepConfirm = sameConsent && !unconfirmed && this.pendingConfirm === replay ? replay : undefined;
     const confirm: NonNullable<Home["pendingConfirm"]> = keepConfirm ?? { id: crypto.randomUUID(), at: Date.now() };
+    const requestedRecipient = (args?: Record<string, unknown>, request = text) => request === text && run.editOf?.recipient?.length
+      ? run.editOf.recipient : stopRecipient(request === text ? steeringTask(run).request : request, args, apps);
     if (state === "confirm" && !keepConfirm) {
       confirm.continued = !!(turn.releasedMac || replay?.continued || (admittedCard && !replay && turn.consequential));
       const action = turn.consentAction;
@@ -6293,12 +6310,12 @@ export class Home extends DurableObject<Env> {
         confirm.stopAction = stopAction({ tool: action.tool, sending: true, recipient: admittedCard?.continuation, mailbox: approval.action.arguments.recipient_email });
       } else if (confirm.continued && approval?.sending && action) {
         const mac = action.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
-        if (mac ? sendPress(mac.tool, mac.args) : action.tool !== REMY_BULK && this.messageSend(action)) {
+        if (mac ? sendPress(mac.tool, mac.args, turn.consentTier, turn.consent) : action.tool !== REMY_BULK && this.messageSend(action)) {
           confirm.stopAction = nextSendAction(approval, undefined, mac?.tool ?? action.tool, turn.consent ?? "",
             admittedCard?.continuation ?? admittedCard?.recipient, action.arguments.recipient_email);
         }
       }
-      if (approval?.completed && action && this.messageSend(action)) approval.preparing = this.stopIdentity({ ...confirm }, action);
+      if (approval?.completed && action && this.messageSend(action, turn.consentTier, turn.consent)) approval.preparing = this.stopIdentity({ ...confirm }, action);
     }
     if (!run.replaced && !unconfirmed && state === "confirm" && this.receiptOpen(id) && remoteCloud && turn.consentAction && turn.consentAction.tool !== REMY_MAC) {
       const { node, home, keyed } = attachment;
@@ -6394,7 +6411,7 @@ export class Home extends DurableObject<Env> {
         const body = parts?.[1] ?? fresh?.[2] ?? args.text;
         const title = /^(?:the chat “(.+)”|the group (.+))$/.exec(parts?.[2] ?? "");
         confirm.recipient = stopRecipient(confirm.continued ? "" : request, { chat: title?.[1] ?? title?.[2] ?? who, text: body }, apps);
-        if (!confirm.continued) confirm.continuation = stopRecipient(request, { text: body }, apps);
+        if (!confirm.continued) confirm.continuation = requestedRecipient({ text: body }, request);
         if (typeof body === "string") reminder = `Text to ${who ?? "the open chat"}: “${body}”. Tap Approve on the Mac to send it.`;
       }
       if (name === "mail_send") {
@@ -6405,7 +6422,7 @@ export class Home extends DurableObject<Env> {
         confirm.mailbox = named?.[2] ?? (to?.includes("@") ? to : undefined);
         if (!confirm.continued) {
           const body = /, saying “([\s\S]*?)…?”\?$/.exec(reply)?.[1];
-          confirm.continuation = stopRecipient(request, { body }, apps);
+          confirm.continuation = requestedRecipient({ body }, request);
           if (!confirm.requestedTo || confirm.requestedTo.includes("@")) confirm.recipient = confirm.continuation;
         }
       }
@@ -6469,8 +6486,8 @@ export class Home extends DurableObject<Env> {
           ...(confirm.cloud.step.approval ? { approval: confirm.cloud.step.approval } : {}),
         } : {}),
       };
-      if (!confirm.mac && !confirm.continued && this.messageSend(this.pendingAction)) confirm.recipient = stopRecipient(text, this.pendingAction?.arguments, apps);
-      if (!confirm.continued && this.pendingAction?.tool === "GMAIL_CREATE_EMAIL_DRAFT") confirm.continuation = stopRecipient(text, this.pendingAction.arguments, apps);
+      if (!confirm.mac && !confirm.continued && this.messageSend(this.pendingAction)) confirm.recipient = requestedRecipient(this.pendingAction?.arguments);
+      if (!confirm.continued && this.pendingAction?.tool === "GMAIL_CREATE_EMAIL_DRAFT") confirm.continuation = requestedRecipient(this.pendingAction.arguments);
       if (!this.wiped && !confirm.cloud && this.pendingNode && isCleanup(this.pendingAction)) {
         const saved: SavedCleanup = { node: this.pendingNode, prompt: reply, action: this.pendingAction, run: runTag,
           confirm: { id: confirm.id, at: confirm.at, sent: this.pendingConfirm.sent }, contested: this.pendingContested };

@@ -2725,7 +2725,62 @@ for (const [tool, request, args, consent, withdrawal] of [
   });
 }
 
-for (const phase of ["mail", "read", "send"] as const) for (const edit of [false, true]) {
+for (const edit of [false, true]) for (const bound of [false, true]) for (const protect of [false, true]) {
+  test(`KAR-537: a corrected Mail card keeps its requested name at capacity (edit: ${edit}, bound: ${bound}, protect: ${protect})`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const { ctx, home, ws, sent, say, settle, runs, done, stored } = scriptedMac((_, n) => {
+      if (n === 1) return toolCall(n, "messages", { action: "read", chat: "Dana", final: false });
+      if (n === 2) return toolCall(n, "list_windows", {});
+      if (n === 3) return toolCall(n, "mail", { action: "send", draft_id: 7, final: true });
+      return modelSays("Okay.");
+    }, { runs: true, conn: "c1", consentTiers: true, voiceConfirmations: bound });
+    ctx.getWebSockets = () => [ws];
+    stored.set("nodeTools:n1", [{ name: "list_windows", description: "List windows", input_schema: { type: "object" } }]);
+    const send = ws.send;
+    ws.send = (raw) => {
+      send(raw);
+      const event = JSON.parse(raw);
+      if (event.type !== "call" || event.tool !== "mail_send") return;
+      const result = event.args.approval ? { ok: true, text: "Sent.", effect: "confirmed" }
+        : { ok: false, consent: "Send the email to b42@example.test, “Test”, saying “Ok”?", consent_token: "mail-proof", consent_tier: "spoken" };
+      queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: event.id, ...result })));
+    };
+    const speak = async (id: string, text: string, fields = {}) => {
+      t.mock.timers.tick(6000);
+      await say(id, text, "voice", { final: true, ...fields });
+      await settle(() => sent.some((event) => event.type === "call" && event.run === id || event.type === "reply" && event.id === id));
+    };
+    try {
+      await speak("peer", "Draft messages to Dana");
+      const peer = runs().get("peer")!;
+      await speak("prior", edit ? "Send an email to Bea" : "Look for a standing desk");
+      await speak("ask", edit ? "No, make it 9 instead" : "Actually, send an email to Bea");
+      await settle(() => sent.some((event) => event.type === "confirm"));
+      const card = sent.find((event) => event.type === "confirm");
+      assert.ok(card?.id);
+      for (let i = 1; i < 8; i++) {
+        const id = `job-${i}`;
+        (home as any).runs.set(id, { id, request: `Research topic ${i}`, label: `Topic ${i}`, slot: i,
+          started: Date.now(), from: "other", turn: { abort: new AbortController() }, on: new Set() });
+      }
+      assert.equal(runs().size, 8);
+      const fields = bound ? { voice_confirmation: card.id } : {};
+      await speak("stop", protect ? "Cancel Dana’s messages, not the email to Bea" : "Stop the email to Bea, not Dana’s messages", fields);
+      assert.equal(peer.turn.abort.signal.aborted, protect);
+      assert.deepEqual(sent.filter((event) => event.type === "run.stopped").map((event) => event.id), protect ? ["peer"] : []);
+      assert.deepEqual(sent.filter((event) => event.type === "confirm.cleared"), protect ? [] : [{ type: "confirm.cleared", id: card.id, outcome: "no" }]);
+      runs().delete("job-7");
+      await speak("yes", "Yes", fields);
+      assert.deepEqual(sent.filter((event) => event.type === "call" && event.args.approval)
+        .map((event) => [event.tool, event.args.draft_id, event.args.approval]), protect ? [["mail_send", 7, "mail-proof"]] : []);
+    } finally {
+      for (let i = 1; i < 8; i++) runs().delete(`job-${i}`);
+      await done();
+    }
+  });
+}
+
+for (const phase of ["mail", "read", "send"] as const) for (const edit of [false, true, "redirect"] as const) {
   for (const first of [false, true]) for (const comma of [",", ""]) {
     test(`KAR-537: Stop keeps the excluded Mail card through a ${phase} result (edit: ${edit}, name first: ${first}, comma: ${!!comma})`, async (t) => {
       t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
@@ -2757,8 +2812,8 @@ for (const phase of ["mail", "read", "send"] as const) for (const edit of [false
       const result = (id: string, fields: Record<string, unknown>) =>
         home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id, ...fields }));
       try {
-        if (edit) await start("prior", request);
-        const active = await start("target", edit ? "No, make it 9 instead" : request);
+        if (edit) await start("prior", edit === "redirect" ? "Look for a standing desk" : request);
+        const active = await start("target", edit === "redirect" ? `Actually, ${request}` : edit ? "No, make it 9 instead" : request);
         assert.equal(active.tool, mail ? "mail_search" : phase === "read" ? "messages_read" : "messages_send");
         assert.equal(mail ? active.args.query : active.args.chat, mail ? "Alex" : "Dana");
         const target = runs().get("target")!;

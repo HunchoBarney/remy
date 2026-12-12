@@ -640,8 +640,9 @@ export function stopTargets(text: string, running: Addressable[], actions: StopA
   }
   if (waiting && actions.length === 1 && focus?.sending && (role === "message" || role === "send")
       && running.some((run) => sendRoles(run).includes(role))) return;
-  const generic = actions.length === 1 && focus?.sending && !answering && declines(text, running, true);
-  const selected = actionStop(phrase, [...running].sort((a, b) => b.started - a.started), actions, generic);
+  const generic = !answering && declines(text, running, true)
+    && ((actions.length === 1 && focus?.sending) || (!bound && !actions.some((action) => action.subjects.has("message"))));
+  const selected = actionStop(phrase, running.map(steeringTask).sort((a, b) => b.started - a.started), actions, generic);
   if (!selected && waiting && focus?.sending) {
     const target = words(phrase.split(STOP_EXCLUSION, 1)[0]).join(" ");
     if ((target === "message" || target === "send") && running.some((run) => run.editOf && sendRoles(run).includes(target))) {
