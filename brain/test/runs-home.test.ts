@@ -1879,6 +1879,33 @@ function heldApproval(voiceConfirmations = true) {
   return { ...fixture, pending, checking, release };
 }
 
+test("a named withdrawal uses the recipient shown for the open Messages chat", async () => {
+  const { home, ctx, ws, say, sent, settle, done } = scriptedMac((_body, n) => n === 1
+    ? toolCall(n, "messages", { action: "send", text: "I'm outside", final: true }) : modelSays("Okay."), { runs: true, consentTiers: true });
+  ctx.getWebSockets = () => [ws];
+  const send = ws.send;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "call") queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({
+      type: "result", id: frame.id, ok: false, consent: "Send “I'm outside” to Sam Woods, one-on-one, in Messages?", consent_tier: "spoken", consent_token: "sam-token",
+    })));
+  };
+  try {
+    await say("original", "text her that I'm outside", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "original"));
+    const id = sent.find((frame) => frame.type === "confirm")?.id;
+    assert.ok(id);
+    await say("withdraw", "No, cancel the text to Sam Woods, not the other text", "voice", { final: true });
+    assert.deepEqual(sent.filter((frame) => frame.type === "confirm.cleared"), [{ type: "confirm.cleared", id, outcome: "no" }]);
+    await say("late", "Yes", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "late"));
+    assert.deepEqual(sent.filter((frame) => frame.type === "call").map((frame) => frame.args), [{ text: "I'm outside" }]);
+  } finally {
+    await done();
+  }
+});
+
 for (const busy of [false, true]) {
   for (const [tool, request, tasks, text, withdraw, selected] of [
     ["mail_send", "Send the email to Ada", ["Draft a text to Dana"], "No, cancel the email, not the text.", true],
@@ -1906,6 +1933,8 @@ for (const busy of [false, true]) {
     ["mail_send", "Send the email to Ada saying I am running late", ["Draft an email to Dana"], "No, cancel the email to Ada, not the other email", true],
     ["mail_send", "Send the email to Ada saying I am running late", ["Draft an email to Ada", "Search my email for the tracking number"], "No cancel the email to Ada not the search", true],
     ["messages_send", "text Sam I'm running late", ["Draft a text to Dana"], "No, cancel the text to Sam, not the other text.", true],
+    ["messages_send", "text her that I'm outside", ["Draft a text to Dana"], "No, cancel the text to Sam, not the other text.", true],
+    ["messages_send", "text her that I'm outside", ["Draft a text to Dana", "Draft a text to Bea"], "Cancel the texts not the text to Sam", false],
     ["messages_send", "Text Sam hello", ["Draft an email to Dana", "Search my email for the tracking number"], "Cancel the email to Dana and the text to Sam not the search", true, [0]],
     ["messages_send", "Send Sam a text saying hello", ["Draft an email to Dana", "Search my email for the tracking number"], "Cancel the email to Dana and the text to Sam not the search", true, [0]],
     ["messages_send", "Send Sam a text saying hello", ["Draft a text to Dana", "Search my email for the tracking number", "Book a table"], "No, cancel the text to Sam, not the other text", true],
@@ -1921,7 +1950,9 @@ for (const busy of [false, true]) {
   ] as const) test(`voice Stop with ${busy ? "busy" : "waiting"} ${tool} (${request}): ${text}`, async () => {
     const { pending, checking, release, ws, home, say, settle, sent, runs, done } = heldApproval(busy);
     pending.pendingAction.arguments.tool = tool;
-    if (tool === "messages_send") pending.pendingAction.arguments.args = { chat: "Sam", text: request.endsWith("hello") ? "hello" : "I'm running late" };
+    if (tool === "messages_send") pending.pendingAction.arguments.args = {
+      chat: "Sam", text: request.endsWith("hello") ? "hello" : request.endsWith("outside") ? "I'm outside" : "I'm running late",
+    };
     pending.pendingConfirm.mac.request = request;
     pending.pendingConfirm.sent.kind = tool.endsWith("_send") ? "send" : "other";
     const fields = { final: true, ...(busy ? { voice_confirmation: "card" } : {}) };

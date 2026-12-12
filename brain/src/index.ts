@@ -5268,6 +5268,7 @@ export class Home extends DurableObject<Env> {
     const admittedCard = approving && waiting() ? this.pendingConfirm : undefined;
     if (approving && ingress && (captured === null || ingress.confirmation !== admittedCard?.id)) return void await confirmationChanged();
     const admittedAction = this.pendingAction;
+    const heldMac = admittedAction?.tool === REMY_MAC ? admittedAction.arguments as { tool: string; args: Record<string, unknown> } : undefined;
     const admittedToken = this.pendingToken;
     const admittedPrompt = this.pending;
     const admittedTier = admittedCard?.mac?.tier;
@@ -5287,7 +5288,7 @@ export class Home extends DurableObject<Env> {
     const response = install && ingress && !separate && !clarification && fresh === undefined && !approving && !archive && !this.pendingConfirm?.cloud
       && (via === "typed" || (via === "voice" && speechFinal)) && (ingress.confirmation || waiting())
       ? pendingReply(text, concurrent ? [...this.runs.values()].filter((run) => !admittedAction || run.turn.pendingAction !== admittedAction) : [], {
-        tool: admittedAction?.tool === REMY_MAC ? String(admittedAction.arguments.tool) : admittedAction?.tool,
+        tool: heldMac?.tool ?? admittedAction?.tool, chat: heldMac?.tool === "messages_send" ? heldMac.args?.chat : undefined,
         request: this.pendingConfirm?.mac?.request, label: this.pendingRun?.label, sending: this.pendingConfirm?.sent?.kind === "send",
         recipient: this.pendingConfirm?.recipient,
       }) : undefined;
@@ -5448,7 +5449,6 @@ export class Home extends DurableObject<Env> {
       return void await this.say(ws, id, text, via, "Approve that action on a verified device.");
     }
     const matched = liveApproval() && admittedCard?.mac ? admittedCard : undefined;
-    const heldMac = admittedAction?.tool === REMY_MAC ? admittedAction.arguments as { tool: string; args: Record<string, unknown> } : undefined;
     const freshScreen = matched && legacyRepeat && heldMac && screenWrite(heldMac.tool, heldMac.args);
     const replay = matched && !freshScreen && (affirmative(text) || legacyRepeat) ? matched : undefined;
     if (replay) replay.busy = true;
@@ -5924,6 +5924,7 @@ export class Home extends DurableObject<Env> {
     }
     if (state === "confirm" && !keepConfirm && turn.consentAction?.tool === REMY_MAC && link.kind === "mac") {
       const { tool: name, args } = turn.consentAction.arguments as { tool: string; args: Record<string, unknown> };
+      const request = replay?.mac?.request ?? (chosenRecipient && recipient ? recipient.request : text);
       let reminder = "That action is ready. Tap Approve on the Mac to continue.";
       if (turn.consentTier === "tap") {
         const what = reply.replace(/\?.*$/s, "");
@@ -5933,14 +5934,14 @@ export class Home extends DurableObject<Env> {
       if (name === "messages_send") {
         const parts = /^Send “([\s\S]*)” to (.+?)(?:, one-on-one)?,? in Messages\?$/.exec(reply);
         const fresh = /^Start a new chat with (.+?) and send “([\s\S]*)”\?$/.exec(reply);
-        const who = parts?.[2] ?? fresh?.[1] ?? (typeof args.chat === "string" && args.chat.trim() ? args.chat : "the open chat");
+        const who = parts?.[2] ?? fresh?.[1] ?? (typeof args.chat === "string" && args.chat.trim() ? args.chat : undefined);
         const body = parts?.[1] ?? fresh?.[2] ?? args.text;
-        if (typeof body === "string") reminder = `Text to ${who}: “${body}”. Tap Approve on the Mac to send it.`;
+        confirm.recipient = stopRecipient(request, { chat: who, text: body });
+        if (typeof body === "string") reminder = `Text to ${who ?? "the open chat"}: “${body}”. Tap Approve on the Mac to send it.`;
       }
-      confirm.mac = { request: replay?.mac?.request ?? (chosenRecipient && recipient ? recipient.request : text), reminder: turn.private ? masked(reminder) : reminder,
+      confirm.mac = { request, reminder: turn.private ? masked(reminder) : reminder,
         reminded: (!!replay && !turn.releasedMac) || turn.consentTier === "tap", tier: turn.consentTier, consentTiers: attachment.consentTiers, mailScope,
         ...(turn.outlookSource ? { outlookSource: turn.outlookSource.fingerprint } : {}) };
-      if (name === "messages_send") confirm.recipient = stopRecipient(confirm.mac.request, args);
       confirm.answers = replay?.answers;
       if (confirm.mac.reminded) reply = confirm.mac.reminder;
     }

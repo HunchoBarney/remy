@@ -147,7 +147,7 @@ const meaningful = (word: string) => word !== "ones" && !ADDRESS_FILLER.has(word
 const termsOf = (raw: string[]) => raw.filter(meaningful).map(nameStem);
 const stopTerms = (part: string) => termsOf(words(part));
 
-interface StopName { words: Set<string>; subjects: Set<string>; recipient: string[] }
+interface StopName { words: Set<string>; subjects: Set<string>; recipients: string[][] }
 interface Reference { terms: string[]; recipient: string[] }
 
 function messageAddress(raw: string[]) {
@@ -170,11 +170,10 @@ function messageAddress(raw: string[]) {
 }
 
 export function stopRecipient(request: string, args?: Record<string, unknown>): string[] {
+  if (typeof args?.chat === "string" && args.chat.trim()) return words(args.chat);
   const raw = words(request.trim().replace(REQUEST_PREFIX, "").split(/[,;:!?“"]/, 1)[0]);
   const address = messageAddress(raw);
-  const addressed = typeof args?.chat === "string" ? words(args.chat) : [];
   const spoken = address ? raw.slice(address.start, address.end) : [];
-  if (addressed.length && (!spoken.length || addressed[0] === spoken[0])) return addressed;
   const content = args?.body ?? args?.text;
   if (typeof content !== "string") return spoken;
   const body = words(content);
@@ -193,15 +192,16 @@ function subjects(request: string): string[] {
 function taskName(run: Addressable, competing: boolean) {
   const primary = subjects(run.request);
   const words = new Set([...stopTerms(run.label), ...(competing ? primary : stopTerms(run.request))]);
-  return { run, words, subjects: new Set(primary), recipient: stopRecipient(run.request) };
+  return { run, words, subjects: new Set(primary), recipients: [stopRecipient(run.request)] };
 }
 
 function references(targets: string, exclusions: string[], names: StopName[]) {
+  const recipients = names.flatMap((name) => name.recipients).filter((name) => name.length);
   const reference = (part: string): Reference => {
     const raw = words(part);
     const address = messageAddress(raw);
     let at = 0, length = 0;
-    for (const { recipient } of names) {
+    for (const recipient of recipients) {
       const i = address?.start ?? raw.indexOf(recipient[0]);
       if (i < 0) continue;
       let count = 0;
@@ -218,8 +218,8 @@ function references(targets: string, exclusions: string[], names: StopName[]) {
 }
 
 function matches({ terms, recipient }: Reference, task: StopName): boolean {
-  if (recipient.length) return recipient.every((word, i) => task.recipient[i] === word) && terms.every((word) => task.subjects.has(word));
-  if (task.recipient.length && terms.includes(nameStem(task.recipient[0]))) return false;
+  if (recipient.length) return task.recipients.some((name) => recipient.every((word, i) => name[i] === word)) && terms.every((word) => task.subjects.has(word));
+  if (task.recipients.some((name) => name.length && terms.includes(nameStem(name[0])))) return false;
   const vocabulary = terms.length === 1 && (CHANNEL.has(terms[0]) || terms[0] === "send") ? task.subjects : task.words;
   return !!terms.length && terms.every((word) => vocabulary.has(word));
 }
@@ -280,7 +280,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
   return stopped.length ? { kind: "stop", runs: stopped } : { kind: "clarify" };
 }
 
-interface PendingTask { request?: string; label?: string; tool?: string; sending?: boolean; recipient?: string[] }
+interface PendingTask { request?: string; label?: string; tool?: string; sending?: boolean; recipient?: string[]; chat?: unknown }
 
 export function pendingReply(text: string, running: Addressable[], pending: PendingTask = {}): Extract<Control, { kind: "stop" | "clarify" }> | { kind: "decline"; runs?: string[] } | undefined {
   const command = text.trim().replace(REQUEST_PREFIX, "").replace(/[.!?]+$/, "");
@@ -292,13 +292,18 @@ export function pendingReply(text: string, running: Addressable[], pending: Pend
   const label = stopTerms(pending.label ?? (pending.request ? runLabel(pending.request) : ""));
   const identity = new Set([...stopTerms(pending.tool ?? ""), ...label, ...subjects(pending.request ?? "")]);
   if (pending.sending) identity.add("send");
-  const recipient = pending.recipient ?? stopRecipient(pending.request ?? "");
-  const card = { words: identity, subjects: identity, recipient };
+  const recipients = typeof pending.chat === "string" && pending.chat.trim() ? [words(pending.chat)] : [];
+  if (pending.recipient?.length) recipients.push(pending.recipient);
+  if (!recipients.length) recipients.push(stopRecipient(pending.request ?? ""));
+  const card = { words: identity, subjects: identity, recipients };
   const names = running.map((run) => taskName(run, true));
   const { requested, protectedNames } = references(target, exclusions, [...names, card]);
-  if (identity.has("send") && ![...requested, ...protectedNames].some((name) => matches(name, card))) identity.add("message");
+  if (identity.has("send") && ![...requested, ...protectedNames].some((name) => matches(name, card))) {
+    identity.add("message");
+    if (pending.tool === "messages_send") identity.add("text");
+  }
   const targets = requested.filter((name) => matches(name, card));
-  const identifiesCard = (name: Reference) => name.recipient.length > 0 || (!recipient.length && label.length > 0 && label.every((word) => name.terms.includes(word)));
+  const identifiesCard = (name: Reference) => name.recipient.length > 0 || (!recipients[0].length && label.length > 0 && label.every((word) => name.terms.includes(word)));
   const protectedCard = protectedNames.some((name) => matches(name, card)
     && !targets.some((target) => moreSpecific(target, name)));
   const answer = targets.length || THIS.test(words(target).join(" ")) || /\bnot (?:now|yet)$/.test(said);
