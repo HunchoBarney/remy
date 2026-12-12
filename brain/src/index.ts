@@ -5158,8 +5158,7 @@ export class Home extends DurableObject<Env> {
         if (going) {
           going.dispatched ??= Date.now();
           if (going.approval?.action.tool === REMY_MAC) going.approval.dispatched = true;
-          if (tool === "messages_send" || tool === "mail_send") going.sendHints = SEND_HINTS;
-          if (tool === "add_reminder") going.sendHints = [];
+          if (tool === "messages_send" || tool === "mail_send" || tool === "mail_draft" || tool === "mail_reply") going.sendHints = SEND_HINTS;
           if (tool === "messages_send" && args.group !== true && typeof args.chat === "string") going.chat = args.chat;
         }
       } catch {
@@ -5771,6 +5770,9 @@ export class Home extends DurableObject<Env> {
     if (asked && !approval && !this.messageSend(asked)) run.nonSendApproval = true;
     if (approvalFor) run.sendHints = [];
     else if (messaging || carried?.sendHints) run.sendHints = sendRoles(run, messagingNote);
+    turn.onDirect = (tool, final) => {
+      if (final || tool === "add_reminder" || (carried?.sendHints && !tool.startsWith("messages_") && !tool.startsWith("mail_"))) run.sendHints = [];
+    };
     this.runs.set(id, run);
     const status = link.status;
     link.status = (now) => {

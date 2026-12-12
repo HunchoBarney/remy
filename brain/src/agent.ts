@@ -194,6 +194,7 @@ export class Turn {
   asksForget?: ForgetTarget;
   /** A direct tool's report that answers the whole request; the run ends on it without another model call. */
   finalText?: string;
+  onDirect?: (name: string, final: boolean) => void;
   /** The app whose sign-in this turn opened so it could finish the request: the request runs again once that sign-in lands. */
   resume?: string;
   /** False when the request means something only with a note this turn carries (a task's buttons), so it's never kept to run again on its own. */
@@ -645,7 +646,9 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       } else if (appMissing(result)) item.inspected = true;
       return directReport(result, false);
     }
-    const result = await turn.call(name, rest, step, turn.node, final === true && !turn.openItem);
+    const last = final === true && !turn.openItem;
+    turn.onDirect?.(name, last);
+    const result = await turn.call(name, rest, step, turn.node, last);
     if (name === "open_app" && turn.opening?.launch && !turn.openItem && appMissing(result)) {
       turn.openItem = { label: turn.opening.label };
       if (turn.node.tools.some((tool) => tool.name === "list_windows")) {

@@ -728,7 +728,7 @@ async function mailAtCapacity(t: TestContext) {
   return { ...f, jobs, say, fill, clear, checkTasks };
 }
 
-for (const [background, refusal, planning, prior] of [
+for (const [background, refusal, planning, prior, replacement] of [
   ["Set a reminder not to forget the groceries", "No, cancel it, not now"],
   ["Set a reminder not to forget the groceries", "No, cancel the message, not now"],
   ["Write the message count in my spreadsheet", "Cancel the message"],
@@ -741,6 +741,9 @@ for (const [background, refusal, planning, prior] of [
   ["Remind me to send a message to Sam at five", "Cancel the message", true],
   ["Remind me to text Sam at five", "Cancel the message", true, "declined email"],
   ["No, remind me to call Bea at five instead", "Cancel the message", false, "draft"],
+  ["No, read my calendar instead", "Cancel the message", false, "draft", "calendar_events"],
+  ["No, read my reminders instead", "Cancel the message", false, "draft", "reminders"],
+  ["No, set a timer for five minutes instead", "Cancel the message", false, "draft", "set_timer"],
 ] as const) test(`a full-slot refusal leaves the unrelated job live: ${background} / ${refusal}${planning ? " before the call" : ""}${prior ? ` after ${prior}` : ""}`, async (t) => {
   const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
   const running = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
@@ -749,7 +752,7 @@ for (const [background, refusal, planning, prior] of [
   t.mock.method(ws, "send", (raw: string) => {
     send(raw);
     const message = JSON.parse(raw);
-    if (message.type === "call" && message.tool === "add_reminder") running.resolve();
+    if (message.type === "call" && message.tool === (replacement ?? "add_reminder")) running.resolve();
   });
   const model = hooks.model;
   hooks.model = async (request) => {
@@ -759,17 +762,22 @@ for (const [background, refusal, planning, prior] of [
       return model(request);
     }
     if (models() !== (prior ? 2 : 1)) return model(request);
-    if (!planning && !background.startsWith("Write")) return modelReply([{
-      type: "function_call", id: "rem", call_id: "rem", name: "reminders", status: "completed",
-      arguments: JSON.stringify({ action: "add", title: background.replace(/^(Set a reminder|Remind me) /, ""), final: true }),
-    }]);
+    if (!planning && !background.startsWith("Write")) {
+      const args = replacement === "calendar_events" ? { action: "events" } : replacement === "reminders" ? { action: "list" }
+        : replacement === "set_timer" ? { action: "set_timer", seconds: 300 }
+        : { action: "add", title: background.replace(/^(Set a reminder|Remind me) /, "") };
+      return modelReply([{
+        type: "function_call", id: "job", call_id: "job", name: replacement === "calendar_events" ? "calendar" : "reminders",
+        status: "completed", arguments: JSON.stringify({ ...args, final: replacement === "set_timer" ? undefined : true }),
+      }], models());
+    }
     running.resolve();
     await release.promise;
     return modelReply([{ type: "message", id: "sheet", role: "assistant", status: "completed", content: [{ type: "output_text", text: "OK." }] }]);
   };
   try {
     if (prior === "draft") {
-      await frame(ws, "request", spokenAnswer("draft", undefined, "Draft a message to Bea in Slack"));
+      await frame(ws, "request", spokenAnswer("draft", undefined, replacement ? "Send Bea a message saying I’ll arrive at eight" : "Draft a message to Bea in Slack"));
       await drafting.promise;
     }
     if (prior === "declined email") await say("old", "Email Bea");
@@ -777,7 +785,10 @@ for (const [background, refusal, planning, prior] of [
     await frame(ws, "request", spokenAnswer("work", undefined, background));
     await running.promise;
     const work = jobs.get("work");
-    if (prior === "draft") assert.equal(jobs.has("draft"), false);
+    if (prior === "draft") {
+      assert.equal(jobs.has("draft"), false);
+      assert.deepEqual(ws.sent.filter((entry) => entry.type === "ended").map((entry) => entry.id), ["draft"]);
+    }
     if (prior === "declined email") assert.equal(ws.last("confirm.cleared")?.outcome, "no");
     await say("ask", "Email Ada");
     const card = ws.last("confirm")!.id;
@@ -796,6 +807,51 @@ for (const [background, refusal, planning, prior] of [
   } finally {
     clear();
     release.resolve();
+    await frame(ws, "stop");
+    await drain();
+  }
+});
+
+for (const action of ["draft", "reply"]) test(`a full-slot refusal protects a competing Mail ${action} before mail_send`, async (t) => {
+  const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
+  const drafting = Promise.withResolvers<string>();
+  const send = ws.send.bind(ws);
+  t.mock.method(ws, "send", (raw: string) => {
+    send(raw);
+    const call = JSON.parse(raw);
+    if (call.type !== "call") return;
+    if (call.tool === `mail_${action}`) drafting.resolve(call.id);
+    if (call.tool === "mail_send") queueMicrotask(() => void frame(ws, "result", { id: call.id,
+      ok: false, consent: "Send the email to Priya?", consent_tier: "spoken", consent_token: "priya" }));
+  });
+  const model = hooks.model;
+  const draft = action === "draft" ? { to: "Priya", subject: "Arrival" } : { id: 7 };
+  hooks.model = async (request) => models() === 1 ? modelReply([{
+    type: "function_call", id: "mail", call_id: "mail", name: "mail", status: "completed",
+    arguments: JSON.stringify({ action, ...draft, body: "Running late", send: true }),
+  }]) : model(request);
+  try {
+    await frame(ws, "request", spokenAnswer("mail", undefined, "Let Priya know I'm running late by email"));
+    const call = await drafting.promise;
+    await say("ask", "Email Ada");
+    const card = ws.last("confirm")!.id;
+    fill();
+    await say("decline", "Cancel the message", card);
+    assert.equal(access().pendingConfirm?.id, card);
+    assert.equal(ws.sent.some((entry) => ["confirm.cleared", "run.stopped", "cancel"].includes(entry.type)), false);
+    assert.equal(jobs.get("mail").turn.abort.signal.aborted, false);
+    jobs.delete("job-7");
+    await say("yes", "Yes", card);
+    assert.deepEqual(sent, ["Ada@example.test"]);
+    await frame(ws, "result", { id: call, ok: true, text: action === "draft" ? "Saved as draft 42; it's open in Mail." : "Drafted a reply as draft 42: Running late" });
+    await drain();
+    assert.deepEqual(ws.sent.filter((entry) => entry.type === "call").map((entry) => [entry.tool, entry.args.approval]),
+      [[`mail_${action}`, undefined], ["mail_send", undefined]]);
+    assert.notEqual(ws.last("confirm")?.id, card);
+    assert.equal(access().pendingAction.arguments.tool, "mail_send");
+    assert.deepEqual(sent, ["Ada@example.test"]);
+  } finally {
+    clear();
     await frame(ws, "stop");
     await drain();
   }
