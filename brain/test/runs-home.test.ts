@@ -1724,6 +1724,19 @@ for (const text of ["wait, don’t stop the table", "actually don’t stop the t
 test("voice Stop preserves 'not to' in the requested reminder", async () => {
   const reminders = { groceries: "set a reminder not to forget the groceries", milk: "set a reminder to buy milk" };
   await checkVoiceStop(reminders, "stop the reminder not to forget the groceries", "groceries");
+  await checkVoiceStop(reminders, "stop the reminder not to forget the groceries, please.", "groceries");
+  await checkVoiceStop(reminders, "stop the reminder not to forget groceries", "groceries");
+});
+
+test("voice Stop resolves a correction's command before replacing the newest task", async () => {
+  const newestDesk = { table: deskAndTable.table, desk: deskAndTable.desk };
+  assert.equal(await checkVoiceStop(newestDesk, "Actually, stop the table, not the desk", "table"), "Stopped the table one.");
+  assert.equal(await checkVoiceStop(newestDesk, "No, wait, don’t stop the desk"), "I didn't stop anything.");
+});
+
+test("voice Stop distinguishes a flight search from a flight booking", async () => {
+  const trips = { search: "search for a flight", booking: "book a flight", hotel: "book a hotel" };
+  await checkVoiceStop(trips, "stop the flight search, not the hotel", "search");
 });
 
 for (const text of ["stop the email to Alex, not to Dana", "stop the email to Alex not to Dana"]) {
@@ -1760,6 +1773,12 @@ test("voice Stop asks locally if an incomplete exclusion still identifies the re
   const drafts = { email: "draft an email to Dana" };
   assert.equal(await checkVoiceStop(drafts, "stop the Dana drafts, not the email though"), repeatStop);
   assert.equal(await checkVoiceStop(drafts, "stop Dana’s drafts, except her email"), repeatStop);
+});
+
+test("voice Stop does not assume a different description means the only draft is safe to stop", async () => {
+  const tasks = { desk: deskAndTable.desk, message: "draft a message to Dana" };
+  assert.equal(await checkVoiceStop(tasks, "stop the drafts, except the messages"), repeatStop);
+  assert.equal(await checkVoiceStop(tasks, "stop the drafts, except the most recent one"), repeatStop);
 });
 
 for (const via of ["voice", "home"] as const) {

@@ -120,10 +120,10 @@ const PROGRESS = /\b(?:going|doing|coming along|progress|status|done|finished|up
 const EVERY = /^(?:(?:all|everything|every|both|them|of|the|my|your|you|you're|are|it|that|those|these|agents?|tasks?|runs?|ones?|doing|going|now|right|please)\b[\s,]*)*$/i;
 const EVERY_WORD = /\b(?:all|everything|every|both|them|agents)\b/i;
 const THIS = /^(?:it|that|this|that one|this one|the agent|the task|what you'?re doing|what you are doing|now|please|right now)?$/i;
-const REDIRECT = /^(?:no|nope|not that|wrong|actually|wait|i meant|instead)\b[,.!]?\s+(\S.*)/i;
+const REDIRECT = /^(?:(?:no|nope|not that|wrong|actually|wait|i meant|instead)\b[,.!]?\s+)+(\S.*)/i;
 const NEGATED = /^(?:don['’]?t|do\s+not)\s+(.+)/i;
 const NAME_SEPARATOR = /,|&|\band\b|\bplus\b/i;
-const ADDRESS_FILLER = new Set([...FILLER, ...VERBS, "stop", "cancel", "kill", "end", "abort", "halt", "quit", "doing", "going", "go", "how", "what", "where",
+const ADDRESS_FILLER = new Set([...FILLER, "stop", "cancel", "kill", "end", "abort", "halt", "quit", "doing", "going", "go", "how", "what", "where",
   "is", "are", "was", "s", "status", "progress", "update", "news", "luck", "far", "done", "yet", "task", "job", "run", "thing"]);
 
 /**
@@ -133,7 +133,7 @@ const ADDRESS_FILLER = new Set([...FILLER, ...VERBS, "stop", "cancel", "kill", "
  */
 function addressed(phrase: string, runs: Addressable[]): string[] {
   const named = new Set(phrase.split(NAME_SEPARATOR).flatMap((part) => {
-    const wanted = new Set(words(part).filter((word) => !ADDRESS_FILLER.has(word)).map(stem));
+    const wanted = new Set(words(part).filter((word) => !ADDRESS_FILLER.has(word) && !VERBS.has(word)).map(stem));
     if (!wanted.size) return [];
     const shared = runs.map((run) => ({ id: run.id, count: new Set(words(`${run.request} ${run.label}`).map(stem).filter((word) => wanted.has(word))).size }));
     const most = Math.max(0, ...shared.map((run) => run.count));
@@ -143,8 +143,8 @@ function addressed(phrase: string, runs: Addressable[]): string[] {
 }
 
 function contrastedStop(targets: string, exclusions: string[], runs: Addressable[]): Control {
-  const nameStem = (word: string) => stem(word.replace(/ies$/, "y"));
-  const terms = (part: string) => words(part).filter((word) => CHANNEL.has(word) || word === "draft" || (word !== "ones" && !ADDRESS_FILLER.has(word))).map(nameStem);
+  const nameStem = (word: string) => CHANNEL.has(word) ? word.replace(/s$/, "") : stem(word.replace(/ies$/, "y"));
+  const terms = (part: string) => words(part).filter((word) => word !== "ones" && !ADDRESS_FILLER.has(word)).map(nameStem);
   const names = runs.map((run) => ({ id: run.id, words: new Set(words(`${run.request} ${run.label}`).map(nameStem)) }));
   const matches = (name: string[], vocabulary: Set<string>) => name.every((word) => vocabulary.has(word));
   const requested = targets.split(NAME_SEPARATOR).map(terms).filter((name) => name.length);
@@ -161,8 +161,8 @@ function contrastedStop(targets: string, exclusions: string[], runs: Addressable
     if (!found.length) {
       if (selected.length !== 1 || requested.length !== 1) return { kind: "clarify" };
       const [target] = requested;
-      const partial = name.some((word) => !target.includes(word) && selected[0].words.has(word));
-      if (partial || target.every((word) => name.includes(word))) return { kind: "clarify" };
+      const shared = name.filter((word) => selected[0].words.has(word));
+      if (!shared.length || shared.some((word) => !target.includes(word)) || target.every((word) => name.includes(word))) return { kind: "clarify" };
     } else excluded.add(found[0].id);
   }
   const stopped = selected.filter((run) => !excluded.has(run.id)).map((run) => run.id);
@@ -179,7 +179,11 @@ export function control(text: string, running: Addressable[], answering = false)
   const runs = [...running].sort((a, b) => b.started - a.started);
   if (!runs.length) return undefined;
   const said = text.trim().replace(/[.!?]+$/, "");
-  const stop = STOP.exec(said);
+  const correction = !answering && REDIRECT.exec(said);
+  const command = correction ? correction[1].replace(REQUEST_PREFIX, "") : said;
+  const negated = correction && NEGATED.exec(command);
+  if (negated && STOP.test(negated[1])) return { kind: "keep" };
+  const stop = STOP.exec(command);
   if (stop) {
     const rest = (stop[1] ?? stop[2] ?? "").trim().replace(/^(?:the|my|your)\s+/i, "");
     const [all, exception] = rest.split(/\bbut\b/i, 2);
@@ -187,8 +191,9 @@ export function control(text: string, running: Addressable[], answering = false)
     if (THIS.test(rest)) return answering ? undefined : { kind: "stop", runs: [runs[0].id] };
     const [targets, ...exclusions] = rest.split(STOP_EXCLUSION);
     if (targets.trim() && /\bnot\s+to\b/i.test(rest)) {
-      const phrase = ` ${words(rest).join(" ")} `;
-      const literal = runs.filter((run) => ` ${words(run.request).join(" ")} `.includes(phrase));
+      const description = (text: string) => ` ${words(text).filter((word) => !FILLER.has(word)).join(" ")} `;
+      const phrase = description(rest);
+      const literal = runs.filter((run) => description(run.request).includes(phrase));
       if (literal.length === 1) return { kind: "stop", runs: [literal[0].id] };
     }
     if (exclusions.length) return contrastedStop(targets, exclusions, runs);
@@ -200,12 +205,7 @@ export function control(text: string, running: Addressable[], answering = false)
     if (named.length) return { kind: "status", runs: named };
     return /\b(?:agents|everything|all|you|it|things|stuff)\b|^(?:status|update)\b|\bthe status\b/i.test(said) ? { kind: "status", runs: runs.map((run) => run.id) } : undefined;
   }
-  const correction = !answering && REDIRECT.exec(said);
-  if (correction) {
-    const negated = NEGATED.exec(correction[1].replace(REQUEST_PREFIX, ""));
-    if (negated && STOP.test(negated[1])) return { kind: "keep" };
-    return { kind: "redirect", run: runs[0].id };
-  }
+  if (correction) return { kind: "redirect", run: runs[0].id };
   return undefined;
 }
 
