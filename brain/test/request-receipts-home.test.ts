@@ -728,9 +728,11 @@ async function mailAtCapacity(t: TestContext) {
   return { ...f, jobs, say, fill, clear, checkTasks };
 }
 
-for (const [background, refusal, planning, prior, replacement] of [
+for (const [background, refusal, planning, prior, replacement, peer] of [
   ["Set a reminder not to forget the groceries", "No, cancel it, not now"],
   ["Set a reminder not to forget the groceries", "No, cancel the message, not now"],
+  ["Set a reminder not to forget the groceries", "No, cancel the message, not the search.", false, undefined, undefined, "Search my messages for the tracking number"],
+  ["Set a reminder not to forget the groceries", "Cancel the message not the search", false, undefined, undefined, "Search my messages for the tracking number"],
   ["Write the message count in my spreadsheet", "Cancel the message"],
   ["Set a reminder to text Sam at five", "Cancel the message"],
   ["Set a reminder to send a message to Sam at five", "Cancel the message"],
@@ -742,9 +744,10 @@ for (const [background, refusal, planning, prior, replacement] of [
   ["Remind me to text Sam at five", "Cancel the message", true, "declined email"],
   ["No, remind me to call Bea at five instead", "Cancel the message", false, "draft"],
   ["No, read my calendar instead", "Cancel the message", false, "draft", "calendar_events"],
+  ["No, read my calendar instead", "Cancel the message", false, "draft", "GOOGLECALENDAR_EVENTS_LIST"],
   ["No, read my reminders instead", "Cancel the message", false, "draft", "reminders"],
   ["No, set a timer for five minutes instead", "Cancel the message", false, "draft", "set_timer"],
-] as const) test(`a full-slot refusal leaves the unrelated job live: ${background} / ${refusal}${planning ? " before the call" : ""}${prior ? ` after ${prior}` : ""}`, async (t) => {
+] as const) test(`a full-slot refusal leaves the unrelated job live: ${background} / ${refusal}${planning ? " before the call" : ""}${prior ? ` after ${prior}` : ""}${replacement === "GOOGLECALENDAR_EVENTS_LIST" ? " (cloud)" : ""}`, async (t) => {
   const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
   const running = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const drafting = Promise.withResolvers<void>();
@@ -754,6 +757,16 @@ for (const [background, refusal, planning, prior, replacement] of [
     const message = JSON.parse(raw);
     if (message.type === "call" && message.tool === (replacement ?? "add_reminder")) running.resolve();
   });
+  if (replacement === "GOOGLECALENDAR_EVENTS_LIST") {
+    const fetch = globalThis.fetch;
+    t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+      if (input.endsWith(`/tools/${replacement}`)) return Response.json({ toolkit: { name: "Calendar", slug: "googlecalendar" } });
+      if (!input.endsWith("/execute") || JSON.parse(String(init.body)).tool_slug !== replacement) return fetch(input, init);
+      running.resolve();
+      await release.promise;
+      return Response.json({ result_type: "completed", data: { items: [] } });
+    });
+  }
   const model = hooks.model;
   hooks.model = async (request) => {
     if (prior === "draft" && models() === 1) {
@@ -762,6 +775,7 @@ for (const [background, refusal, planning, prior, replacement] of [
       return model(request);
     }
     if (models() !== (prior ? 2 : 1)) return model(request);
+    if (replacement === "GOOGLECALENDAR_EVENTS_LIST") return appsCall({ action: "run", tool: replacement, arguments: { calendar_id: "primary" } }, models());
     if (!planning && !background.startsWith("Write")) {
       const args = replacement === "calendar_events" ? { action: "events" } : replacement === "reminders" ? { action: "list" }
         : replacement === "set_timer" ? { action: "set_timer", seconds: 300 }
@@ -794,16 +808,61 @@ for (const [background, refusal, planning, prior, replacement] of [
     const card = ws.last("confirm")!.id;
     assert.equal(access().pendingAction.tool, "GMAIL_SEND_EMAIL");
     fill();
+    if (peer) Object.assign(jobs.get("job-1"), { request: peer, label: "Messages" });
     await say("decline", refusal, card);
     assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: card, outcome: "no" });
     assert.equal(access().pendingConfirm, undefined);
     assert.equal(jobs.get("work"), work);
     assert.equal(work.turn.abort.signal.aborted, false);
+    assert.equal(jobs.get("job-1").turn.abort.signal.aborted, false);
     assert.equal(ws.sent.some((entry) => entry.type === "run.stopped" || entry.type === "cancel"), false);
     jobs.delete("job-7");
     await say("late", "Yes", card);
     assert.match(ws.last("reply")?.text, /confirmation changed/i);
     assert.deepEqual(sent, []);
+  } finally {
+    clear();
+    release.resolve();
+    await frame(ws, "stop");
+    await drain();
+  }
+});
+
+for (const action of ["run", "bulk"]) test(`a full-slot refusal protects the competing Gmail ${action} during tool lookup`, async (t) => {
+  const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
+  const looking = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    assert.ok(input.endsWith("/tools/GMAIL_SEND_EMAIL"));
+    looking.resolve();
+    await release.promise;
+    return fetch(input, init);
+  }, { times: 1 });
+  const model = hooks.model;
+  const recipients = action === "run" ? { arguments: { recipient_email: "Priya@example.test", body: "Running late" } }
+    : { arguments: { body: "Running late" }, ids: ["Priya@example.test", "Bea@example.test"], id_arg: "recipient_email", noun: "emails", verb: "sent", plan: "Send 2 emails?" };
+  hooks.model = async (request) => models() === 1 ? appsCall({ action, tool: "GMAIL_SEND_EMAIL", ...recipients }) : model(request);
+  try {
+    await frame(ws, "request", spokenAnswer("mail", undefined, `Let Priya${action === "bulk" ? " and Bea" : ""} know I'm running late by email`));
+    await looking.promise;
+    const work = jobs.get("mail");
+    await say("ask", "Email Ada");
+    const card = ws.last("confirm")!.id;
+    fill();
+    await say("decline", "Cancel the message", card);
+    assert.equal(access().pendingConfirm?.id, card);
+    assert.equal(jobs.get("mail"), work);
+    assert.equal(work.turn.abort.signal.aborted, false);
+    assert.equal(ws.sent.some((entry) => ["confirm.cleared", "run.stopped", "cancel"].includes(entry.type)), false);
+    assert.deepEqual(sent, []);
+    jobs.delete("job-7");
+    await say("yes", "Yes", card);
+    assert.deepEqual(sent, ["Ada@example.test"]);
+    release.resolve();
+    await drain();
+    assert.ok(access().pendingConfirm?.id && access().pendingConfirm.id !== card);
+    assert.equal(action === "run" ? access().pendingAction.tool : access().pendingAction.arguments.tool, "GMAIL_SEND_EMAIL");
+    assert.deepEqual(sent, ["Ada@example.test"]);
   } finally {
     clear();
     release.resolve();
