@@ -77,6 +77,25 @@ struct DoneCheckTests {
         #expect(positions.next() == nil)
     }
 
+    @MainActor @Test(arguments: ["B", nil] as [String?])
+    func aScrollCannotBeConfirmedAfterFocusLeavesAndReturns(_ interruption: String?) async {
+        var focus = ["A", interruption, "A"]
+        let target = focus.removeFirst()
+        let result = await DoneCheck.scrollToEdge(before: 1.0, down: true, app: "Fixture", samePane: {
+            !focus.isEmpty && focus.removeFirst() == target
+        }) { 1.0 }
+        #expect(!result.ok && result.unsure)
+        #expect(focus == ["A"])
+    }
+
+    @MainActor @Test func anUnreadableBarCanRecoverInTheSamePane() async {
+        var positions: [Double?] = [nil, 1.0]
+        let result = await DoneCheck.scrollToEdge(before: 0.3, down: true, app: "Fixture", samePane: { true }) {
+            positions.isEmpty ? nil : positions.removeFirst()
+        }
+        #expect(result.ok && result.text == "Went to the bottom.")
+    }
+
     @MainActor @Test func theTopAndAnAlreadyReachedEdgeAreConfirmed() async {
         let top = await DoneCheck.scrollToEdge(before: 0.9, down: false, app: "Fixture") { 0.0 }
         #expect(top.ok && top.text == "Went to the top.")
@@ -96,6 +115,8 @@ struct DoneCheckTests {
         let sidebar = pane("row")
         #expect(sidebar == "sidebar")
         #expect(pane("editor") == "main")
+        #expect(pane("sidebar") == "sidebar")
+        #expect(pane("sidebar", in: "otherWindow") == nil)
         #expect(pane("row", in: "otherWindow") == nil)
         #expect(pane(nil) == nil)
         let result = await DoneCheck.scrollToEdge(before: 0.1, down: true, app: "Fixture") { sidebar.flatMap { positions[$0] } }

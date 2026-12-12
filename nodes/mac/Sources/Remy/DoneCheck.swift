@@ -52,10 +52,15 @@ enum DoneCheck {
         return .still
     }
 
-    @MainActor static func scrollToEdge(before: Double?, down: Bool, app: String, position: () -> Double?) async -> NodeResult {
+    @MainActor static func scrollToEdge(before: Double?, down: Bool, app: String, samePane: () -> Bool = { true },
+                                        position: () -> Double?) async -> NodeResult {
         let edge = down ? "bottom" : "top"
         let goal = down ? 1.0 : 0.0
-        guard await settles(within: .milliseconds(600), { position() == goal }) else {
+        var lostPane = false
+        guard await settles(within: .milliseconds(600), {
+            lostPane = !samePane()
+            return lostPane || position() == goal
+        }), !lostPane else {
             return .unsure("I couldn't confirm \(app) reached the \(edge).")
         }
         guard let before else { return NodeResult(text: "\(app) is at the \(edge).") }

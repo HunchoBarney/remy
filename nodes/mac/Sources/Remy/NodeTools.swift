@@ -1025,9 +1025,9 @@ final class NodeTools {
         let app = NSRunningApplication(processIdentifier: target.pid)?.localizedName ?? "the window"
         if toEdge {
             func observedArea() -> AXUIElement? {
-                if pane != nil { return target.area?.element }
                 guard let id = target.args["window_id"]?.integer, let window = Self.axWindow(pid: target.pid, windowID: id) else { return nil }
-                return Panes.focusedArea(from: focused(in: target.pid), parent: Self.parent(of:),
+                let anchor = pane == nil ? focused(in: target.pid) : target.area?.element
+                return Panes.focusedArea(from: anchor, parent: Self.parent(of:),
                                          role: { Self.attribute($0, kAXRoleAttribute) }, isTargetWindow: { CFEqual($0, window) })
             }
             let area = observedArea()
@@ -1040,10 +1040,10 @@ final class NodeTools {
                     _ = try await cuaCall("scroll", target.args.merging(["direction": .string(down ? "down" : "up"), "amount": .number(50)]) { $1 })
                 }
             }
-            return await DoneCheck.scrollToEdge(before: before, down: down, app: app) {
-                guard let area, let current = observedArea(), CFEqual(area, current) else { return nil }
-                return Panes.verticalPosition(of: area)
-            }
+            return await DoneCheck.scrollToEdge(before: before, down: down, app: app, samePane: {
+                guard let area, let current = observedArea() else { return false }
+                return CFEqual(area, current)
+            }) { area.flatMap(Panes.verticalPosition(of:)) }
         }
         let position = { probe.map(Panes.position(of:)) ?? "" }
         let before = position()
