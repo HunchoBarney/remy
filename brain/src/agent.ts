@@ -23,7 +23,7 @@ import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { appOf, errorClass, type Step } from "./requests.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
 import { batchObservation, type Check, consequentialPress, MacScreenProof, screenWrite, type Write } from "./done.ts";
-import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, nodeRead, offered, plain, TOOL_NAME } from "./devices.ts";
+import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
 import type { Location } from "./location.ts";
 import { MAX_SEARCHES, SEARCH_SOURCES_INCLUDE, type Source } from "./sources.ts";
 import { isRemyViewAlias, REMY_SHOW_VIEW, REMY_VIEW_FALLBACK } from "./remy-views.ts";
@@ -627,8 +627,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     const { final, ...rest } = args;
     if (remyAlias(turn.node, name, rest)) return REMY_VIEW_FALLBACK;
     const item = turn.openItem;
-    const opening = name === "open_app" || name === "open_url" || (name === "window" && rest.action === "show_app");
-    if (item?.app && opening) {
+    if (item?.app && (name === "open_app" || name === "open_url" || (name === "window" && rest.action === "show_app"))) {
       const key = name === "open_app" ? "name" : "app";
       if (!sameOpenName(rest[key], item.app)) return openItemNote(item);
       rest[key] = item.app;
@@ -648,7 +647,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       return directReport(result, false);
     }
     const last = final === true && !turn.openItem;
-    if (last || (!opening && !nodeRead(name, rest))) turn.onTool?.(name, last);
+    turn.onTool?.(name, last);
     const result = await turn.call(name, rest, step, turn.node, last);
     if (name === "open_app" && turn.opening?.launch && !turn.openItem && appMissing(result)) {
       turn.openItem = { label: turn.opening.label };

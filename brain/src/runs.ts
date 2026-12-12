@@ -422,7 +422,7 @@ export function declines(text: string, running: Addressable[], sending: boolean)
     if (roles.length !== 1 || !VERBS.has(roles[0]) || CHANNEL.has(roles[0]) || MESSAGING.has(roles[0]) || COMPOSING.has(roles[0])) return false;
     if (running.filter((run) => taskWords(run).filter((word) => !FILLER.has(word)).slice(0, 2).includes(roles[0])).length !== 1) return false;
   }
-  return control(text, running, true) === undefined;
+  return !qualified || control(text, running, true) === undefined;
 }
 
 interface PendingTask {
