@@ -293,7 +293,7 @@ interface ReceiptWork { abort: AbortController; conn?: string; node?: string; cl
 interface RunBudget { handoff: boolean; steps: number }
 const SEND_HINTS = ["message", "send"];
 const sendWork = (tool: string) => tool === "messages_send" || tool === "mail_send" || remoteSendEffect(tool);
-interface Run extends Addressable { slot: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approval?: SendApproval; afterSend?: string; checks?: Set<Promise<void>> }
+interface Run extends Addressable { slot: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approval?: SendApproval; afterSend?: string; checks?: Set<Promise<void>>; interrupted?: { channel: string; hints: string[] } }
 
 interface SendApproval extends StopAction {
   id: string; node: string; action: AppAction; receipt?: string;
@@ -321,6 +321,14 @@ function pauseDispatch(approvals: { checks?: Set<Promise<void>> }[]) {
     for (const checks of pending) checks.delete(gate);
     release();
   };
+}
+
+const messageChannel = (tool: string) => /^(?:GMAIL|OUTLOOK|mail)_/.test(tool) ? "mail" : tool.split("_")[0];
+
+function retireAttempt(run: Run, tool: string, hints: string[]) {
+  if (run.sendHints !== hints) return;
+  run.sendHints = [];
+  run.interrupted = { channel: messageChannel(tool), hints };
 }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
@@ -5102,7 +5110,7 @@ export class Home extends DurableObject<Env> {
         if (going) {
           going.asking = false;
           if (tool === "messages_send" && going.chat === args.chat) going.chat = undefined;
-          if (role && going.sendHints === role && !result.ok && !result.consent && !result.busy && !result.unsure) going.sendHints = [];
+          if (role && !result.ok && !result.consent && !result.busy && !result.unsure) retireAttempt(going, tool, role);
         }
         this.calls.delete(call);
         if (released && going) {
@@ -5365,13 +5373,14 @@ export class Home extends DurableObject<Env> {
    * hears it ended, so its cursor leaves and the apps it held are free even when the newer request takes another slot.
    */
   private replace(run: Run, ws: WebSocket): { label: string; slot: number; sendHints: string[] } {
+    const sendHints = sendRoles(run);
     run.replaced = true;
     this.cancelReceipt(run.id);
     run.turn.abort.abort();
     this.runs.delete(run.id);
     ws.send(JSON.stringify({ type: "ended", id: run.id }));
     for (const other of this.ctx.getWebSockets()) if (run.on.has(attached(other).conn ?? "")) other.send(JSON.stringify({ type: "ended", id: run.id }));
-    return { label: run.label, slot: run.slot, sendHints: sendRoles(run) };
+    return { label: run.label, slot: run.slot, sendHints };
   }
 
   /** Appends to the conversation one write at a time, so runs that finish together keep each other's turns. */
@@ -5863,9 +5872,23 @@ export class Home extends DurableObject<Env> {
     if (approvalFor) run.sendHints = [];
     else if (messaging || carried?.sendHints) run.sendHints = sendRoles(run, messagingNote);
     turn.onTool = (tool, final, draftForSend) => {
-      if (draftForSend || sendWork(tool)) run.sendHints = SEND_HINTS;
-      else if (tool === "mail_draft" || tool === "mail_reply" || tool === "GMAIL_CREATE_EMAIL_DRAFT") run.sendHints = ["message"];
-      else if (final || tool === "add_reminder" || tool === "add_event" || tool === "add_task" || tool === "set_timer") run.sendHints = [];
+      const hints = draftForSend || sendWork(tool) ? [...SEND_HINTS]
+        : tool === "mail_draft" || tool === "mail_reply" || tool === "GMAIL_CREATE_EMAIL_DRAFT" ? ["message"] : undefined;
+      if (hints) {
+        run.interrupted = undefined;
+        run.sendHints = hints;
+        return () => retireAttempt(run, tool, hints);
+      }
+      if (final || tool === "add_reminder" || tool === "add_event" || tool === "add_task" || tool === "set_timer") {
+        run.interrupted = undefined;
+        run.sendHints = [];
+      } else if (run.interrupted && (nodeRead(tool, {}) || appRead(tool))) {
+        if (run.interrupted.channel === messageChannel(tool)) run.sendHints = run.interrupted.hints;
+        else {
+          run.sendHints = [];
+          run.interrupted = undefined;
+        }
+      }
     };
     this.runs.set(id, run);
     const status = link.status;
