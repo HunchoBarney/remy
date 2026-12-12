@@ -1234,10 +1234,15 @@ final class NodeTools {
     }
 
     func goBack() async -> NodeResult {
-        let missing = NodeResult.unsure("I couldn't identify the same window for Back.")
         guard let app = NSWorkspace.shared.frontmostApplication,
-              app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
-              !Self.isPasswordManager([app.processIdentifier]) else { return missing }
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+            return .unsure("I couldn't identify the foreground app for Back.")
+        }
+        return await BackCheck.inForegroundApp(bundle: app.bundleIdentifier) { await self.goBack(in: app) }
+    }
+
+    private func goBack(in app: NSRunningApplication) async -> NodeResult {
+        let missing = NodeResult.unsure("I couldn't identify the same window for Back.")
         let pid = app.processIdentifier, session = self.session
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.12)
@@ -1277,11 +1282,11 @@ final class NodeTools {
                         "pid": .number(Double(pid)), "window_id": .number(Double(windowID)),
                         "key": .string("["), "modifiers": .array([.string("cmd")]), "session": .string(session)])
                 },
-                pressOther: { before in
+                prepareButton: { before in
                     let fresh = try Self.backView(in: pinned)
                     guard fresh.view == before, let button = fresh.button, let original = initial.button,
-                          CFEqual(button, original), live() else { return false }
-                    return AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
+                          CFEqual(button, original), live() else { return nil }
+                    return { AXUIElementPerformAction(button, kAXPressAction as CFString) == .success }
                 })
             return BackCheck.result(outcome, app: name)
         } catch {

@@ -14,12 +14,32 @@ enum BackCheck {
 
     struct TargetChanged: Error {}
 
+    @MainActor
+    static func inForegroundApp(bundle: String?, run: @MainActor () async -> NodeResult) async -> NodeResult {
+        guard let bundle, !bundle.isEmpty, !NodeTools.passwordManagers.contains(bundle) else {
+            return .unsure("I couldn't identify a safe app for Back.")
+        }
+        return await run()
+    }
+
     private static func addressKey(_ text: String) -> String? {
         guard var parts = URLComponents(string: text, encodingInvalidCharacters: false),
               let scheme = parts.scheme?.lowercased(), let host = parts.host?.lowercased(), !host.isEmpty,
+              let hostRange = parts.rangeOfHost, let source = parts.string,
               parts.user == nil, parts.password == nil else { return nil }
+        let name = host.hasSuffix(".") ? String(host.dropLast()) : host
+        let labels = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard name.utf8.count <= 253, labels.last?.first?.isLetter == true,
+              labels.allSatisfy({ label in
+                  (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-"
+                      && label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+              }) else { return nil }
+        if source[hostRange.upperBound...].hasPrefix(":") {
+            guard let port = parts.port, (1...65535).contains(port) else { return nil }
+            parts.port = port
+        }
         parts.scheme = scheme
-        parts.host = host.hasSuffix(".") ? String(host.dropLast()) : host
+        parts.host = name
         if (scheme == "https" && parts.port == 443) || (scheme == "http" && parts.port == 80) { parts.port = nil }
         parts.path = parts.path.isEmpty ? "/" : parts.path
         return parts.url?.standardized.absoluteString.removingPercentEncoding
@@ -71,10 +91,9 @@ enum BackCheck {
     }
 
     @MainActor
-    private static func watch<T>(from before: View<T>, reads: Int, clock: ReadbackClock,
+    private static func watch<T>(from before: View<T>, reads: Int, clock: ReadbackClock, until deadline: Duration,
                                  read: @MainActor () async throws -> View<T>?) async throws -> Outcome {
         var unchanged = reads > 0
-        let deadline = clock.now() + .seconds(2)
         for _ in 0..<reads {
             try await clock.sleep(.milliseconds(125))
             guard clock.now() < deadline else { return .unreadable }
@@ -97,7 +116,7 @@ enum BackCheck {
 
     @MainActor
     static func goBack<T>(initial: View<T>?, read: @MainActor () async throws -> View<T>?, press: @MainActor () async throws -> Void,
-                          pressOther: @MainActor (View<T>) throws -> Bool,
+                          prepareButton: @MainActor (View<T>) throws -> (@MainActor () -> Bool)?,
                           reads: Int = 8, clock: ReadbackClock = .continuous) async throws -> Outcome {
         guard let initial, let before = try await read(), before == initial else { return .unreadable }
         try Task.checkCancellation()
@@ -110,14 +129,16 @@ enum BackCheck {
         catch let error as RunEnded { throw error }
         catch let error as CancellationError { throw error }
         catch { key = .unknown }
-        let outcome = try await watch(from: before, reads: reads, clock: clock, read: read)
+        let deadline = clock.now() + .seconds(2)
+        let outcome = try await watch(from: before, reads: reads, clock: clock, until: deadline, read: read)
         switch key {
         case .attempted: return outcome
         case .unknown: return outcome == .wentBack ? .wentBack : .unreadable
         case .notSent:
+            guard outcome == .unchanged, clock.now() < deadline, let pressButton = try prepareButton(before) else { return .unreadable }
             try Task.checkCancellation()
-            guard outcome == .unchanged, try pressOther(before) else { return .unreadable }
-            return try await watch(from: before, reads: reads, clock: clock, read: read)
+            guard clock.now() < deadline, pressButton() else { return .unreadable }
+            return try await watch(from: before, reads: reads, clock: clock, until: clock.now() + .seconds(2), read: read)
         }
     }
 

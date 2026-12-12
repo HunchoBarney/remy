@@ -24,7 +24,7 @@ struct BackCheckTests {
         var initial: View?
         let button: View??
         var pressError: DriverConnectionError?
-        var presses = 0, buttonPresses = 0
+        var reads = 0, presses = 0, buttonPresses = 0
 
         init(_ views: [View?], button: View?? = .none) {
             self.views = views
@@ -33,6 +33,7 @@ struct BackCheckTests {
         }
 
         func read() -> View? {
+            reads += 1
             let view = views[0]
             if views.count > 1 { views.removeFirst() }
             return view
@@ -46,11 +47,13 @@ struct BackCheckTests {
                     self.presses += 1
                     if let error = self.pressError { throw error }
                 },
-                pressOther: { _ in
-                    guard case .some(let after) = self.button else { return false }
-                    self.buttonPresses += 1
-                    self.views = [after]
-                    return true
+                prepareButton: { _ in
+                    guard case .some(let after) = self.button else { return nil }
+                    return {
+                        self.buttonPresses += 1
+                        self.views = [after]
+                        return true
+                    }
                 },
                 reads: 3, clock: StepClock().readback)
             return BackCheck.result(outcome, app: "Capy")
@@ -58,6 +61,22 @@ struct BackCheckTests {
     }
 
     private let notSent = DriverConnectionError.toolRefused(tool: "press_key", code: "window_not_key", detail: "fixture")
+
+    @Test func aPasswordManagerStopsBeforeInspectingTheWindowOrActing() async {
+        let window = Window([issues, thread], button: .some(thread))
+        func run(_ bundle: String?) async -> NodeResult {
+            await BackCheck.inForegroundApp(bundle: bundle) {
+                (try? await window.run()) ?? .failed("Fixture failed")
+            }
+        }
+        for bundle in ["com.apple.Passwords", "com.bitwarden.desktop", nil] {
+            let result = await run(bundle)
+            #expect(!result.ok && result.unsure)
+            #expect(window.reads == 0 && window.presses == 0 && window.buttonPresses == 0)
+        }
+        let normal = await run("invalid.test.Browser")
+        #expect(normal.ok && window.reads == 2 && window.presses == 1 && window.buttonPresses == 0)
+    }
 
     @Test func aDifferentViewOnTheSameWindowIsWentBack() async throws {
         #expect(LaneCommand.match("go back", scrolling: false) == .back)
@@ -164,7 +183,7 @@ struct BackCheckTests {
         let view = issues
         await #expect(throws: RunEnded.self) {
             _ = try await BackCheck.goBack(initial: view, read: { view }, press: { throw RunEnded() },
-                                           pressOther: { _ in Issue.record("pressed the Back button"); return false },
+                                           prepareButton: { _ in Issue.record("prepared the Back button"); return nil },
                                            reads: 2, clock: StepClock().readback)
         }
     }
@@ -178,7 +197,7 @@ struct BackCheckTests {
                 reads += 1
                 if reads == 2 { withUnsafeCurrentTask { $0?.cancel() } }
                 return view
-            }, press: { throw refusal }, pressOther: { _ in Issue.record("pressed the Back button"); return true },
+            }, press: { throw refusal }, prepareButton: { _ in Issue.record("prepared the Back button"); return nil },
             reads: 1, clock: StepClock().readback)
         }
         await #expect(throws: CancellationError.self) { _ = try await run.value }
@@ -234,7 +253,7 @@ struct BackCheckTests {
             reads += 1
             if reads == 2 { throw BackCheck.TargetChanged() }
             return reads == 1 ? issues : thread
-        }, press: {}, pressOther: { _ in Issue.record("pressed a button after losing the tab"); return false },
+        }, press: {}, prepareButton: { _ in Issue.record("prepared a button after losing the tab"); return nil },
         reads: 3, clock: StepClock().readback)
         #expect(outcome == .unreadable)
         #expect(reads == 2)
@@ -251,11 +270,24 @@ struct BackCheckTests {
                 return refused ? issues : thread
             }, press: {
                 if refused { throw notSent }
-            }, pressOther: { _ in Issue.record("pressed after expiry"); return false },
+            }, prepareButton: { _ in Issue.record("prepared a button after expiry"); return nil },
             reads: 1, clock: clock.readback)
             #expect(outcome == .unreadable)
             #expect(reads == 2)
         }
+    }
+
+    @Test func theFinalButtonReadCannotOutliveTheUnchangedWatch() async throws {
+        let clock = StepClock()
+        var checks = 0, buttons = 0
+        let result = try await BackCheck.goBack(initial: issues, read: { issues }, press: { throw notSent },
+                                                prepareButton: { _ in
+            checks += 1
+            clock.advance(by: .seconds(2))
+            return { buttons += 1; return true }
+        }, reads: 1, clock: clock.readback)
+        #expect(checks == 1 && buttons == 0)
+        #expect(result == .unreadable)
     }
 
     @Test func onlyAToolbarInsideTheSelectedContentCanSupplyHistoryOrABackButton() async throws {
@@ -356,6 +388,24 @@ struct BackCheckTests {
         var arrived = thread
         arrived.back = .destination("https://test.invalid/earlier")
         #expect(BackCheck.compare(leaving, arrived) == .wentBack)
+    }
+
+    @Test func numericHostsAndInvalidPortsCannotEstablishDistinctHistory() async throws {
+        for (host, alternate) in [("[::1]", "[0:0:0:0:0:0:0:1]"), ("127.0.0.1", "127.1"),
+                                  ("test.invalid", "test.invalid:65536"), ("test.invalid", "test.invalid:9999999999999999999999999")] {
+            let source = "http://\(host)/issues", previous = "http://\(host)/thread"
+            let leaving = View(target: Target(), page: source, back: .destination(previous),
+                               forward: .init(enabled: true, url: "http://\(alternate)/thread"))
+            let arrived = View(target: Target(), page: previous,
+                               back: .init(enabled: true, url: "http://\(alternate)/issues"), forward: .destination(source))
+            #expect(leaving.forward == .unknown && arrived.back == .unknown)
+            let advanced = try await Window([leaving, arrived]).run()
+            #expect(!advanced.ok && advanced.unsure)
+            let refused = Window([leaving, leaving], button: .some(arrived))
+            refused.pressError = notSent
+            let result = try await refused.run()
+            #expect(!result.ok && result.unsure && refused.buttonPresses == 0)
+        }
     }
 
     @Test func missingOrIndistinguishableHistoryStillSendsOneShortcutWithoutGuessing() async throws {
