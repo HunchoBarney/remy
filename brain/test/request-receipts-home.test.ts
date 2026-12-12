@@ -1218,6 +1218,68 @@ for (const tool of ["click", "press_key"]) for (const text of ["Stop everything"
   });
 }
 
+for (const [tool, text, via] of [
+  ["click", "Don't send it", "tap"], ["press_key", "Stop everything", "voice"],
+]) test(`KAR-537: ${text} gates a continued Send ${tool} without reusing the earlier recipient`, async (t) => {
+  const { ws, frame, access, sent, holdAdmission, hooks, drain, say, models } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+  await frame(ws, "hello", { device: { kind: "mac", name: "mac" }, runs: true, capabilities: [VOICE_CONFIRMATION, "consent.tiers.v1"],
+    tools: [{ name: tool, input_schema: { type: "object" }, description: tool }] });
+  const busy = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const model = hooks.model;
+  const consent = "Pressing “Send” sends this to other people. Send it? Say “yes, send it”, or “not yet”.";
+  const args = tool === "click" ? { pid: 1, window_id: 9, element_token: "s00000001:1" } : { key: "Return", pid: 1, window_id: 9 };
+  hooks.model = async (request) => models() === 3 ? modelReply([{
+    type: "function_call", id: "send", call_id: "send", name: tool, status: "completed", arguments: JSON.stringify(args),
+  }], 3) : model(request);
+  const send = ws.send.bind(ws);
+  t.mock.method(ws, "send", (raw: string) => {
+    send(raw);
+    const call = JSON.parse(raw);
+    if (call.type !== "call") return;
+    const result = call.args.approval ? { ok: true, text: "Sent.", effect: "confirmed" }
+      : { ok: false, consent, consent_token: "one", consent_tier: "spoken" };
+    queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+  });
+  await say("ask", "Email Ada and then send the draft to Bea");
+  const original = ws.last("confirm")!.id;
+  await frame(ws, "request", spokenAnswer("first", original));
+  await drain();
+  assert.deepEqual(sent, ["Ada@example.test"]);
+  const card = ws.last("confirm")!;
+  assert.notEqual(card.id, original);
+  assert.equal(card.prompt, consent);
+  assert.equal(access().pendingConfirm.continued, true);
+  hooks.get = async (key) => {
+    if (key === "learning" && access().pendingConfirm?.busy) {
+      busy.resolve();
+      await resume.promise;
+    }
+  };
+  if (via === "voice") await frame(ws, "request", spokenAnswer("second", card.id, "Yes, send it"));
+  else await frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true, request: "second" });
+  await busy.promise;
+  hooks.get = async () => {};
+  const approved = () => ws.sent.filter((entry) => entry.type === "call" && entry.args.approval);
+  const admission = holdAdmission();
+  try {
+    const stop = frame(ws, "request", spokenAnswer("withdraw", undefined, text));
+    await admission.checking;
+    resume.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(approved(), []);
+    admission.release();
+    await stop;
+    await drain();
+    assert.deepEqual(approved(), []);
+    assert.deepEqual(sent, ["Ada@example.test"]);
+  } finally {
+    admission.release();
+    resume.resolve();
+    await frame(ws, "stop");
+    await drain();
+  }
+});
+
 for (const source of ["tap", "voice"]) test(`KAR-537: a newer recipient choice cannot hide a named Stop from ${source} Yes`, async (t) => {
   const { ws, frame, untilReply, access, holdDispatch, hooks, models, sent, drain, holdAdmission } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
   const call = Promise.withResolvers<string>();
@@ -1326,6 +1388,75 @@ for (const text of ["Stop the email to Ada", "Stop everything"]) test(`KAR-537: 
     assert.equal(access().remoteHolds.has(card.id), text !== "Stop everything");
   } finally {
     held.release();
+    await frame(ws, "stop");
+    await drain();
+  }
+});
+
+for (const text of ["Don't send it", "Stop"]) test(`KAR-537: ${text} while a separate PC question is still preparing`, async (t) => {
+  const { ws, frame, access, launch, untilReply, sent, holdAdmission, holdDispatch, drain } = await pcQuestion(t);
+  const entering = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const prepare = access().directory().prepareRemote;
+  access().directory().prepareRemote = async (step: RemoteStep) => {
+    entering.resolve();
+    await resume.promise;
+    return prepare(step);
+  };
+  const pc = launch("other");
+  await entering.promise;
+  const asked = untilReply("ask");
+  await frame(ws, "request", spokenAnswer("ask", undefined, "Email Ada"));
+  await asked;
+  const id = ws.last("confirm")!.id;
+  const held = holdDispatch(), admission = holdAdmission();
+  try {
+    const replied = untilReply("withdraw");
+    const stop = frame(ws, "request", spokenAnswer("withdraw", text === "Stop" ? id : undefined, text));
+    await admission.checking;
+    const yes = frame(ws, "confirm.answer", { id, source: "tap", yes: true });
+    await held.preparing;
+    admission.release();
+    await Promise.all([stop, replied]);
+    held.release();
+    await yes;
+    assert.deepEqual(sent, []);
+    assert.equal(access().runs.get("pc").turn.abort.signal.aborted, false);
+    resume.resolve();
+    const next = await pc;
+    assert.equal(access().remoteHolds.has(next.id), true);
+  } finally {
+    resume.resolve();
+    held.release();
+    admission.release();
+    await frame(ws, "stop");
+    await drain();
+  }
+});
+
+for (const verifying of [false, true]) test(`KAR-537: No before PC release stops the rest of the task (verifying: ${verifying})`, async (t) => {
+  const { ws, pc, frame, launch, access, drain } = await pcQuestion(t);
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const verify = access().directory().verifyRemote;
+  access().directory().verifyRemote = async (step: RemoteStep & RemoteFields, signature: unknown) => {
+    entered.resolve();
+    await resume.promise;
+    return verify(step, signature);
+  };
+  try {
+    const card = await launch("send");
+    const answer = (yes: boolean) => frame(ws, "confirm.answer", { source: "tap", id: card.id, action: card.action, yes });
+    if (verifying) {
+      await answer(true);
+      await entered.promise;
+    }
+    await answer(false);
+    resume.resolve();
+    await drain();
+    assert.deepEqual(pc.sent.filter((entry) => entry.type === "approval").map((entry) => entry.yes), [false]);
+    assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: card.id, outcome: "no" });
+    assert.equal(ws.sent.some((entry) => entry.type === "call"), false);
+  } finally {
+    resume.resolve();
     await frame(ws, "stop");
     await drain();
   }

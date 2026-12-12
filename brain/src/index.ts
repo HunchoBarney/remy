@@ -3861,8 +3861,8 @@ export class Home extends DurableObject<Env> {
     const action = this.pendingAction;
     const mac = action?.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
     const request = card.continued ? undefined : card.mac?.request;
-    const sendPress = mac && request && screenWrite(mac.tool, mac.args)
-      && sendRoles({ request, label: "", id: card.id, started: card.at }).includes("send");
+    const sendPress = mac && screenWrite(mac.tool, mac.args)
+      && (card.continued || (request && sendRoles({ request, label: "", id: card.id, started: card.at }).includes("send")));
     return card.stopAction ??= stopAction({
       tool: mac?.tool ?? (action && connectorTool(action)), sending: this.messageSend(action) || !!sendPress,
       request, label: card.continued ? undefined : this.pendingRun?.label,
@@ -3922,12 +3922,15 @@ export class Home extends DurableObject<Env> {
     const others = runs ? running.filter((run) => !run.approval && !held.some((hold) => hold.run === run.id)
       && !actions.some((action) => run.turn.pendingAction === action.action)) : [];
     const local = captured ?? waiting ?? other;
-    const focus = choices.length && (!ingress.voiceConfirmation || bound) ? choices.length === 1 ? choices[0].action : undefined
-      : ingress.voiceConfirmation != null || local?.sending || !active.length ? local : active.length === 1 ? active[0] : undefined;
+    const pinned = ingress.voiceConfirmation != null;
+    const remoteFocus = choices.length === 1 ? choices[0].action : undefined;
+    const localFocus = local?.sending || !active.length ? local : active.length === 1 ? active[0] : undefined;
+    const focus = pinned ? bound ? remoteFocus : local
+      : !choices.length ? localFocus : remoteFocus?.sending || !actions.some((action) => action.sending) ? remoteFocus : undefined;
     const options: StopAction[] = [...actions];
     if (other) options.push(other);
     options.push(...choices.map(({ action }) => action));
-    const selected = stopTargets(text, others, options, focus, { bound: ingress.voiceConfirmation != null, choosing });
+    const selected = stopTargets(text, others, options, focus, { bound: pinned, choosing });
     if (!selected) return;
     const jobs = others.filter((run) => selected.stopped.has(run.id));
     const targets = actions.filter((action) => selected.declines.has(action));
@@ -5091,6 +5094,7 @@ export class Home extends DurableObject<Env> {
                 return;
               }
               settle({ ok: false, error: outcome === "approval_key_required" ? outcome : "remote step was not approved" });
+              if (outcome === "no" && hold && hold.step.said === "send") going?.turn.abort.abort();
             };
             const prompt = remoteText(message.prompt, 301);
             if (!remote()) {
