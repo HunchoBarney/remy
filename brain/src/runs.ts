@@ -109,11 +109,12 @@ export interface Addressable { id: string; request: string; label: string; start
 export type Control =
   | { kind: "stop"; runs: string[] }
   | { kind: "keep" }
+  | { kind: "clarify" }
   | { kind: "status"; runs: string[] }
   | { kind: "redirect"; run: string };
 
 const STOP = /^(?:(?:ok(?:ay)?|hey remy|remy|please|wait|no)[, ]+)*(?:stop|cancel|kill|end|abort|halt|quit)\b(.*)$|^(?:never ?mind|forget (?:it|that))\b(.*)$/i;
-const STOP_EXCLUSION = /\b(?:but\s+)?(?:(?:do\s+)?not(?!\s+to\b)|don['’]?t|except)\b/i;
+const STOP_EXCLUSION = /\b(?:but\s+)?(?:(?<!\bdo\s+)not(?!\s+to\b)|except|(?:don['’]?t|do\s+not)\s+(?:stop|cancel|kill|end|abort|halt|quit))\b/i;
 const QUESTION = /^(?:(?:hey remy|remy|so|and|ok(?:ay)?)[, ]+)*(?:how|what|where|is|are|any|status|update|give me|tell me|check on)\b/i;
 const PROGRESS = /\b(?:going|doing|coming along|progress|status|done|finished|update|news|luck|up to|how far)\b/i;
 const EVERY = /^(?:(?:all|everything|every|both|them|of|the|my|your|you|you're|are|it|that|those|these|agents?|tasks?|runs?|ones?|doing|going|now|right|please)\b[\s,]*)*$/i;
@@ -121,6 +122,7 @@ const EVERY_WORD = /\b(?:all|everything|every|both|them|agents)\b/i;
 const THIS = /^(?:it|that|this|that one|this one|the agent|the task|what you'?re doing|what you are doing|now|please|right now)?$/i;
 const REDIRECT = /^(?:no|nope|not that|wrong|actually|wait|i meant|instead)\b[,.!]?\s+\S/i;
 const KEEP_RUNNING = /^(?:no|nope)[,.!\s]+(?:please\s+)?(?:don['’]?t|do\s+not)\s+stop\b/i;
+const NAME_SEPARATOR = /,|&|\band\b|\bplus\b/i;
 const ADDRESS_FILLER = new Set([...FILLER, ...VERBS, "stop", "cancel", "kill", "end", "abort", "halt", "quit", "doing", "going", "go", "how", "what", "where",
   "is", "are", "was", "s", "status", "progress", "update", "news", "luck", "far", "done", "yet", "task", "job", "run", "thing"]);
 
@@ -130,7 +132,7 @@ const ADDRESS_FILLER = new Set([...FILLER, ...VERBS, "stop", "cancel", "kill", "
  * "the grocery list and the calendar" is the grocery list run and the calendar run.
  */
 function addressed(phrase: string, runs: Addressable[]): string[] {
-  const named = new Set(phrase.split(/,|&|\band\b|\bplus\b/i).flatMap((part) => {
+  const named = new Set(phrase.split(NAME_SEPARATOR).flatMap((part) => {
     const wanted = new Set(words(part).filter((word) => !ADDRESS_FILLER.has(word)).map(stem));
     if (!wanted.size) return [];
     const shared = runs.map((run) => ({ id: run.id, count: new Set(words(`${run.request} ${run.label}`).map(stem).filter((word) => wanted.has(word))).size }));
@@ -138,6 +140,30 @@ function addressed(phrase: string, runs: Addressable[]): string[] {
     return most ? shared.filter((run) => run.count === most).map((run) => run.id) : [];
   }));
   return runs.filter((run) => named.has(run.id)).map((run) => run.id);
+}
+
+function contrastedStop(targets: string, exclusions: string[], runs: Addressable[]): Control {
+  const terms = (part: string) => words(part).filter((word) => CHANNEL.has(word) || (word !== "ones" && !ADDRESS_FILLER.has(word))).map(stem);
+  const names = runs.map((run) => ({ id: run.id, words: new Set(words(`${run.request} ${run.label}`).map(stem)) }));
+  const matches = (name: string[]) => names.filter((run) => name.every((word) => run.words.has(word))).map((run) => run.id);
+  const requested = targets.split(NAME_SEPARATOR).map(terms).filter((name) => name.length);
+  const selected = new Set(requested.flatMap(matches));
+  const alternatives = exclusions.flatMap((phrase) => phrase.split(/,|&|\b(?:and|plus|or)\b/i))
+    .map((part) => part.trim()).filter((part) => part && !/^please$/i.test(part));
+  if (!selected.size || !alternatives.length) return { kind: "clarify" };
+  const excluded = new Set<string>();
+  for (const part of alternatives) {
+    const name = terms(part);
+    if (!name.length) return { kind: "clarify" };
+    const found = matches(name);
+    if (found.length > 1) return { kind: "clarify" };
+    if (!found.length) {
+      const distinct = requested.length === 1 && requested[0].some((word) => !name.includes(word));
+      if (selected.size !== 1 || !distinct) return { kind: "clarify" };
+    } else excluded.add(found[0]);
+  }
+  const stopped = runs.filter((run) => selected.has(run.id) && !excluded.has(run.id)).map((run) => run.id);
+  return stopped.length ? { kind: "stop", runs: stopped } : { kind: "clarify" };
 }
 
 /**
@@ -156,9 +182,8 @@ export function control(text: string, running: Addressable[], answering = false)
     if (EVERY_WORD.test(rest) && EVERY.test(rest)) return { kind: "stop", runs: runs.map((run) => run.id) };
     if (THIS.test(rest)) return answering ? undefined : { kind: "stop", runs: [runs[0].id] };
     const [targets, ...exclusions] = rest.split(STOP_EXCLUSION);
-    const alternatives = exclusions.flatMap((phrase) => phrase.split(/\bor\b/i));
-    const excluded = new Set(alternatives.flatMap((part) => addressed(part, runs)));
-    const named = addressed(targets, runs).filter((id) => !excluded.has(id));
+    if (exclusions.length) return contrastedStop(targets, exclusions, runs);
+    const named = addressed(rest, runs);
     return named.length ? { kind: "stop", runs: named } : undefined;
   }
   if (QUESTION.test(said) && PROGRESS.test(said)) {

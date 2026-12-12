@@ -1725,6 +1725,20 @@ test("voice Stop protects each alternative after except, even with different len
   assert.equal(await checkVoiceStop(desks, "stop the desk ones except the lamp or the white standing desk", "chair"), "Stopped the desk chair one.");
 });
 
+test("voice Stop distinguishes drafts by channel even when both name the same person", async () => {
+  const drafts = { email: "draft an email to Dana", text: "draft a text to Dana" };
+  assert.equal(await checkVoiceStop(drafts, "stop the Dana drafts, not the email", "text"), "Stopped the text dana one.");
+});
+
+test("voice Stop ignores an absent packing list rather than protecting the grocery list", async () => {
+  assert.equal(await checkVoiceStop({ grocery: "write a grocery list" }, "stop the grocery list, not the packing list", "grocery"), "Stopped the grocery list one.");
+});
+
+test("voice Stop asks locally when the exclusion cannot distinguish the runs", async () => {
+  const lists = { grocery: "write a grocery list", packing: "make a packing list" };
+  assert.equal(await checkVoiceStop(lists, "stop the lists, not that one"), "I didn't stop anything. Which task should I stop?");
+});
+
 for (const via of ["voice", "home"] as const) {
   test(`a stop (${via}) while an agent's batch is under way says that step may still finish`, async () => {
     const { home, ws, sent, say, settle, stored, runs, done } = scriptedMac((_body, n) => n === 1

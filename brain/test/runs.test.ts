@@ -96,10 +96,12 @@ test("a stop that names two runs stops both, even when one shares more words wit
 
 test("a stop matches only affirmative names, even when an excluded name shares more words", () => {
   assert.deepEqual(control("stop the table not the standing desk", runs), { kind: "stop", runs: ["table"] });
+  assert.deepEqual(control("stop the table, not the desk, please", runs), { kind: "stop", runs: ["table"] });
   assert.deepEqual(control("Cancel the desk and the inbox, but NOT the table.", runs, true), { kind: "stop", runs: ["inbox", "desk"] });
   assert.deepEqual(control("stop the table, don’t stop the desk", runs), { kind: "stop", runs: ["table"] });
-  assert.equal(control("stop the music, not the desk", runs), undefined);
-  assert.equal(control("stop not the inbox", runs), undefined);
+  assert.deepEqual(control("stop the music, not the desk", runs), { kind: "clarify" });
+  assert.deepEqual(control("stop not the inbox", runs), { kind: "clarify" });
+  assert.deepEqual(control("stop the table, not", runs), { kind: "clarify" });
   assert.equal(control("don't stop the desk one", runs), undefined);
 });
 
@@ -107,7 +109,18 @@ test("an exclusion breaks a naming tie without promoting a weaker match", () => 
   const lamp = { id: "lamp", request: "find a desk lamp", label: "Desk lamp", started: 4 };
   assert.deepEqual(control("stop the desk ones, not the lamp", [...runs, lamp]), { kind: "stop", runs: ["desk"] });
   assert.deepEqual(control("stop the desk ones except the lamp", [...runs, lamp]), { kind: "stop", runs: ["desk"] });
-  assert.equal(control("stop the desk lamp, not the lamp", [...runs, lamp]), undefined);
+  assert.deepEqual(control("stop the desk lamp, not the lamp", [...runs, lamp]), { kind: "clarify" });
+  assert.deepEqual(control("stop the desk lamp, not the desk", [...runs, lamp]), { kind: "clarify" });
+});
+
+test("a negative verb in a reminder's name is not a second Stop instruction", () => {
+  for (const name of ["reminder don't forget the groceries", "reminder do not forget the groceries"]) {
+    const reminders = [
+      { id: "groceries", request: `set a ${name}`, label: "Reminder", started: 1 },
+      { id: "milk", request: "set a reminder to buy milk", label: "Reminder", started: 2 },
+    ];
+    assert.deepEqual(control(`stop the ${name}`, reminders), { kind: "stop", runs: ["groceries"] });
+  }
 });
 
 test("a stop about something no run is doing is a new request", () => {
