@@ -5520,7 +5520,7 @@ export class Home extends DurableObject<Env> {
     else if (messaging || carried?.sendHints) run.sendHints = sendRoles(run, messagingNote);
     turn.onTool = (tool, final) => {
       if (messageWork(tool)) run.sendHints = SEND_HINTS;
-      else if (final || tool === "add_reminder" || (carried?.sendHints && !tool.startsWith("messages_") && !tool.startsWith("mail_"))) run.sendHints = [];
+      else if (final || tool === "add_reminder" || tool === "add_event" || tool === "add_task" || tool === "set_timer") run.sendHints = [];
     };
     this.runs.set(id, run);
     const status = link.status;

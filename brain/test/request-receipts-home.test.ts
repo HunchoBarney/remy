@@ -718,6 +718,9 @@ for (const [background, refusal, planning, prior, replacement, peer, intermediat
   ["No, remind me to call Bea at five instead", "Cancel the message", true, "draft"],
   ["No, remind me to call Bea at five instead", "Cancel the message", false, "draft", "reminders", undefined, true],
   ["No, read my calendar instead", "Cancel the message", false, "draft", "calendar_events"],
+  ["No, read my calendar instead", "Cancel the message", false, "Message Will hello", "calendar_events"],
+  ["No, remind me to call Bea at five instead", "Cancel the message", false, "Message Will hello"],
+  ["No, read my calendar instead", "Cancel the send", false, "Send the draft", "calendar_events"],
   ["No, read my calendar instead", "Cancel the message", false, "draft", "GOOGLECALENDAR_EVENTS_LIST"],
   ["No, add Arrival to my calendar at eight instead", "Cancel the message", false, "draft", "add_event"],
   ["No, add Contact Bea to my tasks instead", "Cancel the message", false, "draft", "add_task"],
@@ -727,6 +730,8 @@ for (const [background, refusal, planning, prior, replacement, peer, intermediat
   const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
   const running = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const drafting = Promise.withResolvers<void>();
+  const previous = prior === "draft" ? (replacement && !intermediate ? "Send Bea a message saying I’ll arrive at eight" : "Draft a message to Bea in Slack")
+    : prior !== "declined email" ? prior : undefined;
   const send = ws.send.bind(ws);
   t.mock.method(ws, "send", (raw: string) => {
     send(raw);
@@ -758,7 +763,7 @@ for (const [background, refusal, planning, prior, replacement, peer, intermediat
   }
   const model = hooks.model;
   hooks.model = async (request) => {
-    if (prior === "draft" && models() === 1) {
+    if (previous && models() === 1) {
       drafting.resolve();
       await release.promise;
       return model(request);
@@ -783,8 +788,8 @@ for (const [background, refusal, planning, prior, replacement, peer, intermediat
     return modelReply([{ type: "message", id: "sheet", role: "assistant", status: "completed", content: [{ type: "output_text", text: "OK." }] }]);
   };
   try {
-    if (prior === "draft") {
-      await frame(ws, "request", spokenAnswer("draft", undefined, replacement && !intermediate ? "Send Bea a message saying I’ll arrive at eight" : "Draft a message to Bea in Slack"));
+    if (previous) {
+      await frame(ws, "request", spokenAnswer("draft", undefined, previous));
       await drafting.promise;
     }
     if (prior === "declined email") await say("old", "Email Bea");
@@ -792,7 +797,7 @@ for (const [background, refusal, planning, prior, replacement, peer, intermediat
     await frame(ws, "request", spokenAnswer("work", undefined, background));
     await running.promise;
     const work = jobs.get("work");
-    if (prior === "draft") {
+    if (previous) {
       assert.equal(jobs.has("draft"), false);
       assert.deepEqual(ws.sent.filter((entry) => entry.type === "ended").map((entry) => entry.id), ["draft"]);
     }
@@ -884,6 +889,7 @@ for (const kind of ["run", "bulk", "draft", "corrected draft"]) test(`a full-slo
 
 for (const [phase, description, direct] of [
   ["calendar planning"], ["calendar discovery"], ["draft discovery"], ["address lookup"], ["address read"],
+  ["address scroll"],
   ["calendar discovery", "No, read this week’s calendar instead"],
   ["calendar read", "No, read this week’s calendar instead"],
   ["draft discovery", "No, make the message say I’ll arrive at nine"],
@@ -900,6 +906,17 @@ for (const [phase, description, direct] of [
       paused.resolve();
       await release.promise;
     };
+    if (phase === "address scroll") {
+      const send = ws.send.bind(ws);
+      t.mock.method(ws, "send", (raw: string) => {
+        send(raw);
+        const event = JSON.parse(raw);
+        if (event.type !== "call") return;
+        assert.equal(event.tool, "scroll_until");
+        void release.promise.then(() => frame(ws, "result", { id: event.id, ok: true, text: "Found Priya." }));
+        paused.resolve();
+      });
+    }
     const fetch = globalThis.fetch;
     t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
       if (input.endsWith("/search")) {
@@ -935,6 +952,8 @@ for (const [phase, description, direct] of [
       if (!JSON.stringify(input.findLast((entry) => entry.role === "user")).includes(correction)) return model(request);
       if (++step === 1) {
         await pause("calendar planning");
+        if (phase === "address scroll") return modelReply([{ type: "function_call", id: "lookup", call_id: "lookup", name: "scroll_page",
+          status: "completed", arguments: JSON.stringify({ until: "Priya", direction: "down" }) }], n);
         return appsCall({ action: "find", task: draft ? "Look up Priya’s address for the draft" : "Read my Google calendar" }, n);
       }
       if (phase === "calendar read" && step === 2) return appsCall({ action: "run", tool: "GOOGLECALENDAR_EVENTS_LIST", arguments: { calendar_id: "primary" } }, n);
