@@ -61,7 +61,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Control, control, declines, freeSlot, isHandoff, listed, looksUpRecipient, midStep, runLabel, runLimit, sendRoles, type Tier } from "./runs.ts";
+import { type Control, control, declines, freeSlot, type InterruptedDraft, isHandoff, listed, looksUpRecipient, midStep, runLabel, runLimit, sendRoles, type Tier } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -289,7 +289,7 @@ interface ReceiptWork { abort: AbortController; conn?: string; node?: string; cl
 interface RunBudget { handoff: boolean; steps: number }
 const SEND_HINTS = ["message", "send"];
 const sendWork = (tool: string) => tool === "messages_send" || tool === "mail_send" || remoteSendEffect(tool);
-interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approvalFor?: string; sendHints?: string[]; chat?: string; interrupted?: { recipient: string; hints: string[]; messages?: Set<number> } }
+interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approvalFor?: string; sendHints?: string[]; chat?: string; interrupted?: InterruptedDraft }
 
 function retireAttempt(run: Run, hints: string[], recipient?: string) {
   if (run.sendHints !== hints) return;
@@ -5547,9 +5547,11 @@ export class Home extends DurableObject<Env> {
         run.sendHints = [];
       } else if (run.interrupted && (tool === "find" || nodeRead(tool, {}) || appRead(tool))) {
         const draft = run.interrupted;
-        const supporting = tool === "mail_read" ? typeof lookup?.id === "number" && draft.messages?.has(lookup.id)
-          : looksUpRecipient(draft.recipient, tool, lookup);
+        const supporting = looksUpRecipient(draft, tool, lookup);
         run.sendHints = supporting ? draft.hints : [];
+        if (supporting && tool === "GMAIL_FETCH_EMAILS") return (gmail) => {
+          if (run.interrupted === draft) draft.gmail = gmail;
+        };
       }
     };
     this.runs.set(id, run);

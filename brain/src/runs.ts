@@ -59,31 +59,46 @@ const wordOf = (token: string) => token.replace(/'s$/, "");
 const words = (text: string) => tokens(text).map(wordOf);
 
 export interface RecipientLookup { query?: unknown; id?: unknown; where?: Where[] }
+export interface GmailMatches { messages: Set<string>; threads: Set<string> }
+export interface InterruptedDraft { recipient: string; hints: string[]; messages?: Set<number>; gmail?: GmailMatches }
 
-export function looksUpRecipient(name: string, tool: string, lookup?: RecipientLookup): boolean {
-  const recipient = words(name);
-  if (!recipient.length || !lookup) return false;
+export function looksUpRecipient(draft: InterruptedDraft, tool: string, lookup?: RecipientLookup): boolean {
+  if (!lookup) return false;
+  if (tool === "mail_read") return typeof lookup.id === "number" && draft.messages?.has(lookup.id) === true;
+  if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") return typeof lookup.id === "string" && draft.gmail?.messages.has(lookup.id) === true;
+  if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return typeof lookup.id === "string" && draft.gmail?.threads.has(lookup.id) === true;
+  const name = draft.recipient.toLowerCase(), recipient = words(name);
+  if (!recipient.length) return false;
+  const at = (parts: string[], i: number) => recipient.every((part, j) => parts[i + j] === part);
   const matches = (value: unknown) => {
     if (typeof value !== "string") return false;
     const parts = words(value);
-    return parts.some((word, i) => word === recipient[0] && recipient.every((part, j) => parts[i + j] === part));
+    return parts.some((_, i) => at(parts, i));
   };
-  const query = typeof lookup.query === "string" ? lookup.query.trim() : "";
-  if (tool === "mail_search") return query.toLowerCase() === name.toLowerCase();
-  if (tool === "find") return /\b(address|contact)\b/i.test(query) && matches(query);
+  const query = typeof lookup.query === "string" ? lookup.query.trim().toLowerCase() : "";
+  if (tool === "mail_search") return query === name;
+  if (tool === "find") {
+    const parts = words(query);
+    return parts.some((_, i) => {
+      if (!at(parts, i)) return false;
+      const after = i + recipient.length;
+      return parts[after] === "contact" || parts[after] === "address" || (parts[after] === "email" && parts[after + 1] === "address")
+        || (parts[i - 1] === "for" && (parts[i - 2] === "contact" || (parts[i - 2] === "address" && parts[i - 3] === "email")));
+    });
+  }
   if (!/^(?:GMAIL|OUTLOOK)_/.test(tool)) return false;
-  let found = false;
-  for (const [, negative, quoted, plain] of query.matchAll(/(?:^|\s)(-?)from:(?:"([^"]+)"|(\S+))/gi)) {
-    if (!matches(quoted ?? plain)) continue;
-    if (negative) return false;
-    found = true;
+  const senders = new Set<string>(), excluded = new Set<string>();
+  for (const [, negative, quoted, plain] of query.matchAll(/(?:^|\s)(-?)from:(?:"([^"]+)"|(\S+))/g)) {
+    (negative ? excluded : senders).add(quoted ?? plain);
   }
-  for (const filter of lookup.where ?? []) {
-    if (!/^(?:sender|from)(?:\.emailAddress)?(?:\.name|\.address)?$/i.test(filter?.path) || !matches(filter.value)) continue;
-    if (filter.op === "ne") return false;
-    if (!filter.op || filter.op === "eq" || filter.op === "contains") found = true;
-  }
-  return found;
+  if (excluded.has(name)) return false;
+  const where = lookup.where ?? [];
+  return [...senders].some((sender) => matches(sender) && !excluded.has(sender)) || where.some((filter) => {
+    if (!/^(?:sender|from)(?:\.emailAddress)?(?:\.name|\.address)?$/i.test(filter?.path) || !matches(filter.value)) return false;
+    if (filter.op === "contains") return true;
+    return (filter.op === undefined || filter.op === "eq")
+      && !where.some((other) => other?.op === "ne" && other.path === filter.path && other.value === filter.value);
+  });
 }
 
 /** A word's rough stem, so "booking", "booked" and "book" match. */

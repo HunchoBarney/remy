@@ -1582,15 +1582,35 @@ for (const [phase, next, supports] of [
   ["completed reply", { action: "events" }, false],
   ["creation failed", { action: "search", query: "Priya" }, false],
   ["calendar discovery", { action: "find", task: "Read my Google calendar for meetings with Priya" }, false],
+  ["venue discovery", { action: "find", task: "Look up the street address of my calendar meeting with Priya" }, false],
+  ["other contact", { action: "find", task: "Find Sam’s email address for the meeting with Priya" }, false],
+  ["email discovery", { action: "find", task: "Find the email address for Priya" }, true],
   ["excluded sender", { action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: { query: "in:inbox -from:Priya" } }, false],
   ["subject only", { action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: { query: "subject:Priya" } }, false],
   ["sender query", { action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: { query: "in:inbox from:Priya" } }, true],
+  ["old mailbox", { action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: { query: "from:Priya -from:priya.old@example.test" } }, true],
   ["sender scan", { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [{ path: "sender", op: "contains", value: "Priya" }] }, true],
   ["sender equality", { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [{ path: "from", value: "Priya" }] }, true],
   ["negative scan", { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [{ path: "sender", op: "ne", value: "Priya" }] }, false],
+  ["old sender", { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [
+    { path: "sender", op: "contains", value: "Priya" }, { path: "sender", op: "ne", value: "Priya <priya.old@example.test>" },
+  ] }, true],
+  ["different sender", { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [
+    { path: "sender", op: "ne", value: "Priya <priya.old@example.test>" }, { path: "sender", value: "Priya <priya.current@example.test>" },
+  ] }, true],
+  ["contradictory sender", { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [
+    { path: "sender", value: "Priya" }, { path: "sender", op: "ne", value: "Priya" },
+  ] }, false],
   ["subject scan", { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [{ path: "subject", op: "contains", value: "Priya" }] }, false],
   ["matching ID", { action: "read", id: 81 }, true],
   ["unrelated ID", { action: "read", id: 82 }, false],
+  ["Gmail ID", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, true],
+  ["wrapped Gmail ID", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, true],
+  ["unrelated Gmail ID", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g82" } }, false],
+  ["Gmail thread", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", arguments: { thread_id: "th1" } }, true],
+  ["thread as message", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "th1" } }, false],
+  ["matched scan ID", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, true],
+  ["filtered scan ID", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g82" } }, false],
 ] as const) {
   for (const refusal of ["Cancel the message", "Cancel the send", undefined]) {
     test(`a settled Mail step keeps only a supporting lookup: ${phase} / ${refusal ?? "no card"}`, async (t) => {
@@ -1598,6 +1618,7 @@ for (const [phase, next, supports] of [
       const paused = Promise.withResolvers<string | undefined>(), resume = Promise.withResolvers<void>();
       const send = ws.send.bind(ws), fetch = globalThis.fetch, model = hooks.model;
       const completed = next.action === "events";
+      const gmailRead = next.action === "run" && next.tool !== "GMAIL_FETCH_EMAILS";
       t.mock.method(ws, "send", (raw: string) => {
         send(raw);
         const call = JSON.parse(raw);
@@ -1612,15 +1633,25 @@ for (const [phase, next, supports] of [
         else paused.resolve(call.id);
       });
       t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
-        if (input.endsWith("/tools/GMAIL_FETCH_EMAILS")) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
-        if (!input.endsWith("/search") && !(input.endsWith("/execute") && JSON.parse(String(init.body)).tool_slug === "GMAIL_FETCH_EMAILS")) return fetch(input, init);
+        if (input.includes("/tools/GMAIL_FETCH")) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
+        const tool = input.endsWith("/execute") ? JSON.parse(String(init.body)).tool_slug : undefined;
+        if (gmailRead && tool === "GMAIL_FETCH_EMAILS") {
+          const messages = [{ id: "g81", threadId: "th1", sender: "Priya" }];
+          if (phase.endsWith("scan ID")) messages.push({ id: "g82", threadId: "th2", sender: "Sam" });
+          if (phase === "wrapped Gmail ID") return Response.json({ result_type: "completed", data: { successful: true, data: { messages } } });
+          return Response.json({ result_type: "completed", data: { messages } });
+        }
+        if (!input.endsWith("/search") && !(tool === "GMAIL_FETCH_EMAILS" || (gmailRead && tool === next.tool))) return fetch(input, init);
         paused.resolve(undefined);
         await resume.promise;
         return Response.json(input.endsWith("/search") ? { results: [] } : { result_type: "completed", data: { items: [] } });
       });
       hooks.model = async (request) => {
         const n = models();
-        if (n > (next.action === "read" ? 3 : 2)) return model(request);
+        if (n > (next.action === "read" || gmailRead ? 3 : 2)) return model(request);
+        if (n === 2 && gmailRead) return appsCall(phase.endsWith("scan ID")
+          ? { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [{ path: "sender", op: "contains", value: "Priya" }] }
+          : { action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: { query: "from:Priya", ids_only: true } }, n);
         const args = n === 1 ? phase === "completed reply" ? { action: "reply", id: 7, send: false, body: "Running late" }
           : { action: "draft", to: "Priya", body: "Running late", send: !completed }
           : n === 2 && next.action === "read" ? { action: "search", query: "Priya" } : next;
