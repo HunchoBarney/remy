@@ -5094,7 +5094,7 @@ export class Home extends DurableObject<Env> {
                 return;
               }
               settle({ ok: false, error: outcome === "approval_key_required" ? outcome : "remote step was not approved" });
-              if (outcome === "no" && hold && hold.step.said === "send") going?.turn.abort.abort();
+              if (outcome === "no" && hold && hold.step.said === "send" && !tapEffect(tool, args)) going?.turn.abort.abort();
             };
             const prompt = remoteText(message.prompt, 301);
             if (!remote()) {

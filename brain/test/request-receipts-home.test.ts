@@ -1325,7 +1325,7 @@ for (const source of ["tap", "voice"]) test(`KAR-537: a newer recipient choice c
   }
 });
 
-async function pcQuestion(t: TestContext) {
+async function pcQuestion(t: TestContext, shortcut = false) {
   const f = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
   const { ws, frame, access, connect, hooks } = f;
   const keys = new ApprovalKeys(memorySql());
@@ -1351,16 +1351,18 @@ async function pcQuestion(t: TestContext) {
     if (!JSON.stringify(input[at]).includes("On my PC")) return model(request);
     const next = input.slice(at).some((entry) => entry.type === "function_call_output");
     const n = f.models();
+    const action = shortcut ? { type: "keypress", keys: ["ctrl", "enter"] } : { type: "click", x: 1, y: 2 };
     return modelReply([{ type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: next ? "reminders" : "pc__computer",
-      arguments: JSON.stringify(next ? { action: "add", title: "milk", final: true } : { action: { type: "click", x: 1, y: 2 } }), status: "completed" }], n);
+      arguments: JSON.stringify(next ? { action: "add", title: "milk", final: true } : { action }), status: "completed" }], n);
   };
   const launch = async (kind: "send" | "other") => {
     const forward = pc.send.bind(pc);
+    const prompt = shortcut ? "Pressing “Ctrl+Enter” sends this to other people. Send it?" : "Send the email to Ada?";
     t.mock.method(pc, "send", (raw: string) => {
       forward(raw);
       const event = JSON.parse(raw);
       if (event.type === "call") queueMicrotask(() => void frame(pc, "asking", {
-        id: event.id, kind, prompt: kind === "send" ? "Send the email to Ada?" : "Move the file?", app: kind === "send" ? "mail.exe" : "explorer.exe",
+        id: event.id, kind, prompt: kind === "send" ? prompt : "Move the file?", app: kind === "send" ? "mail.exe" : "explorer.exe",
       }));
     });
     await frame(ws, "request", spokenAnswer("pc", undefined,
@@ -1433,8 +1435,8 @@ for (const text of ["Don't send it", "Stop"]) test(`KAR-537: ${text} while a sep
   }
 });
 
-for (const verifying of [false, true]) test(`KAR-537: No before PC release stops the rest of the task (verifying: ${verifying})`, async (t) => {
-  const { ws, pc, frame, launch, access, drain } = await pcQuestion(t);
+for (const shortcut of [false, true]) for (const verifying of [false, true]) test(`KAR-537: No before PC release stops the rest of the task (verifying: ${verifying})${shortcut ? " via Ctrl+Enter" : ""}`, async (t) => {
+  const { ws, pc, frame, launch, access, drain } = await pcQuestion(t, shortcut);
   const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
   const verify = access().directory().verifyRemote;
   access().directory().verifyRemote = async (step: RemoteStep & RemoteFields, signature: unknown) => {
