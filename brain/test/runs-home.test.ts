@@ -1720,6 +1720,11 @@ test("voice Stop preserves 'not to' in the requested reminder", async () => {
   await checkVoiceStop(reminders, "stop the reminder not to forget the groceries", "groceries");
 });
 
+test("voice Stop protects each alternative after except, even with different length names", async () => {
+  const desks = { lamp: "find a desk lamp", standing: "look for a white standing desk", chair: "find a desk chair" };
+  assert.equal(await checkVoiceStop(desks, "stop the desk ones except the lamp or the white standing desk", "chair"), "Stopped the desk chair one.");
+});
+
 for (const via of ["voice", "home"] as const) {
   test(`a stop (${via}) while an agent's batch is under way says that step may still finish`, async () => {
     const { home, ws, sent, say, settle, stored, runs, done } = scriptedMac((_body, n) => n === 1

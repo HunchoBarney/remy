@@ -156,7 +156,8 @@ export function control(text: string, running: Addressable[], answering = false)
     if (EVERY_WORD.test(rest) && EVERY.test(rest)) return { kind: "stop", runs: runs.map((run) => run.id) };
     if (THIS.test(rest)) return answering ? undefined : { kind: "stop", runs: [runs[0].id] };
     const [targets, ...exclusions] = rest.split(STOP_EXCLUSION);
-    const excluded = new Set(exclusions.flatMap((part) => addressed(part, runs)));
+    const alternatives = exclusions.flatMap((phrase) => phrase.split(/\bor\b/i));
+    const excluded = new Set(alternatives.flatMap((part) => addressed(part, runs)));
     const named = addressed(targets, runs).filter((id) => !excluded.has(id));
     return named.length ? { kind: "stop", runs: named } : undefined;
   }
