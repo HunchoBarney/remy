@@ -5290,7 +5290,7 @@ export class Home extends DurableObject<Env> {
               const sending = step.said === "send";
               const previous = going.approval?.completed ? going.approval : undefined;
               const identity = previous && sending ? nextSendAction(previous, going.request, tool, prompt)
-                : stopAction({ request: going.request, tool, sending, group: intendedGroup(steeringTask(going)) });
+                : stopAction({ request: going.request, tool, sending, group: sending && going.request ? intendedGroup(steeringTask(going)) : undefined });
               if (previous?.confirmed === "Sent." && sending) going.afterSend = "The earlier send went through. I stopped before the next one.";
               if (previous && sending) going.approval = { ...identity, id: step.confirm, node: step.requester,
                 requester: origin, action: { tool, arguments: args }, checks: new Set() };
