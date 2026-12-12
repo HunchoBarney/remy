@@ -295,7 +295,7 @@ interface Run extends Addressable { slot: number; turn: Turn; status: Status; di
 interface SendApproval extends StopAction {
   id: string; node: string; action: AppAction; receipt?: string;
   requester?: WebSocket; batches?: ReturnType<typeof bulkArguments>;
-  checks: Set<Promise<void>>; dispatched?: boolean; withdrawn?: boolean; completed?: boolean; confirmed?: boolean; refresh?: string; partial?: string;
+  checks: Set<Promise<void>>; dispatched?: boolean; withdrawn?: boolean; confirmed?: boolean; refresh?: string; partial?: string;
 }
 
 const connectorTool = (action: AppAction) => action.tool === REMY_BULK ? String(action.arguments.tool) : action.tool;
@@ -3215,6 +3215,10 @@ export class Home extends DurableObject<Env> {
           return send({ type: "confirm.cleared", id: message.id, outcome: "no" });
         }
         const action = this.pendingAction;
+        if (pending.send && !pending.send.sending && action?.tool !== REMY_MAC) {
+          while (pending.send.checks.size) await Promise.all(pending.send.checks);
+          if (this.pendingConfirm !== pending || this.pendingAction !== action || !this.waiting(ws)) return expired();
+        }
         if (cloud) {
           const { step } = cloud;
           if (pending.busy) return;
@@ -3861,8 +3865,7 @@ export class Home extends DurableObject<Env> {
     const action = this.pendingAction;
     const mac = action?.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
     const request = card.continued ? undefined : card.mac?.request;
-    const sendPress = mac && screenWrite(mac.tool, mac.args)
-      && (card.continued || (request && sendRoles({ request, label: "", id: card.id, started: card.at }).includes("send")));
+    const sendPress = mac && screenWrite(mac.tool, mac.args);
     return card.stopAction ??= stopAction({
       tool: mac?.tool ?? (action && connectorTool(action)), sending: this.messageSend(action) || !!sendPress,
       request, label: card.continued ? undefined : this.pendingRun?.label,
@@ -3871,10 +3874,10 @@ export class Home extends DurableObject<Env> {
     });
   }
 
-  private pendingSend(ws: WebSocket): SendApproval | undefined {
+  private pendingSend(ws: WebSocket, selected = false): SendApproval | undefined {
     const card = this.pendingConfirm, action = this.pendingAction, node = this.pendingNode;
     if (!node || !card || !action || (card.cloud && card.cloud.requester !== ws)) return;
-    if (action.tool !== REMY_MAC && !this.messageSend(action)) return;
+    if (!selected && !card.send?.checks.size && action.tool !== REMY_MAC && !this.messageSend(action)) return;
     if (card.send && (card.send.action !== action || card.send.node !== node || card.send.id !== card.id)) return;
     const receipt = this.pendingRun && isReceiptRun(this.pendingRun.id) ? this.pendingRun.id : undefined;
     return card.send ??= { id: card.id, node, action, receipt, ...this.stopIdentity(card), checks: new Set(),
@@ -3924,7 +3927,7 @@ export class Home extends DurableObject<Env> {
     const local = captured ?? waiting ?? other;
     const pinned = ingress.voiceConfirmation != null;
     const remoteFocus = choices.length === 1 ? choices[0].action : undefined;
-    const localFocus = local?.sending || !active.length ? local : active.length === 1 ? active[0] : undefined;
+    const localFocus = local?.sending || !active.length ? local : !local && active.length === 1 ? active[0] : undefined;
     const focus = pinned ? bound ? remoteFocus : local
       : !choices.length ? localFocus : remoteFocus?.sending || !actions.some((action) => action.sending) ? remoteFocus : undefined;
     const options: StopAction[] = [...actions];
@@ -3935,7 +3938,11 @@ export class Home extends DurableObject<Env> {
     const jobs = others.filter((run) => selected.stopped.has(run.id));
     const targets = actions.filter((action) => selected.declines.has(action));
     const remotes = choices.filter(({ action }) => selected.declines.has(action)).map(({ hold }) => hold);
-    if (!targets.length && !remotes.length && other && selected.declines.has(other)) return;
+    if (other && selected.declines.has(other)) {
+      if (!targets.length && !remotes.length) return;
+      const pending = this.pendingSend(ws, true);
+      if (pending) targets.push(pending);
+    }
     for (const hold of remotes) jobs.push(this.runs.get(hold.run)!);
     return { send, remotes, jobs, targets, release: targets.length || remotes.length ? pauseDispatch([...remotes, ...targets]) : undefined };
   }
@@ -4886,10 +4893,10 @@ export class Home extends DurableObject<Env> {
     if (attached(ws).keyed !== true || message.action !== hold.step.action) return hold.finish("refused");
     hold.busy = true;
     const [requester, target] = await Promise.all([this.admitted(ws, true), this.admitted(hold.target, true)]);
-    if (!requester || !target || !this.remoteLive(hold)) return hold.finish("refused");
-    const verdict = await this.directory().verifyRemote(hold.step, message.signature).catch(() => "refused" as const);
-    if (verdict !== "ok") return hold.finish(verdict);
+    const verdict = requester && target && this.remoteLive(hold)
+      ? await this.directory().verifyRemote(hold.step, message.signature).catch(() => "refused" as const) : "refused";
     while (hold.checks.size) await Promise.all(hold.checks);
+    if (verdict !== "ok") return hold.finish(verdict);
     if (!this.remoteLive(hold)) return hold.finish("expired");
     const now = Date.now();
     if (!this.remoteUsage.record(hold.step.requester, pays(hold.step), now)) return hold.finish("approval_key_required");
@@ -5761,6 +5768,7 @@ export class Home extends DurableObject<Env> {
     }
     const messaging = messagingNote(text);
     const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), approvalFor, approval, sendHints: carried?.sendHints, ...(approvedCleanup ? { archive: true } : {}) };
+    if (asked && !approval && !this.messageSend(asked)) run.nonSendApproval = true;
     if (approvalFor) run.sendHints = [];
     else if (messaging || carried?.sendHints) run.sendHints = sendRoles(run, messagingNote);
     this.runs.set(id, run);

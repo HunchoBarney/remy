@@ -106,7 +106,7 @@ function capitalised(label: string): string {
 }
 
 /** A run as voice addresses it. */
-export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[]; pendingAction?: unknown }; sendHints?: string[]; chat?: string; approval?: StopAction; approvalFor?: string; asking?: boolean }
+export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[]; pendingAction?: unknown }; sendHints?: string[]; chat?: string; approval?: StopAction; approvalFor?: string; nonSendApproval?: boolean; asking?: boolean }
 
 /** What a request says about the runs already going. `runs` are ids, newest first. */
 export type Control =
@@ -152,7 +152,7 @@ const termsOf = (raw: string[]) => raw.filter(meaningful).map(nameStem);
 const stopTerms = (part: string) => termsOf(words(part));
 
 interface StopName { words: ReadonlySet<string>; subjects: ReadonlySet<string>; recipients: string[][]; addressed?: string[] }
-export interface StopAction extends StopName { label: string[]; sending: boolean }
+export interface StopAction extends StopName { label: string[]; sending: boolean; completed?: boolean }
 interface Reference { literal?: ReturnType<typeof stopName>; terms: string[]; recipient: string[] }
 
 function stopName(part: string) {
@@ -460,7 +460,11 @@ export function stopTargets(text: string, running: Addressable[], actions: StopA
   { bound = true, choosing = false }: { bound?: boolean; choosing?: boolean } = {}) {
   const command = text.trim().replace(REQUEST_PREFIX, "").replace(/[.!?]+$/, "");
   const stop = STOP.exec(command);
-  const competing = running.some((run) => run.approvalFor !== undefined || run.turn?.pendingAction !== undefined);
+  const competing = running.some((run) => !run.nonSendApproval && (run.approvalFor !== undefined || run.turn?.pendingAction !== undefined));
+  if (!competing && !choosing && focus?.sending && !focus.completed && actions.some((action) => action.completed)
+      && actions.every((action) => action === focus || action.completed) && declines(text, running, true)) {
+    return { stopped: new Set<string>(), declines: new Set([focus]) };
+  }
   if (!competing && !stop && declines(text, running, true) && !declines(text, running, false)) {
     const sends = actions.filter((action) => action.sending);
     if (sends.length) return { stopped: new Set<string>(), declines: new Set(bound && focus?.sending ? [focus] : sends) };

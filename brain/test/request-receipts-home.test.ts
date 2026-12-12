@@ -1206,6 +1206,65 @@ for (const [firstVia, secondVia] of [["voice", "voice"], ["tap", "voice"], ["voi
   });
 }
 
+for (const [where, text, source] of [
+  ["before approval", "Don't send it", "tap"], ["before approval", "Stop", "voice"],
+  ["during preparation", "Don't send it", "voice"], ["during preparation", "Stop", "tap"],
+] as const) test(`KAR-537: ${text} reaches Gmail alongside a Notion edit ${where}`, async (t) => {
+  const { ws, frame, hooks, models, holdDispatch, holdAdmission, sent, say, untilReply, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const edits: string[] = [];
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    if (input.endsWith("/tools/NOTION_UPDATE_PAGE")) return Response.json({ toolkit: { name: "Notion", slug: "notion" } });
+    if (input.endsWith("/execute") && JSON.parse(String(init.body)).tool_slug === "NOTION_UPDATE_PAGE") {
+      edits.push("Review");
+      return Response.json({ result_type: "completed", data: { successful: true } });
+    }
+    return fetch(input, init);
+  });
+  const model = hooks.model;
+  hooks.model = async () => appsCall({ action: "run", tool: "NOTION_UPDATE_PAGE", arguments: { page_id: "page-1", title: "Review" } }, models());
+  await say("edit", "Rename my Notion page to Review");
+  hooks.model = model;
+  const started = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const editing = where === "during preparation" ? holdDispatch() : { preparing: started.promise, release: resume.resolve };
+  if (where === "before approval") hooks.model = async (request) => {
+    hooks.model = model;
+    started.resolve();
+    await resume.promise;
+    return model(request);
+  };
+  await frame(ws, "request", spokenAnswer("edit-yes", ws.last("confirm")!.id));
+  await editing.preparing;
+  hooks.get = async () => {};
+  const question = untilReply("mail");
+  await frame(ws, "request", spokenAnswer("mail", undefined, "Email Ada"));
+  await question;
+  const id = ws.last("confirm")!.id;
+  const gmail = holdDispatch(), admission = holdAdmission();
+  try {
+    const replied = untilReply("withdraw");
+    const stop = frame(ws, "request", spokenAnswer("withdraw", text === "Stop" ? id : undefined, text));
+    await admission.checking;
+    if (source === "tap") await frame(ws, "confirm.answer", { id, source, yes: true });
+    else await frame(ws, "request", spokenAnswer("mail-yes", id));
+    await gmail.preparing;
+    hooks.get = async () => {};
+    admission.release();
+    await Promise.all([stop, replied]);
+    gmail.release();
+    editing.release();
+    await drain();
+    assert.deepEqual(sent, []);
+    assert.deepEqual(edits, ["Review"]);
+  } finally {
+    admission.release();
+    gmail.release();
+    editing.release();
+    await frame(ws, "stop");
+    await drain();
+  }
+});
+
 async function calendarSuccessor(t: TestContext, { ws, access, frame }: Awaited<ReturnType<typeof mailFixture>>) {
   t.mock.method(access(), "calendarNow", async () => ({}));
   const event = { title: "Lunch", calendar: "remy", start: Date.now() + 3600000, end: Date.now() + 7200000 };
@@ -1254,6 +1313,34 @@ for (const pipeline of [false, true]) for (const [text, title] of [
     assert.deepEqual(sent, []);
     assert.equal(access().pendingConfirm?.id, next);
     assert.equal(ws.sent.some((entry) => entry.type === "confirm.cleared" && entry.id === next), false);
+  } finally {
+    hold.release();
+    await drain();
+  }
+});
+
+for (const text of ["Stop everything", "Stop", "No"]) test(`KAR-537: ${text} retires a current deletion alongside the earlier Gmail tap`, async (t) => {
+  const f = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const { ws, ask, frame, access, hooks, holdDispatch, sent, untilReply, drain, sql } = f;
+  const id = await ask();
+  const hold = holdDispatch();
+  const yes = frame(ws, "confirm.answer", { id, source: "tap", yes: true });
+  try {
+    await hold.preparing;
+    hooks.get = async () => {};
+    const next = await calendarSuccessor(t, f);
+    const replied = untilReply("withdraw");
+    await frame(ws, "request", spokenAnswer("withdraw", undefined, text));
+    await replied;
+    assert.equal(access().pendingConfirm, undefined);
+    assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: next, outcome: "no" });
+    hold.release();
+    await yes;
+    await drain();
+    await frame(ws, "confirm.answer", { id: next, source: "tap", yes: true });
+    await drain();
+    assert.equal(sql.exec("SELECT id FROM remy_events").toArray().length, 1);
+    assert.deepEqual(sent, []);
   } finally {
     hold.release();
     await drain();
@@ -1382,19 +1469,22 @@ for (const tool of ["click", "press_key"]) for (const text of ["Stop everything"
   });
 }
 
-for (const [tool, text, via] of [
+for (const [tool, text, via, request] of [
   ["click", "Don't send it", "tap"], ["press_key", "Stop everything", "voice"],
-]) test(`KAR-537: ${text} gates a continued Send ${tool} without reusing the earlier recipient`, async (t) => {
+  ["click", "Don't send it", "voice", "Click the blue button"], ["press_key", "Stop everything", "tap", "Press Return"],
+] as const) test(request ? `KAR-537: ${text} gates the first Send press for ${request}`
+  : `KAR-537: ${text} gates a continued Send ${tool} without reusing the earlier recipient`, async (t) => {
   const { ws, frame, access, sent, holdAdmission, hooks, drain, say, models } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
   await frame(ws, "hello", { device: { kind: "mac", name: "mac" }, runs: true, capabilities: [VOICE_CONFIRMATION, "consent.tiers.v1"],
     tools: [{ name: tool, input_schema: { type: "object" }, description: tool }] });
   const busy = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
   const model = hooks.model;
-  const consent = "Pressing “Send” sends this to other people. Send it? Say “yes, send it”, or “not yet”.";
+  const consent = request && tool === "press_key" ? "That key in “Message” could submit it, and “Send” is right there. Do you want me to press it? Say “yes”, or “not yet”."
+    : "Pressing “Send” sends this to other people. Send it? Say “yes, send it”, or “not yet”.";
   const args = tool === "click" ? { pid: 1, window_id: 9, element_token: "s00000001:1" } : { key: "Return", pid: 1, window_id: 9 };
-  hooks.model = async (request) => models() === 3 ? modelReply([{
+  hooks.model = async (input) => models() === (request ? 1 : 3) ? modelReply([{
     type: "function_call", id: "send", call_id: "send", name: tool, status: "completed", arguments: JSON.stringify(args),
-  }], 3) : model(request);
+  }], models()) : model(input);
   const send = ws.send.bind(ws);
   t.mock.method(ws, "send", (raw: string) => {
     send(raw);
@@ -1404,15 +1494,17 @@ for (const [tool, text, via] of [
       : { ok: false, consent, consent_token: "one", consent_tier: "spoken" };
     queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
   });
-  await say("ask", "Email Ada and then send the draft to Bea");
-  const original = ws.last("confirm")!.id;
-  await frame(ws, "request", spokenAnswer("first", original));
-  await drain();
-  assert.deepEqual(sent, ["Ada@example.test"]);
+  await say("ask", request ?? "Email Ada and then send the draft to Bea");
+  if (!request) {
+    const original = ws.last("confirm")!.id;
+    await frame(ws, "request", spokenAnswer("first", original));
+    await drain();
+    assert.deepEqual(sent, ["Ada@example.test"]);
+    assert.notEqual(ws.last("confirm")!.id, original);
+  }
   const card = ws.last("confirm")!;
-  assert.notEqual(card.id, original);
   assert.equal(card.prompt, consent);
-  assert.equal(access().pendingConfirm.continued, true);
+  assert.equal(access().pendingConfirm.continued, !request);
   hooks.get = async (key) => {
     if (key === "learning" && access().pendingConfirm?.busy) {
       busy.resolve();
@@ -1435,7 +1527,7 @@ for (const [tool, text, via] of [
     await stop;
     await drain();
     assert.deepEqual(approved(), []);
-    assert.deepEqual(sent, ["Ada@example.test"]);
+    assert.deepEqual(sent, request ? [] : ["Ada@example.test"]);
   } finally {
     admission.release();
     resume.resolve();
@@ -1627,6 +1719,42 @@ for (const shortcut of [false, true]) for (const verifying of [false, true]) tes
     await drain();
   }
 });
+
+for (const failure of ["refused", "throws"]) for (const via of ["tap", "voice"]) {
+  test(`KAR-537: PC verification ${failure} during ${via} withdrawal cannot start a reminder`, async (t) => {
+    const { ws, pc, access, frame, launch, holdAdmission, drain } = await pcQuestion(t);
+    const checking = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    access().directory().verifyRemote = async () => {
+      checking.resolve();
+      await resume.promise;
+      if (failure === "throws") throw new Error("fixture unavailable");
+      return "refused";
+    };
+    const card = await launch("send");
+    await frame(ws, "confirm.answer", { source: "tap", id: card.id, action: card.action, yes: true });
+    await checking.promise;
+    const admission = holdAdmission();
+    try {
+      const no = via === "tap" ? frame(ws, "confirm.answer", { source: "tap", id: card.id, yes: false })
+        : frame(ws, "request", spokenAnswer("stop", card.id, "Stop"));
+      await admission.checking;
+      resume.resolve();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(ws.sent.some((entry) => entry.type === "call"), false);
+      admission.release();
+      await no;
+      await drain();
+      assert.equal(ws.sent.some((entry) => entry.type === "call"), false);
+      assert.equal(pc.sent.some((entry) => entry.type === "approval" && entry.yes), false);
+      assert.equal(access().remoteHolds.has(card.id), false);
+    } finally {
+      admission.release();
+      resume.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
 
 for (const via of ["voice", "tap", "none"]) test(`KAR-537: the released PC send keeps its ID until the result (withdrawal: ${via})`, async (t) => {
   const { ws, frame, pc, launch, untilReply, drain } = await pcQuestion(t);
