@@ -5357,7 +5357,7 @@ export class Home extends DurableObject<Env> {
     }
     let carried: { label: string; slot: number; sendHints?: string[] } | undefined;
     const running = concurrent ? this.steeringRuns() : [];
-    const approvingRun = running.some((run) => run.asking || run.turn.pendingAction !== undefined
+    const approvingRun = owned.some((run) => run.asking || run.turn.pendingAction !== undefined
       || (run.approvalFor !== undefined && !run.turn.releasedMac && !run.turn.consequential));
     if (!clarification && concurrent && fresh === undefined) {
       const answering = mine && this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;

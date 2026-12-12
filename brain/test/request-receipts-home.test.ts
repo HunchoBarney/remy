@@ -682,8 +682,22 @@ async function mailAtCapacity(t: TestContext) {
   };
   const clear = () => {
     for (let i = 1; i < 8; i++) jobs.delete(`job-${i}`);
+    jobs.delete("table");
+    jobs.delete("desk");
   };
-  return { ...f, jobs, say, fill, clear };
+  const checkTasks = async (control: string) => {
+    for (const [id, request] of [["table", "Book a table"], ["desk", "Look for a standing desk"]]) {
+      t.mock.timers.tick(1000);
+      jobs.set(id, { id, request, label: id, slot: jobs.size, started: Date.now(), turn: { abort: new AbortController() }, on: new Set() });
+    }
+    const desk = jobs.get("desk");
+    await say("control", control);
+    assert.equal(desk.turn.abort.signal.aborted, false);
+    assert.equal(jobs.get("desk"), desk);
+    assert.equal(jobs.get("table").turn.abort.signal.aborted, control.startsWith("Stop"));
+    assert.deepEqual(ws.sent.filter((entry) => entry.type === "run.stopped").map((entry) => entry.id), control.startsWith("Stop") ? ["table"] : []);
+  };
+  return { ...f, jobs, say, fill, clear, checkTasks };
 }
 
 for (const [background, refusal, planning, prior] of [
@@ -813,7 +827,7 @@ for (const [previous, control] of [
   ["move", "Stop the table not the desk"],
   ["move", "No, don’t stop the desk"],
 ] as const) test(`a calendar read after ${previous} is not a live approval: ${control}`, async (t) => {
-  const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
+  const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear, checkTasks } = await mailAtCapacity(t);
   const reading = Promise.withResolvers<string>();
   const send = ws.send.bind(ws);
   t.mock.method(ws, "send", (raw: string) => {
@@ -847,16 +861,7 @@ for (const [previous, control] of [
     assert.equal(read.turn.pendingAction, undefined);
     assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: original, outcome: declined ? "no" : "yes" });
     if (control.includes("desk")) {
-      for (const [id, request] of [["table", "Book a table"], ["desk", "Look for a standing desk"]]) {
-        t.mock.timers.tick(1000);
-        jobs.set(id, { id, request, label: id, slot: jobs.size, started: Date.now(), turn: { abort: new AbortController() }, on: new Set() });
-      }
-      const desk = jobs.get("desk");
-      await say("control", control);
-      assert.equal(desk.turn.abort.signal.aborted, false);
-      assert.equal(jobs.get("desk"), desk);
-      assert.equal(jobs.get("table").turn.abort.signal.aborted, control.startsWith("Stop"));
-      assert.deepEqual(ws.sent.filter((entry) => entry.type === "run.stopped").map((entry) => entry.id), control.startsWith("Stop") ? ["table"] : []);
+      await checkTasks(control);
     } else {
       await say("ask", "Email Bea");
       const card = ws.last("confirm")!.id;
@@ -879,12 +884,58 @@ for (const [previous, control] of [
     }
   } finally {
     clear();
-    jobs.delete("table");
-    jobs.delete("desk");
     await frame(ws, "stop");
     await drain();
   }
 });
+
+for (const control of ["No", "Don't send it", "Stop", "Stop the table, not the desk", "Stop the table not the desk", "No, don’t stop the desk"]) {
+  test(`a PC-only question does not steer the Mac answer: ${control}`, async (t) => {
+    const { ws, frame, connect, access, hooks, models, drain, sent, jobs, say, fill, clear, checkTasks } = await mailAtCapacity(t);
+    const pc = await connect("pc-1", { kind: "windows", runs: true,
+      tools: [{ name: "computer", description: "click", input_schema: { type: "object", properties: { action: { type: "object" } } } }] });
+    const ordinary = control.includes("desk");
+    if (!ordinary) await say("ask", "Email Ada");
+    const card = ws.last("confirm")?.id;
+    const call = Promise.withResolvers<string>(), send = pc.send.bind(pc);
+    t.mock.method(pc, "send", (raw: string) => {
+      send(raw);
+      const message = JSON.parse(raw);
+      if (message.type === "call") call.resolve(message.id);
+    });
+    const model = hooks.model;
+    hooks.model = async () => modelReply([{ type: "function_call", id: "pc-click", call_id: "pc-click", name: "computer",
+      status: "completed", arguments: JSON.stringify({ action: { type: "click", x: 1, y: 2 } }) }], models());
+    try {
+      await frame(pc, "request", { id: "pc", text: "Click the button in Notepad", via: "typed" });
+      const id = await call.promise;
+      hooks.model = model;
+      assert.equal(pc.last("call")?.from, undefined);
+      await frame(pc, "asking", { id, kind: "other", app: "Notepad.exe" });
+      const peer = jobs.get("pc");
+      assert.equal(peer.asking, true);
+      assert.equal(access().remoteHolds.size, 0);
+      if (ordinary) await checkTasks(control);
+      else {
+        assert.ok(card);
+        fill();
+        await say("decline", control, card);
+        assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: card, outcome: "no" });
+        jobs.delete("job-7");
+        await say("late", "Yes", card);
+        assert.match(ws.last("reply")?.text, /confirmation changed/i);
+      }
+      assert.deepEqual(sent, []);
+      assert.equal(peer.turn.abort.signal.aborted, false);
+      assert.equal(pc.sent.some((entry) => entry.type === "approval" || entry.type === "cancel"), false);
+    } finally {
+      clear();
+      await frame(pc, "stop");
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
 
 test("a delayed voice decline cannot retire a different send than the one at ingress", async (t) => {
   const { ws, ask, frame, holdAdmission, sent, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
