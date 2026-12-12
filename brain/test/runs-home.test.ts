@@ -1681,11 +1681,11 @@ test("voice stops the run it names and answers once for it", async () => {
   }
 });
 
-async function checkVoiceStop(tasks: Record<string, string>, text: string, stopped?: string) {
+async function checkVoiceStop(tasks: Record<string, string>, text: string, stopped?: string, apps?: string[]) {
   const { ctx, ws, say, settle, runs, sent, done } = setup({ runs: true });
   ctx.getWebSockets = () => [ws];
   try {
-    for (const [id, request] of Object.entries(tasks)) await say(id, request, "voice", { final: true });
+    for (const [id, request] of Object.entries(tasks)) await say(id, request, "voice", { final: true, apps });
     await settle();
     const signals = Object.keys(tasks).map((id) => ({ id, signal: runs().get(id)!.turn.abort.signal }));
     const expected = stopped ? [stopped] : [];
@@ -1714,6 +1714,16 @@ for (const text of ["stop the table, not the desk", "stop the table not the desk
 test("a spoken no followed by don't stop keeps both runs instead of replacing the newest", async () => {
   assert.equal(await checkVoiceStop(deskAndTable, "no, don’t stop the table"), "I didn't stop anything.");
 });
+
+for (const settings of ["In Messages, open Settings", "Open Settings in Messages"]) {
+  test(`voice Stop separates an app from a message: ${settings}`, async () => {
+    const apps = ["Slack", "Messages"];
+    const text = "Cancel the message, not the search";
+    const tasks = { settings, search: "Search my email for the tracking number" };
+    await checkVoiceStop({ ...tasks, draft: "Draft a message to Bea" }, text, "draft", apps);
+    assert.match(await checkVoiceStop(tasks, text, undefined, apps), /task name/);
+  });
+}
 
 for (const text of ["Cancel the messages, not the email", "Cancel the messages not the email"]) {
   test(`voice Stop keeps the action in a spreadsheet update: ${text}`, async () => {
@@ -1869,6 +1879,32 @@ test("voice Stop does not assume a different description means the only draft is
 });
 
 for (const voiceConfirmations of [false, true]) {
+  for (const task of ["In Slack, draft a message to Bea", "Draft a message to Bea in Slack"]) {
+    test(`a message in another app keeps the Gmail card at capacity: ${task} (bound: ${voiceConfirmations})`, async () => {
+      const { ctx, ws, home, say, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", voiceConfirmations });
+      ctx.getWebSockets = () => [ws];
+      try {
+        const fields = { final: true, apps: ["Slack", "Messages"] };
+        await say("search", "Search my messages for the tracking number", "voice", fields);
+        await say("draft", task, "voice", fields);
+        assert.equal(runs().get("draft")?.label, "Message Bea");
+        for (let i = 2; i < 8; i++) await say(`job-${i}`, `research topic ${i}`);
+        assert.equal(runs().size, 8);
+        const pendingConfirm = { id: "ada", at: Date.now(), sent: { kind: "send" } };
+        Object.assign(home, { pending: "Email Ada?", pendingNode: "n1", pendingConfirm,
+          pendingAction: { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "Ada@example.test" } } });
+        await say("stop", voiceConfirmations ? "Cancel the message" : "Cancel the message not the search", "voice",
+          { ...fields, ...(voiceConfirmations ? { voice_confirmation: pendingConfirm.id } : {}) });
+        assert.equal((home as unknown as { pendingConfirm: unknown }).pendingConfirm, pendingConfirm);
+        assert.equal(sent.some((entry) => entry.type === "confirm.cleared" || entry.type === "call"), false);
+        assert.equal(runs().get("search")?.turn.abort.signal.aborted, false);
+        assert.doesNotMatch(replies(sent).find((reply) => reply.id === "stop")?.text, /won't do that/);
+      } finally {
+        await done();
+      }
+    });
+  }
+
   for (const corrected of [true, false]) test(`a competing ${corrected ? "corrected" : "app-qualified"} message protects an unrelated send at capacity (bound: ${voiceConfirmations})`, async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
     const { ctx, ws, home, say, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations });

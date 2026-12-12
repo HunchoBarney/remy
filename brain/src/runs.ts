@@ -106,7 +106,7 @@ function capitalised(label: string): string {
 }
 
 /** A run as voice addresses it. */
-export interface Addressable { id: string; request: string; label: string; started: number }
+export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[] } }
 
 /** What a request says about the runs already going. `runs` are ids, newest first. */
 export type Control =
@@ -159,8 +159,23 @@ function stopName(part: string) {
   });
 }
 
+function taskWords(run: Addressable) {
+  const raw = words(withoutDevice(run.request).replace(REQUEST_PREFIX, ""));
+  const first = raw.findIndex((word) => !FILLER.has(word));
+  if (first < 0) return [];
+  const placed = raw.slice(0, first).some((word) => BREAK.has(word) || word === "using" || word === "via");
+  let start = first;
+  for (const app of run.turn?.openApps ?? []) {
+    const name = words(app);
+    const end = first + name.length;
+    if (end > start && (placed || VERBS.has(raw[end])) && name.every((word, i) => raw[first + i] === word)) start = end;
+  }
+  if (placed && start === first && CHANNEL.has(raw[first])) start++;
+  return raw.slice(start);
+}
+
 function taskName(run: Addressable) {
-  const raw = words(withoutDevice(run.request));
+  const raw = taskWords(run);
   const request = raw.filter((word) => !FILLER.has(word));
   const first = nameStem(request[0] ?? "");
   const subject = request.slice(0, COMPOSING.has(first) || (MESSAGING.has(first) && !CHANNEL.has(first)) ? 2 : 1).map(nameStem);
@@ -168,15 +183,14 @@ function taskName(run: Addressable) {
   const address = channel >= 0 ? channel : subject.findIndex((word) => MESSAGING.has(word));
   const start = raw.indexOf(request[address]) + 1;
   const recipient = address >= 0 ? raw.slice(start + (raw[start] === "to" || raw[start] === "from" ? 1 : 0)) : undefined;
-  return { run, subject, recipient, words: new Set(words(`${run.request} ${run.label}`).map(nameStem)) };
+  return { run, raw, subject, recipient, words: new Set([...raw, ...words(run.label)].map(nameStem)) };
 }
 
 function couldNameTask(run: Addressable, role: string) {
-  const { subject } = taskName(run);
+  const { raw, subject, words: named } = taskName(run);
   if (subject.includes(role)) return true;
-  if (REDIRECT.test(run.request) && words(run.label).some((word) => nameStem(word) === role)) return true;
+  if (!VERBS.has(subject[0]) && named.has(role)) return true;
   if (!COMPOSING.has(subject[0])) return false;
-  const raw = words(withoutDevice(run.request));
   const first = raw.findIndex((word) => !FILLER.has(word));
   for (let i = first + 1; i < raw.length && !BREAK.has(raw[i]); i++) {
     if (nameStem(raw[i]) === role) return true;
@@ -253,7 +267,7 @@ export function declines(text: string, running: Addressable[], sending: boolean)
   if (qualified) {
     const roles = exclusions.flatMap(words).filter((word) => !ADDRESS_FILLER.has(word));
     if (roles.length !== 1 || !VERBS.has(roles[0]) || CHANNEL.has(roles[0]) || MESSAGING.has(roles[0]) || COMPOSING.has(roles[0])) return false;
-    if (running.filter((run) => words(withoutDevice(run.request)).filter((word) => !FILLER.has(word)).slice(0, 2).includes(roles[0])).length !== 1) return false;
+    if (running.filter((run) => taskWords(run).filter((word) => !FILLER.has(word)).slice(0, 2).includes(roles[0])).length !== 1) return false;
   }
   return control(text, running, true) === undefined;
 }

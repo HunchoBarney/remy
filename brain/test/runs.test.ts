@@ -256,6 +256,20 @@ test("a message Stop isn't a definite card refusal if another task could own it"
   }
 });
 
+test("app placement cannot turn a task into a message or hide its actual role", () => {
+  const openApps = ["Messages", "Slack", "Team Chat"];
+  const task = (id: string, request: string) => ({ id, request, started: 1, label: runLabel(request, openApps), turn: { openApps } });
+  const settings = task("settings", "In Messages open Settings");
+  const search = task("search", "Search my messages for the tracking number");
+  for (const app of openApps) for (const request of [`In ${app}, draft a message to Bea`, `Draft a message to Bea in ${app}`]) {
+    const draft = task("draft", request);
+    const text = "Cancel the message, not the search";
+    assert.deepEqual(control(text, [settings, search, draft]), { kind: "stop", runs: ["draft"] });
+    assert.equal(declines(text, [search, draft], true), false);
+    assert.equal(declines(text, [search, settings], true), true);
+  }
+});
+
 test("a correction replaces the newest run", () => {
   assert.deepEqual(control("no, not that one, the walnut one", runs), { kind: "redirect", run: "inbox" });
   assert.deepEqual(control("actually make it 9 instead", runs), { kind: "redirect", run: "inbox" });
