@@ -51,6 +51,8 @@ export type PresenceCardsProps = {
   fill?: boolean;
   /** The collaborators' loops. Off, the cursors arrive and rest at home. */
   autoplay?: boolean;
+  /** The Content card's two lines. */
+  copy?: Record<"title" | "subtitle", string>;
 };
 
 type Pt = [number, number];
@@ -304,6 +306,7 @@ export default function PresenceCards({
   theme = "light",
   fill = false,
   autoplay = true,
+  copy = { title: "Content", subtitle: "Welcome" },
 }: PresenceCardsProps) {
   const uid = useId().replace(/:/g, "");
   const rootRef = useRef<HTMLDivElement>(null);
@@ -349,10 +352,7 @@ export default function PresenceCards({
   /* ── the Content card's state ───────────────────────────────────────── */
   const radiusRef = useRef(RADIUS_REST);
   const [palette, setPalette] = useState(0);
-  const [text, setText] = useState<Record<Field, string>>({
-    title: "Content",
-    subtitle: "Welcome",
-  });
+  const [text, setText] = useState<Record<Field, string>>(copy);
   /* bumped on every commit, so an edited line is remounted rather than reconciled against what the visitor typed */
   const [version, setVersion] = useState(0);
   const [editing, setEditing] = useState<Field | null>(null);
@@ -892,59 +892,11 @@ export default function PresenceCards({
       animate(parts(who).el!, { x, y }, INSTANT);
     }
 
-    const cards = (["activity", "content"] as const)
-      .map((id) => cardEls.current[id])
-      .filter(Boolean) as HTMLElement[];
-    const bodies = WHO.map((who) => parts(who).body).filter(
-      Boolean,
-    ) as HTMLElement[];
-    const cellNodes = cellEls.current.filter(Boolean) as HTMLElement[];
-
+    /* The scene is drawn from the first paint; once it is on screen the
+       collaborators start working. Under Reduce Motion it stays still. */
     const enter = async () => {
-      if (reduceRef.current) {
-        /* gentler: one short fade, no travel, no loop */
-        animate(
-          [...cards, ...bodies, ...cellNodes],
-          { opacity: [0, 1] },
-          { duration: 0.25, ease: "easeOut" },
-        );
-        return;
-      }
+      if (reduceRef.current || !autoplay) return;
       await gate();
-      animate(
-        cards,
-        { opacity: [0, 1], scale: [0.95, 1], y: [14, 0] },
-        {
-          type: "spring",
-          duration: 0.8,
-          bounce: 0.18,
-          delay: (i: number) => 0.05 + i * 0.09,
-        },
-      );
-      /* the heatmap washes in column by column — opacity only, the cells own a CSS transform for hover */
-      animate(
-        cellNodes,
-        { opacity: [0, 1] },
-        {
-          duration: 0.45,
-          ease: EASE_OUT,
-          delay: (i: number) => 0.3 + CELLS[i].c * 0.035 + CELLS[i].r * 0.012,
-        },
-      );
-      /* people arrive one after another */
-      await run(
-        animate(
-          bodies,
-          { opacity: [0, 1], scale: [0.9, 1] },
-          {
-            type: "spring",
-            duration: 0.5,
-            bounce: 0.3,
-            delay: (i: number) => 0.75 + i * 0.07,
-          },
-        ),
-      );
-      if (!autoplay) return;
       guard(painter("necati", 0, 3, 0.4));
       guard(painter("artur", 4, 8, 1.3));
       guard(kev());

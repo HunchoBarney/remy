@@ -1,40 +1,37 @@
 ---
 title: Privacy Policy
-description: What Remy reads, where it goes, who processes it, how long it's kept and how to delete it.
+description: What Remy and the launch waitlist collect, where it goes, who processes it, how long it's kept and how to delete it.
 ---
 
-{/* Draft, needs lawyer review (shown on the page). Confirm before launch: */}
-{/* - A company, once one exists (Remy is operated by its owner in person for now), a postal address and, if needed, an EU/UK representative. */}
-{/* - OpenAI's, Composio's and Supermemory's current retention terms and data processing agreements (Composio zero data retention is a paid add-on). */}
-{/* - CCPA/CPRA and GDPR wording: legal bases, the transfer mechanism, and the sensitive-data notice for mail, screen and voice. */}
-{/* - The 30-day deletion window and the invite-list retention below. */}
-{/* - Update this page when crash reports or the in-app feedback button ship (JARA-103). */}
+{/* Copy from JARA-186 (Remy CEO drive, reports/JARA-186-waitlist-legal.md). Not legal advice; needs lawyer review. */}
+{/* Owner-pending and shown on the page with <Pending>: the postal address for launch emails, the waitlist retention rule. */}
+{/* Before publishing: verify provider settings and contracts (OpenAI, Composio, Supermemory), the remaining retention durations (history, memory, feedback, invite requests, logs), and add an email delivery provider bullet once a sender is chosen. */}
 
-Last updated 27 November 2026.
+**Effective December 15, 2026**
 
-Remy is a voice assistant for your Mac. Remy is operated by <Company /> ("we", "us"). To do what you ask, Remy hears you after you say "Hey Remy", looks at your screen while it works, and reads the mail, calendar and other apps you connect. This policy says exactly what goes where. Questions go to <SupportEmail />.
+Karanvir Kang operates Remy as a sole proprietor. This policy covers heyremy.net, its public launch waitlist and the free invite-only Remy beta for Mac and Windows. Joining the website waitlist does not give Remy access to your microphone, screen or connected apps. Those permissions apply only when you install and use the beta. Privacy questions and requests go to <SupportEmail />.
 
 ## The short version
 
-- Remy listens for "Hey Remy" on your Mac. Nothing you say leaves your Mac until you say it.
+- On Mac and Windows, the wake phrase is recognised on the device. Voice is sent to OpenAI during a conversation, not while waiting for the wake phrase.
 - Remy reads your mail, calendar and other apps only after you connect them, and you can disconnect any of them at any time.
-- Remy asks before it sends, posts, deletes or pays.
+- For supported actions that require approval, Remy shows the request and waits for your reply or confirmation.
 - We don't sell your data, show you ads, or use your data to train AI models.
-- You can delete your chats, memories and connections in Remy, or ask us to delete everything.
+- You can leave the waitlist yourself with the private link you get when you join.
 
 ## What Remy handles, and why
 
 ### Your voice
 
-Remy recognises "Hey Remy" with a speech model that runs on your Mac. Until you say it, audio stays on your Mac and isn't kept. After the wake word, Remy streams your voice to OpenAI so it can understand and answer you, until the conversation goes quiet. Dictation ("type this") runs on your Mac. We don't keep recordings of your voice. The text of what you said and what Remy answered is kept as your chat history.
+When wake listening is enabled, the beta checks for "Hey Remy" on your device. While it waits for the wake phrase, audio used for wake detection stays on the device. During a voice conversation, audio is sent to OpenAI to understand and answer you. The text of your conversation can be saved in your chat history. You can stop using voice by muting Remy where the app offers that control or by turning off its microphone permission in your device settings.
 
-### Your screen
+### Your screen and device
 
-When Remy does something on your Mac, it takes screenshots and reads the text macOS makes available to accessibility tools, so it can see where to click and type. Each screenshot goes to OpenAI for that step. Screenshots aren't saved to your chat history or memory.
+When you ask the Mac beta to work in an app, it can read accessibility information and capture screenshots to decide where to click or type. A screen task can send screenshots or information from the screen to Remy's service and OpenAI to help complete the step. On a Windows PC, screen tasks can also send screenshots to Remy's service for processing. A screenshot may include private information visible on your device, including information about other people. Close private material you don't want processed. You can revoke the relevant screen or accessibility permissions in your Mac settings. Provider processing and retention are described below.
 
 ### Mail, calendar and other connected apps
 
-When you connect an app such as Gmail, Google Calendar, Slack, Linear, GitHub or a to-do app, the sign-in happens on Composio's page, and Composio holds the access it grants. Remy then reads what it needs to help you: recent unread mail from other people, calendar invites and events, mentions, assigned issues, review requests and tasks. These reads make up Remy's Home and its reminders, and are kept for up to an hour before Remy reads again. Draft replies Remy writes are kept for 7 days. Remy sends, posts, changes or deletes something in a connected app only after your yes.
+If you connect an app such as Gmail or Google Calendar, you authorize its access separately. Composio facilitates the connection and holds the access it grants. Remy can read relevant mail, calendar events and other connected-app information to answer requests and show you reminders or updates, including refreshing information in the background. Remy may cache summaries or previews so the app can show them without re-reading the source every time. It can also act in connected apps when you ask; review and confirm actions that require approval. You can disconnect an app in Remy or revoke its access through that provider.
 
 ### What Remy remembers
 
@@ -50,51 +47,64 @@ Questions that need the web are answered with OpenAI's web search. If you ask Re
 
 ### Your install and usage
 
-Each copy of Remy has an install token that links it to your Remy account. We keep usage counts and costs per install so we can apply the beta's daily limits. We also keep a log of each request for 30 days, so we can find and fix failures: which app Remy worked in, which tools it used, how long each step took, whether it worked and the type of any error, and what it cost. The log doesn't include what you said or what was on your screen. Those reach us only if you attach a request to feedback. When you send feedback, we see who sent it. Only Remy's owner sees that, on a private dashboard, and it's never included in logs or crash reports. The beta is free, so we don't collect payment details.
+Each copy of Remy has an install token that links it to your Remy account. We keep usage counts and costs per install so we can apply the beta's daily limits. We also keep a log of each request for 30 days, so we can find and fix failures: which app Remy worked in, which tools it used, how long each step took, whether it worked and the type of any error, and what it cost. The log doesn't include what you said or what was on your screen. Those reach us only if you attach a request to feedback. When you send feedback, we see who sent it. The beta is free, so we don't collect payment details.
 
-### This website
+### This website and the launch waitlist
 
-If you request an invite, we keep your email address, the time, the page you used and, if you give one, your answer about what you'd want Remy to run first. If you join the launch waitlist, we keep your email address, when you joined, your pricing answer and any devices, price suggestion, referral information or reservation you give us. We use that to email you about Remy and plan the launch. We don't take a card or charge you to reserve. The site sets no cookies and runs no analytics or ad trackers. Cloudflare keeps short-lived request logs, including IP addresses, to run and protect the site.
+If you request a private beta invite, we keep your email address, the time and page of the request, and any answer you choose to give about what you'd like Remy to do.
+
+If you join the public waitlist, we keep your email address, when you joined, your answer about paying US$30 per month, and any devices or alternative price you choose to share. If the link you used included campaign tags, we record them with your entry to understand how people found us. When you join, we give you a private link that lets you reserve a spot or leave the list, and we store only a protected version of it. If you reserve, we also save when you reserved and which plan you indicated. We use this information to manage the list, contact you about availability and your reservation, and plan the launch. No card, billing information or payment is required.
+
+Cloudflare hosts the website and stores the lists. We use your IP address to limit abusive requests. Cloudflare may process IP addresses and technical request information in providing hosting and security. Cloudflare Turnstile processes IP and browser signals to detect automated traffic; Cloudflare may also use those signals to improve bot detection. See the [Turnstile privacy notice](https://www.cloudflare.com/turnstile-privacy-policy/). Cloudflare security features may use security cookies. IP addresses aren't stored in the waitlist entry.
+
+If we use an email delivery provider to send waitlist messages, we share the recipient's address, message content and delivery or opt-out information needed to send the message. We don't send your price or device answers to the email provider.
+
+### Tracking choices
+
+We don't run advertising trackers or enable third parties to collect information about your browsing over time and across different websites through our site. We don't change how this site operates in response to browser Do Not Track signals. We don't sell personal information or share it for cross-context behavioral advertising. The Cloudflare security processing described above is used for hosting and abuse prevention, not for advertising.
 
 ## Who processes your data
 
-We use these companies to run Remy. Each processes data only to provide its service to us.
+We use the providers below to operate the website and beta. What each receives depends on what you use. For example, the waitlist does not send your answers to OpenAI. Cloudflare's Turnstile security processing is described above.
 
-- **OpenAI**: understanding and answering you, voice conversations, the screen steps and web search. Under its API terms, OpenAI doesn't train on this data by default and may keep it for up to 30 days to detect abuse.
-- **Cloudflare**: runs Remy's service, stores your chat history, memories, settings and Remy's own calendar and tasks, and hosts this website and the invite list.
+- **OpenAI:** Processes data used for voice conversations, screen-based tasks and web search. OpenAI's API does not use customer content to train its models by default unless the API customer opts in. Under its default settings, OpenAI may retain some content in abuse-monitoring logs for up to 30 days, with exceptions such as legal or service-protection needs. Retention can also depend on the API feature used.
+- **Cloudflare**: runs Remy's service, stores your chat history, memories, settings and Remy's own calendar and tasks, and hosts this website, invite list and launch waitlist.
 - **Composio**: connects Remy to the apps you choose and holds their sign-ins.
 - **Supermemory**: stores and searches what Remy remembers.
 - **MET Norway**: weather for your coordinates.
 - **Spotify**: song search, when you ask Remy to play something.
 
-We don't sell or share your personal information for advertising, and we don't let these companies use it for their own purposes.
+We don't use your voice, screenshots or connected-app content to train Remy's AI models. We don't sell your personal information or share it for cross-context behavioral advertising.
 
 ## How long we keep it
 
-| What                                       | How long                                                             |
-| ------------------------------------------ | -------------------------------------------------------------------- |
-| Audio before "Hey Remy"                    | Not kept                                                             |
-| Voice recordings                           | Not kept by us; OpenAI may keep data up to 30 days                   |
-| Screenshots                                | Not kept after the step                                              |
-| Chat history                               | Until you delete it                                                  |
-| The model's working copy of a conversation | 1 hour after your last request                                       |
-| Memories                                   | Until you tell Remy to forget them, or delete your account           |
-| Reads from connected apps                  | Up to 1 hour                                                         |
-| Draft replies                              | 7 days                                                               |
-| Connected-app sign-ins                     | Until you disconnect the app or delete your account                  |
-| Usage counts                               | While your account exists                                            |
-| Request logs                               | 30 days                                                              |
-| Invite requests                            | Until the beta ends; if you don't join, deleted within 90 days after |
+| What                                       | How long                                                                                            |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| Audio before "Hey Remy"                    | Not kept                                                                                            |
+| Voice recordings                           | Not kept by us; OpenAI may keep data up to 30 days                                                  |
+| Screenshots                                | May be processed for a screen task; provider retention can apply                                    |
+| Chat history                               | Until you delete it                                                                                 |
+| The model's working copy of a conversation | 1 hour after your last request                                                                      |
+| Memories                                   | Until you tell Remy to forget them, or delete your account                                          |
+| Reads from connected apps                  | Varies by feature; Remy may keep cached previews and information you keep in chat, drafts or memory |
+| Draft replies                              | 7 days                                                                                              |
+| Connected-app sign-ins                     | Until you disconnect the app or delete your account                                                 |
+| Usage counts                               | While your account exists                                                                           |
+| Request logs                               | 30 days                                                                                             |
+| Invite requests                            | Until the beta ends; if you don't join, deleted within 90 days after                                |
+| Launch waitlist and reservations           | Until you leave the list; the longer rule is below                                                  |
 
-## Deleting your data
+**Launch waitlist and reservations:** <Pending>waitlist retention rule. Proposed: we remove your identifiable entry within 90 days after the list closes and no later than 12 months after you join, unless we need limited information for legal or security reasons.</Pending> You can remove it sooner yourself with your private leave link, or ask us to. We may keep a minimal record of an email opt-out so we don't add you back by mistake, and keep totals that no longer identify you.
 
+## Review, correction and deletion
+
+- **Leave the waitlist or remove your reservation:** open the private leave link you got when you joined. It deletes your entry and any reservation straight away.
 - **In Remy:** delete chats in the Chat page, say "forget that", "forget everything about…" or "forget everything", and disconnect apps in Settings.
-- **Everything:** email <SupportEmail /> from the address on your account. Within 30 days we delete your chat history, memories, settings and Remy's calendar and tasks, your memories at Supermemory and your app connections at Composio, and we confirm by email. Copies at OpenAI expire on its own schedule of up to 30 days.
-- **Your invite request or waitlist entry:** email us and we'll remove it.
+- **Anything else:** email <SupportEmail /> from the address you used. Tell us what you'd like to review, correct or remove, or say "remove my reservation" if you only want to cancel it. We may verify that the address is yours before changing or disclosing information. Leaving the email list stops launch updates; ask us separately if you also want the waitlist entry removed. For beta data, tell us which account or data you want removed. Removing your Remy data won't undo actions already taken in other apps.
 
 ## Your rights
 
-Depending on where you live, including California and the EU, you can ask to see the personal data we hold about you, get a copy, correct it, delete it, or object to how we use it. Email <SupportEmail />. We won't treat you differently for asking.
+You may have additional privacy rights depending on where you live. To make a request, use the contact process above.
 
 ## Security
 
@@ -104,6 +114,10 @@ Remy's service holds the keys to the AI providers, so there are no API keys on y
 
 Remy is for people 18 and older during the beta.
 
-## Changes
+## Changes to this policy
 
-If we change this policy, we'll post the new version here and update the date. If a change matters to how your data is used, we'll email testers before it takes effect.
+We post the current policy here with its effective date. For a material change, we'll post a notice on this website before it takes effect and email affected people when we have their address. We'll seek any additional consent the law requires.
+
+## Contact
+
+Email <SupportEmail />. Postal address for launch emails: <Pending>postal address</Pending>

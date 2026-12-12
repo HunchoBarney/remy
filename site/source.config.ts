@@ -23,4 +23,12 @@ export const help = defineCollections({
   schema: pageFrontmatter,
 });
 
+// The /docs guides. Each page also exports its headings (toc) and
+// structuredData, which feed the On this page list and the local search.
+export const docs = defineCollections({
+  type: "doc",
+  dir: "content/docs",
+  schema: pageFrontmatter,
+});
+
 export default defineConfig({});

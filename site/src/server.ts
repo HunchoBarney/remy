@@ -25,7 +25,9 @@ export default createServerEntry({
         ? "submit"
         : path === "/api/reservations/confirm"
           ? "confirm"
-          : null;
+          : path === "/api/reservations/leave"
+            ? "leave"
+            : null;
     const response = reservationAction
       ? await handleReservations(request, env, reservationAction)
       : await handler.fetch(request, {

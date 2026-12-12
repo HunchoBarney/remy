@@ -1,7 +1,6 @@
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
+import { Pending, SupportContact } from "@/components/pending";
 import { siteConfig } from "@/site.config";
-
-const Mail = ({ to }: { to: string }) => <a href={`mailto:${to}`}>{to}</a>;
 
 /**
  * Markdown rendering for the legal pages. The identity components let the
@@ -15,7 +14,8 @@ export const proseComponents = {
     </div>
   ),
   Company: () => <>{siteConfig.company}</>,
-  SupportEmail: () => <Mail to={siteConfig.supportEmail} />,
+  SupportEmail: SupportContact,
+  Pending,
   Domain: () => <>{siteConfig.domain}</>,
   MacOS: () => <>{siteConfig.macOS}</>,
 };

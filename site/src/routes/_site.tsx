@@ -16,7 +16,7 @@ function SiteLayout() {
         Skip to content
       </a>
       <SiteHeader />
-      <main id="main" className="flex-1">
+      <main id="main" className="flex-1 pt-20">
         <Outlet />
       </main>
       <SiteFooter />

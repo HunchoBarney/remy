@@ -16,6 +16,11 @@ declare module "*.md" {
 
 declare module "*.mdx" {
   import type { ComponentType } from "react";
+  import type { TOCItemType } from "fumadocs-core/toc";
+  import type { StructuredData } from "fumadocs-core/mdx-plugins";
+
+  export const toc: TOCItemType[];
+  export const structuredData: StructuredData;
 
   export const frontmatter: {
     title: string;

@@ -1,0 +1,25 @@
+{
+  "home": {
+    "revision": "433dd2a54b24a7d8aa342088a9a894d2280aab0b",
+    "width": 2160,
+    "height": 1440,
+    "widths": [480, 720, 1080, 1620, 2160],
+    "captures": {
+      "light": "0b164fb6693e2cde439c23d99fede76bb92e90ecefafa99de37d1eea413f02fd",
+      "dark": "e2d4c2f16c3cbbd33ea3dd97f91960d74ff93285eac0f02cde390be6530181dd"
+    }
+  },
+  "outputs": {
+    "media/home-433dd2a/light-480.webp": "521d914604e519bd56ca54bcd65b7d8098297eacdc599d577829fbd4180885f4",
+    "media/home-433dd2a/light-720.webp": "fde19793acaa55cb0593ecf89cd02ffee57e54520f18b6792b87e1ca2e2df902",
+    "media/home-433dd2a/light-1080.webp": "d27a1cf719ee80dc997756dc5e6140693897e114360ddabe537c1024c6523c47",
+    "media/home-433dd2a/light-1620.webp": "a38d235d36149472888b02bb314ada28ff6c006f2d661751efcb2cb45ada8e4e",
+    "media/home-433dd2a/light-2160.webp": "d9f9c47365bdf4b3eb16b1fde1819a65f4d209f9844877649fe7074070edbbd7",
+    "media/home-433dd2a/dark-480.webp": "972bb2052ab4687b9d5f87da9f847aabcc24db26b41a5f73bb526eee1c80ab28",
+    "media/home-433dd2a/dark-720.webp": "50654535ba0f9cc026be9517b7e55562b86cea42505e10654ba1cb5e581f9160",
+    "media/home-433dd2a/dark-1080.webp": "fff1eeb0225c618954c9ea47ae64976479813115cd8d28d699c41a5e1f9b8403",
+    "media/home-433dd2a/dark-1620.webp": "fe8b35e33e53c05c691be2f342460c90ae1af45f85031f303e33f37ef66f2813",
+    "media/home-433dd2a/dark-2160.webp": "797be5dabebc8bf4becb9aa520075d959996b12fa921b9396ef1eb5246275849",
+    "og-image.png": "fc7253b95b267448af9d1aa302fff8c84945278c5e1b9a155242b313faa885a4"
+  }
+}

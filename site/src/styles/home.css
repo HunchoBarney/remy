@@ -24,11 +24,6 @@
   --ink: #141414;
   --muted: #4a5560;
   --hair: rgba(20, 20, 20, 0.09);
-  --wash:
-    radial-gradient(40% 50% at 8% 18%, #e8526266, transparent 70%),
-    radial-gradient(40% 55% at 94% 30%, #507eec66, transparent 70%),
-    radial-gradient(45% 45% at 82% 100%, #b8dc3666, transparent 70%),
-    radial-gradient(40% 45% at 14% 100%, #f784aa66, transparent 70%);
   color-scheme: light;
   overflow-x: clip;
   background: #fff;
@@ -92,50 +87,6 @@
   text-decoration: underline;
   text-underline-offset: 4px;
 }
-.h-btn,
-.nav-cta,
-.h-final-form button[type="submit"] {
-  background: linear-gradient(180deg, #3a3a40, #141416 60%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    0 0 0 1px #0b0b0c,
-    0 1px 2px rgba(0, 0, 0, 0.2),
-    0 8px 20px -8px rgba(20, 20, 40, 0.55);
-  color: #fff !important;
-}
-.h-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  height: 48px;
-  padding: 0 18px 0 24px;
-  border-radius: 999px;
-  font-size: 17px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  text-decoration: none;
-  white-space: nowrap;
-  transition: transform 160ms var(--ease-out);
-}
-.h-btn svg {
-  width: 16px;
-  height: 16px;
-  opacity: 0.7;
-  transition: transform 200ms var(--ease-out);
-}
-@media (hover: hover) and (pointer: fine) {
-  .h-btn:hover svg {
-    transform: translateX(3px);
-  }
-}
-.h-btn:active,
-.nav-cta:active {
-  transform: scale(0.97);
-}
-.nav-cta {
-  transition: transform 160ms var(--ease-out);
-}
 .h-link {
   font-size: 17px;
   font-weight: 600;
@@ -154,14 +105,14 @@
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: var(--wash), #fff;
-  -webkit-mask-image: linear-gradient(#000 55%, transparent);
-  mask-image: linear-gradient(#000 55%, transparent);
+  background: #fff;
+  -webkit-mask-image: linear-gradient(#000 120px, transparent 460px);
+  mask-image: linear-gradient(#000 120px, transparent 460px);
 }
 .h-dither > * {
   width: 100%;
   height: 100%;
-  opacity: 0.55;
+  opacity: 0.2;
 }
 .h-dither > .h-dither-still {
   position: absolute;
@@ -169,10 +120,10 @@
   opacity: 1;
   background: url(/media/dither-still.webp) center top / cover no-repeat;
   image-rendering: pixelated;
-  transition: opacity 600ms ease;
 }
 .h-dither[data-live] > .h-dither-still {
   opacity: 0;
+  transition: opacity 300ms var(--ease-out);
 }
 @media (max-width: 760px) {
   .h-dither > .h-dither-still {
@@ -183,13 +134,6 @@
   max-width: 880px;
   margin: 0 auto;
   padding: 16px 32px 24px;
-  border-radius: 40px;
-  background: radial-gradient(
-    closest-side,
-    #fff 55%,
-    rgba(255, 255, 255, 0.8) 80%,
-    rgba(255, 255, 255, 0)
-  );
   text-align: center;
 }
 .home h1 {
@@ -207,7 +151,7 @@
   font-size: 19px;
   line-height: 28px;
   color: var(--muted);
-  text-wrap: pretty;
+  text-wrap: balance;
 }
 .h-ctas {
   display: flex;
@@ -310,7 +254,7 @@
 
 /* ---------- Just say it: two rows, real app logos ---------- */
 .h-said {
-  padding: 48px 0 32px;
+  padding: 48px 0;
 }
 .home .h-said h2 {
   max-width: none;
@@ -343,6 +287,10 @@
 .is-paused .marquee-copy {
   animation-play-state: paused;
 }
+[data-offscreen] .marquee-copy,
+[data-offscreen] .ppres__bloom {
+  animation-play-state: paused;
+}
 .h-chip {
   display: inline-flex;
   align-items: center;
@@ -363,27 +311,21 @@
   height: 24px;
 }
 
-/* ---------- Scroll demos: one per screen, pinned while its steps play ---------- */
+/* ---------- Demos: one per row, every step on the page ---------- */
 .h-demos {
-  padding: 96px 24px 0;
+  padding: 48px 24px 0;
 }
 .sd-list {
   margin-top: 32px;
 }
-.sd {
-  height: calc((var(--n) + 1) * 50svh);
-}
 .sd-pin {
-  position: sticky;
-  top: 0;
   display: grid;
   grid-template-columns: minmax(0, 5fr) minmax(0, 8fr);
   align-items: center;
   gap: 64px;
   max-width: 1240px;
-  height: 100svh;
   margin: 0 auto;
-  padding: 96px 0 48px;
+  padding: 48px 0;
 }
 .sd-said {
   display: inline-flex;
@@ -427,7 +369,7 @@
 .sd-steps li {
   position: relative;
   padding-left: 32px;
-  color: rgba(20, 20, 20, 0.4);
+  color: var(--ink);
   counter-increment: step;
   transition: color 300ms var(--ease-out);
 }
@@ -454,8 +396,8 @@
   color: var(--ink);
 }
 .sd-steps li.is-on::before {
-  background: #507eec;
-  box-shadow: inset 0 0 0 1px #507eec;
+  background: #3d68d8;
+  box-shadow: inset 0 0 0 1px #3d68d8;
   color: #fff;
 }
 .sd-steps li.is-done::before {
@@ -468,47 +410,79 @@
   line-height: 20px;
   color: var(--muted);
 }
-.sd {
-  view-timeline: --sd block;
-}
-@supports (animation-timeline: view()) {
-  @media (prefers-reduced-motion: no-preference) and (min-width: 861px) {
-    .sd-stage {
-      animation: sd-rise linear both;
-      animation-timeline: --sd;
-      animation-range: entry 10% entry 55%;
-    }
-  }
-}
-@keyframes sd-rise {
-  from {
-    opacity: 0.4;
-    transform: translateY(40px) scale(0.97);
-  }
-}
 
 /* ---------- Several at once: Pin UI Presence Cards ---------- */
 .h-agents {
-  padding: 96px 24px 48px;
+  padding: 48px 24px;
 }
-.h-presence,
-.h-presence-wait {
+/* The stage takes the scene's own proportions, so the cards fill it. */
+.h-presence {
   max-width: 880px;
-  height: 360px;
+  aspect-ratio: 960 / 520;
   margin: 48px auto 0;
   border-radius: 28px;
   overflow: hidden;
 }
-.h-presence-wait {
-  margin: 0;
-  background: #f4f4f5;
+/* The short title fits before the card's edge fade, which only has to catch
+   longer text someone types. */
+.h-presence .ppres__card--content .ppres__fade {
+  width: 16px;
+}
+/* Grow each handle outward, leaving the artwork's centre available to press. */
+.h-presence .ppres__radius {
+  --dot-x: 8px;
+  --dot-y: 8px;
+  width: 48px;
+  height: 48px;
+  border: 0;
+  background: none;
+  border-radius: 12px;
+}
+.h-presence .ppres__radius[data-sx="1"] {
+  --dot-x: 32px;
+  margin-left: -32px;
+}
+.h-presence .ppres__radius[data-sx="-1"] {
+  margin-right: -32px;
+}
+.h-presence .ppres__radius[data-sy="1"] {
+  --dot-y: 32px;
+  margin-top: -32px;
+}
+.h-presence .ppres__radius[data-sy="-1"] {
+  margin-bottom: -32px;
+}
+.h-presence .ppres__radius::before {
+  inset: var(--dot-y) auto auto var(--dot-x);
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--ppres-select);
+  background: var(--ppres-handle);
+}
+.h-presence .ppres__radius[data-dragging],
+.h-presence .ppres__radius:focus-visible {
+  background: none;
+  box-shadow: none;
+}
+.h-presence .ppres__radius[data-dragging]::before,
+.h-presence .ppres__radius:focus-visible::before {
+  background: var(--ppres-select);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ppres-select) 22%, transparent);
+}
+@media (hover: hover) and (pointer: fine) {
+  .h-presence .ppres__radius:hover {
+    background: none;
+  }
+  .h-presence .ppres__radius:hover::before {
+    background: var(--ppres-select);
+  }
 }
 
 /* ---------- Who it's for ---------- */
 .h-who {
   max-width: 1168px;
   margin: 0 auto;
-  padding: 48px 24px 96px;
+  padding: 48px 24px;
 }
 .h-cards {
   display: grid;
@@ -536,7 +510,7 @@
 .h-works {
   max-width: 1168px;
   margin: 0 auto;
-  padding: 96px 24px;
+  padding: 48px 24px;
 }
 .h-logos {
   display: grid;
@@ -547,14 +521,11 @@
   list-style: none;
 }
 .h-logos li {
-  position: relative;
-  isolation: isolate;
   display: flex;
   align-items: center;
   gap: 12px;
   height: 64px;
   padding: 0 16px;
-  overflow: hidden;
   border-radius: 16px;
   background: #fff;
   box-shadow:
@@ -571,23 +542,9 @@
   height: 28px;
   object-fit: contain;
 }
-.h-logos .h-logo-glow {
-  position: absolute;
-  z-index: -1;
-  left: -18px;
-  top: -8px;
-  width: 80px;
-  height: 80px;
-  filter: blur(22px) saturate(1.6);
-  opacity: 0.28;
-  transition: opacity 200ms var(--ease-out);
-}
 @media (hover: hover) and (pointer: fine) {
   .h-logos li:hover {
     transform: translateY(-2px);
-  }
-  .h-logos li:hover .h-logo-glow {
-    opacity: 0.5;
   }
 }
 
@@ -599,7 +556,7 @@
   gap: 48px;
   max-width: 1168px;
   margin: 0 auto;
-  padding: 96px 24px;
+  padding: 48px 24px;
 }
 .home .h-faq h2,
 .h-faq .h-lede {
@@ -652,7 +609,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 96px 24px 48px;
+  padding: 48px 24px;
   text-align: center;
 }
 .h-final-form {
@@ -676,16 +633,6 @@
   .h-final-form input {
     flex: none;
   }
-}
-.h-footer-wait {
-  min-height: 100svh;
-}
-.h-footer-wait nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  padding: 48px 24px;
-  font-size: 14px;
 }
 
 /* ---------- The agents' cursors: a fixed layer above the page ---------- */
@@ -786,9 +733,6 @@
 .h-cards li[data-agent-on],
 .h-logos li[data-agent-on] {
   transform: translateY(-2px);
-}
-.h-logos li[data-agent-on] .h-logo-glow {
-  opacity: 0.5;
 }
 /* The ring an agent puts round what it works on in the Home window. */
 .ac-hit {
@@ -995,7 +939,7 @@
 .sc-file i {
   padding: 0.2em 0.4em;
   border-radius: 0.3em;
-  background: #e85262;
+  background: #c93a4b;
   color: #fff;
   font-style: normal;
   font-size: 0.7em;
@@ -1113,7 +1057,8 @@
   text-overflow: ellipsis;
 }
 .sc-ev-new {
-  background: #f784aa;
+  height: 16%;
+  background: #c0406c;
   color: #fff;
   font-weight: 600;
   transition:
@@ -1255,7 +1200,7 @@
 .sc-leave {
   padding: 0.3em 0.9em;
   border-radius: 999px;
-  background: #e5484d;
+  background: #c43c41;
   color: #fff;
 }
 .sc-call .sc-doc {
@@ -1291,11 +1236,11 @@
   display: grid;
 }
 .sc-chat.on {
-  background: #507eec;
+  background: #3d68d8;
   color: #fff;
 }
 .sc-chat.on small {
-  color: rgba(255, 255, 255, 0.8);
+  color: #fff;
 }
 .sc-thread {
   position: relative;
@@ -1321,11 +1266,11 @@
   align-self: flex-end;
   display: grid;
   justify-items: end;
-  background: #2f7cf6;
+  background: #2a6fdc;
   color: #fff;
 }
 .sc-out small {
-  color: rgba(255, 255, 255, 0.8);
+  color: inherit;
 }
 .sc-thread .sc-ask {
   align-self: flex-end;
@@ -1349,7 +1294,7 @@
   width: 1.8em;
   height: 1.8em;
   border-radius: 50%;
-  background: #2f7cf6;
+  background: #2a6fdc;
   color: #fff;
   font: inherit;
   font-weight: 700;
@@ -1387,28 +1332,83 @@
   }
 }
 
+/* On phones the window gets taller and the scene keeps readable type, so it
+   reflows instead of shrinking: side panes stack and the mail sidebar goes. */
+@media (max-width: 760px) {
+  .sd-screen {
+    width: 100%;
+    aspect-ratio: 4 / 5;
+    min-height: 23rem;
+    max-height: 30rem;
+  }
+  .sc {
+    font-size: 13px;
+  }
+  .sc-ev,
+  .sc-file i,
+  .sc-flag,
+  .sc-day em {
+    font-size: 11px;
+  }
+  .sc-mail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sc-side {
+    display: none;
+  }
+  .sc-subj,
+  .sc-row {
+    flex-wrap: wrap;
+    row-gap: 0.4em;
+  }
+  .sc-split,
+  .sc-msgs {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .sc-pane + .sc-pane {
+    border-top: 1px solid rgba(20, 20, 20, 0.07);
+    border-left: 0;
+  }
+  .sc-split .sc-pane {
+    padding: 0.8em 1em;
+  }
+  .sc-list {
+    border-right: 0;
+    border-bottom: 1px solid rgba(20, 20, 20, 0.06);
+  }
+  .sc-week {
+    height: 10em;
+  }
+  .sc-ev-new {
+    height: auto;
+    white-space: normal;
+  }
+  .sc-docapp .sc-doc {
+    inset: 1em 1em auto;
+  }
+  .sc-docapp .sc-toast {
+    top: auto;
+    bottom: 1em;
+    left: 1em;
+    right: 1em;
+    justify-content: space-between;
+  }
+  .sc-call.with-doc {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+}
+
 /* ---------- Narrow screens: demos lay out still, one under another ---------- */
 @media (max-width: 860px) {
-  .sd {
-    height: auto;
-  }
   .sd-pin {
-    position: relative;
     grid-template-columns: minmax(0, 1fr);
     gap: 24px;
-    height: auto;
-    padding: 48px 0;
-  }
-  .sd-steps li {
-    color: var(--ink);
   }
   .h-cards,
   .h-faq {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .h-presence,
-  .h-presence-wait {
-    height: 420px;
   }
 }
 @media (max-width: 760px) {
@@ -1439,18 +1439,27 @@
   .h-final {
     padding-inline: 16px;
   }
-  .h-demos,
+  .h-said,
   .h-agents,
   .h-who,
   .h-works,
-  .h-faq {
-    padding-block: 64px;
+  .h-faq,
+  .h-final {
+    padding-block: 32px;
+  }
+  .h-demos {
+    padding-top: 32px;
+  }
+  .sd-pin {
+    padding-block: 32px;
+  }
+  /* Stacked, the scene's own phone arrangement. */
+  .h-presence {
+    max-width: 440px;
+    aspect-ratio: 520 / 640;
   }
   .h-chip {
     height: 48px;
-  }
-  .h-said {
-    padding-top: 32px;
   }
   .home .h-said h2 {
     font-size: 20px;
@@ -1476,27 +1485,11 @@
   .mq .marquee-copy[aria-hidden="true"] {
     display: none;
   }
-  .sd {
-    height: auto;
-  }
-  .sd-pin {
-    position: relative;
-    height: auto;
-    padding: 48px 0;
-  }
-  .sd-stage {
-    transform: none !important;
-    opacity: 1 !important;
-  }
   .sd-steps li {
-    color: var(--ink);
     transition: none;
   }
   .h-faq-icon,
-  .h-btn,
-  .h-btn svg,
-  .h-logos li,
-  .nav-cta {
+  .h-logos li {
     transition: none;
   }
 }

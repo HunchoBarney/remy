@@ -33,7 +33,7 @@ export function CursorToggle({ className = "" }: { className?: string }) {
           strokeLinejoin="round"
         />
       </svg>
-      Use my own cursor
+      Use standard cursor
     </button>
   );
 }

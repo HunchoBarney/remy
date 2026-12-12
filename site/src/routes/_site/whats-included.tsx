@@ -16,17 +16,19 @@ export const Route = createFileRoute("/_site/whats-included")({
 
 function WhatsIncluded() {
   return (
-    <div className="mx-auto max-w-3xl px-5 py-16 md:px-6 md:py-24">
-      <h1 className="mb-6 text-4xl font-semibold tracking-[-0.03em] md:text-5xl">
-        {frontmatter.title}
-      </h1>
-      <p className="mb-10 text-lg text-fg-muted">
-        The exact allowances behind each plan on the{" "}
-        <Link to="/pricing" className="text-fg underline underline-offset-4">
-          pricing page
-        </Link>
-        .
-      </p>
+    <div className="mx-auto max-w-3xl px-5 pb-16 md:px-6 md:pb-24">
+      <header className="py-16 md:py-24">
+        <h1 className="text-5xl leading-[1.05] font-semibold tracking-[-0.035em] md:text-7xl">
+          {frontmatter.title}
+        </h1>
+        <p className="mt-5 text-lg text-fg-muted md:text-xl">
+          The exact allowances behind each plan on the{" "}
+          <Link to="/pricing" className="text-fg underline underline-offset-4">
+            pricing page
+          </Link>
+          .
+        </p>
+      </header>
       <Prose>
         <Content components={proseComponents} />
       </Prose>

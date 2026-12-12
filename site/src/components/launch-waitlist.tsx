@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { SupportContact } from "@/components/pending";
 import { useTurnstile } from "@/components/use-turnstile";
 
 const devices = [
@@ -24,6 +25,8 @@ const inputClass =
   "h-12 w-full min-w-0 rounded-full border border-border bg-bg px-5 text-base focus:border-fg/40";
 const buttonClass =
   "pressable mt-5 min-h-12 w-full rounded-full bg-accent px-5 py-3 text-[15px] font-medium text-accent-fg hover:opacity-85 disabled:opacity-60";
+const quietButton =
+  "mx-auto mt-3 block px-4 py-2 text-sm text-fg-muted underline underline-offset-4 disabled:opacity-60";
 
 function campaign() {
   const query = new URLSearchParams(window.location.search);
@@ -44,6 +47,8 @@ async function post(path: string, payload: object) {
   const data = (await response.json().catch(() => ({}))) as {
     ok?: boolean;
     reserveToken?: string;
+    alreadyJoined?: boolean;
+    removed?: boolean;
     error?: string;
   };
   if (!response.ok || !data.ok) {
@@ -52,12 +57,56 @@ async function post(path: string, payload: object) {
   return data;
 }
 
+/** Deletes the entry behind a private leave token. True when an entry was
+ * deleted, false when none was left for that token. */
+export async function leaveWaitlist(reserveToken: string) {
+  const data = await post("/api/reservations/leave", { reserveToken });
+  return data.removed === true;
+}
+
+/** The private link that deletes this entry later. It's the only copy: the
+ * server keeps a hash of the token, never the token. */
+function LeaveLink({ token }: { token: string }) {
+  const link = `${window.location.origin}/leave#${token}`;
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="mt-5 rounded-2xl border border-border bg-bg px-4 py-3 text-left text-sm">
+      <p className="font-medium text-fg">Your private leave link</p>
+      <p className="mt-1 text-fg-muted">
+        Keep it to leave the list or remove your reservation at any time. Anyone
+        with the link can remove your entry.
+      </p>
+      <div className="mt-3 flex gap-2">
+        <input
+          readOnly
+          value={link}
+          aria-label="Your private leave link"
+          onFocus={(e) => e.currentTarget.select()}
+          className="h-10 min-w-0 flex-1 rounded-full border border-border bg-bg-raised px-4 text-xs"
+        />
+        <button
+          type="button"
+          className="h-10 shrink-0 rounded-full border border-border px-4 font-medium"
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(link);
+              setCopied(true);
+            } catch {}
+          }}
+        >
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+type Stage = "join" | "reserve" | "declined" | "done" | "already" | "left";
+
 export function LaunchWaitlist() {
   const turnstile = useTurnstile("reservation");
   const [maybe, setMaybe] = useState(false);
-  const [stage, setStage] = useState<"join" | "reserve" | "declined" | "done">(
-    "join",
-  );
+  const [stage, setStage] = useState<Stage>("join");
   const [receipt, setReceipt] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -68,67 +117,85 @@ export function LaunchWaitlist() {
     result.current?.focus({ preventScroll: true });
   }, [stage]);
 
-  const join = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const run = async (work: () => Promise<void>) => {
     if (busy) return;
-    const fields = new FormData(event.currentTarget);
-    const fairPrice = fields.get("fairPrice");
     setBusy(true);
     setError("");
     try {
-      const data = await post("/api/reservations", {
-        email: fields.get("email"),
-        devices: fields.getAll("devices"),
-        payIntent: fields.get("payIntent"),
-        fairPrice:
-          typeof fairPrice === "string" && fairPrice
-            ? Number(fairPrice)
-            : undefined,
-        utm: campaign(),
-        remy_hp: fields.get("remy_hp"),
-        turnstileToken: await turnstile.getToken(),
-      });
-      if (!data.reserveToken)
-        throw new Error("Something went wrong. Try again.");
-      setReceipt(data.reserveToken);
-      setStage("reserve");
+      await work();
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Something went wrong. Try again.",
       );
     } finally {
       setBusy(false);
-      turnstile.reset();
     }
   };
 
-  const reserve = async (event: FormEvent<HTMLFormElement>) => {
+  const join = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (busy) return;
+    const fields = new FormData(event.currentTarget);
+    const fairPrice = fields.get("fairPrice");
+    void run(async () => {
+      try {
+        const data = await post("/api/reservations", {
+          email: fields.get("email"),
+          devices: fields.getAll("devices"),
+          payIntent: fields.get("payIntent"),
+          fairPrice:
+            typeof fairPrice === "string" && fairPrice
+              ? Number(fairPrice)
+              : undefined,
+          utm: campaign(),
+          remy_hp: fields.get("remy_hp"),
+          turnstileToken: await turnstile.getToken(),
+        });
+        if (data.alreadyJoined) return setStage("already");
+        if (!data.reserveToken)
+          throw new Error("Something went wrong. Try again.");
+        setReceipt(data.reserveToken);
+        setStage("reserve");
+      } finally {
+        turnstile.reset();
+      }
+    });
+  };
+
+  const reserve = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
     const plan = new FormData(event.currentTarget).get("plan");
-    setBusy(true);
-    setError("");
-    try {
+    void run(async () => {
       await post("/api/reservations/confirm", { reserveToken: receipt, plan });
       setStage("done");
-      setReceipt("");
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Something went wrong. Try again.",
-      );
-    } finally {
-      setBusy(false);
-    }
+    });
   };
+
+  const leave = () =>
+    run(async () => {
+      await leaveWaitlist(receipt);
+      setReceipt("");
+      setStage("left");
+    });
 
   if (stage !== "join") {
     return (
       <div ref={result} tabIndex={-1} className="scroll-mt-24">
-        {stage === "done" ? (
+        {stage === "left" ? (
           <p role="status" className="text-fg">
-            Reserved. You'll hear from us before plans open, and you'll get your
-            invite first. Nothing was charged and no card was taken. You can
-            cancel your reservation from any email we send.
+            You&rsquo;ve left the list. Your entry and any reservation are
+            deleted.
+          </p>
+        ) : stage === "already" ? (
+          <p role="status" className="text-fg">
+            You&rsquo;re already on the list, so we didn&rsquo;t change your
+            entry. To leave it, use the private leave link you got when you
+            joined, or email <SupportContact />.
+          </p>
+        ) : stage === "done" ? (
+          <p role="status" className="text-fg">
+            We recorded your interest. No card was taken, and nothing was
+            charged. We&rsquo;ll email you when access is available. To remove
+            your reservation or leave the list, use your private leave link.
           </p>
         ) : (
           <>
@@ -146,11 +213,13 @@ export function LaunchWaitlist() {
                 className="mt-3"
               >
                 <p className="text-fg-muted">
-                  Want to be first in when paid plans open? Reserve a spot. We
-                  won't take a card or charge anything.
+                  Want to tell us which plan you&rsquo;re interested in?
+                  Reserving a spot records your interest. It doesn&rsquo;t start
+                  a trial or subscription, take a card, charge you, or guarantee
+                  access or a price.
                 </p>
                 <label className="mt-5 grid gap-2 text-sm font-medium">
-                  Plan (optional)
+                  Plan you&rsquo;re interested in
                   <select
                     className={inputClass}
                     name="plan"
@@ -169,11 +238,8 @@ export function LaunchWaitlist() {
                 <button
                   type="button"
                   disabled={busy}
-                  className="mx-auto mt-3 block px-4 py-2 text-sm text-fg-muted underline underline-offset-4"
-                  onClick={() => {
-                    setStage("declined");
-                    setReceipt("");
-                  }}
+                  className={quietButton}
+                  onClick={() => setStage("declined")}
                 >
                   No thanks
                 </button>
@@ -181,6 +247,20 @@ export function LaunchWaitlist() {
             )}
           </>
         )}
+        {receipt &&
+          (stage === "reserve" || stage === "declined" || stage === "done") && (
+            <>
+              <LeaveLink token={receipt} />
+              <button
+                type="button"
+                disabled={busy}
+                className={quietButton}
+                onClick={leave}
+              >
+                Leave the list now
+              </button>
+            </>
+          )}
         {error && (
           <p role="alert" className="mt-3 text-sm font-medium">
             {error}
@@ -232,8 +312,8 @@ export function LaunchWaitlist() {
       </fieldset>
       <fieldset className="mt-5">
         <legend className="text-sm font-medium">
-          Remy will be $30 a month when it opens to everyone. Would you pay
-          that?
+          If the Remy plan were US$30 a month, would you pay that? Your answer
+          helps us plan. It isn&rsquo;t a purchase or a price commitment.
         </legend>
         <div className="mt-2 grid gap-2">
           {answers.map(([id, label]) => (
@@ -281,7 +361,14 @@ export function LaunchWaitlist() {
         Join the waitlist
       </button>
       <p className="mt-3 text-sm text-fg-muted">
-        We'll only email you about Remy. Unsubscribe anytime.
+        We use your email to contact you about Remy&rsquo;s availability and
+        your reservation. We use your answers and campaign information to plan
+        the launch. No card is needed. Read our{" "}
+        <a href="/privacy" className="text-fg underline underline-offset-4">
+          Privacy Policy
+        </a>
+        . After you join you get a private link to leave the list at any time,
+        or you can email <SupportContact />.
       </p>
       {error && (
         <p role="alert" className="mt-3 text-sm font-medium">

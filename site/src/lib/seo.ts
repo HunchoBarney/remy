@@ -2,7 +2,7 @@ import { siteConfig } from "@/site.config";
 
 const homeImage = {
   path: "/og-image.png",
-  alt: "Remy for Mac, with a preview of its Home window showing email and calendar work.",
+  alt: "Remy for Mac, with its Home window showing a calendar, to-dos and active jobs.",
 };
 
 export const pricingImage = {
@@ -33,7 +33,10 @@ export function buildSoftwareApplicationJsonLd() {
     description: siteConfig.description,
     image: toCanonicalUrl(homeImage.path),
     applicationCategory: "UtilitiesApplication",
-    operatingSystem: `${siteConfig.macOS} or later`,
+    operatingSystem: [
+      `${siteConfig.macOS} or later`,
+      "Windows 10 (2004 or later) or Windows 11",
+    ],
   };
 }
 
