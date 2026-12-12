@@ -302,6 +302,14 @@ test("a pending send does not make every time-qualified or named Stop its refusa
   }
 });
 
+test("KAR-537: an ambiguous send refusal cannot fall back to a one-word role badge", () => {
+  const email = stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true, recipient: ["ada"] });
+  const edit = { id: "draft", request: "No, make it 9 instead", label: "Message", started: 1, sendHints: ["message", "send"] };
+  assert.equal(pendingReply("Cancel the message", [edit], email), undefined);
+  assert.equal(control("Cancel the message", [edit], true), undefined);
+  assert.deepEqual(control("Cancel the message", [edit]), { kind: "stop", runs: ["draft"] });
+});
+
 test("a qualified message Stop cannot decline an unresolved or explicitly excluded send", () => {
   const lookup = { id: "lookup", request: "Research a search of my messages for the tracking number", label: "Messages", started: 1 };
   assert.equal(declines("Cancel the message, not the search", [lookup], true), true);

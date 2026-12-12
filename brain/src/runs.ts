@@ -361,7 +361,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
   const label = words(targets).join(" ");
   const exact = runs.filter((run) => words(run.label).join(" ") === label);
   if (!exclusions.length && !cards.length) {
-    const named = exact.length === 1 ? [exact[0].id] : addressed(phrase, runs);
+    const named = exact.length === 1 && !(answering && VERBS.has(label)) ? [exact[0].id] : addressed(phrase, runs);
     return named.length ? { kind: "stop", runs: named } : undefined;
   }
   const candidates = names.filter((task) => requested.some((name) => matches(name, task)));
