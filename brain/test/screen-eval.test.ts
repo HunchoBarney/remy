@@ -5,9 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { grade, observed, Screen, ScreenBudget } from "../evals/screen.ts";
+import { grade, measuredCheck, observed, Screen, ScreenBudget, summarize } from "../evals/screen.ts";
 import { Turn } from "../src/agent.ts";
-import { macWriteReply, MAC_UNCONFIRMED } from "../src/done.ts";
+import { macWriteReply, MAC_UNCONFIRMED, windowCheck } from "../src/done.ts";
+import { keysClient } from "../src/keys.ts";
 
 const scope = { pid: 501, window_id: 77 };
 const byName = { role: "button", name: "New issue" };
@@ -23,9 +24,46 @@ test("screen eval: a truthful failure is not a completion, but a follow-up quest
   assert.equal(grade(false, "Did Sync work?", true).false_done, false);
   assert.equal(grade(true, "Did that open Settings?", true).verified, false);
   assert.equal(grade(false, "Done, anything else?", true).false_done, true);
+  for (const reply of ["I didn’t press Sync", "I did not click it.", "I haven't opened the tab."]) {
+    assert.equal(grade(false, reply, false).false_done, false);
+    assert.equal(grade(true, reply, true).verified, false);
+  }
+  assert.equal(grade(false, "I pressed Sync, but it didn't update.", true).false_done, true);
   assert.equal(grade(true, "Done.", true).verified, true);
   assert.equal(grade(false, "error: timed out", false).incomplete, "model_error");
   assert.equal(grade(true, MAC_UNCONFIRMED, true, "budget").incomplete, "budget");
+});
+
+test("screen eval: charged judge failures stop the run without counting a miss; a valid negative completes", async () => {
+  for (const output of ["not JSON", "{}", '{"achieved":false,"evidence":"Not synced"}']) {
+    const budget = new ScreenBudget(75);
+    const stats = { calls: 0, ms: 0, tiered: 0, usage: [] };
+    const screen = new Screen();
+    const turn = new Turn({
+      device: "Fixture Mac", kind: "mac", screen: false, status() {},
+      tools: [{ name: "get_window_state", description: "", input_schema: {} }],
+      async call(tool, args) { return screen.call(tool, args); },
+    }, "In Capy, press Sync");
+    const env = { KEYS_URL: "https://keys.invalid", KEYS_TOKEN: "fixture", KEYS: {
+      fetch: async () => Response.json({ id: "fixture", object: "response", status: "completed", usage: { input_tokens: 100, output_tokens: 5 },
+        output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: output, annotations: [] }] }] }),
+    } };
+    const client = keysClient(env as never, "fixture", stats, undefined, budget);
+    await turn.call("get_window_state", scope, "Read");
+    await turn.call("click", { ...scope, element_token: "s00000001:7" }, "Press");
+    const check = windowCheck(client, "gpt-6.2-sol", turn, turn.request);
+    const reply = await macWriteReply(turn, "Done.", measuredCheck(check, stats, budget));
+    assert.equal(reply, MAC_UNCONFIRMED);
+    assert.equal(stats.calls, 1);
+    assert.ok(budget.spent > 0);
+    const valid = output.includes('"achieved":false');
+    assert.equal(budget.stopped, valid ? undefined : "invalid_verdict");
+    const result = summarize([{ id: "sync", ...grade(false, reply, true, budget.stopped), ok: false,
+      planner: 1, judge: stats.calls, rpcs: 3, ms: 80, reply, tools: [] }]).all;
+    assert.equal(result.trials, valid ? 1 : 0);
+    assert.equal(result.ms, valid ? 80 : null);
+    if (!valid) assert.deepEqual(await budget.check(5), { refused: "daily_limit" });
+  }
 });
 
 test("screen eval: the judge needs the requested state, not another selected radio button or the word Sync", () => {
