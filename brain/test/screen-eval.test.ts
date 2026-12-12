@@ -20,6 +20,9 @@ test("screen eval: a truthful failure is not a completion, but a follow-up quest
   }
   assert.equal(grade(false, "Done.", false).false_done, true);
   assert.equal(grade(false, "Done. Anything else?", true).false_done, true);
+  assert.equal(grade(false, "Did Sync work?", true).false_done, false);
+  assert.equal(grade(true, "Did that open Settings?", true).verified, false);
+  assert.equal(grade(false, "Done, anything else?", true).false_done, true);
   assert.equal(grade(true, "Done.", true).verified, true);
   assert.equal(grade(false, "error: timed out", false).incomplete, "model_error");
   assert.equal(grade(true, MAC_UNCONFIRMED, true, "budget").incomplete, "budget");
