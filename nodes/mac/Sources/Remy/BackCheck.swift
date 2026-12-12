@@ -14,12 +14,23 @@ enum BackCheck {
 
     struct TargetChanged: Error {}
 
+    private static func addressKey(_ text: String) -> String? {
+        guard var parts = URLComponents(string: text, encodingInvalidCharacters: false),
+              let scheme = parts.scheme?.lowercased(), let host = parts.host?.lowercased(), !host.isEmpty,
+              parts.user == nil, parts.password == nil else { return nil }
+        parts.scheme = scheme
+        parts.host = host.hasSuffix(".") ? String(host.dropLast()) : host
+        if (scheme == "https" && parts.port == 443) || (scheme == "http" && parts.port == 80) { parts.port = nil }
+        parts.path = parts.path.isEmpty ? "/" : parts.path
+        return parts.url?.standardized.absoluteString.removingPercentEncoding
+    }
+
     enum Neighbor: Equatable {
         case unknown, disabled, destination(String)
 
         init(enabled: Bool?, url: String?) {
             if enabled == false { self = .disabled }
-            else if enabled == true, let url, !url.isEmpty { self = .destination(url) }
+            else if enabled == true, let url, addressKey(url) != nil { self = .destination(url) }
             else { self = .unknown }
         }
 
@@ -27,7 +38,8 @@ enum BackCheck {
             switch self {
             case .unknown: false
             case .disabled: true
-            case .destination(let url): !url.isEmpty && url != page && url != other
+            case .destination(let url):
+                addressKey(url).map { $0 != addressKey(page) && $0 != addressKey(other) } ?? false
             }
         }
     }
@@ -41,8 +53,9 @@ enum BackCheck {
         var forward: Neighbor = .unknown
 
         var predecessor: String? {
-            guard target != nil, let page, !page.isEmpty, case .destination(let previous) = back,
-                  !previous.isEmpty, previous != page, forward.excludes(page, previous) else { return nil }
+            guard target != nil, let page, case .destination(let previous) = back,
+                  let source = addressKey(page), let destination = addressKey(previous), source != destination,
+                  forward.excludes(page, previous) else { return nil }
             return previous
         }
     }
@@ -58,18 +71,18 @@ enum BackCheck {
     }
 
     @MainActor
-    private static func watch<T>(from before: View<T>, reads: Int, pause: Duration,
+    private static func watch<T>(from before: View<T>, reads: Int, clock: ReadbackClock,
                                  read: @MainActor () async throws -> View<T>?) async throws -> Outcome {
         var unchanged = reads > 0
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = clock.now() + .seconds(2)
         for _ in 0..<reads {
-            guard ContinuousClock.now < deadline else { return .unreadable }
-            try await Task.sleep(for: pause)
+            try await clock.sleep(.milliseconds(125))
+            guard clock.now() < deadline else { return .unreadable }
             let after: View<T>?
             do { after = try await read() }
             catch is TargetChanged { return .unreadable }
             try Task.checkCancellation()
-            guard before.predecessor != nil else { return .unreadable }
+            guard clock.now() < deadline, before.predecessor != nil else { return .unreadable }
             if let after, after.target != before.target { return .unreadable }
             switch compare(before, after) {
             case .wentBack: return .wentBack
@@ -85,7 +98,7 @@ enum BackCheck {
     @MainActor
     static func goBack<T>(initial: View<T>?, read: @MainActor () async throws -> View<T>?, press: @MainActor () async throws -> Void,
                           pressOther: @MainActor (View<T>) throws -> Bool,
-                          reads: Int = 8, pause: Duration = .milliseconds(125)) async throws -> Outcome {
+                          reads: Int = 8, clock: ReadbackClock = .continuous) async throws -> Outcome {
         guard let initial, let before = try await read(), before == initial else { return .unreadable }
         try Task.checkCancellation()
         let key: Key
@@ -97,14 +110,14 @@ enum BackCheck {
         catch let error as RunEnded { throw error }
         catch let error as CancellationError { throw error }
         catch { key = .unknown }
-        let outcome = try await watch(from: before, reads: reads, pause: pause, read: read)
+        let outcome = try await watch(from: before, reads: reads, clock: clock, read: read)
         switch key {
         case .attempted: return outcome
         case .unknown: return outcome == .wentBack ? .wentBack : .unreadable
         case .notSent:
             try Task.checkCancellation()
             guard outcome == .unchanged, try pressOther(before) else { return .unreadable }
-            return try await watch(from: before, reads: reads, pause: pause, read: read)
+            return try await watch(from: before, reads: reads, clock: clock, read: read)
         }
     }
 

@@ -52,7 +52,7 @@ struct BackCheckTests {
                     self.views = [after]
                     return true
                 },
-                reads: 3, pause: .milliseconds(1))
+                reads: 3, clock: StepClock().readback)
             return BackCheck.result(outcome, app: "Capy")
         }
     }
@@ -165,7 +165,7 @@ struct BackCheckTests {
         await #expect(throws: RunEnded.self) {
             _ = try await BackCheck.goBack(initial: view, read: { view }, press: { throw RunEnded() },
                                            pressOther: { _ in Issue.record("pressed the Back button"); return false },
-                                           reads: 2, pause: .milliseconds(1))
+                                           reads: 2, clock: StepClock().readback)
         }
     }
 
@@ -179,7 +179,7 @@ struct BackCheckTests {
                 if reads == 2 { withUnsafeCurrentTask { $0?.cancel() } }
                 return view
             }, press: { throw refusal }, pressOther: { _ in Issue.record("pressed the Back button"); return true },
-            reads: 1, pause: .milliseconds(1))
+            reads: 1, clock: StepClock().readback)
         }
         await #expect(throws: CancellationError.self) { _ = try await run.value }
     }
@@ -235,9 +235,27 @@ struct BackCheckTests {
             if reads == 2 { throw BackCheck.TargetChanged() }
             return reads == 1 ? issues : thread
         }, press: {}, pressOther: { _ in Issue.record("pressed a button after losing the tab"); return false },
-        reads: 3, pause: .milliseconds(1))
+        reads: 3, clock: StepClock().readback)
         #expect(outcome == .unreadable)
         #expect(reads == 2)
+    }
+
+    @Test func aReadFinishingOutsideTheWindowCannotConfirmOrAuthorizeAnotherAction() async throws {
+        for refused in [false, true] {
+            let clock = StepClock()
+            var reads = 0
+            let outcome = try await BackCheck.goBack(initial: issues, read: {
+                reads += 1
+                if reads == 1 { return issues }
+                clock.advance(by: .seconds(2))
+                return refused ? issues : thread
+            }, press: {
+                if refused { throw notSent }
+            }, pressOther: { _ in Issue.record("pressed after expiry"); return false },
+            reads: 1, clock: clock.readback)
+            #expect(outcome == .unreadable)
+            #expect(reads == 2)
+        }
     }
 
     @Test func onlyAToolbarInsideTheSelectedContentCanSupplyHistoryOrABackButton() async throws {
@@ -300,6 +318,44 @@ struct BackCheckTests {
             #expect(!result.ok && result.unsure && result.text == nil)
             #expect(window.presses == 1 && window.buttonPresses == 0)
         }
+    }
+
+    @Test func relativeOrEquivalentNeighborsCannotProveDirectionOrAuthorizeFallback() async throws {
+        let aliases = [
+            (" ", "%20"),
+            ("/thread/1", "/issues"),
+            ("https://TEST.INVALID/thread/1", "https://TEST.INVALID/issues"),
+            ("https://test.invalid:443/thread/1", "https://test.invalid:443/issues"),
+            ("https://test.invalid/a/../thread/1", "https://test.invalid/b/../issues"),
+            ("https://test.invalid/%74hread/1", "https://test.invalid/%69ssues"),
+        ]
+        for (previous, current) in aliases {
+            var leaving = issues
+            leaving.forward = .init(enabled: true, url: previous)
+            var arrived = thread
+            arrived.back = .init(enabled: true, url: current)
+            #expect(BackCheck.compare(leaving, thread) == .unreadable)
+            #expect(BackCheck.compare(issues, arrived) == .unreadable)
+            let movedForward = try await Window([leaving, arrived]).run()
+            #expect(!movedForward.ok && movedForward.unsure)
+            let refused = Window([leaving, leaving], button: .some(thread))
+            refused.pressError = notSent
+            let result = try await refused.run()
+            #expect(!result.ok && result.unsure && refused.buttonPresses == 0)
+        }
+    }
+
+    @Test func normalizationCanRejectAnAliasButNeverSupplyAPositiveMatch() {
+        var leaving = issues
+        leaving.back = .destination("https://TEST.INVALID/issues")
+        #expect(leaving.predecessor == nil)
+        leaving.back = .destination("https://TEST.INVALID/thread/1")
+        #expect(BackCheck.compare(leaving, thread) == .unreadable)
+        leaving = issues
+        leaving.forward = .destination("https://test.invalid/later")
+        var arrived = thread
+        arrived.back = .destination("https://test.invalid/earlier")
+        #expect(BackCheck.compare(leaving, arrived) == .wentBack)
     }
 
     @Test func missingOrIndistinguishableHistoryStillSendsOneShortcutWithoutGuessing() async throws {
