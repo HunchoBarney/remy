@@ -7045,3 +7045,127 @@ for (const route of ["to", "copying", "blind-copying", "reply all", "display"]) 
     });
   }
 }
+
+for (const route of ["click", "press_key", "group", "individual"]) for (const phase of ["prepared", "waiting", "crossing Yes", "busy"]) {
+  test(`KAR-537: ${route} keeps one opaque send indivisible (${phase})`, async (t) => {
+    const messages = route === "group" || route === "individual";
+    const tool = messages ? "messages" : route;
+    const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
+    const { ws, frame, access, hooks, models, holdAdmission, untilReply, drain } = await mailFixture(t, undefined, capabilities);
+    if (!messages) await frame(ws, "hello", { device: "mac", runs: true, capabilities,
+      tools: [{ name: tool, input_schema: { type: "object" }, description: tool }] });
+    const individual = route === "individual";
+    const chat = individual ? "Ada" : "Ada and Bea";
+    const args = messages ? { action: "send", group: !individual, chat, text: "Hi", final: true }
+      : route === "click" ? { pid: 1, window_id: 9, element_token: "s00000001:1" } : { key: "Return", pid: 1, window_id: 9 };
+    const consent = individual ? "Send “Hi” to Ada, one-on-one, in Messages?" : messages ? "Send “Hi” to the group Ada and Bea in Messages?"
+      : route === "click" ? "Pressing “Send” sends this to other people. Send it? Say “yes, send it”, or “not yet”."
+      : "That key in “Message” could submit it, and “Send” is right there. Do you want me to press it? Say “yes”, or “not yet”.";
+    const model = hooks.model;
+    hooks.model = async (input) => models() === 1 ? modelReply([{
+      type: "function_call", id: "step", call_id: "step", name: tool, status: "completed", arguments: JSON.stringify(args),
+    }]) : model(input);
+    const send = ws.send.bind(ws), calls: unknown[] = [];
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      if (call.args.approval) calls.push([call.tool, call.args.chat]);
+      const result = call.args.approval ? { ok: true, text: "Sent.", effect: "confirmed" }
+        : { ok: false, consent, consent_token: "step", consent_tier: "spoken" };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    const ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const prepared = phase === "prepared", busy = phase === "busy" || phase === "crossing Yes";
+    hooks.get = async (key) => {
+      if (key === "learning" && (prepared ? access().runs.get("ask")?.turn.consent : busy && access().pendingConfirm?.busy)) {
+        ready.resolve();
+        await release.promise;
+      }
+    };
+    const published = untilReply("ask");
+    const request = messages ? `Text ${chat} saying Hi` : "Send the email to Ada and Bea";
+    await frame(ws, "request", spokenAnswer("ask", undefined, request));
+    await (prepared ? ready.promise : published);
+    const id = ws.last("confirm")?.id;
+    if (!prepared) assert.equal(ws.last("confirm")?.prompt, consent);
+    const admission = prepared || phase === "crossing Yes" ? holdAdmission() : undefined;
+    const noun = messages ? "text" : "email";
+    const stop = () => frame(ws, "request", spokenAnswer("stop", undefined, `Stop the ${noun} to Bea, not the ${noun} to Ada`));
+    try {
+      const reply = untilReply("stop");
+      const early = admission && stop();
+      await admission?.checking;
+      const yes = busy && frame(ws, "confirm.answer", { id, yes: true, source: "tap", request: "go" });
+      if (yes) await ready.promise;
+      if (prepared) release.resolve();
+      admission?.release();
+      await Promise.all([early ?? stop(), reply]);
+      if (!individual) assert.match(ws.sent.find((x) => x.type === "reply" && x.id === "stop")!.text, /stopped the whole send/i);
+      assert.deepEqual(calls, []);
+      release.resolve();
+      await Promise.all([yes, published]);
+      await drain();
+      const card = ws.last("confirm");
+      if (prepared) assert.equal(!!card, individual);
+      if (card) await frame(ws, "confirm.answer", { id: card.id, yes: true, source: "tap", request: "late" });
+      await drain();
+      assert.deepEqual(calls, individual ? [["messages_send", "Ada"]] : []);
+    } finally {
+      admission?.release();
+      release.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
+for (const source of ["tap", "voice"]) for (const target of ["Ada", "Bea", "Cara"]) {
+  test(`KAR-537: withdrawing ${target} keeps independent unsubscribe calls after ${source} Yes`, async (t) => {
+    const { ws, access, hooks, models, say, frame, sent, holdDispatch, untilReply, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+    const model = hooks.model, fetch = globalThis.fetch;
+    hooks.model = async (request) => models() === 1 ? modelReply([{
+      type: "function_call", id: "unsub", call_id: "unsub", name: "inbox_cleanup", status: "completed", arguments: JSON.stringify({ action: "unsubscribe" }),
+    }]) : model(request);
+    t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+      if (input.endsWith("/execute")) {
+        const call = JSON.parse(String(init.body));
+        if (call.tool_slug === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") {
+          const domain = `${call.arguments.message_id}.test`;
+          const headers = [{ name: "From", value: `Team <team@${domain}>` }, { name: "List-Unsubscribe", value: `<mailto:unsubscribe@${domain}>` }];
+          return Response.json({ result_type: "completed", data: { successful: true, data: { payload: { headers } } } });
+        }
+      }
+      return fetch(input, init);
+    });
+    t.mock.method(access(), "readInbox", async () => ({
+      scanned: 4, kinds: {
+        promotions: { senders: new Map(["ada", "bea"].map((id) => [`${id}.test`, { sample: { id, name: id }, count: 2 }])), ids: ["1", "2", "3", "4"] },
+        forums: { senders: new Map(), ids: [] },
+      },
+    }));
+    await say("ask", "Unsubscribe me from these newsletters");
+    const id = ws.last("confirm")!.id;
+    const dispatch = holdDispatch();
+    try {
+      const yes = source === "tap" ? frame(ws, "confirm.answer", { id, source, yes: true }) : frame(ws, "request", spokenAnswer("yes", id));
+      await dispatch.preparing;
+      const keep = target === "Ada" ? "Bea" : "Ada";
+      const replied = untilReply("stop");
+      await frame(ws, "request", spokenAnswer("stop", undefined, `Stop the email to ${target}, not the email to ${keep}`));
+      await replied;
+      assert.deepEqual(sent, []);
+      dispatch.release();
+      await yes;
+      await drain();
+      if (target !== "Cara") assert.match(ws.last("turn")!.turn.text, /Unsubscribed from 1 of 2 senders; stopped/);
+      await frame(ws, "confirm.answer", { id, source: "tap", yes: true });
+      await drain();
+      assert.deepEqual(sent, ["Ada", "Bea"].filter((name) => name !== target).map((name) => `unsubscribe@${name.toLowerCase()}.test`));
+    } finally {
+      dispatch.release();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}

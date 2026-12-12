@@ -217,7 +217,7 @@ const stopTerms = (part: string) => termsOf(words(part));
 
 interface StopName { words: ReadonlySet<string>; subjects: ReadonlySet<string>; recipients: string[][]; addressed?: string[] }
 export interface StopAction extends StopName {
-  label: string[]; sending: boolean; completed?: boolean; unknownRecipient?: boolean;
+  label: string[]; sending: boolean; completed?: boolean; unknownRecipient?: boolean; opaqueGroup?: boolean;
   nextRecipient?: number; members?: { alias: string[]; local: string[] }[]; unassigned?: string[][];
 }
 interface Reference { literal?: ReturnType<typeof stopName>; terms: string[]; recipient: string[] }
@@ -373,6 +373,28 @@ function batchRecipient(run: Pick<Addressable, "request" | "turn">) {
   const raw = taskWords(run, true, true);
   const address = messageAddress(raw);
   return address ? recipientWords(raw.slice(address.start, address.end)) : [];
+}
+
+export function intendedGroup(run: Pick<Addressable, "request" | "turn" | "editOf">) {
+  const clause = taskWords(run, true, true);
+  const address = messageAddress(clause);
+  const role = run.editOf?.subject.find((word) => MESSAGING.has(word)) ?? address?.role;
+  if (!role) return;
+  const recipient = run.editOf?.batchRecipient ?? (address && clause.slice(address.start, address.end));
+  if (recipient) return addressedGroup(role, recipient);
+}
+
+function addressedGroup(role: string, recipient: string[]) {
+  const names: string[][] = [];
+  for (const part of recipientWords(recipient).join(" ").split(NAME_SEPARATOR)) {
+    const name = words(part);
+    if (!name.length) continue;
+    if (VERBS.has(name[0]) || BREAK.has(name[0]) || COMPOSING.has(name[0])) break;
+    const end = name.findIndex((word) => BREAK.has(word) || VERBS.has(word));
+    names.push(end < 0 ? name : name.slice(0, end));
+    if (end >= 0) break;
+  }
+  if (names.length > 1) return { role, names };
 }
 
 export function sendMailboxes(args: Record<string, unknown>): (string | undefined)[] {
@@ -560,6 +582,7 @@ export function declines(text: string, running: Addressable[], sending: boolean)
 interface PendingTask {
   request?: string; label?: string; tool?: string; sending?: boolean;
   recipient?: string[]; contact?: unknown; display?: string; mailbox?: unknown; labels?: (string | undefined)[];
+  group?: ReturnType<typeof intendedGroup>;
 }
 
 function batchNames(destinations: unknown[], labels: PendingTask["labels"], recipient: string[] = []) {
@@ -598,6 +621,13 @@ export function stopAction(pending: PendingTask): StopAction {
   if (pending.sending && Array.isArray(pending.mailbox) && pending.mailbox.length) {
     return { words: identity, subjects: identity, label, sending: true, ...batchNames(pending.mailbox, pending.labels, pending.recipient) };
   }
+  if (pending.sending && !pending.mailbox && !pending.contact && !pending.display) {
+    const group = pending.group;
+    if (group) {
+      if (!identity.has("email")) identity.add(group.role);
+      return { words: identity, subjects: identity, label, sending: true, recipients: group.names, nextRecipient: 0, opaqueGroup: true };
+    }
+  }
   const recipients = [pending.contact, pending.display, pending.mailbox].flatMap((value) =>
     typeof value === "string" && value.trim() ? [words(value)] : []);
   if (pending.recipient?.length) recipients.push(pending.recipient);
@@ -614,7 +644,8 @@ export function nextSendAction(previous: StopAction, request: string | undefined
     const next = prior.slice(end + 1);
     const address = messageAddress(next);
     if (address && address.start < address.end) {
-      return stopAction({ request: address.role, recipient: next.slice(address.start, address.end), tool, sending: true, ...destinations });
+      const recipient = next.slice(address.start, address.end);
+      return stopAction({ request: address.role, recipient, tool, sending: true, group: addressedGroup(address.role, recipient), ...destinations });
     }
   }
   const action = stopAction({ request, tool, sending: true, ...destinations });

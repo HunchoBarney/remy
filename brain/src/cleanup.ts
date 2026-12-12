@@ -1,4 +1,4 @@
-import { type Bulk, fmt, REMY_BULK, type ScanRead, type Scanned, SCAN_LIMITS, scanAll } from "./bulk.ts";
+import { type Bulk, fmt, REMY_BULK, type ScanRead, type Scanned, SCAN_LIMITS, scanAll, WithdrawnRecipient } from "./bulk.ts";
 import { type AppAction, unknownOutcome } from "./apps.ts";
 import { type Execute, person } from "./feed.ts";
 import { clutterCategories, gmailAddresses, gmailHeaders, gmailLabels } from "./gmail-metadata.ts";
@@ -740,6 +740,7 @@ export async function runUnsubscribe(run: Execute, post: (url: string) => Promis
   const failed: string[] = [];
   let done = 0;
   let unconfirmed = 0;
+  let skipped = false;
   for (const target of targets) {
     if (signal?.aborted || withdrawn()) break;
     try {
@@ -751,7 +752,8 @@ export async function runUnsubscribe(run: Execute, post: (url: string) => Promis
         done++;
       } else failed.push(target.name);
     } catch (error) {
-      if (unknownOutcome(error)) unconfirmed++;
+      if (error instanceof WithdrawnRecipient) skipped = true;
+      else if (unknownOutcome(error)) unconfirmed++;
       else if (!withdrawn()) failed.push(target.name);
     }
   }
@@ -761,6 +763,6 @@ export async function runUnsubscribe(run: Execute, post: (url: string) => Promis
     unconfirmed,
     ok: done > 0,
     ...(unconfirmed ? { unsure: true } : {}),
-    text: `Unsubscribed from ${fmt(done)} of ${counted(targets.length, "sender")}${failed.length ? `; ${listed(failed)} didn't take it` : ""}${unconfirmed ? `; ${fmt(unconfirmed)} unconfirmed` : ""}${signal?.aborted || (withdrawn() && done < targets.length) ? "; stopped" : ""}. Senders can take a few days to stop.`,
+    text: `Unsubscribed from ${fmt(done)} of ${counted(targets.length, "sender")}${failed.length ? `; ${listed(failed)} didn't take it` : ""}${unconfirmed ? `; ${fmt(unconfirmed)} unconfirmed` : ""}${skipped || signal?.aborted || (withdrawn() && done < targets.length) ? "; stopped" : ""}. Senders can take a few days to stop.`,
   };
 }
