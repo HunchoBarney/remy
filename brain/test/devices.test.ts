@@ -759,6 +759,71 @@ for (const [title, request, text] of [
   }
 });
 
+for (const text of ["Stop the email to Ada", "Stop everything"]) test(`KAR-537: ${text} during verification with two PC holds`, async (t) => {
+  const { instance, tell, connect, directory, ctx } = home(() => [], { REMOTE_YES_HOMES: "owner@2099-04-20" });
+  const keys = new ApprovalKeys(memorySql());
+  const checking = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>(), verified = Promise.withResolvers<void>();
+  directory.prepareRemote = (step: RemoteStep) => remoteConfirm(keys, step);
+  directory.verifyRemote = async (step: RemoteStep & RemoteFields, signature: unknown) => {
+    checking.resolve();
+    await ready.promise;
+    const verdict = await remoteYes(keys, step, signature, false);
+    verified.resolve();
+    return verdict;
+  };
+  const mac = await connect("mac-1", { device: "mac", remote_requester: true, runs: true }, 1);
+  const pc = await connect("pc-1", { device: { kind: "windows", name: "PC", remote: true } }, 2);
+  const work = await connect("pc-2", { device: { kind: "windows", name: "Work", remote: true } }, 3);
+  for (const ws of [mac, pc, work]) ws.serializeAttachment({ ...ws.deserializeAttachment(), keyed: true });
+  const launch = async (target: Socket, id: string, request: string, label: string) => {
+    const abort = new AbortController();
+    (instance as any).runs.set(id, { id, request, label, started: Date.now(), turn: { abort }, on: new Set(), from: "mac-1" });
+    const link = await (instance as any).link(target, id, Date.now(), undefined, mac);
+    t.after(() => { abort.abort(); link.close(); });
+    const result = link.call("computer", { action: { type: "click", x: 1, y: 2 } });
+    const call = calls(target).at(-1).id;
+    const question = Promise.withResolvers<{ id: string; action: string }>();
+    const send = mac.send;
+    t.mock.method(mac, "send", (raw: string) => {
+      send(raw);
+      const message = JSON.parse(raw);
+      if (message.type === "confirm") question.resolve(message);
+    });
+    await tell(target, { type: "asking", id: call, kind: "send", prompt: `Send the ${label}?`, app: "mail.exe" });
+    return { abort, call, card: await question.promise, result };
+  };
+  const ada = await launch(pc, "ada", "On my PC send an email to Ada", "Email Ada");
+  const yes = tell(mac, { type: "confirm.answer", id: ada.card.id, action: ada.card.action, yes: true, source: "tap" });
+  await checking.promise;
+  const sam = await launch(work, "sam", "On my Work PC send a message to Sam", "Message Sam");
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const get = ctx.storage.get;
+  t.mock.method(ctx.storage, "get", async (key: string) => {
+    assert.equal(key, "rateBuckets");
+    entered.resolve();
+    await release.promise;
+    return get(key);
+  }, { times: 1 });
+  try {
+    const stop = tell(mac, { type: "request", id: "stop", text, via: "voice", final: true });
+    await entered.promise;
+    ready.resolve();
+    await verified.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(pc.sent.some((frame) => frame.type === "approval"), false);
+    release.resolve();
+    await Promise.all([stop, yes]);
+    assert.equal((await ada.result).ok, false);
+    assert.deepEqual(pc.sent.filter((frame) => frame.type === "cancel").map((frame) => frame.id), [ada.call]);
+    assert.equal(sam.abort.signal.aborted, text === "Stop everything");
+    assert.equal(work.sent.some((frame) => frame.type === "cancel"), text === "Stop everything");
+    assert.equal(pc.sent.some((frame) => frame.type === "approval" && frame.yes), false);
+  } finally {
+    ready.resolve();
+    release.resolve();
+  }
+});
+
 test("remote dispatch needs an allowlisted, unexpired home and two keyed same-home sockets", async () => {
   const held = { action: { type: "click", x: 1, y: 2 } };
   const other = "acct_" + "b".repeat(20);
