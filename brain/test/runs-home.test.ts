@@ -1715,10 +1715,23 @@ test("a spoken no followed by don't stop keeps both runs instead of replacing th
   assert.equal(await checkVoiceStop(deskAndTable, "no, don’t stop the table"), "I didn't stop anything.");
 });
 
+for (const text of ["wait, don’t stop the table", "actually don’t stop the table", "no, don’t cancel the table", "no, please, don’t stop the table"]) {
+  test(`voice keeps both runs when a correction negates Stop: ${text}`, async () => {
+    assert.equal(await checkVoiceStop(deskAndTable, text), "I didn't stop anything.");
+  });
+}
+
 test("voice Stop preserves 'not to' in the requested reminder", async () => {
   const reminders = { groceries: "set a reminder not to forget the groceries", milk: "set a reminder to buy milk" };
   await checkVoiceStop(reminders, "stop the reminder not to forget the groceries", "groceries");
 });
+
+for (const text of ["stop the email to Alex, not to Dana", "stop the email to Alex not to Dana"]) {
+  test(`voice Stop separates recipients: ${text}`, async () => {
+    const drafts = { alex: "draft an email to Alex", dana: "draft an email to Dana" };
+    assert.equal(await checkVoiceStop(drafts, text, "alex"), "Stopped the email alex one.");
+  });
+}
 
 test("voice Stop protects each alternative after except, even with different length names", async () => {
   const desks = { lamp: "find a desk lamp", standing: "look for a white standing desk", chair: "find a desk chair" };
@@ -1728,15 +1741,25 @@ test("voice Stop protects each alternative after except, even with different len
 test("voice Stop distinguishes drafts by channel even when both name the same person", async () => {
   const drafts = { email: "draft an email to Dana", text: "draft a text to Dana" };
   assert.equal(await checkVoiceStop(drafts, "stop the Dana drafts, not the email", "text"), "Stopped the text dana one.");
+  assert.equal(await checkVoiceStop({ ...drafts, call: "call Dana" }, "stop the Dana draft, not the email", "text"), "Stopped the text dana one.");
 });
 
 test("voice Stop ignores an absent packing list rather than protecting the grocery list", async () => {
   assert.equal(await checkVoiceStop({ grocery: "write a grocery list" }, "stop the grocery list, not the packing list", "grocery"), "Stopped the grocery list one.");
 });
 
+const repeatStop = "I didn't stop anything. Say “stop” followed by the task name.";
 test("voice Stop asks locally when the exclusion cannot distinguish the runs", async () => {
   const lists = { grocery: "write a grocery list", packing: "make a packing list" };
-  assert.equal(await checkVoiceStop(lists, "stop the lists, not that one"), "I didn't stop anything. Which task should I stop?");
+  assert.equal(await checkVoiceStop(lists, "stop the lists, not that one"), repeatStop);
+  assert.equal(await checkVoiceStop(deskAndTable, "stop everything but the desk"), repeatStop);
+  assert.equal(await checkVoiceStop({ grocery: "write a grocery list", desk: deskAndTable.desk }, "stop the lists, except the one for groceries"), repeatStop);
+});
+
+test("voice Stop asks locally if an incomplete exclusion still identifies the remaining draft's channel", async () => {
+  const drafts = { email: "draft an email to Dana" };
+  assert.equal(await checkVoiceStop(drafts, "stop the Dana drafts, not the email though"), repeatStop);
+  assert.equal(await checkVoiceStop(drafts, "stop Dana’s drafts, except her email"), repeatStop);
 });
 
 for (const via of ["voice", "home"] as const) {
