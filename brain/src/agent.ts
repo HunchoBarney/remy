@@ -267,6 +267,10 @@ export class Turn {
       return await this.call(tool, args, step, this.node, final);
     } finally {
       if (this.consent === question) this.consentAction = action;
+      if (typeof action.arguments.lastInBatch === "boolean") {
+        this.macProof.endBatchAfterApproval(action.arguments.lastInBatch);
+        if (this.consentAction) this.consentAction.arguments.lastInBatch = action.arguments.lastInBatch;
+      }
       this.approved = this.approval = undefined;
     }
   }
@@ -295,6 +299,7 @@ export class Turn {
     args = stripReserved(args);
     const released = this.releasedMac;
     if (released?.action.arguments.tool === tool && jcs(released.action.arguments.args) === jcs(args)) return released.result;
+    const remaining = tool === "click" ? this.screenProof.remainingPresses : 0;
     const finishProof = this.screenProof.begin(node, tool, args);
     if (typeof finishProof === "object") return finishProof;
     this.node.status({ state: "acting", device: this.node.device, step });
@@ -347,7 +352,8 @@ export class Turn {
       this.consent = result.consent;
       this.consentToken = result.consent_token;
       this.consentTier = result.consent_tier;
-      this.consentAction = macAction(tool, args, step, final);
+      this.consentAction = macAction(tool, args, step, final || remaining > 0);
+      if (remaining) this.consentAction.arguments.lastInBatch = remaining === 1;
       if (tool === "messages_send") this.consentApp = "Messages";
       this.abort.abort();
       throw new Error("needs consent");

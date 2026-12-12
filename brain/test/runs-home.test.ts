@@ -154,6 +154,68 @@ for (const route of ["stable", "changed", "repeat Details", "renamed", "stale re
   });
 }
 
+for (const route of ["stale", "replacement", "consumed", "final verified", "final unverified"] as const) {
+  test(`KAR-397: a Mac yes releases only the exact recovery press (${route})`, async () => {
+    const scope = { pid: 7001, window_id: 71 };
+    const last = route.startsWith("final");
+    const question = "Submit this draft?";
+    const target = { ...scope, element_token: "s00000001:1" };
+    const submit = { click: { name: "Submit" } };
+    const batch = { ...scope, steps: last ? [submit] : [submit, { click: { name: "Preview" } }] };
+    let checks = 0;
+    let plans = 0;
+    const { home, ws, sent, say, settle, stored, done } = scriptedMac((body, n) => {
+      if (body.text?.format?.name === "remy_check") {
+        checks++;
+        return modelSays(JSON.stringify({ achieved: route !== "final unverified", evidence: "Fixture receipt" }));
+      }
+      plans++;
+      if (plans === 1) return toolCall(n, "run_steps", batch);
+      if (plans === 2) return toolCall(n, "get_window_state", scope);
+      if (plans === 3) return toolCall(n, "click", target);
+      if (plans === 4 && route === "stale") return toolCall(n, "click", { ...scope, element_token: "s00000001:2" });
+      if (plans === 4) return toolCall(n, "get_window_state", scope);
+      if (plans === 5 && route !== "stale") return toolCall(n, "click", { ...scope, element_token: "s00000002:2" });
+      return modelSays("Done.");
+    }, { runs: true, consentTiers: true });
+    stored.set("nodeTools:n1", ["run_steps", "get_window_state", "click"].map((name) => ({ name, description: name, input_schema: { type: "object" } })));
+    const send = ws.send;
+    const calls: any[] = [];
+    let reads = 0;
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type !== "call") return;
+      calls.push(frame);
+      const rows = !reads ? '- [1] AXButton "Submit" [id=submit actions=[press]]\n- [2] AXButton "Preview" [id=preview actions=[press]]'
+        : last ? '- [1] AXHeading "Submitted"' : `- [2] AXButton "Preview" [id=${route === "consumed" ? "submit" : "other"} actions=[press]]`;
+      const result = frame.tool === "run_steps" ? { ok: false, error: "No steps ran.", result_code: "batch_needs_target" }
+        : frame.tool === "get_window_state" ? { ok: true, text: `window_id=71 pid=7001 elements=${reads ? 1 : 2} snapshot_id=s0000000${++reads}\n\n${rows}` }
+        : frame.args.element_token === target.element_token && !frame.args.approval
+          ? { ok: false, consent: question, consent_token: "fixture-token", consent_tier: "spoken" }
+          : { ok: true, text: "Submitted.", effect: "confirmed" };
+      queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+    };
+    try {
+      await say("task", last ? "Submit the draft." : "Submit the draft and then Preview it.", "voice", { final: true });
+      await settle(() => replies(sent).some((reply) => reply.id === "task"));
+      assert.equal(replies(sent)[0].state, "confirm");
+      await say("approve", "Yes", "voice", { final: true, quiet: true });
+      await settle(() => replies(sent).some((reply) => reply.id === "approve"));
+      assert.deepEqual(calls.filter((call) => call.tool === "click").map((call) => call.args), [
+        target, { ...target, approved: question, approval: "fixture-token" },
+      ]);
+      assert.equal(plans, 3);
+      assert.equal(reads, last ? 2 : 1);
+      assert.equal(checks, last ? 1 : 0);
+      assert.equal(replies(sent).at(-1).state, route === "final verified" ? "done" : "error");
+      assert.equal(replies(sent).at(-1).text, route === "final verified" ? "Submitted." : MAC_UNCONFIRMED);
+    } finally {
+      await done();
+    }
+  });
+}
+
 for (const route of ["direct final", "approved final", "verified approval", "failed screenshot"] as const) {
   test(`KAR-435: ${route} respects Mac write proof without replaying the write`, async () => {
     const target = { pid: 2, window_id: 9, element_token: "s00000001:1" };

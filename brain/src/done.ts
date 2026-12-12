@@ -198,6 +198,11 @@ export class MacScreenProof {
 
   get recovering() { return this.recovery !== undefined; }
   get incomplete() { return this.recovery === null || !!this.recovery?.remaining.length; }
+  get remainingPresses() { return this.recovery?.remaining.length ?? 0; }
+
+  endBatchAfterApproval(lastInBatch: boolean) {
+    this.recovery = lastInBatch && this.write?.scope ? { scope: this.write.scope, remaining: [], consumed: new Set() } : null;
+  }
 
   begin(node: NodeLink, tool: string, args: Record<string, unknown>): ((result?: NodeResult) => void) | NodeResult | undefined {
     const recovery = this.recovery;
