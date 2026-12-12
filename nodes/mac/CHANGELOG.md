@@ -4,7 +4,7 @@
 
 ### What's new
 
-- “Go back” says “Went back” only after the same window shows a different view. If the view doesn't change, Remy presses that window's own Back button once. If it still can't see a change, or can't read the window, it says so and doesn't press Back again. (#369; KAR-496)
+- “Go back” now checks that the original tab shows the previous page and that Forward points to the page you left. A new title or a different tab isn’t enough. If the shortcut might have gone through, Remy won’t press Back again. (#369, #425; KAR-496)
 - Remy says an action is done only when a fresh read of what you asked about shows the result. Otherwise it tells you what it sees instead and doesn't repeat the action. “Show Home” opens Remy's own Home, not Apple's Home app. (#351, #381; KAR-435, KAR-424)
 - “Scroll to the bottom” and “Scroll to the top” now check that the same pane reached the requested edge. Movement alone doesn’t count. If the scroll bar is briefly unreadable, Remy checks again without scrolling twice. When following the focused pane, it stops checking if focus leaves, even if it returns. (#423; KAR-435)
 - Typing hands-free into web and Electron message boxes, such as Slack, Chrome pages and Capy, now lands the text and says done only after reading it back. If two tries leave a field unchanged, Remy doesn't type into that field again in the same request. (#374, #392; KAR-423)
@@ -37,6 +37,7 @@
 - Stop now catches a task whose first action is already waiting on your Mac but hasn’t started yet, whether you stop one task or all of them. (#420; KAR-535)
 - When Remy sends several actions to a background window, clicks and key presses written in shorthand no longer ask to use the foreground. An app can refuse the action instead of taking focus. (#422; KAR-535)
 - Asking for a specific window no longer lets one Remy task use an app another task is using. If a later step or check names only a window title without identifying the app, Remy can refuse the sequence before it ties up the app. (#424; KAR-535)
+- If a sequence needs a fresh look at a button, your Mac stops it before the first step. With the matching Brain update, Remy can handle some of these requests one click at a time, checking the exact button in the original window before each click. If Remy asks about a click, your “yes” approves only that step, not the rest of the sequence. (#426; KAR-397)
 - If typing into a background window fails, Remy no longer replaces your clipboard and presses Command-V to try again. If it can’t verify an edit, it stops rather than risk typing twice. (#421; KAR-536)
 - Fixes a timing problem in the app-connection tests that failed on slower Macs. (#373; KAR-499)
 - Fixes a build failure with Xcode 26.3. (#395)
@@ -50,7 +51,8 @@
 - In Messages, a yes said just before Remy's question reaches the Mac can still count as approval. This happens when Live delivers that yes a few seconds late and a short sound (up to about 1.5 s) follows the question. A real Messages send hasn't been checked yet. (#371; KAR-479)
 - Remy reads Focus from a system file that needs Full Disk Access. Without it, Remy never speaks a heads-up, though notifications still follow Focus. Alerts and spoken items also need the 0.1.8 Brain deploy. (#386; KAR-500)
 - **Move & Open** from a quarantined, unnotarized download after **Open Anyway** hasn't been checked end to end. (KAR-343)
-- In a multi-step request, Remy doesn't yet recheck every button after earlier steps change the screen. Review sensitive actions in the app. (#297, KAR-397)
+- If an app doesn’t share its history, Back may work without confirmation. Check the page instead of repeating the command. (#425; KAR-496)
+- A multi-step request can stop unfinished if Remy can’t identify the next button. Until the matching Brain update is live, an older Brain can say “done” after the Mac declined the sequence. Check the result in the app rather than repeating a click that may have worked. (#297, #426; KAR-397)
 - Moving an existing calendar event or closing a Todoist or Asana task can still ask for approval. Some login fields and iPhone chats can also ask for an extra confirmation or a tap. Use the app's own controls for purchases and account changes on iPhone and TV. (#294, #297, KAR-397)
 - Review attachments before sending in Mail. Remy doesn't yet recheck the contents of attachments that keep the same name, and it can't always recheck the sender and attachments. (#297, KAR-397)
 
