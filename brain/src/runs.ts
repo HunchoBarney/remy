@@ -106,7 +106,7 @@ function capitalised(label: string): string {
 }
 
 /** A run as voice addresses it. */
-export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[]; pendingAction?: unknown }; sendHints?: string[]; approval?: StopAction; approvalFor?: string; asking?: boolean }
+export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[]; pendingAction?: unknown }; sendHints?: string[]; chat?: string; approval?: StopAction; approvalFor?: string; asking?: boolean }
 
 /** What a request says about the runs already going. `runs` are ids, newest first. */
 export type Control =
@@ -204,7 +204,7 @@ function taskName(run: Addressable) {
   const channel = subject.findIndex((word) => CHANNEL.has(word));
   const address = channel >= 0 ? channel : subject.findIndex((word) => MESSAGING.has(word));
   const start = clause.indexOf(request[address]) + 1;
-  const recipient = address >= 0 ? clause.slice(start + (clause[start] === "to" || clause[start] === "from" ? 1 : 0))
+  const recipient = run.chat ? tokens(run.chat) : address >= 0 ? clause.slice(start + (clause[start] === "to" || clause[start] === "from" ? 1 : 0))
     : COMPOSING.has(first) && [...heading].some((word) => CHANNEL.has(word)) ? [] : undefined;
   return { run, heading, subject, recipient, words: new Set([...raw, ...words(run.label)].map(nameStem)) };
 }
@@ -271,7 +271,9 @@ function stopTask(run: Addressable, competing: boolean) {
   }
   const primary = subjects(taskWords(run, true));
   if (primary.includes("text") || primary.includes("message")) primary.push("text", "message");
-  return { run, words: new Set([...stopTerms(run.label), ...primary]), subjects: new Set(primary), recipients: [stopRecipient(run.request, undefined, run.turn?.openApps)] };
+  const chat = run.chat ? tokens(run.chat) : undefined;
+  return { run, words: new Set([...stopTerms(run.label), ...primary]), subjects: new Set(primary),
+    recipients: [chat ?? stopRecipient(run.request, undefined, run.turn?.openApps)], addressed: chat };
 }
 
 function references(targets: string, exclusions: string[], names: StopName[], competing: boolean) {
@@ -303,14 +305,16 @@ function references(targets: string, exclusions: string[], names: StopName[], co
 }
 
 function matches({ terms, recipient, literal }: Reference, task: StopName): boolean {
-  if (recipient.length) return task.recipients.some((name) => recipient.every((word, i) => name[i] === word)) && terms.every((word) => task.subjects.has(word));
+  if (recipient.length) return (!task.addressed || task.addressed.length === recipient.length)
+    && task.recipients.some((name) => recipient.every((word, i) => name[i] === word)) && terms.every((word) => task.subjects.has(word));
   if (task.recipients.some((name) => name.length && terms.includes(nameStem(name[0])))) return false;
   let at = 0;
-  return !!terms.length && terms.every((word, i) => {
+  const match = !!terms.length && terms.every((word, i) => {
     if (literal?.[i].person && task.addressed) return task.addressed[at++] === literal[i].word;
     if (VERBS.has(word) || CHANNEL.has(word)) return task.subjects.has(word);
     return task.addressed ? task.addressed[at++] === literal?.[i].word : task.words.has(word);
   });
+  return match && (!at || at === task.addressed?.length);
 }
 
 function moreSpecific(target: Reference, exclusion: Reference): boolean {

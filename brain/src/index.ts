@@ -3873,6 +3873,7 @@ export class Home extends DurableObject<Env> {
       card.withdrawn = true;
       this.runStopped(replay.id);
     }
+    if (this.pendingRecipient && this.pendingRecipient.node === this.pendingNode && this.pendingRecipient.at < card.at) this.pendingRecipient = undefined;
     this.clearConfirm(!!replay);
     if (!replay) ws.send(JSON.stringify({ type: "confirm.cleared", id: card.id, outcome: "no" }));
     return !!replay;
@@ -3891,8 +3892,8 @@ export class Home extends DurableObject<Env> {
     }
     const active = this.activeSends(node, ws).filter((send) => !send.withdrawn);
     const captured = active.find((send) => send.id === ingress.voiceConfirmation);
-    if (!captured && !remote && ingress.confirmation && this.pendingRecipient?.node === node
-        && Date.now() - this.pendingRecipient.at <= CONFIRM_TTL_MS && !this.pendingConfirm?.busy) return;
+    if (!captured && !remote && ingress.confirmation && this.pendingRecipient?.node === node && this.pendingConfirm
+        && this.pendingRecipient.at >= this.pendingConfirm.at && Date.now() - this.pendingRecipient.at <= CONFIRM_TTL_MS && !this.pendingConfirm.busy) return;
     const waiting = !captured && ingress.confirmation ? this.pendingSend(ws) : undefined;
     const other = !captured && !waiting && ingress.confirmation && this.pendingConfirm ? this.stopIdentity(this.pendingConfirm) : undefined;
     const send = captured ?? waiting ?? active[0];
@@ -4996,7 +4997,10 @@ export class Home extends DurableObject<Env> {
         clearTimeout(timer);
         abort?.removeEventListener("abort", stopped);
         going?.turn.abort.signal.removeEventListener("abort", cutOff);
-        if (going) going.asking = false;
+        if (going) {
+          going.asking = false;
+          if (tool === "messages_send" && going.chat === args.chat) going.chat = undefined;
+        }
         this.calls.delete(call);
         resolve(result);
       };
@@ -5105,6 +5109,7 @@ export class Home extends DurableObject<Env> {
         if (going) {
           going.dispatched ??= Date.now();
           if (tool === "messages_send" || tool === "mail_send") going.sendHints = SEND_HINTS;
+          if (tool === "messages_send" && typeof args.chat === "string") going.chat = args.chat;
         }
       } catch {
         if (going && isReceiptRun(id)) {
@@ -5500,7 +5505,8 @@ export class Home extends DurableObject<Env> {
       const approvingSend = run.approval || (run.turn.pendingAction === admittedAction && this.messageSend(admittedAction));
       return !approvingSend || (run.node === install && !!install && !separate && (via === "typed" || (via === "voice" && speechFinal)));
     });
-    const response = install && ingress && !recipient && !held.length && !separate && !clarification && fresh === undefined && !approving && !archive && !this.pendingConfirm?.cloud
+    const response = install && ingress && (!recipient || (this.pendingConfirm && recipient.at < this.pendingConfirm.at))
+      && !held.length && !separate && !clarification && fresh === undefined && !approving && !archive && !this.pendingConfirm?.cloud
       && (via === "typed" || (via === "voice" && speechFinal)) && (ingress.confirmation || waiting())
       ? pendingReply(text, concurrent ? steerable().filter((run) => !admittedAction || run.turn.pendingAction !== admittedAction) : [], identity) : undefined;
     if (response && ingress) {
