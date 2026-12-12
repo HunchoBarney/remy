@@ -1577,6 +1577,90 @@ for (const phase of ["missing tool", "empty batch", "failed lookup", "address se
   }
 }
 
+for (const [phase, next, supports] of [
+  ["completed draft", { action: "events" }, false],
+  ["completed reply", { action: "events" }, false],
+  ["creation failed", { action: "search", query: "Priya" }, false],
+  ["calendar discovery", { action: "find", task: "Read my Google calendar for meetings with Priya" }, false],
+  ["excluded sender", { action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: { query: "in:inbox -from:Priya" } }, false],
+  ["subject only", { action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: { query: "subject:Priya" } }, false],
+  ["sender query", { action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: { query: "in:inbox from:Priya" } }, true],
+  ["sender scan", { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [{ path: "sender", op: "contains", value: "Priya" }] }, true],
+  ["sender equality", { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [{ path: "from", value: "Priya" }] }, true],
+  ["negative scan", { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [{ path: "sender", op: "ne", value: "Priya" }] }, false],
+  ["subject scan", { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [{ path: "subject", op: "contains", value: "Priya" }] }, false],
+  ["matching ID", { action: "read", id: 81 }, true],
+  ["unrelated ID", { action: "read", id: 82 }, false],
+] as const) {
+  for (const refusal of ["Cancel the message", "Cancel the send", undefined]) {
+    test(`a settled Mail step keeps only a supporting lookup: ${phase} / ${refusal ?? "no card"}`, async (t) => {
+      const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
+      const paused = Promise.withResolvers<string | undefined>(), resume = Promise.withResolvers<void>();
+      const send = ws.send.bind(ws), fetch = globalThis.fetch, model = hooks.model;
+      const completed = next.action === "events";
+      t.mock.method(ws, "send", (raw: string) => {
+        send(raw);
+        const call = JSON.parse(raw);
+        if (call.type !== "call") return;
+        const result = call.tool === "mail_draft" || call.tool === "mail_reply"
+          ? completed ? { ok: true, text: "Saved as draft 42; it's open in Mail." } : { ok: false, error: phase === "creation failed"
+            ? "Mail didn't make the draft. If macOS asked whether Remy may control Mail, that needs a yes in System Settings → Privacy & Security → Automation."
+            : "I can't find an email address for Priya in Contacts. What's their address?" }
+          : call.tool === "mail_search" && next.action === "read"
+            ? { ok: true, text: "id 81: from Sam, “Priya’s email address”, Tue, Nov 24 at 9:12 AM." } : undefined;
+        if (result) queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+        else paused.resolve(call.id);
+      });
+      t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+        if (input.endsWith("/tools/GMAIL_FETCH_EMAILS")) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
+        if (!input.endsWith("/search") && !(input.endsWith("/execute") && JSON.parse(String(init.body)).tool_slug === "GMAIL_FETCH_EMAILS")) return fetch(input, init);
+        paused.resolve(undefined);
+        await resume.promise;
+        return Response.json(input.endsWith("/search") ? { results: [] } : { result_type: "completed", data: { items: [] } });
+      });
+      hooks.model = async (request) => {
+        const n = models();
+        if (n > (next.action === "read" ? 3 : 2)) return model(request);
+        const args = n === 1 ? phase === "completed reply" ? { action: "reply", id: 7, send: false, body: "Running late" }
+          : { action: "draft", to: "Priya", body: "Running late", send: !completed }
+          : n === 2 && next.action === "read" ? { action: "search", query: "Priya" } : next;
+        const name = args.action === "events" ? "calendar" : ["find", "run", "scan"].includes(args.action) ? "apps" : "mail";
+        return modelReply([{ type: "function_call", id: `step-${n}`, call_id: `step-${n}`, name, status: "completed", arguments: JSON.stringify(args) }], n);
+      };
+      try {
+        await frame(ws, "request", spokenAnswer("work", undefined, completed ? "Draft an email to Priya and then read my calendar" : "Let Priya know I'm running late by email"));
+        const call = await paused.promise;
+        const work = jobs.get("work");
+        assert.equal(access().pendingConfirm, undefined);
+        if (refusal) await say("next", "Email Bea");
+        const card = access().pendingConfirm?.id;
+        assert.equal(!!card, !!refusal);
+        fill();
+        await say("stop", refusal ?? "Cancel the message", card);
+        const stopped = supports && !refusal;
+        assert.equal(work.turn.abort.signal.aborted, stopped);
+        if (!stopped) assert.equal(jobs.get("work"), work);
+        assert.ok([...jobs.values()].every((job) => job === work || !job.turn.abort.signal.aborted));
+        assert.deepEqual(ws.sent.filter((event) => event.type === "cancel").map((event) => event.id), stopped && call ? [call] : []);
+        assert.deepEqual(ws.sent.filter((event) => event.type === "run.stopped").map((event) => event.id), stopped ? ["work"] : []);
+        assert.deepEqual(ws.last("confirm.cleared"), card && !supports ? { type: "confirm.cleared", id: card, outcome: "no" } : undefined);
+        assert.equal(access().pendingConfirm?.id, supports ? card : undefined);
+        assert.deepEqual(sent, []);
+        if (refusal) {
+          jobs.delete("job-7");
+          await say("late", "Yes", card);
+          assert.deepEqual(sent, supports ? ["Bea@example.test"] : []);
+        }
+      } finally {
+        clear();
+        resume.resolve();
+        await frame(ws, "stop");
+        await drain();
+      }
+    });
+  }
+}
+
 for (const lookup of ["Look up Priya’s address for the draft", "Look up Priyanka’s address for the draft"]) {
   for (const refusal of ["Cancel the message", "Cancel the send", undefined]) {
     test(`a full-slot refusal during discovery after a contact miss: ${lookup} / ${refusal ?? "no card"}`, async (t) => {

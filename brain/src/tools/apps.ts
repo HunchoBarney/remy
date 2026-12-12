@@ -15,7 +15,7 @@ const ID_FIELDS = ["id", "messageId", "message_id", "event_id", "issue_id", "tas
 const TOKENS = ["nextPageToken", "next_page_token", "next_cursor", "nextCursor", "endCursor", "end_cursor", "start_cursor"];
 const FALSE = ["hasNextPage", "has_next_page", "has_more", "hasMore"];
 
-interface Where { path: string; op?: "eq" | "ne" | "lt" | "lte" | "gt" | "gte" | "contains" | "exists"; value?: unknown }
+export interface Where { path: string; op?: "eq" | "ne" | "lt" | "lte" | "gt" | "gte" | "contains" | "exists"; value?: unknown }
 
 /** The values at a dotted path, through any lists on the way. */
 function at(item: unknown, path: string): unknown[] {
@@ -116,9 +116,11 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
     } as any,
     strict: false,
     execute: async (args: any) => {
-      const finished = args.action === "find" ? turn.onTool?.("find", false, false, args.task)
+      const finished = args.action === "find" ? turn.onTool?.("find", false, false, { query: args.task })
         : args.action === "run" || args.action === "bulk" || args.action === "scan"
-          ? turn.onTool?.(String(args.tool ?? ""), false, false, args.arguments?.query) : undefined;
+          ? turn.onTool?.(String(args.tool ?? ""), false, false, {
+            query: args.arguments?.query, where: args.action === "scan" && Array.isArray(args.where) ? args.where : undefined,
+          }) : undefined;
       try {
         return await act(args);
       } catch (error) {

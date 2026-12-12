@@ -289,12 +289,12 @@ interface ReceiptWork { abort: AbortController; conn?: string; node?: string; cl
 interface RunBudget { handoff: boolean; steps: number }
 const SEND_HINTS = ["message", "send"];
 const sendWork = (tool: string) => tool === "messages_send" || tool === "mail_send" || remoteSendEffect(tool);
-interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approvalFor?: string; sendHints?: string[]; chat?: string; interrupted?: { recipient: string; hints: string[] } }
+interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approvalFor?: string; sendHints?: string[]; chat?: string; interrupted?: { recipient: string; hints: string[]; messages?: Set<number> } }
 
-function retireAttempt(run: Run, hints: string[], recipient?: unknown) {
+function retireAttempt(run: Run, hints: string[], recipient?: string) {
   if (run.sendHints !== hints) return;
   run.sendHints = [];
-  run.interrupted = typeof recipient === "string" && recipient.trim() && !recipient.includes("@") ? { recipient, hints } : undefined;
+  run.interrupted = recipient ? { recipient, hints } : undefined;
 }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
@@ -4813,6 +4813,7 @@ export class Home extends DurableObject<Env> {
       const call = crypto.randomUUID();
       const going = this.runs.get(id);
       const role = sendWork(tool) ? [...SEND_HINTS] : (tool === "mail_draft" || tool === "mail_reply") && going?.sendHints ? [...going.sendHints] : undefined;
+      const search = tool === "mail_search" && going?.interrupted && going.sendHints === going.interrupted.hints ? going.interrupted : undefined;
       const abort = attachment.cancels || requester || isReceiptRun(id) ? going?.turn.abort.signal : undefined;
       const read = nodeRead(tool, args);
       if (going?.turn.abort.signal.aborted || !this.receiptDispatch(id)) return resolve({ ok: false, error: "stopped" });
@@ -4856,7 +4857,14 @@ export class Home extends DurableObject<Env> {
         if (going) {
           going.asking = false;
           if (tool === "messages_send" && going.chat === args.chat) going.chat = undefined;
-          if (role && !result.ok && !result.consent && !result.busy && !result.unsure) retireAttempt(going, role, tool === "mail_draft" ? args.to : undefined);
+          if (role && !result.consent && !result.busy && !result.unsure && (!result.ok || !role.includes("send"))) {
+            const to = tool === "mail_draft" && typeof args.to === "string" ? args.to.trim() : "";
+            const missing = !result.ok && to && !to.includes("@") && result.error === `I can't find an email address for ${to} in Contacts. What's their address?`;
+            retireAttempt(going, role, missing ? to : undefined);
+          }
+          if (search && going.interrupted === search && result.ok && result.text) {
+            search.messages = new Set(Array.from(result.text.matchAll(/(?:^|; )id (\d+): from /g), (match) => Number(match[1])));
+          }
         }
         this.calls.delete(call);
         resolve(result);
@@ -5538,8 +5546,10 @@ export class Home extends DurableObject<Env> {
         run.interrupted = undefined;
         run.sendHints = [];
       } else if (run.interrupted && (tool === "find" || nodeRead(tool, {}) || appRead(tool))) {
-        const searching = tool === "find" || tool === "mail_search" || /^(?:GMAIL|OUTLOOK)_/.test(tool);
-        run.sendHints = searching && looksUpRecipient(run.interrupted.recipient, lookup) ? run.interrupted.hints : [];
+        const draft = run.interrupted;
+        const supporting = tool === "mail_read" ? typeof lookup?.id === "number" && draft.messages?.has(lookup.id)
+          : looksUpRecipient(draft.recipient, tool, lookup);
+        run.sendHints = supporting ? draft.hints : [];
       }
     };
     this.runs.set(id, run);
