@@ -1,6 +1,6 @@
 # Remy for Mac changelog
 
-## 0.1.8 — 2026-12-10
+## 0.1.8 — 2026-12-11
 
 ### What's new
 
@@ -12,7 +12,7 @@
 - In Home, one press sends one action. Stop and Undo say so only after they're confirmed, Devices shows why a run is stuck, and runs that were cut off say why. Every failure you can reach names its cause and the fix, and a broken app connection shows once, as one card at the top of Home. (#383; KAR-501) Overlapping meetings in the day timeline sit side by side, up to three across, with the rest behind a **+N** you can open. (#382, #390, #397; KAR-502)
 - When you keep talking after Remy starts acting, it waits for the rest of your sentence and sends the whole request once. Ending the session before then sends nothing. (#353; KAR-449)
 - Remy waits for you to finish before sending what you said. Short commands keep today's timing. Dictation, or a request you keep adding to, waits for about 2 seconds of quiet, so a pause or a spoken correction no longer splits one request in two. A pause longer than 2 seconds still starts a new request, and saying Stop during the wait sends nothing. (#370; KAR-449)
-- Searching for a TV in Home stops after 12 seconds instead of showing **Searching** forever. A TV that answers after that isn't paired. (#368; KAR-476)
+- Home searches for TVs for up to 12 seconds. If the search finishes early with one TV, pairing starts once. If time runs out, you can still choose a TV already listed, even if it’s the only one. Remy ignores late results and replies from earlier attempts. If a code expires, Home offers **Try again** instead of starting another pairing. The time limit is for finding TVs, not connecting to them. (#368, #427; KAR-476)
 - Accepting an Ask Remy request no longer clears a newer edit you typed in the meantime. (#366; KAR-449)
 - When the Brain asks you a spoken question, such as which item to delete or which person to text, the Mac says it and only counts your answer if you give it after the question is spoken. This stays off until the Brain turns on clarification replies. (#375; KAR-449)
 - After you connect your email, Home shows one line while Remy looks through your last 14 days of mail, with how many it has read and found. Home's lists no longer stop at a hidden limit. (#379; KAR-432)
@@ -21,8 +21,8 @@
 - When a Mac command is still running 1.2 seconds after you stop talking, or Live isn't connected yet, Remy plays a soft “Tink” once so you know it heard you. Turn it off with `defaults write com.karanvirkang.remy voice.quickAck -bool false`. (#384; KAR-506)
 - Behind the `voice.earlyLive` setting, which is off by default, Remy can start Live when you pause on words the Mac won't run itself, so Live is ready sooner. It hands over only if the Mac doesn't handle the request, and it closes unused otherwise. (#396; KAR-506)
 - A request made while Remy is reconnecting no longer waits out the full reconnect delay, and Home then reads **Retrying now…** instead of counting down the old delay. Remy logs each voice turn's timing from your last word, locally and without your words. (#384, #402; KAR-506, KAR-501)
-- Your Mac asks the Brain to confirm it received each request before sending it, and the Brain says when a request reached it. A request that loses its connection before that is reported as not sent, and Remy doesn't send it again. (#372; KAR-475)
-- When several Remy agents work at once, each waits its turn at the keyboard and mouse instead of being refused. A spoken Stop now reaches the Mac, so a queued step doesn't start afterwards. Remy says it stopped only after a step that already started has finished, and stopping one run no longer stops another run whose name shares a word. (#380; KAR-197)
+- The local Mac pairing test now requires the Brain to confirm request receipts. This doesn’t turn receipts on for the normal Mac app. (#372; KAR-475)
+- When several Remy agents work at once, each waits its turn at the keyboard and mouse instead of being refused. When the Mac receives Stop for a task, it skips that task’s queued step and waits for any step already underway to finish. (#380; KAR-197)
 - Before Remy deletes something, it reads the one item the delete acts on, names it in the question, and holds your yes to that exact item. If it can't tell which single item that is, for example because several are selected, it's a list or folder, or you named a different one, it doesn't delete and asks you which one. (#389; KAR-455)
 - Opening something by voice, such as “Open Issues”, ends as soon as Remy has checked the click landed, and Remy reads your memory and open windows at the same time. In local replay tests, these requests answered about a second sooner. This is a Brain change and takes effect when the Brain is deployed. (#405; KAR-523)
 - You can text by voice in Messages again. Say “Text Harbor saying …”, answer Remy's spoken question, and Remy sends once. It says “Sent.” only after it reads exactly that new message back from Messages' own history. Otherwise it says it couldn't confirm the send and doesn't retry. Remy needs Full Disk Access to read Messages, and without it Remy tells you and doesn't send. (#371; KAR-479)
@@ -31,7 +31,7 @@
 - “Clean up my Gmail” now scans your whole inbox in seconds and asks one grouped question that names the biggest senders and what it leaves alone: mail from people, starred and important mail, and the rest of Primary. A yes archives the clutter (it never deletes), and Undo works from the run card or from Activity. Home offers the cleanup at most once a week when there are at least 100 such emails. This is a Brain and Home change. (#400; KAR-200, KAR-328)
 - When request receipts are on, a spoken request can go to the Brain together with its receipt in one step instead of waiting for a round trip first. This applies to voice requests only; typed requests and spoken clarification answers still reserve first. It stays dormant in this build, because receipts are off by default and the Brain must also agree to it. (#401; KAR-512)
 - Travel, event, appointment and bill emails now show as typed cards in Home. A trip becomes one card covering its flights, hotel, car and confirmations. **Add N items** puts the checked steps on your calendar and in Reminders in one go, skips anything that's already there, and reads each new item back before saying it was added. Undo takes back exactly what the card added, for 24 hours. (#393; KAR-376, KAR-319)
-- If Stop reaches Remy before it hands a message to the sending service, Remy cancels the pending send. A later “yes” can’t revive it. This needs the Brain update. (#414; KAR-531)
+- With the Brain update, stopping a pending send by its original task closes that approval, including after a reconnect. Stop can’t recall an already dispatched message. (#414; KAR-531)
 - If a spoken “yes” isn’t tied to a specific question, your Mac no longer saves it to send or repeat when it reconnects. (#415; KAR-532)
 - For approvals handled by the Brain, Remy checks which question was open when you started answering. If there wasn’t exactly one, or if it changed or expired, your “yes” won’t approve anything. (#416; KAR-532)
 - Stop now catches a task whose first action is already waiting on your Mac but hasn’t started yet, whether you stop one task or all of them. (#420; KAR-535)
@@ -42,10 +42,15 @@
 - Fixes a timing problem in the app-connection tests that failed on slower Macs. (#373; KAR-499)
 - Fixes a build failure with Xcode 26.3. (#395)
 - Fixes voice-timing tests that failed when the Mac was busy. (#406, #407; KAR-471)
+- Updates `cross-spawn` and `image-size` in the Home and disk image build tools. (#360, #364; KAR-486)
+- Checks scratch-form results independently and limits observation to the test windows. (#359, #367; KAR-434)
+- Moves the pupil detection test off the main thread and makes the notification and Messages tests less sensitive to time zones and load. (#399, #410)
 
 ### Known limits
 
 - None of these changes has been checked yet in the signed app with the real microphone.
+- TV setup has been tested with simulated devices, not a live Insignia Fire TV. (#427; KAR-476)
+- When several tasks have similar names, a spoken Stop can target the wrong one. If Stop and an approval overlap, check the sending app before trying again. (#380, #414)
 - Stop can’t recall input once Remy has sent it to the Mac’s input driver. Typing in the frontmost app can still use your clipboard. We haven’t yet verified on a live Mac that you can use the trackpad and copy text uninterrupted while Remy works in another window. (#420, #421, #422, #424; KAR-535, KAR-536)
 - The new approval check needs both Mac 0.1.8 and the updated Brain. Until your Mac connects to that Brain, it refuses spoken approvals it can’t verify. Ordinary voice requests still work. Older Macs keep their previous behavior. This doesn’t change approvals handled locally in Messages. (#416; KAR-532)
 - In Messages, a yes said just before Remy's question reaches the Mac can still count as approval. This happens when Live delivers that yes a few seconds late and a short sound (up to about 1.5 s) follows the question. A real Messages send hasn't been checked yet. (#371; KAR-479)
