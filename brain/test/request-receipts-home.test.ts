@@ -605,6 +605,10 @@ for (const bound of [true, false]) test("an unresolved message Stop at capacity 
   await drain();
   assert.equal(access().pendingConfirm?.id, id);
   assert.equal(ws.last("confirm.cleared"), undefined);
+  await frame(ws, "request", { ...voice, id: "specific", text: "Don't send it" });
+  await drain();
+  assert.equal(access().pendingConfirm?.id, id);
+  assert.equal(ws.last("confirm.cleared"), undefined);
   assert.deepEqual(sent, []);
   for (let i = 0; i < 8; i++) runs.delete(`job${i}`);
 });

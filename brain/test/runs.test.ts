@@ -121,6 +121,24 @@ test("an incidental channel label cannot displace the actual draft", () => {
   assert.deepEqual(control("Cancel the messages, not the search", tasks), { kind: "stop", runs: ["job1"] });
 });
 
+test("a modifier of the item being written is not a second action", () => {
+  for (const role of ["draft", "send", "message"]) {
+    const tasks = [`Write the ${role} count in my spreadsheet`, "Search for hotels"].map((request, i) =>
+      ({ id: `job${i}`, request, label: runLabel(request), started: i }));
+    assert.deepEqual(control(`Cancel the ${role}, not the search`, tasks), { kind: "clarify" });
+  }
+});
+
+test("a body after an app-qualified or recipient-first draft cannot extend its addressee", () => {
+  for (const lead of ["Draft a Slack message to Ann", "Draft Ann a message", "Draft a message to Ann"]) {
+    for (const boundary of [": ", " — ", ". "]) {
+      const tasks = [`${lead}${boundary}Lee called.`, "Draft messages to Ann Lee", "Search for hotels"].map((request, i) =>
+        ({ id: `job${i}`, request, label: runLabel(request), started: i }));
+      assert.deepEqual(control("Cancel Ann Lee’s drafts, not the search", tasks), { kind: "stop", runs: ["job1"] });
+    }
+  }
+});
+
 test("only the addressed recipient distinguishes two drafts, not a name in the body", () => {
   for (const channel of ["message", "text", "email"]) {
     const tasks = [`Draft ${channel}s to Dana`, `Draft a ${channel} to Bea saying Dana called`, "Search for a flight"].map((request, i) =>
@@ -247,6 +265,8 @@ test("a message Stop isn't a definite card refusal if another task could own it"
     ["Actually, make it tomorrow", "Slack message"],
     ["Draft a Slack message to Bea", "Slack message"],
     ["Send Bea a message", "Bea"],
+    ["Draft a text to Bea", "Text Bea"],
+    ["Reply to Bea’s message", "Reply to Bea"],
   ]) {
     const draft = { id: "draft", request, label, started: 2 };
     for (const text of ["Cancel the message", "Cancel the message, not the search"]) {

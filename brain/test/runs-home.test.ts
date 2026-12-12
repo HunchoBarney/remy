@@ -1731,6 +1731,11 @@ for (const text of ["Cancel the messages, not the email", "Cancel the messages n
     await checkVoiceStop({ ...tasks, dana: "Draft messages to Dana" }, text, "dana");
     assert.match(await checkVoiceStop(tasks, text), /task name/);
   });
+  test(`voice Stop does not read a modifier in a spreadsheet write as a channel: ${text}`, async () => {
+    const tasks = { count: "Write the message count in my spreadsheet", email: "Draft an email to Ada" };
+    await checkVoiceStop({ ...tasks, dana: "Draft messages to Dana" }, text, "dana");
+    assert.match(await checkVoiceStop(tasks, text), /task name/);
+  });
   test(`voice Stop ignores an exact search label when choosing drafts: ${text}`, async () => {
     const tasks = { search: "Search my messages for the tracking number", draft: "Draft messages to Dana" };
     await checkVoiceStop({ ...tasks, email: "On my Mac draft an email to Ada" }, text, "draft");
@@ -1773,6 +1778,12 @@ for (const text of ["Cancel Dana’s messages, not the email", "Cancel Dana's me
 }
 
 for (const comma of [",", ""]) {
+  test(`voice Stop ends the recipient at the start of the message body (comma: ${!!comma})`, async () => {
+    const tasks = { ann: "Draft a message to Ann: Lee called.", email: "Draft an email to Ada" };
+    const text = `Cancel Ann Lee’s messages${comma} not the email`;
+    await checkVoiceStop({ ...tasks, lee: "Draft messages to Ann Lee" }, text, "lee");
+    assert.match(await checkVoiceStop(tasks, text), /task name/);
+  });
   test(`voice Stop keeps a recipient even when the name is also a filler word (comma: ${!!comma})`, async () => {
     const email = "Draft an email to Ada", will = "Draft messages to Will", bea = "Draft a message to Bea";
     const text = `Cancel Will’s messages${comma} not the email`;
@@ -1905,17 +1916,22 @@ for (const voiceConfirmations of [false, true]) {
     });
   }
 
-  for (const corrected of [true, false]) test(`a competing ${corrected ? "corrected" : "app-qualified"} message protects an unrelated send at capacity (bound: ${voiceConfirmations})`, async (t) => {
+  for (const [kind, request, correctedLabel] of [
+    ["corrected", "Draft a message to Bea saying I’ll arrive at eight", "Message Bea"],
+    ["corrected recipient-first", "Send Bea a message saying I’ll arrive at eight", "Bea"],
+    ["corrected text", "Text Bea saying I’ll arrive at eight", "Text Bea"],
+    ["app-qualified", "Draft a Slack message to Bea", undefined],
+  ] as const) test(`a competing ${kind} message protects an unrelated send at capacity (bound: ${voiceConfirmations})`, async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
     const { ctx, ws, home, say, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations });
     ctx.getWebSockets = () => [ws];
     try {
       await say("search", "Search my messages for the tracking number");
       t.mock.timers.tick(1000);
-      await say("original", corrected ? "Draft a message to Bea saying I’ll arrive at eight" : "Draft a Slack message to Bea");
-      if (corrected) {
+      await say("original", request);
+      if (correctedLabel) {
         await say("correction", "No, make it 9 instead");
-        assert.equal(runs().get("correction")?.label, "Message Bea");
+        assert.equal(runs().get("correction")?.label, correctedLabel);
         assert.equal(runs().has("original"), false);
       }
       for (let i = 2; i < 8; i++) await say(`job-${i}`, `research topic ${i}`);

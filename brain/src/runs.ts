@@ -106,7 +106,7 @@ function capitalised(label: string): string {
 }
 
 /** A run as voice addresses it. */
-export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[] } }
+export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[] }; priorRoles?: string[] }
 
 /** What a request says about the runs already going. `runs` are ids, newest first. */
 export type Control =
@@ -159,8 +159,9 @@ function stopName(part: string) {
   });
 }
 
-function taskWords(run: Addressable) {
-  const raw = words(withoutDevice(run.request).replace(REQUEST_PREFIX, ""));
+function taskWords(run: Addressable, bounded = false) {
+  const source = withoutDevice(run.request).replace(REQUEST_PREFIX, "");
+  const raw = words(source);
   const first = raw.findIndex((word) => !FILLER.has(word));
   if (first < 0) return [];
   const placed = raw.slice(0, first).some((word) => BREAK.has(word) || word === "using" || word === "via");
@@ -171,31 +172,43 @@ function taskWords(run: Addressable) {
     if (end > start && (placed || VERBS.has(raw[end])) && name.every((word, i) => raw[first + i] === word)) start = end;
   }
   if (placed && start === first && CHANNEL.has(raw[first])) start++;
-  return raw.slice(start);
+  if (!bounded) return raw.slice(start);
+  const at = [...source.matchAll(/[\p{L}\p{N}'’]+/gu)][start]?.index;
+  return at === undefined ? [] : words(source.slice(at).split(/[,;:!?“"—–]|\.(?=\s)|\s-\s/, 1)[0]);
 }
 
 function taskName(run: Addressable) {
   const raw = taskWords(run);
-  const request = raw.filter((word) => !FILLER.has(word));
-  const first = nameStem(request[0] ?? "");
-  const subject = request.slice(0, COMPOSING.has(first) || (MESSAGING.has(first) && !CHANNEL.has(first)) ? 2 : 1).map(nameStem);
+  const clause = taskWords(run, true);
+  const request = clause.filter((word) => !FILLER.has(word));
+  const subject = request.slice(0, 1).map(nameStem);
+  const first = subject[0];
+  const heading = new Set(subject);
+  if (COMPOSING.has(first)) {
+    for (let i = raw.indexOf(request[0]) + 1; i < raw.length && !BREAK.has(raw[i]); i++) heading.add(nameStem(raw[i]));
+  }
+  const second = nameStem(request[1] ?? "");
+  const after = clause[clause.indexOf(request[1]) + 1];
+  if ((COMPOSING.has(first) || (MESSAGING.has(first) && !CHANNEL.has(first))) && CHANNEL.has(second) && (!after || BREAK.has(after))) subject.push(second);
   const channel = subject.findIndex((word) => CHANNEL.has(word));
   const address = channel >= 0 ? channel : subject.findIndex((word) => MESSAGING.has(word));
-  const start = raw.indexOf(request[address]) + 1;
-  const recipient = address >= 0 ? raw.slice(start + (raw[start] === "to" || raw[start] === "from" ? 1 : 0)) : undefined;
-  return { run, raw, subject, recipient, words: new Set([...raw, ...words(run.label)].map(nameStem)) };
+  const start = clause.indexOf(request[address]) + 1;
+  const recipient = address >= 0 ? clause.slice(start + (clause[start] === "to" || clause[start] === "from" ? 1 : 0))
+    : COMPOSING.has(first) && [...heading].some((word) => CHANNEL.has(word)) ? [] : undefined;
+  return { run, heading, subject, recipient, words: new Set([...raw, ...words(run.label)].map(nameStem)) };
 }
 
-function couldNameTask(run: Addressable, role: string) {
-  const { raw, subject, words: named } = taskName(run);
-  if (subject.includes(role)) return true;
-  if (!VERBS.has(subject[0]) && named.has(role)) return true;
-  if (!COMPOSING.has(subject[0])) return false;
-  const first = raw.findIndex((word) => !FILLER.has(word));
-  for (let i = first + 1; i < raw.length && !BREAK.has(raw[i]); i++) {
-    if (nameStem(raw[i]) === role) return true;
+export function sendRoles(run: Addressable) {
+  const { heading, subject, words: named } = taskName(run);
+  const roles = new Set(run.priorRoles);
+  const messaging = (word: string) => MESSAGING.has(word) && word !== "call" && word !== "ring";
+  if (subject[0] === "send" || messaging(subject[0])) roles.add("send");
+  if (roles.has("send") || [...heading].some(messaging)) roles.add("message");
+  if (!VERBS.has(subject[0])) {
+    if (named.has("send")) roles.add("send");
+    if ([...named].some(messaging)) roles.add("message");
   }
-  return false;
+  return [...roles];
 }
 
 function namedStop(phrase: string, runs: Addressable[], answering: boolean): Control | undefined {
@@ -263,7 +276,7 @@ export function declines(text: string, running: Addressable[], sending: boolean)
   const qualified = exclusions.length && !(exclusions.length === 1 && /\bnot (?:now|yet)$/.test(said));
   if (THIS.test(target.trim())) return !qualified;
   if (!sending || !(subject === "send" || subject === "message")) return false;
-  if (running.some((run) => couldNameTask(run, subject))) return false;
+  if (running.some((run) => sendRoles(run).includes(subject))) return false;
   if (qualified) {
     const roles = exclusions.flatMap(words).filter((word) => !ADDRESS_FILLER.has(word));
     if (roles.length !== 1 || !VERBS.has(roles[0]) || CHANNEL.has(roles[0]) || MESSAGING.has(roles[0]) || COMPOSING.has(roles[0])) return false;
