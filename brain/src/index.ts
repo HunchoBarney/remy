@@ -3856,7 +3856,7 @@ export class Home extends DurableObject<Env> {
     return card.stopAction ??= stopAction({
       tool: mac?.tool ?? (action && connectorTool(action)), sending: this.messageSend(action),
       request: card.continued ? undefined : card.mac?.request, label: card.continued ? undefined : this.pendingRun?.label,
-      contact: mac?.tool === "messages_send" ? mac.args?.chat : card.requestedTo,
+      contact: mac?.tool === "messages_send" && mac.args?.group !== true ? mac.args?.chat : card.requestedTo,
       recipient: card.recipient, display: card.display, mailbox: card.mailbox ?? action?.arguments.recipient_email,
     });
   }

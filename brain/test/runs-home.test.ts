@@ -2366,6 +2366,7 @@ for (const [tool, request, args, consent, withdrawal] of [
   ...["Sam Woods, one-on-one,", "the chat “Sam Woods”", "the group Sam Woods"].map((who) => [
     "messages", "text her that I'm outside", { text: "I'm outside" }, `Send “I'm outside” to ${who} in Messages?`, "No, cancel the text to Sam Woods, not the other text",
   ] as const),
+  ["messages", "Send a message to the Team group with Dana", { chat: "Dana", group: true, text: "Hi" }, "Send “Hi” to the group Team in Messages?", "Cancel the text to Team, not the text to Dana"],
   ["mail", "reply to jordan saying I'm in for saturday", { draft_id: 7 }, "Send the email to Jordan Lee, “Re: Dinner Saturday?”, “I'm in for Saturday.”?", "Cancel the email to Jordan Lee, not the other email"],
 ] as const) {
   test(`a named withdrawal uses the recipient shown on the card: ${consent}`, async () => {
