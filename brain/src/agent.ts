@@ -538,7 +538,7 @@ export async function windowHint(turn: Turn): Promise<string> {
   const app = windowApp(request, openApps);
   if (!app) return "";
   const start = Date.now();
-  const result = await node.call("list_windows", { app, on_screen_only: true }).catch(() => undefined);
+  const result = await node.call("list_windows", { app, on_screen_only: true, private: true }).catch(() => undefined);
   const ms = Date.now() - start;
   turn.toolMs += ms;
   turn.steps.push({ tool: "list_windows", ms, ok: !!result?.ok });

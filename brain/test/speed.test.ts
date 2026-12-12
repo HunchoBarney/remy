@@ -118,7 +118,7 @@ test("KAR-523: an explicit press gets only its one window's coordinates, never i
   assert.deepEqual(events.filter((event) => event.startsWith("call ") || event.startsWith("model")).slice(0, 2), ["call list_windows", "model with memory"]);
   assert.match(inputs[0], /pid 501.*window_id: 77/);
   assert.equal(sent.filter((frame) => frame.type === "call").length, 1);
-  assert.deepEqual(sent.find((frame) => frame.type === "call")?.args, { app: "Capy", on_screen_only: true });
+  assert.deepEqual(sent.find((frame) => frame.type === "call")?.args, { app: "Capy", on_screen_only: true, private: true });
   assert.doesNotMatch(JSON.stringify([inputs, sent]), /Fixture title/);
   assert.doesNotMatch(inputs.at(-1)!, /pid 501|window_id: 77/);
   assert.deepEqual(sent.find((frame) => frame.type === "reply" && frame.id === "press")?.actions, []);
@@ -155,6 +155,7 @@ test("KAR-523: an overbroad, ambiguous or malformed list never reaches either pr
         await say({ type: "request", id, text, apps: ["Capy", "Preview"], via: "voice", final: true });
       }
       assert.equal(sent.filter((frame) => frame.type === "call").length, 1);
+      assert.equal(sent.find((frame) => frame.type === "call")?.args.private, true);
       assert.equal(inputs.length, 2);
       assert.doesNotMatch(JSON.stringify([inputs, sent]), /Private|Fixture title|pid (501|900)|window_id: (77|88)/);
     } finally {
