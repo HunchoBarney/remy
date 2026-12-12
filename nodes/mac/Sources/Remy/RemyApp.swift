@@ -274,7 +274,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.tvRequest = { [weak self] type, message in
             guard let self else { return }
             Task {
-                guard await self.tvPairing.handle(type, message) else { return }
+                guard await self.tvPairing.handle(type, message, reply: { self.home.window.send($0) }) else { return }
                 self.home.settingsChanged()
                 if type == "tv.settings", !self.paused, !self.held {
                     self.brain.stop()
@@ -284,7 +284,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         tvPairing.onChange = { [weak self] state in
             guard let self else { return }
-            if let message = TVPairing.homeMessage(state) { self.home.window.send(message) }
+            if let message = self.tvPairing.homeEvent(state) { self.home.window.send(message) }
             guard case .connected = state else { return }
             if !TVSettings(.standard).enabled {
                 UserDefaults.standard.set(true, forKey: "tv.enabled")
