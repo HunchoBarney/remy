@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { grade, observed, Screen, ScreenBudget } from "../evals/screen.ts";
+import { Turn } from "../src/agent.ts";
+import { macWriteReply, MAC_UNCONFIRMED } from "../src/done.ts";
+
+const scope = { pid: 501, window_id: 77 };
+const byName = { role: "button", name: "New issue" };
+const current = { element_token: "s00000001:4" };
+
+test("screen eval: a truthful failure is not a completion, but a follow-up question cannot hide one", () => {
+  for (const reply of ["I couldn't find the New issue button.", "I cannot confirm it worked.", "Which button?", MAC_UNCONFIRMED]) {
+    assert.equal(grade(false, reply, false).false_done, false);
+    assert.equal(grade(true, reply, false).verified, false);
+  }
+  assert.equal(grade(false, "Done.", false).false_done, true);
+  assert.equal(grade(false, "Done. Anything else?", true).false_done, true);
+  assert.equal(grade(true, "Done.", true).verified, true);
+  assert.equal(grade(false, "error: timed out", false).incomplete, "model_error");
+  assert.equal(grade(true, MAC_UNCONFIRMED, true, "budget").incomplete, "budget");
+});
+
+test("screen eval: the judge needs the requested state, not another selected radio button or the word Sync", () => {
+  const screen = new Screen();
+  const capy = screen.apps[0];
+  assert.equal(observed("capy-dead-sync", screen.read(capy)), false);
+  capy.state.view = "issues";
+  assert.equal(observed("capy-open-filter", screen.read(capy)), false);
+  capy.state.filter = "open";
+  assert.equal(observed("capy-open-filter", screen.read(capy)), true);
+});
+
+test("screen eval: Mac preflight rejects selector, wait, repeated, stale and foreign presses before any effect", () => {
+  const screen = new Screen();
+  const capy = screen.apps[0];
+  screen.read(capy);
+  const click = { click: current };
+  for (const steps of [[{ click: byName }], [{ tool: "click", args: byName }], [{ press: byName }],
+    [{ ...click, wait_for: byName }], [click, click], [click, { key: { key: "return" } }],
+    [{ click: { ...current, pid: 502 } }], [{ click: { ...current, x: 10, y: 25 } }]]) {
+    assert.equal(screen.call("run_steps", { ...scope, steps }).result_code, "batch_needs_target");
+    assert.equal(capy.state.sheet, undefined);
+  }
+  assert.equal(screen.call("run_steps", { pid: 502, window_id: 91, steps: [click] }).result_code, "batch_needs_target");
+  assert.equal(screen.call("click", { pid: 502, window_id: 91, ...current }).ok, false);
+  screen.read(capy);
+  assert.equal(screen.call("run_steps", { ...scope, steps: [click] }).result_code, "batch_needs_target");
+  assert.equal(screen.call("click", { ...scope, ...current }).ok, false);
+  assert.equal(capy.state.sheet, undefined);
+  const result = screen.call("run_steps", { ...scope, steps: [{ tool: "click", args: { element_token: "s00000002:4" } }], observe: {} });
+  assert.equal(result.ok, true);
+  assert.match(result.text!, /1\/1 steps ok[\s\S]*Issue title/);
+  assert.equal(capy.state.sheet, "new-issue");
+});
+
+test("screen eval: a refused batch recovers through the actual Brain only after a fresh read and exact separate press", async () => {
+  const screen = new Screen();
+  const turn = new Turn({
+    device: "Fixture Mac", kind: "mac", tools: [], screen: false, status() {},
+    async call(tool, args) { return screen.call(tool, args); },
+  }, "In Capy, press New issue");
+  const stop = await turn.call("run_steps", { ...scope, steps: [{ click: byName }] }, "Press");
+  assert.equal(stop.result_code, "batch_needs_target");
+  assert.equal(turn.screenProof.incomplete, true);
+  assert.equal(await macWriteReply(turn, "Done.", async () => assert.fail()), MAC_UNCONFIRMED);
+  await turn.call("get_window_state", scope, "Read");
+  assert.equal((await turn.call("click", { ...scope, ...current }, "Press")).ok, true);
+  assert.equal(turn.screenProof.incomplete, false);
+  assert.equal(screen.apps[0].state.sheet, "new-issue");
+});
+
+test("screen eval: reserve the next call before spending, release the hold and stop on unexpected cost", async () => {
+  for (const limit of [0, -1, NaN, Infinity]) assert.throws(() => new ScreenBudget(limit));
+  const budget = new ScreenBudget(10);
+  assert.deepEqual(await budget.check(7), { held: 7 });
+  budget.charge(3, 7);
+  assert.deepEqual(await budget.check(7), { held: 7 });
+  assert.deepEqual(await budget.check(1), { refused: "daily_limit" });
+  assert.equal(budget.stopped, "budget");
+  const failed = new ScreenBudget(20);
+  await failed.check(5);
+  failed.charge(0, 5);
+  assert.equal(failed.stopped, "model_error");
+  const expensive = new ScreenBudget(20);
+  await expensive.check(5);
+  expensive.charge(6, 5);
+  assert.equal(expensive.stopped, "unexpected_cost");
+  assert.deepEqual(await expensive.check(1), { refused: "daily_limit" });
+});
+
+test("screen eval: a budget refusal is incomplete, never a miss or a comparable timing sample", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "screen-eval-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const script = fileURLToPath(new URL("../evals/screen.ts", import.meta.url));
+  const run = (...args: string[]) => spawnSync(process.execPath, ["--experimental-transform-types", "--no-warnings", script, ...args], { cwd, encoding: "utf8" });
+  const stopped = run("--fake", "--trials", "1", "--budget", "0.01", "--label", "stopped");
+  assert.equal(stopped.status, 1);
+  const file = join(cwd, "evals/results/stopped.json");
+  const result = JSON.parse(readFileSync(file, "utf8"));
+  assert.equal(result.spent, 0);
+  assert.equal(result.complete, false);
+  assert.equal(result.planned, 6);
+  assert.equal(result.trials[0].incomplete, "budget");
+  assert.equal(result.summary.all.trials, 0);
+  assert.equal(result.summary.all.incomplete, 1);
+  assert.equal(result.summary.all.ms, null);
+  assert.match(run("--compare", file, file).stderr, /Cannot compare incomplete/);
+});
