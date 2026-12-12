@@ -255,7 +255,7 @@ const COUNTS: Record<string, string> = {
 };
 
 /** Composio's own tools for agents that manage the session themselves; Remy does that, so they're never offered or run. */
-const META = /^COMPOSIO_/;
+const EXCLUDED = /^(?:COMPOSIO|WHOOP)(?:_|$)/i;
 const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
 
 const READ = /_(FETCH|GET|LIST|SEARCH|FIND|READ|QUERY|RETRIEVE)(_|$)/;
@@ -498,6 +498,7 @@ export class ComposioApps implements Apps {
   }
 
   async connect(name: string, signal?: AbortSignal, attempt?: string): Promise<Connection> {
+    if (name.trim().toLowerCase() === "whoop") return { refused: "WHOOP isn’t available through app tools.", reason: "no_managed_auth", name: "WHOOP" };
     const toolkit = await this.toolkit(name, signal);
     if (Array.isArray(toolkit)) {
       return toolkit.length
@@ -505,7 +506,7 @@ export class ComposioApps implements Apps {
         : { refused: `Composio has no app called ${name}.`, reason: "unknown" };
     }
     if (toolkit.no_auth) return { refused: `${toolkit.name} needs no sign-in, so there's nothing to connect. Just ask for what you want from it.`, reason: "no_auth", name: toolkit.name };
-    if (!toolkit.composio_managed_auth_schemes?.length) {
+    if (toolkit.slug.toLowerCase() === "whoop" || !toolkit.composio_managed_auth_schemes?.length) {
       return { refused: `${toolkit.name} can't be connected yet: it needs its own sign-in setup, which Remy doesn't have.`, reason: "no_managed_auth", name: toolkit.name };
     }
     await this.ensureAuthConfig(toolkit.slug, signal);
@@ -539,7 +540,7 @@ export class ComposioApps implements Apps {
 
   private async connectedToolkits(signal?: AbortSignal): Promise<{ slug: string; name: string; connected_account?: { id?: string } }[]> {
     const { items } = await this.call<{ items: { slug: string; name: string; connected_account?: { id?: string } }[] }>("GET", "/toolkits?is_connected=true&limit=50", undefined, signal);
-    return items;
+    return items.filter((item) => item.slug.toLowerCase() !== "whoop");
   }
 
   async connected(): Promise<App[]> {
@@ -577,7 +578,7 @@ export class ComposioApps implements Apps {
     const active = rows.flatMap((row) => {
       const app = row.toolkit?.slug;
       const id = row.id;
-      if (!app || typeof id !== "string" || !id || !this.activeRow(row, app)) return [];
+      if (!app || app.toLowerCase() === "whoop" || typeof id !== "string" || !id || !this.activeRow(row, app)) return [];
       if (strict && rows.some((other) => other.id === id && !this.activeRow(other, app))) return [];
       return [{ app, id }];
     });
@@ -625,7 +626,7 @@ export class ComposioApps implements Apps {
     const stopped = new Map<string, (LostAccount & { status: AppStatus["status"] })[]>();
     for (const item of items) {
       const slug = item.toolkit?.slug;
-      if (!slug || PENDING.has(item.status ?? "")) continue;
+      if (!slug || slug.toLowerCase() === "whoop" || PENDING.has(item.status ?? "")) continue;
       const status: AppStatus["status"] = item.status === "ACTIVE" && !item.is_disabled ? "connected" : item.status === "FAILED" ? "error" : "needs_auth";
       const lost = status !== "connected" && typeof item.id === "string" && worked.has(item.id);
       if (status === "needs_auth" && !lost) continue;
@@ -718,6 +719,7 @@ export class ComposioApps implements Apps {
 
   /** Runs `tool` for the home's own reads (the Home feed) and returns its data; a failure throws without the app's words. */
   async execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal, account?: string | AccountRoute): Promise<unknown> {
+    if (/^WHOOP_/i.test(tool)) throw new TypeError("WHOOP isn’t available through app tools.");
     args = stripReserved(args, "connector");
     const route = typeof account === "string" ? { app: "gmail", id: account } : account;
     if (this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX) &&
@@ -739,33 +741,35 @@ export class ComposioApps implements Apps {
       toolkit_connection_statuses?: { toolkit: string; has_active_connection: boolean }[];
     }>("POST", "/search", { queries: [{ use_case: task }] });
     const result = found.results?.[0];
-    const slugs = [...(result?.primary_tool_slugs ?? []), ...(result?.related_tool_slugs ?? [])].filter((slug) => !META.test(slug)).slice(0, 5);
+    const slugs = [...(result?.primary_tool_slugs ?? []), ...(result?.related_tool_slugs ?? [])].filter((slug) => !EXCLUDED.test(slug)).slice(0, 5);
     const lines = slugs.map((slug) => {
       const schema = found.tool_schemas?.[slug];
       return `${slug}: ${(schema?.description ?? "").slice(0, 300)}${schema?.input_schema ? ` Arguments: ${JSON.stringify(safeSchema(schema.input_schema, "connector")).slice(0, 1500)}` : ""}`;
     });
-    const missing = (found.toolkit_connection_statuses ?? []).filter((status) => !status.has_active_connection && status.toolkit !== "composio")
+    const missing = (found.toolkit_connection_statuses ?? []).filter((status) => !status.has_active_connection && !EXCLUDED.test(status.toolkit))
       .map((status) => status.toolkit);
     const counts = [...new Set(slugs.map((slug) => slug.split("_")[0]))].filter((app) => COUNTS[app]).map((app) => COUNTS[app]);
     return [
       lines.length ? `Tools:\n${lines.join("\n")}` : "No app tool fits that.",
       counts.length ? `Counting and filtering: ${counts.join(" ")}` : "",
-      result?.execution_guidance ? `Guidance: ${result.execution_guidance.slice(0, 500)}` : "",
+      result?.execution_guidance && !/\bWHOOP(?:_|\b)/i.test(result.execution_guidance) ? `Guidance: ${result.execution_guidance.slice(0, 500)}` : "",
       missing.length ? `Not connected yet: ${missing.join(", ")}. Use connect first.` : "",
     ].filter(Boolean).join("\n");
   }
 
   async appOf(tool: string): Promise<App | undefined> {
-    if (META.test(tool) || !/^[A-Z0-9_]+$/.test(tool)) return undefined;
+    if (EXCLUDED.test(tool) || !/^[A-Z0-9_]+$/.test(tool)) return undefined;
     const reply = await this.request("GET", `/tools/${tool}`);
     if (reply.status === 404) return undefined;
     if (!reply.ok) throw new ComposioError(reply.status, "/tools", await failure(reply));
     const { toolkit } = (await reply.json()) as { toolkit?: { slug?: string; name?: string } };
     const slug = toolkit?.slug ?? tool.split("_")[0].toLowerCase();
+    if (slug.toLowerCase() === "whoop") return undefined;
     return { slug, name: toolkit?.name ?? slug };
   }
 
   async run(action: AppAction, signal?: AbortSignal, gmailAccount?: string): Promise<{ ok: boolean; text: string; data?: unknown }> {
+    if (/^WHOOP_/i.test(action.tool)) return { ok: false, text: "WHOOP isn’t available through app tools." };
     if (this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX)) return { ok: false, text: "Use the scoped Outlook mail reader." };
     if (action.account) {
       const { app, id } = action.account;

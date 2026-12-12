@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Check, Search } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -9,6 +9,12 @@ import type { CatalogApp } from "@/bridge/types"
 import { useClient, useRemyState } from "@/state"
 import { AppLogo } from "./app-logo"
 import { InlineError } from "./inline-error"
+
+export interface PersonalApp {
+  name: string
+  tile: (close: () => void) => ReactNode
+  row?: ReactNode
+}
 
 function Tile({ app, onConnect }: { app: CatalogApp; onConnect: () => void }) {
   const connected = app.status === "connected"
@@ -29,7 +35,7 @@ function Tile({ app, onConnect }: { app: CatalogApp; onConnect: () => void }) {
   )
 }
 
-export function AppBrowser({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+export function AppBrowser({ open, onOpenChange, personal }: { open: boolean; onOpenChange: (open: boolean) => void; personal?: PersonalApp }) {
   const client = useClient()
   const { catalog, connection, errors } = useRemyState()
   const [query, setQuery] = useState("")
@@ -52,6 +58,8 @@ export function AppBrowser({ open, onOpenChange }: { open: boolean; onOpenChange
 
   const current = catalog?.query === query && catalog?.category === category ? catalog : null
   const apps = current?.apps ?? []
+  const extra = !category && personal?.name.toLowerCase().includes(query.trim().toLowerCase()) ? personal : undefined
+  const count = apps.length + Number(!!extra)
   const offline = connection === "offline"
   const failed = current ? errors.catalog : undefined
   const loading = !offline && !failed && (!current || current.loading)
@@ -75,6 +83,7 @@ export function AppBrowser({ open, onOpenChange }: { open: boolean; onOpenChange
         </DialogHeader>
         <ScrollArea className="min-h-0 flex-1">
           <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-2">
+            {extra?.tile(() => onOpenChange(false))}
             {apps.map((a) => <Tile key={a.slug} app={a} onConnect={() => client.send({ type: "apps.connect", slug: a.slug }, `connect-${a.slug}`)} />)}
             {loading && [0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="h-[66px] rounded-xl" />)}
           </div>
@@ -82,12 +91,12 @@ export function AppBrowser({ open, onOpenChange }: { open: boolean; onOpenChange
             <p className="px-5 pb-8 text-center text-[13px] text-muted-foreground">Offline</p>
           ) : failed ? (
             <div className="px-5 pb-4"><InlineError message={failed} onRetry={() => client.browse(query, category)} /></div>
-          ) : !loading && apps.length === 0 && (
+          ) : !loading && count === 0 && (
             <p className="px-5 pb-8 text-center text-[13px] text-muted-foreground">{query.trim() || category ? "No matching apps" : "No apps available"}</p>
           )}
           <div ref={more} className="h-px" />
         </ScrollArea>
-        <p className="border-t px-5 py-2.5 text-[11.5px] text-muted-foreground tabular">{catalog && apps.length ? `Showing ${apps.length} of ${catalog.total.toLocaleString()}` : " "}</p>
+        <p className="border-t px-5 py-2.5 text-[11.5px] text-muted-foreground tabular">{current && count ? `Showing ${count} of ${(current.total + Number(!!extra)).toLocaleString()}` : " "}</p>
       </DialogContent>
     </Dialog>
   )
