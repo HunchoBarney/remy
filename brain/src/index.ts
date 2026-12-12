@@ -4806,6 +4806,7 @@ export class Home extends DurableObject<Env> {
       }
       const call = crypto.randomUUID();
       const going = this.runs.get(id);
+      const role = sendWork(tool) ? [...SEND_HINTS] : (tool === "mail_draft" || tool === "mail_reply") && going?.sendHints ? [...going.sendHints] : undefined;
       const abort = attachment.cancels || requester || isReceiptRun(id) ? going?.turn.abort.signal : undefined;
       const read = nodeRead(tool, args);
       if (going?.turn.abort.signal.aborted || !this.receiptDispatch(id)) return resolve({ ok: false, error: "stopped" });
@@ -4849,6 +4850,7 @@ export class Home extends DurableObject<Env> {
         if (going) {
           going.asking = false;
           if (tool === "messages_send" && going.chat === args.chat) going.chat = undefined;
+          if (role && going.sendHints === role && !result.ok && !result.consent && !result.busy && !result.unsure) going.sendHints = [];
         }
         this.calls.delete(call);
         resolve(result);
@@ -4957,7 +4959,7 @@ export class Home extends DurableObject<Env> {
         ws.send(JSON.stringify({ type: "call", id: call, tool, args, ...(run ? { run: id, label: run.label, slot: run.slot } : {}), ...(from ? { from } : {}) }));
         if (going) {
           going.dispatched ??= Date.now();
-          if (sendWork(tool)) going.sendHints = SEND_HINTS;
+          if (role) going.sendHints = role;
           if (tool === "messages_send" && args.group !== true && typeof args.chat === "string") going.chat = args.chat;
         }
       } catch {

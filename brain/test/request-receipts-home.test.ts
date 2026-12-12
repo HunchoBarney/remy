@@ -1198,8 +1198,8 @@ for (const card of [false, true]) for (const request of ["In Slack, draft a mess
   });
 }
 
-for (const listed of [false, true]) for (const pause of [",", ""]) {
-  const request = `In Slack${pause} which message mentions lunch?`;
+for (const listed of [false, true]) for (const pause of [",", ""]) for (const question of ["which message mentions lunch?", "what did Sam send?"]) {
+  const request = `In Slack${pause} ${question}`;
   test(`a full-slot refusal ignores the subject of a question: ${request} (running: ${listed})`, async (t) => {
     const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
     const opening = Promise.withResolvers<void>(), send = ws.send.bind(ws);
@@ -1448,6 +1448,57 @@ for (const stop of ["by ID", "by voice", "still live"]) test(`a full-slot refusa
     await drain();
   }
 });
+
+for (const [tool, args, error] of [
+  ["mail_send", { action: "send", draft_id: 1 }, "There's no open draft 1 in Mail any more."],
+  ["messages_send", { action: "send", chat: "Ada", text: "Hello" }, "To send a text, say “Text”, the person’s name, “saying”, then the message. I’ll read it back and wait for your yes."],
+  ["mail_draft", { action: "draft", to: "Ada", body: "Hello", send: true }, "The draft could not be created."],
+  ["mail_reply", { action: "reply", id: "1", body: "Hello", send: true }, "That message is no longer available."],
+] as const) for (const refusal of ["Cancel the message", "Cancel the send", undefined]) {
+  test(`a failed ${tool} cannot turn a calendar read into a competing send: ${refusal ?? "no card"}`, async (t) => {
+    const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
+    const reading = Promise.withResolvers<void>(), send = ws.send.bind(ws);
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      if (call.tool === "calendar_events") return reading.resolve();
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ok: false, error }));
+    });
+    const model = hooks.model;
+    hooks.model = async (request) => {
+      const n = models();
+      if (n > 2) return model(request);
+      return modelReply([{ type: "function_call", id: `tool-${n}`, call_id: `tool-${n}`, name: n === 2 ? "calendar" : tool.split("_")[0],
+        status: "completed", arguments: JSON.stringify(n === 2 ? { action: "events" } : args) }], n);
+    };
+    try {
+      const first = tool === "messages_send" ? "Message Ada Hello" : tool === "mail_send" ? "Send the draft to Ada" : "Email Ada Hello";
+      await frame(ws, "request", spokenAnswer("read", undefined, `${first} and then read my calendar`));
+      await reading.promise;
+      const read = jobs.get("read");
+      assert.deepEqual(ws.sent.filter((event) => event.type === "call").map((event) => event.tool), [tool, "calendar_events"]);
+      if (refusal) await say("next", "Email Bea");
+      const id = access().pendingConfirm?.id;
+      assert.equal(!!id, !!refusal);
+      fill();
+      await say("stop", refusal ?? "Cancel the message", id);
+      assert.equal(read.turn.abort.signal.aborted, false);
+      assert.equal(ws.sent.some((event) => event.type === "run.stopped" || event.type === "cancel"), false);
+      if (refusal) {
+        assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id, outcome: "no" });
+        jobs.delete("job-7");
+        await say("late", "Yes", id);
+        assert.match(ws.last("reply")?.text, /confirmation changed/i);
+      }
+      assert.deepEqual(sent, []);
+    } finally {
+      clear();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
 
 for (const mail of [false, true]) for (const refusal of ["Cancel the message", "Cancel the send", undefined]) {
   test(`a cached ${mail ? "Mail" : "Messages"} send cannot turn a calendar read into a competing send: ${refusal ?? "no card"}`, async (t) => {

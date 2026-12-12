@@ -176,6 +176,7 @@ function taskWords(run: Addressable, bounded = false) {
   if (placed && start === first && !VERBS.has(raw[first])) {
     const boundary = words(source.split(CLAUSE_END, 1)[0]).length;
     for (let i = first + 1; i < raw.length && i <= boundary && !BREAK.has(raw[i]) && !FILLER.has(raw[i]); i++) {
+      if (QUESTION.test(raw[i]) || /^(?:who|whom|whose|which|why|whether|did|does|was|were)\b/.test(raw[i])) break;
       if (!VERBS.has(raw[i])) continue;
       if (i === first + 1 || i === boundary || COMPOSING.has(raw[i])) start = i;
       break;
