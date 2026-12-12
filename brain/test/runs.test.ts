@@ -165,10 +165,23 @@ test("no, don't stop is not a correction and leaves an actual decline to its que
 
 test("an ordinary decline does not take a named Stop or a new request for an answer", () => {
   for (const answer of ["No", "Cancel", "Stop", "Cancel, not now", "No, cancel the message, not now", "No, don't send it"]) {
-    assert.equal(declines(answer), true, answer);
+    assert.equal(declines(answer, runs), true, answer);
   }
-  for (const request of ["Stop the desk one", "Stop everything", "Stop the table, not the desk", "Cancel my meetings", "No, make it 9 instead", "Yes"]) {
-    assert.equal(declines(request), false, request);
+  for (const request of ["Stop the desk one", "Stop everything", "Stop the table, not the desk", "Stop the call", "Cancel my meetings", "No, cancel my meetings", "No, make it 9 instead", "Yes"]) {
+    assert.equal(declines(request, runs), false, request);
+  }
+});
+
+test("a No with a cancellation steers a named task only when a target survives", () => {
+  const search = { id: "search", request: "Search my messages for the tracking number", label: "Tracking number", started: 1 };
+  const message = { id: "draft", request: "Draft a message to Dana", label: "Message Dana", started: 2 };
+  assert.equal(declines("No, cancel the message", [search], true), true);
+  assert.equal(declines("Cancel the message", [search], false), false);
+  assert.equal(declines("Stop the call", [search], true), false);
+  for (const text of ["No, cancel the message, not the search.", "Cancel the message not the search"]) {
+    assert.equal(declines(text, [search]), true);
+    assert.equal(declines(text, [search, message]), false);
+    assert.deepEqual(control(text, [search, message], true), { kind: "stop", runs: ["draft"] });
   }
 });
 

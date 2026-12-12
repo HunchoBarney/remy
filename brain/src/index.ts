@@ -5283,7 +5283,8 @@ export class Home extends DurableObject<Env> {
       return tier === "tap" || (via !== "typed" && (via !== "voice" || !speechFinal || (tier === "trusted" && !speechTrusted)));
     };
     if (install && ingress && !separate && !clarification && fresh === undefined && !approving && !archive && !this.pendingConfirm?.cloud
-        && (via === "typed" || (via === "voice" && speechFinal)) && (ingress.confirmation || waiting()) && declines(text)) {
+        && (via === "typed" || (via === "voice" && speechFinal)) && (ingress.confirmation || waiting())
+        && declines(text, concurrent ? [...this.runs.values()] : [], this.pendingConfirm?.sent?.kind === "send")) {
       if (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester)) return;
       const card = this.pendingConfirm;
       if (!card || card.id !== ingress.confirmation || card.busy || !waiting()) return void await confirmationChanged();

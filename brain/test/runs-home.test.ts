@@ -1732,6 +1732,13 @@ test("voice Stop preserves 'not to' in the requested reminder", async () => {
   await checkVoiceStop({ ...reminders, groceries: "set a reminder: don’t forget the groceries" }, "stop the reminder not to forget the groceries", "groceries");
 });
 
+test("voice Stop treats an exception in the reminder description as part of its name", async () => {
+  const reminders = { sun: "Set a reminder to stretch every day except Sundays", mon: "Set a reminder to stretch every day except Mondays" };
+  await checkVoiceStop(reminders, "Stop the reminder to stretch every day except Sundays.", "sun");
+  await checkVoiceStop(reminders, "Stop the reminder to stretch every day except Mondays.", "mon");
+  await checkVoiceStop(reminders, "Stop the reminder to stretch every day except Fridays.");
+});
+
 test("voice Stop resolves a correction's command before replacing the newest task", async () => {
   const newestDesk = { table: deskAndTable.table, desk: deskAndTable.desk };
   assert.equal(await checkVoiceStop(newestDesk, "Actually, stop the table, not the desk", "table"), "Stopped the table one.");
@@ -1793,6 +1800,9 @@ for (const voiceConfirmations of [false, true]) {
   for (const [title, task, decline, full] of [
     ["a non-task cancel", deskAndTable.desk, voiceConfirmations ? "No, cancel it, not now" : "Cancel, not now", false],
     ["a cancel sharing a search term", "Find the tracking number in my messages", "No, cancel the message, not now", false],
+    ["a cancel explicitly excluding the search", "Search my messages for the tracking number", "No, cancel the message, not the search.", false],
+    ["a cancel excluding the search at capacity", "Search my messages for the tracking number", "Cancel the message not the search", true],
+    ["a cancel naming the pending send at capacity", "Search my messages for the tracking number", "Cancel the message", true],
     ["a decline at capacity", deskAndTable.desk, voiceConfirmations ? "No" : "Cancel, not now", true],
   ] as const) test(`${title} declines the waiting send before a late yes (bound: ${voiceConfirmations})`, async () => {
     const { ctx, ws, home, say, settle, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations });
@@ -1810,7 +1820,7 @@ for (const voiceConfirmations of [false, true]) {
       Object.assign(home, {
         pending: "Send the message?", pendingNode: "n1", pendingToken: "fixture-token",
         pendingAction: { tool: "REMY_MAC", arguments: { tool: "messages_send", args: messageArgs, step: "Messaging", final: true } },
-        pendingConfirm: { id: "card", at: Date.now(), mac: { request: "Send the message", tier: "spoken", consentTiers: true } },
+        pendingConfirm: { id: "card", at: Date.now(), sent: { kind: "send" }, mac: { request: "Send the message", tier: "spoken", consentTiers: true } },
       });
       const peer = { ...ws, deserializeAttachment: () => ({ ...ws.deserializeAttachment(), node: "n2", conn: "c2" }) };
       if (full) {
