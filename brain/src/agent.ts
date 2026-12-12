@@ -276,7 +276,7 @@ export class Turn {
     if ((proof.args.observe as Record<string, unknown>).query == null) return proof.observed;
   }
 
-  async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node, final = false): Promise<NodeResult> {
+  async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node, final = false, draftForSend?: boolean): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
     if (this.mailScope?.app === "outlook" && (!this.outlookSource?.stillLinked() || this.canDispatch?.() === false || tool === "new_event")) {
       return { ok: false, error: "That Outlook action is no longer available. Nothing was changed." };
@@ -293,6 +293,7 @@ export class Turn {
     args = stripReserved(args);
     const released = this.releasedMac;
     if (released?.action.arguments.tool === tool && jcs(released.action.arguments.args) === jcs(args)) return released.result;
+    this.onTool?.(tool, final, draftForSend);
     this.node.status({ state: "acting", device: this.node.device, step });
     const started = Date.now();
     const phone = tool.startsWith("phone_");
@@ -645,8 +646,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       return directReport(result, false);
     }
     const last = final === true && !turn.openItem;
-    turn.onTool?.(name, last, draftForSend);
-    const result = await turn.call(name, rest, step, turn.node, last);
+    const result = await turn.call(name, rest, step, turn.node, last, draftForSend);
     if (name === "open_app" && turn.opening?.launch && !turn.openItem && appMissing(result)) {
       turn.openItem = { label: turn.opening.label };
       if (turn.node.tools.some((tool) => tool.name === "list_windows")) {
