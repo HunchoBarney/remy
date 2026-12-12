@@ -52,7 +52,9 @@ const VERBS = new Set(("find look search book reserve order buy get grab open ch
   + "download upload email text message call price shop browse").split(" "));
 const BREAK = new Set("at on in for to from by with near before after under over about tonight today tomorrow and or but while when then than so".split(" "));
 
-const words = (text: string) => text.toLowerCase().replace(/[’']/g, "'").split(/[^\p{L}\p{N}']+/u).filter(Boolean).map((word) => word.replace(/'s$/, ""));
+const tokens = (text: string) => text.toLowerCase().replace(/[’']/g, "'").split(/[^\p{L}\p{N}']+/u).filter(Boolean);
+const wordOf = (token: string) => token.replace(/'s$/, "");
+const words = (text: string) => tokens(text).map(wordOf);
 
 /** A word's rough stem, so "booking", "booked" and "book" match. */
 export function stem(word: string): string {
@@ -144,15 +146,28 @@ function addressed(phrase: string, runs: Addressable[]): string[] {
 }
 
 const nameStem = (word: string) => CHANNEL.has(word) ? word.replace(/s$/, "") : stem(word.replace(/ies$/, "y"));
-const nameWords = (part: string) => words(part).filter((word) => word !== "ones" && !ADDRESS_FILLER.has(word));
+const meaningful = (word: string) => word !== "ones" && !ADDRESS_FILLER.has(word);
+
+function stopName(part: string) {
+  const raw = tokens(part);
+  const owner = raw.findIndex((token) => token.endsWith("'s"));
+  const to = raw.findIndex((token) => token === "to" || token === "from");
+  return raw.flatMap((token, i) => {
+    const word = wordOf(token);
+    const person = i <= owner || (to >= 0 && i > to);
+    return person || meaningful(word) ? [{ word, person }] : [];
+  });
+}
 
 function taskName(run: Addressable) {
-  const request = nameWords(withoutDevice(run.request));
+  const raw = words(withoutDevice(run.request));
+  const request = raw.filter(meaningful);
   const first = nameStem(request[0] ?? "");
-  const subject = request.slice(0, COMPOSING.has(first) || MESSAGING.has(first) ? 2 : 1).map(nameStem);
+  const subject = request.slice(0, COMPOSING.has(first) || (MESSAGING.has(first) && !CHANNEL.has(first)) ? 2 : 1).map(nameStem);
   const channel = subject.findIndex((word) => CHANNEL.has(word));
   const address = channel >= 0 ? channel : subject.findIndex((word) => MESSAGING.has(word));
-  const recipient = address >= 0 ? request.slice(address + 1) : undefined;
+  const start = raw.indexOf(request[address]) + 1;
+  const recipient = address >= 0 ? raw.slice(start + (raw[start] === "to" || raw[start] === "from" ? 1 : 0)) : undefined;
   return { run, subject, recipient, words: new Set(words(`${run.request} ${run.label}`).map(nameStem)) };
 }
 
@@ -165,15 +180,16 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean): Con
     return named.length ? { kind: "stop", runs: named } : undefined;
   }
   const names = runs.map(taskName);
-  const matches = (name: string[], task: typeof names[number]) => {
+  const matches = (name: ReturnType<typeof stopName>, task: typeof names[number]) => {
     let at = 0;
-    return name.every((raw) => {
+    return name.every(({ word: raw, person }) => {
+      if (person && task.recipient) return task.recipient[at++] === raw;
       const word = nameStem(raw);
       if (VERBS.has(word) || CHANNEL.has(word)) return task.subject.includes(word);
       return task.recipient ? task.recipient[at++] === raw : task.words.has(word);
     });
   };
-  const requested = targets.split(NAME_SEPARATOR).map(nameWords).filter((name) => name.length);
+  const requested = targets.split(NAME_SEPARATOR).map(stopName).filter((name) => name.length);
   const candidates = names.filter((task) => requested.some((name) => matches(name, task)));
   if (!candidates.length) return answering ? undefined : { kind: "clarify" };
   const description = (text: string) => words(text.replace(/\b(?:don['’]?t|do\s+not)\b/gi, "not")).filter((word) => !FILLER.has(word));
@@ -187,21 +203,21 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean): Con
     });
     return literal.length === 1 ? { kind: "stop", runs: [literal[0].id] } : { kind: "clarify" };
   }
-  const specific = exact.length === 1 ? candidates.find(({ run }) => run === exact[0]) : undefined;
+  const specific = exact.length === 1 && !CHANNEL.has(label) ? candidates.find(({ run }) => run === exact[0]) : undefined;
   const selected = specific ? [specific] : candidates;
   const alternatives = exclusions.flatMap((phrase) => phrase.split(/,|&|\b(?:and|plus|or)\b/i))
     .map((part) => part.trim()).filter((part) => part && !/^please$/i.test(part));
   if (!alternatives.length) return { kind: "clarify" };
   const excluded = new Set<string>();
   for (const part of alternatives) {
-    const name = nameWords(part);
+    const name = stopName(part);
     if (!name.length) return { kind: "clarify" };
     const found = names.filter((task) => matches(name, task));
     if (found.length > 1) return { kind: "clarify" };
     if (!found.length) {
-      if (!specific || requested.length !== 1 || name.some((word) => NOT_WHO.has(word))) return { kind: "clarify" };
-      const target = requested[0].map(nameStem);
-      const excludedTerms = name.map(nameStem);
+      if (!specific || requested.length !== 1 || name.some(({ word }) => NOT_WHO.has(word))) return { kind: "clarify" };
+      const target = requested[0].map(({ word }) => nameStem(word));
+      const excludedTerms = name.map(({ word }) => nameStem(word));
       const shared = excludedTerms.filter((word) => specific.words.has(word));
       if (!shared.length || shared.some((word) => !target.includes(word)) || target.every((word) => excludedTerms.includes(word))) return { kind: "clarify" };
     } else excluded.add(found[0].run.id);
@@ -220,10 +236,11 @@ export function declines(text: string, running: Addressable[], sending: boolean)
   const qualified = exclusions.length && !(exclusions.length === 1 && /\bnot (?:now|yet)$/.test(said));
   if (THIS.test(target.trim())) return !qualified;
   if (!sending || !(subject === "send" || subject === "message")) return false;
+  if (running.some((run) => taskName(run).subject.includes(subject))) return false;
   if (qualified) {
     const roles = exclusions.flatMap(words).filter((word) => !ADDRESS_FILLER.has(word));
     if (roles.length !== 1 || !VERBS.has(roles[0]) || CHANNEL.has(roles[0]) || MESSAGING.has(roles[0]) || COMPOSING.has(roles[0])) return false;
-    if (running.filter((run) => nameWords(withoutDevice(run.request)).slice(0, 2).includes(roles[0])).length !== 1) return false;
+    if (running.filter((run) => words(withoutDevice(run.request)).filter(meaningful).slice(0, 2).includes(roles[0])).length !== 1) return false;
   }
   return control(text, running, true) === undefined;
 }

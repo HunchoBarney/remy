@@ -1757,6 +1757,17 @@ for (const text of ["Cancel Dana’s messages, not the email", "Cancel Dana's me
   });
 }
 
+for (const comma of [",", ""]) {
+  test(`voice Stop keeps a recipient even when the name is also a filler word (comma: ${!!comma})`, async () => {
+    const email = "Draft an email to Ada", will = "Draft messages to Will", bea = "Draft a message to Bea";
+    const text = `Cancel Will’s messages${comma} not the email`;
+    await checkVoiceStop({ email, will, bea }, text, "will");
+    assert.match(await checkVoiceStop({ email, bea }, text), /task name/);
+    await checkVoiceStop({ email, dana: "Draft messages to Dana", will: "Draft a message to Will that Dana called" },
+      `Cancel Dana's messages${comma} not the email`, "dana");
+  });
+}
+
 for (const [action, reminder] of [["Draft", "review the draft"], ["Send", "send the invoice"]]) {
   for (const comma of [",", ""]) {
     const text = `Cancel the ${action.toLowerCase()}${comma} not the search`;
@@ -1853,6 +1864,32 @@ test("voice Stop does not assume a different description means the only draft is
 });
 
 for (const voiceConfirmations of [false, true]) {
+  for (const [tool, kind, text, decline] of [
+    ["CONVEYOR_POST_FOLDER", "send", "Cancel the message", false],
+    ["CONVEYOR_POST_FOLDER", "send", "Don't send it", false],
+    ["GOOGLECALENDAR_INVITE_ATTENDEES", "send", "Cancel the message", false],
+    ["DISCORDBOT_CREATE_MESSAGE", "other", "Don't send it", true],
+  ] as const) test(`a send-specific refusal at capacity checks the action, not the label: ${text} / ${tool} (bound: ${voiceConfirmations})`, async () => {
+    const { ctx, ws, home, say, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations });
+    ctx.getWebSockets = () => [ws];
+    try {
+      await say("message", "Draft a message to Bea");
+      await say("search", "Search my messages for the tracking number");
+      for (let i = 2; i < 8; i++) await say(`job-${i}`, `research topic ${i}`);
+      assert.equal(runs().size, 8);
+      const pendingConfirm = { id: "card", at: Date.now(), sent: { kind } };
+      Object.assign(home, { pending: `${tool}?`, pendingNode: "n1", pendingConfirm, pendingAction: { tool, arguments: {} } });
+      const fields = { final: true, ...(voiceConfirmations ? { voice_confirmation: pendingConfirm.id } : {}) };
+      await say("cancel", text, "voice", fields);
+      assert.equal((home as unknown as { pendingConfirm: unknown }).pendingConfirm, decline ? undefined : pendingConfirm);
+      assert.deepEqual(sent.filter((entry) => entry.type === "confirm.cleared"), decline ? [{ type: "confirm.cleared", id: "card", outcome: "no" }] : []);
+      assert.equal(sent.some((entry) => entry.type === "call"), false);
+      assert.ok([...runs().values()].every((run) => !run.turn.abort.signal.aborted));
+    } finally {
+      await done();
+    }
+  });
+
   for (const [role, tool, request, reminder] of [
     ["reply", "GMAIL_REPLY_TO_THREAD", "Draft a message to Bea", "Set a reminder to reply to Dana tonight"],
     ["draft", "GMAIL_SEND_DRAFT", "Message Bea on Slack", "Set a reminder to review the draft at five"],

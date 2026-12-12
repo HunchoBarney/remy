@@ -132,6 +132,18 @@ test("only the addressed recipient distinguishes two drafts, not a name in the b
   }
 });
 
+test("a person's name in a Stop is not normalized as a task word", () => {
+  for (const who of ["Will", "Will Price", "Ada Will", "Will Woods", "Price", "Go"]) {
+    const tasks = [`Draft messages to ${who}`, "Draft a message to Bea", "Draft an email to Ada"].map((request, i) =>
+      ({ id: `job${i}`, request, label: runLabel(request), started: i }));
+    for (const target of [`${who}’s messages`, `the messages to ${who}`]) {
+      assert.deepEqual(control(`Cancel ${target}, not the email`, tasks), { kind: "stop", runs: ["job0"] });
+      assert.deepEqual(control(`Cancel the messages, not ${target}`, tasks), { kind: "stop", runs: ["job1"] });
+      assert.deepEqual(control(`Cancel ${target}, not the email`, tasks.slice(1)), { kind: "clarify" });
+    }
+  }
+});
+
 test("a negative verb in a reminder's name is not a second Stop instruction", () => {
   for (const name of ["reminder don't forget the groceries", "reminder do not forget the groceries"]) {
     const reminders = [

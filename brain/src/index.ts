@@ -3809,6 +3809,11 @@ export class Home extends DurableObject<Env> {
     return { live: () => this.localWork.has(work), finish: () => this.localWork.delete(work) };
   }
 
+  private messageSend(action?: AppAction): boolean {
+    if (!action) return false;
+    return action.tool === REMY_MAC ? action.arguments.tool === "messages_send" || action.arguments.tool === "mail_send" : remoteSendEffect(action.tool);
+  }
+
   private approvalTier(action: AppAction | undefined, tier?: NodeResult["consent_tier"], question = "", consentTiers = false): "tap" | "trusted" | "spoken" {
     if (!action) return "spoken";
     if (action.tool === REMY_MAC) {
@@ -5347,7 +5352,7 @@ export class Home extends DurableObject<Env> {
     }
     if (install && ingress && !separate && !clarification && fresh === undefined && !approving && !archive && !this.pendingConfirm?.cloud
         && (via === "typed" || (via === "voice" && speechFinal)) && waiting() && !this.pendingConfirm?.busy
-        && declines(text, running, !approvingRun && this.pendingConfirm?.sent?.kind === "send")) {
+        && declines(text, running, !approvingRun && this.messageSend(admittedAction))) {
       if (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester)) return;
       const card = this.pendingConfirm;
       if (!card || card.id !== ingress.confirmation) return void await confirmationChanged();
