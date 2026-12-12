@@ -43,12 +43,12 @@ export function mailTool(direct: Direct, turn: Turn): Tool {
         case "search": return direct("mail_search", args, `Searching mail for ${args.query}`);
         case "read": return direct("mail_read", args, "Reading the email");
         case "draft": {
-          const report = await direct("mail_draft", send ? { ...args, final: undefined } : args, "Drafting an email");
+          const report = await direct("mail_draft", send ? { ...args, final: undefined } : args, "Drafting an email", !!send);
           return send ? offer(report, [...report.matchAll(/\bas draft (\d+); it's open in Mail\./g)].at(-1)?.[1]) : report;
         }
         case "reply": {
           const sending = send ?? !/\bdraft\b/i.test(turn.request);
-          const report = await direct("mail_reply", sending ? { ...args, final: undefined } : args, "Drafting a reply");
+          const report = await direct("mail_reply", sending ? { ...args, final: undefined } : args, "Drafting a reply", sending);
           return sending ? offer(report, /\bDrafted a reply as draft (\d+): /.exec(report)?.[1]) : report;
         }
         case "send": return direct("mail_send", args, "Sending the email");

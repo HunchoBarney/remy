@@ -630,6 +630,93 @@ test("remote yes stays on the keyed requester and matches the held call; stop re
   }
 });
 
+for (const [title, request, text] of [
+  ["a refusal while the PC is verifying approval cancels that hold before a local card", "On my PC send the message", "No"],
+  ["a Stop during PC verification cannot decline a calendar move at capacity", "On my PC send the message", "Stop"],
+  ["a Stop during PC verification cannot decline a calendar move on a single-run Mac", "On my PC send the message", "Stop it"],
+  ["a generic refusal during PC verification cannot decline a calendar move at capacity", "On my PC send the message", "Don't do it"],
+  ["a named Stop reaches the held PC email even when its body contains not", "On my PC send an email to Ada saying I am not available today", "No, cancel the email to Ada, not the text"],
+  ["a named Stop reaches the held PC text without stopping another draft", "On my PC send a text to Sam", "No, cancel the text to Sam, not the other text"],
+] as const) test(title, async (t) => {
+  const { instance, tell, settled, connect, directory } = home(() => [], { REMOTE_YES_HOMES: "owner@2099-04-20" });
+  const keys = new ApprovalKeys(memorySql());
+  const checking = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>();
+  directory.prepareRemote = (step: RemoteStep) => remoteConfirm(keys, step);
+  directory.verifyRemote = async (step: RemoteStep & RemoteFields, signature: unknown) => {
+    checking.resolve();
+    await ready.promise;
+    return remoteYes(keys, step, signature, false);
+  };
+  const mac = await connect("mac-1", { device: "mac", remote_requester: true, runs: text !== "Stop it" }, 1);
+  const pc = await connect("pc-1", { device: { kind: "windows", name: "PC", remote: true } }, 2);
+  for (const ws of [mac, pc]) ws.serializeAttachment({ ...ws.deserializeAttachment(), keyed: true });
+  const abort = new AbortController();
+  const draft = new AbortController();
+  const generic = text === "Stop" || text === "Stop it" || text === "Don't do it";
+  if (text !== "No" && !generic) (instance as any).runs.set("draft", { id: "draft", request: "Draft a text to Dana", label: "Text Dana",
+    started: Date.now() - 1, turn: { abort: draft }, on: new Set(), from: "mac-1" });
+  (instance as any).runs.set("remote-run", { id: "remote-run", request, label: "Message", started: Date.now(),
+    turn: { abort }, on: new Set(), from: "mac-1" });
+  const link = await (instance as any).link(pc, "remote-run", Date.now(), undefined, mac);
+  const respond = pc.send;
+  t.mock.method(pc, "send", (raw: string) => {
+    respond(raw);
+    const message = JSON.parse(raw);
+    if (message.type === "approval") queueMicrotask(() => tell(pc, { type: "result", id: message.id, ok: message.yes === true }));
+  });
+  const question = Promise.withResolvers<{ id: string; action: string }>(), replied = Promise.withResolvers<void>();
+  const send = mac.send;
+  t.mock.method(mac, "send", (raw: string) => {
+    send(raw);
+    const message = JSON.parse(raw);
+    if (message.type === "confirm") question.resolve(message);
+    if (message.type === "reply" && message.id === "no") replied.resolve();
+  });
+  try {
+    const result = link.call("computer", { action: { type: "click", x: 1, y: 2 } });
+    const id = calls(pc).at(-1).id;
+    const local = text === "No" ? { id: "local", at: Date.now(), sent: { kind: "send" } }
+      : generic ? { id: "move", at: Date.now(), sent: { kind: "other" } } : undefined;
+    if (local) Object.assign(instance, { pending: "Send the email?", pendingNode: mac.deserializeAttachment().node, pendingConfirm: local,
+      pendingAction: { tool: "REMY_MAC", arguments: { tool: "mail_send", args: { draft_id: 7 } } } });
+    if (generic) {
+      Object.assign(instance, { pending: "Move Standup to 3?",
+        pendingAction: { tool: "REMY_MAC", arguments: { tool: "move_event", args: { title: "Standup" } } } });
+      for (let i = 1; i < 8; i++) (instance as any).runs.set(`job-${i}`, { id: `job-${i}`, request: `Research topic ${i}`,
+        label: `Topic ${i}`, slot: i, started: Date.now(), turn: { abort: new AbortController() }, from: "other", on: new Set() });
+      assert.equal((instance as any).runs.size, 8);
+    }
+    await tell(pc, { type: "asking", id, kind: "send", prompt: "Send the message?", app: "mail.exe" });
+    const confirm = await question.promise;
+    const answer = tell(mac, { type: "confirm.answer", id: confirm.id, action: confirm.action, yes: true, source: "tap" });
+    await checking.promise;
+    await tell(mac, { type: "request", id: "no", text, via: "voice", final: true });
+    await replied.promise;
+    ready.resolve();
+    await answer;
+    await settled();
+    if (generic) {
+      assert.notEqual(confirm.id, local?.id);
+      assert.equal((instance as any).pendingConfirm, local);
+      assert.deepEqual(mac.sent.filter((entry) => entry.type === "confirm.cleared" && entry.id === local?.id), []);
+      assert.doesNotMatch(mac.sent.find((entry) => entry.type === "reply" && entry.id === "no")?.text, /won't do that/);
+      const frames = pc.sent.filter((entry) => entry.type === "approval" || entry.type === "cancel");
+      assert.deepEqual(frames.map((frame) => frame.id), [id]);
+      assert.equal((await result).ok, frames[0].yes === true);
+      return;
+    }
+    assert.deepEqual(pc.sent.filter((message) => message.type === "approval" && message.yes), []);
+    assert.equal(pc.sent.find((message) => message.type === "cancel")?.id, id);
+    assert.deepEqual(await result, { ok: false, error: "stopped" });
+    assert.equal((instance as any).pendingConfirm, local);
+    assert.equal(draft.signal.aborted, false);
+  } finally {
+    ready.resolve();
+    abort.abort();
+    link.close();
+  }
+});
+
 test("remote dispatch needs an allowlisted, unexpired home and two keyed same-home sockets", async () => {
   const held = { action: { type: "click", x: 1, y: 2 } };
   const other = "acct_" + "b".repeat(20);
