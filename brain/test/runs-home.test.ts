@@ -82,7 +82,7 @@ const toolCall = (n: number, name: string, args: Record<string, unknown>) => ({
 });
 const modelSays = (text: string) => ({ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text }] });
 
-for (const route of ["stable", "changed", "repeat Details", "stale read", "wrong window", "missing step", "refusal only", "uncoded", "partial", "lost reply"] as const) {
+for (const route of ["stable", "changed", "repeat Details", "renamed", "stale read", "wrong window", "missing step", "refusal only", "uncoded", "partial", "lost reply"] as const) {
   test(`KAR-397: a Mac batch stopped before dispatch needs fresh targeted steps and final proof (${route})`, async () => {
     const scope = { pid: 7001, window_id: 71 };
     const batch = { ...scope, steps: [{ click: { name: "Details" } }, { click: { name: "Preview" } }] };
@@ -114,10 +114,12 @@ for (const route of ["stable", "changed", "repeat Details", "stale read", "wrong
       const frame = JSON.parse(raw);
       if (frame.type !== "call") return;
       calls.push(frame.args.element_token ?? frame.tool);
-      const row = reads === 0 ? '[1] AXButton "Details"' : route === "changed" ? '[2] AXButton "Preview and Submit"'
-        : route === "repeat Details" ? '[2] AXButton "Details"\n- [3] AXButton "Preview"'
-        : reads === 1 ? '[2] AXButton "Preview"' : '[3] AXHeading "Draft preview visible"';
-      const rows = route === "stale read" && reads === 0 ? `${row}\n- [2] AXButton "Preview"` : row;
+      const row = reads === 0 ? '[1] AXButton "Details" [id=details actions=[press]]'
+        : route === "changed" ? '[2] AXButton "Preview and Submit" [id=submit actions=[press]]'
+        : route === "repeat Details" ? '[2] AXButton "Details" [id=details actions=[press]]\n- [3] AXButton "Preview" [id=preview actions=[press]]'
+        : route === "renamed" ? '[2] AXButton "Preview" [id=details actions=[press]]'
+        : reads === 1 ? '[2] AXButton "Preview" [id=preview actions=[press]]' : '[3] AXHeading "Draft preview visible"';
+      const rows = route === "stale read" && reads === 0 ? `${row}\n- [2] AXButton "Preview" [id=preview actions=[press]]` : row;
       const invalidated = reads ? `\n\nInvalidated snapshots s0000000${reads}: their element_tokens are stale.` : "";
       const window = route === "wrong window" && reads === 1 ? 72 : 71;
       const refusal = route === "partial"
@@ -144,7 +146,7 @@ for (const route of ["stable", "changed", "repeat Details", "stale read", "wrong
         if (route === "stable" || route === "uncoded") expected.push("s00000002:2");
         if (route === "stable") expected.push("get_window_state");
         assert.deepEqual(calls, expected);
-        if (["changed", "repeat Details", "wrong window", "stale read"].includes(route)) assert.match(prompts.at(-1)!, /stopped/i);
+        if (["changed", "repeat Details", "renamed", "wrong window", "stale read"].includes(route)) assert.match(prompts.at(-1)!, /stopped/i);
       }
     } finally {
       await done();

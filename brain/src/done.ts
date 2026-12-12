@@ -67,7 +67,8 @@ export function batchObservation(args: Record<string, unknown>, text: string | u
 interface Scope { pid: number; window_id: number }
 interface Snapshot extends Scope { rows: Set<number> }
 interface Control { label: string; role?: string; identifier?: string }
-interface Presses { scope: Scope; remaining: Control[]; token?: string }
+type Controls = Map<string, { token: string; control: Control } | null>;
+interface Presses { scope: Scope; remaining: Control[]; consumed: Set<string>; token?: string }
 interface MacWrite extends Write {
   node: NodeLink;
   settled: boolean;
@@ -95,8 +96,8 @@ const targetRead = (args: Record<string, unknown>) =>
   && args.include_accessibility_tree !== false && (args.tree_format === undefined || args.tree_format === "both");
 
 function controls(id: string, body: string) {
-  const rows = new Map<string, Control>();
-  const counts = new Map<string, number>();
+  const rows: Controls = new Map();
+  const identifiers = new Map<string, number>();
   for (const line of body.split("\n").slice(1)) {
     if (!line) continue;
     const invalidated = /^Invalidated snapshots (s[0-9a-f]{8}(?:, s[0-9a-f]{8})*): their element_tokens are stale\.$/.exec(line);
@@ -106,20 +107,33 @@ function controls(id: string, body: string) {
     const row = /^[ \t]*- (?:\[(\d+)\] )?AX(\w+)(?: (.*))?$/.exec(line);
     if (!row) return;
     if (!row[3] || (!row[1] && row[2] !== "Button" && row[2] !== "Link")) continue;
+    const title = /^(?:"[^"]+"|\([^()]+\))(?: \[(?:id=([\w.:-]+)(?: actions=\[press\])?|actions=\[press\])\])?$/.exec(row[3]);
+    const identifier = title?.[1];
+    if (identifier) identifiers.set(identifier, (identifiers.get(identifier) ?? 0) + 1);
     for (const field of row[3].matchAll(/"([^"]+)"|\(([^()]+)\)/g)) {
       const label = field[1] ?? field[2];
-      counts.set(label, (counts.get(label) ?? 0) + 1);
-    }
-    const title = /^(?:"([^"]+)"|\(([^()]+)\))(?: \[id=([\w.:-]+)\])?$/.exec(row[3]);
-    if (title && row[1] && (row[2] === "Button" || row[2] === "Link")) {
-      rows.set(`${id}:${row[1]}`, { label: title[1] ?? title[2], role: row[2].toLowerCase(), identifier: title[3] });
+      const exact = title && row[1] && (row[2] === "Button" || row[2] === "Link") && !rows.has(label);
+      rows.set(label, exact ? { token: `${id}:${row[1]}`, control: { label, role: row[2].toLowerCase(), identifier } } : null);
     }
   }
-  for (const [token, row] of rows) if (counts.get(row.label) !== 1) rows.delete(token);
+  for (const [label, row] of rows) {
+    if (row?.control.identifier && identifiers.get(row.control.identifier) !== 1) rows.set(label, null);
+  }
   return rows;
 }
 
-function intendedPresses(batch: Record<string, unknown>, original?: { scope: Scope; rows: Map<string, Control> }): Presses | null {
+function trackControls(remaining: Control[], rows: Controls): boolean {
+  for (const [index, step] of remaining.entries()) {
+    const match = rows.get(step.label);
+    if (match === undefined) continue;
+    if (!match || (step.role && step.role !== match.control.role)
+      || (step.identifier && step.identifier !== match.control.identifier)) return false;
+    remaining[index] = match.control;
+  }
+  return true;
+}
+
+function intendedPresses(batch: Record<string, unknown>, original?: { scope: Scope; rows: Controls }): Presses | null {
   if (!only(batch, "pid", "window_id", "steps", "observe") || !Array.isArray(batch.steps) || !batch.steps.length
     || (batch.observe !== undefined && !only(batch.observe, "include_screenshot"))) return null;
   const remaining: Control[] = [];
@@ -130,8 +144,8 @@ function intendedPresses(batch: Record<string, unknown>, original?: { scope: Sco
     if (!only(press, "pid", "window_id", "name", "label", "role", "element_token")) return null;
     if (press.element_token !== undefined) {
       if (!original || typeof press.element_token !== "string" || !only(press, "pid", "window_id", "element_token")) return null;
-      const control = original.rows.get(press.element_token);
-      if (!control || (scope && !sameScope(scope, original.scope))) return null;
+      const control = [...original.rows.values()].find((row) => row?.token === press.element_token)?.control;
+      if (!control?.identifier || (scope && !sameScope(scope, original.scope))) return null;
       scope = original.scope;
       remaining.push(control);
     } else {
@@ -144,7 +158,9 @@ function intendedPresses(batch: Record<string, unknown>, original?: { scope: Sco
     }
     if (!scope || !sameTarget(batch, scope) || !sameTarget(press, scope)) return null;
   }
-  return scope && new Set(remaining.map((step) => step.label)).size === remaining.length ? { scope, remaining } : null;
+  if (!scope || new Set(remaining.map((step) => step.label)).size !== remaining.length
+    || (original && sameScope(original.scope, scope) && !trackControls(remaining, original.rows))) return null;
+  return { scope, remaining, consumed: new Set() };
 }
 
 /** Cua 0.38.0's Markdown and the Mac node's 20,000-character projection; a diff or partial tree isn't a full read. */
@@ -173,7 +189,7 @@ export class MacScreenProof {
   private readonly snapshots = new Map<NodeLink, { latest: number; scopes: Map<string, Snapshot> }>();
   private inFlight = 0;
   private sequence = 0;
-  private lastRead?: { node: NodeLink; scope: Scope; rows: Map<string, Control> };
+  private lastRead?: { node: NodeLink; scope: Scope; rows: Controls };
   private recovery?: Presses | null;
 
   get recovering() { return this.recovery !== undefined; }
@@ -253,7 +269,9 @@ export class MacScreenProof {
           && (tool !== "run_steps" || (batchScoped && /^run_steps: 1\/1 steps ok\n1\. click ok(?:: |\n|$)/.test(raw)));
         write.outcome = mayInspect ? "ambiguous" : "unproven";
         if (recovery && isolated && mayInspect && !result.error && !result.busy) {
-          this.recovery = { scope: recovery.scope, remaining: recovery.remaining.slice(1) };
+          const [pressed, ...remaining] = recovery.remaining;
+          if (pressed.identifier) recovery.consumed.add(pressed.identifier);
+          this.recovery = { scope: recovery.scope, remaining, consumed: recovery.consumed };
         }
       }
       if (!result?.ok || result.unsure || result.consent || !result.text) return;
@@ -274,11 +292,12 @@ export class MacScreenProof {
         && !result.busy && !result.error && !result.effect) {
         const rows = controls(id, raw);
         if (rows && !previous) this.lastRead = { node, scope: read, rows };
-        if (rows && recovery && sameScope(recovery.scope, read)) {
+        if (rows && recovery && sameScope(recovery.scope, read) && trackControls(recovery.remaining, rows)) {
           const next = recovery.remaining[0];
-          const token = next && [...rows].find(([, row]) => row.label === next.label && (!next.role || row.role === next.role)
-            && (!next.identifier || row.identifier === next.identifier))?.[0];
-          if (!next || token) this.recovery = { ...recovery, token };
+          const token = next && rows.get(next.label)?.token;
+          if (!next || (token && (!recovery.consumed.size || (next.identifier && !recovery.consumed.has(next.identifier))))) {
+            this.recovery = { ...recovery, token };
+          }
         }
       }
       const candidate = write ?? prior;

@@ -507,6 +507,7 @@ test("KAR-397: refuse ambiguous, incomplete, mislabelled or unbound read rows be
   for (const [body, options] of [
     [state(1, duplicate).replace("elements=1", "elements=2")], [state(1, previewRow).replace("elements=1", "elements=2")],
     [state(1, `${previewRow}\n- [5] AXButton = "Preview"`).replace("elements=1", "elements=2")],
+    [state(1, `${previewRow} [id=action]\n- [5] AXButton "Other" [id=action]`).replace("elements=1", "elements=2")],
     [state(1, `${previewRow}\n and Submit"`)],
     [state(1, '- [4] AXLink "Preview"')], [state(1, '- [4] AXButton "Preview and Submit"')],
     [state(1, '- [4] AXButton "Other" (Preview)')], [state(1, '- [4] AXButton "Preview" and Submit"')],
@@ -582,20 +583,74 @@ test("KAR-397: a matching token can't move the press to another Mac", async () =
 });
 
 test("KAR-397: a known token can't change control identity behind the same title", async () => {
-  const { node, calls } = mac();
-  const forward = node.call;
-  let reads = 0;
-  node.call = async (name, args) => {
-    if (name === "run_steps") return { ok: false, result_code: "batch_needs_target" };
-    if (name === "get_window_state") return { ok: true, text: state(++reads, `${previewRow} [id=control${reads}]`) };
-    return forward(name, args);
-  };
-  const turn = new Turn(node, ASKED);
-  await turn.call("get_window_state", scope, "");
-  await turn.call("run_steps", { ...scope, steps: [{ click: BUTTON }, { click: { name: "Details" } }] }, "");
-  await turn.call("get_window_state", scope, "");
-  assert.equal((await turn.call("click", { ...scope, element_token: "s00000002:4" }, "")).ok, false);
-  assert.deepEqual(calls, []);
+  for (const ids of [["controlA", "controlB"], ["controlA", ""], ["", ""], ["", "controlB"]]) {
+    const { node, calls } = mac();
+    const forward = node.call;
+    let reads = 0;
+    node.call = async (name, args) => {
+      if (name === "run_steps") return { ok: false, result_code: "batch_needs_target" };
+      const id = ids[reads];
+      if (name === "get_window_state") return { ok: true, text: state(++reads, id ? `${previewRow} [id=${id}]` : previewRow) };
+      return forward(name, args);
+    };
+    const turn = new Turn(node, ASKED);
+    await turn.call("get_window_state", scope, "");
+    await turn.call("run_steps", { ...scope, steps: [{ click: BUTTON }, { click: { name: "Details" } }] }, "");
+    await turn.call("get_window_state", scope, "");
+    assert.equal((await turn.call("click", { ...scope, element_token: "s00000002:4" }, "")).ok, false);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("KAR-397: a completed control cannot rename itself to the next step", async () => {
+  for (const id of ["details", "", "preview"]) {
+    const { node, calls } = mac();
+    const forward = node.call;
+    let reads = 0;
+    node.call = async (name, args) => {
+      if (name === "run_steps") return { ok: false, result_code: "batch_needs_target" };
+      if (name === "get_window_state") return { ok: true, text: state(++reads, reads === 1 ? '- [4] AXButton "Details" [id=details]'
+        : `- [5] AXButton "Preview"${id ? ` [id=${id}]` : ""}`) };
+      return forward(name, args);
+    };
+    const turn = new Turn(node, ASKED);
+    await turn.call("run_steps", { ...scope, steps: [{ click: { name: "Details" } }, ...refused.steps] }, "");
+    await turn.call("get_window_state", scope, "");
+    await turn.call("click", BUTTON, "");
+    await turn.call("get_window_state", scope, "");
+    const result = await turn.call("click", { ...scope, element_token: "s00000002:5" }, "");
+    assert.equal(result.ok, id === "preview");
+    assert.deepEqual(calls.map((c) => c.args.element_token), id === "preview" ? ["s00000001:4", "s00000002:5"] : ["s00000001:4"]);
+  }
+});
+
+test("KAR-397: keep the role, identifier and ambiguity seen before a later press", async () => {
+  const details = '- [4] AXButton "Details" [actions=[press]]';
+  const preview = '- [5] AXButton "Preview" [id=original actions=[press]]';
+  for (const route of ["stable", "changed ID", "changed role", "duplicate before", "missing ID"] as const) {
+    const { node, calls } = mac();
+    const forward = node.call;
+    const rows = [details, preview];
+    if (route === "duplicate before") rows.push('- [6] AXButton "Preview" [actions=[press]]');
+    const later = route === "changed ID" ? preview.replace("original", "replacement")
+      : route === "changed role" ? preview.replace("AXButton", "AXLink")
+      : route === "missing ID" ? preview.replace("id=original ", "") : preview;
+    let reads = 0;
+    node.call = async (name, args) => {
+      if (name === "run_steps") return { ok: false, result_code: "batch_needs_target" };
+      if (name !== "get_window_state") return forward(name, args);
+      const body = reads++ ? [later] : rows;
+      return { ok: true, text: state(reads, body.join("\n")).replace("elements=1", `elements=${body.length}`) };
+    };
+    const turn = new Turn(node, ASKED);
+    await turn.call("run_steps", { ...scope, steps: [{ click: { name: "Details" } }, { click: { name: "Preview" } }] }, "");
+    await turn.call("get_window_state", scope, "");
+    await turn.call("click", BUTTON, "");
+    await turn.call("get_window_state", scope, "");
+    await turn.call("click", { ...scope, element_token: "s00000002:5" }, "");
+    assert.deepEqual(calls.map((call) => call.args.element_token),
+      route === "stable" ? ["s00000001:4", "s00000002:5"] : route === "duplicate before" ? [] : ["s00000001:4"], route);
+  }
 });
 
 test("KAR-397: the open-item route cannot bypass dispatch or final proof", async () => {
@@ -639,7 +694,7 @@ for (const [target, batch] of [
       const result = await forward(name, args);
       if (name !== "get_window_state") return result;
       const label = target === "earlier token" && id < 3 ? "Details" : "Captions";
-      return { ok: true, text: state(++id, `- [4] AXButton "${label}"`, args as typeof scope) };
+      return { ok: true, text: state(++id, `- [4] AXButton "${label}" [id=${label}]`, args as typeof scope) };
     };
     const turn = new Turn(node, ASKED);
     const { client, bodies } = model({ achieved: true, evidence: "captions off" });
