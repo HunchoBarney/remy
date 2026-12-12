@@ -218,6 +218,8 @@ final class TVPairing {
         if completingScan {
             state = .found([tv])
             guard attempt == mine else { return }
+            state = .connecting(tv)
+            guard attempt == mine else { return }
         }
         if tv.brand == .roku { return runRoku(tv) }
         if tv.brand == .googleTV { return runGoogle(tv) }

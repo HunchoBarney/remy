@@ -517,7 +517,7 @@ export class RemyClient {
 
   /** Browses the network for Fire TVs; the native side streams what it finds for about 4 s. */
   scanTv() {
-    this.set({ tv: { ...this.state.tv, found: [], scanning: true } })
+    this.set({ tv: { found: [], scanning: true, pairing: null } })
     this.tvAsk = this.send({ type: "tv.scan" }, "tv")
   }
 

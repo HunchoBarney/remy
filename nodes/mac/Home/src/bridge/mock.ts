@@ -926,7 +926,11 @@ export class MockBrain implements Bridge {
       case "tv.scan": {
         const run = ++this.tvRun
         const tvs = mockTvs.slice(0, Number(new URLSearchParams(globalThis.location?.search).get("tvs") ?? mockTvs.length))
-        const found = (n: number, done: boolean, delay: number) => this.later(() => run === this.tvRun && this.emit({ type: "tv.found", tvs: tvs.slice(0, n), done }, 0), delay)
+        const found = (n: number, done: boolean, delay: number) => this.later(() => {
+          if (run !== this.tvRun) return
+          this.emit({ type: "tv.found", tvs: tvs.slice(0, n), done }, 0)
+          if (done && tvs.length === 1) void this.send({ type: "tv.pair", host: tvs[0].host, id: message.id })
+        }, delay)
         tvs.forEach((_, i) => found(i + 1, false, 300 * (i + 1)))
         return found(tvs.length, true, 1500)
       }

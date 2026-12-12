@@ -172,6 +172,48 @@ struct TVPairingTests {
     }
 
     @Test(arguments: [false, true])
+    func homePairsOnceAutomaticallyOnlyBeforeTheDeadline(timely: Bool) async {
+        let defaults = UserDefaults(suiteName: "tv-deadline-\(UUID().uuidString)")!
+        defaults.set(true, forKey: "tv.enabled")
+        let tv = living
+        let origin = ContinuousClock.now
+        let now = OSAllocatedUnfairLock(initialState: origin)
+        let finder = OSAllocatedUnfairLock<CheckedContinuation<[TVFound], Never>?>(initialState: nil)
+        let calls = OSAllocatedUnfairLock(initialState: [String]())
+        let pairing = TVPairing(find: { found in
+            found(tv)
+            return await withCheckedContinuation { done in finder.withLock { $0 = done } }
+        }, probe: { host in
+            calls.withLock { $0.append("probe \(host)") }
+            return nil
+        }, pair: { picked, _, _ in
+            calls.withLock { $0.append("pair \(picked.host)") }
+        }, scanClock: .init(now: { now.withLock { $0 } }, sleepUntil: { _ in throw CancellationError() }))
+        var messages: [[String: Any]] = []
+        pairing.onChange = { if let message = TVPairing.homeMessage($0) { messages.append(message) } }
+        _ = await pairing.handle("tv.scan", [:], defaults: defaults)
+        let listed = await until(pairing) { $0 == .searching([tv]) && finder.withLock { $0 != nil } }
+        let deadline = origin.advanced(by: .seconds(12))
+        now.withLock { $0 = timely ? deadline - .nanoseconds(1) : deadline }
+        finder.withLock { $0 }?.resume(returning: [tv])
+        guard listed else { Issue.record("the TV was not listed while scanning"); return }
+
+        if !timely {
+            #expect(await until(pairing) { $0 == .found([tv]) })
+            #expect(messages.last?["done"] as? Bool == true)
+            #expect(!messages.contains { $0["type"] as? String == "tv.pairing" })
+            #expect(calls.withLock { $0 }.isEmpty)
+            _ = await pairing.handle("tv.pair", ["host": tv.host], defaults: defaults)
+        }
+        #expect(await until(pairing) { $0 == .connected(tv) })
+        #expect(calls.withLock { $0 } == ["probe \(tv.host)", "pair \(tv.host)"])
+        if timely {
+            let steps = messages.compactMap { $0["state"] as? String }
+            #expect(steps == ["connecting", "connected"])
+        }
+    }
+
+    @Test(arguments: [false, true])
     func finderCannotSelectADeviceAtTheDeadlineBeforeTheTimerRuns(partialFirst: Bool) async {
         let tv = living
         let origin = ContinuousClock.now
