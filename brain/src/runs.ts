@@ -1,5 +1,6 @@
 import { withoutDevice } from "./devices.ts";
 import { OWNER_AGENTS, type Plan, PLANS } from "./plans.ts";
+import type { Where } from "./tools/apps.ts";
 
 /**
  * Several agent runs at once in one home. A run is one request the brain is working on: it has an id (the
@@ -57,10 +58,64 @@ const tokens = (text: string) => text.toLowerCase().replace(/[’']/g, "'").spli
 const wordOf = (token: string) => token.replace(/'s$/, "");
 const words = (text: string) => tokens(text).map(wordOf);
 
-export function looksUpRecipient(name: string, lookup: unknown): boolean {
-  if (typeof lookup !== "string") return false;
-  const recipient = words(name), query = words(lookup);
-  return recipient.length > 0 && query.some((word, i) => word === recipient[0] && recipient.every((part, j) => query[i + j] === part));
+export interface RecipientLookup { query?: unknown; id?: unknown; where?: Where[]; user?: unknown; page?: unknown }
+export interface MailMatches { user?: unknown; query?: unknown; next?: string; messages: Set<string>; threads: Set<string> }
+export interface InterruptedDraft { recipient: string; hints: string[]; messages?: Set<number>; gmail?: MailMatches; outlook?: MailMatches }
+
+export function trackRecipientLookup(draft: InterruptedDraft, tool: string, lookup?: RecipientLookup): boolean | MailMatches {
+  if (!lookup) return false;
+  if (tool === "mail_read") return typeof lookup.id === "number" && draft.messages?.has(lookup.id) === true;
+  if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" || tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" || tool === "OUTLOOK_GET_MESSAGE") {
+    const results = tool === "OUTLOOK_GET_MESSAGE" ? draft.outlook : draft.gmail;
+    const ids = tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? results?.threads : results?.messages;
+    return typeof lookup.id === "string" && results?.user === lookup.user && ids?.has(lookup.id) === true;
+  }
+  const source = tool === "GMAIL_FETCH_EMAILS" ? "gmail" : tool === "OUTLOOK_LIST_MESSAGES" ? "outlook" : undefined;
+  if (!source) return seeksContact(draft.recipient, tool, lookup);
+  const previous = draft[source];
+  if (previous?.next && previous.next === lookup.page && previous.user === lookup.user
+      && (lookup.query === undefined || previous.query === lookup.query)) {
+    previous.next = undefined;
+    return previous;
+  }
+  draft[source] = undefined;
+  if (!seeksContact(draft.recipient, tool, lookup)) return false;
+  return draft[source] = { user: lookup.user, query: lookup.query, messages: new Set<string>(), threads: new Set<string>() };
+}
+
+function seeksContact(addressed: string, tool: string, lookup: RecipientLookup): boolean {
+  const name = addressed.toLowerCase(), recipient = words(name);
+  if (!recipient.length) return false;
+  const at = (parts: string[], i: number) => recipient.every((part, j) => parts[i + j] === part);
+  const matches = (value: unknown) => {
+    if (typeof value !== "string") return false;
+    const parts = words(value);
+    return parts.some((_, i) => at(parts, i));
+  };
+  const query = typeof lookup.query === "string" ? lookup.query.trim().toLowerCase() : "";
+  if (tool === "mail_search") return query === name;
+  if (tool === "find") {
+    const parts = words(query);
+    return parts.some((_, i) => {
+      if (!at(parts, i)) return false;
+      const after = i + recipient.length;
+      return parts[after] === "contact" || parts[after] === "address" || (parts[after] === "email" && parts[after + 1] === "address")
+        || (parts[i - 1] === "for" && (parts[i - 2] === "contact" || (parts[i - 2] === "address" && parts[i - 3] === "email")));
+    });
+  }
+  if (!/^(?:GMAIL|OUTLOOK)_/.test(tool)) return false;
+  const senders = new Set<string>(), excluded = new Set<string>();
+  for (const [, negative, quoted, plain] of query.matchAll(/(?:^|\s)(-?)from:(?:"([^"]+)"|(\S+))/g)) {
+    (negative ? excluded : senders).add(quoted ?? plain);
+  }
+  if (excluded.has(name)) return false;
+  const where = lookup.where ?? [];
+  return [...senders].some((sender) => matches(sender) && !excluded.has(sender)) || where.some((filter) => {
+    if (!/^(?:sender|from)(?:\.emailAddress)?(?:\.name|\.address)?$/i.test(filter?.path) || !matches(filter.value)) return false;
+    if (filter.op === "contains") return true;
+    return (filter.op === undefined || filter.op === "eq")
+      && !where.some((other) => other?.op === "ne" && other.path === filter.path && other.value === filter.value);
+  });
 }
 
 /** A word's rough stem, so "booking", "booked" and "book" match. */
@@ -112,8 +167,10 @@ function capitalised(label: string): string {
   return (label.charAt(0).toUpperCase() + label.slice(1)).slice(0, 24);
 }
 
+export interface TaskIdentity { subject: string[]; recipient?: string[] }
+
 /** A run as voice addresses it. */
-export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[]; pendingAction?: unknown }; sendHints?: string[]; chat?: string; approval?: StopAction; approvalFor?: string; nonSendApproval?: boolean; asking?: boolean }
+export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[]; pendingAction?: unknown }; sendHints?: string[]; chat?: string; editOf?: TaskIdentity; approval?: StopAction; approvalFor?: string; nonSendApproval?: boolean; asking?: boolean }
 
 /** What a request says about the runs already going. `runs` are ids, newest first. */
 export type Control =
@@ -221,9 +278,12 @@ function taskName(run: Addressable) {
   const channel = subject.findIndex((word) => CHANNEL.has(word));
   const address = channel >= 0 ? channel : subject.findIndex((word) => MESSAGING.has(word));
   const start = clause.indexOf(request[address]) + 1;
-  const recipient = run.chat ? tokens(run.chat) : address >= 0 ? clause.slice(start + (clause[start] === "to" || clause[start] === "from" ? 1 : 0))
+  const to = start + (clause[start] === "to" || clause[start] === "from" ? 1 : 0);
+  const body = clause.indexOf("saying", to + 1);
+  const recipient = run.chat ? tokens(run.chat) : run.editOf ? run.editOf.recipient
+    : address >= 0 ? clause.slice(to, body > 0 && body + 1 < raw.length ? body : undefined)
     : COMPOSING.has(first) && [...heading].some((word) => CHANNEL.has(word)) ? [] : undefined;
-  return { run, heading, subject, recipient, words: new Set([...raw, ...words(run.label)].map(nameStem)) };
+  return { run, heading, subject: run.editOf?.subject ?? subject, recipient, words: new Set([...raw, ...words(run.label)].map(nameStem)) };
 }
 
 function correctedCommand(text: string) {
@@ -231,20 +291,24 @@ function correctedCommand(text: string) {
   return text;
 }
 
+export function editIdentity(run: Addressable, text: string): TaskIdentity | undefined {
+  const [verb, ...object] = taskWords({ ...run, request: correctedCommand(text) }, true);
+  if (verb !== "make" && verb !== "fix" && verb !== "update") return;
+  const { subject, recipient } = taskName(steeringTask(run));
+  const target = nameStem(object.find((word) => !FILLER.has(word)) ?? "");
+  if (object[0] !== "it" && !((CHANNEL.has(target) || COMPOSING.has(target)) && subject.includes(target))) return;
+  return { subject, recipient };
+}
+
+export function steeringTask(run: Addressable): Addressable {
+  if (run.editOf || !REDIRECT.test(run.request)) return run;
+  const request = correctedCommand(run.request).replace(/\s+instead[.!?]*$/i, "");
+  return { ...run, request, label: runLabel(withoutDevice(request) || request, run.turn?.openApps) };
+}
+
 export function sendRoles(run: Addressable, classify?: (text: string) => string | undefined) {
-  if (run.sendHints && !classify) return run.sendHints;
-  if (run.sendHints) {
-    const request = correctedCommand(run.request);
-    if (request !== run.request) {
-      const [verb, ...object] = taskWords({ ...run, request }, true);
-      const subject = object.find((word) => !FILLER.has(word));
-      const edit = subject && (verb === "make" || verb === "fix" || verb === "update")
-        && (CHANNEL.has(subject) || COMPOSING.has(subject));
-      const independent = VERBS.has(verb) || object.some((word) => BREAK.has(word));
-      const retained = !independent || object[0] === "it" || THIS.test(object.join(" ")) || edit;
-      run = { ...run, request, label: runLabel(request, run.turn?.openApps), sendHints: retained ? run.sendHints : undefined };
-    }
-  }
+  if (run.sendHints && (!classify || run.editOf)) return run.sendHints;
+  if (run.sendHints) run = steeringTask(run);
   const { heading, subject } = taskName(run);
   const roles = new Set(run.sendHints);
   const messaging = (word: string) => MESSAGING.has(word) && word !== "call" && word !== "ring";
@@ -395,7 +459,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     return specific ? { kind: "stop", runs: [specific.run.id] } : undefined;
   }
   const description = (text: string) => words(text.replace(/\b(?:don['’]?t|do\s+not)\b/gi, "not")).filter((word) => !FILLER.has(word));
-  const descriptions = candidates.map(({ run }) => ({ id: run.id, words: description(run.request) }));
+  const descriptions = candidates.filter(({ addressed }) => !addressed).map(({ run }) => ({ id: run.id, words: description(run.request) }));
   if (descriptions.some(({ words }) => STOP_EXCLUSION.test(words.join(" ")))) {
     const asked = description(phrase);
     const literal = descriptions.filter(({ words }) => {
@@ -598,7 +662,7 @@ export function pendingReply(text: string, running: Addressable[], card = stopAc
  * question, so only a stop that names runs or all of them steers.
  */
 export function control(text: string, running: Addressable[], answering = false, approval = false): Control | undefined {
-  const runs = [...running].sort((a, b) => b.started - a.started);
+  const runs = running.map(steeringTask).sort((a, b) => b.started - a.started);
   if (!runs.length) return undefined;
   const said = text.trim().replace(/[.!?]+$/, "");
   const correction = !answering && REDIRECT.test(said);
@@ -618,7 +682,11 @@ export function control(text: string, running: Addressable[], answering = false,
     if (exception !== undefined && EVERY_WORD.test(all) && EVERY.test(all)) return { kind: "clarify" };
     const jobs = runs.filter((run) => !run.approval);
     const action = actionStop(rest, jobs, runs.flatMap((run) => run.approval ? [run.approval] : []));
-    if (!action) return namedStop(rest, jobs, answering);
+    if (!action) {
+      const named = namedStop(rest, jobs, answering);
+      if (!named && !answering && running.some((run) => words(run.label).join(" ") === words(rest).join(" "))) return { kind: "clarify" };
+      return named;
+    }
     const ids = selectedRuns(runs, action);
     return ids.length ? { kind: "stop", runs: ids } : { kind: "clarify" };
   }

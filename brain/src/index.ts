@@ -61,7 +61,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Addressable, type Control, control, declines, freeSlot, isHandoff, listed, looksUpRecipient, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendRoles, type StopAction, stopAction, stopRecipient, stopTargets, type Tier } from "./runs.ts";
+import { type Addressable, type Control, control, declines, editIdentity, freeSlot, type InterruptedDraft, isHandoff, listed, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, bulkCalls, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -293,7 +293,7 @@ interface ReceiptWork { abort: AbortController; conn?: string; node?: string; cl
 interface RunBudget { handoff: boolean; steps: number }
 const SEND_HINTS = ["message", "send"];
 const sendWork = (tool: string) => tool === "messages_send" || tool === "mail_send" || remoteSendEffect(tool);
-interface Run extends Addressable { slot: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approval?: SendApproval; afterSend?: string; checks?: Set<Promise<void>>; interrupted?: { recipient: string; hints: string[] } }
+interface Run extends Addressable { slot: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approval?: SendApproval; afterSend?: string; checks?: Set<Promise<void>>; interrupted?: InterruptedDraft }
 
 interface SendApproval extends StopAction {
   id: string; node: string; action: AppAction; receipt?: string;
@@ -332,10 +332,10 @@ function pauseDispatch(approvals: { checks?: Set<Promise<void>> }[]) {
   };
 }
 
-function retireAttempt(run: Run, hints: string[], recipient?: unknown) {
+function retireAttempt(run: Run, hints: string[], recipient?: string) {
   if (run.sendHints !== hints) return;
   run.sendHints = [];
-  run.interrupted = typeof recipient === "string" && recipient.trim() && !recipient.includes("@") ? { recipient, hints } : undefined;
+  run.interrupted = recipient ? { recipient, hints } : undefined;
 }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
@@ -5086,6 +5086,7 @@ export class Home extends DurableObject<Env> {
       const call = crypto.randomUUID();
       const going = this.runs.get(id);
       const role = sendWork(tool) ? [...SEND_HINTS] : (tool === "mail_draft" || tool === "mail_reply") && going?.sendHints ? [...going.sendHints] : undefined;
+      const search = tool === "mail_search" && going?.interrupted && going.sendHints === going.interrupted.hints ? going.interrupted : undefined;
       const abort = attachment.cancels || requester || isReceiptRun(id) ? going?.turn.abort.signal : undefined;
       const read = nodeRead(tool, args);
       if (going?.turn.abort.signal.aborted || !this.receiptDispatch(id)) return resolve({ ok: false, error: "stopped" });
@@ -5134,7 +5135,14 @@ export class Home extends DurableObject<Env> {
         if (going) {
           going.asking = false;
           if (tool === "messages_send" && going.chat === args.chat) going.chat = undefined;
-          if (role && !result.ok && !result.consent && !result.busy && !result.unsure) retireAttempt(going, role, tool === "mail_draft" ? args.to : undefined);
+          if (role && !result.consent && !result.busy && !result.unsure && (!result.ok || !role.includes("send"))) {
+            const to = tool === "mail_draft" && typeof args.to === "string" ? args.to.trim() : "";
+            const missing = !result.ok && to && !to.includes("@") && result.error === `I can't find an email address for ${to} in Contacts. What's their address?`;
+            retireAttempt(going, role, missing ? to : undefined);
+          }
+          if (search && going.interrupted === search && result.ok && result.text) {
+            search.messages = new Set(Array.from(result.text.matchAll(/(?:^|; )id (\d+): from /g), (match) => Number(match[1])));
+          }
         }
         this.calls.delete(call);
         if (released && going) {
@@ -5318,6 +5326,7 @@ export class Home extends DurableObject<Env> {
         const busy = result.busy;
         const abort = job?.turn.abort.signal;
         if (tool === REMY_SHOW_VIEW || !busy || !abort || this.waitsFor(busy.run, id)) return result;
+        if (tool === "click" && this.runs.get(id)?.turn.singleUsePress) return result;
         const was = last;
         node.status({ state: "acting", device: attachment.device ?? "mac", app: busy.app, step: `Waiting for the other agent in ${busy.app}` });
         const until = Date.now() + APP_WAIT_MS;
@@ -5396,15 +5405,16 @@ export class Home extends DurableObject<Env> {
    * A newer request takes over `run`: it ends without a word, and its label and colour are free to carry on. The node
    * hears it ended, so its cursor leaves and the apps it held are free even when the newer request takes another slot.
    */
-  private replace(run: Run, ws: WebSocket): { label: string; slot: number; sendHints: string[] } {
-    const sendHints = sendRoles(run);
+  private replace(run: Run, ws: WebSocket, text?: string) {
+    const editOf = text ? editIdentity(run, text) : undefined;
+    const sendHints = editOf ? sendRoles(run) : [];
     run.replaced = true;
     this.cancelReceipt(run.id);
     run.turn.abort.abort();
     this.runs.delete(run.id);
     ws.send(JSON.stringify({ type: "ended", id: run.id }));
     for (const other of this.ctx.getWebSockets()) if (run.on.has(attached(other).conn ?? "")) other.send(JSON.stringify({ type: "ended", id: run.id }));
-    return { label: run.label, slot: run.slot, sendHints };
+    return { label: steeringTask(run).label, slot: run.slot, sendHints, editOf };
   }
 
   /** Appends to the conversation one write at a time, so runs that finish together keep each other's turns. */
@@ -5747,11 +5757,11 @@ export class Home extends DurableObject<Env> {
       const presented = clarification !== undefined && this.presentClarification(ws, id, recipient.question, recipient);
       return void await this.say(ws, id, text, via, recipient.question, !clarification, presented);
     }
-    let carried: { label: string; slot: number; sendHints?: string[] } | undefined;
+    let carried: Pick<Run, "label" | "slot" | "sendHints" | "editOf"> | undefined;
     if (!clarification && concurrent && fresh === undefined) {
       const answering = mine && this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
       const steer = resuming || approveArchive ? undefined : control(text, steerable(), answering, held.length > 0);
-      if (steer?.kind === "redirect") carried = this.replace(this.runs.get(steer.run)!, ws);
+      if (steer?.kind === "redirect") carried = this.replace(this.runs.get(steer.run)!, ws, text);
       else if (steer) return void await this.steer(ws, id, text, via, steer);
     }
     const limit = concurrent ? runLimit(await this.tier(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home), this.env.RUN_LIMITS) : 1;
@@ -5892,7 +5902,7 @@ export class Home extends DurableObject<Env> {
       this.pendingRun = undefined;
     }
     const messaging = messagingNote(text);
-    const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), approvalFor, approval, sendHints: carried?.sendHints, ...(approvedCleanup ? { archive: true } : {}) };
+    const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), approvalFor, approval, sendHints: carried?.sendHints, editOf: carried?.editOf, ...(approvedCleanup ? { archive: true } : {}) };
     if (asked && !approval && !this.messageSend(asked)) run.nonSendApproval = true;
     if (approvalFor) run.sendHints = [];
     else if (messaging || carried?.sendHints) run.sendHints = sendRoles(run, messagingNote);
@@ -5902,14 +5912,16 @@ export class Home extends DurableObject<Env> {
       if (hints) {
         run.interrupted = undefined;
         run.sendHints = hints;
-        return () => retireAttempt(run, hints);
+        return { finished: () => retireAttempt(run, hints) };
       }
       if (final || tool === "add_reminder" || tool === "add_event" || tool === "add_task" || tool === "set_timer") {
         run.interrupted = undefined;
         run.sendHints = [];
       } else if (run.interrupted && (tool === "find" || nodeRead(tool, {}) || appRead(tool))) {
-        const searching = tool === "find" || tool === "mail_search" || /^(?:GMAIL|OUTLOOK)_/.test(tool);
-        run.sendHints = searching && looksUpRecipient(run.interrupted.recipient, lookup) ? run.interrupted.hints : [];
+        const draft = run.interrupted;
+        const supporting = trackRecipientLookup(draft, tool, lookup);
+        run.sendHints = supporting ? draft.hints : [];
+        if (typeof supporting === "object") return { matches: supporting };
       }
     };
     this.runs.set(id, run);
@@ -6544,7 +6556,7 @@ async function drafts(client: OpenAI, model: string, items: Kept[]): Promise<str
 }
 
 /** How voice names a run: "the desk one". */
-const named = (run: { label: string }) => `the ${run.label.toLowerCase()} one`;
+const named = (run: Run) => `the ${steeringTask(run).label.toLowerCase()} one`;
 
 /** A follow-through that says a file is attached or the thing is done, which only the person can make true. */
 const CLAIMED = /\b(attached|attaching|enclosed)\b|\bi(['’]ve| have) (just |now |already )?(sent|attached|shared|finished|done|completed)\b|\b(it['’]?s|it is|all) (done|finished|sent)\b/i;

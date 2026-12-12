@@ -413,25 +413,44 @@ describe("RemyClient", () => {
   })
 
   it("streams a TV scan, names a pairing from it, and clears both on cancel", () => {
-    const { client, push } = harness()
+    const { client, push, outbound } = harness()
     client.scanTv()
-    push({ type: "tv.found", tvs: [{ name: "Living Room TV", host: "10.0.0.2" }], done: false })
+    const id = outbound.at(-1)!.id
+    push({ type: "tv.found", id, tvs: [{ name: "Living Room TV", host: "10.0.0.2" }], done: false })
     expect(client.state.tv).toMatchObject({ scanning: true, found: [{ host: "10.0.0.2" }] })
-    push({ type: "tv.found", tvs: [{ name: "Living Room TV", host: "10.0.0.2" }], done: true })
+    push({ type: "tv.found", id, tvs: [{ name: "Living Room TV", host: "10.0.0.2" }], done: true })
     expect(client.state.tv.scanning).toBe(false)
     client.pairTv("10.0.0.2")
-    push({ type: "tv.pairing", host: "10.0.0.2", state: "needs_debugging" })
+    const pair = outbound.at(-1)!.id
+    push({ type: "tv.pairing", id: pair, host: "10.0.0.2", state: "needs_debugging" })
     expect(client.state.tv.pairing).toEqual({ host: "10.0.0.2", name: "Living Room TV", state: "needs_debugging", message: undefined })
     vi.advanceTimersByTime(20_000)
     expect(client.state.errors.tv).toBeUndefined()
     client.cancelTv()
+    push({ type: "tv.pairing", id: pair, host: "10.0.0.2", state: "connected" })
     expect(client.state.tv.pairing).toBeNull()
   })
 
+  it("accepts only the current TV request through code entry, even after acknowledgement", () => {
+    const { client, push, outbound } = harness()
+    const host = "10.0.0.2"
+    client.pairTv(host)
+    const pair = outbound.at(-1)!.id
+    push({ type: "tv.pairing", id: pair, host, state: "needs_code", length: 6 })
+    client.sendTvCode(host, "A1B2C3")
+    const id = outbound.at(-1)!.id
+    push({ type: "ok", id })
+    push({ type: "tv.pairing", host, state: "connected" })
+    push({ type: "tv.pairing", id: pair, host, state: "connected" })
+    expect(client.state.tv.pairing?.state).toBe("connecting")
+    push({ type: "tv.pairing", id, host, state: "connected" })
+    expect(client.state.tv.pairing?.state).toBe("connected")
+  })
+
   it("puts a failure for an address the Mac couldn't use on the pairing in flight", () => {
-    const { client, push } = harness()
+    const { client, push, outbound } = harness()
     client.pairTv("8.8.8.8")
-    push({ type: "tv.pairing", host: "", state: "failed", message: "That isn't an address on this Wi-Fi." })
+    push({ type: "tv.pairing", id: outbound.at(-1)!.id, host: "", state: "failed", message: "That isn't an address on this Wi-Fi." })
     expect(client.state.tv.pairing).toMatchObject({ host: "8.8.8.8", state: "failed", message: "That isn't an address on this Wi-Fi." })
   })
 

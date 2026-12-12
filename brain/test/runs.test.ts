@@ -189,6 +189,21 @@ test("only the addressed recipient distinguishes two drafts, not a name in the b
   }
 });
 
+test("an addressed message ends its recipient before the body without shortening longer names or groups", () => {
+  const tasks = [
+    "Send messages to Dana saying I am not available today",
+    "Send messages to Dana Lee saying “Dana called”",
+    "Send messages to the Team group with Dana saying I am not available today",
+    "Draft an email to Ada: not available today",
+  ].map((request, i) => ({ id: `job${i}`, request, label: runLabel(request), started: i }));
+  for (const comma of [",", ""]) {
+    const stop = `Cancel Dana’s messages${comma} not the email`;
+    assert.deepEqual(control(stop, tasks), { kind: "stop", runs: ["job0"] });
+    assert.deepEqual(control(stop, tasks.slice(1)), { kind: "clarify" });
+    assert.deepEqual(control(`Cancel Dana Lee’s messages${comma} not the email`, tasks), { kind: "stop", runs: ["job1"] });
+  }
+});
+
 test("a person's name in a Stop is not normalized as a task word", () => {
   for (const who of ["Will", "Will Price", "Ada Will", "Will Woods", "Price", "Go"]) {
     const tasks = [`Draft messages to ${who}`, "Draft a message to Bea", "Draft an email to Ada"].map((request, i) =>

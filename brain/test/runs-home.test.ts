@@ -83,6 +83,145 @@ const toolCall = (n: number, name: string, args: Record<string, unknown>) => ({
 });
 const modelSays = (text: string) => ({ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text }] });
 
+for (const route of ["stable", "changed", "repeat Details", "renamed", "stale read", "wrong window", "missing step", "busy", "refusal only", "uncoded", "partial", "lost reply"] as const) {
+  test(`KAR-397: a Mac batch stopped before dispatch needs fresh targeted steps and final proof (${route})`, async () => {
+    const scope = { pid: 7001, window_id: 71 };
+    const batch = { ...scope, steps: [{ click: { name: "Details" } }, { click: { name: "Preview" } }] };
+    const read = { ...scope, include_screenshot: false };
+    let checks = 0;
+    const prompts: string[] = [];
+    const { home, ws, sent, say, settle, stored, done } = scriptedMac((body, n) => {
+      const input = JSON.stringify(body.input);
+      if (body.text?.format?.name === "remy_check") {
+        checks++;
+        return modelSays(JSON.stringify({ achieved: input.includes("Draft preview visible"), evidence: "Current view" }));
+      }
+      prompts.push(input);
+      if (n === 1) return toolCall(n, "run_steps", batch);
+      if (route === "refusal only") return modelSays("Done.");
+      if (n === 4 && route === "missing step") return modelSays("Done.");
+      if (n === 4 && route === "stale read") return toolCall(n, "click", { ...scope, element_token: "s00000001:2" });
+      if (n === 2 || n === 4) return toolCall(n, "get_window_state", read);
+      if (n === 3) return toolCall(n, "click", { ...scope, element_token: "s00000001:1" });
+      if (n === 5 && route !== "stale read") return toolCall(n, "click", { ...scope, element_token: "s00000002:2" });
+      return modelSays("Done.");
+    }, { runs: true });
+    stored.set("nodeTools:n1", ["run_steps", "click", "get_window_state"].map((name) => ({ name, description: name, input_schema: { type: "object" } })));
+    const send = ws.send;
+    const calls: string[] = [];
+    let reads = 0;
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type !== "call") return;
+      calls.push(frame.args.element_token ?? frame.tool);
+      const row = reads === 0 ? '[1] AXButton "Details" [id=details actions=[press]]'
+        : route === "changed" ? '[2] AXButton "Preview and Submit" [id=submit actions=[press]]'
+        : route === "repeat Details" ? '[2] AXButton "Details" [id=details actions=[press]]\n- [3] AXButton "Preview" [id=preview actions=[press]]'
+        : route === "renamed" ? '[2] AXButton "Preview" [id=details actions=[press]]'
+        : reads === 1 ? '[2] AXButton "Preview" [id=preview actions=[press]]' : '[3] AXHeading "Draft preview visible"';
+      const rows = route === "stale read" && reads === 0 ? `${row}\n- [2] AXButton "Preview" [id=preview actions=[press]]` : row;
+      const invalidated = reads ? `\n\nInvalidated snapshots s0000000${reads}: their element_tokens are stale.` : "";
+      const window = route === "wrong window" && reads === 1 ? 72 : 71;
+      const refusal = route === "partial"
+        ? { ok: false, unsure: true, error: "Cua reported a partial or uncertain outcome for run_steps." }
+        : { ok: false, error: "No steps ran. Read the intended window.", result_code: route === "uncoded" ? undefined : "batch_needs_target", unsure: route === "lost reply" };
+      const result = frame.tool === "run_steps" ? refusal : frame.tool === "get_window_state"
+        ? { ok: true, text: `window_id=${window} pid=7001 elements=${rows.split("\n").length} snapshot_id=s0000000${++reads}\n\n- ${rows}${invalidated}` }
+        : route === "busy" && calls.length === 3 ? { ok: false, error: "Busy.", busy: { app: "Sample Forms", run: "just-ended" } }
+        : { ok: true, text: "Pressed the fixture control." };
+      queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+    };
+    try {
+      await say("task", "In Sample Forms, show Details and then Preview the current draft.", "voice", { final: true });
+      await settle(() => replies(sent).length > 0);
+      assert.equal(replies(sent).length, 1);
+      assert.equal(replies(sent)[0].state, route === "stable" ? "done" : "error");
+      assert.equal(calls.filter((tool) => tool === "run_steps").length, 1);
+      assert.equal(checks, route === "stable" ? 1 : 0);
+      if (route === "lost reply" || route === "partial") assert.ok(calls.every((tool) => !tool.startsWith("s0000")));
+      else {
+        assert.match(prompts[1], /No steps ran\. Read the intended window\./);
+        const expected = ["run_steps"];
+        if (route !== "refusal only") expected.push("get_window_state", "s00000001:1");
+        if (!["refusal only", "stale read", "missing step", "busy"].includes(route)) expected.push("get_window_state");
+        if (route === "stable" || route === "uncoded") expected.push("s00000002:2");
+        if (route === "stable") expected.push("get_window_state");
+        assert.deepEqual(calls, expected);
+        if (["changed", "repeat Details", "renamed", "wrong window", "stale read"].includes(route)) assert.match(prompts.at(-1)!, /stopped/i);
+      }
+    } finally {
+      await done();
+    }
+  });
+}
+
+for (const route of ["stale", "replacement", "consumed", "final verified", "final unverified", "final token verified", "final token unverified", "final busy"] as const) {
+  test(`KAR-397: a Mac yes releases only the exact recovery press (${route})`, async () => {
+    const scope = { pid: 7001, window_id: 71 };
+    const last = route.startsWith("final");
+    const question = "Submit this draft?";
+    const target = { ...(route.includes("token") ? {} : scope), element_token: "s00000001:1" };
+    const verified = route === "final verified" || route === "final token verified";
+    const prove = last && route !== "final busy";
+    const submit = { click: { name: "Submit" } };
+    const batch = { ...scope, steps: last ? [submit] : [submit, { click: { name: "Preview" } }] };
+    let checks = 0;
+    let plans = 0;
+    const { home, ws, sent, say, settle, stored, done } = scriptedMac((body, n) => {
+      if (body.text?.format?.name === "remy_check") {
+        checks++;
+        return modelSays(JSON.stringify({ achieved: !route.endsWith("unverified"), evidence: "Fixture receipt" }));
+      }
+      plans++;
+      if (plans === 1) return toolCall(n, "run_steps", batch);
+      if (plans === 2) return toolCall(n, "get_window_state", scope);
+      if (plans === 3) return toolCall(n, "click", target);
+      if (plans === 4 && route === "stale") return toolCall(n, "click", { ...scope, element_token: "s00000001:2" });
+      if (plans === 4) return toolCall(n, "get_window_state", scope);
+      if (plans === 5 && route !== "stale") return toolCall(n, "click", { ...scope, element_token: "s00000002:2" });
+      return modelSays("Done.");
+    }, { runs: true, consentTiers: true });
+    stored.set("nodeTools:n1", ["run_steps", "get_window_state", "click"].map((name) => ({ name, description: name, input_schema: { type: "object" } })));
+    const send = ws.send;
+    const calls: any[] = [];
+    let reads = 0;
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type !== "call") return;
+      calls.push(frame);
+      const rows = !reads ? '- [1] AXButton "Submit" [id=submit actions=[press]]\n- [2] AXButton "Preview" [id=preview actions=[press]]'
+        : last ? '- [1] AXHeading "Submitted"' : `- [2] AXButton "Preview" [id=${route === "consumed" ? "submit" : "other"} actions=[press]]`;
+      const result = frame.tool === "run_steps" ? { ok: false, error: "No steps ran.", result_code: "batch_needs_target" }
+        : frame.tool === "get_window_state" ? { ok: true, text: `window_id=71 pid=7001 elements=${reads ? 1 : 2} snapshot_id=s0000000${++reads}\n\n${rows}` }
+        : frame.args.element_token === target.element_token && !frame.args.approval
+          ? { ok: false, consent: question, consent_token: "fixture-token", consent_tier: "spoken" }
+          : route === "final busy" && calls.length === 4 ? { ok: false, error: "Busy.", busy: { app: "Sample Forms", run: "just-ended" } }
+          : { ok: true, text: "Submitted.", effect: "confirmed" };
+      queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+    };
+    try {
+      await say("task", last ? "Submit the draft." : "Submit the draft and then Preview it.", "voice", { final: true });
+      await settle(() => replies(sent).some((reply) => reply.id === "task"));
+      assert.equal(replies(sent)[0].state, "confirm");
+      await say("approve", "Yes", "voice", { final: true, quiet: true });
+      await settle(() => replies(sent).some((reply) => reply.id === "approve"));
+      assert.deepEqual(calls.filter((call) => call.tool === "click").map((call) => call.args), [
+        target, { ...target, approved: question, approval: "fixture-token" },
+      ]);
+      assert.equal(plans, 3);
+      assert.equal(reads, prove ? 2 : 1);
+      if (prove) assert.deepEqual(calls.at(-1).args, { ...scope, include_screenshot: false });
+      assert.equal(checks, prove ? 1 : 0);
+      assert.equal(replies(sent).at(-1).state, verified ? "done" : "error");
+      assert.equal(replies(sent).at(-1).text, verified ? "Submitted." : route === "final busy" ? "Busy." : MAC_UNCONFIRMED);
+    } finally {
+      await done();
+    }
+  });
+}
+
 for (const route of ["direct final", "approved final", "verified approval", "failed screenshot"] as const) {
   test(`KAR-435: ${route} respects Mac write proof without replaying the write`, async () => {
     const target = { pid: 2, window_id: 9, element_token: "s00000001:1" };
@@ -1714,6 +1853,195 @@ for (const text of ["stop the table, not the desk", "stop the table not the desk
 
 test("a spoken no followed by don't stop keeps both runs instead of replacing the newest", async () => {
   assert.equal(await checkVoiceStop(deskAndTable, "no, don’t stop the table"), "I didn't stop anything.");
+});
+
+for (const [correction, booking, control, target, name] of [
+  ["No, read my calendar instead", "Book a dinner table", "Stop the table, not the desk", "booking", "dinner table"],
+  ["No, read my calendar instead", "Book a dinner table", "Stop the table not the desk", "booking", "dinner table"],
+  ["No, read my calendar instead", "Book a table", "Stop the table, not the desk", "booking", "table"],
+  ["No, read my calendar instead", "Book a dinner table", "Stop the table", "booking", "dinner table"],
+  ["No, read my calendar instead", "Book a dinner table", "Stop the calendar, not the table", "replacement", "calendar"],
+  ["No, pull up my calendar instead", "Book a dinner table", "Stop the table, not the desk", "booking", "dinner table"],
+  ["No, pull up my calendar instead", "Book a dinner table", "Stop the table not the desk", "booking", "dinner table"],
+  ["No, pull up my calendar instead", "Book a dinner table", "Stop the table", "booking", "dinner table"],
+  ["No, my calendar instead", "Book a dinner table", "Stop the table", "booking", "dinner table"],
+  ["No, the other one", "Compare restaurants", "Stop the table", undefined, undefined],
+  ["No, the other one", "Compare restaurants", "Stop the table, not the desk", undefined, undefined],
+  ["No, make it 9 instead", "Compare restaurants", "Stop the table, not the desk", "replacement", "table"],
+  ["Actually, make it tomorrow", "Compare restaurants", "Stop the table", "replacement", "table"],
+  ["No, read my calendar instead", "Compare restaurants", "Stop the table, not the desk", undefined, undefined],
+] as const) test(`voice Stop follows current work across a correction: ${correction} / ${booking} / ${control}`, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { ctx, home, ws, sent, say, settle, runs, done, stored } = scriptedMac((_, n) => n === 2
+    ? toolCall(n, "calendar", { action: "events" }) : n <= 4 ? toolCall(n, "list_windows", {})
+    : n === 5 ? toolCall(n, "open", { app: "Safari", background: true }) : modelSays("Okay."), { runs: true, conn: "c1" });
+  ctx.getWebSockets = () => [ws];
+  stored.set("nodeTools:n1", [{ name: "list_windows", description: "List windows", input_schema: { type: "object" } }]);
+  const calls = () => sent.filter((entry) => entry.type === "call");
+  try {
+    for (const [id, text] of [["prior", "Book a table"], ["replacement", correction], ["booking", booking], ["desk", "Look for a standing desk"]]) {
+      t.mock.timers.tick(6000);
+      await say(id, text, "voice", { final: true });
+      await settle(() => calls().some((call) => call.run === id));
+      assert.ok(calls().some((call) => call.run === id));
+    }
+    assert.deepEqual(sent.filter((event) => event.type === "ended").map((event) => event.id), ["prior"]);
+    const before = new Map(runs());
+    const start = sent.length;
+    t.mock.timers.tick(6000);
+    await say("stop", control, "voice", { final: true });
+    await settle();
+    const events = sent.slice(start);
+    assert.deepEqual(events.filter((event) => event.type === "run.stopped").map((event) => event.id), target ? [target] : []);
+    assert.deepEqual(events.filter((event) => event.type === "cancel").map((event) => event.id), target ? [calls().find((call) => call.run === target).id] : []);
+    for (const [id, run] of before) {
+      assert.equal(run.turn.abort.signal.aborted, id === target);
+      assert.equal(runs().get(id), id === target ? undefined : run);
+    }
+    assert.equal(replies(events).find((reply) => reply.id === "stop")?.text,
+      target ? `Stopped the ${name} one.` : "I didn't stop anything. Say “stop” followed by the task name.");
+    if (target === "booking") {
+      const id = calls().find((call) => call.run === target).id;
+      await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id, ok: true, text: "Safari is closed." }));
+      await settle();
+      assert.deepEqual(calls().filter((call) => call.run === target).map((call) => call.tool), ["list_windows"]);
+    }
+  } finally {
+    await done();
+  }
+});
+
+for (const comma of [",", ""]) for (const mail of [true, false]) {
+  const stop = mail ? `Stop the email to Alex${comma} not to Dana` : `Cancel Dana’s messages${comma} not the email`;
+  test(`voice Stop keeps the channel and person through a time edit: ${stop}`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const { ctx, home, ws, sent, say, settle, runs, done, stored } = scriptedMac((_, n) => {
+      if (n === 2 && !mail) return toolCall(n, "messages", { action: "send", chat: "Dana", text: "I’ll arrive at nine" });
+      if (mail && (n === 2 || n === 3)) return toolCall(n, "mail", { action: "search", query: n === 2 ? "Alex" : "Dana" });
+      if (n === 4) return toolCall(n, "mail", { action: "draft", to: "Alex@example.test", subject: "Arrival", body: "I’ll arrive at nine", send: false });
+      return toolCall(n, "list_windows", {});
+    }, { runs: true, conn: "c1" });
+    ctx.getWebSockets = () => [ws];
+    stored.set("nodeTools:n1", [{ name: "list_windows", description: "List windows", input_schema: { type: "object" } }]);
+    const call = (id: string) => sent.find((event) => event.type === "call" && event.run === id);
+    try {
+      for (const [id, text] of [
+        ["prior", mail ? "Draft an email to Alex: I’ll arrive at eight" : "Send messages to Dana saying I’ll arrive at eight"],
+        ["edit", "No, make it 9 instead"], ["peer", mail ? "Draft an email to Dana" : "Draft an email to Ada"],
+      ]) {
+        t.mock.timers.tick(6000);
+        await say(id, text, "voice", { final: true });
+        await settle(() => !!call(id));
+        assert.ok(call(id));
+      }
+      const { id, tool, args } = call("edit");
+      assert.equal(tool, mail ? "mail_search" : "messages_send");
+      assert.equal(mail ? args.query : args.chat, mail ? "Alex" : "Dana");
+      const edit = runs().get("edit")!, peer = runs().get("peer")!;
+      const start = sent.length;
+      t.mock.timers.tick(6000);
+      await say("stop", stop, "voice", { final: true });
+      await settle();
+      const result = mail ? { ok: true, text: "id 81: from Alex <Alex@example.test>, “Friday”, Tue, Nov 24 at 9:12 AM." }
+        : { ok: false, consent: "Send this message to Dana?", consent_token: "example", consent_tier: "spoken" };
+      await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id, ...result }));
+      await settle();
+      const events = sent.slice(start);
+      assert.equal(events.some((event) => event.type === "call" || event.type === "confirm"), false);
+      assert.deepEqual(events.filter((event) => event.type === "run.stopped").map((event) => event.id), ["edit"]);
+      assert.deepEqual(events.filter((event) => event.type === "cancel").map((event) => event.id), [id]);
+      assert.equal(edit.turn.abort.signal.aborted, true);
+      assert.equal(peer.turn.abort.signal.aborted, false);
+      assert.equal(runs().get("peer"), peer);
+    } finally {
+      await done();
+    }
+  });
+}
+
+for (const comma of [",", ""]) for (const phase of ["mail", "send", "read", "edited read"]) {
+  for (const negative of [true, false]) test(`voice Stop separates message content from the recipient: ${phase}, negative: ${negative}, comma: ${!!comma}`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const mail = phase === "mail", edited = phase === "edited read", reading = phase.endsWith("read");
+    const body = negative ? "I am not available today" : reading ? "I’ll arrive at eight" : "I am available today";
+    const request = mail ? `Draft an email to Alex: ${body}` : `Send messages to Dana saying ${body}`;
+    const stop = mail ? `Stop the email to Alex${comma} not to Dana` : `Cancel Dana’s messages${comma} not the email`;
+    const { ctx, home, ws, sent, say, settle, runs, done, stored } = scriptedMac((_, n) => {
+      const step = edited ? n - 1 : n;
+      if (!step) return toolCall(n, "list_windows", {});
+      if (step === 1 && reading) return toolCall(n, "messages", { action: "read", chat: "Dana", final: false });
+      if (step === 2) return toolCall(n, "mail", { action: "search", query: mail ? "Dana" : "Ada" });
+      if (!mail) return toolCall(n, "messages", { action: "send", chat: "Dana", text: edited ? "I’ll arrive at nine" : body });
+      if (step === 1) return toolCall(n, "mail", { action: "search", query: "Alex" });
+      return toolCall(n, "mail", { action: "draft", to: "Alex@example.test", subject: "Arrival", body, send: false });
+    }, { runs: true, conn: "c1" });
+    ctx.getWebSockets = () => [ws];
+    stored.set("nodeTools:n1", [{ name: "list_windows", description: "List windows", input_schema: { type: "object" } }]);
+    const call = (id: string) => sent.find((event) => event.type === "call" && event.run === id);
+    const start = async (id: string, text: string) => {
+      t.mock.timers.tick(6000);
+      await say(id, text, "voice", { final: true });
+      await settle(() => !!call(id));
+      assert.ok(call(id));
+    };
+    try {
+      if (edited) await start("prior", request);
+      await start("target", edited ? "No, make it 9 instead" : request);
+      await start("peer", mail ? "Draft an email to Dana" : "Draft an email to Ada");
+      const { id, tool, args } = call("target");
+      assert.equal(tool, mail ? "mail_search" : reading ? "messages_read" : "messages_send");
+      assert.equal(mail ? args.query : args.chat, mail ? "Alex" : "Dana");
+      const target = runs().get("target")!, peer = runs().get("peer")!;
+      const mark = sent.length;
+      t.mock.timers.tick(6000);
+      await say("stop", stop, "voice", { final: true });
+      await settle();
+      const result = mail ? { ok: true, text: "id 81: from Alex <Alex@example.test>, “Friday”, Tue, Nov 24 at 9:12 AM." }
+        : reading ? { ok: true, text: "Dana: OK." }
+        : { ok: false, consent: "Send this message to Dana?", consent_token: "example", consent_tier: "spoken" };
+      await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id, ...result }));
+      await settle();
+      const events = sent.slice(mark);
+      assert.deepEqual(events.filter((event) => event.type === "call" || event.type === "confirm"), []);
+      assert.deepEqual(events.filter((event) => event.type === "run.stopped").map((event) => event.id), ["target"]);
+      assert.deepEqual(events.filter((event) => event.type === "cancel").map((event) => event.id), [id]);
+      assert.equal(target.turn.abort.signal.aborted, true);
+      assert.equal(peer.turn.abort.signal.aborted, false);
+      assert.equal(runs().get("peer"), peer);
+    } finally {
+      await done();
+    }
+  });
+}
+
+test("a later edit inherits the replacement task, not the old booking badge", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { ctx, ws, runs, say, sent, settle, done } = setup({ runs: true });
+  ctx.getWebSockets = () => [ws];
+  try {
+    for (const [id, text] of [
+      ["prior", "Book a table"], ["calendar", "No, read my calendar instead"], ["edit", "No, make it tomorrow instead"],
+      ["booking", "Book a dinner table"], ["desk", "Look for a standing desk"],
+    ]) {
+      t.mock.timers.tick(6000);
+      await say(id, text, "voice", { final: true });
+    }
+    const edit = runs().get("edit")!;
+    assert.equal(edit.slot, 0);
+    assert.deepEqual(sent.filter((event) => event.type === "ended").map((event) => event.id), ["prior", "calendar"]);
+    await say("stop", "Stop the table not the desk", "voice", { final: true });
+    await settle();
+    assert.deepEqual([...runs().keys()], ["edit", "desk"]);
+    assert.equal(edit.turn.abort.signal.aborted, false);
+    await say("second", "Stop the calendar", "voice", { final: true });
+    await settle();
+    assert.deepEqual([...runs().keys()], ["desk"]);
+    assert.equal(edit.turn.abort.signal.aborted, true);
+    assert.deepEqual(sent.filter((event) => event.type === "run.stopped").map((event) => event.id), ["booking", "edit"]);
+    assert.equal(replies(sent).find((reply) => reply.id === "second")?.text, "Stopped the calendar one.");
+  } finally {
+    await done();
+  }
 });
 
 for (const settings of ["In Messages, open Settings", "Open Settings in Messages"]) {

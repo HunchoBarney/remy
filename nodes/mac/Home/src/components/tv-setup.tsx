@@ -95,13 +95,12 @@ export function TVSetup({ onDone }: { onDone: () => void }) {
     client.scanTv()
   }
 
-  const only = !tv.scanning && tv.found.length === 1 ? tv.found[0] : null
   useEffect(() => {
-    if (!only || picked || !auto.current) return
+    if (picked || !auto.current || tv !== client.state.tv) return
+    if (tv.scanning || tv.found.length !== 1 || tv.pairing?.host !== tv.found[0].host) return
     auto.current = false
-    setPicked(only)
-    client.pairTv(only.host, only.name)
-  }, [only, picked, client])
+    setPicked(tv.found[0])
+  }, [tv, picked, client])
 
   const pairing = picked && tv.pairing?.host === picked.host ? tv.pairing : null
   const state: TvPairState | null = !picked ? null : errors.tv ? "failed" : (pairing?.state ?? "connecting")

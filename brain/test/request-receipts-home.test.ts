@@ -750,6 +750,8 @@ for (const [background, refusal, planning, prior, replacement, peer, intermediat
   ["No, remind me to call Bea at five instead", "Cancel the message", false, "Message Will hello"],
   ["No, read my calendar instead", "Cancel the send", false, "Send the draft", "calendar_events"],
   ["No, read my calendar instead", "Cancel the message", false, "draft", "GOOGLECALENDAR_EVENTS_LIST"],
+  ["No, pull up my calendar instead", "Cancel the message", false, "draft", "GOOGLECALENDAR_EVENTS_LIST"],
+  ["No, pull up my calendar instead", "Cancel the send", false, "Send the draft", "GOOGLECALENDAR_EVENTS_LIST"],
   ["No, add Arrival to my calendar at eight instead", "Cancel the message", false, "draft", "add_event"],
   ["No, add Contact Bea to my tasks instead", "Cancel the message", false, "draft", "add_task"],
   ["No, read my reminders instead", "Cancel the message", false, "draft", "reminders"],
@@ -1598,6 +1600,147 @@ for (const phase of ["missing tool", "empty batch", "failed lookup", "address se
         }
       } finally {
         clear();
+        await frame(ws, "stop");
+        await drain();
+      }
+    });
+  }
+}
+
+for (const [phase, next, supports, pages] of [
+  ["completed draft", { action: "events" }, false],
+  ["completed reply", { action: "events" }, false],
+  ["creation failed", { action: "search", query: "Priya" }, false],
+  ["calendar discovery", { action: "find", task: "Read my Google calendar for meetings with Priya" }, false],
+  ["venue discovery", { action: "find", task: "Look up the street address of my calendar meeting with Priya" }, false],
+  ["other contact", { action: "find", task: "Find Sam’s email address for the meeting with Priya" }, false],
+  ["email discovery", { action: "find", task: "Find the email address for Priya" }, true],
+  ["excluded sender", { action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: { query: "in:inbox -from:Priya" } }, false],
+  ["subject only", { action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: { query: "subject:Priya" } }, false],
+  ["sender query", { action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: { query: "in:inbox from:Priya" } }, true],
+  ["old mailbox", { action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: { query: "from:Priya -from:priya.old@example.test" } }, true],
+  ["sender scan", { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [{ path: "sender", op: "contains", value: "Priya" }] }, true],
+  ["sender equality", { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [{ path: "from", value: "Priya" }] }, true],
+  ["negative scan", { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [{ path: "sender", op: "ne", value: "Priya" }] }, false],
+  ["old sender", { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [
+    { path: "sender", op: "contains", value: "Priya" }, { path: "sender", op: "ne", value: "Priya <priya.old@example.test>" },
+  ] }, true],
+  ["different sender", { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [
+    { path: "sender", op: "ne", value: "Priya <priya.old@example.test>" }, { path: "sender", value: "Priya <priya.current@example.test>" },
+  ] }, true],
+  ["contradictory sender", { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [
+    { path: "sender", value: "Priya" }, { path: "sender", op: "ne", value: "Priya" },
+  ] }, false],
+  ["subject scan", { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [{ path: "subject", op: "contains", value: "Priya" }] }, false],
+  ["matching ID", { action: "read", id: 81 }, true],
+  ["unrelated ID", { action: "read", id: 82 }, false],
+  ["Gmail ID", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, true],
+  ["wrapped Gmail ID", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, true],
+  ["unrelated Gmail ID", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g82" } }, false],
+  ["Gmail thread", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", arguments: { thread_id: "th1" } }, true],
+  ["thread as message", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "th1" } }, false],
+  ["matched scan ID", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, true],
+  ["filtered scan ID", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g82" } }, false],
+  ["first page", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, true, "next"],
+  ["first thread", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", arguments: { thread_id: "th1" } }, true, "next"],
+  ["second page", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g82" } }, true, "next"],
+  ["empty page", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, true, "empty"],
+  ["neither page", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g83" } }, false, "next"],
+  ["fresh search", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, false, "fresh"],
+  ["different token", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, false, "other"],
+  ["long token", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, true, "long"],
+  ["truncated token", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: "g81" } }, false, "truncated"],
+  ["Outlook ID", { action: "run", tool: "OUTLOOK_GET_MESSAGE", arguments: { user_id: "me", message_id: "o81" } }, true],
+  ["other Outlook ID", { action: "run", tool: "OUTLOOK_GET_MESSAGE", arguments: { user_id: "me", message_id: "o82" } }, false],
+  ["other Outlook user", { action: "run", tool: "OUTLOOK_GET_MESSAGE", arguments: { user_id: "other", message_id: "o81" } }, false],
+] as const) {
+  for (const refusal of ["Cancel the message", "Cancel the send", undefined]) {
+    test(`a settled Mail step keeps only a supporting lookup: ${phase} / ${refusal ?? "no card"}`, async (t) => {
+      const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
+      const paused = Promise.withResolvers<string | undefined>(), resume = Promise.withResolvers<void>();
+      const send = ws.send.bind(ws), fetch = globalThis.fetch, model = hooks.model;
+      const completed = next.action === "events";
+      const followUp = next.action === "run" && next.tool !== "GMAIL_FETCH_EMAILS";
+      const outlook = followUp && next.tool === "OUTLOOK_GET_MESSAGE";
+      const token = pages === "long" || pages === "truncated" ? "page".repeat(90) : "next";
+      t.mock.method(ws, "send", (raw: string) => {
+        send(raw);
+        const call = JSON.parse(raw);
+        if (call.type !== "call") return;
+        const result = call.tool === "mail_draft" || call.tool === "mail_reply"
+          ? completed ? { ok: true, text: "Saved as draft 42; it's open in Mail." } : { ok: false, error: phase === "creation failed"
+            ? "Mail didn't make the draft. If macOS asked whether Remy may control Mail, that needs a yes in System Settings → Privacy & Security → Automation."
+            : "I can't find an email address for Priya in Contacts. What's their address?" }
+          : call.tool === "mail_search" && next.action === "read"
+            ? { ok: true, text: "id 81: from Sam, “Priya’s email address”, Tue, Nov 24 at 9:12 AM." } : undefined;
+        if (result) queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+        else paused.resolve(call.id);
+      });
+      t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+        if (input.includes("/tools/GMAIL_FETCH")) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
+        if (input.includes("/tools/OUTLOOK_")) return Response.json({ toolkit: { name: "Outlook", slug: "outlook" } });
+        const tool = input.endsWith("/execute") ? JSON.parse(String(init.body)).tool_slug : undefined;
+        if (outlook && tool === "OUTLOOK_LIST_MESSAGES") {
+          return Response.json({ result_type: "completed", data: { value: [{ id: "o81", from: { emailAddress: { name: "Priya" } } }] } });
+        }
+        if (followUp && tool === "GMAIL_FETCH_EMAILS") {
+          if (pages && models() === 3) {
+            return Response.json({ result_type: "completed", data: { messages: pages === "empty" ? [] : [{ id: "g82", threadId: "th2" }] } });
+          }
+          const messages = [{ id: "g81", threadId: "th1", sender: "Priya" }];
+          if (phase.endsWith("scan ID")) messages.push({ id: "g82", threadId: "th2", sender: "Sam" });
+          if (phase === "wrapped Gmail ID") return Response.json({ result_type: "completed", data: { successful: true, data: { messages } } });
+          return Response.json({ result_type: "completed", data: { messages, nextPageToken: pages ? token : undefined } });
+        }
+        if (!input.endsWith("/search") && !(tool === "GMAIL_FETCH_EMAILS" || (followUp && tool === next.tool))) return fetch(input, init);
+        paused.resolve(undefined);
+        await resume.promise;
+        return Response.json(input.endsWith("/search") ? { results: [] } : { result_type: "completed", data: { items: [] } });
+      });
+      hooks.model = async (request) => {
+        const n = models();
+        if (n > (pages ? 4 : next.action === "read" || followUp ? 3 : 2)) return model(request);
+        if (n === 2 && outlook) return appsCall({ action: "scan", tool: "OUTLOOK_LIST_MESSAGES", arguments: { user_id: "me" },
+          where: [{ path: "from.emailAddress.name", value: "Priya" }] }, n);
+        if (n === 3 && pages) return appsCall({ action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: {
+          query: "from:Priya", ids_only: true, page_token: pages === "fresh" ? undefined : pages === "other" ? "wrong" : pages === "truncated" ? token.slice(0, 300) : token,
+        } }, n);
+        if (n === 2 && followUp) return appsCall(phase.endsWith("scan ID")
+          ? { action: "scan", tool: "GMAIL_FETCH_EMAILS", where: [{ path: "sender", op: "contains", value: "Priya" }] }
+          : { action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: { query: "from:Priya", ids_only: true } }, n);
+        const args = n === 1 ? phase === "completed reply" ? { action: "reply", id: 7, send: false, body: "Running late" }
+          : { action: "draft", to: "Priya", body: "Running late", send: !completed }
+          : n === 2 && next.action === "read" ? { action: "search", query: "Priya" } : next;
+        const name = args.action === "events" ? "calendar" : ["find", "run", "scan"].includes(args.action) ? "apps" : "mail";
+        return modelReply([{ type: "function_call", id: `step-${n}`, call_id: `step-${n}`, name, status: "completed", arguments: JSON.stringify(args) }], n);
+      };
+      try {
+        await frame(ws, "request", spokenAnswer("work", undefined, completed ? "Draft an email to Priya and then read my calendar" : "Let Priya know I'm running late by email"));
+        const call = await paused.promise;
+        const work = jobs.get("work");
+        assert.equal(access().pendingConfirm, undefined);
+        if (refusal) await say("next", "Email Bea");
+        const card = access().pendingConfirm?.id;
+        assert.equal(!!card, !!refusal);
+        fill();
+        await say("stop", refusal ?? "Cancel the message", card);
+        const stopped = supports && !refusal;
+        assert.equal(work.turn.abort.signal.aborted, stopped);
+        if (!stopped) assert.equal(jobs.get("work"), work);
+        assert.ok([...jobs.values()].every((job) => job === work || !job.turn.abort.signal.aborted));
+        assert.deepEqual(ws.sent.filter((event) => event.type === "cancel").map((event) => event.id), stopped && call ? [call] : []);
+        assert.deepEqual(ws.sent.filter((event) => event.type === "run.stopped").map((event) => event.id), stopped ? ["work"] : []);
+        assert.deepEqual(ws.last("confirm.cleared"), card && !supports ? { type: "confirm.cleared", id: card, outcome: "no" } : undefined);
+        assert.equal(access().pendingConfirm?.id, supports ? card : undefined);
+        assert.deepEqual(sent, []);
+        if (refusal) {
+          jobs.delete("job-7");
+          await say("late", "Yes", card);
+          assert.deepEqual(sent, supports ? ["Bea@example.test"] : []);
+        }
+      } finally {
+        clear();
+        resume.resolve();
         await frame(ws, "stop");
         await drain();
       }
@@ -5872,11 +6015,12 @@ test("KAR-475: the local Mac receipt pair takes only hello, Stop and its refused
   assert.equal(early.last("ready"), undefined);
 
   const held = await upgrade();
-  let release!: () => void;
-  hooks.localKey = () => new Promise((resolve) => { release = () => resolve(KEY); });
+  const keyRequested = Promise.withResolvers<() => void>();
+  hooks.localKey = () => new Promise((resolve) => keyRequested.resolve(() => resolve(KEY)));
   const hello = frame(held, "hello", { device: { kind: "mac", name: "mac" }, capabilities: [CAP, REQUIRED] });
-  for (let i = 0; i < 100 && !release; i++) await new Promise((resolve) => setImmediate(resolve));
-  assert.ok(release, "hello is waiting on the pair's key admission");
+  const deadline = setTimeout(() => keyRequested.reject(new Error("hello timed out before requesting the pair's key")), 5_000);
+  const release = await Promise.race([keyRequested.promise, hello]).finally(() => clearTimeout(deadline));
+  assert.ok(release, "hello ended before requesting the pair's key");
   assert.notEqual(held.attachment.requestReceipts, true);
   const request = crypto.randomUUID();
   await frame(held, "request.reserve", { request });
