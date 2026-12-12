@@ -732,9 +732,14 @@ test("Home aborts the Gmail fetch at the full deadline and asks approval only fo
     [messages.slice(0, 500).map((message) => message.messageId)]);
 });
 
-test("the promotional inbox eval exercises the production Home approval after eviction", async () => {
+test("the promotional inbox eval exercises the production Home approval after eviction", async (t) => {
   const scenario = CASES.find((item) => item.id === "gmail-cleanup-typed-yes")!;
-  const world = new World(Date.now());
+  const at = Date.parse("2026-11-26T01:30:00-08:00");
+  const now = Date.now;
+  const started = now();
+  Date.now = () => at + (now() - started);
+  t.after(() => { Date.now = now; });
+  const world = new World(at);
   const apps = world.apps();
   const home = cleanupHome({ run: apps.execute.bind(apps) }, { reask: true });
   await home.say({ type: "hello", device: "mac", tools: [] });
@@ -776,6 +781,24 @@ test("ambiguous and untrusted replies keep the question; a trusted spoken do it 
   assert.deepEqual(effects(fake.executed.slice(reads)), { writes: 1, rereads: 0 });
   assert.equal(home.modelCalls(), calls);
   assert.equal(home.sent.filter((message) => message.type === "confirm.cleared" && message.outcome === "yes").length, 1);
+});
+
+test("KAR-532: an archive reply must identify this plan and still pass the quiet-room check", async () => {
+  const fake = gmail(SMALL);
+  const home = cleanupHome(fake);
+  await home.say({ type: "hello", device: "mac", tools: [], capabilities: ["voice.confirmation.v1"] });
+  await home.say({ type: "request", id: "plan", text: "clean up my Gmail", via: "typed" });
+  const card = home.sent.find((m) => m.type === "confirm");
+  const before = fake.executed.length;
+  const voice = { type: "request", via: "voice", final: true, quiet: true, text: "Go ahead and archive those" };
+  await home.say({ ...voice, id: "missing" });
+  await home.say({ ...voice, id: "wrong", voice_confirmation: "previous" });
+  await home.say({ ...voice, id: "room", voice_confirmation: card.id, quiet: false });
+  assert.match(home.sent.find((m) => m.type === "reply" && m.id === "room").text, /confirmation card/);
+  assert.equal(home.sent.some((m) => m.type === "confirm.cleared"), false);
+  assert.equal(fake.executed.length, before);
+  await home.say({ ...voice, id: "fresh", voice_confirmation: card.id });
+  assert.deepEqual(effects(fake.executed.slice(before)), { writes: 1, rereads: 0 });
 });
 
 test("existing affirmative replies approve the saved cleanup without asking the model", async () => {
@@ -887,6 +910,30 @@ test("only the requester's Stop cancels a saved cleanup and its stale card after
   await home.say({ type: "confirm.answer", id: confirm.id, yes: true, source: "tap" });
   assert.equal(home.sent.at(-1).outcome, "expired");
   assert.equal(fake.executed.length, reads);
+});
+
+test("KAR-531: stopping the original cleanup during a tap's recheck prevents the archive", async () => {
+  const fake = gmail(SMALL);
+  const checking = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  let approved = false;
+  const home = cleanupHome({ run: async (tool, args) => {
+    if (approved && tool === "GMAIL_FETCH_EMAILS" && args.ids_only) {
+      checking.resolve();
+      await ready.promise;
+    }
+    return fake.run(tool, args);
+  } });
+  await home.say({ type: "hello", device: "mac", tools: [] });
+  await home.say({ type: "request", id: "plan", text: "clean up my Gmail", via: "typed" });
+  const card = home.sent.find((message) => message.type === "confirm");
+  approved = true;
+  const answer = home.say({ type: "confirm.answer", id: card.id, request: "tap", yes: true, source: "tap" });
+  await checking.promise;
+  await home.say({ type: "stop", run: "plan" });
+  ready.resolve();
+  await answer;
+  assert.equal(effects(fake.executed).writes, 0);
 });
 
 test("switching Gmail accounts after planning refuses the old archive without touching either account", async () => {

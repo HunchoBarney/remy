@@ -196,6 +196,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.home.requested(id: id, text: answer)
             self.brain.answerClarification(id: id, selection: selection, text: answer, quiet: quiet)
         }
+        voice.captureConfirmation = { [weak self] in self?.brain.captureConfirmation(began: $0) }
         voice.onRequest = { [weak self] id, text, aside, trust in self?.request(id: id, text: text, aside: aside, trust: trust) }
         voice.canRestoreMinimizedWindow = { [weak self] in self?.restorableWindow != nil }
         voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) ?? .retryInLive }
@@ -273,7 +274,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.tvRequest = { [weak self] type, message in
             guard let self else { return }
             Task {
-                guard await self.tvPairing.handle(type, message) else { return }
+                guard await self.tvPairing.handle(type, message, reply: { self.home.window.send($0) }) else { return }
                 self.home.settingsChanged()
                 if type == "tv.settings", !self.paused, !self.held {
                     self.brain.stop()
@@ -283,7 +284,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         tvPairing.onChange = { [weak self] state in
             guard let self else { return }
-            if let message = TVPairing.homeMessage(state) { self.home.window.send(message) }
+            if let message = self.tvPairing.homeEvent(state) { self.home.window.send(message) }
             guard case .connected = state else { return }
             if !TVSettings(.standard).enabled {
                 UserDefaults.standard.set(true, forKey: "tv.enabled")
@@ -876,7 +877,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         handsFreeTouches.request(id)
-        if case .final(let quiet)? = speech, let work = messages.take(text, run: id, quiet: quiet) {
+        if case .final(let quiet, _)? = speech, let work = messages.take(text, run: id, quiet: quiet) {
             textOnMac(id: id, work)
             return
         }
@@ -980,7 +981,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .stopScrolling:
                 tools.stopScrolling()
                 result = NodeResult(text: "Stopped scrolling.")
-            case .back: result = try await tools.goBack()
+            case .back: result = await tools.goBack()
             case .sleep: result = NodeResult(text: "Okay, going quiet. Say Hey Remy when you need me.")
             case .media(let key): result = await tools.media(key)
             case .system(let action): result = await SystemControls.run(["action": .string(action)]) { _ in .failed("That needs a yes first, so ask Remy for it.") }

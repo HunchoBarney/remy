@@ -399,6 +399,7 @@ export class RemyClient {
   private fail(target: string, error: string) {
     const s = this.state
     if (target === "load-history") this.historyUpdates = undefined
+    if (target === "tv") this.clearTvRequest()
     this.set({
       errors: { ...s.errors, [target]: error },
       ...(target === "load-earlier" ? { loadingHistory: false } : {}),
@@ -517,31 +518,37 @@ export class RemyClient {
 
   /** Browses the network for Fire TVs; the native side streams what it finds for about 4 s. */
   scanTv() {
-    this.set({ tv: { ...this.state.tv, found: [], scanning: true } })
-    this.tvAsk = this.send({ type: "tv.scan" }, "tv")
+    this.set({ tv: { found: [], scanning: true, pairing: null } })
+    this.sendTv({ type: "tv.scan" })
   }
 
   pairTv(host: string, name?: string) {
     const brand = this.state.tv.found.find((t) => t.host === host)?.brand
-    this.set({ tv: { ...this.state.tv, pairing: { host, name, brand, state: "connecting" } } })
-    this.tvAsk = this.send({ type: "tv.pair", host, name }, "tv")
+    this.set({ tv: { ...this.state.tv, scanning: false, pairing: { host, name, brand, state: "connecting" } } })
+    this.sendTv({ type: "tv.pair", host, name })
   }
 
   /** The code the TV shows, for a TV that pairs with one. */
   sendTvCode(host: string, code: string) {
     const was = this.state.tv.pairing
     if (was?.host === host) this.set({ tv: { ...this.state.tv, pairing: { ...was, state: "connecting", message: undefined } } })
-    this.tvAsk = this.send({ type: "tv.code", host, code }, "tv")
+    this.sendTv({ type: "tv.code", host, code })
   }
 
   cancelTv() {
-    this.tvAnswered()
+    this.clearTvRequest()
     this.clearError("tv")
     this.set({ tv: { ...this.state.tv, scanning: false, pairing: null } })
     this.send({ type: "tv.cancel" })
   }
 
-  private tvAnswered() {
+  private sendTv(message: Extract<Write, { type: "tv.scan" | "tv.pair" | "tv.code" }>) {
+    this.clearTvRequest()
+    this.tvAsk = nextId()
+    this.send({ ...message, id: this.tvAsk }, "tv")
+  }
+
+  private clearTvRequest() {
     if (this.tvAsk) this.pending.delete(this.tvAsk)
     this.tvAsk = undefined
   }
@@ -580,6 +587,10 @@ export class RemyClient {
   }
 
   private receive(message: Inbound) {
+    if (message.type === "tv.found" || message.type === "tv.pairing") {
+      if (!this.tvAsk || message.id !== this.tvAsk) return
+      this.pending.delete(message.id)
+    }
     const id = "id" in message ? message.id : undefined
     const target = id ? this.pending.get(id) : undefined
     this.apply(message)
@@ -782,10 +793,8 @@ export class RemyClient {
       case "settings":
         return this.set({ settings: message.settings })
       case "tv.found":
-        this.tvAnswered()
         return this.set({ tv: { ...s.tv, found: list(message.tvs, s.tv.found), scanning: !message.done } })
       case "tv.pairing": {
-        this.tvAnswered()
         const host = message.host || s.tv.pairing?.host || ""
         const was = s.tv.pairing?.host === host ? s.tv.pairing : null
         const found = s.tv.found.find((t) => t.host === host)

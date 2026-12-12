@@ -153,6 +153,134 @@ struct BrainLinkReceiptsTests {
         #expect(wire.replies.isEmpty)
     }
 
+    func say(_ link: BrainLink, _ text: String) {
+        link.recordRequest("answer")
+        link.submit("answer", ["type": "request", "id": "answer", "text": text, "via": "voice", "quiet": true, "final": true])
+    }
+
+    @Test(arguments: [false, true])
+    func anUnboundSpokenYesNeverWaitsForAnotherConnectionOrItsFeatures(ready: Bool) {
+        let timer = Timer()
+        let (link, wire) = link(receipts: true, timer: timer)
+        var local: [String] = []
+        link.onReplyWithoutHistory = { local.append($0) }
+        link.disconnect(message: "lost", reconnecting: true)
+        if ready { link.handle(.object(["type": .string("ready")])) }
+        say(link, "Yes, send it.")
+        #expect(wire.replies.map(\.id) == ["answer"])
+        #expect(wire.replies.map(\.state) == ["error"])
+        #expect(wire.replies.first?.text.contains("wasn’t sent") == true)
+        #expect(wire.frames.isEmpty)
+
+        if !ready { link.handle(.object(["type": .string("ready")])) }
+        link.handle(.object(["type": .string("features"), "types": .array(Self.pipelining.map(JSONValue.string))]))
+        #expect(timer.fire(after: link.holdFor) == 0)
+        link.disconnect(message: "lost", reconnecting: true)
+        open(link, receipts: true)
+        #expect(wire.frames.isEmpty)
+        #expect(local == ["answer"])
+        #expect(wire.replies.count == 1)
+    }
+
+    @Test(arguments: ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "do it", "confirm", "approve", "I approve",
+                      "send it", "pay", "delete it", "please do", "absolutely", "sounds good", "run it", "call", "allow",
+                      "yes that's right", "yes 2", "Go ahead, do it, please, thank you.", "archive them", "and archive them",
+                      "archive\u{FEFF}them", "go ahead and archive those", "Yes, archive all these 12,974 emails and mark them as read."])
+    func noSpokenApprovalIsHeld(text: String) {
+        let (link, wire) = link(receipts: false, connect: false)
+        say(link, text)
+        open(link, receipts: false)
+        #expect(wire.frames.isEmpty)
+        #expect(wire.replies.map(\.state) == ["error"])
+    }
+
+    @Test(arguments: ["Open Notes", "Type yes in the draft", "Yes, send it to Sam", "Yes?", "Yes, but wait", "Archive those receipts from Sam"])
+    func ordinarySpeechStillWaitsForNegotiation(text: String) {
+        let (link, wire) = link(receipts: false, connect: false)
+        say(link, text)
+        #expect(wire.frames.isEmpty)
+        open(link, receipts: false)
+        #expect(wire.replies.isEmpty)
+        #expect(wire.types == ["request"])
+        #expect(wire.last("request")?["text"] as? String == text)
+    }
+
+    @Test func aConnectedYesAndAnAddressedClarificationStillGoThrough() throws {
+        let (link, wire) = link(receipts: false)
+        say(link, "yes")
+        #expect(wire.types == ["request"])
+        #expect(wire.last("request")?["text"] as? String == "yes")
+        #expect(wire.replies.isEmpty)
+
+        let (bound, answer) = self.link(receipts: true, connect: false)
+        bound.offerClarification = true
+        features(bound, Self.pipelining + [ClarificationPrompt.capability])
+        let selection = ClarificationPrompt.Selection(id: UUID().uuidString, revision: 1)
+        bound.answerClarification(id: "reply", selection: selection, text: "yes", quiet: true)
+        let request = try #require(answer.last("request.reserve")?["request"] as? String)
+        bound.handle(receipt(request, "reserved"))
+        #expect(answer.types == ["request.reserve", "request"])
+        let frame = try #require(answer.last("request"))
+        #expect((frame["clarification"] as? [String: Any])?["id"] as? String == selection.id)
+        #expect(frame["text"] as? String == "yes")
+    }
+
+    @Test(arguments: [false, true])
+    func aLateReservationCannotReleaseAnUnsentSpokenYes(disconnect: Bool) throws {
+        let timer = Timer()
+        let (link, wire) = link(receipts: true, timer: timer)
+        say(link, "yes")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        if disconnect {
+            link.disconnect(message: "lost", reconnecting: true)
+            open(link, receipts: true)
+            link.handle(receipt(request, "unsent"))
+        } else {
+            #expect(timer.fire(after: link.receiptFor) == 1)
+        }
+        link.handle(receipt(request, "reserved"))
+        _ = timer.fire(after: link.reconcileFor)
+        #expect(!wire.types.contains("request"))
+        #expect(wire.replies.map(\.state) == ["error"])
+        #expect(wire.replies.first?.text.contains("wasn’t sent") == true)
+    }
+
+    @Test(arguments: [false, true])
+    func aSpokenYesAlreadySentOnlyAsksForStatusOnReconnect(pipelined: Bool) throws {
+        let (link, wire) = pipelined ? pipelinedLink() : link(receipts: true)
+        say(link, "yes")
+        if !pipelined {
+            let request = try #require(wire.last("request.reserve")?["request"] as? String)
+            link.handle(receipt(request, "reserved"))
+        }
+        let request = try #require(wire.last("request")?["id"] as? String)
+        link.disconnect(message: "lost", reconnecting: true)
+        wire.frames.removeAll()
+        features(link, Self.pipelining)
+        #expect(wire.last("request.status")?["request"] as? String == request)
+        link.handle(receipt(request, pipelined ? "unknown" : "unsent"))
+        link.handle(receipt(request, "reserved"))
+        #expect(wire.types == ["request.status"])
+        #expect(wire.replies.map(\.state) == ["error"])
+        if pipelined { #expect(wire.replies.first?.text.hasPrefix(Self.warning) == true) }
+    }
+
+    @Test func aDroppedAddressedYesStillUsesClarificationReconciliation() throws {
+        let (link, wire) = link(receipts: true, connect: false)
+        link.offerClarification = true
+        let echo = Self.pipelining + [ClarificationPrompt.capability]
+        features(link, echo)
+        let selection = ClarificationPrompt.Selection(id: UUID().uuidString, revision: 1)
+        link.answerClarification(id: "reply", selection: selection, text: "yes", quiet: true)
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        link.disconnect(message: "lost", reconnecting: true)
+        features(link, echo)
+        link.handle(receipt(request, "unsent"))
+        #expect(wire.types == ["request.reserve", "request", "request.status"])
+        #expect(wire.replies.map(\.text) == ["That clarification is no longer connected."])
+    }
+
     @Test func aRequestThatNeverReachedASocketSettlesAsNotSent() {
         let timer = Timer()
         let (link, wire) = link(receipts: false, connect: false, timer: timer)
@@ -222,6 +350,17 @@ struct BrainLinkReceiptsTests {
         #expect(wire.last("request")?["id"] as? String == request)
         #expect(wire.last("request")?["text"] as? String == "send the report")
         #expect(wire.replies.isEmpty)
+    }
+
+    @Test func anUnsentReceiptCannotOverrideAnAcceptedRun() throws {
+        let (link, wire, request) = try dropped(accepted: true)
+        open(link, receipts: true)
+        link.handle(receipt(request, "unsent"))
+        #expect(wire.types == ["request.status"])
+        #expect(wire.replies.isEmpty)
+        link.handle(receipt(request, "completed", ["run": .string("rr_1"), "outcome": .string("done")]))
+        #expect(wire.replies.map(\.state) == ["done"])
+        #expect(wire.last("request.result_ack")?["request"] as? String == request)
     }
 
     @Test func anUnknownOutcomeKeepsTheWarningAndNeverResends() throws {

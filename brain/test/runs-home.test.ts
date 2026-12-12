@@ -82,6 +82,145 @@ const toolCall = (n: number, name: string, args: Record<string, unknown>) => ({
 });
 const modelSays = (text: string) => ({ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text }] });
 
+for (const route of ["stable", "changed", "repeat Details", "renamed", "stale read", "wrong window", "missing step", "busy", "refusal only", "uncoded", "partial", "lost reply"] as const) {
+  test(`KAR-397: a Mac batch stopped before dispatch needs fresh targeted steps and final proof (${route})`, async () => {
+    const scope = { pid: 7001, window_id: 71 };
+    const batch = { ...scope, steps: [{ click: { name: "Details" } }, { click: { name: "Preview" } }] };
+    const read = { ...scope, include_screenshot: false };
+    let checks = 0;
+    const prompts: string[] = [];
+    const { home, ws, sent, say, settle, stored, done } = scriptedMac((body, n) => {
+      const input = JSON.stringify(body.input);
+      if (body.text?.format?.name === "remy_check") {
+        checks++;
+        return modelSays(JSON.stringify({ achieved: input.includes("Draft preview visible"), evidence: "Current view" }));
+      }
+      prompts.push(input);
+      if (n === 1) return toolCall(n, "run_steps", batch);
+      if (route === "refusal only") return modelSays("Done.");
+      if (n === 4 && route === "missing step") return modelSays("Done.");
+      if (n === 4 && route === "stale read") return toolCall(n, "click", { ...scope, element_token: "s00000001:2" });
+      if (n === 2 || n === 4) return toolCall(n, "get_window_state", read);
+      if (n === 3) return toolCall(n, "click", { ...scope, element_token: "s00000001:1" });
+      if (n === 5 && route !== "stale read") return toolCall(n, "click", { ...scope, element_token: "s00000002:2" });
+      return modelSays("Done.");
+    }, { runs: true });
+    stored.set("nodeTools:n1", ["run_steps", "click", "get_window_state"].map((name) => ({ name, description: name, input_schema: { type: "object" } })));
+    const send = ws.send;
+    const calls: string[] = [];
+    let reads = 0;
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type !== "call") return;
+      calls.push(frame.args.element_token ?? frame.tool);
+      const row = reads === 0 ? '[1] AXButton "Details" [id=details actions=[press]]'
+        : route === "changed" ? '[2] AXButton "Preview and Submit" [id=submit actions=[press]]'
+        : route === "repeat Details" ? '[2] AXButton "Details" [id=details actions=[press]]\n- [3] AXButton "Preview" [id=preview actions=[press]]'
+        : route === "renamed" ? '[2] AXButton "Preview" [id=details actions=[press]]'
+        : reads === 1 ? '[2] AXButton "Preview" [id=preview actions=[press]]' : '[3] AXHeading "Draft preview visible"';
+      const rows = route === "stale read" && reads === 0 ? `${row}\n- [2] AXButton "Preview" [id=preview actions=[press]]` : row;
+      const invalidated = reads ? `\n\nInvalidated snapshots s0000000${reads}: their element_tokens are stale.` : "";
+      const window = route === "wrong window" && reads === 1 ? 72 : 71;
+      const refusal = route === "partial"
+        ? { ok: false, unsure: true, error: "Cua reported a partial or uncertain outcome for run_steps." }
+        : { ok: false, error: "No steps ran. Read the intended window.", result_code: route === "uncoded" ? undefined : "batch_needs_target", unsure: route === "lost reply" };
+      const result = frame.tool === "run_steps" ? refusal : frame.tool === "get_window_state"
+        ? { ok: true, text: `window_id=${window} pid=7001 elements=${rows.split("\n").length} snapshot_id=s0000000${++reads}\n\n- ${rows}${invalidated}` }
+        : route === "busy" && calls.length === 3 ? { ok: false, error: "Busy.", busy: { app: "Sample Forms", run: "just-ended" } }
+        : { ok: true, text: "Pressed the fixture control." };
+      queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+    };
+    try {
+      await say("task", "In Sample Forms, show Details and then Preview the current draft.", "voice", { final: true });
+      await settle(() => replies(sent).length > 0);
+      assert.equal(replies(sent).length, 1);
+      assert.equal(replies(sent)[0].state, route === "stable" ? "done" : "error");
+      assert.equal(calls.filter((tool) => tool === "run_steps").length, 1);
+      assert.equal(checks, route === "stable" ? 1 : 0);
+      if (route === "lost reply" || route === "partial") assert.ok(calls.every((tool) => !tool.startsWith("s0000")));
+      else {
+        assert.match(prompts[1], /No steps ran\. Read the intended window\./);
+        const expected = ["run_steps"];
+        if (route !== "refusal only") expected.push("get_window_state", "s00000001:1");
+        if (!["refusal only", "stale read", "missing step", "busy"].includes(route)) expected.push("get_window_state");
+        if (route === "stable" || route === "uncoded") expected.push("s00000002:2");
+        if (route === "stable") expected.push("get_window_state");
+        assert.deepEqual(calls, expected);
+        if (["changed", "repeat Details", "renamed", "wrong window", "stale read"].includes(route)) assert.match(prompts.at(-1)!, /stopped/i);
+      }
+    } finally {
+      await done();
+    }
+  });
+}
+
+for (const route of ["stale", "replacement", "consumed", "final verified", "final unverified", "final token verified", "final token unverified", "final busy"] as const) {
+  test(`KAR-397: a Mac yes releases only the exact recovery press (${route})`, async () => {
+    const scope = { pid: 7001, window_id: 71 };
+    const last = route.startsWith("final");
+    const question = "Submit this draft?";
+    const target = { ...(route.includes("token") ? {} : scope), element_token: "s00000001:1" };
+    const verified = route === "final verified" || route === "final token verified";
+    const prove = last && route !== "final busy";
+    const submit = { click: { name: "Submit" } };
+    const batch = { ...scope, steps: last ? [submit] : [submit, { click: { name: "Preview" } }] };
+    let checks = 0;
+    let plans = 0;
+    const { home, ws, sent, say, settle, stored, done } = scriptedMac((body, n) => {
+      if (body.text?.format?.name === "remy_check") {
+        checks++;
+        return modelSays(JSON.stringify({ achieved: !route.endsWith("unverified"), evidence: "Fixture receipt" }));
+      }
+      plans++;
+      if (plans === 1) return toolCall(n, "run_steps", batch);
+      if (plans === 2) return toolCall(n, "get_window_state", scope);
+      if (plans === 3) return toolCall(n, "click", target);
+      if (plans === 4 && route === "stale") return toolCall(n, "click", { ...scope, element_token: "s00000001:2" });
+      if (plans === 4) return toolCall(n, "get_window_state", scope);
+      if (plans === 5 && route !== "stale") return toolCall(n, "click", { ...scope, element_token: "s00000002:2" });
+      return modelSays("Done.");
+    }, { runs: true, consentTiers: true });
+    stored.set("nodeTools:n1", ["run_steps", "get_window_state", "click"].map((name) => ({ name, description: name, input_schema: { type: "object" } })));
+    const send = ws.send;
+    const calls: any[] = [];
+    let reads = 0;
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type !== "call") return;
+      calls.push(frame);
+      const rows = !reads ? '- [1] AXButton "Submit" [id=submit actions=[press]]\n- [2] AXButton "Preview" [id=preview actions=[press]]'
+        : last ? '- [1] AXHeading "Submitted"' : `- [2] AXButton "Preview" [id=${route === "consumed" ? "submit" : "other"} actions=[press]]`;
+      const result = frame.tool === "run_steps" ? { ok: false, error: "No steps ran.", result_code: "batch_needs_target" }
+        : frame.tool === "get_window_state" ? { ok: true, text: `window_id=71 pid=7001 elements=${reads ? 1 : 2} snapshot_id=s0000000${++reads}\n\n${rows}` }
+        : frame.args.element_token === target.element_token && !frame.args.approval
+          ? { ok: false, consent: question, consent_token: "fixture-token", consent_tier: "spoken" }
+          : route === "final busy" && calls.length === 4 ? { ok: false, error: "Busy.", busy: { app: "Sample Forms", run: "just-ended" } }
+          : { ok: true, text: "Submitted.", effect: "confirmed" };
+      queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+    };
+    try {
+      await say("task", last ? "Submit the draft." : "Submit the draft and then Preview it.", "voice", { final: true });
+      await settle(() => replies(sent).some((reply) => reply.id === "task"));
+      assert.equal(replies(sent)[0].state, "confirm");
+      await say("approve", "Yes", "voice", { final: true, quiet: true });
+      await settle(() => replies(sent).some((reply) => reply.id === "approve"));
+      assert.deepEqual(calls.filter((call) => call.tool === "click").map((call) => call.args), [
+        target, { ...target, approved: question, approval: "fixture-token" },
+      ]);
+      assert.equal(plans, 3);
+      assert.equal(reads, prove ? 2 : 1);
+      if (prove) assert.deepEqual(calls.at(-1).args, { ...scope, include_screenshot: false });
+      assert.equal(checks, prove ? 1 : 0);
+      assert.equal(replies(sent).at(-1).state, verified ? "done" : "error");
+      assert.equal(replies(sent).at(-1).text, verified ? "Submitted." : route === "final busy" ? "Busy." : MAC_UNCONFIRMED);
+    } finally {
+      await done();
+    }
+  });
+}
+
 for (const route of ["direct final", "approved final", "verified approval", "failed screenshot"] as const) {
   test(`KAR-435: ${route} respects Mac write proof without replaying the write`, async () => {
     const target = { pid: 2, window_id: 9, element_token: "s00000001:1" };

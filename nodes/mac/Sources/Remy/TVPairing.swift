@@ -78,6 +78,7 @@ final class TVPairing {
     @ObservationIgnored private let scanClock: ScanClock
     @ObservationIgnored private var scanDeadline: ContinuousClock.Instant?
     @ObservationIgnored private var scanTimer: Task<Void, Never>?
+    @ObservationIgnored private var homeRequest: String?
     @ObservationIgnored private var waitingCode: CheckedContinuation<String?, Never>?
     /// Bumped whenever a scan or pairing starts or stops, so a callback from one he left changes nothing.
     @ObservationIgnored private var attempt = 0
@@ -107,8 +108,9 @@ final class TVPairing {
     }
 
     /// Looks for TVs, and pairs with the only one.
-    func start() {
+    func start(homeRequest: String? = nil) {
         cancel()
+        self.homeRequest = homeRequest
         let mine = attempt
         let deadline = scanClock.now() + scanTimeout
         scanDeadline = deadline
@@ -147,7 +149,6 @@ final class TVPairing {
     }
 
     func pick(_ tv: TVFound) {
-        if scanDeadline != nil, !acceptsScan(attempt) { return }
         run(tv)
     }
 
@@ -184,6 +185,7 @@ final class TVPairing {
     }
 
     func cancel() {
+        homeRequest = nil
         stop()
         if case .connected = state { return }
         state = .idle
@@ -217,6 +219,8 @@ final class TVPairing {
         let mine = attempt
         if completingScan {
             state = .found([tv])
+            guard attempt == mine else { return }
+            state = .connecting(tv)
             guard attempt == mine else { return }
         }
         if tv.brand == .roku { return runRoku(tv) }
@@ -371,6 +375,7 @@ extension TVPairing {
 
     /// Runs one of Home's tv.* requests. True when the saved settings changed.
     func handle(_ type: String, _ message: [String: Any], defaults: UserDefaults = .standard,
+                reply: ([String: Any]) -> Void = { _ in },
                 forget: () async -> Void = {
                     await TVLink.shared.forget()
                     KeychainGoogleTVPairing.forget()
@@ -390,19 +395,31 @@ extension TVPairing {
                 await disconnect()
             }
             return true
-        case "tv.scan", "tv.pair", "tv.code":
+        case "tv.scan", "tv.pair":
             guard defaults.bool(forKey: "tv.enabled") else { return false }
-            switch type {
-            case "tv.scan": start()
-            case "tv.pair":
+            if type == "tv.scan" {
+                start(homeRequest: message["id"] as? String)
+            } else {
+                homeRequest = message["id"] as? String
                 let host = (message["host"] as? String ?? "").trimmingCharacters(in: .whitespaces)
                 if let tv = current, tv.host == host {
                     if case .failed = state { pick(tv) } else { onChange?(state) }
                     return false
                 }
                 if let tv = listed.first(where: { $0.host == host }) { pick(tv) } else { pick(address: host) }
-            default: enter(code: message["code"] as? String ?? "")
             }
+        case "tv.code":
+            guard let id = message["id"] as? String, !id.isEmpty else { return false }
+            let host = message["host"] as? String ?? ""
+            guard defaults.bool(forKey: "tv.enabled"), case .needsCode(let tv, _) = state,
+                  tv.host == host, waitingCode != nil, let code = message["code"] as? String else {
+                var failure = ["type": "tv.pairing", "id": id, "host": host, "state": "failed"]
+                if case .failed(let failed?, let reason) = state, failed.host == host { failure["message"] = reason }
+                reply(failure)
+                return false
+            }
+            homeRequest = id
+            enter(code: code)
         case "tv.cancel":
             cancel()
         case "tv.forget":
@@ -423,6 +440,12 @@ extension TVPairing {
         case .searching(let list), .found(let list): list
         default: []
         }
+    }
+
+    func homeEvent(_ state: State) -> [String: Any]? {
+        guard let homeRequest, var message = Self.homeMessage(state) else { return nil }
+        message["id"] = homeRequest
+        return message
     }
 
     /// What Home hears for a state: the TVs found so far, or how pairing is going.
