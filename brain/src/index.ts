@@ -61,7 +61,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Control, control, freeSlot, isHandoff, listed, midStep, pendingReply, runLabel, runLimit, type Tier } from "./runs.ts";
+import { type Control, control, freeSlot, isHandoff, listed, midStep, pendingReply, runLabel, runLimit, stopRecipient, type Tier } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -1036,7 +1036,7 @@ export class Home extends DurableObject<Env> {
   private pendingRun?: SavedCleanup["run"];
   private pendingAction?: AppAction;
   /** The confirm the Home window shows for `pending`, when it was asked, and the message it went out as, sent again to the install's next socket. */
-  private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean; withdrawn?: boolean; answers?: Set<string>; mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; consentTiers?: boolean; mailScope?: MailScope; outlookSource?: string } };
+  private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean; withdrawn?: boolean; answers?: Set<string>; recipient?: string[]; mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; consentTiers?: boolean; mailScope?: MailScope; outlookSource?: string } };
   private pendingRecipient?: RecipientQuestion;
   private readonly clarifications = new WeakMap<WebSocket, ClarificationPrompt>();
   /** Handles already said on a socket: a new question never reuses one, so a late reply can't name it. */
@@ -5289,6 +5289,7 @@ export class Home extends DurableObject<Env> {
       ? pendingReply(text, concurrent ? [...this.runs.values()].filter((run) => !admittedAction || run.turn.pendingAction !== admittedAction) : [], {
         tool: admittedAction?.tool === REMY_MAC ? String(admittedAction.arguments.tool) : admittedAction?.tool,
         request: this.pendingConfirm?.mac?.request, label: this.pendingRun?.label, sending: this.pendingConfirm?.sent?.kind === "send",
+        recipient: this.pendingConfirm?.recipient,
       }) : undefined;
     if (response && ingress) {
       if (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester)) return;
@@ -5992,6 +5993,7 @@ export class Home extends DurableObject<Env> {
           ...(confirm.cloud.step.approval ? { approval: confirm.cloud.step.approval } : {}),
         } : {}),
       };
+      if (!confirm.mac && this.pendingConfirm.sent.kind === "send") this.pendingConfirm.recipient = stopRecipient(text);
       if (!this.wiped && !confirm.cloud && this.pendingNode && isCleanup(this.pendingAction)) {
         const saved: SavedCleanup = { node: this.pendingNode, prompt: reply, action: this.pendingAction, run: runTag,
           confirm: { id: confirm.id, at: confirm.at, sent: this.pendingConfirm.sent }, contested: this.pendingContested };

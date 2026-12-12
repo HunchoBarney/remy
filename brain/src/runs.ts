@@ -69,6 +69,15 @@ const NOT_WHO = new Set("latest last recent newest oldest first next previous un
 const PLACE = new Set("window windows document doc file tab app titled called named".split(" "));
 const TITLE = /\b(?:titled|called|named)\s+(?:"[^"]*"|“[^”]*”|[^\s,;:!?"“]+(?:\s+(?!and\b)[^\s,;:!?"“]+)?)/giu;
 
+function messageAddress(kept: string[]) {
+  const first = kept.findIndex((word) => !FILLER.has(word));
+  const next = kept.slice(first + 1).find((word) => !FILLER.has(word));
+  const verb = MESSAGING.has(kept[first]) ? kept[first] : COMPOSING.has(kept[first]) && next && MESSAGING.has(next.replace(/s$/, "")) ? next : undefined;
+  if (!verb) return;
+  const at = kept.findIndex((word, i) => i > first && !FILLER.has(word) && !CHANNEL.has(word) && !BREAK.has(word) && !VERBS.has(word) && !NOT_WHO.has(word));
+  if (at !== -1) return { verb, at };
+}
+
 /**
  * What a run is about in a word or two, for its card and cursor badge: "book a table at Nopa" is "Table" and "reply to
  * the email from Dana" is "Reply to Dana". The apps it names (`apps`, those running on the Mac) and the window it
@@ -78,12 +87,10 @@ export function runLabel(text: string, apps: string[] = []): string {
   const app = new Set(apps.flatMap((name) => words(name)));
   const all = text.replace(TITLE, " ").toLowerCase().replace(/[’']/g, "'").split(/[^\p{L}\p{N}'-]+/u).map((word) => word.replace(/^-+|-+$/g, "").replace(/'s$/, "")).filter(Boolean);
   const kept = all.filter((word) => !PLACE.has(word) && !app.has(word));
-  const first = kept.findIndex((word) => !FILLER.has(word));
-  const next = kept.slice(first + 1).find((word) => !FILLER.has(word));
-  const verb = MESSAGING.has(kept[first]) ? kept[first] : COMPOSING.has(kept[first]) && next && MESSAGING.has(next.replace(/s$/, "")) ? next : undefined;
-  if (verb) {
-    const to = kept.slice(first + 1).find((word) => !FILLER.has(word) && !CHANNEL.has(word) && !BREAK.has(word) && !VERBS.has(word) && !NOT_WHO.has(word));
-    if (to) return capitalised(`${verb.replace(/s$/, "")}${["reply", "respond"].includes(verb) ? " to" : ""} ${capitalised(to)}`);
+  const address = messageAddress(kept);
+  if (address) {
+    const { verb, at } = address;
+    return capitalised(`${verb.replace(/s$/, "")}${["reply", "respond"].includes(verb) ? " to" : ""} ${capitalised(kept[at])}`);
   }
   let start = 0;
   while (start < kept.length && (FILLER.has(kept[start]) || VERBS.has(kept[start]))) start++;
@@ -147,7 +154,19 @@ const stopTerms = (part: string) => words(part).filter((word) => word !== "ones"
 const alternatives = (parts: string[]) => parts.flatMap((part) => part.split(/,|&|\b(?:and|plus|or)\b/i))
   .map((part) => part.trim()).filter((part) => part && !/^please$/i.test(part)).map(stopTerms);
 
-interface StopName { words: Set<string>; subjects: Set<string> }
+interface StopName { words: Set<string>; subjects: Set<string>; recipient: string[] }
+
+export function stopRecipient(request: string): string[] {
+  const kept = words(request.trim().replace(REQUEST_PREFIX, "").split(/[,;:!?“"]/, 1)[0]);
+  const address = messageAddress(kept);
+  if (!address) return [];
+  const name: string[] = [];
+  for (const word of kept.slice(address.at)) {
+    if (FILLER.has(word) || BREAK.has(word) || CHANNEL.has(word) || VERBS.has(word)) break;
+    name.push(nameStem(word));
+  }
+  return name;
+}
 
 function subjects(request: string): string[] {
   const terms = stopTerms(request);
@@ -157,12 +176,16 @@ function subjects(request: string): string[] {
 function taskName(run: Addressable, competing: boolean) {
   const primary = subjects(run.request);
   const words = new Set([...stopTerms(run.label), ...(competing ? primary : stopTerms(run.request))]);
-  return { run, words, subjects: new Set(primary) };
+  return { run, words, subjects: new Set(primary), recipient: stopRecipient(run.request) };
 }
 
 function matches(name: string[], task: StopName): boolean {
   const vocabulary = name.length === 1 && (CHANNEL.has(name[0]) || name[0] === "send") ? task.subjects : task.words;
-  return name.length > 0 && name.every((word) => vocabulary.has(word));
+  if (!name.length) return false;
+  if (name.every((word) => vocabulary.has(word))) return true;
+  const at = name.indexOf(task.recipient[0]);
+  return at !== -1 && name.slice(0, at).every((word) => vocabulary.has(word))
+    && name.slice(at).every((word, i) => task.recipient[i] === word);
 }
 
 function namedStop(phrase: string, runs: Addressable[], answering: boolean, card?: StopName): Control | undefined {
@@ -213,7 +236,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
   return stopped.length ? { kind: "stop", runs: stopped } : { kind: "clarify" };
 }
 
-interface PendingTask { request?: string; label?: string; tool?: string; sending?: boolean }
+interface PendingTask { request?: string; label?: string; tool?: string; sending?: boolean; recipient?: string[] }
 
 export function pendingReply(text: string, running: Addressable[], pending: PendingTask = {}): Extract<Control, { kind: "stop" | "clarify" }> | { kind: "decline"; runs?: string[] } | undefined {
   const command = text.trim().replace(REQUEST_PREFIX, "").replace(/[.!?]+$/, "");
@@ -225,12 +248,13 @@ export function pendingReply(text: string, running: Addressable[], pending: Pend
   const label = stopTerms(pending.label ?? (pending.request ? runLabel(pending.request) : ""));
   const identity = new Set([...stopTerms(pending.tool ?? ""), ...label, ...subjects(pending.request ?? "")]);
   if (pending.sending) identity.add("send");
-  const card = { words: identity, subjects: identity };
+  const recipient = pending.recipient ?? stopRecipient(pending.request ?? "");
+  const card = { words: identity, subjects: identity, recipient };
   const requested = target.split(NAME_SEPARATOR).map(stopTerms);
   const protectedNames = alternatives(exclusions);
   if (identity.has("send") && ![...requested, ...protectedNames].some((name) => matches(name, card))) identity.add("message");
   const targets = requested.filter((name) => matches(name, card));
-  const identifiesCard = (name: string[]) => label.length > 0 && label.every((word) => name.includes(word));
+  const identifiesCard = (name: string[]) => label.length > 0 && [...label, ...recipient].every((word) => name.includes(word));
   const protectedCard = protectedNames.some((name) => matches(name, card)) && !targets.some(identifiesCard);
   const answer = targets.length || THIS.test(words(target).join(" ")) || /\bnot (?:now|yet)$/.test(said);
   if (!answer && !protectedCard) return;

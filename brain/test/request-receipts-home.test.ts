@@ -525,6 +525,31 @@ test("a delayed voice decline cannot retire a different send than the one at ing
 });
 
 for (const bound of [false, true]) {
+  test(`a send retains its full spoken recipient beyond the short label (bound: ${bound})`, async (t) => {
+    const { ws, say, access, frame, drain, sent } = await mailFixture(t, undefined, bound ? [VOICE_CONFIRMATION] : []);
+    await say("send", "Email Ada Smith");
+    const id = ws.last("confirm")?.id;
+    assert.ok(id);
+    assert.equal(access().pendingRun.label, "Email Ada");
+    const abort = new AbortController();
+    access().runs.set("draft", { id: "draft", request: "Draft an email to Ada Jones", label: "Email Ada",
+      from: ws.attachment.conn, started: Date.now(), turn: { abort }, status: { state: "thinking" }, on: new Set() });
+    const fields = { via: "voice", final: true, ...(bound ? { voice_confirmation: id } : {}) };
+    await frame(ws, "request", { id: "stop", text: "Cancel the email to Ada Jones, not the email to Ada Smith", ...fields });
+    await drain();
+    assert.equal(abort.signal.aborted, true);
+    assert.equal(access().pendingConfirm?.id, id);
+    assert.equal(ws.last("confirm.cleared"), undefined);
+    access().runs.delete("draft");
+    await frame(ws, "request", { id: "withdraw", text: "Cancel the email to Ada Smith", ...fields });
+    await drain();
+    assert.equal(ws.last("reply")?.text, "Okay, I won't do that.");
+    assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id, outcome: "no" });
+    await frame(ws, "request", { id: "late", text: "Yes", ...fields });
+    await drain();
+    assert.deepEqual(sent, []);
+  });
+
   for (const [text, target] of [
     ["Stop the note, not the email", "note"],
     ["Stop the note not the email", "note"],
