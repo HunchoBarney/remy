@@ -5357,7 +5357,8 @@ export class Home extends DurableObject<Env> {
     }
     let carried: { label: string; slot: number; sendHints?: string[] } | undefined;
     const running = concurrent ? this.steeringRuns() : [];
-    const approvingRun = running.some((run) => run.asking || run.approvalFor !== undefined || run.turn.pendingAction !== undefined);
+    const approvingRun = running.some((run) => run.asking || run.turn.pendingAction !== undefined
+      || (run.approvalFor !== undefined && !run.turn.releasedMac && !run.turn.consequential));
     if (!clarification && concurrent && fresh === undefined) {
       const answering = mine && this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
       const steer = resuming || approveArchive ? undefined : control(text, running, answering, answering || approvingRun);
@@ -5377,7 +5378,7 @@ export class Home extends DurableObject<Env> {
       return void await this.say(ws, id, text, via, "Okay, I won't do that.");
     }
     const limit = concurrent ? runLimit(await this.tier(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home), this.env.RUN_LIMITS) : 1;
-    carried ??= mine && this.pending ? this.pendingRun : undefined;
+    carried ??= admittedCard ? this.pendingRun : undefined;
     const tag = { label: carried?.label ?? runLabel(withoutDevice(text) || text, apps), slot: 0 };
     const link = await this.link(ws, id, started, concurrent ? tag : undefined);
     if (ingress?.admission?.live() === false) {
@@ -5514,7 +5515,8 @@ export class Home extends DurableObject<Env> {
     }
     const messaging = messagingNote(text);
     const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), approvalFor, sendHints: carried?.sendHints, ...(approvedCleanup ? { archive: true } : {}) };
-    if (messaging || carried?.sendHints) run.sendHints = sendRoles(run, messagingNote);
+    if (approvalFor) run.sendHints = [];
+    else if (messaging || carried?.sendHints) run.sendHints = sendRoles(run, messagingNote);
     this.runs.set(id, run);
     const status = link.status;
     link.status = (now) => {
@@ -5756,6 +5758,7 @@ export class Home extends DurableObject<Env> {
           if (result.ok && !legacyRepeat && replay.mac) {
             turn.releasedMac = { action: asked, result };
             turn.pending = turn.pendingToken = turn.pendingAction = undefined;
+            run.sendHints = [];
             if (this.pendingConfirm === replay) {
               this.clearConfirm(true);
               ws.send(JSON.stringify({ type: "confirm.cleared", id: replay.id, outcome: "yes" }));

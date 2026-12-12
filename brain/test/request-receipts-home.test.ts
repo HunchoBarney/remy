@@ -656,7 +656,37 @@ for (const text of ["Stop the table, not the desk", "Stop the table not the desk
   });
 }
 
-for (const [background, refusal, planning] of [
+async function mailAtCapacity(t: TestContext) {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const { ws, frame, access } = f;
+  const replies = new Map<string, () => void>();
+  const send = ws.send.bind(ws);
+  t.mock.method(ws, "send", (raw: string) => {
+    send(raw);
+    const message = JSON.parse(raw);
+    if (message.type === "reply") replies.get(message.id)?.();
+  });
+  const say = async (id: string, text: string, card?: string) => {
+    const reply = Promise.withResolvers<void>();
+    replies.set(id, reply.resolve);
+    t.mock.timers.tick(6000);
+    await frame(ws, "request", spokenAnswer(id, card, text));
+    await reply.promise;
+  };
+  const jobs = access().runs;
+  const fill = () => {
+    for (let i = 1; i < 8; i++) jobs.set(`job-${i}`, { id: `job-${i}`, request: `Research topic ${i}`, label: `Topic ${i}`,
+      slot: i, started: Date.now(), from: "other", turn: { abort: new AbortController() }, on: new Set() });
+    assert.equal(jobs.size, 8);
+  };
+  const clear = () => {
+    for (let i = 1; i < 8; i++) jobs.delete(`job-${i}`);
+  };
+  return { ...f, jobs, say, fill, clear };
+}
+
+for (const [background, refusal, planning, prior] of [
   ["Set a reminder not to forget the groceries", "No, cancel it, not now"],
   ["Set a reminder not to forget the groceries", "No, cancel the message, not now"],
   ["Write the message count in my spreadsheet", "Cancel the message"],
@@ -667,21 +697,26 @@ for (const [background, refusal, planning] of [
   ["Remind me to send a message to Sam at five", "Cancel the message"],
   ["Remind me to text Sam at five", "Cancel the message", true],
   ["Remind me to send a message to Sam at five", "Cancel the message", true],
-] as const) test(`a full-slot refusal leaves the unrelated job live: ${background} / ${refusal}${planning ? " before the call" : ""}`, async (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-  const { ws, frame, access, hooks, models, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  ["Remind me to text Sam at five", "Cancel the message", true, "declined email"],
+  ["No, remind me to call Bea at five instead", "Cancel the message", false, "draft"],
+] as const) test(`a full-slot refusal leaves the unrelated job live: ${background} / ${refusal}${planning ? " before the call" : ""}${prior ? ` after ${prior}` : ""}`, async (t) => {
+  const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
   const running = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
-  const replies = new Map<string, () => void>();
+  const drafting = Promise.withResolvers<void>();
   const send = ws.send.bind(ws);
   t.mock.method(ws, "send", (raw: string) => {
     send(raw);
     const message = JSON.parse(raw);
     if (message.type === "call" && message.tool === "add_reminder") running.resolve();
-    if (message.type === "reply") replies.get(message.id)?.();
   });
   const model = hooks.model;
   hooks.model = async (request) => {
-    if (models() !== 1) return model(request);
+    if (prior === "draft" && models() === 1) {
+      drafting.resolve();
+      await release.promise;
+      return model(request);
+    }
+    if (models() !== (prior ? 2 : 1)) return model(request);
     if (!planning && !background.startsWith("Write")) return modelReply([{
       type: "function_call", id: "rem", call_id: "rem", name: "reminders", status: "completed",
       arguments: JSON.stringify({ action: "add", title: background.replace(/^(Set a reminder|Remind me) /, ""), final: true }),
@@ -690,24 +725,22 @@ for (const [background, refusal, planning] of [
     await release.promise;
     return modelReply([{ type: "message", id: "sheet", role: "assistant", status: "completed", content: [{ type: "output_text", text: "OK." }] }]);
   };
-  const say = async (id: string, text: string, card?: string) => {
-    const reply = Promise.withResolvers<void>();
-    replies.set(id, reply.resolve);
-    t.mock.timers.tick(6000);
-    await frame(ws, "request", spokenAnswer(id, card, text));
-    await reply.promise;
-  };
-  const jobs = access().runs;
   try {
+    if (prior === "draft") {
+      await frame(ws, "request", spokenAnswer("draft", undefined, "Draft a message to Bea in Slack"));
+      await drafting.promise;
+    }
+    if (prior === "declined email") await say("old", "Email Bea");
+    t.mock.timers.tick(6000);
     await frame(ws, "request", spokenAnswer("work", undefined, background));
     await running.promise;
     const work = jobs.get("work");
+    if (prior === "draft") assert.equal(jobs.has("draft"), false);
+    if (prior === "declined email") assert.equal(ws.last("confirm.cleared")?.outcome, "no");
     await say("ask", "Email Ada");
     const card = ws.last("confirm")!.id;
     assert.equal(access().pendingAction.tool, "GMAIL_SEND_EMAIL");
-    for (let i = 1; i < 8; i++) jobs.set(`job-${i}`, { id: `job-${i}`, request: `Research topic ${i}`, label: `Topic ${i}`,
-      slot: i, started: Date.now(), from: "other", turn: { abort: new AbortController() }, on: new Set() });
-    assert.equal(jobs.size, 8);
+    fill();
     await say("decline", refusal, card);
     assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: card, outcome: "no" });
     assert.equal(access().pendingConfirm, undefined);
@@ -719,7 +752,7 @@ for (const [background, refusal, planning] of [
     assert.match(ws.last("reply")?.text, /confirmation changed/i);
     assert.deepEqual(sent, []);
   } finally {
-    for (let i = 1; i < 8; i++) jobs.delete(`job-${i}`);
+    clear();
     release.resolve();
     await frame(ws, "stop");
     await drain();
@@ -727,8 +760,7 @@ for (const [background, refusal, planning] of [
 });
 
 for (const stop of ["by ID", "by voice", "still live"]) test(`a full-slot refusal counts only a live draft: ${stop}`, async (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-  const { ws, frame, access, hooks, models, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
   const searching = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const fetch = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
@@ -740,21 +772,6 @@ for (const stop of ["by ID", "by voice", "still live"]) test(`a full-slot refusa
   const model = hooks.model;
   hooks.model = async (request) => models() === 1
     ? appsCall({ action: "find", task: "Find Bea in Slack to draft a message" }, models()) : model(request);
-  const replies = new Map<string, () => void>();
-  const send = ws.send.bind(ws);
-  t.mock.method(ws, "send", (raw: string) => {
-    send(raw);
-    const message = JSON.parse(raw);
-    if (message.type === "reply") replies.get(message.id)?.();
-  });
-  const say = async (id: string, text: string, card?: string) => {
-    const reply = Promise.withResolvers<void>();
-    replies.set(id, reply.resolve);
-    t.mock.timers.tick(6000);
-    await frame(ws, "request", spokenAnswer(id, card, text));
-    await reply.promise;
-  };
-  const jobs = access().runs;
   const stopped = stop !== "still live";
   try {
     await frame(ws, "request", spokenAnswer("draft", undefined, "Draft a message to Bea in Slack"));
@@ -762,8 +779,7 @@ for (const stop of ["by ID", "by voice", "still live"]) test(`a full-slot refusa
     const draft = jobs.get("draft");
     await say("ask", "Email Ada");
     const card = ws.last("confirm")!.id;
-    for (let i = 1; i < 8; i++) jobs.set(`job-${i}`, { id: `job-${i}`, request: `Research topic ${i}`, label: `Topic ${i}`,
-      slot: i, started: Date.now(), from: "other", turn: { abort: new AbortController() }, on: new Set() });
+    fill();
     if (stop === "by ID") await frame(ws, "stop", { run: "draft" });
     if (stop === "by voice") await say("stop", "Stop the Bea one");
     assert.equal(draft.turn.abort.signal.aborted, stopped);
@@ -781,9 +797,91 @@ for (const stop of ["by ID", "by voice", "still live"]) test(`a full-slot refusa
     if (stopped) assert.match(ws.last("reply")?.text, /confirmation changed/i);
     else assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: card, outcome: "yes" });
   } finally {
-    for (let i = 1; i < 8; i++) jobs.delete(`job-${i}`);
+    clear();
     await frame(ws, "stop");
     release.resolve();
+    await drain();
+  }
+});
+
+for (const [previous, control] of [
+  ["declined email", "Cancel the message"],
+  ["Mail", "Cancel the message"],
+  ["Gmail", "Cancel the message"],
+  ["move", "No"],
+  ["move", "Stop the table, not the desk"],
+  ["move", "Stop the table not the desk"],
+  ["move", "No, don’t stop the desk"],
+] as const) test(`a calendar read after ${previous} is not a live approval: ${control}`, async (t) => {
+  const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
+  const reading = Promise.withResolvers<string>();
+  const send = ws.send.bind(ws);
+  t.mock.method(ws, "send", (raw: string) => {
+    send(raw);
+    const call = JSON.parse(raw);
+    if (call.type !== "call") return;
+    if (call.tool === "calendar_events") return reading.resolve(call.id);
+    const result = call.args.approval === "first-step" ? { ok: true, text: previous === "Mail" ? "Sent." : "Moved." }
+      : { ok: false, consent: previous === "Mail" ? "Send the email to Ada?" : "Move Standup to 3?", consent_tier: "spoken", consent_token: "first-step" };
+    queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+  });
+  const model = hooks.model;
+  hooks.model = async (request) => {
+    const n = models();
+    const run = (name: string, args: object) => modelReply([{ type: "function_call", id: `tool-${n}`, call_id: `call-${n}`,
+      name, status: "completed", arguments: JSON.stringify(args) }], n);
+    if (n === 1 && previous === "move") return run("calendar", { action: "move", id: "standup", start: "2026-12-15T15:00:00-08:00" });
+    if (n === 1 && previous === "Mail") return run("mail", { action: "send", draft_id: 1 });
+    if (n === (previous === "Gmail" ? 3 : 2)) return run("calendar", { action: "events", final: true });
+    return model(request);
+  };
+  const declined = previous === "declined email";
+  const first = previous === "move" ? "Move Standup to 3" : previous === "Mail" ? "Send the draft to Ada" : "Email Ada";
+  try {
+    await say("old", declined ? first : `${first} and then read my calendar`);
+    const original = ws.last("confirm")!.id;
+    t.mock.timers.tick(6000);
+    await frame(ws, "request", declined ? spokenAnswer("read", undefined, "What’s on my calendar?") : spokenAnswer("read", original));
+    await reading.promise;
+    const read = jobs.get("read");
+    assert.equal(read.turn.pendingAction, undefined);
+    assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: original, outcome: declined ? "no" : "yes" });
+    if (control.includes("desk")) {
+      for (const [id, request] of [["table", "Book a table"], ["desk", "Look for a standing desk"]]) {
+        t.mock.timers.tick(1000);
+        jobs.set(id, { id, request, label: id, slot: jobs.size, started: Date.now(), turn: { abort: new AbortController() }, on: new Set() });
+      }
+      const desk = jobs.get("desk");
+      await say("control", control);
+      assert.equal(desk.turn.abort.signal.aborted, false);
+      assert.equal(jobs.get("desk"), desk);
+      assert.equal(jobs.get("table").turn.abort.signal.aborted, control.startsWith("Stop"));
+      assert.deepEqual(ws.sent.filter((entry) => entry.type === "run.stopped").map((entry) => entry.id), control.startsWith("Stop") ? ["table"] : []);
+    } else {
+      await say("ask", "Email Bea");
+      const card = ws.last("confirm")!.id;
+      assert.notEqual(card, original);
+      assert.equal(access().pendingAction.arguments.recipient_email, "Bea@example.test");
+      fill();
+      await say("decline", control, card);
+      assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: card, outcome: "no" });
+      assert.equal(ws.sent.some((entry) => entry.type === "run.stopped" || entry.type === "cancel"), false);
+      jobs.delete("job-7");
+      await say("late", "Yes", card);
+      assert.match(ws.last("reply")?.text, /confirmation changed/i);
+    }
+    assert.equal(read.turn.abort.signal.aborted, false);
+    assert.deepEqual(sent, previous === "Gmail" ? ["Ada@example.test"] : []);
+    if (!declined) {
+      await frame(ws, "stop", { run: "old" });
+      assert.equal(read.turn.abort.signal.aborted, true);
+      assert.equal(ws.last("run.stopped")?.id, "read");
+    }
+  } finally {
+    clear();
+    jobs.delete("table");
+    jobs.delete("desk");
+    await frame(ws, "stop");
     await drain();
   }
 });
