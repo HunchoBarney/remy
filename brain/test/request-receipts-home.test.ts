@@ -722,6 +722,8 @@ for (const [background, refusal, planning, prior, replacement, peer, intermediat
   ["No, remind me to call Bea at five instead", "Cancel the message", false, "Message Will hello"],
   ["No, read my calendar instead", "Cancel the send", false, "Send the draft", "calendar_events"],
   ["No, read my calendar instead", "Cancel the message", false, "draft", "GOOGLECALENDAR_EVENTS_LIST"],
+  ["No, pull up my calendar instead", "Cancel the message", false, "draft", "GOOGLECALENDAR_EVENTS_LIST"],
+  ["No, pull up my calendar instead", "Cancel the send", false, "Send the draft", "GOOGLECALENDAR_EVENTS_LIST"],
   ["No, add Arrival to my calendar at eight instead", "Cancel the message", false, "draft", "add_event"],
   ["No, add Contact Bea to my tasks instead", "Cancel the message", false, "draft", "add_task"],
   ["No, read my reminders instead", "Cancel the message", false, "draft", "reminders"],

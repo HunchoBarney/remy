@@ -1721,7 +1721,14 @@ for (const [correction, booking, control, target, name] of [
   ["No, read my calendar instead", "Book a table", "Stop the table, not the desk", "booking", "table"],
   ["No, read my calendar instead", "Book a dinner table", "Stop the table", "booking", "dinner table"],
   ["No, read my calendar instead", "Book a dinner table", "Stop the calendar, not the table", "replacement", "calendar"],
+  ["No, pull up my calendar instead", "Book a dinner table", "Stop the table, not the desk", "booking", "dinner table"],
+  ["No, pull up my calendar instead", "Book a dinner table", "Stop the table not the desk", "booking", "dinner table"],
+  ["No, pull up my calendar instead", "Book a dinner table", "Stop the table", "booking", "dinner table"],
+  ["No, my calendar instead", "Book a dinner table", "Stop the table", "booking", "dinner table"],
+  ["No, the other one", "Compare restaurants", "Stop the table", undefined, undefined],
+  ["No, the other one", "Compare restaurants", "Stop the table, not the desk", undefined, undefined],
   ["No, make it 9 instead", "Compare restaurants", "Stop the table, not the desk", "replacement", "table"],
+  ["Actually, make it tomorrow", "Compare restaurants", "Stop the table", "replacement", "table"],
   ["No, read my calendar instead", "Compare restaurants", "Stop the table, not the desk", undefined, undefined],
 ] as const) test(`voice Stop follows current work across a correction: ${correction} / ${booking} / ${control}`, async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
@@ -1763,6 +1770,54 @@ for (const [correction, booking, control, target, name] of [
     await done();
   }
 });
+
+for (const comma of [",", ""]) for (const mail of [true, false]) {
+  const stop = mail ? `Stop the email to Alex${comma} not to Dana` : `Cancel Dana’s messages${comma} not the email`;
+  test(`voice Stop keeps the channel and person through a time edit: ${stop}`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const { ctx, home, ws, sent, say, settle, runs, done, stored } = scriptedMac((_, n) => {
+      if (n === 2 && !mail) return toolCall(n, "messages", { action: "send", chat: "Dana", text: "I’ll arrive at nine" });
+      if (mail && (n === 2 || n === 3)) return toolCall(n, "mail", { action: "search", query: n === 2 ? "Alex" : "Dana" });
+      if (n === 4) return toolCall(n, "mail", { action: "draft", to: "Alex@example.test", subject: "Arrival", body: "I’ll arrive at nine", send: false });
+      return toolCall(n, "list_windows", {});
+    }, { runs: true, conn: "c1" });
+    ctx.getWebSockets = () => [ws];
+    stored.set("nodeTools:n1", [{ name: "list_windows", description: "List windows", input_schema: { type: "object" } }]);
+    const call = (id: string) => sent.find((event) => event.type === "call" && event.run === id);
+    try {
+      for (const [id, text] of [
+        ["prior", mail ? "Draft an email to Alex: I’ll arrive at eight" : "Send messages to Dana saying I’ll arrive at eight"],
+        ["edit", "No, make it 9 instead"], ["peer", mail ? "Draft an email to Dana" : "Draft an email to Ada"],
+      ]) {
+        t.mock.timers.tick(6000);
+        await say(id, text, "voice", { final: true });
+        await settle(() => !!call(id));
+        assert.ok(call(id));
+      }
+      const { id, tool, args } = call("edit");
+      assert.equal(tool, mail ? "mail_search" : "messages_send");
+      assert.equal(mail ? args.query : args.chat, mail ? "Alex" : "Dana");
+      const edit = runs().get("edit")!, peer = runs().get("peer")!;
+      const start = sent.length;
+      t.mock.timers.tick(6000);
+      await say("stop", stop, "voice", { final: true });
+      await settle();
+      const result = mail ? { ok: true, text: "id 81: from Alex <Alex@example.test>, “Friday”, Tue, Nov 24 at 9:12 AM." }
+        : { ok: false, consent: "Send this message to Dana?", consent_token: "example", consent_tier: "spoken" };
+      await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id, ...result }));
+      await settle();
+      const events = sent.slice(start);
+      assert.equal(events.some((event) => event.type === "call" || event.type === "confirm"), false);
+      assert.deepEqual(events.filter((event) => event.type === "run.stopped").map((event) => event.id), ["edit"]);
+      assert.deepEqual(events.filter((event) => event.type === "cancel").map((event) => event.id), [id]);
+      assert.equal(edit.turn.abort.signal.aborted, true);
+      assert.equal(peer.turn.abort.signal.aborted, false);
+      assert.equal(runs().get("peer"), peer);
+    } finally {
+      await done();
+    }
+  });
+}
 
 test("a later edit inherits the replacement task, not the old booking badge", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });

@@ -167,8 +167,10 @@ function capitalised(label: string): string {
   return (label.charAt(0).toUpperCase() + label.slice(1)).slice(0, 24);
 }
 
+export interface TaskIdentity { subject: string[]; recipient?: string[] }
+
 /** A run as voice addresses it. */
-export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[] }; sendHints?: string[]; chat?: string }
+export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[] }; sendHints?: string[]; chat?: string; editOf?: TaskIdentity }
 
 /** What a request says about the runs already going. `runs` are ids, newest first. */
 export type Control =
@@ -265,9 +267,10 @@ function taskName(run: Addressable) {
   const channel = subject.findIndex((word) => CHANNEL.has(word));
   const address = channel >= 0 ? channel : subject.findIndex((word) => MESSAGING.has(word));
   const start = clause.indexOf(request[address]) + 1;
-  const recipient = run.chat ? tokens(run.chat) : address >= 0 ? clause.slice(start + (clause[start] === "to" || clause[start] === "from" ? 1 : 0))
+  const recipient = run.chat ? tokens(run.chat) : run.editOf ? run.editOf.recipient
+    : address >= 0 ? clause.slice(start + (clause[start] === "to" || clause[start] === "from" ? 1 : 0))
     : COMPOSING.has(first) && [...heading].some((word) => CHANNEL.has(word)) ? [] : undefined;
-  return { run, heading, subject, recipient, words: new Set([...raw, ...words(run.label)].map(nameStem)) };
+  return { run, heading, subject: run.editOf?.subject ?? subject, recipient, words: new Set([...raw, ...words(run.label)].map(nameStem)) };
 }
 
 function correctedCommand(text: string) {
@@ -275,29 +278,24 @@ function correctedCommand(text: string) {
   return text;
 }
 
-function correction(run: Addressable) {
-  const request = correctedCommand(run.request);
-  if (request === run.request) return;
-  const [verb, ...object] = taskWords({ ...run, request }, true);
-  const subject = object.find((word) => !FILLER.has(word));
-  const edit = subject && (verb === "make" || verb === "fix" || verb === "update")
-    && (CHANNEL.has(subject) || COMPOSING.has(subject));
-  const independent = VERBS.has(verb) || object.some((word) => BREAK.has(word));
-  const retained = !independent || object[0] === "it" || THIS.test(object.join(" ")) || edit;
-  return { request, retained };
+export function editIdentity(run: Addressable, text: string): TaskIdentity | undefined {
+  const [verb, ...object] = taskWords({ ...run, request: correctedCommand(text) }, true);
+  if (verb !== "make" && verb !== "fix" && verb !== "update") return;
+  const { subject, recipient } = taskName(steeringTask(run));
+  const target = nameStem(object.find((word) => !FILLER.has(word)) ?? "");
+  if (object[0] !== "it" && !((CHANNEL.has(target) || COMPOSING.has(target)) && subject.includes(target))) return;
+  return { subject, recipient };
 }
 
 export function steeringTask(run: Addressable): Addressable {
-  const change = correction(run);
-  if (!change || change.retained) return run;
-  const request = change.request.replace(/\s+instead[.!?]*$/i, "");
+  if (run.editOf || !REDIRECT.test(run.request)) return run;
+  const request = correctedCommand(run.request).replace(/\s+instead[.!?]*$/i, "");
   return { ...run, request, label: runLabel(withoutDevice(request) || request, run.turn?.openApps) };
 }
 
 export function sendRoles(run: Addressable, classify?: (text: string) => string | undefined) {
-  if (run.sendHints && !classify) return run.sendHints;
-  const change = run.sendHints && correction(run);
-  if (change) run = { ...run, request: change.request, label: runLabel(change.request, run.turn?.openApps), sendHints: change.retained ? run.sendHints : undefined };
+  if (run.sendHints && (!classify || run.editOf)) return run.sendHints;
+  if (run.sendHints) run = steeringTask(run);
   const { heading, subject } = taskName(run);
   const roles = new Set(run.sendHints);
   const messaging = (word: string) => MESSAGING.has(word) && word !== "call" && word !== "ring";
@@ -425,7 +423,9 @@ export function control(text: string, running: Addressable[], answering = false,
     }
     const [all, exception] = rest.split(/\bbut\b/i, 2);
     if (exception !== undefined && EVERY_WORD.test(all) && EVERY.test(all)) return { kind: "clarify" };
-    return namedStop(rest, runs, answering);
+    const named = namedStop(rest, runs, answering);
+    if (!named && !answering && running.some((run) => words(run.label).join(" ") === words(rest).join(" "))) return { kind: "clarify" };
+    return named;
   }
   if (QUESTION.test(said) && PROGRESS.test(said)) {
     const named = addressed(said, runs);
