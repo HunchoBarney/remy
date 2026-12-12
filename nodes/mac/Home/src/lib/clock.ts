@@ -2,13 +2,13 @@ let offset = 0
 
 export const clock = () => Date.now() + offset
 
-export function setHour(hour: number | null) {
+export function setHour(hour: number | null, minute = 12) {
   if (hour === null) {
     offset = 0
     return
   }
   const d = new Date()
-  const target = new Date(d.getFullYear(), d.getMonth(), d.getDate(), hour, 12)
+  const target = new Date(d.getFullYear(), d.getMonth(), d.getDate(), hour, minute)
   offset = target.getTime() - Date.now()
 }
 
