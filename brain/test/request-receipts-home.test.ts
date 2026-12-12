@@ -524,6 +524,40 @@ test("a delayed voice decline cannot retire a different send than the one at ing
   assert.deepEqual(sent, ["Bea@example.test"]);
 });
 
+for (const bound of [false, true]) {
+  for (const [text, other] of [
+    ["No, cancel the email, not the search.", "reminder"],
+    ["Cancel that email, not the search", undefined],
+    ["No, cancel the email, not the search.", "draft"],
+  ] as const) test(`a pending email distinguishes ${other ?? "a search"} from the send (bound: ${bound})`, async (t) => {
+    const { ws, ask, access, frame, drain, sent } = await mailFixture(t, undefined, bound ? [VOICE_CONFIRMATION] : []);
+    const active = (id: string, request: string, label: string) => {
+      const abort = new AbortController();
+      access().runs.set(id, { id, request, label, from: ws.attachment.conn, started: Date.now(), turn: { abort }, status: { state: "thinking" }, on: new Set() });
+      return abort.signal;
+    };
+    const search = active("search", "Search my email for the tracking number", "Tracking number");
+    const second = other === "draft" ? active(other, "Draft an email to Dana", "Email Dana")
+      : other === "reminder" ? active(other, "Set a reminder to check my email at five", "Reminder") : undefined;
+    const id = await ask();
+    const answer = async (request: string, text: string) => {
+      await frame(ws, "request", { id: request, text, via: "voice", final: true, ...(bound ? { voice_confirmation: id } : {}) });
+      await drain();
+    };
+    await answer("cancel", text);
+    assert.equal(search.aborted, false);
+    if (second) assert.equal(second.aborted, other === "draft");
+    assert.deepEqual(ws.sent.filter((entry) => entry.type === "run.stopped").map((entry) => entry.id), other === "draft" ? ["draft"] : []);
+    if (other === "draft") {
+      assert.equal(access().pendingConfirm?.id, id);
+      return;
+    }
+    assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id, outcome: "no" });
+    await answer("late", "Yes");
+    assert.deepEqual(sent, []);
+  });
+}
+
 for (const change of ["decline", "expiry", "none"]) {
   test(`KAR-532: ${change} then a different question before ingress cannot redirect a spoken yes`, async (t) => {
     const { ask, ws, frame, sent, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);

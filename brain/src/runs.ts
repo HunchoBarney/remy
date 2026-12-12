@@ -142,6 +142,9 @@ function addressed(phrase: string, runs: Addressable[]): string[] {
   return runs.filter((run) => named.has(run.id)).map((run) => run.id);
 }
 
+const nameStem = (word: string) => CHANNEL.has(word) ? word.replace(/s$/, "") : stem(word.replace(/ies$/, "y"));
+const stopTerms = (part: string) => words(part).filter((word) => word !== "ones" && !ADDRESS_FILLER.has(word)).map(nameStem);
+
 function namedStop(phrase: string, runs: Addressable[], answering: boolean): Control | undefined {
   const [targets, ...exclusions] = phrase.split(STOP_EXCLUSION);
   const label = words(targets).join(" ");
@@ -150,12 +153,13 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean): Con
     const named = exact.length === 1 ? [exact[0].id] : addressed(phrase, runs);
     return named.length ? { kind: "stop", runs: named } : undefined;
   }
-  const nameStem = (word: string) => CHANNEL.has(word) ? word.replace(/s$/, "") : stem(word.replace(/ies$/, "y"));
-  const terms = (part: string) => words(part).filter((word) => word !== "ones" && !ADDRESS_FILLER.has(word)).map(nameStem);
   const names = runs.map((run) => ({ run, words: new Set(words(`${run.request} ${run.label}`).map(nameStem)) }));
   const matches = (name: string[], vocabulary: Set<string>) => name.every((word) => vocabulary.has(word));
-  const requested = targets.split(NAME_SEPARATOR).map(terms).filter((name) => name.length);
-  const candidates = names.filter(({ words }) => requested.some((name) => matches(name, words)));
+  const requested = targets.split(NAME_SEPARATOR).map(stopTerms).filter((name) => name.length);
+  const candidates = names.filter(({ run, words }) => requested.some((name) => {
+    if (name.length === 1 && CHANNEL.has(name[0])) return stopTerms(run.request).find((word) => !COMPOSING.has(word)) === name[0];
+    return matches(name, words);
+  }));
   if (!candidates.length) return answering ? undefined : { kind: "clarify" };
   const description = (text: string) => words(text.replace(/\b(?:don['’]?t|do\s+not)\b/gi, "not")).filter((word) => !FILLER.has(word));
   const descriptions = candidates.map(({ run }) => ({ id: run.id, words: description(run.request) }));
@@ -168,20 +172,21 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean): Con
     });
     return literal.length === 1 ? { kind: "stop", runs: [literal[0].id] } : { kind: "clarify" };
   }
-  const selected = exact.length === 1 ? candidates.filter(({ run }) => run === exact[0]) : candidates;
+  const specific = exact.length === 1 ? candidates.find(({ run }) => run === exact[0]) : undefined;
+  const selected = specific ? [specific] : candidates;
   const alternatives = exclusions.flatMap((phrase) => phrase.split(/,|&|\b(?:and|plus|or)\b/i))
     .map((part) => part.trim()).filter((part) => part && !/^please$/i.test(part));
   if (!alternatives.length) return { kind: "clarify" };
   const excluded = new Set<string>();
   for (const part of alternatives) {
-    const name = terms(part);
+    const name = stopTerms(part);
     if (!name.length) return { kind: "clarify" };
     const found = names.filter((run) => matches(name, run.words));
     if (found.length > 1) return { kind: "clarify" };
     if (!found.length) {
-      if (exact.length !== 1 || requested.length !== 1 || name.some((word) => NOT_WHO.has(word))) return { kind: "clarify" };
+      if (!specific || requested.length !== 1 || name.some((word) => NOT_WHO.has(word))) return { kind: "clarify" };
       const [target] = requested;
-      const shared = name.filter((word) => selected[0].words.has(word));
+      const shared = name.filter((word) => specific.words.has(word));
       if (!shared.length || shared.some((word) => !target.includes(word)) || target.every((word) => name.includes(word))) return { kind: "clarify" };
     } else excluded.add(found[0].run.id);
   }
@@ -195,7 +200,7 @@ export function declines(text: string, running: Addressable[], sending = false):
   const stop = STOP.exec(said);
   if (!stop) return false;
   const [target, exclusion] = (stop[1] ?? stop[2] ?? "").split(STOP_EXCLUSION, 2);
-  const subject = target.trim().replace(/^(?:the|my|your)\s+/i, "");
+  const subject = stopTerms(target).join(" ");
   const answer = THIS.test(target.trim()) || (sending && /^(?:send|message|text|e?mail)$/.test(subject))
     || (exclusion !== undefined && (CHANNEL.has(subject) || /^no\b/.test(said) || /\bnot (?:now|yet)$/.test(said)));
   return answer && control(text, running, true)?.kind !== "stop";

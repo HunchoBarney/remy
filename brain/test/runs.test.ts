@@ -183,6 +183,9 @@ test("a No with a cancellation steers a named task only when a target survives",
     assert.equal(declines(text, [search, message]), false);
     assert.deepEqual(control(text, [search, message], true), { kind: "stop", runs: ["draft"] });
   }
+  const both = [{ ...search, label: runLabel(search.request) }, message];
+  assert.deepEqual(control("Stop the messages, not the search", both, true), { kind: "stop", runs: ["draft"] });
+  assert.deepEqual(control("Stop messages, not my notes", both, true), { kind: "clarify" });
 });
 
 test("a correction replaces the newest run", () => {

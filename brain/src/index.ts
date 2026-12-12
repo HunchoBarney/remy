@@ -5287,7 +5287,10 @@ export class Home extends DurableObject<Env> {
         && declines(text, concurrent ? [...this.runs.values()] : [], this.pendingConfirm?.sent?.kind === "send")) {
       if (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester)) return;
       const card = this.pendingConfirm;
-      if (!card || card.id !== ingress.confirmation || card.busy || !waiting()) return void await confirmationChanged();
+      if (!card || card.id !== ingress.confirmation || !waiting()) return void await confirmationChanged();
+      if (card.busy && [...(card.answers ?? [])].some((answer) => this.runs.get(answer)?.dispatched !== undefined)) {
+        return void await this.say(ws, id, text, via, "That step has already started and may still finish.");
+      }
       this.clearConfirm();
       ws.send(JSON.stringify({ type: "confirm.cleared", id: card.id, outcome: "no" }));
       return void await this.say(ws, id, text, via, "Okay, I won't do that.");

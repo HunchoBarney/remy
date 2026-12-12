@@ -1796,6 +1796,12 @@ test("voice Stop does not assume a different description means the only draft is
   assert.equal(await checkVoiceStop(email, "Stop Dana’s drafts, except the most recent draft"), repeatStop);
 });
 
+const pendingMessage = () => ({
+  pending: "Send the message?", pendingNode: "n1", pendingToken: "fixture-token",
+  pendingAction: { tool: "REMY_MAC", arguments: { tool: "messages_send", args: messageArgs, step: "Messaging", final: true } },
+  pendingConfirm: { id: "card", at: Date.now(), busy: false, sent: { kind: "send" }, mac: { request: "Send the message", tier: "spoken", consentTiers: true } },
+});
+
 for (const voiceConfirmations of [false, true]) {
   for (const [title, task, decline, full] of [
     ["a non-task cancel", deskAndTable.desk, voiceConfirmations ? "No, cancel it, not now" : "Cancel, not now", false],
@@ -1817,11 +1823,7 @@ for (const voiceConfirmations of [false, true]) {
       await say("desk", task, "voice", { final: true });
       if (full) for (let i = 1; i < 7; i++) await say(`job-${i}`, `research topic ${i}`);
       const desk = runs().get("desk")!.turn.abort.signal;
-      Object.assign(home, {
-        pending: "Send the message?", pendingNode: "n1", pendingToken: "fixture-token",
-        pendingAction: { tool: "REMY_MAC", arguments: { tool: "messages_send", args: messageArgs, step: "Messaging", final: true } },
-        pendingConfirm: { id: "card", at: Date.now(), sent: { kind: "send" }, mac: { request: "Send the message", tier: "spoken", consentTiers: true } },
-      });
+      Object.assign(home, pendingMessage());
       const peer = { ...ws, deserializeAttachment: () => ({ ...ws.deserializeAttachment(), node: "n2", conn: "c2" }) };
       if (full) {
         ctx.getWebSockets = () => [ws, peer];
@@ -1849,6 +1851,52 @@ for (const voiceConfirmations of [false, true]) {
       if (runs().has("last")) await home.webSocketMessage(ws as never, JSON.stringify({ type: "stop", run: "last" }));
       await done();
     }
+  });
+}
+
+for (const [via, decline, dispatched] of [["voice", "No", false], ["voice", "Cancel", false], ["voice", "Stop", false], ["typed", "No", false], ["voice", "No", true]] as const) {
+  test(`a ${via} ${decline} during approval ${dispatched ? "does not undo a dispatched call" : "retires the card before dispatch"}`, async () => {
+    const pending = pendingMessage();
+    const checking = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const directory = {
+      plan: async () => {
+        if (pending.pendingConfirm.busy) {
+          checking.resolve();
+          await release.promise;
+        }
+        return "standard";
+      },
+      planFinished: async () => undefined,
+    };
+    const { ctx, ws, home, say, settle, sent, done } = setup({
+      home: "acct_0123456789abcdef0123", runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations: true,
+    }, { DIRECTORY: { idFromName: () => "directory", get: () => directory } });
+    ctx.getWebSockets = () => [ws];
+    Object.assign(home, pending);
+    const fields = { final: true, voice_confirmation: "card" };
+    const calls = () => sent.filter((frame) => frame.type === "call");
+    const cleared = () => sent.filter((frame) => frame.type === "confirm.cleared");
+    try {
+      await say("approve", "Yes", "voice", fields);
+      await checking.promise;
+      assert.equal(calls().length, 0);
+      if (dispatched) {
+        release.resolve();
+        await settle(() => calls().length === 1);
+        assert.equal(calls()[0].args.approval, "fixture-token");
+      }
+      await say("withdraw", decline, via, via === "voice" ? fields : {});
+      assert.deepEqual(cleared(), dispatched ? [] : [{ type: "confirm.cleared", id: "card", outcome: "no" }]);
+      if (dispatched) assert.match(replies(sent).find((reply) => reply.id === "withdraw")?.text, /may still finish/);
+    } finally {
+      release.resolve();
+      await settle(() => calls().length > 0 || replies(sent).some((reply) => reply.id === "approve"));
+      for (const call of calls()) await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: call.id, ok: true, text: "Sent." }));
+      if (calls().length) await settle(() => replies(sent).some((reply) => reply.id === "approve"));
+      await done();
+    }
+    assert.deepEqual(calls().map((call) => call.tool), dispatched ? ["messages_send"] : []);
+    assert.deepEqual(cleared(), [{ type: "confirm.cleared", id: "card", outcome: dispatched ? "yes" : "no" }]);
   });
 }
 
