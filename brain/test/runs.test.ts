@@ -167,6 +167,10 @@ test("an ordinary decline does not take a named Stop or a new request for an ans
   for (const answer of ["No", "Cancel", "Stop", "Cancel, not now", "No, cancel the message, not now", "No, don't send it"]) {
     assert.equal(declines(answer, runs, true), true, answer);
   }
+  for (const answer of ["Don't send it", "No, don't send it", "Do not send that"]) {
+    assert.equal(declines(answer, runs, true), true, answer);
+    assert.equal(declines(answer, runs, false), false, answer);
+  }
   for (const request of ["Stop the desk one", "Stop everything", "Stop the table, not the desk", "Stop the call", "Cancel my meetings", "No, cancel my meetings", "No, make it 9 instead", "Yes"]) {
     assert.equal(declines(request, runs, true), false, request);
   }

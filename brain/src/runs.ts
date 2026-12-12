@@ -152,10 +152,15 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean): Con
   }
   const nameStem = (word: string) => CHANNEL.has(word) ? word.replace(/s$/, "") : stem(word.replace(/ies$/, "y"));
   const terms = (part: string) => words(part).filter((word) => word !== "ones" && !ADDRESS_FILLER.has(word)).map(nameStem);
-  const names = runs.map((run) => ({ run, words: new Set(words(`${run.request} ${run.label}`).map(nameStem)) }));
-  const matches = (name: string[], vocabulary: Set<string>) => name.every((word) => vocabulary.has(word));
+  const names = runs.map((run) => {
+    const request = terms(run.request);
+    const channel = CHANNEL.has(request[0]) ? request[0] : COMPOSING.has(request[0]) || MESSAGING.has(request[0]) ? request[1] : undefined;
+    return { run, channel, words: new Set(words(`${run.request} ${run.label}`).map(nameStem)) };
+  });
+  const matches = (name: string[], task: typeof names[number]) => (!CHANNEL.has(name[0]) || task.channel === name[0])
+    && name.every((word) => task.words.has(word));
   const requested = targets.split(NAME_SEPARATOR).map(terms).filter((name) => name.length);
-  const candidates = names.filter(({ words }) => requested.some((name) => matches(name, words)));
+  const candidates = names.filter((task) => requested.some((name) => matches(name, task)));
   if (!candidates.length) return answering ? undefined : { kind: "clarify" };
   const description = (text: string) => words(text.replace(/\b(?:don['’]?t|do\s+not)\b/gi, "not")).filter((word) => !FILLER.has(word));
   const descriptions = candidates.map(({ run }) => ({ id: run.id, words: description(run.request) }));
@@ -176,7 +181,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean): Con
   for (const part of alternatives) {
     const name = terms(part);
     if (!name.length) return { kind: "clarify" };
-    const found = names.filter((run) => matches(name, run.words));
+    const found = names.filter((task) => matches(name, task));
     if (found.length > 1) return { kind: "clarify" };
     if (!found.length) {
       if (exact.length !== 1 || requested.length !== 1 || name.some((word) => NOT_WHO.has(word))) return { kind: "clarify" };
@@ -191,7 +196,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean): Con
 
 export function declines(text: string, running: Addressable[], sending: boolean): boolean {
   const said = words(text.trim().replace(REQUEST_PREFIX, "")).join(" ").replace(/ (?:please|thanks|thank you)$/, "");
-  if (/^(?:(?:no|nope) )?(?:no|nope|not (?:now|yet)|(?:don't|dont|do not)(?: (?:send|do) (?:it|that))?)$/.test(said)) return true;
+  if (/^(?:(?:no|nope) )?(?:no|nope|not (?:now|yet)|(?:don't|dont|do not)(?: (?:send|do) (?:it|that))?)$/.test(said)) return sending || !/\bsend\b/.test(said);
   const stop = STOP.exec(said);
   if (!stop) return false;
   const [target, ...exclusions] = (stop[1] ?? stop[2] ?? "").split(STOP_EXCLUSION);

@@ -596,6 +596,10 @@ test("an unresolved message Stop at capacity cannot decline the excluded email",
   assert.equal(access().pendingConfirm?.id, id);
   assert.equal(ws.last("confirm.cleared"), undefined);
   assert.doesNotMatch(ws.last("reply")?.text, /won't do that/);
+  await frame(ws, "request", spokenAnswer("short", id, "Cancel the message"));
+  await drain();
+  assert.equal(access().pendingConfirm?.id, id);
+  assert.equal(ws.last("confirm.cleared"), undefined);
   assert.deepEqual(sent, []);
   for (let i = 0; i < 8; i++) runs.delete(`job${i}`);
 });
