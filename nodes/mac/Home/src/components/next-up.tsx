@@ -5,7 +5,8 @@ import { Car, MapPin, Video } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import type { CalEvent, Travel } from "@/bridge/types"
+import type { CalEvent } from "@/bridge/types"
+import { drivable, leaveFor } from "@/lib/day-strip"
 import { ago, clock as timeOf } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { href } from "@/lib/calendar-adapt"
@@ -15,6 +16,8 @@ import { AppLogo } from "./app-logo"
 import { Attendees } from "./evidence"
 import { logoOf, People } from "./person"
 import { PressRow, RowActions } from "./press-row"
+
+export { drivable, leaveFor }
 
 /** The event that matters next: the one in progress, else the first one still to start today. */
 export function useNextEvent() {
@@ -29,7 +32,7 @@ export function useNextEvent() {
   const left = (calendar?.events ?? []).filter((e) => !e.all_day && shown.has(e.calendar) && e.end > now && e.start < midnight.getTime()).sort((a, b) => a.start - b.start)
   const event = left.find((e) => e.start >= now - 10 * 60_000) ?? left[0]
   const color = (calendar?.calendars ?? []).find((c) => c.id === event?.calendar)?.color ?? "#507EEC"
-  return { event, now, color }
+  return { event, now, color, left }
 }
 
 const MIN = 60_000
@@ -38,13 +41,6 @@ const SOON = 15 * MIN
 /** Travel is asked for an event starting within this long, then again every 5 minutes for traffic. */
 const TRAVEL_AHEAD = 3 * 60 * MIN
 const TRAVEL_EVERY = 5 * MIN
-const ONLINE = /^(zoom|google meet|meet|microsoft teams|teams|webex|facetime|skype|slack huddle|phone( call)?|call|online|virtual|remote|tbd|tba|n\/?a)\b/i
-
-/** A place someone drives to: not a link, a dial-in or a video call. */
-export const drivable = (place?: string) => {
-  const p = place?.trim() ?? ""
-  return p.length >= 3 && !p.includes("://") && !p.toLowerCase().startsWith("www.") && !ONLINE.test(p)
-}
 
 /** When to leave for the event, from the Mac's drive time; a calendar's own leave-by stands in until it answers. */
 export function useLeave(e: CalEvent | undefined, now: number) {
@@ -59,14 +55,6 @@ export function useLeave(e: CalEvent | undefined, now: number) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, ask?.id, ask?.place, ask?.start])
   return e ? leaveFor(e, travel[e.id], now) : undefined
-}
-
-/** The leave-by to show: the Mac's answer only while the event still has the place and start it was asked for. */
-export function leaveFor(e: CalEvent, asked: Travel | undefined, now: number) {
-  const t = asked && drivable(e.place) && asked.place === e.place && asked.start === e.start ? asked : undefined
-  const at = t?.leave_by ?? e.leave_by
-  if (!at || at >= e.start || e.start <= now) return undefined
-  return { at, minutes: t?.minutes, travel: t?.minutes ? `${t.minutes} min drive` : e.travel }
 }
 
 function Starts({ e, now, leave }: { e: CalEvent; now: number; leave?: number }) {
@@ -90,10 +78,10 @@ export function withWhom(people: { name: string }[]) {
 }
 
 /** Home's next event: when to leave or join, who's in it, the last thread with them, and the one action it needs. */
-export function NextUp() {
+export function NextUp({ next }: { next: ReturnType<typeof useNextEvent> }) {
   const client = useClient()
   const { features } = useRemyState()
-  const { event: e, now, color } = useNextEvent()
+  const { event: e, now, color } = next
   const leave = useLeave(e, now)
   const you = e?.attendees?.find((p) => p.you)
   const others = e?.attendees?.filter((p) => !p.you) ?? []

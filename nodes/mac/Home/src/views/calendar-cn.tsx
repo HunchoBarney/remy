@@ -119,7 +119,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         events={mapped}
         calendars={infos}
         eventColors={NO_EVENT_COLORS}
-        defaultView="week"
+        defaultView={window.matchMedia("(max-width: 740px)").matches ? "day" : "week"}
         onVisibleRangeChange={(r) => client.loadCalendar(r.start.getTime(), r.end.getTime())}
         onEventCreate={(e) => client.send({ type: "calendar.create", event: draftEvent(e, fallback) }, "calendar-edit")}
         onEventUpdate={(e) => { const was = byId.get(e.id); if (was) client.send({ type: "calendar.update", event: editEvent(e, was) }, "calendar-edit") }}
