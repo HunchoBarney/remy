@@ -1226,6 +1226,43 @@ for (const card of [false, true]) for (const request of ["In Slack, draft a mess
   });
 }
 
+for (const listed of [false, true]) for (const pause of [",", ""]) {
+  const request = `In Slack${pause} which message mentions lunch?`;
+  test(`a full-slot refusal ignores the subject of a question: ${request} (running: ${listed})`, async (t) => {
+    const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
+    const opening = Promise.withResolvers<void>(), send = ws.send.bind(ws);
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const event = JSON.parse(raw);
+      if (event.type === "call" && event.tool === "open_app") opening.resolve();
+    });
+    const model = hooks.model;
+    hooks.model = async (input) => models() === 1 ? modelReply([{
+      type: "function_call", id: "open", call_id: "open", name: "open", status: "completed",
+      arguments: JSON.stringify({ app: "Slack", background: true }),
+    }]) : model(input);
+    try {
+      await frame(ws, "request", { ...spokenAnswer("read", undefined, request), apps: listed ? ["Slack", "Messages"] : ["Messages"] });
+      await opening.promise;
+      await say("ask", "Email Ada");
+      const id = ws.last("confirm")!.id;
+      fill();
+      await say("decline", "Cancel the message", id);
+      assert.equal(access().pendingConfirm, undefined);
+      assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id, outcome: "no" });
+      assert.equal(jobs.get("read").turn.abort.signal.aborted, false);
+      assert.equal(ws.sent.some((event) => ["run.stopped", "cancel"].includes(event.type)), false);
+      jobs.delete("job-7");
+      await say("yes", "Yes", id);
+      assert.deepEqual(sent, []);
+    } finally {
+      clear();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
 for (const [request, final, drafting] of [
   ["What does the text Sam sent me mean?"], ["What does the text Sam sent me mean?", false],
   ["What does the text Sam sent me mean?", true], ["Read the message Sam sent me"],
@@ -1439,6 +1476,58 @@ for (const stop of ["by ID", "by voice", "still live"]) test(`a full-slot refusa
     await drain();
   }
 });
+
+for (const mail of [false, true]) for (const refusal of ["Cancel the message", "Cancel the send", undefined]) {
+  test(`a cached ${mail ? "Mail" : "Messages"} send cannot turn a calendar read into a competing send: ${refusal ?? "no card"}`, async (t) => {
+    const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
+    const reading = Promise.withResolvers<void>(), send = ws.send.bind(ws);
+    const tool = mail ? "mail_send" : "messages_send";
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      if (call.tool === "calendar_events") return reading.resolve();
+      const result = call.args.approval === "first-step" ? { ok: true, text: "Sent.", effect: "confirmed" }
+        : { ok: false, consent: mail ? "Send the email to Ada?" : "Send “Hello” to Ada, one-on-one, in Messages?", consent_tier: "spoken", consent_token: "first-step" };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    const model = hooks.model;
+    hooks.model = async (request) => {
+      const n = models();
+      if (n > 3) return model(request);
+      const args = n === 3 ? { action: "events" } : mail ? { action: "send", draft_id: 1 } : { action: "send", chat: "Ada", text: "Hello" };
+      return modelReply([{ type: "function_call", id: `tool-${n}`, call_id: `tool-${n}`, name: n === 3 ? "calendar" : mail ? "mail" : "messages",
+        status: "completed", arguments: JSON.stringify(args) }], n);
+    };
+    try {
+      await say("ask", `${mail ? "Send the draft to Ada" : "Message Ada Hello"} and then read my calendar`);
+      const original = ws.last("confirm")!.id;
+      await frame(ws, "request", spokenAnswer("continue", original));
+      await reading.promise;
+      const read = jobs.get("continue");
+      assert.deepEqual(ws.sent.filter((event) => event.type === "call").map((event) => [event.tool, event.args.approval]),
+        [[tool, undefined], [tool, "first-step"], ["calendar_events", undefined]]);
+      if (refusal) await say("next", "Email Bea");
+      const id = access().pendingConfirm?.id;
+      assert.equal(!!id, !!refusal);
+      fill();
+      await say("stop", refusal ?? "Cancel the message", id);
+      assert.equal(read.turn.abort.signal.aborted, false);
+      assert.equal(ws.sent.some((event) => event.type === "run.stopped" || event.type === "cancel"), false);
+      if (refusal) {
+        assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id, outcome: "no" });
+        jobs.delete("job-7");
+        await say("late", "Yes", id);
+        assert.match(ws.last("reply")?.text, /confirmation changed/i);
+      }
+      assert.deepEqual(sent, []);
+    } finally {
+      clear();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
 
 for (const [previous, control] of [
   ["declined email", "Cancel the message"],

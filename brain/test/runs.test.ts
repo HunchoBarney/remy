@@ -399,6 +399,18 @@ test("a leading app is a location even when it is not running yet", () => {
   }
 });
 
+test("a noun after a leading location and a question cannot hide the sole active message", () => {
+  const sam = { id: "sam", request: "Message Sam that I'm running late", label: "Message Sam", started: 2 };
+  for (const app of ["Slack", "Team Chat"]) for (const openApps of [[], [app]]) for (const pause of [",", ""]) {
+    for (const question of ["which message mentions lunch?", "what text mentions lunch?"]) {
+      const request = `In ${app}${pause} ${question}`;
+      const read = { id: "read", request, label: runLabel(request, openApps), started: 1, turn: { openApps } };
+      assert.equal(declines("Cancel the message", [read], true), true, request);
+      assert.deepEqual(control("Cancel the message", [read, sam]), { kind: "stop", runs: ["sam"] }, request);
+    }
+  }
+});
+
 test("a correction replaces the newest run", () => {
   assert.deepEqual(control("no, not that one, the walnut one", runs), { kind: "redirect", run: "inbox" });
   assert.deepEqual(control("actually make it 9 instead", runs), { kind: "redirect", run: "inbox" });

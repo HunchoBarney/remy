@@ -34,6 +34,7 @@ export function freeSlot(taken: Iterable<number>, limit: number): number | undef
 }
 
 const REQUEST_PREFIX = /^(?:(?:hey remy|remy|please|(?:can|could|would|will) you|i (?:want|need) you to)[,\s]+)+/i;
+const CLAUSE_END = /[,;:!?“"—–]|\.(?=\s)|\s-\s/;
 const DELEGATE = /^(?:(?:ask|have|get|let|use|run)\s+(?:(?:an?|the|another|new|one|two|\d+)\s+)*(?:(?:ai|background)\s+)?agents?\s+[^.?!\s]|(?:start|launch|spin up)\s+(?:(?:an?|the|another|new)\s+)*(?:(?:ai|background)\s+)?agents?\b|(?:delegate|hand off)\b[^.?!]*\bto\s+(?:(?:an?|the|another)\s+)?agents?\b)/i;
 const BACKGROUND = /^(?:in the background[,:]\s+|(?:do|run|handle|work on|find|look up|research|compare|search|book|draft|check)\b[^.?!]*\bin the background[.?!\s]*$)/i;
 const BACKGROUND_QUESTION = /^(?:check|find out|look up|research)\s+(?:how|what|which|whether|if|why)\b[^,.;?!]*\b(?:runs?|running|works?|working)\s+in the background[.?!\s]*$/i;
@@ -179,14 +180,17 @@ function taskWords(run: Pick<Addressable, "request" | "turn">, bounded = false) 
     if (end > start && (placed || VERBS.has(raw[end])) && name.every((word, i) => raw[first + i] === word)) start = end;
   }
   if (placed && start === first && !VERBS.has(raw[first])) {
-    for (let i = first + 1; i < raw.length && !BREAK.has(raw[i]) && !FILLER.has(raw[i]); i++) {
-      if (VERBS.has(raw[i])) { start = i; break; }
+    const boundary = words(source.split(CLAUSE_END, 1)[0]).length;
+    for (let i = first + 1; i < raw.length && i <= boundary && !BREAK.has(raw[i]) && !FILLER.has(raw[i]); i++) {
+      if (!VERBS.has(raw[i])) continue;
+      if (i === first + 1 || i === boundary || COMPOSING.has(raw[i])) start = i;
+      break;
     }
   }
   if (placed && start === first && CHANNEL.has(raw[first])) start++;
   if (!bounded) return raw.slice(start);
   const at = [...source.matchAll(/[\p{L}\p{N}'’]+/gu)][start]?.index;
-  return at === undefined ? [] : tokens(source.slice(at).split(/[,;:!?“"—–]|\.(?=\s)|\s-\s/, 1)[0]);
+  return at === undefined ? [] : tokens(source.slice(at).split(CLAUSE_END, 1)[0]);
 }
 
 function taskSubject(clause: string[]) {
