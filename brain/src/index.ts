@@ -3965,8 +3965,9 @@ export class Home extends DurableObject<Env> {
     const options: StopAction[] = [...actions];
     if (other) options.push(other);
     options.push(...choices.map(({ action }) => action));
+    const continuations = running.filter((run) => run.approval?.completed && active.includes(run.approval));
     const selected = send || choices.some(({ action }) => action.sending)
-      ? stopTargets(text, others, options, focus, { bound: pinned, choosing, waiting: !!waiting && !active.includes(waiting) }) : undefined;
+      ? stopTargets(text, others, options, focus, { bound: pinned, choosing, waiting: !!waiting && !active.includes(waiting), continuations }) : undefined;
     if (!selected) {
       if (pinned || ingress.confirmation || !others.length) return;
       const ordinary = control(text, others);

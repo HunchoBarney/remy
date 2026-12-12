@@ -2,6 +2,22 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { control, declines, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, SLOTS, stopAction, stopRecipient, stopTargets } from "../src/runs.ts";
 
+test("KAR-537: generic targeting follows live work after an approval, not the completed send", () => {
+  const prior = { ...stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true, mailbox: "Ada@example.test" }), completed: true };
+  const read = { id: "read", request: "Yes", label: "Email Ada", approval: prior, started: 1, sendHints: [] };
+  const sam = { id: "sam", request: "Message Sam hello", label: "Message Sam", started: 2 };
+  for (const role of ["send", "message"]) {
+    const text = `Cancel the ${role}`;
+    const options = { bound: false, continuations: [read] };
+    const none = stopTargets(text, [], [prior], prior, options)!;
+    assert.deepEqual([...none.declines], []);
+    assert.deepEqual([...none.stopped], []);
+    assert.deepEqual([...stopTargets(text, [sam], [prior], prior, options)!.stopped], ["sam"]);
+    assert.deepEqual([...stopTargets(text, [], [prior], prior, { bound: false, continuations: [{ ...read, sendHints: [role] }] })!.declines], [prior]);
+    assert.deepEqual([...stopTargets(text, [], [prior], prior, { bound: true })!.declines], [prior]);
+  }
+});
+
 test("KAR-537: a subsequent unnamed Send cannot borrow the previous recipient as an exclusion", () => {
   const request = "On my PC send the email to Ada";
   const first = stopAction({ request, tool: "computer", sending: true });

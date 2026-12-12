@@ -531,7 +531,7 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
 }
 
 export function stopTargets(text: string, running: Addressable[], actions: StopAction[], focus?: StopAction,
-  { bound = true, choosing = false, waiting = false }: { bound?: boolean; choosing?: boolean; waiting?: boolean } = {}) {
+  { bound = true, choosing = false, waiting = false, continuations = [] }: { bound?: boolean; choosing?: boolean; waiting?: boolean; continuations?: Addressable[] } = {}) {
   const command = text.trim().replace(REQUEST_PREFIX, "").replace(/[.!?]+$/, "");
   const stop = STOP.exec(command);
   const competing = running.some((run) => !run.nonSendApproval && (run.approvalFor !== undefined || run.turn?.pendingAction !== undefined));
@@ -553,6 +553,11 @@ export function stopTargets(text: string, running: Addressable[], actions: StopA
     return { stopped: new Set(running.map((run) => run.id)), declines: new Set(actions), all: true };
   }
   const role = phrase.toLowerCase();
+  if (!bound && (role === "message" || role === "send") && actions.length && actions.every((action) => action.completed)) {
+    const live = [...running, ...continuations].filter((run) => sendRoles(run).includes(role));
+    const only = live.length === 1 ? live[0] : undefined;
+    return { stopped: new Set(only && !only.approval ? [only.id] : []), declines: new Set(only?.approval ? [only.approval] : []) };
+  }
   if (waiting && actions.length === 1 && focus?.sending && (role === "message" || role === "send")
       && running.some((run) => sendRoles(run).includes(role))) return;
   const generic = actions.length === 1 && focus?.sending && !answering && declines(text, running, true);
