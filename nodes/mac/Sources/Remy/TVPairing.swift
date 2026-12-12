@@ -149,7 +149,6 @@ final class TVPairing {
     }
 
     func pick(_ tv: TVFound) {
-        if scanDeadline != nil, !acceptsScan(attempt) { return }
         run(tv)
     }
 

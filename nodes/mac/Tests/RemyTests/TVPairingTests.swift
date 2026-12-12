@@ -173,6 +173,17 @@ struct TVPairingTests {
 
     @Test(arguments: [false, true])
     func homePairsOnceAutomaticallyOnlyBeforeTheDeadline(timely: Bool) async {
+        await checkHomeDeadline(timely ? .timely : .expired)
+    }
+
+    @Test func explicitHomeChoiceAtTheDeadlineStartsOnceBeforeTheTimerRuns() async {
+        await checkHomeDeadline(.explicitChoice)
+    }
+
+    private enum DeadlineOrder { case timely, expired, explicitChoice }
+
+    private func checkHomeDeadline(_ order: DeadlineOrder) async {
+        let timely = order == .timely
         let defaults = UserDefaults(suiteName: "tv-deadline-\(UUID().uuidString)")!
         defaults.set(true, forKey: "tv.enabled")
         let tv = living
@@ -197,10 +208,14 @@ struct TVPairingTests {
         let listed = await until(pairing) { $0 == .searching([tv]) && finder.withLock { $0 != nil } }
         let deadline = origin.advanced(by: .seconds(12))
         now.withLock { $0 = timely ? deadline - .nanoseconds(1) : deadline }
+        if listed && order == .explicitChoice {
+            #expect(calls.withLock { $0 }.isEmpty)
+            _ = await pairing.handle("tv.pair", ["id": "pick", "host": tv.host], defaults: defaults)
+        }
         finder.withLock { $0 }?.resume(returning: [tv])
         guard listed else { Issue.record("the TV was not listed while scanning"); return }
 
-        if !timely {
+        if order == .expired {
             #expect(await until(pairing) { $0 == .found([tv]) })
             #expect(messages.last?["done"] as? Bool == true)
             #expect(!messages.contains { $0["type"] as? String == "tv.pairing" })
@@ -211,7 +226,7 @@ struct TVPairingTests {
         #expect(calls.withLock { $0 } == ["probe \(tv.host)", "pair \(tv.host)"])
         let lists = messages.filter { $0["type"] as? String == "tv.found" }
         #expect(lists.first?["done"] as? Bool == false)
-        #expect(lists.last?["done"] as? Bool == true)
+        #expect(lists.last?["done"] as? Bool == (order != .explicitChoice))
         #expect(lists.allSatisfy { $0["id"] as? String == "search" })
         let pairingIDs = messages.filter { $0["type"] as? String == "tv.pairing" }.compactMap { $0["id"] as? String }
         #expect(pairingIDs == (timely ? ["search", "search"] : ["pick"]))
