@@ -7,15 +7,17 @@ export function mailTool(direct: Direct, turn: Turn): Tool {
   const offer = async (report: string, draft: string | undefined, to?: unknown): Promise<string> => {
     if (!draft || report.startsWith("Failed: ")) return report;
     const send = { draft_id: Number(draft) };
+    turn.consentRecipient = typeof to === "string" && to.trim() ? to : undefined;
     try {
       return await direct("mail_send", send, "Sending the email");
     } catch (error) {
       if (turn.consent) {
         turn.consentAction = macAction("mail_send", send, "Sending the email");
         turn.consentApp = "Mail";
-        if (typeof to === "string" && to.trim()) turn.consentRecipient = to;
       }
       throw error;
+    } finally {
+      if (!turn.consent) turn.consentRecipient = undefined;
     }
   };
   return tool({

@@ -385,6 +385,11 @@ export function intendedGroup(run: Pick<Addressable, "request" | "turn" | "editO
 }
 
 function addressedGroup(role: string, recipient: string[]) {
+  const names = addressedNames(recipient);
+  if (names.length > 1) return { role, names };
+}
+
+function addressedNames(recipient: string[]) {
   const names: string[][] = [];
   for (const part of recipientWords(recipient).join(" ").split(NAME_SEPARATOR)) {
     const name = words(part);
@@ -394,7 +399,20 @@ function addressedGroup(role: string, recipient: string[]) {
     names.push(end < 0 ? name : name.slice(0, end));
     if (end >= 0) break;
   }
-  if (names.length > 1) return { role, names };
+  return names;
+}
+
+export function retainRequestedContact(action: StopAction, run: Pick<Addressable, "request" | "turn"> | string[], body: unknown) {
+  const request = Array.isArray(run) ? run : taskWords(run, true, true);
+  const address = messageAddress(request);
+  if (!address || !action.subjects.has(address.role)) return;
+  const spoken = request.slice(address.start, address.end);
+  const names = addressedNames(beforeBody(spoken, body));
+  if (names.length !== 1) return;
+  const [full] = names;
+  if (action.recipients.some((name) => name.length && name.length < full.length && name.every((part, i) => part === full[i]))) {
+    action.recipients.push(full);
+  }
 }
 
 export function sendMailboxes(args: Record<string, unknown>): (string | undefined)[] {
@@ -427,7 +445,10 @@ export function stopRecipient(request: string, args?: Record<string, unknown>, o
   const raw = taskWords({ request, turn: { openApps } }, true);
   const address = messageAddress(raw);
   const spoken = address ? raw.slice(address.start, address.end) : [];
-  const content = args?.body ?? args?.message_body ?? args?.text;
+  return beforeBody(spoken, args?.body ?? args?.message_body ?? args?.text);
+}
+
+function beforeBody(spoken: string[], content: unknown) {
   if (typeof content !== "string") return spoken;
   const body = words(content);
   const end = spoken.findIndex((word, i) => i > 0 && body[0] === word && body.every((part, j) => spoken[i + j] === part));
@@ -523,8 +544,9 @@ export function namesCurrentChat(text: string, action: StopAction) {
   const stop = STOP.exec(text.trim().replace(REQUEST_PREFIX, ""));
   if (!stop) return false;
   const [target] = (stop[1] ?? stop[2] ?? "").split(STOP_EXCLUSION);
-  const chat = { ...action, addressed: action.recipients[0] };
-  return references(target, [], [chat], true).requested.some((name) => name.recipient.length && matches(name, chat));
+  const { requested } = references(target, [], [action], true);
+  return requested.some((name) => name.recipient.length && action.recipients.some((addressed) =>
+    matches(name, { ...action, recipients: [addressed], addressed })));
 }
 
 function moreSpecific(target: Reference, exclusion: Reference): boolean {

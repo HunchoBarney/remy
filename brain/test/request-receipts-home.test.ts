@@ -7252,18 +7252,23 @@ for (const continued of [false, true]) for (const [route, target, withdrawn] of 
   ["group", "Bea", true], ["direct", "Bea", true], ["direct", "Ada", false],
   ["click", "Bea", true], ["press_key", "Bea", true], ["delete", "Bea", false],
   ["copies", "Bea", true], ["mail", "Ada", false], ["mail", "Bea", true],
+  ["resolved", "Bea Smith", true], ["resolved", "Ada Jones", false], ["draft", "Bea Smith", true], ["draft", "Ada Jones", false],
 ] as const) {
   test(`KAR-537: Stop for ${target} crosses the ${continued ? "next" : "first"} Mac proposal (${route})`, async (t) => {
     const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
     const { ws, frame, say, access, hooks, models, untilReply, holdAdmission, drain, sent } = await mailFixture(t, undefined, capabilities);
-    const group = route === "group", messages = group || route === "direct", mail = route === "copies" || route === "mail";
+    const group = route === "group", messages = group || route === "direct" || route === "resolved";
+    const mail = route === "copies" || route === "mail" || route === "draft";
     const tool = messages ? "messages" : mail ? "mail" : route === "delete" ? "click" : route;
     if (!messages && !mail) await frame(ws, "hello", { device: "mac", runs: true, capabilities,
       tools: [{ name: tool, input_schema: { type: "object" }, description: tool }] });
     const args = messages ? { action: "send", group, chat: group ? "Team" : "Bea", text: "Hi", final: false }
+      : route === "draft" ? { action: "draft", to: "Bea Smith", subject: "Lunch", body: "Hi", send: true }
       : mail ? { action: "send", draft_id: 42, final: false }
       : tool === "click" ? { pid: 1, window_id: 9, element_token: "s00000001:1" } : { key: "Return", pid: 1, window_id: 9 };
-    const consent = group ? "Send “Hi” to the group Team in Messages?" : messages ? "Send “Hi” to Bea, one-on-one, in Messages?"
+    const consent = route === "resolved" ? "Send “Hi” to Bea Smith, one-on-one, in Messages?"
+      : route === "draft" ? "Send the email to Bea <b42@example.test>, saying “Hi”?"
+      : group ? "Send “Hi” to the group Team in Messages?" : messages ? "Send “Hi” to Bea, one-on-one, in Messages?"
       : route === "delete" ? "“Delete” would delete “Lunch”. Do you want me to delete it? Say “yes”, or “not yet”."
       : route === "copies" ? "Send the email to Ada <ada@example.test>, copying bea@example.test, saying “Hi”?"
       : mail ? "Send the email to Bea <bea@example.test>, saying “Hi”?" : "Pressing “Send” sends this to other people. Send it?";
@@ -7280,11 +7285,15 @@ for (const continued of [false, true]) for (const [route, target, withdrawn] of 
       send(raw);
       const call = JSON.parse(raw);
       if (call.type !== "call") return;
+      if (call.tool === "mail_draft") return queueMicrotask(() => void frame(ws, "result", {
+        id: call.id, ok: true, text: "Saved as draft 42; it's open in Mail.",
+      }));
       if (!call.args.approval && call.tool !== "add_reminder") return asked.resolve(call.id);
       calls.push(call.tool);
       queueMicrotask(() => void frame(ws, "result", { id: call.id, ok: true, text: "Done.", effect: "confirmed" }));
     });
-    const names = route === "direct" || route === "mail" ? "Bea" : "Ada and Bea";
+    const full = route === "draft" || route === "resolved";
+    const names = full ? "Bea Smith" : route === "direct" || route === "mail" ? "Bea" : "Ada and Bea";
     const noun = messages ? "text" : "email";
     const next = route === "delete" ? "click Delete on Lunch" : `${noun} ${names} saying Hi`;
     const request = `${continued ? "Email Ada and then " : ""}${next} and then remind me to get milk`;
@@ -7295,7 +7304,8 @@ for (const continued of [false, true]) for (const [route, target, withdrawn] of 
     const admission = holdAdmission();
     try {
       const reply = untilReply("stop");
-      const text = route === "delete" ? "Don't send it" : `Stop the ${noun} to ${target}, not the ${noun} to ${target === "Bea" ? "Ada" : "Bea"}`;
+      const keep = full ? target === "Bea Smith" ? "Ada Jones" : "Bea Smith" : target === "Bea" ? "Ada" : "Bea";
+      const text = route === "delete" ? "Don't send it" : `Stop the ${noun} to ${target}, not the ${noun} to ${keep}`;
       const stop = frame(ws, "request", spokenAnswer("stop", undefined, text));
       await admission.checking;
       await frame(ws, "result", { id: call, ok: false, consent, consent_token: "next", consent_tier: route === "delete" ? "tap" : "spoken" });

@@ -61,7 +61,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Addressable, type Control, control, declines, editIdentity, followingSend, freeSlot, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, runLabel, runLimit, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
+import { type Addressable, type Control, control, declines, editIdentity, followingSend, freeSlot, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, bulkCalls, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -351,10 +351,14 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
     if (tool !== "messages_send" || next.opaqueGroup) return next;
   }
   const recipient = tool === "messages_send" ? messageAddress(prompt, args) : envelope ? { recipient_email: envelope.mailbox } : args;
-  return stopAction({ tool, sending: true, request, group: !previous ? intendedGroup(task) : undefined,
+  const action = stopAction({ tool, sending: true, request, group: !previous ? intendedGroup(task) : undefined,
     contact: tool === "messages_send" && args.group !== true ? args.chat : job.turn.consentRecipient,
     recipient: stopRecipient(request ?? "", recipient, job.turn.openApps, previous ? undefined : job.editOf),
     ...(tool === "mail_send" ? envelope ?? mailAddress(prompt) : {}) });
+  if (!envelope && args.group !== true && (previous?.following || tool === "messages_send")) {
+    retainRequestedContact(action, previous?.following ?? task, args.text ?? /, saying “([\s\S]*?)…?”\?$/.exec(prompt)?.[1]);
+  }
+  return action;
 }
 
 async function finishApproval(approval: SendApproval, turn: Turn) {
@@ -4081,7 +4085,9 @@ export class Home extends DurableObject<Env> {
     const wholeSend = !selected.stopped.size && selected.declines.size === 1 && [...selected.declines].some((step) => step.opaqueGroup && recipients?.has(step));
     if (!all && !pinned) for (const job of running) {
       const proposal = job.proposing;
-      if (proposal?.resolved && selected.declines.has(proposal.identity)) proposals.set(job.approval ?? job, proposal.resolved);
+      if (!proposal?.resolved || !selected.declines.has(proposal.identity)) continue;
+      if (job.chat && (declines(text, [], true) || namesCurrentChat(text, proposal.identity))) continue;
+      proposals.set(job.approval ?? job, proposal.resolved);
     }
     return { send, remotes, jobs, targets, recipients, wholeSend, proposals,
       release: targets.length || jobs.length ? pauseDispatch([...remotes, ...targets, ...jobs]) : undefined };
@@ -5215,9 +5221,9 @@ export class Home extends DurableObject<Env> {
       if (going?.request && !requester && (attachment.kind ?? "mac") === "mac" && !args.approved && !args.approval
           && (!going.approval || going.approval.completed) && (tool === "messages_send" || tool === "mail_send" || sendPress(tool, args))) {
         const identity = macSendIdentity(going, tool, args);
-        const known = tool === "messages_send" && (identity.opaqueGroup || (args.group !== true && args.chat));
+        const known = tool === "messages_send" && identity.opaqueGroup;
         proposal = going.proposing = known ? { identity } : {
-          identity: { ...identity, recipients: [[]], unknownRecipient: true, opaqueGroup: false, nextRecipient: undefined },
+          identity: { ...identity, recipients: tool === "messages_send" && args.group !== true ? identity.recipients : [[]], unknownRecipient: true, opaqueGroup: false, nextRecipient: undefined },
           resolved: new Promise<StopAction | undefined>((resolve) => { resolveProposal = resolve; }),
         };
         if (going.approval) going.approval.preparing = proposal.identity;
@@ -6450,7 +6456,9 @@ export class Home extends DurableObject<Env> {
       const envelope = action?.tool === REMY_MAC && action.arguments.tool === "mail_send" ? mailEnvelope(turn.consent) : undefined;
       if (envelope) confirm.stopAction = stopAction({ tool: "mail_send", sending: true, ...envelope,
         recipient: confirm.continued ? undefined : requestedRecipient({ recipient_email: envelope.mailbox }) });
-      else if (confirm.continued && action) confirm.stopAction = continuation(action, turn.consent, turn.consentTier);
+      else if (action?.tool === REMY_MAC && run.proposing && (confirm.continued || action.arguments.tool === "messages_send")) {
+        confirm.stopAction = run.proposing.identity;
+      } else if (confirm.continued && action) confirm.stopAction = continuation(action, turn.consent, turn.consentTier);
       if (approval?.completed && action && this.messageSend(action, turn.consentTier, turn.consent)) approval.preparing = this.stopIdentity({ ...confirm }, action);
     }
     if (!run.replaced && !unconfirmed && state === "confirm" && this.receiptOpen(id) && remoteCloud && turn.consentAction && turn.consentAction.tool !== REMY_MAC) {
