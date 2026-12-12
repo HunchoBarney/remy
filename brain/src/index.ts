@@ -61,7 +61,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Addressable, type Control, control, declines, editIdentity, freeSlot, type InterruptedDraft, isHandoff, listed, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
+import { type Addressable, type Control, control, declines, editIdentity, freeSlot, type InterruptedDraft, isHandoff, listed, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, bulkCalls, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -3901,10 +3901,11 @@ export class Home extends DurableObject<Env> {
   private sendDestinations(action?: AppAction) {
     if (action?.tool === REMY_BULK && this.messageSend(action)) {
       const destinations = [...bulkCalls(action.arguments as unknown as Bulk)].flatMap(({ args, label }) =>
-        (Array.isArray(args.recipient_email) ? args.recipient_email : [args.recipient_email]).map((mailbox) => ({ mailbox, label })));
+        sendMailboxes(args).map((mailbox) => ({ mailbox, label })));
       return { labels: destinations.map(({ label }) => label), mailbox: destinations.map(({ mailbox }) => mailbox) };
     }
-    return { mailbox: action?.arguments.recipient_email };
+    const mailboxes = action && this.messageSend(action) ? sendMailboxes(action.arguments) : [];
+    return { mailbox: mailboxes.length > 1 ? mailboxes : mailboxes[0] ?? action?.arguments.recipient_email };
   }
 
   private stopIdentity(card: NonNullable<Home["pendingConfirm"]>, action = this.pendingAction): StopAction {
@@ -4199,7 +4200,7 @@ export class Home extends DurableObject<Env> {
       const batch = send.batches.next();
       const body = JSON.stringify(args);
       if (batch.done || JSON.stringify(batch.value) !== body) throw new Refusal("That batch is no longer approved.");
-      const count = Array.isArray(args.recipient_email) ? args.recipient_email.length : 1;
+      const count = sendMailboxes(args).length;
       send.batch = { args: body, count, used: false };
       try {
         if (send.withdrawn) throw new Refusal("That approval is no longer available.");
@@ -6311,12 +6312,12 @@ export class Home extends DurableObject<Env> {
       const action = turn.consentAction;
       if (confirm.continued && createdDraft && approval && action?.tool === "GMAIL_SEND_DRAFT" && !action.arguments.recipient_email
           && action.arguments.draft_id === createdDraft && action.account?.id === approval.action.account?.id) {
-        confirm.stopAction = stopAction({ tool: action.tool, sending: true, recipient: admittedCard?.continuation, mailbox: approval.action.arguments.recipient_email });
+        confirm.stopAction = stopAction({ tool: action.tool, sending: true, recipient: admittedCard?.continuation, ...this.sendDestinations(approval.action) });
       } else if (confirm.continued && approval?.sending && action) {
         const mac = action.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
         if (mac ? sendPress(mac.tool, mac.args, turn.consentTier, turn.consent) : action.tool !== REMY_BULK && this.messageSend(action)) {
           confirm.stopAction = nextSendAction(approval, undefined, mac?.tool ?? action.tool, turn.consent ?? "",
-            admittedCard?.continuation ?? admittedCard?.recipient, action.arguments.recipient_email);
+            admittedCard?.continuation ?? admittedCard?.recipient, this.sendDestinations(action).mailbox);
         }
       }
       if (approval?.completed && action && this.messageSend(action, turn.consentTier, turn.consent)) approval.preparing = this.stopIdentity({ ...confirm }, action);

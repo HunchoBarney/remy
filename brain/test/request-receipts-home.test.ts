@@ -6743,3 +6743,66 @@ for (const route of ["draft", "Slack", "labeled draft", "shared caption", "repea
     });
   }
 }
+
+for (const route of ["cc", "bcc", "extra_recipients", "comma", "opaque cc", "Outlook", "first copy", "last copy"]) {
+  for (const phase of ["waiting", "crossing Yes", "approved", "positive"]) {
+    test(`KAR-537: an indivisible ${route} call respects Stop (${phase})`, async (t) => {
+      const reply = route.endsWith("copy");
+      const tool = reply ? "GMAIL_REPLY_TO_THREAD" : route === "Outlook" ? "OUTLOOK_SEND_EMAIL" : "GMAIL_SEND_EMAIL";
+      const { ws, frame, say, hooks, models, holdDispatch, holdAdmission, untilReply, drain, access } = await mailFixture(t, undefined, [VOICE_CONFIRMATION], tool);
+      const ada = "ada@example.test", bea = route === "opaque cc" ? "b42@example.test" : "bea@example.test";
+      const to = { recipient_email: ada };
+      const address = route === "comma" ? { recipient_email: `${ada}, ${bea}` }
+        : route === "Outlook" ? { message: { toRecipients: [{ emailAddress: { address: ada } }], ccRecipients: [{ emailAddress: { address: bea } }] } }
+        : { ...to, [route === "opaque cc" ? "cc" : route]: [bea] };
+      const single = { ...address, subject: "Lunch", body: "Hi" };
+      const calls = [
+        { thread_id: "with-copy", ...to, bcc: [bea], message_body: "Hi" },
+        { thread_id: "only-ada", ...to, message_body: "Hi" },
+      ];
+      if (route === "last copy") calls.reverse();
+      const model = hooks.model, fetch = globalThis.fetch;
+      const sent: Record<string, unknown>[] = [];
+      t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+        if (route === "Outlook" && input.endsWith(`/tools/${tool}`)) return Response.json({ toolkit: { name: "Outlook", slug: "outlook" } });
+        if (input.endsWith("/execute")) sent.push(JSON.parse(String(init.body)).arguments);
+        return fetch(input, init);
+      });
+      hooks.model = async (input) => models() === 1 ? appsCall(reply ? {
+        action: "bulk", tool, id_arg: "thread_id", arguments: { message_body: "Hi" }, noun: "emails", verb: "sent", plan: "Reply to both emails?",
+        groups: calls.map(({ thread_id, ...args }) => ({ ids: [thread_id], arguments: args })),
+      } : { action: "run", tool, arguments: single }) : model(input);
+      await say("ask", reply ? "Reply to the emails from Ada and Bea" : route === "bcc" ? "Email Ada and bcc Bea" : "Email Ada and cc Bea");
+      const card = ws.last("confirm")!;
+      assert.equal(card.id, access().pendingConfirm.id);
+      if (!reply) assert.ok(card.prompt.includes(bea));
+      const dispatch = phase !== "waiting" ? holdDispatch() : undefined;
+      const admission = phase === "crossing Yes" ? holdAdmission() : undefined;
+      const stop = () => frame(ws, "request", spokenAnswer("stop", undefined, "Stop the email to Bea, not the email to Ada"));
+      try {
+        const replied = phase === "positive" ? undefined : untilReply("stop");
+        const early = admission && stop();
+        await admission?.checking;
+        const yes = dispatch && frame(ws, "request", spokenAnswer("yes", card.id));
+        await dispatch?.preparing;
+        if (dispatch) assert.equal(ws.last("confirm.cleared")?.outcome, "yes");
+        admission?.release();
+        if (replied) await Promise.all([early ?? stop(), replied]);
+        assert.deepEqual(sent, []);
+        dispatch?.release();
+        await yes;
+        await drain();
+        assert.equal(access().pendingConfirm, undefined);
+        await frame(ws, "confirm.answer", { id: card.id, yes: true, source: "tap" });
+        await drain();
+        const kept = reply && dispatch ? calls.filter((call) => !call.bcc) : [];
+        assert.deepEqual(sent, phase === "positive" ? (reply ? calls : [single]) : kept);
+      } finally {
+        admission?.release();
+        dispatch?.release();
+        await frame(ws, "stop");
+        await drain();
+      }
+    });
+  }
+}

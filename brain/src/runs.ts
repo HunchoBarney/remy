@@ -375,8 +375,31 @@ function batchRecipient(run: Pick<Addressable, "request" | "turn">) {
   return address ? recipientWords(raw.slice(address.start, address.end)) : [];
 }
 
+export function sendMailboxes(args: Record<string, unknown>): (string | undefined)[] {
+  const primary: string[] = [], copies: string[] = [];
+  const collect = (value: unknown, into: string[]) => {
+    if (Array.isArray(value)) {
+      for (const item of value) collect(item, into);
+    } else if (typeof value === "string") {
+      for (const part of value.split(/[,;]/)) if (part.trim()) into.push(part.trim());
+    } else if (value && typeof value === "object") {
+      const entry = value as Record<string, unknown>;
+      collect(entry.emailAddress ?? entry.email_address ?? entry.address ?? entry.email, into);
+    }
+  };
+  const message = args.message;
+  for (const fields of [args, ...(message && typeof message === "object" ? [message] : [])]) {
+    for (const [key, value] of Object.entries(fields)) {
+      const field = key.replaceAll("_", "").toLowerCase();
+      if (/^(?:to|recipients?|recipientemails?|torecipients?|toemails?)$/.test(field)) collect(value, primary);
+      if (/^(?:(?:cc|bcc)(?:recipients?|emails?)?|extrarecipients?)$/.test(field)) collect(value, copies);
+    }
+  }
+  return [...(primary.length ? primary : [undefined]), ...copies];
+}
+
 export function stopRecipient(request: string, args?: Record<string, unknown>, openApps?: string[], editOf?: TaskIdentity): string[] {
-  if (Array.isArray(args?.ids)) return editOf?.batchRecipient ?? batchRecipient({ request, turn: { openApps } });
+  if (args && (Array.isArray(args.ids) || sendMailboxes(args).length > 1)) return editOf?.batchRecipient ?? batchRecipient({ request, turn: { openApps } });
   if (editOf?.recipient?.length) return editOf.recipient;
   if (typeof args?.chat === "string" && args.chat.trim()) return words(args.chat);
   const raw = taskWords({ request, turn: { openApps } }, true);
@@ -621,7 +644,8 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
       card = { ...card, words: identity, subjects: identity };
     }
     const targets = requested.filter((name) => matches(name, card) || (name.recipient.length
-      && (card.unknownRecipient || card.unassigned?.some((part) => name.recipient.every((word, i) => part[i] === word)))
+      && (card.unknownRecipient || card.unassigned?.some((part) =>
+        part.some((_, start) => name.recipient.every((word, i) => part[start + i] === word))))
       && name.terms.every((word) => card.subjects.has(word)) && !names.some((task) => matches(name, task))
       && !cards.some((other) => matches(name, other.card))));
     const protectedCard = protectedNames.some((name) => matches(name, card) && !targets.some((target) => moreSpecific(target, name))
