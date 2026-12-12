@@ -365,7 +365,7 @@ final class NodeTools {
                 }
                 if await Roku.meant(tool, args, settings: settings) { return await Roku.run(tool, args, link: RokuHTTP(), settings: settings, confirm: confirm) }
                 return await TV.run(tool, args, tv: TVLink.shared, settings: settings, confirm: confirm)
-            case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args, approval: approval)
+            case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args, approval: approval, dispatch: callDriver)
             default: return .failed("This Mac has no tool called \(tool).")
             }
         } catch let taken as AppTaken {
@@ -383,8 +383,8 @@ final class NodeTools {
     /// no app.
     func targetApp(_ tool: String, _ args: [String: JSONValue]) -> String? {
         func named(_ pid: Int32?) -> String? { pid.flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName } }
-        if let pid = args["pid"]?.integer ?? args["steps"]?.array?.lazy.compactMap({ Self.batchStep($0)?.1["pid"]?.integer }).first {
-            return named(Int32(pid))
+        if let pid = Self.windowForChecks(args)?["pid"]?.integer ?? args["steps"]?.array?.lazy.compactMap({ Self.batchStep($0)?.1["pid"]?.integer }).first {
+            return named(Int32(exactly: pid))
         }
         switch tool {
         case "window": return try? Windows.application(named: args["app"]?.string).get().localizedName
@@ -749,12 +749,19 @@ final class NodeTools {
     /// matches any app's window in cua-driver, so it's refused.
     func claimTargets(_ args: [String: JSONValue]) throws {
         guard run != nil else { return }
-        let checks = [args["wait_for"], args["observe"]].compactMap { $0?.object } + (args["expect"]?.array ?? [args["expect"]].compactMap { $0 }).compactMap(\.object)
-        for target in [args] + checks {
-            let pids = apps(of: target)
-            if pids.isEmpty, target["window"]?.string != nil, target["app"] == nil, target["element_token"] == nil { throw WindowWithoutApp() }
-            for pid in pids { try claim(pid) }
+        for target in Self.claimInputs(args) {
+            for pid in try appsToClaim(target) { try claim(pid) }
         }
+    }
+
+    private static func claimInputs(_ args: [String: JSONValue]) -> [[String: JSONValue]] {
+        [args] + checks(args)
+    }
+
+    private func appsToClaim(_ target: [String: JSONValue]) throws -> [Int32] {
+        let pids = apps(of: target)
+        if pids.isEmpty, target["window"]?.string != nil, target["app"] == nil, target["element_token"] == nil { throw WindowWithoutApp() }
+        return pids
     }
 
     /// Typing and keys land in the focused element, so they're checked against what the app says has focus, never a name the model gave.
@@ -808,10 +815,22 @@ final class NodeTools {
         return .failed("That pid and element_token are in different apps. Give the token's own pid, or leave pid out.")
     }
 
+    private static func windowForChecks(_ args: [String: JSONValue]) -> [String: JSONValue]? {
+        guard let target = args["target"], target["kind"] == .string("window") else { return args }
+        guard target.object?.count == 3, args["scope"] == nil, args["pid"] == nil, args["window_id"] == nil,
+              let pid = target["pid"]?.integer.flatMap(Int32.init(exactly:)), pid > 0,
+              let window = target["window_id"]?.integer.flatMap(UInt32.init(exactly:)), window > 0 else { return nil }
+        var checked = args
+        checked["target"] = nil
+        checked["pid"] = target["pid"]
+        checked["window_id"] = target["window_id"]
+        return checked
+    }
+
     /// The apps a call acts in: its pid, its element token's app, its window's owner, or every running app its `app` names
     /// the way cua-driver matches it (a case-insensitive name or substring of one, or a bundle id).
     private func apps(of args: [String: JSONValue]) -> [Int32] {
-        if let pid = args["pid"]?.integer { return Int32(exactly: pid).map { [$0] } ?? [] }
+        if let pid = Self.windowForChecks(args)?["pid"]?.integer { return Int32(exactly: pid).map { [$0] } ?? [] }
         if let token = args["element_token"]?.string,
            let pid = fields[token].map({ Int32($0.pid) }) ?? token.split(separator: ":").first.flatMap({ snapshotApps[String($0)] }) { return [pid] }
         if let window = args["window_id"]?.integer.flatMap({ AppLocks.app(ofWindow: $0) }) { return [window] }
@@ -2040,23 +2059,32 @@ final class NodeTools {
 
     // MARK: cua-driver passthrough
 
-    private func passthrough(_ tool: String, _ args: [String: JSONValue], approval: String?) async throws -> NodeResult {
-        var args = Self.inBackground(args)
+    func passthrough(_ tool: String, _ args: [String: JSONValue], approval: String?,
+                     dispatch: @MainActor (String, [String: JSONValue]) async throws -> NodeResult) async throws -> NodeResult {
+        var request = Self.inBackground(args)
+        request["session"] = .string(session)
+        guard let args = Self.windowForChecks(request) else {
+            return .failed("Give one window target with a valid pid and window_id, not both a target and separate window fields.")
+        }
         adoptGazeRead(args)
+        let steps = tool == "run_steps" ? args["steps"]?.array ?? [] : []
+        let actions = steps.compactMap(Self.batchStep)
+        guard actions.count == steps.count else {
+            return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
+        }
+        let stepTargets = zip(steps, actions).map { step, action in
+            action.args.merging(["wait_for": step["wait_for"], "expect": step["expect"]].compactMapValues { $0 }) { $1 }
+        }
+        if let stop = try typedWindowRefusal(args, stepTargets: stepTargets, actions: actions) { return stop }
         if messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
         if let system = await systemKeys(tool, args) { return system }
-        args["session"] = .string(session)
         if tool == "run_steps" {
             var questions: [NodeResult] = []
             var acted = false
             let lines = (CodeSurfaces.typed, CodeSurfaces.unsure)
             var batchRuns = false
             defer { if !batchRuns { (CodeSurfaces.typed, CodeSurfaces.unsure) = lines } }
-            for step in args["steps"]?.array ?? [] {
-                guard let (name, stepArgs) = Self.batchStep(step) else {
-                    return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
-                }
-                let targets = stepArgs.merging(["wait_for": step["wait_for"], "expect": step["expect"]].compactMapValues { $0 }) { $1 }
+            for (targets, (name, stepArgs, _)) in zip(stepTargets, actions) {
                 try claimTargets(targets)
                 guard !name.isEmpty else { continue }
                 if let stop = Self.takesThePointer(stepArgs) { return stop }
@@ -2121,7 +2149,11 @@ final class NodeTools {
             return Windows.refused(status) ? .failed("\u{201C}\(name)\u{201D} didn't take the press.")
                 : .unsure("I pressed \u{201C}\(name)\u{201D}, but the app didn't say whether it took it, so I won't press it again.")
         }
-        if tool == "get_window_state" && !CGPreflightScreenCaptureAccess() { args["include_screenshot"] = .bool(false) }
+        if tool == "get_window_state" && !CGPreflightScreenCaptureAccess() { request["include_screenshot"] = .bool(false) }
+        return try await dispatch(tool, request)
+    }
+
+    private func callDriver(_ tool: String, _ args: [String: JSONValue]) async throws -> NodeResult {
         let result: CuaToolResult
         let driver = try await cua()
         let ends = Self.actingBound(tool, args).map { ContinuousClock.now + $0 }
@@ -2206,13 +2238,56 @@ final class NodeTools {
         "click", "double_click", "right_click", "set_value", "type_text", "press_key", "hotkey", "scroll", "drag", "move_cursor",
     ]
     private static let stepKeys: Set<String> = ["tool", "args", "wait_for", "expect", "timeout_ms"]
+    private typealias BatchAction = (name: String, args: [String: JSONValue], typedWindow: Bool)
+
+    private func typedWindowRefusal(_ batch: [String: JSONValue], stepTargets: [[String: JSONValue]], actions: [BatchAction]) throws -> NodeResult? {
+        guard actions.contains(where: { $0.typedWindow }) else { return nil }
+        for call in [batch] + stepTargets {
+            for target in Self.claimInputs(call) {
+                _ = try appsToClaim(target.filter { $0.value != .null })
+            }
+        }
+        func present(_ field: JSONValue?) -> Bool { field != nil && field != .null }
+        func namesWindow(_ fields: [String: JSONValue]) -> Bool {
+            ["pid", "window_id", "app", "window"].contains { present(fields[$0]) }
+        }
+        let missing = NodeResult.failed("Give the check its own window. It can't inherit a typed window target.")
+        var inherited = namesWindow(batch)
+        var resolved = inherited
+        for (step, action) in zip(stepTargets, actions) {
+            let checks = Self.checks(step)
+            if let wait = step["wait_for"]?.object {
+                guard inherited || namesWindow(wait) else { return missing }
+                inherited = true
+            }
+            if action.typedWindow {
+                if let stop = foreignToken(action.args) ?? tokenMismatch(action.args) { return stop }
+                guard !inherited, !present(action.args["app"]), !present(action.args["window"]) else {
+                    return .failed("A window target can't inherit another window. Run this step separately.")
+                }
+            } else if namesWindow(action.args) { inherited = true }
+            resolved = resolved || inherited
+            guard resolved || checks.allSatisfy(namesWindow) else { return missing }
+            if checks.contains(where: namesWindow) {
+                resolved = true
+                if action.name.isEmpty { inherited = true }
+            }
+        }
+        if let observe = batch["observe"], observe != .null, observe != .bool(false) {
+            guard observe["pid"] != .null, observe["window_id"] != .null,
+                  resolved || (present(observe["pid"]) && present(observe["window_id"])) else {
+                return .failed("Give observe its own pid and window_id. It can't inherit a typed window target.")
+            }
+        }
+        return nil
+    }
 
     /// One run_steps step as cua-driver 0.38.0 resolves it: {tool, args} or
     /// {<tool>: args}, its aliases ("type", "press", "key"), a key name as
     /// the tool ("return"), and "triple_click". Each step then gets the
     /// checks its direct call would. An empty name is a step that only
     /// waits or checks; nil is a step Remy can't read, which is refused.
-    private static func batchStep(_ step: JSONValue) -> (String, [String: JSONValue])? {
+    private static func batchStep(_ step: JSONValue) -> BatchAction? {
         guard let object = step.object else { return nil }
         let actions = object.filter { key, value in
             if stepKeys.contains(key) { return false }
@@ -2221,7 +2296,7 @@ final class NodeTools {
         }
         var name: String, args: [String: JSONValue]
         switch (object["tool"], actions.count) {
-        case (nil, 0): return ("", [:])
+        case (nil, 0): return ("", [:], false)
         case (nil, 1): (name, args) = (actions.first!.key, actions.first!.value.object ?? [:])
         case (.string(let tool)?, 0): (name, args) = (tool, object["args"]?.object ?? [:])
         default: return nil
@@ -2237,7 +2312,8 @@ final class NodeTools {
         } else {
             name = aliases[name] ?? name
         }
-        return batchable.contains(name) ? (name, args) : nil
+        guard batchable.contains(name), let checked = windowForChecks(args) else { return nil }
+        return (name, checked, args["target"]?["kind"] == .string("window"))
     }
 
     /// A token from Eyes' read becomes this run's own, with its labels, so the
