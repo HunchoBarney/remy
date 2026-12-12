@@ -194,11 +194,17 @@ export function declines(text: string, running: Addressable[], sending: boolean)
   if (/^(?:(?:no|nope) )?(?:no|nope|not (?:now|yet)|(?:don't|dont|do not)(?: (?:send|do) (?:it|that))?)$/.test(said)) return true;
   const stop = STOP.exec(said);
   if (!stop) return false;
-  const [target, exclusion] = (stop[1] ?? stop[2] ?? "").split(STOP_EXCLUSION, 2);
+  const [target, ...exclusions] = (stop[1] ?? stop[2] ?? "").split(STOP_EXCLUSION);
   const subject = target.trim().replace(/^(?:the|my|your)\s+/i, "");
-  const answer = THIS.test(target.trim()) && (exclusion === undefined || /\bnot (?:now|yet)$/.test(said))
-    || sending && (subject === "send" || subject === "message");
-  return answer && control(text, running, true)?.kind !== "stop";
+  const qualified = exclusions.length && !(exclusions.length === 1 && /\bnot (?:now|yet)$/.test(said));
+  if (THIS.test(target.trim())) return !qualified;
+  if (!sending || !(subject === "send" || subject === "message")) return false;
+  if (qualified) {
+    const roles = exclusions.flatMap(words).filter((word) => !ADDRESS_FILLER.has(word));
+    if (roles.length !== 1 || !VERBS.has(roles[0]) || CHANNEL.has(roles[0]) || roles[0] === "send") return false;
+    if (running.filter((run) => words(run.request).includes(roles[0])).length !== 1) return false;
+  }
+  return control(text, running, true)?.kind !== "stop";
 }
 
 /**

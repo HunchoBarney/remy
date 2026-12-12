@@ -581,6 +581,25 @@ test("a named Stop reaches the approving message run before declining a waiting 
   }
 });
 
+test("an unresolved message Stop at capacity cannot decline the excluded email", async (t) => {
+  const { ws, ask, frame, access, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const id = await ask();
+  const runs = access().runs;
+  for (let i = 0; i < 8; i++) {
+    const job = `job${i}`;
+    runs.set(job, { id: job, request: i ? `Research topic ${i}` : "Yes", label: i ? `Topic ${i}` : "Message Dana",
+      slot: i, started: Date.now(), from: i ? "other" : ws.attachment.conn, approvalFor: i ? undefined : "slack",
+      turn: { abort: new AbortController() }, status: { state: "thinking" }, on: new Set() });
+  }
+  await frame(ws, "request", spokenAnswer("stop", id, "Cancel the message, not the email to Ada"));
+  await drain();
+  assert.equal(access().pendingConfirm?.id, id);
+  assert.equal(ws.last("confirm.cleared"), undefined);
+  assert.doesNotMatch(ws.last("reply")?.text, /won't do that/);
+  assert.deepEqual(sent, []);
+  for (let i = 0; i < 8; i++) runs.delete(`job${i}`);
+});
+
 for (const change of ["decline", "expiry", "none"]) {
   test(`KAR-532: ${change} then a different question before ingress cannot redirect a spoken yes`, async (t) => {
     const { ask, ws, frame, sent, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);

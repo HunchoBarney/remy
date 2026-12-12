@@ -5337,17 +5337,17 @@ export class Home extends DurableObject<Env> {
       return void await this.say(ws, id, text, via, recipient.question, !clarification, presented);
     }
     let carried: { label: string; slot: number } | undefined;
+    const running = concurrent ? [...this.runs.values()] : [];
+    const approvingRun = running.some((run) => run.asking || run.approvalFor !== undefined || run.turn.pendingAction !== undefined);
     if (!clarification && concurrent && fresh === undefined) {
       const answering = mine && this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
-      const runs = [...this.runs.values()];
-      const approval = answering || runs.some((run) => run.approvalFor !== undefined);
-      const steer = resuming || approveArchive ? undefined : control(text, runs, answering, approval);
+      const steer = resuming || approveArchive ? undefined : control(text, running, answering, answering || approvingRun);
       if (steer?.kind === "redirect") carried = this.replace(this.runs.get(steer.run)!, ws);
       else if (steer) return void await this.steer(ws, id, text, via, steer);
     }
     if (install && ingress && !separate && !clarification && fresh === undefined && !approving && !archive && !this.pendingConfirm?.cloud
         && (via === "typed" || (via === "voice" && speechFinal)) && waiting() && !this.pendingConfirm?.busy
-        && declines(text, concurrent ? [...this.runs.values()] : [], this.pendingConfirm?.sent?.kind === "send")) {
+        && declines(text, running, !approvingRun && this.pendingConfirm?.sent?.kind === "send")) {
       if (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester)) return;
       const card = this.pendingConfirm;
       if (!card || card.id !== ingress.confirmation) return void await confirmationChanged();

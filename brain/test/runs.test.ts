@@ -187,7 +187,8 @@ test("a No with a cancellation steers a named task only when a target survives",
 });
 
 test("a pending send does not make every time-qualified or named Stop its refusal", () => {
-  for (const text of ["Stop the table, not now", "Cancel the emails, not the email to Ada", "Stop the text to Dana", "Cancel the task, not the email"]) {
+  for (const text of ["Stop the table, not now", "Cancel the emails, not the email to Ada", "Stop the text to Dana", "Cancel the task, not the email",
+    "Cancel the message, not the email to Ada", "Cancel the message not the other message", "Cancel the message, not Ada"]) {
     assert.equal(declines(text, runs, true), false, text);
   }
 });

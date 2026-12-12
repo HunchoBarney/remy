@@ -630,7 +630,11 @@ test("remote yes stays on the keyed requester and matches the held call; stop re
   }
 });
 
-test("a refusal while the PC is verifying approval cancels that hold before a local card", async (t) => {
+for (const [title, request, text] of [
+  ["a refusal while the PC is verifying approval cancels that hold before a local card", "On my PC send the message", "No"],
+  ["a named Stop reaches the held PC email even when its body contains not", "On my PC send an email to Ada saying I am not available today", "No, cancel the email to Ada, not the text"],
+  ["a named Stop reaches the held PC text without stopping another draft", "On my PC send a text to Sam", "No, cancel the text to Sam, not the other text"],
+] as const) test(title, async (t) => {
   const { instance, tell, settled, connect, directory } = home(() => [], { REMOTE_YES_HOMES: "owner@2099-04-20" });
   const keys = new ApprovalKeys(memorySql());
   const checking = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>();
@@ -644,7 +648,10 @@ test("a refusal while the PC is verifying approval cancels that hold before a lo
   const pc = await connect("pc-1", { device: { kind: "windows", name: "PC", remote: true } }, 2);
   for (const ws of [mac, pc]) ws.serializeAttachment({ ...ws.deserializeAttachment(), keyed: true });
   const abort = new AbortController();
-  (instance as any).runs.set("remote-run", { id: "remote-run", request: "On my PC send the message", label: "Message", started: Date.now(),
+  const draft = new AbortController();
+  if (text !== "No") (instance as any).runs.set("draft", { id: "draft", request: "Draft a text to Dana", label: "Text Dana",
+    started: Date.now() - 1, turn: { abort: draft }, on: new Set(), from: "mac-1" });
+  (instance as any).runs.set("remote-run", { id: "remote-run", request, label: "Message", started: Date.now(),
     turn: { abort }, on: new Set(), from: "mac-1" });
   const link = await (instance as any).link(pc, "remote-run", Date.now(), undefined, mac);
   const respond = pc.send;
@@ -664,14 +671,14 @@ test("a refusal while the PC is verifying approval cancels that hold before a lo
   try {
     const result = link.call("computer", { action: { type: "click", x: 1, y: 2 } });
     const id = calls(pc).at(-1).id;
-    const local = { id: "local", at: Date.now(), sent: { kind: "send" } };
-    Object.assign(instance, { pending: "Send the email?", pendingNode: mac.deserializeAttachment().node, pendingConfirm: local,
+    const local = text === "No" ? { id: "local", at: Date.now(), sent: { kind: "send" } } : undefined;
+    if (local) Object.assign(instance, { pending: "Send the email?", pendingNode: mac.deserializeAttachment().node, pendingConfirm: local,
       pendingAction: { tool: "REMY_MAC", arguments: { tool: "mail_send", args: { draft_id: 7 } } } });
     await tell(pc, { type: "asking", id, kind: "send", prompt: "Send the message?", app: "mail.exe" });
     const confirm = await question.promise;
     const answer = tell(mac, { type: "confirm.answer", id: confirm.id, action: confirm.action, yes: true, source: "tap" });
     await checking.promise;
-    await tell(mac, { type: "request", id: "no", text: "No", via: "voice", final: true });
+    await tell(mac, { type: "request", id: "no", text, via: "voice", final: true });
     await replied.promise;
     ready.resolve();
     await answer;
@@ -680,6 +687,7 @@ test("a refusal while the PC is verifying approval cancels that hold before a lo
     assert.equal(pc.sent.find((message) => message.type === "cancel")?.id, id);
     assert.deepEqual(await result, { ok: false, error: "stopped" });
     assert.equal((instance as any).pendingConfirm, local);
+    assert.equal(draft.signal.aborted, false);
   } finally {
     ready.resolve();
     abort.abort();
