@@ -51,6 +51,7 @@ final class Voice {
 
     /// `aside`: what was said in the room before the request, background for it only (`Addressed`).
     var onRequest: ((_ id: String, _ text: String, _ aside: String, _ trust: SpeechTrust) -> Void)?
+    var captureConfirmation: ((TimeInterval?) -> SpokenConfirmations.Capture?)?
     var onState: ((RemyState) -> Void)?
     var onConfirmedWake: (() -> Void)?
     var onLiveListening: ((Bool) -> Void)?
@@ -87,6 +88,8 @@ final class Voice {
     private var heard: [LiveTranscriptDelta] = []
     /// The consent questions open when each fragment in `heard` arrived, by its start.
     private var openWhenHeard: [Int: Set<String>] = [:]
+    private var confirmationWhenHeard: [Int: SpokenConfirmations.Capture] = [:]
+    private var firstInputOffsetMs: Int?
     /// When each fragment in `heard` arrived, by its start, and the earliest arrival of each request's words, on the
     /// systemUptime clock a question's playout is timed on (KAR-479).
     private var arrivedWhenHeard: [Int: TimeInterval] = [:]
@@ -511,6 +514,8 @@ final class Voice {
         retriedStart = false
         heard = []
         openWhenHeard = [:]
+        confirmationWhenHeard = [:]
+        firstInputOffsetMs = nil
         arrivedWhenHeard = [:]
         firstHeard = [:]
         settledHeard = [:]
@@ -708,6 +713,11 @@ final class Voice {
         case .inputTranscript(let delta):
             record(turns.heard(delta, at: now))
             openWhenHeard[delta.startMs] = LocalConsent.shared.openTokens
+            if firstInputOffsetMs == nil { firstInputOffsetMs = delta.startMs }
+            if let firstInputOffsetMs, arrivedWhenHeard[delta.startMs] == nil {
+                let began = microphone.relay.requestStart(capture: captureStart, firstOffsetMs: firstInputOffsetMs, startMs: delta.startMs, arrived: now)
+                confirmationWhenHeard[delta.startMs] = captureConfirmation?(began)
+            }
             arrivedWhenHeard[delta.startMs] = now
             if !requests.consume(delta) {
                 heard.append(delta)
@@ -780,8 +790,10 @@ final class Voice {
     private func finishRequest(_ id: String) {
         let quiet = Duration.milliseconds(Int(microphone.relay.stats.quiet * 1000))
         let next = requests.dispatch(id, at: .now, quiet: quiet) { request, text, aside in
+            let confirmation = request.confirmation(in: confirmationWhenHeard)
             LocalConsent.shared.speechBegan(run: request.id, openAtStart: request.openAtStart(openWhenHeard, delegated: openAtDelegation.removeValue(forKey: request.id) ?? []))
             openWhenHeard = openWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
+            confirmationWhenHeard = confirmationWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
             arrivedWhenHeard = arrivedWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
             let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.heard, speech)
             working.insert(request.id)
@@ -802,7 +814,7 @@ final class Voice {
                     return
                 }
             }
-            onRequest?(request.id, text, aside, .final(quiet: quiet))
+            onRequest?(request.id, text, aside, .final(quiet: quiet, confirmation: confirmation))
         }
         guard let next, let session else { return }
         Task { [weak self, weak session] in
@@ -861,6 +873,8 @@ final class Voice {
         resetRequests()
         heard = []
         openWhenHeard = [:]
+        confirmationWhenHeard = [:]
+        firstInputOffsetMs = nil
         arrivedWhenHeard = [:]
         firstHeard = [:]
         settledHeard = [:]

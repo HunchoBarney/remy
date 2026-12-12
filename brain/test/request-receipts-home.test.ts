@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import type { NodeTool } from "../src/agent.ts";
 import { sha256 } from "../src/homes.ts";
-import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY } from "../src/request-receipts.ts";
+import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY } from "../src/request-receipts.ts";
 import { memorySql } from "./sqlite.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
@@ -15,6 +15,7 @@ registerHooks({
 const { Home } = await import("../src/index.ts");
 const CAP = REQUEST_RECEIPTS_CAPABILITY;
 const REQUIRED = REQUEST_RECEIPTS_REQUIRED_CAPABILITY;
+const PIPELINE = REQUEST_RECEIPTS_PIPELINE_CAPABILITY;
 const KEY = "fake-registered-key";
 
 class Socket {
@@ -131,6 +132,525 @@ const modelReply = (output: Record<string, unknown>[], index = 1) => Response.js
 const appsCall = (args: Record<string, unknown>, index = 1) => modelReply([{
   type: "function_call", id: `tool-${index}`, call_id: `call-${index}`, name: "apps", status: "completed", arguments: JSON.stringify(args),
 }], index);
+
+async function mailFixture(t: TestContext, dispatched?: () => Promise<void>, capabilities: string[] = []) {
+  const f = fixture(t, capabilities.includes(PIPELINE));
+  const sent: string[] = [];
+  f.access().env.COMPOSIO_API_KEY = "fixture";
+  f.access().directory().callsTake = async () => ({ granted: 30 });
+  f.stored.set("composioSessionAll", "fixture-session");
+  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    const path = new URL(input).pathname;
+    if (init.method === "GET" && path.endsWith("/tools/GMAIL_SEND_EMAIL")) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
+    assert.ok(path.endsWith("/execute"));
+    const action = JSON.parse(String(init.body));
+    assert.equal(action.tool_slug, "GMAIL_SEND_EMAIL");
+    sent.push(action.arguments.recipient_email);
+    await dispatched?.();
+    return Response.json({ result_type: "completed", data: { successful: true } });
+  });
+  f.hooks.model = async (request) => {
+    const { input } = await request.json() as { input: any[] };
+    const last = input.findLastIndex((entry) => entry.role === "user");
+    const text = JSON.stringify(input[last]?.content ?? "");
+    if (/Yes/.test(text) && !input.slice(last).some((entry) => entry.type === "function_call_output")) {
+      return modelReply([{ type: "function_call", id: "confirm", call_id: "confirm", name: "confirm_pending", arguments: "{}", status: "completed" }], f.models());
+    }
+    const to = /Email (Ada|Bea)/.exec(text)?.[1];
+    return to ? appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: `${to}@example.test`, body: "Hi" } }, f.models())
+      : modelReply([{ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text: "OK." }] }], f.models());
+  };
+  const mac = () => f.connect("mac-1", { kind: "mac", runs: true, capabilities });
+  const ws = await mac();
+  const say = async (id: string, text: string) => {
+    await f.frame(ws, "request", { id, text, via: "voice", final: true, quiet: true });
+    await f.drain();
+  };
+  const ask = async (id = "a", name = "Ada") => {
+    await say(id, `Email ${name}`);
+    assert.equal(ws.last("reply")?.id, id);
+    assert.equal(ws.last("reply")?.state, "confirm");
+    const card = ws.last("confirm")!;
+    assert.ok(card?.id && card.id !== id);
+    assert.equal(card.kind, "send");
+    assert.deepEqual(sent, []);
+    return card.id as string;
+  };
+  const holdAdmission = () => {
+    const checking = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    const keys = f.access().env.KEYS;
+    const fetch = keys.fetch;
+    ws.attachment.checked = 0;
+    t.mock.method(keys, "fetch", async (request: Request) => {
+      assert.equal(new URL(request.url).pathname, "/v1/usage");
+      checking.resolve();
+      await ready.promise;
+      return fetch(request);
+    }, { times: 1 });
+    return { checking: checking.promise, release: ready.resolve };
+  };
+  return { ...f, sent, ws, ask, say, mac, holdAdmission };
+}
+
+for (const run of [undefined, "a"]) {
+  test(`KAR-531: stop ${run ?? "all"} during admission never echoes unchecked private text`, async (t) => {
+    const { ws, holdAdmission, frame, drain, restart, connect, stored } = await mailFixture(t);
+    const { checking, release } = holdAdmission();
+    const request = frame(ws, "request", { id: "a", via: "typed", text: "Remember my passport country is Canada, passport number TEST12345" });
+    await checking;
+    await frame(ws, "stop", { run });
+    release();
+    await request;
+    await drain();
+    assert.equal(ws.last("reply")?.id, "a");
+    restart();
+    const other = await connect("other-device", { kind: "mac" });
+    await frame(other, "history.get", { id: "history" });
+    await drain();
+    assert.ok(other.last("history"));
+    assert.doesNotMatch(JSON.stringify([ws.sent, other.sent, stored.get("history")]), /TEST12345/);
+  });
+
+  test(`KAR-531: stop ${run ?? "all"} during initial admission leaves no approval`, async (t) => {
+    const { ws, holdAdmission, say, frame, sent } = await mailFixture(t);
+    const { checking, release } = holdAdmission();
+    const asking = say("a", "Email Ada");
+    await checking;
+    await frame(ws, "stop", { run });
+    release();
+    await asking;
+    await say("late", "Yes");
+    assert.deepEqual(sent, []);
+    assert.equal(ws.last("confirm"), undefined);
+  });
+
+  test(`KAR-531: late voice yes after stop ${run ?? "all"} on a pending send`, async (t) => {
+    const { ws, ask, say, frame, sent } = await mailFixture(t);
+    const id = await ask();
+    await frame(ws, "stop", { run });
+    await say("yes", "Yes");
+    assert.deepEqual(sent, []);
+    assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id, outcome: "no" });
+  });
+
+  test(`KAR-531: stop ${run ?? "all"} retires the card across reconnects`, async (t) => {
+    const { ask, mac, frame, drain, sent } = await mailFixture(t);
+    const id = await ask();
+    const resumed = await mac();
+    assert.equal(resumed.last("confirm")?.id, id);
+    await frame(resumed, "stop", { run });
+    const after = await mac();
+    await frame(after, "confirm.answer", { id, yes: true, source: "tap" });
+    await drain();
+    assert.deepEqual(sent, []);
+    assert.equal(after.last("confirm"), undefined);
+    assert.equal(after.last("confirm.cleared")?.outcome, "expired");
+  });
+}
+
+test("KAR-531: Stop after admission while loading tools prevents a pending send", async (t) => {
+  const { ws, hooks, models, say, frame, sent } = await mailFixture(t);
+  const readingTools = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  hooks.get = async (key) => {
+    if (!key.startsWith("nodeTools:")) return;
+    readingTools.resolve();
+    await ready.promise;
+  };
+  const asking = say("a", "Email Ada");
+  await readingTools.promise;
+  await frame(ws, "stop", { run: "a" });
+  ready.resolve();
+  await asking;
+  assert.equal(models(), 0);
+  assert.equal(ws.last("confirm"), undefined);
+  await say("late", "Yes");
+  assert.deepEqual(sent, []);
+});
+
+test("KAR-531: stopping the original send also stops a delayed answer from asking again", async (t) => {
+  const { ws, ask, say, hooks, frame, sent } = await mailFixture(t);
+  await ask();
+  const started = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  t.mock.method(hooks, "model", async () => {
+    started.resolve();
+    await ready.promise;
+    return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "Ada@example.test", body: "Hi" } }, 2);
+  }, { times: 1 });
+  const answer = say("answer", "Yes");
+  await started.promise;
+  await frame(ws, "stop", { run: "a" });
+  ready.resolve();
+  await answer;
+  await say("late", "Yes");
+  assert.deepEqual(sent, []);
+  assert.equal(ws.sent.filter((message) => message.type === "confirm").length, 1);
+});
+
+test("KAR-531: Stop by original ID still works if the answer negotiated receipts on reconnect", async (t) => {
+  const { ask, mac, frame, env, hooks, sent, drain } = await mailFixture(t);
+  const id = await ask();
+  env.REQUEST_RECEIPTS = "on";
+  const resumed = await mac();
+  assert.equal(resumed.last("confirm")?.id, id);
+  const request = crypto.randomUUID();
+  await frame(resumed, "request.reserve", { request });
+  assert.equal(receipt(resumed).state, "reserved");
+  const preparing = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  hooks.get = async (key) => {
+    if (key !== "composioSessionAll") return;
+    preparing.resolve();
+    await ready.promise;
+  };
+  await frame(resumed, "request", { id: request, text: "Yes", via: "voice", final: true, quiet: true });
+  await preparing.promise;
+  await frame(resumed, "stop", { run: "a" });
+  ready.resolve();
+  await drain();
+  assert.deepEqual(sent, []);
+});
+
+test("KAR-531: Stop by original ID after Mac Mail sends stops the follow-up step", async (t) => {
+  const { ws, say, frame, hooks, models } = await mailFixture(t);
+  const continuing = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  hooks.model = async () => {
+    const n = models();
+    if (n > 1) {
+      continuing.resolve();
+      await ready.promise;
+    }
+    const args = n === 1 ? { action: "send", draft_id: 1 } : { action: "add", title: "milk", final: true };
+    return modelReply([{ type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: n === 1 ? "mail" : "reminders",
+      status: "completed", arguments: JSON.stringify(args) }], n);
+  };
+  const send = ws.send.bind(ws);
+  ws.send = (raw) => {
+    send(raw);
+    const call = JSON.parse(raw);
+    if (call.type !== "call") return;
+    const result = call.tool === "add_reminder" ? { ok: true, text: "Added." }
+      : call.args.approval === "draft" ? { ok: true, text: "Sent." }
+      : { ok: false, consent: "Send the email to Ada?", consent_tier: "spoken", consent_token: "draft" };
+    queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+  };
+  await say("a", "Send the draft then remind me to get milk");
+  assert.equal(ws.last("reply")?.state, "confirm");
+  const answer = say("approve", "Yes");
+  await continuing.promise;
+  await frame(ws, "stop", { run: "a" });
+  ready.resolve();
+  await answer;
+  assert.deepEqual(ws.sent.filter((m) => m.type === "call").map((m) => [m.tool, m.args.approval]), [["mail_send", undefined], ["mail_send", "draft"]]);
+  assert.match(ws.last("reply")!.text, /sent/i);
+});
+
+test("KAR-531: Stop while the run is finishing cannot leave behind a live send card", async (t) => {
+  const { ws, access, hooks, say, frame, sent } = await mailFixture(t);
+  const finishing = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  hooks.get = async (key) => {
+    if (key === "learning" && access().runs.get("a")?.turn.consent) {
+      finishing.resolve();
+      await ready.promise;
+    }
+  };
+  const asking = say("a", "Email Ada");
+  await finishing.promise;
+  await frame(ws, "stop", { run: "a" });
+  ready.resolve();
+  await asking;
+  await say("yes", "Yes");
+  assert.deepEqual(sent, []);
+  assert.equal(ws.last("confirm"), undefined);
+});
+
+for (const source of ["voice", "card"]) {
+  test(`KAR-531: Stop by original run after ${source} yes but before dispatch prevents the send`, async (t) => {
+    const { ws, ask, hooks, say, frame, sent, drain } = await mailFixture(t);
+    const id = await ask();
+    const preparing = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    hooks.get = async (key) => {
+      if (key === "composioSessionAll") {
+        preparing.resolve();
+        await ready.promise;
+      }
+    };
+    const answer = source === "voice" ? say("yes", "Yes") : frame(ws, "confirm.answer", { id, yes: true, source: "tap" });
+    await preparing.promise;
+    await frame(ws, "stop", { run: "a" });
+    ready.resolve();
+    await answer;
+    await drain();
+    assert.deepEqual(sent, []);
+  });
+}
+
+test("KAR-531: unrelated Stop frames leave the owner's question usable exactly once", async (t) => {
+  const { ws, ask, say, frame, sent, connect, drain } = await mailFixture(t);
+  const id = await ask();
+  const other = await connect("other-device", { kind: "mac" });
+  await frame(other, "stop");
+  await frame(other, "stop", { run: "a" });
+  await frame(ws, "stop", { run: "different" });
+  await frame(ws, "stop", { run: id });
+  assert.equal(ws.last("confirm.cleared"), undefined);
+  await say("yes", "Yes");
+  assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id, outcome: "yes" });
+  await frame(ws, "confirm.answer", { id, yes: true });
+  await drain();
+  assert.deepEqual(sent, ["Ada@example.test"]);
+});
+
+test("KAR-531: a replaced socket cannot stop the current install's pending send", async (t) => {
+  const { ws, ask, mac, frame, sent, drain } = await mailFixture(t);
+  const id = await ask();
+  const current = await mac();
+  assert.equal(ws.closeCode, 4000);
+  await frame(ws, "stop");
+  await frame(ws, "stop", { run: "a" });
+  await frame(current, "confirm.answer", { id, yes: true, source: "tap" });
+  await drain();
+  assert.deepEqual(sent, ["Ada@example.test"]);
+});
+
+for (const source of ["card", "voice"]) test(`KAR-531: Stop after ${source} dispatch neither retries a lost response nor reports an undo`, async (t) => {
+  const dispatched = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  const { ws, ask, frame, sent, drain } = await mailFixture(t, async () => {
+    dispatched.resolve();
+    await ready.promise;
+    throw new DOMException("Fixture response lost after delivery", "TimeoutError");
+  });
+  const id = await ask();
+  const answer = source === "card" ? frame(ws, "confirm.answer", { id, yes: true, source: "tap" })
+    : frame(ws, "request", { id: "approve", text: "Yes", via: "voice", final: true, quiet: true });
+  await dispatched.promise;
+  await frame(ws, "stop", { run: "a" });
+  ready.resolve();
+  await answer;
+  await drain();
+  assert.match(ws.last("turn")?.turn.text, /didn't (?:say whether it|confirm whether a step) went through/);
+  await frame(ws, "confirm.answer", { id, yes: true, source: "tap" });
+  await drain();
+  assert.deepEqual(sent, ["Ada@example.test"]);
+});
+
+test("KAR-531: a successful send acknowledged after Stop still reports success", async (t) => {
+  const dispatched = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  const { ws, ask, frame, sent, say } = await mailFixture(t, async () => {
+    dispatched.resolve();
+    await ready.promise;
+  });
+  await ask();
+  const answer = say("approve", "Yes");
+  await dispatched.promise;
+  await frame(ws, "stop", { run: "a" });
+  ready.resolve();
+  await answer;
+  assert.deepEqual(sent, ["Ada@example.test"]);
+  assert.deepEqual(ws.last("reply")?.actions, ["GMAIL_SEND_EMAIL: done"]);
+  assert.match(ws.last("reply")!.text, /sent/i);
+});
+
+for (const control of ["Stop", "Cancel", "expiry"]) {
+  test(`KAR-531: ${control} still prevents a later voice send`, async (t) => {
+    const { ws, ask, say, sent } = await mailFixture(t);
+    const id = await ask();
+    if (control === "expiry") t.mock.timers.enable({ apis: ["Date"], now: ws.last("confirm")!.expires_at + 1 });
+    else await say("decline", control);
+    await say("yes", "Yes");
+    assert.deepEqual(sent, []);
+    assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id, outcome: control === "expiry" ? "expired" : "no" });
+  });
+}
+
+for (const change of ["decline", "stop", "nothing pending"]) {
+  test(`KAR-531: voice yes cannot approve Bea when the question changes during admission (${change})`, async (t) => {
+    const { ws, ask, say, frame, sent, holdAdmission, drain } = await mailFixture(t);
+    const id = await ask();
+    const decline = async () => {
+      await frame(ws, "confirm.answer", { id, yes: false });
+      await drain();
+    };
+    if (change === "nothing pending") await decline();
+    const { checking, release } = holdAdmission();
+    const stale = say("stale", "Yes");
+    await checking;
+    if (change === "decline") await decline();
+    if (change === "stop") await frame(ws, "stop", { run: "a" });
+    const next = await ask("b", "Bea");
+    assert.notEqual(next, id);
+    release();
+    await stale;
+    assert.deepEqual(sent, []);
+    assert.match(ws.last("reply")!.text, /confirmation changed/);
+    assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id, outcome: "no" });
+    await frame(ws, "confirm.answer", { id, yes: true, source: "tap" });
+    await drain();
+    assert.equal(ws.last("error")?.error, "confirmation_changed");
+    assert.deepEqual(sent, []);
+    await say("fresh", "Yes");
+    assert.deepEqual(sent, ["Bea@example.test"]);
+    assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: next, outcome: "yes" });
+  });
+}
+
+const VOICE_CONFIRMATION = "voice.confirmation.v1";
+const spokenAnswer = (id: string, confirmation: unknown, text = "Yes") => ({
+  id, text, via: "voice", final: true, quiet: true, voice_confirmation: confirmation,
+});
+
+for (const change of ["decline", "expiry", "none"]) {
+  test(`KAR-532: ${change} then a different question before ingress cannot redirect a spoken yes`, async (t) => {
+    const { ask, ws, frame, sent, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+    const original = change === "none" ? null : await ask();
+    if (change === "decline") await frame(ws, "confirm.answer", { id: original, yes: false });
+    if (change === "expiry") t.mock.timers.enable({ apis: ["Date"], now: ws.last("confirm")!.expires_at + 1 });
+    const next = await ask("b", "Bea");
+    await frame(ws, "request", spokenAnswer("late", original));
+    await drain();
+    assert.deepEqual(sent, []);
+    assert.match(ws.last("reply")!.text, /confirmation changed/);
+    assert.ok(ws.last("features")!.types.includes(VOICE_CONFIRMATION));
+    await frame(ws, "request", spokenAnswer("fresh", next));
+    await drain();
+    assert.deepEqual(sent, ["Bea@example.test"]);
+    assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: next, outcome: "yes" });
+  });
+}
+
+test("KAR-532: a negotiated Mac needs the original ID, not a tap, request id or stale approval wording", async (t) => {
+  const { ws, ask, frame, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const id = await ask();
+  for (const fields of [spokenAnswer("missing", undefined), spokenAnswer("request-id", "a"), spokenAnswer("other", "another", "Go ahead"),
+    spokenAnswer("alias", "another", "Yes, send it."), spokenAnswer("cleanup", "another", "Archive them"), { ...spokenAnswer("early", id), final: false }]) {
+    await frame(ws, "request", fields);
+    await drain();
+    assert.deepEqual(sent, []);
+    assert.equal(ws.last("reply")!.id, fields.id);
+    assert.match(ws.last("reply")!.text, /confirmation changed/);
+    assert.equal(ws.last("confirm.cleared"), undefined);
+  }
+  await frame(ws, "request", spokenAnswer("answer", id, "Yes, send it."));
+  await drain();
+  await frame(ws, "request", spokenAnswer("duplicate", id));
+  await drain();
+  assert.deepEqual(sent, ["Ada@example.test"]);
+});
+
+test("KAR-532: only an opted-in Mac negotiates binding; older Mac voice still follows the existing policy", async (t) => {
+  const { ws, connect, ask, say, frame, drain, sent } = await mailFixture(t);
+  const other = await connect("other", { kind: "windows", capabilities: [VOICE_CONFIRMATION] });
+  for (const peer of [ws, other]) assert.ok(!peer.last("features")!.types.includes(VOICE_CONFIRMATION));
+  const id = await ask();
+  await frame(ws, "request", spokenAnswer("not-negotiated", id));
+  await drain();
+  assert.deepEqual(sent, []);
+  assert.match(ws.last("reply")!.text, /confirmation changed/);
+  await say("a-yes", "Yes");
+  assert.deepEqual(sent, ["Ada@example.test"]);
+});
+
+for (const change of ["question", "socket"]) {
+  test(`KAR-532: replacing the ${change} during admission invalidates even a matching capture`, async (t) => {
+    const { ws, mac, ask, holdAdmission, frame, sent, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+    const id = await ask();
+    const { checking, release } = holdAdmission();
+    const stale = frame(ws, "request", spokenAnswer("held", id));
+    await checking;
+    let current = ws;
+    if (change === "question") {
+      await frame(ws, "confirm.answer", { id, yes: false });
+      await ask("b", "Bea");
+    } else {
+      current = await mac();
+      assert.equal(current.last("confirm")!.id, id);
+    }
+    release();
+    await stale;
+    await drain();
+    assert.deepEqual(sent, []);
+    await frame(current, "request", spokenAnswer("fresh", current.last("confirm")!.id));
+    await drain();
+    assert.deepEqual(sent, [change === "question" ? "Bea@example.test" : "Ada@example.test"]);
+  });
+}
+
+test("KAR-532: replacing the socket while loading tools cannot consume a captured approval", async (t) => {
+  const { ws, ask, mac, hooks, frame, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const card = await ask();
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  hooks.get = async (key) => {
+    if (!key.startsWith("nodeTools:")) return;
+    reading.resolve();
+    await release.promise;
+  };
+  await frame(ws, "request", spokenAnswer("held", card));
+  await reading.promise;
+  const current = await mac();
+  release.resolve();
+  await drain();
+  assert.deepEqual(sent, []);
+  assert.equal(current.last("confirm")!.id, card);
+  await frame(current, "request", spokenAnswer("fresh", card));
+  await drain();
+  assert.deepEqual(sent, ["Ada@example.test"]);
+});
+
+test("KAR-532: a valid capture is still subject to the contested-question guard", async (t) => {
+  const { ws, ask, frame, drain, sent, access } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const id = await ask();
+  access().pendingContested = true;
+  await frame(ws, "request", spokenAnswer("contested", id));
+  await drain();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id, outcome: "expired" });
+});
+
+for (const pipeline of [false, true]) {
+  test(`KAR-532: a malformed binding never records unchecked private text (pipeline: ${pipeline})`, async (t) => {
+    const { ws, frame, drain, restart, connect, stored } = await mailFixture(t, undefined, pipeline ? [VOICE_CONFIRMATION, PIPELINE] : [VOICE_CONFIRMATION]);
+    const id = crypto.randomUUID();
+    await frame(ws, "request", { ...spokenAnswer(id, { id: "bad" }, "passport number TEST12345"), reserve: pipeline });
+    await drain();
+    assert.equal(ws.last("reply")?.history, false);
+    assert.equal(ws.last("reply")?.state, "error");
+    if (pipeline) {
+      await frame(ws, "request.status", { request: id });
+      assert.equal(receipt(ws).state, "completed");
+      assert.equal(receipt(ws).outcome, "error");
+    }
+    restart();
+    const other = await connect("other-device", { kind: "mac" });
+    await frame(other, "history.get", { id: "history" });
+    await drain();
+    assert.ok(other.last("history"));
+    assert.doesNotMatch(JSON.stringify([ws.sent, other.sent, stored.get("history")]), /TEST12345/);
+  });
+}
+
+test("KAR-532: a captured ID cannot bypass a receipt card", async (t) => {
+  const { ws, frame, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, PIPELINE]);
+  await frame(ws, "request", { id: crypto.randomUUID(), via: "voice", final: true, quiet: true, text: "Email Ada", reserve: true });
+  await drain();
+  const card = ws.last("confirm")!;
+  assert.ok(card.id && card.run);
+  await frame(ws, "request", { ...spokenAnswer(crypto.randomUUID(), card.id), reserve: true });
+  await drain();
+  assert.equal(receipt(ws).state, "accepted");
+  assert.match(ws.last("reply")!.text, /confirmation card/);
+  assert.deepEqual(sent, []);
+  await frame(ws, "confirm.answer", { id: card.id, yes: true, source: "tap" });
+  await drain();
+  assert.deepEqual(sent, ["Ada@example.test"]);
+});
 
 test("feature negotiation preserves the old typed ack and requires a proved, opted-in socket", async (t) => {
   const { connect, frame, drain, access } = fixture(t, false);
@@ -929,11 +1449,12 @@ test("KAR-475: the local Mac receipt pair takes only hello, Stop and its refused
   assert.equal(early.last("ready"), undefined);
 
   const held = await upgrade();
-  let release!: () => void;
-  hooks.localKey = () => new Promise((resolve) => { release = () => resolve(KEY); });
+  const keyRequested = Promise.withResolvers<() => void>();
+  hooks.localKey = () => new Promise((resolve) => keyRequested.resolve(() => resolve(KEY)));
   const hello = frame(held, "hello", { device: { kind: "mac", name: "mac" }, capabilities: [CAP, REQUIRED] });
-  for (let i = 0; i < 100 && !release; i++) await new Promise((resolve) => setImmediate(resolve));
-  assert.ok(release, "hello is waiting on the pair's key admission");
+  const deadline = setTimeout(() => keyRequested.reject(new Error("hello timed out before requesting the pair's key")), 5_000);
+  const release = await Promise.race([keyRequested.promise, hello]).finally(() => clearTimeout(deadline));
+  assert.ok(release, "hello ended before requesting the pair's key");
   assert.notEqual(held.attachment.requestReceipts, true);
   const request = crypto.randomUUID();
   await frame(held, "request.reserve", { request });
@@ -1228,4 +1749,107 @@ test("clarification handles are never reused on one socket, and a spent socket a
   assert.equal(ws.sent.filter((entry) => entry.type === "clarification.prompt").length, before);
   assert.equal(ws.last("reply")?.text, "Which item should I delete? Say “delete” followed by its exact name.");
   assert.equal(ws.last("reply")?.quiet, undefined);
+});
+
+test("KAR-512: a pipelined request reserves and submits in one frame only where the brain echoed pipelining", async (t) => {
+  const { connect, frame, drain, access } = fixture(t);
+  const answered: string[] = [];
+  const hold = Promise.withResolvers<void>();
+  access().answer = async (_ws: unknown, id: string) => { answered.push(id); await hold.promise; };
+  const ws = await connect("pipelined-mac", { kind: "mac", capabilities: [PIPELINE] });
+  assert.ok(ws.last("features")!.types.includes(PIPELINE));
+  const request = crypto.randomUUID();
+  await frame(ws, "request", { id: request, text: "open Notes", via: "voice", reserve: true });
+  const accepted = receipt(ws);
+  assert.equal(accepted.request, request);
+  assert.equal(accepted.state, "accepted");
+  assert.equal(ws.sent.filter((f) => f.type === "request.receipt" && f.state === "reserved").length, 0);
+  await frame(ws, "request", { id: request, text: "open Notes", via: "voice", reserve: true });
+  assert.deepEqual(receipt(ws), { type: "request.receipt", request, state: "accepted", run: accepted.run });
+  hold.resolve();
+  await drain();
+  assert.deepEqual(answered, [accepted.run]);
+
+  const plain = await connect("ordinary-mac", { kind: "mac" });
+  assert.ok(!plain.last("features")!.types.includes(PIPELINE));
+  const other = crypto.randomUUID();
+  await frame(plain, "request", { id: other, text: "open Notes", via: "voice", reserve: true });
+  assert.equal(receipt(plain).state, "unknown");
+  const keyless = await connect("keyless-mac", { kind: "mac", keyed: false, capabilities: [PIPELINE] });
+  assert.ok(!keyless.last("features")!.types.includes(PIPELINE));
+  await drain();
+  assert.deepEqual(answered, [accepted.run]);
+});
+
+test("KAR-512: a Stop sent right behind a pipelined request stops its run before any model call", async (t) => {
+  const { connect, frame, drain, hooks, models, sql } = fixture(t);
+  const ws = await connect("pipelined-mac", { kind: "mac", capabilities: [PIPELINE] });
+  const request = crypto.randomUUID();
+  const readingTools = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  hooks.get = async (key) => {
+    if (!key.startsWith("nodeTools:")) return;
+    readingTools.resolve();
+    await ready.promise;
+  };
+  await Promise.all([
+    frame(ws, "request", { id: request, text: "open Notes", via: "voice", reserve: true }),
+    frame(ws, "request.stop", { request }),
+  ]);
+  const receipts = ws.sent.filter((f) => f.type === "request.receipt" && f.request === request);
+  assert.deepEqual(receipts.map((f) => f.state), ["accepted", "completed"]);
+  assert.equal(receipts[1].outcome, "stopped");
+  ready.resolve();
+  await drain();
+  assert.equal(models(), 0);
+  assert.equal(ws.last("call"), undefined);
+  assert.deepEqual(sql.exec("SELECT dispatched, outcome, stop_requested FROM request_receipts WHERE id = ?", request).toArray().map((row) => ({ ...row })), [{ dispatched: 0, outcome: "stopped", stop_requested: 1 }]);
+});
+
+test("KAR-512: a pipelined run starts only after a Stop behind it clears its slow admission", async (t) => {
+  const { connect, frame, drain, hooks, models, sql } = fixture(t);
+  const ws = await connect("pipelined-mac", { kind: "mac", capabilities: [PIPELINE] });
+  const request = crypto.randomUUID();
+  const key = hooks.key;
+  const admitting = Promise.withResolvers<void>();
+  let keys = 0;
+  hooks.key = async (hash) => {
+    if (keys++ > 0) await admitting.promise;
+    return key(hash);
+  };
+  const sent = frame(ws, "request", { id: request, text: "open Notes", via: "voice", reserve: true });
+  const stopped = frame(ws, "request.stop", { request });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(ws.sent.filter((f) => f.type === "request.receipt").map((f) => f.state), ["accepted"]);
+  assert.equal(models(), 0);
+  admitting.resolve();
+  await Promise.all([sent, stopped]);
+  await drain();
+  const receipts = ws.sent.filter((f) => f.type === "request.receipt" && f.request === request);
+  assert.deepEqual(receipts.map((f) => [f.state, f.outcome]), [["accepted", undefined], ["completed", "stopped"]]);
+  assert.equal(models(), 0);
+  assert.equal(ws.last("call"), undefined);
+  assert.deepEqual(sql.exec("SELECT dispatched, outcome FROM request_receipts WHERE id = ?", request).toArray().map((row) => ({ ...row })), [{ dispatched: 0, outcome: "stopped" }]);
+});
+
+test("KAR-512: a resent pipelined request the brain already ran gets its receipt, never the rate limit", async (t) => {
+  const { connect, frame, drain, access } = fixture(t);
+  access().answer = async () => {};
+  const first = await connect("pipelined-mac", { kind: "mac", capabilities: [PIPELINE] });
+  const request = crypto.randomUUID();
+  await frame(first, "request", { id: request, text: "send the report", via: "voice", reserve: true });
+  const run = receipt(first).run;
+  assert.equal(receipt(first).state, "accepted");
+  await drain();
+  access().allow = async (kind: string) => kind !== "request";
+  const again = await connect("pipelined-mac", { kind: "mac", capabilities: [PIPELINE] });
+  await frame(again, "request", { id: request, text: "send the report", via: "voice", reserve: true });
+  assert.equal(again.last("reply"), undefined);
+  assert.equal(receipt(again).request, request);
+  assert.equal(receipt(again).run, run);
+  assert.notEqual(receipt(again).state, "accepted");
+  const fresh = crypto.randomUUID();
+  await frame(again, "request", { id: fresh, text: "open Notes", via: "voice", reserve: true });
+  assert.equal(again.last("reply")?.id, fresh);
+  assert.equal(again.last("reply")?.state, "error");
 });

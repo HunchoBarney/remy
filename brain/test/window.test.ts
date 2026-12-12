@@ -396,7 +396,7 @@ test("after its hello, a node hears the home's place from Cloudflare's IP locati
     const { stored, sent, say } = home();
     stored.set("place", { city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.slice(0, 3), [{ type: "ready", reads_unsure: true }, { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "eyes", "eyes.buttons", "tv"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
+    assert.deepEqual(sent.slice(0, 3), [{ type: "ready", reads_unsure: true }, { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "eyes", "eyes.buttons", "tv"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
     const weather = sent.find((message) => message.type === "weather")!;
     assert.deepEqual([weather.type, weather.id, weather.place, weather.units, weather.now.temp, weather.now.text], ["weather", undefined, { city: "San Francisco", source: "ip" }, "f", 54, "Clear"]);
     await say({ type: "weather.get", id: "w1" });
@@ -1796,7 +1796,7 @@ test("“What should I know?” by voice gives a Mac with speech.items.v1 its to
   assert.match(reply.text, /^I found 2 things so far/);
   assert.doesNotMatch(reply.text, /Fixture|flight|bill/i);
   assert.equal(reply.speak?.mode, "items");
-  assert.match(reply.speak.text, /^Two things\. First, Fixture .+\. And Fixture .+\./);
+  assert.match(reply.speak.text, /^Two things\. First, Fixture flight .+\. And Pay Airline bill, due .+\./);
   assert.doesNotMatch(reply.speak.text, /A2D7Q9|private@example/);
   assert.equal(reply.speak.ids.length, 2);
   assert.ok(reply.speak.expires_at > now && reply.speak.expires_at <= Date.now() + 60_000);
@@ -1917,6 +1917,7 @@ test("a check with every feed rule off and no brief due reads nothing from Compo
     await say({ type: "suggestion.act", id: "a0", rule: "gmail.reply", action: "never" });
     await say({ type: "suggestion.act", id: "a1", rule: "slack.catchup", action: "never" });
     await say({ type: "suggestion.act", id: "a2", rule: "gmail.next", action: "never" });
+    await say({ type: "suggestion.act", id: "a3", rule: "gmail.cleanup", action: "never" });
     asked.length = 0;
     stored.set("checkAt", Date.now() - 1);
     await instance.alarm();
@@ -2323,7 +2324,7 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
   try {
     const { sent, say } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "eyes", "eyes.buttons", "tv"] });
+    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "eyes", "eyes.buttons", "tv"] });
     await say({ type: "feed.get", id: "f1" });
     const pushed = sent.pop();
     const answered = sent.pop();
@@ -3417,10 +3418,13 @@ test("JARA-139-07: a home over its day can still disconnect an app and forget it
     const shared = directory();
     const spent = "acct_" + "4".repeat(20);
     shared.spend.charge(spent, DEFAULT_CAPS.home);
-    const { sent, say, ws } = home({ COMPOSIO_API_KEY: "key", SUPERMEMORY_API_KEY: "sm", DIRECTORY: shared });
+    const { sent, say, ws, sql } = home({ COMPOSIO_API_KEY: "key", SUPERMEMORY_API_KEY: "sm", DIRECTORY: shared });
     ws.serializeAttachment({ home: spent });
     await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    sql.exec("INSERT INTO written_to (account, address) VALUES (?, ?)", "acct", "dana@firm-cpa.com");
+    sql.exec("INSERT INTO written_to_read (account, newest, at) VALUES (?, ?, ?)", "acct", 1, 1);
     await say({ type: "apps.disconnect", id: "d1", slug: "gmail" });
+    assert.deepEqual(["written_to", "written_to_read"].map((table) => Number(sql.exec(`SELECT count(*) AS n FROM ${table}`).toArray()[0].n)), [0, 0], "disconnecting Gmail forgets who he writes to");
     assert.ok(calls.includes("DELETE https://backend.composio.dev/api/v3.1/connected_accounts/ca1"), calls.join("\n"));
     assert.equal(sent.find((message) => message.id === "d1")?.type, "apps");
     const events = audit.mock.calls.map((call) => JSON.parse(String(call.arguments[0]))).filter((event) =>
@@ -4568,7 +4572,9 @@ test("switching the default Calendar separates overlapping IDs and never reroute
   await say({ type: "calendar.delete", id: "ask-a", event: a });
   const confirm = sent.find((entry) => entry.type === "confirm");
   assert.match(confirm?.prompt, /Account A/);
-  assert.doesNotMatch(JSON.stringify(confirm), /ca-cal|ca-b/);
+  const { id: confirmID, ...shown } = confirm;
+  assert.ok(!["ca-cal", "ca-b"].includes(confirmID));
+  assert.doesNotMatch(JSON.stringify(shown), /ca-cal|ca-b/);
 
   provider.selectCalendar("ca-b");
   await get("b");

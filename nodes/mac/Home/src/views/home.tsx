@@ -30,7 +30,7 @@ import { openTasksOn } from "@/views/tasks"
 export function useUndo() {
   const client = useClient()
   return async (item: ActivityItem) => {
-    if (await client.undo(item.id)) toast(`Undid “${item.text}”`, { description: item.app })
+    if (await client.undo(item.id, item.run)) toast(`Undid “${item.text}”`, { description: item.app })
   }
 }
 

@@ -54,4 +54,33 @@ struct ScreenControlTests {
         #expect(background["steps"]?.array?.first?["args"]?["delivery_mode"] == nil)
         #expect(background["key"]?.string == "f")
     }
+
+    @Test func shorthandClicksStayInTheBackgroundLikeLonghandClicks() {
+        let point: [String: JSONValue] = ["pid": .number(123), "window_id": .number(456), "x": .number(10), "y": .number(20)]
+        var foreground = point
+        foreground["delivery_mode"] = .string("foreground")
+        let check = JSONValue.object(["role": .string("button"), "name": .string("Blue square")])
+        let steps: [JSONValue] = [
+            .object(["tool": .string("click"), "args": .object(foreground)]),
+            .object(["click": .object(foreground), "wait_for": check, "timeout_ms": .number(250)]),
+            .object(["press": .object(foreground), "expect": .array([check])]),
+        ]
+        let background = NodeTools.inBackground(["steps": .array(steps), "foreground_fallback": .bool(true)])
+        #expect(background == ["steps": .array([
+            .object(["tool": .string("click"), "args": .object(point)]),
+            .object(["click": .object(point), "wait_for": check, "timeout_ms": .number(250)]),
+            .object(["press": .object(point), "expect": .array([check])]),
+        ])])
+    }
+
+    @Test func theDriversLegacyDispatchAndMixedCaseCannotRequestForegroundInput() {
+        let key: JSONValue = .object(["key": .string("c"), "delivery_mode": .string("Foreground"), "dispatch": .string("FOREGROUND")])
+        let text: JSONValue = .object(["text": .string("foreground"), "delivery_mode": .string("background")])
+        let background = NodeTools.inBackground([
+            "dispatch": .string("foreground"),
+            "steps": .array([.object(["key": key]), .object(["type": text])]),
+        ])
+        #expect(background == ["steps": .array([.object(["key": .object(["key": .string("c")])]), .object(["type": text])])])
+        #expect(NodeTools.inBackground(["delivery_mode": .string("FoReGrOuNd")]).isEmpty)
+    }
 }

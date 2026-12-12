@@ -47,10 +47,13 @@ final class HomeEventKit {
         guard calendarAllowed, let store = allowedStore() else { return ["calendars": [Any](), "events": [Any]()] }
         let hidden = Set(defaults.stringArray(forKey: Self.hiddenKey) ?? [])
         let calendars = store.calendars(for: .event)
+        let defaultCalendar = store.defaultCalendarForNewEvents?.calendarIdentifier
         let sources = calendars.map { calendar -> [String: Any] in
             let id = Self.prefix + calendar.calendarIdentifier
-            return ["id": id, "name": calendar.title, "source": "mac", "account": calendar.source.title,
-                    "color": hex(calendar.cgColor), "writable": calendar.allowsContentModifications, "shown": !hidden.contains(id)]
+            var source: [String: Any] = ["id": id, "name": calendar.title, "source": "mac", "account": calendar.source.title,
+                                         "color": hex(calendar.cgColor), "writable": calendar.allowsContentModifications, "shown": !hidden.contains(id)]
+            if calendar.calendarIdentifier == defaultCalendar { source["default"] = true }
+            return source
         }
         let start = Date(timeIntervalSince1970: Double(from) / 1000)
         let end = Date(timeIntervalSince1970: Double(to) / 1000)
@@ -80,6 +83,43 @@ final class HomeEventKit {
         let hidden = Set(defaults.stringArray(forKey: Self.hiddenKey) ?? [])
         return store.calendars(for: .event).filter { !hidden.contains(Self.prefix + $0.calendarIdentifier) }
     }
+
+    /// What a card's add made: the activity line, the new item's id, whether
+    /// an identical one was already there (so nothing was added), and whether
+    /// reading it back found it.
+    struct Made {
+        let text: String
+        let id: String
+        let existing: Bool
+        let verified: Bool
+    }
+
+    /// Adds an event unless one with the same title, start and end is already
+    /// on any of the person's calendars; the new one is read back by its id.
+    func add(event fields: [String: Any]) throws -> Made {
+        guard calendarAllowed, let store = allowedStore() else { throw HomeError("Remy isn't allowed to use Calendar. Allow it in Settings.") }
+        if let start = fields["start"] as? Double, let end = fields["end"] as? Double, end >= start {
+            let title = ((fields["title"] as? String) ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+            let from = Date(timeIntervalSince1970: start / 1000), to = Date(timeIntervalSince1970: end / 1000)
+            let window = store.predicateForEvents(withStart: from.addingTimeInterval(-1), end: to.addingTimeInterval(1), calendars: nil)
+            let allDay = fields["all_day"] as? Bool == true
+            let ref = Self.cardRef(fields["notes"] as? String)
+            if let same = store.events(matching: window).first(where: {
+                ($0.title ?? "").trimmingCharacters(in: .whitespaces).lowercased() == title
+                    && (ref == nil || ($0.notes ?? "").contains(ref!))
+                    && (allDay ? $0.isAllDay && Calendar.current.isDate($0.startDate, inSameDayAs: from)
+                        : $0.startDate == from && $0.endDate == to)
+            }) {
+                return Made(text: "“\(same.title ?? "The event")” is already in \(same.calendar.title)", id: eventID(same), existing: true, verified: true)
+            }
+        }
+        let text = try save(event: fields, id: nil)
+        guard let saved = lastSaved else { return Made(text: text, id: "", existing: false, verified: false) }
+        let found = saved.eventIdentifier.flatMap { store.event(withIdentifier: $0) }
+        return Made(text: text, id: eventID(saved), existing: false, verified: found != nil)
+    }
+
+    private var lastSaved: EKEvent?
 
     /// Adds or changes an event; returns the activity line for it.
     func save(event fields: [String: Any], id: String?) throws -> String {
@@ -121,6 +161,7 @@ final class HomeEventKit {
             }
         }
         do { try store.save(event, span: .thisEvent, commit: true) } catch { throw HomeError("Calendar didn't save it.") }
+        lastSaved = event
         return (id == nil ? "Added “" : "Changed “") + (event.title ?? "the event") + "” in " + event.calendar.title
     }
 
@@ -177,7 +218,77 @@ final class HomeEventKit {
         reminder.calendar = list
         try fill(reminder, fields)
         do { try store.save(reminder, commit: true) } catch { throw HomeError("Reminders didn't save it.") }
+        lastReminder = reminder
         return "Added “\(reminder.title ?? "the task")” to \(list.title)"
+    }
+
+    /// The mark Home writes in a card item's notes, so two cards' generic
+    /// "Flight" or "Pay a bill" at the same time aren't taken for one.
+    static func cardRef(_ notes: String?) -> String? {
+        guard let notes, let range = notes.range(of: #"Remy ref [0-9a-f]{6}"#, options: .regularExpression) else { return nil }
+        return String(notes[range])
+    }
+
+    /// The open reminders, for a card's add to find one already there.
+    func openReminders() async -> [[String: Any]] {
+        guard remindersAllowed, let store = allowedStore() else { return [] }
+        return await fetch(store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil), in: store)
+    }
+
+    /// Adds a reminder unless an open one with the same title and due minute
+    /// is already among `open`; the new one is read back by its id.
+    func addTaskMade(_ fields: [String: Any], open: [[String: Any]]) throws -> Made {
+        let title = ((fields["title"] as? String) ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+        let due = fields["due"] as? Double
+        let ref = Self.cardRef(fields["notes"] as? String)
+        if let same = open.first(where: { item in
+            guard ((item["title"] as? String) ?? "").trimmingCharacters(in: .whitespaces).lowercased() == title else { return false }
+            if let ref, !((item["notes"] as? String) ?? "").contains(ref) { return false }
+            guard let due else { return item["due"] == nil }
+            guard let at = item["due"] as? Int else { return false }
+            return abs(Double(at) - due) < 60_000
+        }), let id = same["id"] as? String {
+            return Made(text: "“\((same["title"] as? String) ?? "The task")” is already in Reminders", id: id, existing: true, verified: true)
+        }
+        let text = try addTask(fields)
+        guard let saved = lastReminder else { return Made(text: text, id: "", existing: false, verified: false) }
+        let found = allowedStore()?.calendarItem(withIdentifier: saved.calendarItemIdentifier) as? EKReminder
+        return Made(text: text, id: Self.prefix + saved.calendarItemIdentifier, existing: false, verified: found != nil)
+    }
+
+    private var lastReminder: EKReminder?
+
+    /// What an item Remy added holds now, so Undo can tell it was changed
+    /// since and leave it alone; nil once it's gone.
+    func fingerprint(kind: String, item: String) -> String? {
+        guard let store = allowedStore() else { return nil }
+        if kind == "event" {
+            guard let event = occurrence(item, in: store) else { return nil }
+            return [event.title ?? "", String(ms(event.startDate)), String(ms(event.endDate)), String(event.isAllDay), event.location ?? "",
+                    event.notes ?? "", event.url?.absoluteString ?? "", event.calendar.calendarIdentifier, String(event.availability.rawValue),
+                    alarms(event), String(event.attendees?.count ?? 0), rules(event)].joined(separator: "\u{1F}")
+        }
+        guard let reminder = store.calendarItem(withIdentifier: String(item.dropFirst(Self.prefix.count))) as? EKReminder else { return nil }
+        let due = reminder.dueDateComponents.flatMap { Calendar.current.date(from: $0) }.map { String(ms($0)) } ?? ""
+        let parts = reminder.dueDateComponents.map { [$0.hour, $0.minute].map { $0.map(String.init) ?? "-" }.joined(separator: ":") } ?? ""
+        return [reminder.title ?? "", due, parts, reminder.notes ?? "", String(reminder.isCompleted), reminder.calendar.calendarIdentifier,
+                String(reminder.priority), reminder.url?.absoluteString ?? "", alarms(reminder), rules(reminder)].joined(separator: "\u{1F}")
+    }
+
+    private func rules(_ item: EKCalendarItem) -> String {
+        (item.recurrenceRules ?? []).map(\.description).joined(separator: ";")
+    }
+
+    private func alarms(_ item: EKCalendarItem) -> String {
+        (item.alarms ?? []).map { alarm in alarm.absoluteDate.map { "@" + String(ms($0)) } ?? String(alarm.relativeOffset) }.joined(separator: ",")
+    }
+
+    /// Removes a reminder Remy added, for a card's Undo.
+    func deleteTask(_ id: String) throws -> String {
+        let reminder = try existing(id)
+        let title = reminder.title ?? "the task"
+        do { try allowedStore()?.remove(reminder, commit: true) } catch { throw HomeError("Reminders didn't delete it.") }
+        return "Deleted “\(title)” from \(reminder.calendar.title)"
     }
 
     func updateTask(_ fields: [String: Any]) throws -> String {
@@ -221,6 +332,7 @@ final class HomeEventKit {
                 let date = Date(timeIntervalSince1970: millis / 1000)
                 let allDay = fields["due_all_day"] as? Bool ?? false
                 reminder.dueDateComponents = Calendar.current.dateComponents(allDay ? [.year, .month, .day] : [.year, .month, .day, .hour, .minute], from: date)
+                if fields["alert"] as? Bool == true, !allDay, reminder.alarms?.isEmpty ?? true { reminder.addAlarm(EKAlarm(absoluteDate: date)) }
             }
         }
         if let priority = fields["priority"] as? String {
