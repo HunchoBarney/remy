@@ -3,6 +3,7 @@ import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
 import { type ActivityItem, type AppAction, type AppStatus, appRead, connectorRemoval, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
+import { Whoop, WHOOP_CALLBACK, WHOOP_START, whoopBrowser, type WhoopEnv, type WhoopRequest, type WhoopSource } from "./whoop.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, googleEventId, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
@@ -72,7 +73,7 @@ import { adjustsScreen, ASK_MS, asksScreen, cleanSignal, credentialSeconds, DAIL
 
 setTracingDisabled(true);
 
-interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
+interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv, WhoopEnv {
   HOME: DurableObjectNamespace<Home>;
   DIRECTORY: DurableObjectNamespace<Directory>;
   MODEL: string;
@@ -204,7 +205,7 @@ type Inbound =
   | { type: "device.relink" }
   | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
-  | { type: "apps.list"; id: string }
+  | { type: "apps.list"; id: string; whoop?: "status" | "latest" }
   | { type: "apps.catalog"; id: string; query?: string; category?: string; cursor?: string; limit?: number; ready?: boolean }
   | { type: "apps.connect"; id: string; slug: string }
   | { type: "apps.disconnect"; id: string; slug: string }
@@ -502,6 +503,10 @@ export default {
     const url = new URL(request.url);
     const { pathname } = url;
     if (pathname === "/") return new Response("Remy brain\n");
+    if (pathname === WHOOP_CALLBACK || pathname === WHOOP_START) {
+      if (env.WHOOP !== "on") return new Response("Not found\n", { status: 404 });
+      return whoopBrowser(request, (step) => env.HOME.get(env.HOME.idFromName(OWNER)).whoopOAuth(step));
+    }
     if (pathname === "/v1/apps/connected") {
       const name = url.searchParams.get("home") ?? "";
       if (name === OWNER || ACCOUNT.test(name) || /^install:[0-9a-f]{64}$/.test(name)) {
@@ -1066,6 +1071,8 @@ export class Home extends DurableObject<Env> {
   private readonly prunedPushSockets = new WeakSet<WebSocket>();
   private readonly revokedScanSockets = new WeakSet<WebSocket>();
   private readonly weather = new Weather(this.ctx.storage);
+  private readonly whoop = new Whoop(this.ctx.storage.kv, this.env);
+  private whoopReadEpoch = 0;
   private readonly quick = new Quick(this.ctx.storage.sql);
   private readonly suggestions = new Suggestions(this.ctx.storage.sql);
   private readonly turns = new TurnLog(this.ctx.storage.sql);
@@ -1146,6 +1153,51 @@ export class Home extends DurableObject<Env> {
       put: (id) => (id ? this.ctx.storage.put("composioSessionAll", id) : this.ctx.storage.delete("composioSessionAll").then(() => {})),
       worked: { get: () => this.ctx.storage.get<string[]>("composioWorkedAccounts"), put: (ids) => this.ctx.storage.put("composioWorkedAccounts", ids) },
     }, metered ? this.metered("composio", home, canDispatch) : undefined, callback);
+  }
+
+  private whoopSource(ws: WebSocket): WhoopSource | undefined {
+    const { node, conn, install, home, kind, registered, keyed } = attached(ws);
+    if (!this.wiped && node && conn && install && home === OWNER && kind === "mac" && registered === "mac" && keyed
+        && !this.revokedScanSockets.has(ws) && !this.prunedPushSockets.has(ws) && ws.readyState < 2 && this.socketOf(conn) === ws) return { node, conn };
+  }
+
+  private async whoopAdmitted({ node, conn }: WhoopSource) {
+    const ws = this.socketOf(conn);
+    return !!ws && this.whoopSource(ws)?.node === node && !await this.ctx.storage.get(`retiredNode:${node}`)
+      && await this.admitted(ws, true) && this.whoopSource(ws)?.node === node;
+  }
+
+  async whoopOAuth(request: WhoopRequest) {
+    let origin: WebSocket | undefined;
+    const reply = await this.whoop.browser(request, async (source) => {
+      if (!await this.whoopAdmitted(source)) return false;
+      origin = this.socketOf(source.conn);
+      return !!origin;
+    });
+    if (reply && "status" in reply && origin && this.whoopSource(origin)) {
+      this.pushToSocket(origin, JSON.stringify({ type: "apps.whoop", status: reply.status }));
+    }
+    return reply;
+  }
+
+  private async whoopAction(ws: WebSocket, id: string, action: "connect" | "disconnect" | "latest") {
+    const source = this.whoopSource(ws);
+    if (source && action === "disconnect") this.whoopReadEpoch++;
+    const epoch = this.whoopReadEpoch;
+    const send = (result: object) => ws.send(JSON.stringify({ type: "apps.whoop", id, ...result }));
+    if (!source || !await this.whoopAdmitted(source)) return ws.send(JSON.stringify({ type: "error", id, error: "WHOOP requires a verified owner Mac." }));
+    if (action === "connect") return send(await this.whoop.begin(source, () => this.whoopSource(ws)?.node === source.node));
+    if (action === "disconnect") {
+      await this.whoop.disconnect().catch(() => {});
+      return send({ status: this.whoop.status(source.node) });
+    }
+    const live = () => epoch === this.whoopReadEpoch && this.whoopSource(ws)?.node === source.node && !(attached(ws).share?.send && this.screensMode() !== "off")
+      && ![...this.screenSessions.values()].some((session) => session.source.node === source.node);
+    if (!live()) return send({ status: this.whoop.status(source.node), latest: "private" });
+    const latest = await this.whoop.read(source.node, live, () => this.whoopAdmitted(source));
+    if (!this.whoopSource(ws)) return;
+    const status = this.whoop.status(source.node);
+    send({ status, ...(epoch === this.whoopReadEpoch && status === "connected" ? { latest: live() ? latest : "private" } : {}) });
   }
 
   /** A sign-in finished in the browser: push the fresh app list to the Home window. */
@@ -1862,6 +1914,7 @@ export class Home extends DurableObject<Env> {
   async wipe(home: string): Promise<void> {
     const audit = connectorRemoval("admin.account.revoke");
     this.wiped = true;
+    if (home === OWNER && (this.env.WHOOP || await this.ctx.storage.get("whoop:grant"))) await this.whoop.disconnect();
     this.resumes.clear();
     await this.mailConnectScan.cancel();
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
@@ -2743,6 +2796,12 @@ export class Home extends DurableObject<Env> {
         return send({ type: "history.deleted", id: message.id, turns: removed.turns.map((turn) => turn.id) });
       }
       case "apps.list": {
+        if (message.whoop === "latest") return this.whoopAction(ws, message.id, "latest");
+        if (message.whoop === "status" && home === OWNER && attached(ws).kind === "mac") {
+          const source = this.whoopSource(ws);
+          const status = source ? this.whoop.status(source.node, source.conn) : "verify";
+          send({ type: "apps.whoop", status, ...(status === "pending" ? { until: this.whoop.expires() } : {}) });
+        }
         const apps = await this.apps(home);
         const outlook = attached(ws).scanProgress ? await this.outlookSources(home).catch(() => []) : [];
         return send({ type: "apps", id: message.id, apps: this.withOutlookMailStatus(ws, apps ? await apps.list() : [], outlook.length > 0) });
@@ -2765,6 +2824,7 @@ export class Home extends DurableObject<Env> {
         return send({ type: "apps.catalog", id: message.id, ...page });
       }
       case "apps.connect": {
+        if (message.slug === "whoop") return this.whoopAction(ws, message.id, "connect");
         const apps = await this.apps(home);
         if (!apps) return send({ type: "apps.connect", id: message.id, error: "unavailable" });
         if (message.slug === "outlook" && attached(ws).scanProgress && !this.outlookMailEnabled()) {
@@ -2853,6 +2913,7 @@ export class Home extends DurableObject<Env> {
         return send({ ...started, id: message.id });
       }
       case "apps.disconnect": {
+        if (message.slug === "whoop") return this.whoopAction(ws, message.id, "disconnect");
         const release = message.slug === "gmail" ? this.writtenTo.unlink() : undefined;
         try {
           const apps = await this.apps(home, false);

@@ -12,6 +12,7 @@ import { AppLogo } from "@/components/app-logo"
 import { RemyMark } from "@/components/remy-mark"
 import { Switch } from "@/components/ui/switch"
 import { AppBrowser } from "@/components/app-browser"
+import { Whoop } from "@/components/whoop"
 import { PlacePicker } from "@/components/place-picker"
 import { FeedbackDialog } from "@/components/feedback"
 import type { SettingKey, Settings, SuggestionKind } from "@/bridge/types"
@@ -268,13 +269,15 @@ function Permissions() {
 
 function Apps() {
   const client = useClient()
-  const { apps, mutes, loaded, connection } = useRemyState()
+  const { apps, mutes, loaded, connection, whoop, settings } = useRemyState()
   const [adding, setAdding] = useState(false)
+  const showWhoop = whoop && !["setup", "verify", "ready"].includes(whoop)
   return (
     <>
       <Group title="Connected apps">
         {!loaded.apps && [0, 1].map((i) => <div key={i} className="flex items-center gap-3 px-3.5 py-3"><Skeleton className="size-6 rounded-md" /><Skeleton className="h-3 w-40" /></div>)}
-        {loaded.apps && apps.length === 0 && (connection === "offline" ? (
+        {showWhoop && <Whoop key={`${settings?.epoch}-${whoop}-${adding}`} />}
+        {loaded.apps && apps.length === 0 && !showWhoop && (connection === "offline" ? (
           <div className="flex items-start gap-2 px-3.5 py-4 text-[12.5px] text-muted-foreground"><WifiOff className="mt-0.5 size-3.5 shrink-0" /> Your apps show here again when Remy reconnects.</div>
         ) : (
           <div className="px-3.5 py-4">

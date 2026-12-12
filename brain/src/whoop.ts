@@ -1,0 +1,317 @@
+import { sha256 } from "./homes.ts";
+import { sealKey } from "./push.ts";
+
+export const WHOOP_CALLBACK = "/v1/apps/whoop/callback";
+export const WHOOP_ORIGIN = "https://remy-brain.gokayakusa.workers.dev";
+const redirect = WHOOP_ORIGIN + WHOOP_CALLBACK;
+const scopes = "read:sleep read:recovery offline";
+export const WHOOP_START = "/v1/apps/whoop/start";
+const provider = "https://api.prod.whoop.com";
+const cookie = "__Host-remy-whoop";
+const pending = "whoop:pending";
+const grant = "whoop:grant";
+const attemptMs = 10 * 60_000;
+const encoder = new TextEncoder();
+
+export interface WhoopEnv {
+  WHOOP?: string;
+  WHOOP_CLIENT_ID?: string;
+  WHOOP_CLIENT_SECRET?: string;
+  WHOOP_TOKEN_KEY?: string;
+  BRAIN_URL?: string;
+}
+
+export type WhoopSource = { node: string; conn: string };
+type Attempt = WhoopSource & { digest: string; until: number; state?: string };
+type Tokens = { access: string; refresh: string; until: number };
+type Sealed = { node: string; iv: Uint8Array; data: ArrayBuffer; revoking?: boolean };
+type Status = "setup" | "ready" | "pending" | "connected" | "reconnect" | "other_mac" | "revoking" | "denied" | "failed" | "expired";
+type Metric = number | "missing" | "pending" | "unscorable";
+type Latest = { ended: number; sleep: Metric; recovery: Metric } | "missing" | "unavailable";
+export type WhoopRequest = { ticket: string } | { nonce: string; state: string; code?: string; error?: string };
+type BrowserReply = { location: string; nonce: string } | { status: Status } | null;
+
+function parseStep(url: URL, headers: Headers): WhoopRequest | null {
+  const query = url.searchParams;
+  const one = (name: string) => query.getAll(name).length === 1 ? query.get(name)! : "";
+  if (url.pathname === WHOOP_START) {
+    const ticket = one("ticket");
+    return [...query].length === 1 && /^[\w-]{43}$/.test(ticket) ? { ticket } : null;
+  }
+  const cookies = (headers.get("cookie") ?? "").split(";").map((v) => v.trim()).filter((v) => v.startsWith(`${cookie}=`));
+  const nonce = cookies[0]?.slice(cookie.length + 1);
+  const state = one("state");
+  if (cookies.length !== 1 || !/^[\w-]{43}$/.test(nonce) || !/^[\w-]{8}$/.test(state)
+      || query.has("code") === query.has("error")
+      || [...query.keys()].some((key) => !["state", "code", "error", "error_description", "error_hint", "error_uri", "scope"].includes(key))) return null;
+  const code = one("code");
+  const error = one("error");
+  if (code && code.length <= 4096 && !/\s/.test(code)) return { nonce, state, code };
+  return error ? { nonce, state, error } : null;
+}
+
+export async function whoopBrowser(request: Request, step: (input: WhoopRequest) => Promise<BrowserReply>): Promise<Response> {
+  const url = new URL(request.url);
+  const headers = new Headers({ "cache-control": "no-store", "referrer-policy": "no-referrer",
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'", "content-type": "text/plain; charset=utf-8" });
+  const input = request.method === "GET" && url.origin === WHOOP_ORIGIN ? parseStep(url, request.headers) : null;
+  const reply = input && await step(input).catch(() => null);
+  if (!reply) return new Response("Invalid or expired sign-in. Start again in Remy.", { status: 400, headers });
+  const setCookie = (value: string, seconds: number) => headers.set("set-cookie", `${cookie}=${value}; Max-Age=${seconds}; Path=/; HttpOnly; Secure; SameSite=Lax`);
+  if ("location" in reply) {
+    setCookie(reply.nonce, attemptMs / 1000);
+    headers.set("location", reply.location);
+    return new Response(null, { status: 302, headers });
+  }
+  setCookie("", 0);
+  const result = reply.status === "connected" ? "WHOOP connected." : reply.status === "denied" ? "Permission declined." : "WHOOP didn't connect.";
+  return new Response(`${result} Return to Remy.`, { headers });
+}
+
+async function api(path: string, init: RequestInit) {
+  const response = await fetch(provider + path, { ...init, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(6_000) });
+  if (response.status >= 300 && response.status < 400) throw new Error("Unexpected WHOOP redirect");
+  return response;
+}
+
+function data(path: string, access: string, method = "GET") {
+  return api("/developer/v2/" + path, { method, headers: { authorization: `Bearer ${access}` } });
+}
+
+class InvalidGrant extends Error {}
+class Unauthorized extends Error {}
+
+async function exchange(env: WhoopEnv, params: Record<string, string>): Promise<Tokens> {
+  const response = await api("/oauth/oauth2/token", { method: "POST", body: new URLSearchParams({
+    client_id: env.WHOOP_CLIENT_ID!, client_secret: env.WHOOP_CLIENT_SECRET!, ...params,
+  }) });
+  const body = await response.json<Record<string, unknown>>();
+  if (!response.ok) {
+    if (response.status === 400 && body.error === "invalid_grant") throw new InvalidGrant();
+    throw new Error("Token exchange failed");
+  }
+  const { token_type, access_token, refresh_token, scope, expires_in } = body;
+  const granted = typeof scope === "string" ? scope.trim().split(/\s+/).sort().join(" ") : "";
+  if (typeof token_type !== "string" || token_type.toLowerCase() !== "bearer" || typeof access_token !== "string" || !access_token
+      || typeof refresh_token !== "string" || !refresh_token || granted !== scopes.split(" ").sort().join(" ")
+      || typeof expires_in !== "number" || !Number.isSafeInteger(expires_in) || expires_in <= 0) {
+    if (typeof access_token === "string" && access_token) await data("user/access", access_token, "DELETE").catch(() => {});
+    throw new InvalidGrant();
+  }
+  return { access: access_token, refresh: refresh_token, until: Date.now() + 1000 * expires_in };
+}
+
+type RecordData = { id?: string; user_id?: number; cycle_id?: number; sleep_id?: string; nap?: boolean; end?: string; score_state?: string;
+  score?: { stage_summary?: Record<string, unknown>; recovery_score?: number } };
+
+function metric(record: RecordData, value?: number): Metric {
+  if (record.score_state === "PENDING_SCORE") return "pending";
+  if (record.score_state === "UNSCORABLE") return "unscorable";
+  return record.score_state === "SCORED" && value !== undefined ? value : "missing";
+}
+
+async function latest(access: string, live: () => boolean): Promise<Latest> {
+  const since = Date.now() - 72 * 3600_000;
+  const read = async (path: string) => {
+    if (!live()) throw new Error("Closed");
+    const response = await data(path, access);
+    if (response.status === 401 || response.status === 403) throw new Unauthorized();
+    return response;
+  };
+  const sleeps = await read(`activity/sleep?limit=5&start=${encodeURIComponent(new Date(since).toISOString())}`);
+  if (!sleeps.ok) return "unavailable";
+  const { records } = await sleeps.json<{ records: RecordData[] }>();
+  if (!Array.isArray(records)) return "unavailable";
+  const sleep = records.find((entry) => entry?.nap === false);
+  if (!sleep) return "missing";
+  const ended = Date.parse(sleep.end ?? "");
+  if (!sleep.id || !Number.isSafeInteger(sleep.cycle_id) || !Number.isSafeInteger(sleep.user_id)
+      || !Number.isFinite(ended) || ended < since || ended > Date.now()) return "unavailable";
+  const stages = ["light", "slow_wave", "rem"].map((key) => sleep.score?.stage_summary?.[`total_${key}_sleep_time_milli`]);
+  const minutes = stages.every((ms): ms is number => typeof ms === "number" && Number.isSafeInteger(ms) && ms >= 0 && ms <= 86_400_000)
+    ? Math.round(stages.reduce((sum, ms) => sum + ms, 0) / 60_000) : undefined;
+  const result: Latest = { ended, sleep: metric(sleep, minutes), recovery: "missing" };
+  const response = await read(`cycle/${sleep.cycle_id}/recovery`);
+  if (response.status === 404) return result;
+  if (!response.ok) return "unavailable";
+  const recovery = await response.json<RecordData>();
+  if (recovery.sleep_id !== sleep.id || recovery.user_id !== sleep.user_id || recovery.cycle_id !== sleep.cycle_id) return result;
+  const score = recovery.score?.recovery_score;
+  result.recovery = metric(recovery, typeof score === "number" && score >= 0 && score <= 100 ? score : undefined);
+  return result;
+}
+
+export class Whoop {
+  private tail = Promise.resolve();
+  private closing = false;
+  private generation = 0;
+
+  constructor(private readonly kv: SyncKvStorage, private readonly env: WhoopEnv) {}
+
+  private exclusive<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.tail.then(work);
+    this.tail = result.then(() => {}, () => {});
+    return result;
+  }
+
+  private configured() {
+    return this.env.WHOOP === "on" && this.env.BRAIN_URL === WHOOP_ORIGIN && this.env.WHOOP_CLIENT_ID?.trim()
+      && this.env.WHOOP_CLIENT_SECRET?.trim() && /^[A-Za-z0-9+/]{43}=$/.test(this.env.WHOOP_TOKEN_KEY ?? "");
+  }
+
+  status(node: string, conn?: string): Status {
+    const saved = this.kv.get<Sealed>(grant);
+    if (this.closing || saved?.revoking) return "revoking";
+    if (!this.configured()) return saved ? "revoking" : "setup";
+    if (saved) return saved.node === node ? "connected" : "other_mac";
+    const attempt = this.kv.get<Attempt>(pending);
+    if (attempt?.node === node) return attempt.until > Date.now() && (!conn || attempt.conn === conn) ? "pending" : "expired";
+    return this.kv.get<Status>("whoop:state") ?? "ready";
+  }
+
+  expires() {
+    return this.kv.get<Attempt>(pending)?.until;
+  }
+
+  async begin(source: WhoopSource, live: () => boolean) {
+    const generation = this.generation;
+    const ticket = sealKey();
+    const digest = await sha256(ticket);
+    const status = this.status(source.node);
+    if (generation !== this.generation || !live() || !["ready", "pending", "reconnect", "failed", "denied", "expired"].includes(status)) return { status };
+    this.generation++;
+    const until = Date.now() + attemptMs;
+    this.kv.put(pending, { ...source, digest, until } satisfies Attempt);
+    return { status: "pending", until, url: `${WHOOP_ORIGIN}${WHOOP_START}?ticket=${ticket}` };
+  }
+
+  async browser(input: WhoopRequest, admit: (source: WhoopSource) => Promise<boolean>): Promise<BrowserReply> {
+    if (!this.configured() || this.closing) return null;
+    const digest = await sha256("ticket" in input ? input.ticket : input.nonce);
+    const attempt = this.kv.get<Attempt>(pending);
+    if (this.kv.get(grant) || !attempt || digest !== attempt.digest || attempt.until <= Date.now()
+        || attempt.state !== ("ticket" in input ? undefined : input.state)) return null;
+    this.kv.delete(pending);
+    const generation = this.generation;
+    const current = async () => await admit(attempt) && !this.closing && generation === this.generation && attempt.until > Date.now();
+    if (!await current()) return null;
+    if ("ticket" in input) {
+      const nonce = sealKey();
+      const state = sealKey().slice(0, 8);
+      const browserDigest = await sha256(nonce);
+      if (generation !== this.generation || this.kv.get(grant)) return null;
+      this.kv.put(pending, { ...attempt, digest: browserDigest, state });
+      const params = new URLSearchParams({ client_id: this.env.WHOOP_CLIENT_ID!, response_type: "code", redirect_uri: redirect, scope: scopes, state });
+      return { location: `${provider}/oauth/oauth2/auth?${params}`, nonce };
+    }
+    return this.exclusive(async () => {
+      if (generation !== this.generation || this.kv.get(grant)) return null;
+      let status: Status = input.error === "access_denied" ? "denied" : "failed";
+      if (input.code) {
+        try {
+          const tokens = await exchange(this.env, { grant_type: "authorization_code", redirect_uri: redirect, code: input.code });
+          const saved = await this.seal(attempt.node, tokens);
+          if (!await current()) {
+            await this.revoke(saved, tokens);
+            return null;
+          }
+          this.kv.put(grant, saved);
+          status = "connected";
+        } catch { status = this.kv.get<Sealed>(grant)?.revoking ? "revoking" : "failed"; }
+      }
+      if (generation !== this.generation) return null;
+      if (status === "connected" || status === "revoking") this.kv.delete("whoop:state");
+      else this.kv.put("whoop:state", status);
+      return { status };
+    });
+  }
+
+  private async key() {
+    return crypto.subtle.importKey("raw", Uint8Array.from(atob(this.env.WHOOP_TOKEN_KEY!), (c) => c.charCodeAt(0)), "AES-GCM", false, ["encrypt", "decrypt"]);
+  }
+
+  private params(node: string, iv: Uint8Array) {
+    return { name: "AES-GCM", iv, additionalData: encoder.encode(`whoop:owner:${node}:${this.env.WHOOP_CLIENT_ID}`) };
+  }
+
+  private async seal(node: string, tokens: Tokens): Promise<Sealed> {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const data = await crypto.subtle.encrypt(this.params(node, iv), await this.key(), encoder.encode(JSON.stringify(tokens)));
+    return { node, iv, data };
+  }
+
+  private async open(saved: Sealed): Promise<Tokens> {
+    try {
+      const bytes = await crypto.subtle.decrypt(this.params(saved.node, saved.iv), await this.key(), saved.data);
+      return JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      this.kv.put(grant, { ...saved, revoking: true });
+      throw new Error("WHOOP credential unavailable");
+    }
+  }
+
+  private async refresh(saved: Sealed, tokens: Tokens) {
+    const next = await exchange(this.env, { grant_type: "refresh_token", refresh_token: tokens.refresh, scope: "offline" });
+    this.kv.put(grant, { ...await this.seal(saved.node, next), revoking: saved.revoking || this.closing });
+    return next;
+  }
+
+  read(node: string, live: () => boolean, admitted: () => Promise<boolean>): Promise<Latest> {
+    const generation = this.generation;
+    const current = () => generation === this.generation && this.status(node) === "connected" && live();
+    return this.exclusive(async () => {
+      const saved = this.kv.get<Sealed>(grant);
+      if (!saved || !current()) return "unavailable";
+      try {
+        let tokens = await this.open(saved);
+        if (!current()) return "unavailable";
+        const renew = tokens.until <= Date.now() + 15_000;
+        if (renew) tokens = await this.refresh(saved, tokens);
+        let result: Latest;
+        try {
+          result = await latest(tokens.access, current);
+        } catch (error) {
+          if (!(error instanceof Unauthorized) || renew || !current()) throw error;
+          tokens = await this.refresh(saved, tokens);
+          result = await latest(tokens.access, current);
+        }
+        return current() && await admitted() && current() ? result : "unavailable";
+      } catch (error) {
+        if (!current()) return "unavailable";
+        if (error instanceof Unauthorized) {
+          const stale = this.kv.get<Sealed>(grant)!;
+          try { await this.revoke(stale, await this.open(stale)); } catch { return "unavailable"; }
+        }
+        if (error instanceof Unauthorized || error instanceof InvalidGrant) {
+          this.kv.delete(grant);
+          this.kv.put("whoop:state", "reconnect");
+        }
+        return "unavailable";
+      }
+    });
+  }
+
+  private async revoke(saved: Sealed, tokens: Tokens) {
+    this.kv.put(grant, { ...saved, revoking: true });
+    if (!(await data("user/access", tokens.access, "DELETE")).ok) throw new Error("WHOOP revocation not confirmed");
+    this.kv.delete(grant);
+  }
+
+  disconnect() {
+    this.generation++;
+    this.closing = true;
+    this.kv.delete(pending);
+    this.kv.delete("whoop:state");
+    const active = this.kv.get<Sealed>(grant);
+    if (active) this.kv.put(grant, { ...active, revoking: true });
+    return this.exclusive(async () => {
+      try {
+        const saved = this.kv.get<Sealed>(grant);
+        if (!saved) return;
+        let tokens = await this.open(saved);
+        if (tokens.until <= Date.now() + 15_000) tokens = await this.refresh(saved, tokens);
+        await this.revoke(this.kv.get<Sealed>(grant)!, tokens);
+      } finally { this.closing = false; }
+    });
+  }
+}

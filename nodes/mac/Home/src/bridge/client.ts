@@ -2,6 +2,7 @@ import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
 import { toast } from "sonner"
 import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
+import type { WhoopStatus } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 export const DRAFT_BATCH = 10
@@ -17,6 +18,7 @@ const unavailableFeedDetailReasons = new Map<string, UnavailableFeedDetail["reas
 export interface RemyState {
   loaded: { history: boolean; memory: boolean; node: boolean; apps: boolean; feed: boolean; place: boolean; activity: boolean; tasks: boolean }
   apps: ConnectedApp[]
+  whoop?: WhoopStatus
   /** This home's devices, pushed whenever one joins or is removed. */
   devices: Device[] | null
   /** What each device is playing and its volume, by Device.id or "tv". Proposed; only sent with the device.control feature. */
@@ -167,6 +169,8 @@ export class RemyClient {
   private reviewReceipts = new Map<string, { remaining?: Set<string>; retryable: boolean }>()
   private billingPending = new Map<string, BillingAction>()
   private awaitingHello = false
+  private whoopEpoch = 0
+  private whoopExpiry?: ReturnType<typeof setTimeout>
   private connectionTimer?: ReturnType<typeof setTimeout>
   private historyUpdates?: Set<string>
   private deletedTurns = new Set<string>()
@@ -233,7 +237,35 @@ export class RemyClient {
 
   loadApps() {
     this.cancelReads("load-apps")
-    this.send({ type: "apps.list" }, "load-apps")
+    this.send({ type: "apps.list", whoop: "status" }, "load-apps")
+  }
+
+  private whoopStatus(status: WhoopStatus, until?: number) {
+    clearTimeout(this.whoopExpiry)
+    this.set({ whoop: status })
+    if (status === "pending" && until) {
+      this.whoopExpiry = setTimeout(() => {
+        if (this.state.whoop === "pending") this.set({ whoop: "expired" })
+      }, Math.max(0, until - Date.now()))
+    }
+  }
+
+  async whoop(action: "connect" | "disconnect" | "latest") {
+    if (this.state.connection !== "online" || this.state.writing.whoop) return
+    if (action === "disconnect") this.whoopEpoch++
+    const epoch = this.whoopEpoch
+    const response = await this.write(action === "latest" ? { type: "apps.list", whoop: "latest" }
+      : { type: action === "connect" ? "apps.connect" : "apps.disconnect", slug: "whoop" }, action === "latest" ? "whoop-latest" : "whoop", "apps.whoop", 30_000)
+    if (!response || epoch !== this.whoopEpoch || this.state.connection !== "online") return
+    this.whoopStatus(response.status, response.until)
+    if (action === "connect" && response.status === "pending" && response.url) {
+      if (!/^https:\/\/remy-brain\.gokayakusa\.workers\.dev\/v1\/apps\/whoop\/start\?ticket=[\w-]{43}$/.test(response.url)) {
+        this.set({ whoop: "failed" })
+        return
+      }
+      this.send({ type: "open", target: response.url })
+    }
+    if (action === "latest" && response.status === "connected") return response.latest
   }
 
   refreshTasks() {
@@ -252,6 +284,8 @@ export class RemyClient {
   }
 
   dispose() {
+    this.whoopEpoch++
+    clearTimeout(this.whoopExpiry)
     this.unsubscribe()
     clearTimeout(this.connectionTimer)
   }
@@ -262,6 +296,11 @@ export class RemyClient {
   }
 
   private set(patch: Partial<RemyState>) {
+    if ((patch.apps && patch.loaded?.apps === false) || (patch.settings && this.state.settings && patch.settings.epoch !== this.state.settings.epoch)) {
+      this.whoopEpoch++
+      clearTimeout(this.whoopExpiry)
+      patch.whoop = undefined
+    }
     this.state = { ...this.state, ...patch }
     this.listeners.forEach((listener) => listener())
   }
@@ -621,7 +660,8 @@ export class RemyClient {
         this.cancelReads("load-history", "load-earlier", "load-memory", "load-apps", "load-feed", "load-tasks", "load-calendar")
         this.historyUpdates = undefined
         const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" ? "offline" : "connecting"
-        this.set({ connection, retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
+        this.whoopEpoch++
+        this.set({ connection, whoop: undefined, retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
         if (hello) {
           this.refreshTasks()
           this.refreshCalendar()
@@ -824,6 +864,9 @@ export class RemyClient {
         if (message.id) this.pending.delete(message.id)
         for (const id of list(message.turns, [])) this.deletedTurns.add(id)
         return this.set({ turns: s.turns.filter((turn) => !this.deletedTurns.has(turn.id)) })
+      case "apps.whoop":
+        if (!message.id && s.connection === "online") this.whoopStatus(message.status, message.until)
+        return
       case "apps":
         if (message.id) this.pending.delete(message.id)
         this.set({ apps: list(message.apps, s.apps), loaded: { ...s.loaded, apps: s.loaded.apps || Array.isArray(message.apps) } })

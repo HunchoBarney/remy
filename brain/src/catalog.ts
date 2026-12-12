@@ -80,7 +80,7 @@ export class Catalog {
           : name.includes(query) || app.slug.includes(query) ? 1 : app.description?.toLowerCase().includes(query) ? 2 : -1;
         return { app, score, rank: Number(row.rank) };
       })
-      .filter((entry) => entry.score >= 0 && (request.ready !== true || entry.app.auth !== "unavailable"))
+      .filter((entry) => entry.app.slug.toLowerCase() !== "whoop" && entry.score >= 0 && (request.ready !== true || entry.app.auth !== "unavailable"))
       .sort((a, b) => a.score - b.score || Number(!a.app.status) - Number(!b.app.status) || a.rank - b.rank);
     const inCategory = category ? matched.filter((entry) => entry.app.categories.includes(category)) : matched;
     const apps = inCategory.slice(start, start + limit).map((entry) => entry.app);
