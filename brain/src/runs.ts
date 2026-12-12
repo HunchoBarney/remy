@@ -361,6 +361,11 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
   const label = words(targets).join(" ");
   const exact = runs.filter((run) => words(run.label).join(" ") === label);
   if (!exclusions.length && !cards.length) {
+    if (exact.length && (label === "message" || label === "send")) {
+      if (answering) return;
+      const live = runs.filter((run) => sendRoles(run).includes(label));
+      return live.length === 1 ? { kind: "stop", runs: [live[0].id] } : { kind: "clarify" };
+    }
     const named = exact.length === 1 && !(answering && VERBS.has(label)) ? [exact[0].id] : addressed(phrase, runs);
     return named.length ? { kind: "stop", runs: named } : undefined;
   }
@@ -510,7 +515,7 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
 }
 
 export function stopTargets(text: string, running: Addressable[], actions: StopAction[], focus?: StopAction,
-  { bound = true, choosing = false }: { bound?: boolean; choosing?: boolean } = {}) {
+  { bound = true, choosing = false, waiting = false }: { bound?: boolean; choosing?: boolean; waiting?: boolean } = {}) {
   const command = text.trim().replace(REQUEST_PREFIX, "").replace(/[.!?]+$/, "");
   const stop = STOP.exec(command);
   const competing = running.some((run) => !run.nonSendApproval && (run.approvalFor !== undefined || run.turn?.pendingAction !== undefined));
@@ -531,6 +536,9 @@ export function stopTargets(text: string, running: Addressable[], actions: StopA
   if (EVERY_WORD.test(phrase) && EVERY.test(phrase) && actions.length) {
     return { stopped: new Set(running.map((run) => run.id)), declines: new Set(actions), all: true };
   }
+  const role = phrase.toLowerCase();
+  if (waiting && actions.length === 1 && focus?.sending && (role === "message" || role === "send")
+      && running.some((run) => sendRoles(run).includes(role))) return;
   const generic = actions.length === 1 && focus?.sending && !answering && declines(text, running, true);
   return actionStop(phrase, [...running].sort((a, b) => b.started - a.started), actions, generic);
 }
@@ -543,7 +551,7 @@ type StopDecision = Extract<Control, { kind: "stop" | "clarify" }> | { kind: "de
 
 export function pendingReply(text: string, running: Addressable[], card = stopAction({})): StopDecision | undefined {
   const actions = running.flatMap((run) => run.approval ? [run.approval] : []);
-  const selected = stopTargets(text, running.filter((run) => !run.approval), [...actions, card], card);
+  const selected = stopTargets(text, running.filter((run) => !run.approval), [...actions, card], card, { waiting: true });
   if (!selected) return;
   const ids = selectedRuns(running, selected);
   if (selected.declines.has(card)) return ids.length ? { kind: "decline", runs: ids } : { kind: "decline" };

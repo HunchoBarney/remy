@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, declines, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, SLOTS, stopAction, stopRecipient } from "../src/runs.ts";
+import { control, declines, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, SLOTS, stopAction, stopRecipient, stopTargets } from "../src/runs.ts";
 
 test("KAR-537: a subsequent unnamed Send cannot borrow the previous recipient as an exclusion", () => {
   const request = "On my PC send the email to Ada";
@@ -227,6 +227,17 @@ test("while Remy waits on a yes or no, a bare stop or a correction answers it in
   assert.deepEqual(control("stop everything", runs, true), { kind: "stop", runs: ["inbox", "table", "desk"] });
 });
 
+test("a generic message badge cannot select a replacement or break a tie between live messages", () => {
+  const calendar = { id: "calendar", request: "No, read my calendar instead", label: "Message", started: 1, sendHints: [] };
+  const send = { id: "send", request: "Message Bea", label: "Message Bea", started: 2, sendHints: ["message", "send"] };
+  const draft = { id: "draft", request: "Draft a message", label: "Message", started: 3, sendHints: ["message"] };
+  assert.deepEqual(control("Cancel the message", [calendar]), { kind: "clarify" });
+  assert.deepEqual(control("Cancel the message", [calendar, send]), { kind: "stop", runs: ["send"] });
+  assert.deepEqual(control("Cancel the message", [draft]), { kind: "stop", runs: ["draft"] });
+  assert.deepEqual(control("Cancel the message", [send, draft]), { kind: "clarify" });
+  assert.equal(control("Cancel the message", [calendar, send], true), undefined);
+});
+
 test("no, don't stop is not a correction and leaves an actual decline to its question", () => {
   for (const text of ["no, don’t stop the table", "no don't stop the table", "no dont stop the table", "no do not stop the table"]) {
     assert.deepEqual(control(text, runs), { kind: "keep" });
@@ -323,6 +334,14 @@ test("KAR-537: an ambiguous send refusal cannot fall back to a one-word role bad
   assert.equal(pendingReply("Cancel the message", [edit], email), undefined);
   assert.equal(control("Cancel the message", [edit], true), undefined);
   assert.deepEqual(control("Cancel the message", [edit]), { kind: "stop", runs: ["draft"] });
+});
+
+test("KAR-537: a second send competes with a waiting card but cannot let an approving send through", () => {
+  const email = stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true, recipient: ["ada"] });
+  const other = { id: "mail", request: "Email Priya", label: "Email Priya", started: 1, sendHints: ["message", "send"] };
+  assert.equal(pendingReply("Cancel the send", [other], email), undefined);
+  assert.deepEqual(pendingReply("Cancel the send", [{ ...other, sendHints: ["message"] }], email), { kind: "decline" });
+  assert.equal(stopTargets("Cancel the send", [other], [email], email)?.declines.has(email), true);
 });
 
 test("a qualified message Stop cannot decline an unresolved or explicitly excluded send", () => {

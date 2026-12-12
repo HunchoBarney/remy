@@ -292,8 +292,7 @@ interface Attachment { device: string; timeZone: string; locationTimeZone?: stri
 interface ReceiptWork { abort: AbortController; conn?: string; node?: string; close?: () => void }
 interface RunBudget { handoff: boolean; steps: number }
 const SEND_HINTS = ["message", "send"];
-const messageWork = (tool: string) => tool === "messages_send" || tool === "mail_send" || tool === "mail_draft" || tool === "mail_reply"
-  || tool === "GMAIL_CREATE_EMAIL_DRAFT" || remoteSendEffect(tool);
+const sendWork = (tool: string) => tool === "messages_send" || tool === "mail_send" || remoteSendEffect(tool);
 interface Run extends Addressable { slot: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approval?: SendApproval; afterSend?: string }
 
 interface SendApproval extends StopAction {
@@ -3964,7 +3963,7 @@ export class Home extends DurableObject<Env> {
     const options: StopAction[] = [...actions];
     if (other) options.push(other);
     options.push(...choices.map(({ action }) => action));
-    const selected = stopTargets(text, others, options, focus, { bound: pinned, choosing });
+    const selected = stopTargets(text, others, options, focus, { bound: pinned, choosing, waiting: !!waiting && !active.includes(waiting) });
     if (!selected) return;
     const jobs = others.filter((run) => selected.stopped.has(run.id));
     const all = "all" in selected && selected.all;
@@ -5228,7 +5227,7 @@ export class Home extends DurableObject<Env> {
         if (going) {
           going.dispatched ??= Date.now();
           if (going.approval?.action.tool === REMY_MAC) going.approval.dispatched = true;
-          if (messageWork(tool)) going.sendHints = SEND_HINTS;
+          if (sendWork(tool)) going.sendHints = SEND_HINTS;
           if (tool === "messages_send" && args.group !== true && typeof args.chat === "string") going.chat = args.chat;
         }
       } catch {
@@ -5848,8 +5847,9 @@ export class Home extends DurableObject<Env> {
     if (asked && !approval && !this.messageSend(asked)) run.nonSendApproval = true;
     if (approvalFor) run.sendHints = [];
     else if (messaging || carried?.sendHints) run.sendHints = sendRoles(run, messagingNote);
-    turn.onTool = (tool, final) => {
-      if (messageWork(tool)) run.sendHints = SEND_HINTS;
+    turn.onTool = (tool, final, draftForSend) => {
+      if (draftForSend || sendWork(tool)) run.sendHints = SEND_HINTS;
+      else if (tool === "mail_draft" || tool === "mail_reply" || tool === "GMAIL_CREATE_EMAIL_DRAFT") run.sendHints = ["message"];
       else if (final || tool === "add_reminder" || tool === "add_event" || tool === "add_task" || tool === "set_timer") run.sendHints = [];
     };
     this.runs.set(id, run);
