@@ -116,7 +116,9 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
     } as any,
     strict: false,
     execute: async (args: any) => {
-      const finished = args.action === "run" || args.action === "bulk" ? turn.onTool?.(String(args.tool ?? ""), false) : undefined;
+      const finished = args.action === "find" ? turn.onTool?.("find", false, false, args.task)
+        : args.action === "run" || args.action === "bulk" || args.action === "scan"
+          ? turn.onTool?.(String(args.tool ?? ""), false, false, args.arguments?.query) : undefined;
       try {
         return await act(args);
       } catch (error) {
