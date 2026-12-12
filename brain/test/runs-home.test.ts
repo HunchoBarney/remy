@@ -1750,6 +1750,11 @@ for (const text of ["Cancel Dana’s messages, not the email", "Cancel Dana's me
       email: "Draft an email to Ada",
     }, text, "draft");
   });
+  test(`voice Stop ignores the recipient's name in another draft's body: ${text}`, async () => {
+    const tasks = { bea: "Draft a message to Bea saying Dana called", email: "Draft an email to Ada" };
+    await checkVoiceStop({ ...tasks, dana: "Draft messages to Dana" }, text, "dana");
+    assert.match(await checkVoiceStop(tasks, text), /task name/);
+  });
 }
 
 for (const [action, reminder] of [["Draft", "review the draft"], ["Send", "send the invoice"]]) {
@@ -1848,6 +1853,31 @@ test("voice Stop does not assume a different description means the only draft is
 });
 
 for (const voiceConfirmations of [false, true]) {
+  for (const [role, tool, request, reminder] of [
+    ["reply", "GMAIL_REPLY_TO_THREAD", "Draft a message to Bea", "Set a reminder to reply to Dana tonight"],
+    ["draft", "GMAIL_SEND_DRAFT", "Message Bea on Slack", "Set a reminder to review the draft at five"],
+  ]) test(`an incidental ${role} cannot turn a message Stop into a refusal at capacity (bound: ${voiceConfirmations})`, async () => {
+    const { ctx, ws, home, say, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", voiceConfirmations });
+    ctx.getWebSockets = () => [ws];
+    try {
+      await say("message", request);
+      await say("reminder", reminder);
+      for (let i = 2; i < 8; i++) await say(`job-${i}`, `research topic ${i}`);
+      assert.equal(runs().size, 8);
+      const pendingConfirm = { id: "card", at: Date.now(), sent: { kind: "send" } };
+      Object.assign(home, { pending: `Gmail: ${role}?`, pendingNode: "n1", pendingConfirm, pendingAction: { tool, arguments: {} } });
+      const fields = { final: true, ...(voiceConfirmations ? { voice_confirmation: pendingConfirm.id } : {}) };
+      const protectedJobs = [...runs()].filter(([id]) => id !== "message");
+      await say("cancel", `Cancel the message${voiceConfirmations ? "," : ""} not the ${role}`, "voice", fields);
+      assert.equal((home as unknown as { pendingConfirm: unknown }).pendingConfirm, pendingConfirm);
+      assert.deepEqual(sent.filter((entry) => entry.type === "confirm.cleared" || entry.type === "call"), []);
+      assert.ok(protectedJobs.every(([id, job]) => runs().get(id) === job && !job.turn.abort.signal.aborted));
+      assert.doesNotMatch(replies(sent).find((reply) => reply.id === "cancel")?.text, /won't do that/);
+    } finally {
+      await done();
+    }
+  });
+
   for (const [title, refusal] of [
     ["a message cancellation", "Cancel the message not the search"],
     ["a send-specific refusal", "Don't send it."],

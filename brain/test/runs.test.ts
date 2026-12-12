@@ -121,6 +121,17 @@ test("an incidental channel label cannot displace the actual draft", () => {
   assert.deepEqual(control("Cancel the messages, not the search", tasks), { kind: "stop", runs: ["job1"] });
 });
 
+test("only the addressed recipient distinguishes two drafts, not a name in the body", () => {
+  for (const channel of ["message", "text", "email"]) {
+    const tasks = [`Draft ${channel}s to Dana`, `Draft a ${channel} to Bea saying Dana called`, "Search for a flight"].map((request, i) =>
+      ({ id: `job${i}`, request, label: runLabel(request), started: i }));
+    for (const target of [`Dana’s ${channel}s`, `the ${channel} to Dana`, "Dana’s drafts"]) {
+      assert.deepEqual(control(`Cancel ${target}, not the search`, tasks), { kind: "stop", runs: ["job0"] });
+      assert.deepEqual(control(`Cancel the ${channel}s, not ${target}`, tasks), { kind: "stop", runs: ["job1"] });
+    }
+  }
+});
+
 test("a negative verb in a reminder's name is not a second Stop instruction", () => {
   for (const name of ["reminder don't forget the groceries", "reminder do not forget the groceries"]) {
     const reminders = [
@@ -202,6 +213,18 @@ test("a pending send does not make every time-qualified or named Stop its refusa
   for (const text of ["Stop the table, not now", "Cancel the emails, not the email to Ada", "Stop the text to Dana", "Cancel the task, not the email",
     "Cancel the message, not the email to Ada", "Cancel the message not the other message", "Cancel the message, not Ada"]) {
     assert.equal(declines(text, runs, true), false, text);
+  }
+});
+
+test("a qualified message Stop cannot decline an unresolved or explicitly excluded send", () => {
+  const lookup = { id: "lookup", request: "Research a search of my messages for the tracking number", label: "Messages", started: 1 };
+  assert.equal(declines("Cancel the message, not the search", [lookup], true), true);
+  for (const role of ["reply", "draft", "search"]) {
+    const reminder = { id: "reminder", request: `Set a reminder to review the ${role} at five`, label: "Reminder", started: 1 };
+    const message = { id: "message", request: "Draft a message to Bea", label: "Message Bea", started: 2 };
+    const text = `Cancel the message, not the ${role}`;
+    assert.equal(declines(text, [reminder], true), false);
+    assert.equal(declines(text, [reminder, message], true), false);
   }
 });
 
