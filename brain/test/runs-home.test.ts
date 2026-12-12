@@ -1779,6 +1779,12 @@ for (const text of ["Cancel Dana’s messages, not the email", "Cancel Dana's me
 }
 
 for (const comma of [",", ""]) {
+  test(`voice Stop distinguishes a contact from the contact's assistant (comma: ${!!comma})`, async () => {
+    const tasks = { assistant: "Draft a message to Dana’s assistant", email: "Draft an email to Ada" };
+    const text = `Cancel Dana’s messages${comma} not the email`;
+    await checkVoiceStop({ ...tasks, dana: "Draft messages to Dana" }, text, "dana");
+    assert.match(await checkVoiceStop(tasks, text), /task name/);
+  });
   test(`voice Stop ends the recipient at the start of the message body (comma: ${!!comma})`, async () => {
     const tasks = { ann: "Draft a message to Ann: Lee called.", email: "Draft an email to Ada" };
     const text = `Cancel Ann Lee’s messages${comma} not the email`;
@@ -1895,6 +1901,57 @@ const pendingMessage = () => ({
   pendingAction: { tool: "REMY_MAC", arguments: { tool: "messages_send", args: messageArgs, step: "Messaging", final: true } },
   pendingConfirm: { id: "card", at: Date.now(), busy: false, sent: { kind: "send" },
     mac: { request: "Send the message", reminder: "Tap Approve on the Mac to send it.", tier: "spoken", consentTiers: true } },
+});
+
+for (const full of [false, true]) test(`a later recipient choice is not a definite refusal of an earlier card (full: ${full})`, async () => {
+  const question = "Which one: Alex Kim or Alex Rivera?";
+  const { ctx, home, ws, sent, say, settle, done } = scriptedMac((_body, n) => n === 1
+    ? toolCall(n, "messages", { action: "send", chat: "Alex", text: "hello" })
+    : n === 2 ? toolCall(n, "calendar", { action: "move", id: "e1", start: "2025-11-25T15:00:00-08:00" })
+      : modelSays("Okay."), { runs: true, conn: "c1", consentTiers: true, voiceConfirmations: full });
+  ctx.getWebSockets = () => [ws];
+  const send = ws.send;
+  const result = (id: string, fields: Record<string, unknown>) => home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id, ...fields }));
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "call" && frame.args.chat !== "Alex") queueMicrotask(() => void result(frame.id,
+      { ok: false, consent: frame.tool === "move_event" ? "Move Standup to 3?" : "Send hello?", consent_token: "fixture", consent_tier: "spoken" }));
+  };
+  const jobs = (home as any).runs;
+  const release = () => { for (let i = 0; i < 8; i++) jobs.delete(`other-${i}`); };
+  const speak = async (id: string, text: string) => {
+    await say(id, text, "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === id));
+    return replies(sent).find((reply) => reply.id === id);
+  };
+  try {
+    await say("text", "Text Alex hello", "voice", { final: true });
+    await settle(() => sent.some((frame) => frame.tool === "messages_send"));
+    const alex = sent.find((frame) => frame.tool === "messages_send");
+    assert.equal((await speak("move", "Move Standup to 3")).state, "confirm");
+    const card = sent.find((frame) => frame.type === "confirm").id;
+    await result(alex.id, { ok: false, error: question });
+    await settle(() => replies(sent).some((reply) => reply.id === "text"));
+    assert.equal(replies(sent).find((reply) => reply.id === "text").text, question);
+    if (full) {
+      for (let i = 0; i < 8; i++) jobs.set(`other-${i}`, { id: `other-${i}`, slot: i, node: "other", from: "other", started: Date.now(),
+        label: `Topic ${i}`, request: `Research topic ${i}`, turn: { abort: new AbortController() }, on: new Set() });
+      assert.match((await speak("full", "No")).text, /8 agents working/);
+      assert.equal((home as any).pendingConfirm?.id, card);
+      assert.equal(sent.some((frame) => frame.type === "confirm.cleared"), false);
+      release();
+    }
+    await speak("decline", "No");
+    assert.deepEqual(sent.filter((frame) => frame.type === "confirm.cleared"), [{ type: "confirm.cleared", id: card, outcome: "no" }]);
+    await speak("pick", "The first one");
+    assert.deepEqual(sent.filter((frame) => frame.type === "call").map((frame) => [frame.tool, frame.args.chat]),
+      [["messages_send", "Alex"], ["move_event", undefined]]);
+    assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
+  } finally {
+    release();
+    await done();
+  }
 });
 
 for (const voiceConfirmations of [false, true]) {
@@ -2091,6 +2148,11 @@ for (const voiceConfirmations of [false, true]) {
         assert.equal(runs().size, 8);
       }
       const before = [...runs().keys()];
+      if (full) {
+        await say("partial", "No", "voice", { final: false });
+        assert.equal((home as any).pendingConfirm?.id, "card");
+        assert.equal(sent.some((frame) => frame.type === "confirm.cleared"), false);
+      }
       await say("decline", decline, "voice", { final: true });
       assert.deepEqual(sent.filter((frame) => frame.type === "confirm.cleared"), [{ type: "confirm.cleared", id: "card", outcome: "no" }]);
       assert.deepEqual([...runs().keys()], before);

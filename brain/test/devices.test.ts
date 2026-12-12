@@ -633,6 +633,7 @@ test("remote yes stays on the keyed requester and matches the held call; stop re
 for (const [title, request, text] of [
   ["a refusal while the PC is verifying approval cancels that hold before a local card", "On my PC send the message", "No"],
   ["a Stop during PC verification cannot decline a calendar move at capacity", "On my PC send the message", "Stop"],
+  ["a Stop during PC verification cannot decline a calendar move on a single-run Mac", "On my PC send the message", "Stop it"],
   ["a generic refusal during PC verification cannot decline a calendar move at capacity", "On my PC send the message", "Don't do it"],
   ["KAR-537: a send refusal cancels only the verified PC send, not a waiting calendar change", "On my PC send the message", "Don't send it."],
   ["KAR-537: a held PC send waits for No on its own card", "On my PC send the message", undefined],
@@ -654,12 +655,12 @@ for (const [title, request, text] of [
     verified.resolve();
     return verdict;
   };
-  const mac = await connect("mac-1", { device: "mac", remote_requester: true, runs: true }, 1);
+  const mac = await connect("mac-1", { device: "mac", remote_requester: true, runs: text !== "Stop it" }, 1);
   const pc = await connect("pc-1", { device: { kind: "windows", name: "PC", remote: true } }, 2);
   for (const ws of [mac, pc]) ws.serializeAttachment({ ...ws.deserializeAttachment(), keyed: true });
   const abort = new AbortController();
   const draft = new AbortController();
-  const generic = text === "Stop" || text === "Don't do it";
+  const generic = text === "Stop" || text === "Stop it" || text === "Don't do it";
   const mixed = request === "On my PC send a message to Sam";
   if (text !== "No" && !generic && !mixed) (instance as any).runs.set("draft", { id: "draft", request: "Draft a text to Dana", label: "Text Dana",
     started: Date.now() - 1, turn: { abort: draft }, on: new Set(), from: "mac-1" });

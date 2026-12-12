@@ -3880,6 +3880,8 @@ export class Home extends DurableObject<Env> {
     }
     const active = this.activeSends(node).filter((send) => !send.withdrawn);
     const captured = active.find((send) => send.id === ingress.voiceConfirmation);
+    if (!captured && !remote && ingress.confirmation && this.pendingRecipient?.node === node
+        && Date.now() - this.pendingRecipient.at <= CONFIRM_TTL_MS && !this.pendingConfirm?.busy) return;
     const waiting = !captured && ingress.confirmation ? this.pendingSend() : undefined;
     if (ingress.confirmation && !captured && !waiting && !remote) return;
     const send = captured ?? waiting ?? active[0];
@@ -5475,12 +5477,14 @@ export class Home extends DurableObject<Env> {
       }
       return void await this.say(ws, id, text, undefined, `Okay, I cancelled it on the ${where}.`);
     }
+    const pendingRecipient = clarification?.recipient ?? (!separate && fresh === undefined ? this.pendingRecipient : undefined);
+    const recipient = pendingRecipient && pendingRecipient.node === install && started - pendingRecipient.at <= CONFIRM_TTL_MS ? pendingRecipient : undefined;
     const identity = mine && this.pendingConfirm ? this.stopIdentity(this.pendingConfirm) : undefined;
     const steerable = () => [...this.runs.values()].filter((run) => {
       const approvingSend = run.approval || (run.turn.pendingAction === admittedAction && this.messageSend(admittedAction));
       return !approvingSend || (run.node === install && !!install && !separate && (via === "typed" || (via === "voice" && speechFinal)));
     });
-    const response = install && ingress && !held.length && !separate && !clarification && fresh === undefined && !approving && !archive && !this.pendingConfirm?.cloud
+    const response = install && ingress && !recipient && !held.length && !separate && !clarification && fresh === undefined && !approving && !archive && !this.pendingConfirm?.cloud
       && (via === "typed" || (via === "voice" && speechFinal)) && (ingress.confirmation || waiting())
       ? pendingReply(text, concurrent ? steerable().filter((run) => !admittedAction || run.turn.pendingAction !== admittedAction) : [], identity) : undefined;
     if (response && ingress) {
@@ -5526,8 +5530,6 @@ export class Home extends DurableObject<Env> {
       this.clearConfirm();
       return void await this.say(ws, id, text, undefined, CONTESTED_YES);
     }
-    const pendingRecipient = clarification?.recipient ?? (!separate && fresh === undefined ? this.pendingRecipient : undefined);
-    const recipient = pendingRecipient && pendingRecipient.node === install && started - pendingRecipient.at <= CONFIRM_TTL_MS ? pendingRecipient : undefined;
     const options = recipient?.question.slice("Which one: ".length, -1).split(/,\s*(?:or\s+)?|\s+or\s+/i) ?? [];
     const pickedName = text.trim().replace(/[.!?]+$/, "").toLowerCase();
     const ordinal = /^(?:the )?(first|second|third|fourth|\d+(?:st|nd|rd|th)?)(?: (?:one|option))?$/.exec(pickedName)?.[1];
