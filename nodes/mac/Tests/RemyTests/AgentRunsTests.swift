@@ -505,6 +505,22 @@ struct AgentRunsTests {
         let noWindow = JSONValue.object(["click": .object(point.merging(["window": .null]) { $1 })])
         for action: [String: JSONValue] in [["tool": .string("click"), "args": click], ["click": click]] {
             let step = JSONValue.object(action)
+            let titleOnly = check.merging(["window": .string("Untitled")]) { $1 }
+            let addressedTitle = JSONValue.object(titleOnly.merging(["pid": .number(Double(pid))]) { $1 })
+            let titled = JSONValue.object(action.merging(["expect": .object(titleOnly)]) { $1 })
+            await #expect(throws: WindowWithoutApp.self) {
+                try await first.passthrough("run_steps", ["steps": .array([titled])], approval: nil) { _, _ in
+                    Issue.record("Dispatched a title-only check")
+                    return NodeResult()
+                }
+            }
+            #expect(AppLocks.owner(of: pid) == nil)
+            let afterTitle = try? await second.passthrough("click", point.merging(window) { $1 }, approval: nil) { _, _ in
+                NodeResult(text: "Recorded")
+            }
+            #expect(afterTitle?.text == "Recorded")
+            AppLocks.release("check-first")
+            AppLocks.release("check-second")
             for request: [String: JSONValue] in [
                 ["steps": .array([.object(action.merging(["wait_for": .object(check)]) { $1 })])],
                 ["steps": .array([.object(action.merging(["expect": .object(check)]) { $1 })])],
@@ -530,6 +546,7 @@ struct AgentRunsTests {
             for request: [String: JSONValue] in [
                 ["steps": .array([step, .object(["wait_for": addressed])])],
                 ["steps": .array([.object(action.merging(["expect": addressed]) { $1 })])],
+                ["steps": .array([.object(action.merging(["expect": addressedTitle]) { $1 })])],
                 ["steps": .array([step, .object(["expect": .array([addressed])])])],
                 ["steps": .array([step, flat]), "observe": .bool(true)],
                 ["steps": .array([step]), "observe": .bool(false)],

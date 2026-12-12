@@ -749,12 +749,15 @@ final class NodeTools {
     /// matches any app's window in cua-driver, so it's refused.
     func claimTargets(_ args: [String: JSONValue]) throws {
         guard run != nil else { return }
-        let checks = [args["wait_for"], args["observe"]].compactMap { $0?.object } + (args["expect"]?.array ?? [args["expect"]].compactMap { $0 }).compactMap(\.object)
-        for target in [args] + checks {
-            let pids = apps(of: target)
-            if pids.isEmpty, target["window"]?.string != nil, target["app"] == nil, target["element_token"] == nil { throw WindowWithoutApp() }
-            for pid in pids { try claim(pid) }
+        for target in [args] + Self.checks(args) {
+            for pid in try appsToClaim(target) { try claim(pid) }
         }
+    }
+
+    private func appsToClaim(_ target: [String: JSONValue]) throws -> [Int32] {
+        let pids = apps(of: target)
+        if pids.isEmpty, target["window"]?.string != nil, target["app"] == nil, target["element_token"] == nil { throw WindowWithoutApp() }
+        return pids
     }
 
     /// Typing and keys land in the focused element, so they're checked against what the app says has focus, never a name the model gave.
@@ -2050,15 +2053,15 @@ final class NodeTools {
             return .failed("Give one window target with a valid pid and window_id, not both a target and separate window fields.")
         }
         adoptGazeRead(args)
+        let steps = tool == "run_steps" ? args["steps"]?.array ?? [] : []
+        let actions = steps.compactMap(Self.batchStep)
+        guard actions.count == steps.count else {
+            return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
+        }
+        if let stop = try typedWindowRefusal(args, steps: steps, actions: actions) { return stop }
         if messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
         if let system = await systemKeys(tool, args) { return system }
         if tool == "run_steps" {
-            let steps = args["steps"]?.array ?? []
-            let actions = steps.compactMap(Self.batchStep)
-            guard actions.count == steps.count else {
-                return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
-            }
-            if let stop = typedWindowRefusal(args, steps: steps, actions: actions) { return stop }
             var questions: [NodeResult] = []
             var acted = false
             let lines = (CodeSurfaces.typed, CodeSurfaces.unsure)
@@ -2221,7 +2224,7 @@ final class NodeTools {
     private static let stepKeys: Set<String> = ["tool", "args", "wait_for", "expect", "timeout_ms"]
     private typealias BatchAction = (name: String, args: [String: JSONValue], typedWindow: Bool)
 
-    private func typedWindowRefusal(_ batch: [String: JSONValue], steps: [JSONValue], actions: [BatchAction]) -> NodeResult? {
+    private func typedWindowRefusal(_ batch: [String: JSONValue], steps: [JSONValue], actions: [BatchAction]) throws -> NodeResult? {
         guard actions.contains(where: { $0.typedWindow }) else { return nil }
         func present(_ field: JSONValue?) -> Bool { field != nil && field != .null }
         func namesWindow(_ fields: [String: JSONValue]) -> Bool {
@@ -2231,6 +2234,10 @@ final class NodeTools {
         var inherited = namesWindow(batch)
         var resolved = inherited
         for (step, action) in zip(steps, actions) {
+            let checks = Self.checks(step.object ?? [:])
+            for check in checks where check["window"]?.string != nil {
+                _ = try appsToClaim(check.filter { $0.value != .null })
+            }
             if let wait = step["wait_for"]?.object {
                 guard inherited || namesWindow(wait) else { return missing }
                 inherited = true
@@ -2242,7 +2249,6 @@ final class NodeTools {
                 }
             } else if namesWindow(action.args) { inherited = true }
             resolved = resolved || inherited
-            let checks = Self.checks(step.object ?? [:])
             guard resolved || checks.allSatisfy(namesWindow) else { return missing }
             if checks.contains(where: namesWindow) {
                 resolved = true
