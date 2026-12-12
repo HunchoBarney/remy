@@ -237,7 +237,7 @@ export function DayTimeline() {
                 key={e.id}
                 label={`${e.title} at ${timeOf(e.start)}`}
                 detail={{ kind: "event", id: e.id }}
-                className={cn("absolute flex-col gap-0 overflow-hidden border-l-[3px] px-2 py-1 hover:brightness-[0.98]", past && "opacity-55")}
+                className={cn("absolute flex-col gap-0 overflow-hidden border-l-[3px] px-2 py-1 hover:brightness-[0.98]", past && "text-muted-foreground")}
                 style={{ top, height, ...col(block.column, block.columns), background: `color-mix(in oklab, ${color} 13%, var(--background))`, borderLeftColor: color, borderRadius: 6 }}
               >
                 <span className="w-full truncate text-small font-medium" title={e.title}>{e.title}</span>

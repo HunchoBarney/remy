@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils"
 export function PressRow({ onPress, detail, label, className, style, children }: { onPress?: () => void; detail?: NonNullable<Detail>; label: string; className?: string; style?: CSSProperties; children: ReactNode }) {
   const morph = detail && morphId(detail)
   const press = () => (detail ? openDetail(detail) : onPress?.())
+  const separate = detail?.kind === "feed" || detail?.kind === "task" || detail?.kind === "suggestion"
   const key = (e: KeyboardEvent) => {
     if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return
     e.preventDefault()
@@ -13,18 +14,16 @@ export function PressRow({ onPress, detail, label, className, style, children }:
   }
   return (
     <div
-      data-morph={morph}
-      role="button"
-      tabIndex={0}
-      aria-label={label}
-      onClick={press}
-      onKeyDown={key}
+      data-press-row=""
+      {...(separate ? {} : { "data-morph": morph, role: "button", tabIndex: 0, "aria-label": label, onClick: press, onKeyDown: key })}
       style={{ borderRadius: 10, ...style }}
       className={cn(
         "group relative flex w-full items-start gap-3 px-3 py-2 text-left outline-none transition-colors duration-150 ease-out hover:bg-muted/70 active:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50",
+        separate && "isolate [&_a]:relative [&_a]:z-[2] [&>button:not([data-morph])]:relative [&>button:not([data-morph])]:z-[2]",
         className
       )}
     >
+      {separate && <button type="button" role="button" data-morph={morph} aria-label={label} onClick={press} className="absolute inset-0 z-[1] rounded-[inherit] outline-none focus-visible:ring-2 focus-visible:ring-ring" />}
       {children}
     </div>
   )
@@ -33,7 +32,7 @@ export function PressRow({ onPress, detail, label, className, style, children }:
 /** Wraps a row's own controls so pressing them never opens the row. */
 export function RowActions({ className, children }: { className?: string; children: ReactNode }) {
   return (
-    <div className={cn("flex shrink-0 items-center gap-1", className)} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+    <div data-row-actions="" className={cn("relative z-[2] flex shrink-0 items-center gap-1", className)} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
       {children}
     </div>
   )
