@@ -530,7 +530,7 @@ export function windowApp(text: string, apps: string[]): string | undefined {
 
 export async function windowHint(turn: Turn): Promise<string> {
   const { node, request, openApps } = turn;
-  if (node.kind !== "mac" || turn.private || turn.agent || turn.abort.signal.aborted || turn.canDispatch?.() === false
+  if (node.kind !== "mac" || turn.private || turn.agent || turn.abort.signal.aborted
     || !node.tools.some((t) => t.name === "get_window_state")) return "";
   const schema = node.tools.find((t) => t.name === "list_windows")?.input_schema;
   const filters = schema?.properties as Record<string, { type?: string }> | undefined;
