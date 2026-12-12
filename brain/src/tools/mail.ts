@@ -4,7 +4,7 @@ import { type Direct, FINAL, macAction, object, type Turn } from "../agent.ts";
 /** The person's Mail: read, search, drafts, and sending only after their yes. */
 export function mailTool(direct: Direct, turn: Turn): Tool {
   /** After a draft he wants sent, the Mac's own question to send it is his one yes, and that yes sends this draft. */
-  const offer = async (report: string, draft: string | undefined): Promise<string> => {
+  const offer = async (report: string, draft: string | undefined, to?: unknown): Promise<string> => {
     if (!draft || report.startsWith("Failed: ")) return report;
     const send = { draft_id: Number(draft) };
     try {
@@ -13,6 +13,7 @@ export function mailTool(direct: Direct, turn: Turn): Tool {
       if (turn.consent) {
         turn.consentAction = macAction("mail_send", send, "Sending the email");
         turn.consentApp = "Mail";
+        if (typeof to === "string" && to.trim()) turn.consentRecipient = to;
       }
       throw error;
     }
@@ -44,7 +45,7 @@ export function mailTool(direct: Direct, turn: Turn): Tool {
         case "read": return direct("mail_read", args, "Reading the email");
         case "draft": {
           const report = await direct("mail_draft", send ? { ...args, final: undefined } : args, "Drafting an email", !!send);
-          return send ? offer(report, [...report.matchAll(/\bas draft (\d+); it's open in Mail\./g)].at(-1)?.[1]) : report;
+          return send ? offer(report, [...report.matchAll(/\bas draft (\d+); it's open in Mail\./g)].at(-1)?.[1], args.to) : report;
         }
         case "reply": {
           const sending = send ?? !/\bdraft\b/i.test(turn.request);

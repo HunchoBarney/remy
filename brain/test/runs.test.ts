@@ -1,6 +1,45 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, declines, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, runLabel, runLimit, SLOTS } from "../src/runs.ts";
+import { control, declines, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, SLOTS, stopAction, stopRecipient, stopTargets } from "../src/runs.ts";
+
+test("KAR-537: generic targeting follows live work after an approval, not the completed send", () => {
+  const prior = { ...stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true, mailbox: "Ada@example.test" }), completed: true };
+  const read = { id: "read", request: "Yes", label: "Email Ada", approval: prior, started: 1, sendHints: [] };
+  const sam = { id: "sam", request: "Message Sam hello", label: "Message Sam", started: 2 };
+  for (const role of ["send", "message"]) {
+    const text = `Cancel the ${role}`;
+    const options = { bound: false, continuations: [read] };
+    const none = stopTargets(text, [], [prior], prior, options)!;
+    assert.deepEqual([...none.declines], []);
+    assert.deepEqual([...none.stopped], []);
+    assert.deepEqual([...stopTargets(text, [sam], [prior], prior, options)!.stopped], ["sam"]);
+    assert.deepEqual([...stopTargets(text, [], [prior], prior, { bound: false, continuations: [{ ...read, sendHints: [role] }] })!.declines], [prior]);
+    assert.deepEqual([...stopTargets(text, [], [prior], prior, { bound: true })!.declines], [prior]);
+  }
+});
+
+test("KAR-537: a subsequent unnamed Send cannot borrow the previous recipient as an exclusion", () => {
+  const request = "On my PC send the email to Ada";
+  const first = stopAction({ request, tool: "computer", sending: true });
+  const next = nextSendAction(first, request, "computer", "Pressing “Send” sends this to other people. Send it?");
+  assert.deepEqual(pendingReply("Stop the email to Bea, not the email to Ada", [], next), { kind: "decline" });
+  assert.deepEqual(pendingReply("Stop the message to Bea, not the email", [], next), { kind: "clarify" });
+});
+
+test("KAR-537: a second press uses the current prompt or bounded next address, not the previous mailbox or body", () => {
+  const first = stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true, mailbox: "Ada@example.test" });
+  const prior = stopRecipient("Email Ada and then email Bea", { body: "Hi" });
+  const next = nextSendAction(first, undefined, "click", "Pressing “Send” sends this to other people.", prior);
+  assert.deepEqual(next.recipients, [["bea"]]);
+  assert.deepEqual(pendingReply("Stop the email to Bea, not the email to Ada", [], next), { kind: "decline" });
+  assert.deepEqual(pendingReply("Stop the email to Ada, not the email to Bea", [], next), { kind: "clarify" });
+  const explicit = nextSendAction(first, undefined, "click", "Send the email to Cara?", prior);
+  assert.deepEqual(explicit.recipients, [["cara"]]);
+  const body = stopRecipient("Email Ada and then email Bea", { body: "and then email Bea" });
+  const unresolved = nextSendAction(first, undefined, "press_key", "Press Return?", body);
+  assert.deepEqual(unresolved.recipients, [[]]);
+  assert.deepEqual(pendingReply("Stop the email to Bea, not the email to Ada", [], unresolved), { kind: "decline" });
+});
 
 const runs = [
   { id: "desk", request: "look for a standing desk on Amazon", label: "Standing desk", started: 1 },
@@ -246,8 +285,56 @@ test("a No with a cancellation steers a named task only when a target survives",
     assert.equal(declines(text, [search], true), true);
     assert.equal(declines(text, [search], false), false);
     assert.equal(declines(text, [search, message], true), false);
+    const card = stopAction({ tool: "messages_send", request: "Text Sam hello" });
+    assert.deepEqual(pendingReply(text, [search, message], card), { kind: "stop", runs: ["draft"] });
     assert.deepEqual(control(text, [search, message], true), { kind: "stop", runs: ["draft"] });
   }
+  const both = [{ ...search, label: runLabel(search.request) }, message];
+  assert.deepEqual(control("Stop the messages, not the search", both, true), { kind: "stop", runs: ["draft"] });
+  assert.deepEqual(control("Stop messages, not my notes", both, true), { kind: "clarify" });
+});
+
+test("the first word of a held message is not part of the recipient name", () => {
+  for (const [channel, tool, args] of [
+    ["text", "messages_send", { chat: "Sam", text: "Woods is late" }],
+    ["email", "GMAIL_SEND_EMAIL", { recipient_email: "Sam@example.test", body: "Woods is late" }],
+    ["email", "GMAIL_REPLY_TO_THREAD", { recipient_email: "Sam@example.test", message_body: "Woods is late" }],
+  ] as const) {
+    const request = `${channel} Sam Woods is late`;
+    const card = stopAction({ tool, request, recipient: stopRecipient(request, args) });
+    const draft = { id: "draft", request: `Draft the ${channel} to Sam Woods`, label: runLabel(request), started: 1 };
+    assert.deepEqual(pendingReply(`Cancel the ${channel} to Sam Woods, not the ${channel} to Sam`, [draft], card), { kind: "stop", runs: ["draft"] });
+    assert.deepEqual(pendingReply(`Cancel the ${channel} to Sam, not the ${channel} to Sam Woods`, [draft], card), { kind: "decline" });
+  }
+});
+
+test("a Messages withdrawal can name the requested chat or its resolved contact", () => {
+  const request = "text her that I'm outside";
+  const card = stopAction({ tool: "messages_send", request, contact: "Sam", recipient: stopRecipient(request, { chat: "Samuel" }) });
+  const draft = { id: "draft", request: "Draft a text to Dana", label: "Text Dana", started: 1 };
+  for (const name of ["Sam", "Samuel"]) {
+    assert.deepEqual(pendingReply(`Cancel the text to ${name}, not the other text`, [draft], card), { kind: "decline" });
+    assert.deepEqual(pendingReply(`Cancel the texts, not the text to ${name}`, [draft], card), { kind: "stop", runs: ["draft"] });
+  }
+});
+
+test("a forward, reply or draft keeps its mail channel even when the action name says message", () => {
+  const request = "Draft a message to Dana";
+  const draft = { id: "draft", request, label: runLabel(request), started: 1 };
+  for (const tool of ["GMAIL_FORWARD_MESSAGE", "GMAIL_REPLY_TO_THREAD", "GMAIL_SEND_DRAFT", "OUTLOOK_FORWARD_MESSAGE", "OUTLOOK_REPLY_ALL", "OUTLOOK_SEND_DRAFT"]) {
+    const card = stopAction({ tool, sending: true, recipient: ["ada", "smith"] });
+    assert.deepEqual(pendingReply("Cancel the email, not the message", [draft], card), { kind: "decline" }, tool);
+    assert.deepEqual(pendingReply("Cancel the message, not the email", [draft], card), { kind: "stop", runs: ["draft"] }, tool);
+  }
+});
+
+test("an excluded email does not make a spreadsheet write into a message", () => {
+  const card = stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true, recipient: ["ada"] });
+  const tasks = ["Write the message count in my spreadsheet", "Draft messages to Dana"].map((request, i) =>
+    ({ id: `job${i}`, request, label: runLabel(request), started: i }));
+  const text = "Cancel the messages, not the email";
+  assert.deepEqual(pendingReply(text, tasks, card), { kind: "stop", runs: ["job1"] });
+  assert.deepEqual(pendingReply(text, tasks.slice(0, 1), card), { kind: "clarify" });
 });
 
 test("a pending send does not make every time-qualified or named Stop its refusal", () => {
@@ -255,6 +342,22 @@ test("a pending send does not make every time-qualified or named Stop its refusa
     "Cancel the message, not the email to Ada", "Cancel the message not the other message", "Cancel the message, not Ada"]) {
     assert.equal(declines(text, runs, true), false, text);
   }
+});
+
+test("KAR-537: an ambiguous send refusal cannot fall back to a one-word role badge", () => {
+  const email = stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true, recipient: ["ada"] });
+  const edit = { id: "draft", request: "No, make it 9 instead", label: "Message", started: 1, sendHints: ["message", "send"] };
+  assert.equal(pendingReply("Cancel the message", [edit], email), undefined);
+  assert.equal(control("Cancel the message", [edit], true), undefined);
+  assert.deepEqual(control("Cancel the message", [edit]), { kind: "stop", runs: ["draft"] });
+});
+
+test("KAR-537: a second send competes with a waiting card but cannot let an approving send through", () => {
+  const email = stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true, recipient: ["ada"] });
+  const other = { id: "mail", request: "Email Priya", label: "Email Priya", started: 1, sendHints: ["message", "send"] };
+  assert.equal(pendingReply("Cancel the send", [other], email), undefined);
+  assert.deepEqual(pendingReply("Cancel the send", [{ ...other, sendHints: ["message"] }], email), { kind: "decline" });
+  assert.equal(stopTargets("Cancel the send", [other], [email], email)?.declines.has(email), true);
 });
 
 test("a qualified message Stop cannot decline an unresolved or explicitly excluded send", () => {

@@ -153,6 +153,7 @@ export class Turn {
   consentTier?: NodeResult["consent_tier"];
   /** A cloud app action the consent question is about; the brain runs it itself once approved. */
   consentAction?: AppAction;
+  consentRecipient?: string;
   /** The app the consent question is about, when it can't be read off the question's start. */
   consentApp?: string;
   /** The question the last turn stopped on, which confirm_pending turns into an approval. */
@@ -181,6 +182,7 @@ export class Turn {
   releasedMac?: { action: AppAction; result: NodeResult };
   recipient?: { args: Record<string, unknown>; question: string; final?: boolean };
   canDispatch?: () => boolean;
+  finishApproval?: (confirmed: boolean, data?: unknown) => Promise<string | undefined>;
   outlookSource?: { content: { subject: string; from?: string; text: string }; fingerprint: string; stillLinked: () => boolean };
   /** Remy asked the person, in the last few minutes, to confirm forgetting everything. */
   forgetAllAsked = false;
@@ -829,9 +831,10 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
           const result = await settle(ran);
           turn.consequential = true;
           turn.uncertain ||= result.unsure === true;
-          turn.actions.push(`${action.tool}: ${result.ok ? "done" : result.unsure ? "unconfirmed, it may have gone through" : `failed (${result.text.slice(0, 160)})`}`);
           const app = apps && !turn.receipted?.(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
           if (app) turn.node.activity?.({ id: crypto.randomUUID(), at: Date.now(), ...receipt(action, app, result) });
+          const stopped = turn.finishApproval && await turn.finishApproval(result.ok && !result.unsure, result.data);
+          turn.actions.push(`${action.tool}: ${stopped ?? (result.unsure ? "unconfirmed, it may have gone through" : result.ok ? "done" : `failed (${result.text.slice(0, 160)})`)}`);
           const name = app?.name ?? "the app";
           const source = app?.name ?? "app";
           answered = result.unsure && result.ok ? `Approved, but not every change confirmed. Say exactly this: ${untrusted(source, result.text)}`
