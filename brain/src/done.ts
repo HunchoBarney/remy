@@ -65,7 +65,7 @@ export function batchObservation(args: Record<string, unknown>, text: string | u
 }
 
 interface Scope { pid: number; window_id: number }
-interface Snapshot extends Scope { rows: Set<number> }
+interface Snapshot extends Scope { rows: Set<number>; controls?: Controls }
 interface Control { label: string; role?: string; identifier?: string }
 type Controls = Map<string, { token: string; control: Control } | null>;
 interface Presses { scope: Scope; remaining: Control[]; consumed: Set<string>; token?: string }
@@ -107,9 +107,11 @@ function controls(id: string, body: string) {
     const row = /^[ \t]*- (?:\[(\d+)\] )?AX(\w+)(?: (.*))?$/.exec(line);
     if (!row) return;
     if (!row[3] || (!row[1] && row[2] !== "Button" && row[2] !== "Link")) continue;
+    for (const [, id] of row[3].matchAll(/(?:^| )\[id=([\w.:-]+)(?= |\])/g)) {
+      identifiers.set(id, (identifiers.get(id) ?? 0) + 1);
+    }
     const title = /^(?:"[^"]+"|\([^()]+\))(?: \[(?:id=([\w.:-]+)(?: actions=\[press\])?|actions=\[press\])\])?$/.exec(row[3]);
     const identifier = title?.[1];
-    if (identifier) identifiers.set(identifier, (identifiers.get(identifier) ?? 0) + 1);
     for (const field of row[3].matchAll(/"([^"]+)"|\(([^()]+)\)/g)) {
       const label = field[1] ?? field[2];
       const exact = title && row[1] && (row[2] === "Button" || row[2] === "Link") && !rows.has(label);
@@ -133,7 +135,7 @@ function trackControls(remaining: Control[], rows: Controls): boolean {
   return true;
 }
 
-function intendedPresses(batch: Record<string, unknown>, original?: { scope: Scope; rows: Controls }): Presses | null {
+function intendedPresses(batch: Record<string, unknown>, reads: Iterable<Snapshot>, original?: Snapshot): Presses | null {
   if (!only(batch, "pid", "window_id", "steps", "observe") || !Array.isArray(batch.steps) || !batch.steps.length
     || (batch.observe !== undefined && !only(batch.observe, "include_screenshot"))) return null;
   const remaining: Control[] = [];
@@ -143,10 +145,10 @@ function intendedPresses(batch: Record<string, unknown>, original?: { scope: Sco
       : only(step, "click") ? step.click : only(step, "press") ? step.press : undefined;
     if (!only(press, "pid", "window_id", "name", "label", "role", "element_token")) return null;
     if (press.element_token !== undefined) {
-      if (!original || typeof press.element_token !== "string" || !only(press, "pid", "window_id", "element_token")) return null;
-      const control = [...original.rows.values()].find((row) => row?.token === press.element_token)?.control;
-      if (!control?.identifier || (scope && !sameScope(scope, original.scope))) return null;
-      scope = original.scope;
+      if (!original?.controls || typeof press.element_token !== "string" || !only(press, "pid", "window_id", "element_token")) return null;
+      const control = [...original.controls.values()].find((row) => row?.token === press.element_token)?.control;
+      if (!control?.identifier || (scope && !sameScope(scope, original))) return null;
+      scope = original;
       remaining.push(control);
     } else {
       const label = press.name ?? press.label;
@@ -158,8 +160,10 @@ function intendedPresses(batch: Record<string, unknown>, original?: { scope: Sco
     }
     if (!scope || !sameTarget(batch, scope) || !sameTarget(press, scope)) return null;
   }
-  if (!scope || new Set(remaining.map((step) => step.label)).size !== remaining.length
-    || (original && sameScope(original.scope, scope) && !trackControls(remaining, original.rows))) return null;
+  if (!scope || new Set(remaining.map((step) => step.label)).size !== remaining.length) return null;
+  for (const read of reads) {
+    if (read.controls && sameScope(read, scope) && !trackControls(remaining, read.controls)) return null;
+  }
   return { scope, remaining, consumed: new Set() };
 }
 
@@ -189,7 +193,7 @@ export class MacScreenProof {
   private readonly snapshots = new Map<NodeLink, { latest: number; scopes: Map<string, Snapshot> }>();
   private inFlight = 0;
   private sequence = 0;
-  private lastRead?: { node: NodeLink; scope: Scope; rows: Controls };
+  private lastRead?: { node: NodeLink; read: Snapshot };
   private recovery?: Presses | null;
 
   get recovering() { return this.recovery !== undefined; }
@@ -250,7 +254,7 @@ export class MacScreenProof {
           this.recovery = null;
           if (!previous && isolated && !result.unsure && !result.consent && !result.busy && !result.effect && !result.text) {
             write.outcome = "not-started";
-            this.recovery = intendedPresses(args, original?.node === node ? original : undefined);
+            this.recovery = intendedPresses(args, snapshots.scopes.values(), original?.node === node ? original.read : undefined);
             return;
           }
         }
@@ -291,7 +295,10 @@ export class MacScreenProof {
       if (!writing && isolated && targetRead(args) && sameScope(windowScope(args), read) && read.rows.size === Number(header?.[3])
         && !result.busy && !result.error && !result.effect) {
         const rows = controls(id, raw);
-        if (rows && !previous) this.lastRead = { node, scope: read, rows };
+        if (rows && !previous) {
+          read.controls = rows;
+          this.lastRead = { node, read };
+        }
         if (rows && recovery && sameScope(recovery.scope, read) && trackControls(recovery.remaining, rows)) {
           const next = recovery.remaining[0];
           const token = next && rows.get(next.label)?.token;

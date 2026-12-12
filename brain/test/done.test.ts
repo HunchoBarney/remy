@@ -502,6 +502,19 @@ test("KAR-397: a fresh read cannot authorize an unknown sequence, target or scop
   }
 });
 
+test("KAR-397: a second AX row with the same ID makes a press ambiguous even if that row isn't a candidate", async () => {
+  for (const other of [
+    '"Other" [id=action help="Other control" actions=[press]]',
+    '"Other" = "1" [id=action actions=[press]]',
+    '[id=action actions=[press]]',
+  ]) {
+    const rows = `${previewRow} [id=action actions=[press]]\n- [5] AXButton ${other}`;
+    const { turn, calls } = await recover(refused, state(1, rows).replace("elements=1", "elements=2"));
+    assert.equal((await turn.call("click", BUTTON, "")).ok, false, other);
+    assert.deepEqual(calls, []);
+  }
+});
+
 test("KAR-397: refuse ambiguous, incomplete, mislabelled or unbound read rows before a node call", async () => {
   const duplicate = `${previewRow}\n- [5] AXButton "Preview" [id=other]`;
   for (const [body, options] of [
@@ -599,6 +612,32 @@ test("KAR-397: a known token can't change control identity behind the same title
     await turn.call("get_window_state", scope, "");
     assert.equal((await turn.call("click", { ...scope, element_token: "s00000002:4" }, "")).ok, false);
     assert.deepEqual(calls, []);
+  }
+});
+
+test("KAR-397: unrelated reads before refusal cannot erase the intended window's known ID", async () => {
+  for (const intervening of [{ ...scope, window_id: 78 }, { ...scope, query: "Details" }]) {
+    for (const identifier of ["original", "replacement"]) {
+      const { node, calls } = mac();
+      const forward = node.call;
+      const reads = [
+        state(1, `${previewRow} [id=original]`),
+        state(2, intervening.window_id === 78 ? `${previewRow} [id=foreign]` : '- [5] AXButton "Details"', intervening),
+        state(3, `${previewRow} [id=${identifier}]`),
+      ];
+      node.call = async (name, args) => {
+        if (name === "run_steps") return { ok: false, result_code: "batch_needs_target" };
+        if (name === "get_window_state") return { ok: true, text: reads.shift() };
+        return forward(name, args);
+      };
+      const turn = new Turn(node, ASKED);
+      await turn.call("get_window_state", scope, "");
+      await turn.call("get_window_state", intervening, "");
+      await turn.call("run_steps", refused, "");
+      await turn.call("get_window_state", scope, "");
+      await turn.call("click", { ...scope, element_token: "s00000003:4" }, "");
+      assert.deepEqual(calls.map((call) => call.args.element_token), identifier === "original" ? ["s00000003:4"] : []);
+    }
   }
 });
 
