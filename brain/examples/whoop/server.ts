@@ -300,7 +300,7 @@ export class PersonalWhoop {
         try {
           const tokens = await this.exchange(attempt.node, { grant_type: "authorization_code", redirect_uri: this.config.origin + callback, code: input.code });
           const saved = await this.seal(attempt.node, tokens);
-          if (!await current()) {
+          if (!await current().catch(() => false)) {
             await this.revoke(saved, tokens);
             return null;
           }

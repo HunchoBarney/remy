@@ -577,6 +577,28 @@ test("a replaced socket during the token exchange cannot claim the grant", async
   assert.ok(!mac.sent.some((frame) => frame.status === "connected"));
 });
 
+test("failed admission after exchange retains the sealed grant for a revocation retry", async (t) => {
+  const { mac, provider, stored, directory, calls, browser, begin } = await fixture(t);
+  const { complete, cookie } = await begin();
+  provider.reply = async (request) => {
+    if (request.method === "DELETE") return new Response(null, { status: 503 });
+    directory.home = async () => { throw new Error("Directory unavailable"); };
+    return Response.json(tokens);
+  };
+  await browser(complete, cookie);
+  assert.deepEqual(calls.map((r) => r.method), ["POST", "DELETE"]);
+  const saved = stored.get(grantFor()) as { revoking: boolean; data: ArrayBuffer };
+  assert.equal(saved.revoking, true);
+  assert.doesNotMatch(Buffer.from(saved.data).toString(), /fixture-bearer|fixture-renewal/);
+  directory.home = async () => "owner";
+  assert.equal((await mac.ask("latest")).status, "revoking");
+  assert.equal((await mac.ask("connect")).url, undefined);
+  provider.reply = async () => new Response(null, { status: 204 });
+  assert.equal((await mac.ask("disconnect")).status, "ready");
+  assert.deepEqual(calls.map((r) => r.method), ["POST", "DELETE", "DELETE"]);
+  assert.equal(stored.has(grantFor()), false);
+});
+
 test("one early unauthorized read can recover with rotated credentials; a second rejection never shows a score", async (t) => {
   const { mac, provider, calls, authorize } = await fixture(t);
   await authorize();
