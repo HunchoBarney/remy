@@ -199,17 +199,22 @@ function taskName(run: Addressable) {
   return { run, heading, subject, recipient, words: new Set([...raw, ...words(run.label)].map(nameStem)) };
 }
 
-export function sendRoles(run: Addressable, inferred = false) {
-  const { heading, subject, words: named } = taskName(run);
+export function sendRoles(run: Addressable, classify?: (text: string) => string | undefined) {
+  if (run.sendHints && !classify) return run.sendHints;
+  const { heading, subject } = taskName(run);
   const roles = new Set(run.sendHints);
   const messaging = (word: string) => MESSAGING.has(word) && word !== "call" && word !== "ring";
-  const classified = inferred && (subject[0] === "tell" || !VERBS.has(subject[0]));
-  if (classified || subject[0] === "send" || messaging(subject[0])) roles.add("send");
-  if (roles.has("send") || subject.some(messaging) || messaging([...heading].at(-1) ?? "")) roles.add("message");
-  if (!VERBS.has(subject[0])) {
+  if (subject[0] === "send" || messaging(subject[0])) roles.add("send");
+  if (subject[0] === "tell" || !VERBS.has(subject[0])) {
+    const source = withoutDevice(run.request).replace(REQUEST_PREFIX, "");
+    const end = [...source.matchAll(/[\p{L}\p{N}'’]+/gu)].find(([word]) => BREAK.has(word.toLowerCase()));
+    const primary = source.slice(0, end?.index);
+    if (classify?.(primary)) roles.add("send");
+    const named = new Set([...words(primary), ...words(run.label)].map(nameStem));
     if (named.has("send")) roles.add("send");
     if ([...named].some(messaging)) roles.add("message");
   }
+  if (roles.has("send") || subject.some(messaging) || messaging([...heading].at(-1) ?? "")) roles.add("message");
   return [...roles];
 }
 

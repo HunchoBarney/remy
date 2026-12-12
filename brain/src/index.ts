@@ -4957,7 +4957,7 @@ export class Home extends DurableObject<Env> {
         if (going) {
           going.dispatched ??= Date.now();
           if (tool === "messages_send" || tool === "mail_send") going.sendHints = SEND_HINTS;
-          if (tool === "add_reminder") going.sendHints = undefined;
+          if (tool === "add_reminder") going.sendHints = [];
           if (tool === "messages_send" && args.group !== true && typeof args.chat === "string") going.chat = args.chat;
         }
       } catch {
@@ -5113,6 +5113,10 @@ export class Home extends DurableObject<Env> {
     }
   }
 
+  private steeringRuns(): Run[] {
+    return [...this.runs.values()].filter((run) => !run.stopped && (!run.turn.abort.signal.aborted || run.turn.consent !== undefined));
+  }
+
   /** A spoken stop or progress question about the runs going now, answered from their state. */
   private async steer(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, steer: Exclude<Control, { kind: "redirect" }>): Promise<void> {
     if (steer.kind === "keep") return this.say(ws, id, text, via, "I didn't stop anything.");
@@ -5238,7 +5242,7 @@ export class Home extends DurableObject<Env> {
     }
     /** A fresh request (a finished sign-in's Finish it) never reads, answers or clears a question waiting on this install. */
     let mine = !separate && fresh === undefined && this.pendingNode === install;
-    const owned = [...this.runs.values()].filter((run) => run.from === from || (registered === "ios" && install !== undefined && run.node === install));
+    const owned = this.steeringRuns().filter((run) => run.from === from || (registered === "ios" && install !== undefined && run.node === install));
     const offered = mine && this.pendingRun && isReceiptRun(this.pendingRun.id) ? this.pendingConfirm : undefined;
     const resuming = offered?.id === confirmId && offered !== undefined && this.pendingRun?.id === id;
     if (isReceiptRun(id) && confirmId && !resuming) return;
@@ -5352,7 +5356,7 @@ export class Home extends DurableObject<Env> {
       return void await this.say(ws, id, text, via, recipient.question, !clarification, presented);
     }
     let carried: { label: string; slot: number; sendHints?: string[] } | undefined;
-    const running = concurrent ? [...this.runs.values()] : [];
+    const running = concurrent ? this.steeringRuns() : [];
     const approvingRun = running.some((run) => run.asking || run.approvalFor !== undefined || run.turn.pendingAction !== undefined);
     if (!clarification && concurrent && fresh === undefined) {
       const answering = mine && this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
@@ -5510,7 +5514,7 @@ export class Home extends DurableObject<Env> {
     }
     const messaging = messagingNote(text);
     const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), approvalFor, sendHints: carried?.sendHints, ...(approvedCleanup ? { archive: true } : {}) };
-    if (messaging) run.sendHints = sendRoles(run, true);
+    if (messaging || carried?.sendHints) run.sendHints = sendRoles(run, messagingNote);
     this.runs.set(id, run);
     const status = link.status;
     link.status = (now) => {
