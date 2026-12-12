@@ -275,10 +275,15 @@ export class Whoop {
       throw new Error("Token exchange failed");
     }
     const { token_type, access_token, refresh_token, scope, expires_in } = body;
-    if (typeof access_token !== "string" || !access_token) throw new InvalidGrant();
+    const refresh = typeof refresh_token === "string" ? refresh_token : "";
+    if (typeof access_token !== "string" || !access_token) {
+      const saved = refresh ? await this.seal(node, { access: "", refresh, until: 0 }) : this.kv.get<Sealed>(grant);
+      if (saved) this.kv.put(grant, { ...saved, revoking: true });
+      throw new InvalidGrant();
+    }
     const granted = typeof scope === "string" ? scope.trim().split(/\s+/).sort().join(" ") : "";
     const until = typeof expires_in === "number" && Number.isSafeInteger(expires_in) && expires_in > 0 ? Date.now() + 1000 * expires_in : 0;
-    const tokens = { access: access_token, refresh: typeof refresh_token === "string" ? refresh_token : "", until };
+    const tokens = { access: access_token, refresh, until };
     if (typeof token_type !== "string" || token_type.toLowerCase() !== "bearer" || !tokens.refresh || !until || granted !== scopes.split(" ").sort().join(" ")) {
       await this.revoke(await this.seal(node, tokens), tokens);
       if (!this.closing && params.grant_type === "refresh_token") this.kv.put("whoop:state", "reconnect");

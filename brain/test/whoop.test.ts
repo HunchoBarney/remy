@@ -225,6 +225,40 @@ test("a rejected refresh retains the rotated grant, not the invalidated one, for
   assert.ok(calls.slice(-2).every((req) => req.headers.get("authorization") === "Bearer rotated-access"));
 });
 
+test("a rejected response containing only a refresh credential can only be renewed to revoke it", async (t) => {
+  const { mac, calls, begin, browser, provider, stored } = await fixture(t);
+  const { complete, cookie } = await begin();
+  provider.reply = async () => Response.json({ ...tokens, access_token: undefined, scope: `${scopes} read:profile` });
+  await browser(complete, cookie);
+  assert.equal(mac.sent.at(-1).status, "revoking");
+  const saved = stored.get("whoop:grant") as { revoking: boolean; data: ArrayBuffer };
+  assert.equal(saved.revoking, true);
+  assert.doesNotMatch(JSON.stringify([...stored, ...mac.sent]) + Buffer.from(saved.data).toString(), /fixture-renewal/);
+  assert.equal((await mac.ask("apps.list", "latest")).latest, undefined);
+  assert.equal((await mac.ask("apps.connect")).url, undefined);
+  assert.equal(calls.length, 1);
+  provider.reply = async (req) => req.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json(tokens);
+  assert.equal((await mac.ask("apps.disconnect")).status, "ready");
+  assert.deepEqual(calls.map((req) => req.method), ["POST", "POST", "DELETE"]);
+  assert.equal(new URLSearchParams(await calls[1].text()).get("refresh_token"), "fixture-renewal");
+  assert.equal(calls.at(-1)?.headers.get("authorization"), "Bearer fixture-bearer");
+  assert.equal(stored.has("whoop:grant"), false);
+});
+
+test("an empty successful refresh is not proof that the existing grant was revoked", async (t) => {
+  const { mac, calls, authorize, provider } = await fixture(t);
+  await authorize();
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + 3600_000);
+  provider.reply = async () => Response.json({});
+  assert.equal((await mac.ask("apps.list", "latest")).status, "revoking");
+  assert.equal((await mac.ask("apps.connect")).url, undefined);
+  provider.reply = async (req) => req.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json(tokens);
+  assert.equal((await mac.ask("apps.disconnect")).status, "ready");
+  assert.deepEqual(calls.map((req) => req.method), ["POST", "POST", "POST", "DELETE"]);
+  assert.equal(new URLSearchParams(await calls[2].text()).get("refresh_token"), "fixture-renewal");
+});
+
 test("a provider redirect is never followed with client credentials or bearer tokens", async (t) => {
   const { provider, calls, mac, begin, browser } = await fixture(t);
   provider.reply = async () => Response.redirect("https://untrusted.test", 307);
