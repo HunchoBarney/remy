@@ -590,6 +590,72 @@ for (const text of ["Don't send it", "Cancel the message"]) test(`a waiting Gmai
   }
 });
 
+for (const text of ["Stop the table, not the desk", "Stop the table not the desk", "No, don’t stop the desk", "No"]) {
+  test(`a superseded send is not an approving run during a hotel search: ${text}`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const { ws, ask, frame, access, hooks, drain, sent, models } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+    const old = await ask("ada");
+    const runs = access().runs;
+    const model = hooks.model;
+    const resume = Promise.withResolvers<void>();
+    const start = async (id: string, text: string) => {
+      const started = Promise.withResolvers<void>();
+      hooks.model = async () => {
+        started.resolve();
+        await resume.promise;
+        return modelReply([{ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text: "OK." }] }], models());
+      };
+      t.mock.timers.tick(250);
+      await frame(ws, "request", spokenAnswer(id, undefined, text));
+      await started.promise;
+      hooks.model = model;
+      return runs.get(id).turn.abort.signal;
+    };
+    const say = async (id: string, text: string, card?: string) => {
+      const replied = Promise.withResolvers<void>(), send = ws.send.bind(ws);
+      t.mock.method(ws, "send", (raw: string) => {
+        send(raw);
+        const message = JSON.parse(raw);
+        if (message.type === "reply" && message.id === id) replied.resolve();
+      });
+      t.mock.timers.tick(6000);
+      await frame(ws, "request", spokenAnswer(id, card, text));
+      await replied.promise;
+    };
+    try {
+      const hotels = await start("hotels", "Compare hotels");
+      assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: old, outcome: "no" });
+      if (text === "No") {
+        await say("bea", "Email Bea");
+        const card = ws.last("confirm")!.id;
+        assert.notEqual(card, old);
+        for (let i = 1; i < 8; i++) runs.set(`job-${i}`, { id: `job-${i}`, request: `Research topic ${i}`, label: `Topic ${i}`,
+          slot: i, started: Date.now(), from: "other", turn: { abort: new AbortController() }, on: new Set() });
+        assert.equal(runs.size, 8);
+        await say("decline", text, card);
+        assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: card, outcome: "no" });
+        runs.delete("job-7");
+        await say("late", "Yes", card);
+        assert.match(ws.last("reply")?.text, /confirmation changed/i);
+      } else {
+        const table = await start("table", "Book a table");
+        const desk = await start("desk", "Look for a standing desk");
+        await say("control", text);
+        assert.equal(table.aborted, text.startsWith("Stop"));
+        assert.equal(desk.aborted, false);
+        assert.equal(ws.sent.some((entry) => entry.type === "ended" && entry.id === "desk"), false);
+      }
+      assert.equal(hotels.aborted, false);
+      assert.deepEqual(ws.sent.filter((entry) => entry.type === "run.stopped").map((entry) => entry.id), text.startsWith("Stop") ? ["table"] : []);
+      assert.deepEqual(sent, []);
+    } finally {
+      for (let i = 1; i < 8; i++) runs.delete(`job-${i}`);
+      resume.resolve();
+      await drain();
+    }
+  });
+}
+
 test("a delayed voice decline cannot retire a different send than the one at ingress", async (t) => {
   const { ws, ask, frame, holdAdmission, sent, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
   const first = await ask();
