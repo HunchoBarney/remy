@@ -5,6 +5,7 @@ import { sampleWeather } from "@/bridge/mock-day"
 import { WEATHER_MAX_AGE_MS } from "@/lib/weather"
 import { RemyProvider } from "@/state"
 import { WeatherChip } from "./weather"
+import { InlineError } from "./inline-error"
 import { PressRow, RowActions } from "./press-row"
 
 const now = new Date(2026, 11, 10, 14).getTime()
@@ -37,5 +38,16 @@ describe("Home day strip controls", () => {
       </PressRow>
     )
     expect(html).toMatch(/<button[^>]*aria-label="Friday review"[^>]*><\/button>.*<button>Reply<\/button>/)
+  })
+
+  it("layers nested error controls above the full-row detail button", () => {
+    const html = renderToStaticMarkup(
+      <PressRow label="Friday review" detail={{ kind: "feed", id: "review" }}>
+        <div><InlineError message="Could not snooze" onDismiss={vi.fn()} /></div>
+      </PressRow>
+    )
+    expect(html).toMatch(/<button[^>]*z-\[1\][^>]*><\/button>.*role="alert".*aria-label="Dismiss"/)
+    expect(html).toContain("[&amp;_[role=alert]]:relative")
+    expect(html).toContain("[&amp;_[role=alert]]:z-[2]")
   })
 })
