@@ -130,7 +130,6 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
   async function act(args: any): Promise<string> {
     const mail = turn.mailScope;
     if (mail && args.action !== "run") return "That operation isn't available from an email offer.";
-    if (args.action === "run" || args.action === "bulk" || args.action === "scan") turn.onTool?.(String(args.tool ?? ""), false);
     switch (args.action) {
       case "connect": {
         const name = String(args.app ?? "").trim();
@@ -190,6 +189,8 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
             }).filter(([, value]) => value !== undefined));
           }
         }
+        const read = appRead(action.tool, action.arguments);
+        if (!read) turn.onTool?.(action.tool, false);
         const app = await apps.appOf(action.tool);
         if (!app) return "Run takes a tool name from find.";
         if ((mail && action.tool === "GOOGLECALENDAR_CREATE_EVENT") || asksFirst(action.tool, action.arguments)) {
@@ -200,7 +201,6 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
           throw new Error("needs consent");
         }
         turn.node.status({ state: "acting", device: "cloud", app: app.name, step: action.tool.toLowerCase().replaceAll("_", " ") });
-        const read = appRead(action.tool, action.arguments);
         if (!read && turn.canDispatch?.() === false) return "The previous change is unconfirmed. Don't run it again.";
         const running = apps.run(action, turn.abort.signal, action.tool.startsWith("GMAIL_") ? mail?.account : undefined);
         const result = await (read ? running : attempted(running));
@@ -275,10 +275,12 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
   async function bulk(args: any): Promise<string> {
     const tool = String(args.tool ?? "");
     const shared = stripReserved((args.arguments ?? {}) as Record<string, unknown>, "connector");
+    const read = appRead(tool, shared);
+    if (!read) turn.onTool?.(tool, false);
     const app = await apps.appOf(tool);
     if (!app) return "Bulk takes a tool name from find.";
     if (tooLarge([shared, ...(Array.isArray(args.groups) ? args.groups.map((group: any) => group?.arguments) : [])])) return "That change has more in it than I can read out to him, so it can't run. Split it into smaller changes.";
-    if (appRead(tool, shared)) return "That tool only reads. Use scan to read every page.";
+    if (read) return "That tool only reads. Use scan to read every page.";
     const idArg = String(args.id_arg ?? "").trim();
     if (!idArg) return "Bulk needs id_arg: the tool's argument that takes the id.";
     const where = (Array.isArray(args.where) ? args.where : []) as Where[];

@@ -210,8 +210,26 @@ function taskName(run: Addressable) {
   return { run, heading, subject, recipient, words: new Set([...raw, ...words(run.label)].map(nameStem)) };
 }
 
+function correctedCommand(text: string) {
+  while (REDIRECT.test(text)) text = text.replace(REDIRECT, "").replace(REQUEST_PREFIX, "");
+  return text;
+}
+
 export function sendRoles(run: Addressable, classify?: (text: string) => string | undefined) {
   if (run.sendHints && !classify) return run.sendHints;
+  if (run.sendHints) {
+    const request = correctedCommand(run.request);
+    if (request !== run.request) {
+      const [verb, ...object] = taskWords({ ...run, request }, true);
+      const subject = object.find((word) => !FILLER.has(word));
+      const edit = subject && (verb === "make" || verb === "fix" || verb === "update")
+        && (CHANNEL.has(subject) || COMPOSING.has(subject));
+      const independent = VERBS.has(verb) || object.some((word) => BREAK.has(word));
+      if (independent && object[0] !== "it" && !THIS.test(object.join(" ")) && !edit) {
+        run = { ...run, request, label: runLabel(request, run.turn?.openApps), sendHints: undefined };
+      }
+    }
+  }
   const { heading, subject } = taskName(run);
   const roles = new Set(run.sendHints);
   const messaging = (word: string) => MESSAGING.has(word) && word !== "call" && word !== "ring";
@@ -221,6 +239,9 @@ export function sendRoles(run: Addressable, classify?: (text: string) => string 
     const end = [...source.matchAll(/[\p{L}\p{N}'’]+/gu)].find(([word]) => BREAK.has(word.toLowerCase()));
     const primary = source.slice(0, end?.index);
     if (classify?.(primary)) roles.add("send");
+    const clause = taskWords(run, true);
+    const via = clause.findIndex((word) => word === "by" || word === "via" || word === "using");
+    if (via > 0 && messaging(nameStem(clause[via + 1] ?? "")) && !clause.slice(0, via).includes("to")) roles.add("send");
     const named = new Set([...words(primary), ...words(run.label)].map(nameStem));
     if (named.has("send")) roles.add("send");
     if ([...named].some(messaging)) roles.add("message");
@@ -529,9 +550,8 @@ export function control(text: string, running: Addressable[], answering = false,
   const runs = [...running].sort((a, b) => b.started - a.started);
   if (!runs.length) return undefined;
   const said = text.trim().replace(/[.!?]+$/, "");
-  let command = said;
   const correction = !answering && REDIRECT.test(said);
-  while (!answering && !approval && REDIRECT.test(command)) command = command.replace(REDIRECT, "").replace(REQUEST_PREFIX, "");
+  const command = !answering && !approval ? correctedCommand(said) : said;
   const negated = correction && NEGATED.exec(command);
   if (negated && STOP.test(negated[1])) return { kind: "keep" };
   const stop = STOP.exec(command);
