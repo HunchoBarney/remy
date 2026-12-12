@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, declines, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, runLabel, runLimit, SLOTS } from "../src/runs.ts";
+import { control, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, pendingReply, runLabel, runLimit, SLOTS } from "../src/runs.ts";
 
 const runs = [
   { id: "desk", request: "look for a standing desk on Amazon", label: "Standing desk", started: 1 },
@@ -165,22 +165,22 @@ test("no, don't stop is not a correction and leaves an actual decline to its que
 
 test("an ordinary decline does not take a named Stop or a new request for an answer", () => {
   for (const answer of ["No", "Cancel", "Stop", "Cancel, not now", "No, cancel the message, not now", "No, don't send it"]) {
-    assert.equal(declines(answer, runs), true, answer);
+    assert.equal(pendingReply(answer, runs)?.kind, "decline", answer);
   }
   for (const request of ["Stop the desk one", "Stop everything", "Stop the table, not the desk", "Stop the call", "Cancel my meetings", "No, cancel my meetings", "No, make it 9 instead", "Yes"]) {
-    assert.equal(declines(request, runs), false, request);
+    assert.equal(pendingReply(request, runs), undefined, request);
   }
 });
 
 test("a No with a cancellation steers a named task only when a target survives", () => {
   const search = { id: "search", request: "Search my messages for the tracking number", label: "Tracking number", started: 1 };
   const message = { id: "draft", request: "Draft a message to Dana", label: "Message Dana", started: 2 };
-  assert.equal(declines("No, cancel the message", [search], true), true);
-  assert.equal(declines("Cancel the message", [search], false), false);
-  assert.equal(declines("Stop the call", [search], true), false);
+  assert.equal(pendingReply("No, cancel the message", [search], true)?.kind, "decline");
+  assert.equal(pendingReply("Cancel the message", [search], false), undefined);
+  assert.equal(pendingReply("Stop the call", [search], true), undefined);
   for (const text of ["No, cancel the message, not the search.", "Cancel the message not the search"]) {
-    assert.equal(declines(text, [search]), true);
-    assert.equal(declines(text, [search, message]), false);
+    assert.equal(pendingReply(text, [search])?.kind, "decline");
+    assert.equal(pendingReply(text, [search, message]), undefined);
     assert.deepEqual(control(text, [search, message], true), { kind: "stop", runs: ["draft"] });
   }
   const both = [{ ...search, label: runLabel(search.request) }, message];

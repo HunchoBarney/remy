@@ -525,8 +525,30 @@ test("a delayed voice decline cannot retire a different send than the one at ing
 });
 
 for (const bound of [false, true]) {
+  for (const [text, target] of [
+    ["Stop the note, not the email", "note"],
+    ["Stop the note not the email", "note"],
+    ["No, cancel the table, not the email", "table"],
+    ["Stop the note, not the email", undefined],
+  ] as const) test(`a Stop for ${target ?? "a missing task"} protects the excluded send: ${text} (bound: ${bound})`, async (t) => {
+    const { ws, ask, access, frame, drain, sent } = await mailFixture(t, undefined, bound ? [VOICE_CONFIRMATION] : []);
+    const id = await ask();
+    const abort = new AbortController();
+    if (target) access().runs.set(target, { id: target, request: target === "note" ? "Write a note to Dana" : "Book a table", label: target,
+      from: ws.attachment.conn, started: Date.now(), turn: { abort }, status: { state: "thinking" }, on: new Set() });
+    await frame(ws, "request", { id: "stop", text, via: "voice", final: true, ...(bound ? { voice_confirmation: id } : {}) });
+    await drain();
+    assert.equal(abort.signal.aborted, !!target);
+    assert.deepEqual(ws.sent.filter((entry) => entry.type === "run.stopped").map((entry) => entry.id), target ? [target] : []);
+    assert.equal(access().pendingConfirm?.id, id);
+    assert.equal(ws.last("confirm.cleared"), undefined);
+    assert.deepEqual(sent, []);
+    if (!target) assert.match(ws.last("reply")?.text, /task name/);
+  });
+
   for (const [text, other] of [
     ["No, cancel the email, not the search.", "reminder"],
+    ["No, cancel the email, not the email search.", "an email search"],
     ["Cancel that email, not the search", undefined],
     ["No, cancel the email, not the search.", "draft"],
   ] as const) test(`a pending email distinguishes ${other ?? "a search"} from the send (bound: ${bound})`, async (t) => {

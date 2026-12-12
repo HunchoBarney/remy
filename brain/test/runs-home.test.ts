@@ -1799,7 +1799,8 @@ test("voice Stop does not assume a different description means the only draft is
 const pendingMessage = () => ({
   pending: "Send the message?", pendingNode: "n1", pendingToken: "fixture-token",
   pendingAction: { tool: "REMY_MAC", arguments: { tool: "messages_send", args: messageArgs, step: "Messaging", final: true } },
-  pendingConfirm: { id: "card", at: Date.now(), busy: false, sent: { kind: "send" }, mac: { request: "Send the message", tier: "spoken", consentTiers: true } },
+  pendingConfirm: { id: "card", at: Date.now(), busy: false, sent: { kind: "send" },
+    mac: { request: "Send the message", reminder: "Tap Approve on the Mac to send it.", tier: "spoken", consentTiers: true } },
 });
 
 for (const voiceConfirmations of [false, true]) {
@@ -1898,6 +1899,49 @@ for (const [via, decline, dispatched] of [["voice", "No", false], ["voice", "Can
     assert.deepEqual(calls().map((call) => call.tool), dispatched ? ["messages_send"] : []);
     assert.deepEqual(cleared(), [{ type: "confirm.cleared", id: "card", outcome: dispatched ? "yes" : "no" }]);
   });
+}
+
+for (const voiceConfirmations of [false, true]) {
+  for (const result of ["same token", "fresh token", "app busy"]) {
+    test(`a withdrawn call cannot retry or reissue consent: ${result} (bound: ${voiceConfirmations})`, async () => {
+      const { ctx, ws, home, say, settle, sent, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations });
+      ctx.getWebSockets = () => [ws];
+      const busy = result === "app busy";
+      const fields = { final: true, ...(voiceConfirmations ? { voice_confirmation: "card" } : {}) };
+      const calls = () => sent.filter((entry) => entry.type === "call");
+      const send = ws.send;
+      ws.send = (raw) => {
+        send(raw);
+        const frame = JSON.parse(raw);
+        if (frame.type === "call" && calls().length > 1) queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ok: true, text: "Sent." })));
+      };
+      try {
+        if (busy) await say("holder", "Find a calendar event", "typed");
+        const pending = pendingMessage();
+        if (busy) Object.assign(pending.pendingAction.arguments, { tool: "click", args: { pid: 7, element_token: "button" } });
+        Object.assign(home, pending);
+        await say("approve", "Yes", "voice", fields);
+        await settle(() => calls().length === 1);
+        const call = calls()[0];
+        assert.equal(call.args.approval, pending.pendingToken);
+        if (busy) await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: call.id, ok: false, busy: { run: "holder", app: "Mail" } }));
+        await say("withdraw", "No", "voice", fields);
+        if (busy) await home.webSocketMessage(ws as never, JSON.stringify({ type: "stop", run: "holder" }));
+        else await home.webSocketMessage(ws as never, JSON.stringify({
+          type: "result", id: call.id, ok: false, consent: pending.pending, consent_tier: "spoken",
+          consent_token: result === "same token" ? pending.pendingToken : "new-token",
+        }));
+        await settle(() => replies(sent).some((reply) => reply.id === "approve"));
+        await say("late", "Yes", "voice", fields);
+        await settle();
+        assert.equal(calls().length, 1);
+        assert.equal(sent.some((entry) => entry.type === "confirm"), false);
+        assert.deepEqual(sent.filter((entry) => entry.type === "confirm.cleared"), [{ type: "confirm.cleared", id: "card", outcome: "no" }]);
+      } finally {
+        await done();
+      }
+    });
+  }
 }
 
 for (const via of ["voice", "home"] as const) {

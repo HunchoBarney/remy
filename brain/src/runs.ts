@@ -144,8 +144,9 @@ function addressed(phrase: string, runs: Addressable[]): string[] {
 
 const nameStem = (word: string) => CHANNEL.has(word) ? word.replace(/s$/, "") : stem(word.replace(/ies$/, "y"));
 const stopTerms = (part: string) => words(part).filter((word) => word !== "ones" && !ADDRESS_FILLER.has(word)).map(nameStem);
+const SEND_NAME = /^(?:send|message|text|e?mail)$/;
 
-function namedStop(phrase: string, runs: Addressable[], answering: boolean): Control | undefined {
+function namedStop(phrase: string, runs: Addressable[], answering: boolean, sending = false): Control | undefined {
   const [targets, ...exclusions] = phrase.split(STOP_EXCLUSION);
   const label = words(targets).join(" ");
   const exact = runs.filter((run) => words(run.label).join(" ") === label);
@@ -184,6 +185,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean): Con
     const found = names.filter((run) => matches(name, run.words));
     if (found.length > 1) return { kind: "clarify" };
     if (!found.length) {
+      if (sending && SEND_NAME.test(name.join(" "))) continue;
       if (!specific || requested.length !== 1 || name.some((word) => NOT_WHO.has(word))) return { kind: "clarify" };
       const [target] = requested;
       const shared = name.filter((word) => specific.words.has(word));
@@ -194,16 +196,22 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean): Con
   return stopped.length ? { kind: "stop", runs: stopped } : { kind: "clarify" };
 }
 
-export function declines(text: string, running: Addressable[], sending = false): boolean {
+export function pendingReply(text: string, running: Addressable[], sending = false): Extract<Control, { kind: "stop" | "clarify" }> | { kind: "decline" } | undefined {
   const said = words(text.trim().replace(REQUEST_PREFIX, "")).join(" ").replace(/ (?:please|thanks|thank you)$/, "");
-  if (/^(?:(?:no|nope) )?(?:no|nope|not (?:now|yet)|(?:don't|dont|do not)(?: (?:send|do) (?:it|that))?)$/.test(said)) return true;
+  if (/^(?:(?:no|nope) )?(?:no|nope|not (?:now|yet)|(?:don't|dont|do not)(?: (?:send|do) (?:it|that))?)$/.test(said)) return { kind: "decline" };
   const stop = STOP.exec(said);
-  if (!stop) return false;
-  const [target, exclusion] = (stop[1] ?? stop[2] ?? "").split(STOP_EXCLUSION, 2);
+  if (!stop) return;
+  const [target, ...exclusions] = (stop[1] ?? stop[2] ?? "").split(STOP_EXCLUSION);
   const subject = stopTerms(target).join(" ");
-  const answer = THIS.test(target.trim()) || (sending && /^(?:send|message|text|e?mail)$/.test(subject))
-    || (exclusion !== undefined && (CHANNEL.has(subject) || /^no\b/.test(said) || /\bnot (?:now|yet)$/.test(said)));
-  return answer && control(text, running, true)?.kind !== "stop";
+  const direct = THIS.test(target.trim()) || (sending && SEND_NAME.test(subject));
+  const protectedSend = sending && exclusions.map(stopTerms).some((name) =>
+    (name.length === 1 || !direct) && name.some((word) => SEND_NAME.test(word)));
+  if (protectedSend) {
+    const steer = control(text, running, true, true);
+    return steer?.kind === "stop" ? steer : { kind: "clarify" };
+  }
+  const answer = direct || (exclusions.length && (CHANNEL.has(subject) || /^no\b/.test(said) || /\bnot (?:now|yet)$/.test(said)));
+  if (answer && control(text, running, true)?.kind !== "stop") return { kind: "decline" };
 }
 
 /**
@@ -212,7 +220,7 @@ export function declines(text: string, running: Addressable[], sending = false):
  * is about music. While Remy is `answering` a question it asked, "cancel" or "no, don't send it" answers that
  * question, so only a stop that names runs or all of them steers.
  */
-export function control(text: string, running: Addressable[], answering = false): Control | undefined {
+export function control(text: string, running: Addressable[], answering = false, sending = false): Control | undefined {
   const runs = [...running].sort((a, b) => b.started - a.started);
   if (!runs.length) return undefined;
   const said = text.trim().replace(/[.!?]+$/, "");
@@ -227,7 +235,7 @@ export function control(text: string, running: Addressable[], answering = false)
     const [all, exception] = rest.split(/\bbut\b/i, 2);
     if (EVERY_WORD.test(all) && EVERY.test(all)) return exception === undefined ? { kind: "stop", runs: runs.map((run) => run.id) } : { kind: "clarify" };
     if (THIS.test(rest)) return answering ? undefined : { kind: "stop", runs: [runs[0].id] };
-    return namedStop(rest, runs, answering);
+    return namedStop(rest, runs, answering, sending);
   }
   if (QUESTION.test(said) && PROGRESS.test(said)) {
     const named = addressed(said, runs);
