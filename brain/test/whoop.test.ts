@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
+import { Catalog } from "../src/catalog.ts";
 import { sha256 } from "../src/homes.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -30,6 +31,8 @@ async function fixture(t: TestContext) {
     get: async (key: string) => structuredClone(stored.get(key)),
     put: async (key: string, value: unknown) => { stored.set(key, structuredClone(value)); },
     delete: async (keys: string | string[]) => [keys].flat().filter((key) => stored.delete(key)).length,
+    deleteAlarm: async () => {},
+    deleteAll: async () => stored.clear(),
   };
   const calls: Request[] = [];
   const provider = { reply: async (_request: Request) => Response.json(tokens) };
@@ -260,6 +263,28 @@ test("latest is an explicit read on the authorizing Mac: one bounded sleep page,
   assert.doesNotMatch(JSON.stringify(mac.sent), /respiratory_rate|resting_heart_rate|fixture-bearer|fixture-renewal/);
 });
 
+test("screen sharing, retired installs and failed final admission cannot expose a WHOOP result", async (t) => {
+  const { mac, provider, stored, env, directory, calls, authorize } = await fixture(t);
+  await authorize();
+  Object.assign(env, { SCREENS: "on" });
+  Object.assign(mac.link, { share: { send: true, view: false } });
+  assert.equal((await mac.ask("apps.list", "latest")).latest, "private");
+  Object.assign(mac.link, { share: undefined });
+  const key = `retiredNode:${mac.link.node}`;
+  stored.set(key, true);
+  assert.equal((await mac.ask("apps.list", "latest")).type, "error");
+  stored.delete(key);
+  assert.equal(calls.length, 1);
+  provider.reply = async (req) => {
+    if (req.url.includes("/activity/sleep")) return Response.json({ records: [night()] });
+    directory.home = async () => { throw new Error("Directory unavailable"); };
+    return Response.json(recovery);
+  };
+  assert.equal((await mac.ask("apps.list", "latest")).latest, "unavailable");
+  assert.equal(calls.length, 3);
+  assert.doesNotMatch(JSON.stringify(mac.sent), /"sleep":435|"recovery":82/);
+});
+
 test("missing, unscored, mismatched, invalid, and pending measurements do not turn into old or zero scores", async (t) => {
   const { mac, provider, authorize } = await fixture(t);
   await authorize();
@@ -329,6 +354,19 @@ test("disconnect cancels an unfinished sign-in, disables reads immediately, and 
   assert.equal(stored.has("whoop:grant"), false);
 });
 
+test("owner wipe keeps the revocation handle on failure and retries even after the feature flag is removed", async (t) => {
+  const { home, provider, calls, authorize, stored, env } = await fixture(t);
+  await authorize();
+  Reflect.deleteProperty(env, "WHOOP");
+  provider.reply = async () => new Response(null, { status: 503 });
+  await assert.rejects(home.wipe("owner"), /revocation not confirmed/);
+  assert.equal((stored.get("whoop:grant") as { revoking: boolean }).revoking, true);
+  provider.reply = async () => new Response(null, { status: 204 });
+  await home.wipe("owner");
+  assert.deepEqual(calls.map((req) => req.method), ["POST", "DELETE", "DELETE"]);
+  assert.equal(stored.size, 0);
+});
+
 test("the generic connector cannot start WHOOP or dispatch a WHOOP tool", async () => {
   let dispatches = 0;
   const apps = new ComposioApps("fixture", "owner", { get: async () => "test", put: async () => {} },
@@ -338,6 +376,30 @@ test("the generic connector cannot start WHOOP or dispatch a WHOOP tool", async 
   await assert.rejects(apps.execute("WHOOP_GET_RECOVERY", {}));
   assert.equal((await apps.run({ tool: "WHOOP_GET_RECOVERY", arguments: {} })).ok, false);
   assert.equal(dispatches, 0);
+});
+
+test("a WHOOP toolkit returned by Composio stays out of the catalog, connections, account routes and tool suggestions", async () => {
+  const kits = ["whoop", "gmail"].map((slug) => ({ slug, name: slug, connected_account: { id: slug }, composio_managed_auth_schemes: ["OAUTH2"] }));
+  const send = async (url: RequestInfo | URL) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith("/search")) return Response.json({
+      results: [{ primary_tool_slugs: ["WHOOP_LIST_SLEEP", "GMAIL_FETCH_EMAILS"] }],
+      toolkit_connection_statuses: [{ toolkit: "whoop", has_active_connection: false }],
+    });
+    if (path.endsWith("/connected_accounts")) return Response.json({ items: kits.map((toolkit) => ({ toolkit, id: toolkit.slug, status: "ACTIVE" })) });
+    assert.ok(path.endsWith("/toolkits"));
+    return Response.json({ items: kits });
+  };
+  const page = await new Catalog(memorySql(), "fixture", send).page({}, {});
+  assert.deepEqual(page.apps.map((app) => app.slug), ["gmail"]);
+  const apps = new ComposioApps("fixture", "owner", { get: async () => "test", put: async () => {} }, send);
+  assert.ok("refused" in await apps.connect("who op"));
+  assert.deepEqual((await apps.connected()).map((app) => app.slug), ["gmail"]);
+  assert.deepEqual((await apps.list()).map((app) => app.slug), ["gmail"]);
+  assert.deepEqual(await apps.activeAccounts(), [{ app: "gmail", id: "gmail" }]);
+  const tools = await apps.find("fixture");
+  assert.match(tools, /GMAIL_FETCH_EMAILS/);
+  assert.doesNotMatch(tools, /whoop/i);
 });
 
 test("a replaced socket during the token exchange cannot claim the grant", async (t) => {
