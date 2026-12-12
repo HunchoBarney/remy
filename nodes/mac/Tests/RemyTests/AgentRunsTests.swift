@@ -391,6 +391,16 @@ struct AgentRunsTests {
         AppLocks.release("table-batch")
     }
 
+    private func currentButton(_ tools: NodeTools, pid: Int32, target: JSONValue) -> JSONValue {
+        let token = JSONValue.string("s00000001:1")
+        let row = JSONValue.object([
+            "element_token": token, "role": .string("AXButton"), "label": .string("Details"),
+            "frame": .object(["x": .number(10), "y": .number(20), "w": .number(50), "h": .number(20)])
+        ])
+        tools.remember(.object(["snapshot_id": .string("s00000001"), "elements": .array([row])]), pid: Int(pid), window: target["window_id"]?.integer)
+        return .object(["target": target, "element_token": token])
+    }
+
     @Test func aTypedWindowHonorsTheSameAppLockDirectlyAndInBothBatchForms() async throws {
         let desk = NodeTools(run: AgentRun(id: "desk-window", label: "Desk", slot: 0))
         let table = NodeTools(run: AgentRun(id: "table-window", label: "Table", slot: 1))
@@ -399,10 +409,14 @@ struct AgentRunsTests {
         let flat: [String: JSONValue] = ["pid": .number(Double(pid)), "window_id": .number(456)]
         let target = JSONValue.object(flat.merging(["kind": .string("window")]) { $1 })
         let typed: [String: JSONValue] = ["target": target, "x": .number(10), "y": .number(20)]
+        let button = currentButton(table, pid: pid, target: target)
+        let scroll = JSONValue.object(typed.merging(["direction": .string("down")]) { $1 })
         let calls: [(String, [String: JSONValue])] = [
             ("click", typed),
-            ("run_steps", ["steps": .array([.object(["tool": .string("click"), "args": .object(typed)])])]),
-            ("run_steps", ["steps": .array([.object(["click": .object(typed)])])]),
+            ("run_steps", ["steps": .array([.object(["tool": .string("click"), "args": button])])]),
+            ("run_steps", ["steps": .array([.object(["click": button])])]),
+            ("run_steps", ["steps": .array([.object(["tool": .string("scroll"), "args": scroll])])]),
+            ("run_steps", ["steps": .array([.object(["scroll": scroll])])]),
         ]
         var sent: [JSONValue] = []
         func record(_ tool: String, _ args: [String: JSONValue]) -> NodeResult {
@@ -424,6 +438,12 @@ struct AgentRunsTests {
             AppLocks.release("table-window")
         }
         #expect(sent == calls.map { .object([$0.0: .object($0.1)]) })
+        for point: JSONValue in [.object(["tool": .string("click"), "args": .object(typed)]), .object(["click": .object(typed)])] {
+            let result = try await table.passthrough("run_steps", ["steps": .array([point])], approval: nil, dispatch: record)
+            #expect(!result.ok && result.resultCode == "batch_needs_target")
+            #expect(AppLocks.owner(of: pid) == nil)
+        }
+        #expect(sent.count == calls.count)
     }
 
     @Test func aTypedWindowCannotMixIdentitiesOrBorrowAnotherAppsToken() async throws {
@@ -447,6 +467,7 @@ struct AgentRunsTests {
                     return NodeResult()
                 }
                 #expect(!result.ok)
+                #expect(result.resultCode != "batch_needs_target")
                 #expect(throws: Never.self) { try peer.claim(1_500_000_002) }
                 AppLocks.release("window-peer")
                 AppLocks.release("window-mismatch")
@@ -461,9 +482,9 @@ struct AgentRunsTests {
         let pid: Int32 = 1_500_000_012
         let flat: [String: JSONValue] = ["pid": .number(Double(pid)), "window_id": .number(456)]
         let target = JSONValue.object(flat.merging(["kind": .string("window")]) { $1 })
-        let click: JSONValue = .object(["target": target, "x": .number(10), "y": .number(20)])
+        let click = currentButton(first, pid: pid, target: target)
         for step: JSONValue in [.object(["tool": .string("click"), "args": click]), .object(["click": click])] {
-            let previous: JSONValue = .object(["click": .object(flat.merging(["x": .number(10), "y": .number(20)]) { $1 })])
+            let previous: JSONValue = .object(["scroll": .object(flat.merging(["direction": .string("down")]) { $1 })])
             for request: [String: JSONValue] in [
                 flat.merging(["steps": .array([step])]) { $1 },
                 ["steps": .array([previous, step])],
@@ -475,6 +496,7 @@ struct AgentRunsTests {
                     return .failed("No action ran")
                 }
                 #expect(!result.ok)
+                #expect(result.resultCode != "batch_needs_target")
                 #expect(AppLocks.owner(of: pid) == nil)
                 #expect(throws: Never.self) { try second.claimTargets(flat) }
                 AppLocks.release("window-first")
@@ -486,6 +508,7 @@ struct AgentRunsTests {
                 return NodeResult()
             }
             #expect(allowed.ok)
+            #expect(AppLocks.owner(of: pid) == "window-first")
             AppLocks.release("window-first")
         }
     }
@@ -498,22 +521,23 @@ struct AgentRunsTests {
         let window: [String: JSONValue] = ["pid": .number(Double(pid)), "window_id": .number(456)]
         let target = JSONValue.object(window.merging(["kind": .string("window")]) { $1 })
         let point: [String: JSONValue] = ["x": .number(10), "y": .number(20)]
-        let click = JSONValue.object(point.merging(["target": target]) { $1 })
-        let flat = JSONValue.object(["click": .object(point.merging(window) { $1 })])
+        let wheel = point.merging(["direction": .string("down")]) { $1 }
+        let scroll = JSONValue.object(wheel.merging(["target": target]) { $1 })
+        let flat = JSONValue.object(["scroll": .object(wheel.merging(window) { $1 })])
         let check: [String: JSONValue] = ["role": .string("button")]
         let addressed = JSONValue.object(check.merging(window) { $1 })
-        let noWindow = JSONValue.object(["click": .object(point.merging(["window": .null]) { $1 })])
-        for action: [String: JSONValue] in [["tool": .string("click"), "args": click], ["click": click]] {
+        let noWindow = JSONValue.object(["scroll": .object(wheel.merging(["window": .null]) { $1 })])
+        for action: [String: JSONValue] in [["tool": .string("scroll"), "args": scroll], ["scroll": scroll]] {
             let step = JSONValue.object(action)
             let titleOnly = check.merging(["window": .string("Untitled")]) { $1 }
             let addressedTitle = JSONValue.object(titleOnly.merging(["pid": .number(Double(pid))]) { $1 })
             let titled = JSONValue.object(action.merging(["expect": .object(titleOnly)]) { $1 })
-            func laterClick(_ fields: [String: JSONValue]) -> JSONValue {
-                let args = JSONValue.object(point.merging(fields) { $1 })
-                return action["tool"] == nil ? .object(["click": args]) : .object(["tool": .string("click"), "args": args])
+            func laterScroll(_ fields: [String: JSONValue]) -> JSONValue {
+                let args = JSONValue.object(wheel.merging(fields) { $1 })
+                return action["tool"] == nil ? .object(["scroll": args]) : .object(["tool": .string("scroll"), "args": args])
             }
-            let laterTitle = laterClick(["window": .string("Untitled")])
-            let laterWithPID = laterClick(["window": .string("Untitled"), "pid": .number(Double(pid))])
+            let laterTitle = laterScroll(["window": .string("Untitled")])
+            let laterWithPID = laterScroll(["window": .string("Untitled"), "pid": .number(Double(pid))])
             for request: [String: JSONValue] in [
                 ["steps": .array([titled])],
                 ["steps": .array([step, laterTitle]), "observe": .bool(true)],
@@ -545,6 +569,7 @@ struct AgentRunsTests {
                     return NodeResult()
                 }
                 #expect(!result.ok)
+                #expect(result.resultCode != "batch_needs_target")
                 #expect(AppLocks.owner(of: pid) == nil)
                 let next = try await second.passthrough("click", point.merging(window) { $1 }, approval: nil) { _, _ in
                     NodeResult(text: "Recorded")
