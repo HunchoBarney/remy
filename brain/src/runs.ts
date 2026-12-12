@@ -213,7 +213,8 @@ export function sendRoles(run: Addressable, classify?: (text: string) => string 
       const subject = object.find((word) => !FILLER.has(word));
       const edit = subject && (verb === "make" || verb === "fix" || verb === "update")
         && (CHANNEL.has(subject) || COMPOSING.has(subject));
-      if (VERBS.has(verb) && object[0] !== "it" && !THIS.test(object.join(" ")) && !edit) {
+      const independent = VERBS.has(verb) || object.some((word) => BREAK.has(word));
+      if (independent && object[0] !== "it" && !THIS.test(object.join(" ")) && !edit) {
         run = { ...run, request, label: runLabel(request, run.turn?.openApps), sendHints: undefined };
       }
     }
@@ -227,6 +228,9 @@ export function sendRoles(run: Addressable, classify?: (text: string) => string 
     const end = [...source.matchAll(/[\p{L}\p{N}'’]+/gu)].find(([word]) => BREAK.has(word.toLowerCase()));
     const primary = source.slice(0, end?.index);
     if (classify?.(primary)) roles.add("send");
+    const clause = taskWords(run, true);
+    const via = clause.findIndex((word) => word === "by" || word === "via" || word === "using");
+    if (via > 0 && messaging(nameStem(clause[via + 1] ?? "")) && !clause.slice(0, via).includes("to")) roles.add("send");
     const named = new Set([...words(primary), ...words(run.label)].map(nameStem));
     if (named.has("send")) roles.add("send");
     if ([...named].some(messaging)) roles.add("message");
