@@ -5936,6 +5936,7 @@ export class Home extends DurableObject<Env> {
       confirm.mac = { request: replay?.mac?.request ?? (chosenRecipient && recipient ? recipient.request : text), reminder: turn.private ? masked(reminder) : reminder,
         reminded: (!!replay && !turn.releasedMac) || turn.consentTier === "tap", tier: turn.consentTier, consentTiers: attachment.consentTiers, mailScope,
         ...(turn.outlookSource ? { outlookSource: turn.outlookSource.fingerprint } : {}) };
+      if (name === "messages_send") confirm.recipient = stopRecipient(confirm.mac.request, args);
       confirm.answers = replay?.answers;
       if (confirm.mac.reminded) reply = confirm.mac.reminder;
     }
@@ -5993,7 +5994,7 @@ export class Home extends DurableObject<Env> {
           ...(confirm.cloud.step.approval ? { approval: confirm.cloud.step.approval } : {}),
         } : {}),
       };
-      if (!confirm.mac && this.pendingConfirm.sent.kind === "send") this.pendingConfirm.recipient = stopRecipient(text);
+      if (!confirm.mac && this.pendingConfirm.sent.kind === "send") this.pendingConfirm.recipient = stopRecipient(text, this.pendingAction?.arguments);
       if (!this.wiped && !confirm.cloud && this.pendingNode && isCleanup(this.pendingAction)) {
         const saved: SavedCleanup = { node: this.pendingNode, prompt: reply, action: this.pendingAction, run: runTag,
           confirm: { id: confirm.id, at: confirm.at, sent: this.pendingConfirm.sent }, contested: this.pendingContested };

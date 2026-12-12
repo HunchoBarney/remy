@@ -1899,13 +1899,21 @@ for (const busy of [false, true]) {
     ["mail_send", "Send the email to Ada Smith", ["Draft an email to Dana", "Draft an email to Bea"], "Cancel the emails, not the email to Ada Smith", false],
     ["mail_send", "Send the email to Ada Smith", ["Draft an email to Ada Jones"], "Cancel the email to Ada Jones, not the email to Ada Smith", false],
     ["mail_send", "Send the email to Ada Smith", ["Draft an email to Ada Jones"], "Cancel the email to Ada Smith, not the email to Ada Jones", true],
+    ["mail_send", "Send the email to Ada Price", ["Draft a text to Dana", "Search my email for the tracking number"], "Cancel the email to Ada Price and the text to Dana not the search", true, [0]],
+    ["mail_send", "Send the email to Ada Wood", ["Draft an email to Ada Woods"], "Cancel the email to Ada Woods, not the email to Ada Wood", false],
+    ["mail_send", "Send the email to Ada Woods", ["Draft an email to Ada Wood"], "Cancel the email to Ada Wood not the email to Ada Woods", false],
+    ["mail_send", "Send the email to Ada Woods", ["Draft an email to Ada Wood"], "Cancel the email to Ada Woods, not the email to Ada Wood", true],
+    ["mail_send", "Send the email to Ada saying I am running late", ["Draft an email to Dana"], "No, cancel the email to Ada, not the other email", true],
+    ["mail_send", "Send the email to Ada saying I am running late", ["Draft an email to Ada", "Search my email for the tracking number"], "No cancel the email to Ada not the search", true],
+    ["messages_send", "text Sam I'm running late", ["Draft a text to Dana"], "No, cancel the text to Sam, not the other text.", true],
     ["messages_send", "Text Sam hello", ["Draft an email to Dana", "Search my email for the tracking number"], "Cancel the email to Dana and the text to Sam not the search", true, [0]],
     ["click", "Send the email to Ada", ["Write a note to Dana"], "Stop the note, not the email", false],
     ["press_key", "Send the email to Ada", ["Write a note to Dana"], "Stop the note, not the email", false],
     ["move_event", "Move the meeting to noon", ["Write a note to Dana"], "Stop the note, not the meeting", false],
-  ] as const) test(`voice Stop with ${busy ? "busy" : "waiting"} ${tool}: ${text}`, async () => {
+  ] as const) test(`voice Stop with ${busy ? "busy" : "waiting"} ${tool} (${request}): ${text}`, async () => {
     const { pending, checking, release, ws, home, say, settle, sent, runs, done } = heldApproval(busy);
     pending.pendingAction.arguments.tool = tool;
+    if (tool === "messages_send") pending.pendingAction.arguments.args = { chat: "Sam", text: request.slice("text Sam ".length) };
     pending.pendingConfirm.mac.request = request;
     pending.pendingConfirm.sent.kind = tool.endsWith("_send") ? "send" : "other";
     const fields = { final: true, ...(busy ? { voice_confirmation: "card" } : {}) };

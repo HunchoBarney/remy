@@ -69,15 +69,6 @@ const NOT_WHO = new Set("latest last recent newest oldest first next previous un
 const PLACE = new Set("window windows document doc file tab app titled called named".split(" "));
 const TITLE = /\b(?:titled|called|named)\s+(?:"[^"]*"|“[^”]*”|[^\s,;:!?"“]+(?:\s+(?!and\b)[^\s,;:!?"“]+)?)/giu;
 
-function messageAddress(kept: string[]) {
-  const first = kept.findIndex((word) => !FILLER.has(word));
-  const next = kept.slice(first + 1).find((word) => !FILLER.has(word));
-  const verb = MESSAGING.has(kept[first]) ? kept[first] : COMPOSING.has(kept[first]) && next && MESSAGING.has(next.replace(/s$/, "")) ? next : undefined;
-  if (!verb) return;
-  const at = kept.findIndex((word, i) => i > first && !FILLER.has(word) && !CHANNEL.has(word) && !BREAK.has(word) && !VERBS.has(word) && !NOT_WHO.has(word));
-  if (at !== -1) return { verb, at };
-}
-
 /**
  * What a run is about in a word or two, for its card and cursor badge: "book a table at Nopa" is "Table" and "reply to
  * the email from Dana" is "Reply to Dana". The apps it names (`apps`, those running on the Mac) and the window it
@@ -87,10 +78,12 @@ export function runLabel(text: string, apps: string[] = []): string {
   const app = new Set(apps.flatMap((name) => words(name)));
   const all = text.replace(TITLE, " ").toLowerCase().replace(/[’']/g, "'").split(/[^\p{L}\p{N}'-]+/u).map((word) => word.replace(/^-+|-+$/g, "").replace(/'s$/, "")).filter(Boolean);
   const kept = all.filter((word) => !PLACE.has(word) && !app.has(word));
-  const address = messageAddress(kept);
-  if (address) {
-    const { verb, at } = address;
-    return capitalised(`${verb.replace(/s$/, "")}${["reply", "respond"].includes(verb) ? " to" : ""} ${capitalised(kept[at])}`);
+  const first = kept.findIndex((word) => !FILLER.has(word));
+  const next = kept.slice(first + 1).find((word) => !FILLER.has(word));
+  const verb = MESSAGING.has(kept[first]) ? kept[first] : COMPOSING.has(kept[first]) && next && MESSAGING.has(next.replace(/s$/, "")) ? next : undefined;
+  if (verb) {
+    const to = kept.slice(first + 1).find((word) => !FILLER.has(word) && !CHANNEL.has(word) && !BREAK.has(word) && !VERBS.has(word) && !NOT_WHO.has(word));
+    if (to) return capitalised(`${verb.replace(/s$/, "")}${["reply", "respond"].includes(verb) ? " to" : ""} ${capitalised(to)}`);
   }
   let start = 0;
   while (start < kept.length && (FILLER.has(kept[start]) || VERBS.has(kept[start]))) start++;
@@ -150,22 +143,31 @@ function addressed(phrase: string, runs: Addressable[]): string[] {
 }
 
 const nameStem = (word: string) => word === "mail" ? "email" : CHANNEL.has(word) ? word.replace(/s$/, "") : stem(word.replace(/ies$/, "y"));
-const stopTerms = (part: string) => words(part).filter((word) => word !== "ones" && !ADDRESS_FILLER.has(word)).map(nameStem);
-const alternatives = (parts: string[]) => parts.flatMap((part) => part.split(/,|&|\b(?:and|plus|or)\b/i))
-  .map((part) => part.trim()).filter((part) => part && !/^please$/i.test(part)).map(stopTerms);
+const meaningful = (word: string) => word !== "ones" && !ADDRESS_FILLER.has(word);
+const termsOf = (raw: string[]) => raw.filter(meaningful).map(nameStem);
+const stopTerms = (part: string) => termsOf(words(part));
 
 interface StopName { words: Set<string>; subjects: Set<string>; recipient: string[] }
+interface Reference { terms: string[]; recipient: string[] }
 
-export function stopRecipient(request: string): string[] {
-  const kept = words(request.trim().replace(REQUEST_PREFIX, "").split(/[,;:!?“"]/, 1)[0]);
-  const address = messageAddress(kept);
-  if (!address) return [];
-  const name: string[] = [];
-  for (const word of kept.slice(address.at)) {
-    if (FILLER.has(word) || BREAK.has(word) || CHANNEL.has(word) || VERBS.has(word)) break;
-    name.push(nameStem(word));
-  }
-  return name;
+function addressStart(raw: string[]) {
+  const first = raw.findIndex(meaningful);
+  const channel = first >= 0 && COMPOSING.has(nameStem(raw[first])) ? raw.findIndex((word, i) => i > first && meaningful(word)) : first;
+  if (channel < 0 || !MESSAGING.has(nameStem(raw[channel]))) return -1;
+  return channel + (raw[channel + 1] === "to" || raw[channel + 1] === "from" ? 2 : 1);
+}
+
+export function stopRecipient(request: string, args?: Record<string, unknown>): string[] {
+  const raw = words(request.trim().replace(REQUEST_PREFIX, "").split(/[,;:!?“"]/, 1)[0]);
+  const at = addressStart(raw);
+  const addressed = typeof args?.chat === "string" ? words(args.chat) : [];
+  const spoken = at < 0 ? [] : raw.slice(at);
+  if (addressed.length && (!spoken.length || addressed[0] === spoken[0])) return addressed;
+  const content = args?.body ?? args?.text;
+  if (typeof content !== "string") return spoken;
+  const body = words(content);
+  const end = spoken.length - body.length;
+  return end > 0 && body.every((word, i) => spoken[end + i] === word) ? spoken.slice(0, end) : spoken;
 }
 
 function subjects(request: string): string[] {
@@ -179,13 +181,32 @@ function taskName(run: Addressable, competing: boolean) {
   return { run, words, subjects: new Set(primary), recipient: stopRecipient(run.request) };
 }
 
-function matches(name: string[], task: StopName): boolean {
-  const vocabulary = name.length === 1 && (CHANNEL.has(name[0]) || name[0] === "send") ? task.subjects : task.words;
-  if (!name.length) return false;
-  if (name.every((word) => vocabulary.has(word))) return true;
-  const at = name.indexOf(task.recipient[0]);
-  return at !== -1 && name.slice(0, at).every((word) => vocabulary.has(word))
-    && name.slice(at).every((word, i) => task.recipient[i] === word);
+function references(targets: string, exclusions: string[], names: StopName[]) {
+  const reference = (part: string): Reference => {
+    const raw = words(part);
+    const start = addressStart(raw);
+    let at = 0, length = 0;
+    for (const { recipient } of names) {
+      const i = start < 0 ? raw.indexOf(recipient[0]) : start;
+      if (i < 0) continue;
+      let count = 0;
+      while (count < recipient.length && raw[i + count] === recipient[count]) count++;
+      if (count > length) { at = i; length = count; }
+    }
+    const recipient = raw.splice(at, length);
+    return { terms: termsOf(raw), recipient };
+  };
+  const requested = targets.split(NAME_SEPARATOR).map(reference).filter((name) => name.terms.length || name.recipient.length);
+  const protectedNames = exclusions.flatMap((part) => part.split(/,|&|\b(?:and|plus|or)\b/i))
+    .map((part) => part.trim()).filter((part) => part && !/^please$/i.test(part)).map(reference);
+  return { requested, protectedNames };
+}
+
+function matches({ terms, recipient }: Reference, task: StopName): boolean {
+  if (recipient.length) return recipient.every((word, i) => task.recipient[i] === word) && terms.every((word) => task.subjects.has(word));
+  if (task.recipient.length && terms.includes(nameStem(task.recipient[0]))) return false;
+  const vocabulary = terms.length === 1 && (CHANNEL.has(terms[0]) || terms[0] === "send") ? task.subjects : task.words;
+  return !!terms.length && terms.every((word) => vocabulary.has(word));
 }
 
 function namedStop(phrase: string, runs: Addressable[], answering: boolean, card?: StopName): Control | undefined {
@@ -197,7 +218,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     return named.length ? { kind: "stop", runs: named } : undefined;
   }
   const names = runs.map((run) => taskName(run, !!card));
-  const requested = targets.split(NAME_SEPARATOR).map(stopTerms).filter((name) => name.length);
+  const { requested, protectedNames } = references(targets, exclusions, card ? [...names, card] : names);
   const candidates = names.filter((task) => requested.some((name) => matches(name, task)));
   if (!candidates.length) return answering ? undefined : { kind: "clarify" };
   const specific = exact.length === 1 ? candidates.find(({ run }) => run === exact[0]) : undefined;
@@ -217,19 +238,20 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     return literal.length === 1 ? { kind: "stop", runs: [literal[0].id] } : { kind: "clarify" };
   }
   const selected = specific ? [specific] : candidates;
-  const protectedNames = alternatives(exclusions);
   if (!protectedNames.length) return { kind: "clarify" };
   const excluded = new Set<string>();
   for (const name of protectedNames) {
-    if (!name.length) return { kind: "clarify" };
-    const found = names.filter((task) => matches(name, task));
+    const { terms, recipient } = name;
+    if (!terms.length && !recipient.length) return { kind: "clarify" };
+    const found = names.filter((task) => matches(name, task)
+      && !(recipient.length && requested.some((target) => target.recipient.length > recipient.length && matches(target, task))));
     if (found.length > 1) return { kind: "clarify" };
     if (!found.length) {
       if (card && matches(name, card)) continue;
-      if (!specific || requested.length !== 1 || name.some((word) => NOT_WHO.has(word))) return { kind: "clarify" };
-      const [target] = requested;
-      const shared = name.filter((word) => specific.words.has(word));
-      if (!shared.length || shared.some((word) => !target.includes(word)) || target.every((word) => name.includes(word))) return { kind: "clarify" };
+      if (!specific || requested.length !== 1 || terms.some((word) => NOT_WHO.has(word))) return { kind: "clarify" };
+      const target = requested[0].terms;
+      const shared = terms.filter((word) => specific.words.has(word));
+      if (!shared.length || shared.some((word) => !target.includes(word)) || target.every((word) => terms.includes(word))) return { kind: "clarify" };
     } else excluded.add(found[0].run.id);
   }
   const stopped = selected.filter(({ run }) => !excluded.has(run.id)).map(({ run }) => run.id);
@@ -250,18 +272,19 @@ export function pendingReply(text: string, running: Addressable[], pending: Pend
   if (pending.sending) identity.add("send");
   const recipient = pending.recipient ?? stopRecipient(pending.request ?? "");
   const card = { words: identity, subjects: identity, recipient };
-  const requested = target.split(NAME_SEPARATOR).map(stopTerms);
-  const protectedNames = alternatives(exclusions);
+  const names = running.map((run) => taskName(run, true));
+  const { requested, protectedNames } = references(target, exclusions, [...names, card]);
   if (identity.has("send") && ![...requested, ...protectedNames].some((name) => matches(name, card))) identity.add("message");
   const targets = requested.filter((name) => matches(name, card));
-  const identifiesCard = (name: string[]) => label.length > 0 && [...label, ...recipient].every((word) => name.includes(word));
-  const protectedCard = protectedNames.some((name) => matches(name, card)) && !targets.some(identifiesCard);
+  const identifiesCard = (name: Reference) => name.recipient.length > 0 || (!recipient.length && label.length > 0 && label.every((word) => name.terms.includes(word)));
+  const protectedCard = protectedNames.some((name) => matches(name, card)
+    && !targets.some((target) => identifiesCard(target) && target.recipient.length >= name.recipient.length));
   const answer = targets.length || THIS.test(words(target).join(" ")) || /\bnot (?:now|yet)$/.test(said);
   if (!answer && !protectedCard) return;
   const steer = control(text, running, true, card);
   if (protectedCard) return steer?.kind === "stop" ? steer : { kind: "clarify" };
   if (steer?.kind !== "stop") return { kind: "decline" };
-  const selected = running.filter((run) => steer.runs.includes(run.id)).map((run) => taskName(run, true));
+  const selected = names.filter(({ run }) => steer.runs.includes(run.id));
   const independent = new Set<string>();
   let decline = false;
   for (const name of requested) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, pendingReply, runLabel, runLimit, SLOTS } from "../src/runs.ts";
+import { control, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, pendingReply, runLabel, runLimit, SLOTS, stopRecipient } from "../src/runs.ts";
 
 const runs = [
   { id: "desk", request: "look for a standing desk on Amazon", label: "Standing desk", started: 1 },
@@ -187,6 +187,19 @@ test("a No with a cancellation steers a named task only when a target survives",
   const both = [{ ...search, label: runLabel(search.request) }, message];
   assert.deepEqual(control("Stop the messages, not the search", both, true), { kind: "stop", runs: ["draft"] });
   assert.deepEqual(control("Stop messages, not my notes", both, true), { kind: "clarify" });
+});
+
+test("the first word of a held message is not part of the recipient name", () => {
+  for (const [channel, tool, args] of [
+    ["text", "messages_send", { chat: "Sam", text: "Woods is late" }],
+    ["email", "GMAIL_SEND_EMAIL", { recipient_email: "Sam@example.test", body: "Woods is late" }],
+  ] as const) {
+    const request = `${channel} Sam Woods is late`;
+    const card = { tool, request, recipient: stopRecipient(request, args) };
+    const draft = { id: "draft", request: `Draft the ${channel} to Sam Woods`, label: runLabel(request), started: 1 };
+    assert.deepEqual(pendingReply(`Cancel the ${channel} to Sam Woods, not the ${channel} to Sam`, [draft], card), { kind: "stop", runs: ["draft"] });
+    assert.deepEqual(pendingReply(`Cancel the ${channel} to Sam, not the ${channel} to Sam Woods`, [draft], card), { kind: "decline" });
+  }
 });
 
 test("a correction replaces the newest run", () => {
