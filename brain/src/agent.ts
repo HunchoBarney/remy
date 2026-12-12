@@ -293,7 +293,6 @@ export class Turn {
     args = stripReserved(args);
     const released = this.releasedMac;
     if (released?.action.arguments.tool === tool && jcs(released.action.arguments.args) === jcs(args)) return released.result;
-    this.onTool?.(tool, final, draftForSend);
     this.node.status({ state: "acting", device: this.node.device, step });
     const started = Date.now();
     const phone = tool.startsWith("phone_");
@@ -317,6 +316,7 @@ export class Turn {
     let result: NodeResult;
     this.openItemCalls++;
     try {
+      this.onTool?.(tool, final, draftForSend);
       result = await this.node.call(tool, {
         ...args,
         ...(this.approved ? { approved: this.approved, ...(this.approval ? { approval: this.approval } : {}) } : {}),
