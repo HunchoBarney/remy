@@ -114,6 +114,9 @@ test("rental pickup and return use their own airports and local times, without g
   assert.deepEqual(places(""), [pickup, pickup]);
   assert.deepEqual(places("Return location: Los Angeles International Airport (LAX)."), [pickup, "Los Angeles (LAX)"]);
   assert.deepEqual(places("Drop-off location: Downtown office."), [pickup, undefined]);
+  assert.deepEqual(places("Return location: SAN JOSE DOWNTOWN."), [pickup, undefined]);
+  assert.deepEqual(places("Return location: SAN FRANCISCO DOWNTOWN."), [pickup, undefined]);
+  assert.deepEqual(places("Return location: SAN."), [pickup, "San Diego (SAN)"]);
   assert.deepEqual(places("One-way rental."), [pickup, undefined]);
   const trip = rental("Drop-off location: JFK.");
   const back = trip.steps[0].events![1];

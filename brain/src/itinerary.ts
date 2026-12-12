@@ -266,7 +266,7 @@ function hotel(text: string, subject: string, source: string, sentAt: number, ho
 
 function rentalAirport(place: string | undefined): string | undefined {
   if (!place) return;
-  const code = /\(([A-Z]{3})\)/.exec(place)?.[1] ?? /\b([A-Z]{3})\b/.exec(place)?.[1];
+  const code = /\(([A-Z]{3})\)/.exec(place)?.[1] ?? /^([A-Z]{3})$/.exec(place)?.[1];
   return code && AIRPORTS[code] ? code : undefined;
 }
 
