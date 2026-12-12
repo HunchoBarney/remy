@@ -1779,8 +1779,8 @@ for (const text of ["Cancel Dana’s messages, not the email", "Cancel Dana's me
 
 for (const comma of [",", ""]) {
   test(`voice Stop uses the full name of the active Messages call (comma: ${!!comma})`, async () => {
-    const { ctx, home, ws, say, sent, runs, settle, done } = scriptedMac((_body, n) => n <= 2
-      ? toolCall(n, "messages", { action: "send", chat: n === 1 ? "Dana" : "Dana Lee", text: n === 1 ? "First" : "Second" })
+    const { ctx, home, ws, say, sent, runs, settle, done } = scriptedMac((_body, n) => n <= 3
+      ? toolCall(n, "messages", { action: "send", chat: n === 2 ? "Dana Lee" : "Dana", ...(n === 3 ? { group: true } : {}), text: ["First", "Second", "Third"][n - 1] })
       : modelSays("Okay."), { runs: true, conn: "c1" });
     ctx.getWebSockets = () => [ws];
     const calls = () => sent.filter((entry) => entry.type === "call");
@@ -1789,18 +1789,23 @@ for (const comma of [",", ""]) {
       await settle(() => calls().length === 1);
       await say("lee", "Send a message to Dana Lee saying Second", "voice", { final: true });
       await settle(() => calls().length === 2);
-      assert.deepEqual(calls().map((call) => [call.tool, call.args.chat, call.args.approval]),
-        [["messages_send", "Dana", undefined], ["messages_send", "Dana Lee", undefined]]);
-      const email = { id: "email", request: "Draft an email to Ada", label: "Email Ada", started: Date.now(), slot: 2,
+      await say("team", "Send a message to the Team group with Dana saying Third", "voice", { final: true });
+      await settle(() => calls().length === 3);
+      assert.deepEqual(calls().map((call) => [call.tool, call.args.chat, call.args.group, call.args.approval]),
+        [["messages_send", "Dana", undefined, undefined], ["messages_send", "Dana Lee", undefined, undefined], ["messages_send", "Dana", true, undefined]]);
+      const email = { id: "email", request: "Draft an email to Ada", label: "Email Ada", started: Date.now(), slot: 3,
         turn: { abort: new AbortController() }, on: new Set() };
       (home as any).runs.set("email", email);
       const lee = runs().get("lee")!;
+      const team = runs().get("team")!;
       await say("stop", `Cancel Dana’s messages${comma} not the email`, "voice", { final: true });
       await settle(() => !runs().has("dana"));
       assert.deepEqual(sent.filter((entry) => entry.type === "run.stopped").map((entry) => entry.id), ["dana"]);
       assert.deepEqual(sent.filter((entry) => entry.type === "cancel").map((entry) => entry.id), [calls()[0].id]);
       assert.equal(runs().get("lee"), lee);
       assert.equal(lee.turn.abort.signal.aborted, false);
+      assert.equal(runs().get("team"), team);
+      assert.equal(team.turn.abort.signal.aborted, false);
       assert.equal(email.turn.abort.signal.aborted, false);
     } finally {
       (home as any).runs.delete("email");

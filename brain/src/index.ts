@@ -3812,6 +3812,7 @@ export class Home extends DurableObject<Env> {
 
   private messageSend(action?: AppAction): boolean {
     if (!action) return false;
+    if (action.tool === REMY_BULK) return remoteSendEffect(String(action.arguments.tool));
     return action.tool === REMY_MAC ? action.arguments.tool === "messages_send" || action.arguments.tool === "mail_send" : remoteSendEffect(action.tool);
   }
 
@@ -4956,7 +4957,7 @@ export class Home extends DurableObject<Env> {
         if (going) {
           going.dispatched ??= Date.now();
           if (tool === "messages_send" || tool === "mail_send") going.sendHints = SEND_HINTS;
-          if (tool === "messages_send" && typeof args.chat === "string") going.chat = args.chat;
+          if (tool === "messages_send" && args.group !== true && typeof args.chat === "string") going.chat = args.chat;
         }
       } catch {
         if (going && isReceiptRun(id)) {
