@@ -65,9 +65,9 @@ function setup(attachment: Record<string, unknown>, env: Record<string, unknown>
 
 const replies = (sent: any[]) => sent.filter((message) => message.type === "reply");
 
-function scriptedMac(respond: (body: any, n: number) => Record<string, unknown>, attachment: Record<string, unknown> = {}) {
+function scriptedMac(respond: (body: any, n: number) => Record<string, unknown>, attachment: Record<string, unknown> = {}, env: Record<string, unknown> = {}) {
   let n = 0;
-  return setup({ node: "n1", cancels: true, kind: "mac", ...attachment }, { KEYS: { fetch: async (request: Request) => {
+  return setup({ node: "n1", cancels: true, kind: "mac", ...attachment }, { ...env, KEYS: { fetch: async (request: Request) => {
     const body = await request.json();
     const output = respond(body, ++n);
     return Response.json({
@@ -1856,13 +1856,16 @@ for (const voiceConfirmations of [false, true]) {
   });
 }
 
-function heldApproval(voiceConfirmations = true) {
+function heldApproval(voiceConfirmations = true, respond?: Parameters<typeof scriptedMac>[0]) {
   const pending = pendingMessage();
   const checking = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   let held = false;
+  let watch = pending.pendingConfirm.id;
+  const current = () => (fixture.home as unknown as { pendingConfirm?: { id: string; busy?: boolean } }).pendingConfirm;
   const directory = {
     plan: async () => {
-      if (!held && pending.pendingConfirm.busy) {
+      const card = current();
+      if (!held && card?.busy && card.id === watch) {
         held = true;
         checking.resolve();
         await release.promise;
@@ -1872,11 +1875,81 @@ function heldApproval(voiceConfirmations = true) {
     planFinished: async () => undefined, spendCheck: async () => ({ held: 0 }), spendCharge: async () => {},
     callsTake: async () => ({ granted: 30 }),
   };
-  const fixture = setup({
-    home: "acct_0123456789abcdef0123", runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations,
-  }, { DIRECTORY: { idFromName: () => "directory", get: () => directory } });
+  const attachment = { home: "acct_0123456789abcdef0123", runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations };
+  const env = { DIRECTORY: { idFromName: () => "directory", get: () => directory } };
+  const fixture = respond ? scriptedMac(respond, attachment, env) : setup(attachment, env);
   fixture.ctx.getWebSockets = () => [fixture.ws];
-  return { ...fixture, pending, checking, release };
+  return { ...fixture, pending, checking, release, current, hold: (id: string) => { watch = id; } };
+}
+
+for (const [first, request, draft, target, other] of [
+  ["messages", "Text Sam hello and email Ada I am outside.", "Draft a text to Dana", "email", "text"],
+  ["mail", "Email Ada I am outside and text Sam hello.", "Draft an email to Dana", "text", "email"],
+  ["draft", "Email Sam Woods is late", "Draft the email to Sam Woods", "email to Sam", "email to Sam Woods"],
+  ["contact", "Email Sam Woods saying hello", "Draft the email to Sam Jones", "email to Sam Woods", "email to Sam Jones"],
+] as const) for (const withdraw of [true, false]) {
+  test(`Stop uses the current approval after ${first} (${withdraw ? "withdraw" : "protect"})`, async () => {
+    const drafted = first === "draft" || first === "contact";
+    const { home, ws, say, settle, sent, runs, done, current, hold, checking, release } = heldApproval(true, (_body, n) => {
+      if (drafted) return n === 1 ? toolCall(n, "mail", { action: "draft", subject: "Hello", send: true,
+        to: first === "draft" ? "Sam" : "Sam Woods", body: first === "draft" ? "Woods is late" : "Hello" }) : modelSays("Done.");
+      if (n > 2) return modelSays("Done.");
+      return (n === 1) === (first === "messages")
+        ? toolCall(n, "messages", { action: "send", chat: "Sam", text: "hello", final: n === 2 })
+        : toolCall(n, "mail", { action: "send", draft_id: 7, final: n === 2 });
+    });
+    const send = ws.send;
+    const approved = () => sent.filter((frame) => frame.type === "call" && frame.args.approval).map((frame) => frame.tool);
+    const card = () => sent.filter((frame) => frame.type === "confirm").at(-1)?.id;
+    const reply = (id: string) => replies(sent).some((frame) => frame.id === id);
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type !== "call") return;
+      const consent = frame.tool === "messages_send" ? "Send “hello” to Sam, one-on-one, in Messages?"
+        : first === "draft" ? "Send the email to Sam <sam@example.test>, “Hello”, saying “Woods is late”?"
+        : first === "contact" ? "Send the email to sam@example.test, “Hello”, saying “Hello”?"
+        : "Send the email to Ada, “Hello”, saying “I am outside”?";
+      const result = frame.tool === "mail_draft" ? { ok: true, text: "Drafted “Hello” to sam@example.test as draft 7; it's open in Mail. Ask before sending it." }
+        : frame.args.approval ? { ok: true, text: "Sent.", effect: "confirmed" } : { ok: false, consent, consent_tier: "spoken", consent_token: `token-${frame.tool}` };
+      queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+    };
+    try {
+      await say("original", request, "voice", { final: true });
+      await settle(() => reply("original"));
+      const initial = card();
+      assert.ok(initial);
+      if (!drafted) {
+        await say("first", "Yes", "voice", { final: true, voice_confirmation: initial });
+        await settle(() => reply("first"));
+        assert.notEqual(card(), initial);
+      }
+      const id = card();
+      const fields = { final: true, voice_confirmation: id };
+      const prior = drafted ? [] : [`${first}_send`];
+      const job = { id: "draft", request: draft, label: runLabel(draft), started: Date.now(), slot: 1, from: "c1",
+        turn: { abort: new AbortController(), agent: true }, status: { state: "thinking" }, on: new Set() };
+      runs().set(job.id, job);
+      if (withdraw) {
+        hold(id);
+        await say("approve", "Yes", "voice", fields);
+        await checking.promise;
+      }
+      assert.deepEqual(approved(), prior);
+      await say("control", withdraw ? `No, cancel the ${target}, not the ${other}` : `Cancel the ${other} not the ${target}`, "voice", fields);
+      release.resolve();
+      if (withdraw) await settle(() => reply("approve"));
+      assert.deepEqual(approved(), prior);
+      assert.equal(current()?.id, withdraw ? undefined : id);
+      assert.equal(job.turn.abort.signal.aborted, !withdraw);
+      assert.deepEqual(sent.filter((frame) => frame.type === "run.stopped").map((frame) => frame.id), withdraw ? [] : ["draft"]);
+      assert.deepEqual(sent.filter((frame) => frame.type === "confirm.cleared" && frame.id === id).map((frame) => frame.outcome), withdraw ? ["no"] : []);
+    } finally {
+      runs().delete("draft");
+      release.resolve();
+      await done();
+    }
+  });
 }
 
 for (const [tool, request, args, consent, withdrawal] of [

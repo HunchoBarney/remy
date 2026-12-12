@@ -204,7 +204,7 @@ test("the first word of a held message is not part of the recipient name", () =>
 
 test("a Messages withdrawal can name the requested chat or its resolved contact", () => {
   const request = "text her that I'm outside";
-  const card = { tool: "messages_send", request, chat: "Sam", recipient: stopRecipient(request, { chat: "Samuel" }) };
+  const card = { tool: "messages_send", request, contact: "Sam", recipient: stopRecipient(request, { chat: "Samuel" }) };
   const draft = { id: "draft", request: "Draft a text to Dana", label: "Text Dana", started: 1 };
   for (const name of ["Sam", "Samuel"]) {
     assert.deepEqual(pendingReply(`Cancel the text to ${name}, not the other text`, [draft], card), { kind: "decline" });

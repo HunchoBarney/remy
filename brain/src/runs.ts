@@ -287,7 +287,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
   return stopped.length ? { kind: "stop", runs: stopped } : { kind: "clarify" };
 }
 
-interface PendingTask { request?: string; label?: string; tool?: string; sending?: boolean; recipient?: string[]; chat?: unknown }
+interface PendingTask { request?: string; label?: string; tool?: string; sending?: boolean; recipient?: string[]; contact?: unknown }
 
 export function pendingReply(text: string, running: Addressable[], pending: PendingTask = {}): Extract<Control, { kind: "stop" | "clarify" }> | { kind: "decline"; runs?: string[] } | undefined {
   const command = text.trim().replace(REQUEST_PREFIX, "").replace(/[.!?]+$/, "");
@@ -300,9 +300,9 @@ export function pendingReply(text: string, running: Addressable[], pending: Pend
   const identity = new Set([...stopTerms(pending.tool ?? ""), ...label, ...subjects(pending.request ?? "")]);
   if (pending.sending) identity.add("send");
   if (pending.tool === "messages_send") identity.add("text");
-  const recipients = typeof pending.chat === "string" && pending.chat.trim() ? [words(pending.chat)] : [];
+  const recipients = typeof pending.contact === "string" && pending.contact.trim() ? [words(pending.contact)] : [];
   if (pending.recipient?.length) recipients.push(pending.recipient);
-  if (!recipients.length || pending.tool === "mail_send") recipients.push(stopRecipient(pending.request ?? ""));
+  if (!recipients.length) recipients.push(stopRecipient(pending.request ?? ""));
   const card = { words: identity, subjects: identity, recipients };
   const names = running.map((run) => taskName(run, true));
   const { requested, protectedNames } = references(target, exclusions, [...names, card]);

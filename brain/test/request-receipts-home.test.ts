@@ -524,6 +524,33 @@ test("a delayed voice decline cannot retire a different send than the one at ing
   assert.deepEqual(sent, ["Bea@example.test"]);
 });
 
+test("a continued Gmail approval matches the next recipient, not the first task label", async (t) => {
+  const { ws, say, access, frame, drain, hooks, models, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const model = hooks.model;
+  let next = false;
+  hooks.model = async (request) => {
+    if (!next && sent.length === 1) {
+      next = true;
+      return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "Bea@example.test", body: "Hi" } }, models());
+    }
+    return model(request);
+  };
+  await say("original", "Email Ada and then email Bea");
+  const first = ws.last("confirm")?.id;
+  await frame(ws, "request", spokenAnswer("approve", first));
+  await drain();
+  const second = ws.last("confirm")?.id;
+  assert.ok(second && second !== first);
+  assert.deepEqual(sent, ["Ada@example.test"]);
+  assert.equal(access().pendingRun.label, "Email Ada");
+  await frame(ws, "request", spokenAnswer("withdraw", second, "Cancel the email to Bea, not the other email"));
+  await drain();
+  assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: second, outcome: "no" });
+  await frame(ws, "request", spokenAnswer("late", second));
+  await drain();
+  assert.deepEqual(sent, ["Ada@example.test"]);
+});
+
 for (const bound of [false, true]) {
   test(`a send retains its full spoken recipient beyond the short label (bound: ${bound})`, async (t) => {
     const { ws, say, access, frame, drain, sent } = await mailFixture(t, undefined, bound ? [VOICE_CONFIRMATION] : []);

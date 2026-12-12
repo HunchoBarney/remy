@@ -1036,7 +1036,9 @@ export class Home extends DurableObject<Env> {
   private pendingRun?: SavedCleanup["run"];
   private pendingAction?: AppAction;
   /** The confirm the Home window shows for `pending`, when it was asked, and the message it went out as, sent again to the install's next socket. */
-  private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean; withdrawn?: boolean; answers?: Set<string>; recipient?: string[]; mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; consentTiers?: boolean; mailScope?: MailScope; outlookSource?: string } };
+  private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean; withdrawn?: boolean; answers?: Set<string>;
+    recipient?: string[]; requestedTo?: string; continued?: boolean;
+    mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; consentTiers?: boolean; mailScope?: MailScope; outlookSource?: string } };
   private pendingRecipient?: RecipientQuestion;
   private readonly clarifications = new WeakMap<WebSocket, ClarificationPrompt>();
   /** Handles already said on a socket: a new question never reuses one, so a late reply can't name it. */
@@ -5288,8 +5290,10 @@ export class Home extends DurableObject<Env> {
     const response = install && ingress && !separate && !clarification && fresh === undefined && !approving && !archive && !this.pendingConfirm?.cloud
       && (via === "typed" || (via === "voice" && speechFinal)) && (ingress.confirmation || waiting())
       ? pendingReply(text, concurrent ? [...this.runs.values()].filter((run) => !admittedAction || run.turn.pendingAction !== admittedAction) : [], {
-        tool: heldMac?.tool ?? admittedAction?.tool, chat: heldMac?.tool === "messages_send" ? heldMac.args?.chat : undefined,
-        request: this.pendingConfirm?.mac?.request, label: this.pendingRun?.label, sending: this.pendingConfirm?.sent?.kind === "send",
+        tool: heldMac?.tool ?? admittedAction?.tool,
+        contact: heldMac?.tool === "messages_send" ? heldMac.args?.chat : this.pendingConfirm?.requestedTo ?? admittedAction?.arguments.recipient_email,
+        request: this.pendingConfirm?.continued ? undefined : this.pendingConfirm?.mac?.request,
+        label: this.pendingConfirm?.continued ? undefined : this.pendingRun?.label, sending: this.pendingConfirm?.sent?.kind === "send",
         recipient: this.pendingConfirm?.recipient,
       }) : undefined;
     if (response && ingress) {
@@ -5922,6 +5926,9 @@ export class Home extends DurableObject<Env> {
       this.pendingRecipient = waitingRecipient;
       if (voiceQuestions) presentedClarification = this.presentClarification(ws, id, reply, waitingRecipient);
     }
+    if (state === "confirm" && !keepConfirm) {
+      confirm.continued = !!(turn.releasedMac || replay?.continued || (admittedCard && !replay && turn.consequential));
+    }
     if (state === "confirm" && !keepConfirm && turn.consentAction?.tool === REMY_MAC && link.kind === "mac") {
       const { tool: name, args } = turn.consentAction.arguments as { tool: string; args: Record<string, unknown> };
       const request = replay?.mac?.request ?? (chosenRecipient && recipient ? recipient.request : text);
@@ -5937,10 +5944,13 @@ export class Home extends DurableObject<Env> {
         const who = parts?.[2] ?? fresh?.[1] ?? (typeof args.chat === "string" && args.chat.trim() ? args.chat : undefined);
         const body = parts?.[1] ?? fresh?.[2] ?? args.text;
         const title = /^(?:the chat “(.+)”|the group (.+))$/.exec(parts?.[2] ?? "");
-        confirm.recipient = stopRecipient(request, { chat: title?.[1] ?? title?.[2] ?? who, text: body });
+        confirm.recipient = stopRecipient(confirm.continued ? "" : request, { chat: title?.[1] ?? title?.[2] ?? who, text: body });
         if (typeof body === "string") reminder = `Text to ${who ?? "the open chat"}: “${body}”. Tap Approve on the Mac to send it.`;
       }
-      if (name === "mail_send" && reply.startsWith("Send the email to ")) confirm.recipient = stopRecipient(reply);
+      if (name === "mail_send") {
+        if (reply.startsWith("Send the email to ")) confirm.recipient = stopRecipient(reply);
+        confirm.requestedTo = turn.consentRecipient ?? (turn.releasedMac ? undefined : replay?.requestedTo);
+      }
       confirm.mac = { request, reminder: turn.private ? masked(reminder) : reminder,
         reminded: (!!replay && !turn.releasedMac) || turn.consentTier === "tap", tier: turn.consentTier, consentTiers: attachment.consentTiers, mailScope,
         ...(turn.outlookSource ? { outlookSource: turn.outlookSource.fingerprint } : {}) };
