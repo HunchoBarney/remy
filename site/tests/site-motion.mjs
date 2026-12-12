@@ -188,6 +188,15 @@ async function mobile(browser) {
       !traces.covers,
     traces,
   );
+  await page.locator("#invite-email").focus();
+  await page.setViewportSize({ width: 390, height: 510 });
+  await page.waitForTimeout(400);
+  check(
+    await page
+      .locator(".ac-layer")
+      .evaluate((el) => getComputedStyle(el).visibility === "hidden"),
+    "Focus with a shortened viewport",
+  );
   await page.close();
 }
 

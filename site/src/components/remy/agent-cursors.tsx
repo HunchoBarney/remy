@@ -935,6 +935,21 @@ export default function AgentCursors() {
     const frame = (now: number) => {
       raf = 0;
       if (document.hidden || quiet.current) return;
+      if (form?.contains(document.activeElement)) {
+        root.setAttribute("data-invite-quiet", "");
+        last = 0;
+        return;
+      }
+      if (
+        last &&
+        now - last < 1000 / 60 - 1 &&
+        !resized &&
+        !jumped &&
+        scrollY === sy
+      ) {
+        wake();
+        return;
+      }
       const jump = jumped;
       jumped = false;
       const delta = scrollY - sy;
@@ -1227,6 +1242,7 @@ export default function AgentCursors() {
     );
     if (invite) inviteObserver.observe(invite);
     form?.addEventListener("focusin", quietInvite);
+    form?.addEventListener("focusout", wake);
     form?.addEventListener("pointerdown", quietInvite);
     window.addEventListener("resize", onResize);
     window.addEventListener("scroll", onScroll, { passive: true });
@@ -1241,6 +1257,7 @@ export default function AgentCursors() {
       window.removeEventListener("scroll", onScroll);
       inviteObserver.disconnect();
       form?.removeEventListener("focusin", quietInvite);
+      form?.removeEventListener("focusout", wake);
       form?.removeEventListener("pointerdown", quietInvite);
       document.removeEventListener("visibilitychange", visibility);
       sync.current = null;
