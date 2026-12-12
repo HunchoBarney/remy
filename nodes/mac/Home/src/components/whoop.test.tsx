@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 import { act } from "react"
 import { createRoot } from "react-dom/client"
-import { afterEach, expect, it } from "vitest"
+import { afterEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
-import type { Inbound, Outbound, WhoopStatus } from "@/bridge/types"
+import type { Inbound, Outbound } from "@/bridge/types"
 import { RemyProvider } from "@/state"
-import { Whoop } from "./whoop"
+import { Whoop, type WhoopLatest, type WhoopStatus } from "./whoop"
+import { WhoopSetup } from "./whoop-setup"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -17,54 +18,111 @@ function mount(status: WhoopStatus) {
   const sent: Outbound[] = []
   const client = new RemyClient({ subscribe: (push) => { receive = push; return () => {} }, send: (request) => sent.push(request) })
   client.start()
+  receive({ type: "settings", settings: { epoch: "first", hotkey: "", apps: [] } })
   receive({ type: "connection", state: "online" })
-  receive({ type: "apps.whoop", status })
   const element = document.createElement("div")
   document.body.append(element)
   const root = createRoot(element)
-  function show(key: string) {
-    act(() => root.render(<RemyProvider client={client}><Whoop key={key} /></RemyProvider>))
+  const requests: string[] = []
+  const answers = new Map<number, (value: WhoopLatest) => void>()
+  function show(key: string, state = status) {
+    const link = {
+      account: "first", status: state,
+      connect: () => requests.push("connect"),
+      disconnect: () => requests.push("disconnect"),
+      latest: () => new Promise<WhoopLatest>((resolve) => answers.set(requests.push("latest"), resolve)),
+    }
+    act(() => root.render(<RemyProvider client={client}><Whoop key={key} link={link} /></RemyProvider>))
   }
   show("first")
   cleanups.push(() => { act(() => root.unmount()); client.dispose(); element.remove() })
   const click = (text: string) => {
     const button = Array.from(element.querySelectorAll("button")).find((el) => el.textContent === text)!
     act(() => button.click())
-    return sent.at(-1)!.id
+    return requests.length
   }
   const push = async (message: Inbound) => { await act(async () => receive(message)) }
-  return { client, sent, show, click, push, element }
+  const answer = async (id: number, value: WhoopLatest) => { await act(async () => answers.get(id)!(value)) }
+  return { client, sent, show, click, push, element, requests, answer }
 }
 
 const sample = { ended: 1775218621689, sleep: 435, light: 240, deep: 65, rem: 130, performance: 88, recovery: 82, hrvMs: 64.3, restingBpm: 47 }
 const privateDetails = /82%|7h 15m|64\.3 ms|47 bpm|88%|4h|1h 5m|2h 10m/
 
-it("never opens a link in setup or on an unsolicited response, and opens only Remy's one-time handoff for the matching click", async () => {
-  const { client, sent, element, push, click } = mount("setup")
-  expect(element.textContent).toContain("Needs setup")
-  expect(element.querySelector("button")).toBeNull()
+function setupGuide(next?: () => void) {
+  const root = createRoot(document.createElement("div"))
+  act(() => root.render(<WhoopSetup host="mira.example" close={() => {}} next={next} />))
+  cleanups.push(() => { act(() => root.unmount()); vi.restoreAllMocks() })
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+  const click = async (name: string) => {
+    const button = Array.from(dialog.querySelectorAll("button")).find(item => item.textContent?.trim() === name)!
+    await act(async () => button.click())
+  }
+  return { dialog, click }
+}
+
+it("guides OAuth without a credential field or shared callback and copies only setup information", async () => {
+  const next = vi.fn()
+  const { dialog, click } = setupGuide(next)
+  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined)
+  expect(dialog.textContent).toContain("https://mira.example/oauth/whoop/callback")
+  expect(dialog.textContent).toContain("Permission for Remy is still unconfirmed")
+  expect(dialog.querySelector("input, textarea, form, a[href]")).toBeNull()
+  await click("Copy read scopes")
+  await click("Copy callback path")
+  await click("Copy setup guide")
+  const [scopes, path, guide] = copy.mock.calls.map(([value]) => value)
+  expect(scopes).toBe("read:sleep read:recovery")
+  expect(path).toBe("/oauth/whoop/callback")
+  expect(guide).toContain("https://developer-dashboard.whoop.com/apps/create")
+  expect(guide).not.toMatch(/workers\.dev|client_secret=|access_token=|read:cycles|read:workout|mira\.example/)
+  await click("Your server")
+  expect(dialog.textContent).toContain("Keep credentials on the server")
+  expect(dialog.querySelector("input, textarea, form, a[href]")).toBeNull()
+  expect(next).not.toHaveBeenCalled()
+  await click("Simulate sign-in")
+  expect(next).toHaveBeenCalledOnce()
+})
+
+it("falls back to selectable text and cannot link from the read-only guide", async () => {
+  const { dialog, click } = setupGuide()
+  vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("Clipboard unavailable"))
+  await click("Copy callback path")
+  expect(dialog.querySelector("pre")?.textContent).toBe("/oauth/whoop/callback")
+  expect(dialog.textContent).not.toContain("Copied")
+  await click("Your server")
+  expect(dialog.textContent).not.toContain("Simulate sign-in")
+  await click("Back")
+  expect(dialog.textContent).toContain("Use your own WHOOP app")
+})
+
+it("keeps personal setup separate and never opens the old shared handoff, even after a click", async () => {
+  const { client, sent, element, push, click, requests, show } = mount("setup")
+  expect(element.textContent).toContain("Use your own developer app")
+  expect(element.querySelector("input,textarea")).toBeNull()
   const url = "https://remy-brain.gokayakusa.workers.dev/v1/apps/whoop/start?ticket=" + "x".repeat(43)
-  await push({ type: "apps.whoop", id: "not-a-click", status: "pending", url })
-  await push({ type: "apps.whoop", status: "ready" })
-  await push({ type: "apps.whoop", id: click("Connect"), status: "pending", url: url.replace(".dev/", ".dev.other.test/") })
+  const legacy = { type: "apps.whoop", id: "not-a-click", status: "pending", url } as unknown as Inbound
+  await push(legacy)
+  expect(requests).toEqual([])
+  click("Set up")
+  expect(requests).toEqual(["connect"])
+  await push(legacy)
   expect(sent.some((message) => message.type === "open")).toBe(false)
-  await push({ type: "apps.whoop", id: click("Connect"), status: "pending", url })
-  expect(sent.at(-1)).toMatchObject({ type: "open", target: url })
   expect(JSON.stringify(client.state)).not.toContain("ticket=")
-  await push({ type: "apps.whoop", status: "denied" })
+  show("first", "denied")
   expect(element.textContent).toContain("Permission declined")
   expect(element.textContent).not.toContain("View latest")
 })
 
 it("keeps a requested readout out of client and snapshot inputs, hides it on blur and never restores it on reopen", async () => {
-  const { client, sent, element, push, click, show } = mount("connected")
-  expect(sent.filter((r) => r.type === "apps.list").map((r) => r.whoop)).toEqual(["status"])
+  const { client, sent, element, push, click, show, answer, requests } = mount("connected")
+  expect(requests).toEqual([])
   expect(element.textContent).not.toMatch(privateDetails)
   const id = click("View latest")
-  expect(sent.at(-1)).toMatchObject({ type: "apps.list", whoop: "latest" })
-  await push({ type: "apps.whoop", id: "unrelated", status: "connected", latest: sample })
+  expect(requests).toEqual(["latest"])
+  await push({ type: "apps.whoop", id: "unrelated", status: "connected", latest: sample } as unknown as Inbound)
   expect(element.textContent).not.toMatch(privateDetails)
-  await push({ type: "apps.whoop", id, status: "connected", latest: sample })
+  await answer(id, sample)
   expect(element.textContent).toContain("7h 15m")
   expect(element.textContent).toContain("82%")
   for (const label of ["Light", "4h", "Deep", "1h 5m", "REM", "2h 10m", "88%", "64.3 ms", "47 bpm"]) expect(element.textContent).toContain(label)
@@ -77,18 +135,19 @@ it("keeps a requested readout out of client and snapshot inputs, hides it on blu
   expect(JSON.stringify(localStorage)).not.toMatch(stored)
   act(() => { window.dispatchEvent(new Event("blur")) })
   expect(element.textContent).not.toMatch(privateDetails)
-  await push({ type: "apps.whoop", id: click("View latest"), status: "connected", latest: sample })
+  await answer(click("View latest"), sample)
   expect(element.textContent).toContain("82%")
   show("reopened")
   expect(element.textContent).not.toMatch(privateDetails)
-  expect(sent.filter((r) => r.type === "apps.list" && r.whoop === "latest")).toHaveLength(2)
+  expect(requests).toEqual(["latest", "latest"])
+  expect(JSON.stringify(sent)).not.toMatch(/whoop/i)
 })
 
 it("uses only actual stage shares, with an exact local end date and text alternatives for every segment", async () => {
-  const { element, push, click } = mount("connected")
+  const { element, answer, click } = mount("connected")
   const ended = +new Date(2026, 11, 10, 7, 10)
   const latest = { ended, sleep: 444, light: 240, deep: 84, rem: 120, performance: 88, recovery: 72, hrvMs: 64, restingBpm: 52 }
-  await push({ type: "apps.whoop", id: click("View latest"), status: "connected", latest })
+  await answer(click("View latest"), latest)
   expect(element.querySelector("time")?.dateTime).toBe(new Date(ended).toISOString())
   for (const value of ["7h 24m", "4h", "1h 24m", "2h", "72%", "64 ms", "52 bpm", "88%"]) expect(element.textContent).toContain(value)
   const bars = element.querySelectorAll<HTMLElement>('[data-slot="sleep-stages"] > *')
@@ -100,21 +159,20 @@ it("uses only actual stage shares, with an exact local end date and text alterna
 })
 
 it("clears the entire result on visibility changes and never reuses it while sharing", async () => {
-  const { element, push, click } = mount("connected")
-  await push({ type: "apps.whoop", id: click("View latest"), status: "connected", latest: sample })
+  const { element, answer, click } = mount("connected")
+  await answer(click("View latest"), sample)
   expect(element.textContent).toContain("64.3 ms")
   act(() => { document.dispatchEvent(new Event("visibilitychange")) })
   expect(element.textContent).not.toMatch(privateDetails)
-  await push({ type: "apps.whoop", id: click("View latest"), status: "connected", latest: "private" })
+  await answer(click("View latest"), "private")
   expect(element.textContent).toContain("screen sharing")
   expect(element.textContent).not.toMatch(privateDetails)
   expect(element.querySelector("time")).toBeNull()
 })
 
 it("never fills gaps with estimated stages or presents a pending or absent result as a number", async () => {
-  const { element, push, click } = mount("connected")
-  await push({ type: "apps.whoop", id: click("View latest"), status: "connected",
-    latest: { ended: sample.ended, sleep: "missing", light: 240, rem: 120, performance: 88, recovery: "unavailable" } })
+  const { element, answer, click } = mount("connected")
+  await answer(click("View latest"), { ended: sample.ended, sleep: "missing", light: 240, rem: 120, performance: 88, recovery: "unavailable" })
   expect(element.querySelector('[data-slot="sleep-stages"]')).toBeNull()
   expect(element.textContent).toContain("4h")
   expect(element.textContent).toContain("2h")
@@ -122,8 +180,7 @@ it("never fills gaps with estimated stages or presents a pending or absent resul
   expect(element.textContent).toContain("Not available")
   expect(element.textContent).toContain("Couldn’t load")
   click("Hide")
-  await push({ type: "apps.whoop", id: click("View latest"), status: "connected",
-    latest: { ended: sample.ended, sleep: "pending", recovery: "unscorable" } })
+  await answer(click("View latest"), { ended: sample.ended, sleep: "pending", recovery: "unscorable" })
   expect(element.textContent).toContain("Pending")
   expect(element.textContent).toContain("Not scored")
   expect(element.textContent).not.toMatch(/%| bpm| ms|[0-9]h /)
@@ -131,52 +188,56 @@ it("never fills gaps with estimated stages or presents a pending or absent resul
 })
 
 it("drops late values after blur, connection loss and a different view taking focus", async () => {
-  const { element, push, click, show } = mount("connected")
+  const { element, push, click, show, answer } = mount("connected")
   const late = click("View latest")
   act(() => { window.dispatchEvent(new Event("blur")) })
-  await push({ type: "apps.whoop", id: late, status: "connected", latest: sample })
+  await answer(late, sample)
   expect(element.textContent).not.toMatch(privateDetails)
   const closed = click("View latest")
   show("new")
-  await push({ type: "apps.whoop", id: closed, status: "connected", latest: sample })
+  await answer(closed, sample)
   expect(element.textContent).not.toMatch(privateDetails)
   const prior = click("View latest")
   await push({ type: "connection", state: "offline" })
-  await push({ type: "connection", state: "online" })
-  await push({ type: "apps.whoop", id: prior, status: "connected", latest: sample })
   expect(element.textContent).toBe("")
+  await push({ type: "connection", state: "online" })
+  await answer(prior, sample)
+  expect(element.querySelector("time")).toBeNull()
+  expect(element.textContent).not.toMatch(privateDetails)
 })
 
 it("clears numbers at disconnect and distinguishes pending revocation from success", async () => {
-  const { element, push, click, sent } = mount("connected")
-  await push({ type: "apps.whoop", id: click("View latest"), status: "connected", latest: sample })
-  const id = click("Disconnect")
-  expect(sent.at(-1)).toMatchObject({ type: "apps.disconnect", slug: "whoop" })
+  const { element, answer, click, requests, show } = mount("connected")
+  await answer(click("View latest"), sample)
+  click("Disconnect")
+  expect(requests.at(-1)).toBe("disconnect")
   expect(element.textContent).not.toMatch(privateDetails)
-  await push({ type: "apps.whoop", id, status: "revoking" })
+  show("first", "revoking")
   expect(element.textContent).toContain("Revocation unconfirmed")
-  await push({ type: "apps.whoop", id: click("Retry disconnect"), status: "ready" })
+  click("Retry disconnect")
+  expect(requests.at(-1)).toBe("disconnect")
+  show("first", "ready")
   expect(element.textContent).toContain("Connect")
   expect(element.textContent).not.toContain("View latest")
 })
 
 it("allows disconnect while reading and ignores a late connected response from that read", async () => {
-  const { click, push, element, client } = mount("connected")
+  const { click, answer, element, show } = mount("connected")
   const read = click("View latest")
   const remove = click("Disconnect")
   expect(remove).not.toBe(read)
-  await push({ type: "apps.whoop", id: remove, status: "ready" })
-  await push({ type: "apps.whoop", id: read, status: "connected", latest: sample })
-  expect(client.state.whoop).toBe("ready")
+  show("first", "ready")
+  await answer(read, sample)
+  expect(element.textContent).toContain("Connect")
   expect(element.textContent).not.toMatch(privateDetails)
 })
 
 it("never gives a replacement account a reply to the previous account's request", async () => {
-  const { click, push, element, client } = mount("connected")
+  const { click, push, answer, element, client } = mount("connected")
   await push({ type: "settings", settings: { epoch: "first", hotkey: "", apps: [] } })
   const id = click("View latest")
   await push({ type: "settings", settings: { epoch: "replacement", hotkey: "", apps: [] } })
-  await push({ type: "apps.whoop", id, status: "connected", latest: sample })
-  expect(client.state.whoop).toBeUndefined()
+  await answer(id, sample)
+  expect("whoop" in client.state).toBe(false)
   expect(element.textContent).toBe("")
 })

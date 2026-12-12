@@ -12,12 +12,6 @@ export interface Source { url: string; site?: string; checked_at?: number }
 export interface Turn { id: string; conversation: string; at: number; who: "you" | "remy"; via?: Via; text: string; actions?: TurnAction[]; sources?: Source[] }
 export type ConnectError = "no_managed_auth" | "no_auth" | "unknown" | "ambiguous" | "unavailable"
 export type AppStatus = "connected" | "needs_auth" | "error"
-export type WhoopStatus = "setup" | "verify" | "ready" | "pending" | "connected" | "reconnect" | "other_mac" | "revoking" | "denied" | "failed" | "expired"
-type WhoopScore = number | "pending" | "missing" | "unscorable"
-export type WhoopLatest = {
-  ended: number; sleep: WhoopScore; light?: number; deep?: number; rem?: number; performance?: number
-  recovery: WhoopScore | "unavailable"; hrvMs?: number; restingBpm?: number
-} | "missing" | "unavailable" | "private"
 export interface ConnectedApp { slug: string; name: string; logo?: string; account?: string; status: AppStatus; error?: string; /** When the provider ended a connection that stopped, in ms. */ stopped_at?: number; /** Accounts of this app that stopped, labelled, even while another still works. */ lost?: { account?: string; stopped_at?: number }[] }
 /** Someone a detail shows: their name, and a photo when the app gives one. */
 export type DeviceKind = "mac" | "windows" | "ios" | "tv"
@@ -142,7 +136,6 @@ export type BrainIn =
   | { type: "error"; id: string; error: string }
   | { type: "history.deleted"; id?: string; turns: string[] }
   | { type: "apps"; id?: string; apps: ConnectedApp[] }
-  | { type: "apps.whoop"; id?: string; status: WhoopStatus; until?: number; url?: string; latest?: WhoopLatest }
   | { type: "devices"; id?: string; devices: Device[] }
   | { type: "device.state"; states: DeviceState[] }
   | { type: "devices.link"; id: string; code?: string; url?: string; app_url?: string; expires_at?: number; error?: DeviceLinkError }
@@ -190,7 +183,7 @@ export type BrainOut =
   | { type: "request"; id: string; text: string; via: Via; receipt?: true }
   | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
-  | { type: "apps.list"; id: string; whoop?: "status" | "latest" }
+  | { type: "apps.list"; id: string }
   | { type: "devices.list"; id: string }
   | { type: "devices.link"; id: string }
   | { type: "device.remove"; id: string; device: string }

@@ -1,12 +1,11 @@
 import { useEffect, useId, useRef, useState } from "react"
 import { Check } from "lucide-react"
-import type { WhoopLatest, WhoopStatus } from "@/bridge/types"
-import { useClient, useRemyState } from "@/state"
+import { useRemyState } from "@/state"
 import { Button } from "./ui/button"
 import { AppLogo } from "./app-logo"
 
-const labels: Record<WhoopStatus, string> = {
-  setup: "Needs setup in Remy",
+const labels = {
+  setup: "Use your own developer app",
   verify: "This Mac needs verification",
   ready: "Sleep and Recovery · Read only",
   pending: "Waiting for WHOOP",
@@ -17,6 +16,21 @@ const labels: Record<WhoopStatus, string> = {
   failed: "Sign-in failed",
   expired: "Sign-in expired",
   revoking: "Access stopped · Revocation unconfirmed",
+}
+
+export type WhoopStatus = keyof typeof labels
+type Score = number | "pending" | "missing" | "unscorable"
+export type WhoopLatest = {
+  ended: number; sleep: Score; light?: number; deep?: number; rem?: number; performance?: number
+  recovery: Score | "unavailable"; hrvMs?: number; restingBpm?: number
+} | "missing" | "unavailable" | "private"
+
+export interface WhoopLink {
+  account: string
+  status: WhoopStatus
+  connect: () => void
+  disconnect: () => void
+  latest: () => Promise<WhoopLatest>
 }
 
 const score = { missing: "Not available", unscorable: "Not scored", pending: "Pending", unavailable: "Couldn’t load" }
@@ -98,14 +112,20 @@ function reading(value: WhoopLatest) {
   )
 }
 
-export function Whoop({ catalog = false }: { catalog?: boolean }) {
-  const client = useClient()
+export function Whoop({ link, catalog = false }: { link: WhoopLink; catalog?: boolean }) {
+  const { settings, connection } = useRemyState()
+  if (connection !== "online" || !link.account || settings?.epoch !== link.account) return null
+  return <WhoopRow key={`${link.account}-${link.status}`} link={link} catalog={catalog} />
+}
+
+function WhoopRow({ link, catalog }: { link: WhoopLink; catalog: boolean }) {
   const details = useId()
-  const { whoop, writing, errors } = useRemyState()
+  const whoop = link.status
+  const [loading, setLoading] = useState(false)
   const [latest, setLatest] = useState<WhoopLatest>()
   const generation = useRef(0)
   useEffect(() => {
-    const clear = () => { generation.current++; setLatest(undefined) }
+    const clear = () => { generation.current++; setLatest(undefined); setLoading(false) }
     window.addEventListener("blur", clear)
     document.addEventListener("visibilitychange", clear)
     return () => {
@@ -114,12 +134,15 @@ export function Whoop({ catalog = false }: { catalog?: boolean }) {
       document.removeEventListener("visibilitychange", clear)
     }
   }, [])
-  if (!whoop) return null
   const show = async () => {
     const request = ++generation.current
     if (latest) return setLatest(undefined)
-    const answer = await client.whoop("latest")
-    if (request === generation.current && !document.hidden) setLatest(answer)
+    setLoading(true)
+    const answer = await link.latest().catch(() => "unavailable" as const)
+    if (request === generation.current) {
+      setLoading(false)
+      if (!document.hidden) setLatest(answer)
+    }
   }
   const connected = whoop === "connected"
   const remove = connected || whoop === "pending" || whoop === "other_mac" || whoop === "revoking"
@@ -137,21 +160,19 @@ export function Whoop({ catalog = false }: { catalog?: boolean }) {
           </p>
         </div>
         {connected && !catalog && (
-          <Button size="xs" variant="outline" className="min-w-[84px] rounded-full px-2.5 pointer-coarse:min-h-[44px]" disabled={writing.whoop || writing["whoop-latest"]} aria-expanded={!!latest} aria-controls={latest ? details : undefined} onClick={show}>
+          <Button size="xs" variant="outline" className="min-w-[84px] rounded-full px-2.5 pointer-coarse:min-h-[44px]" disabled={loading} aria-expanded={!!latest} aria-controls={latest ? details : undefined} onClick={show}>
             {latest ? "Hide" : "View latest"}
           </Button>
         )}
         {remove ? !(catalog && connected) && (
-          <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground pointer-coarse:min-h-[44px]" disabled={writing.whoop}
-            onClick={() => { generation.current++; setLatest(undefined); void client.whoop("disconnect") }}>{action}</Button>
-        ) : whoop !== "setup" && whoop !== "verify" && (
-          <Button size="xs" variant="outline" className="rounded-full px-2.5 pointer-coarse:min-h-[44px]" disabled={writing.whoop}
-            onClick={() => void client.whoop("connect")}>{whoop === "reconnect" ? "Reconnect" : "Connect"}</Button>
+          <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground pointer-coarse:min-h-[44px]"
+            onClick={() => { generation.current++; setLatest(undefined); setLoading(false); link.disconnect() }}>{action}</Button>
+        ) : whoop !== "verify" && (
+          <Button size="xs" variant="outline" className="rounded-full px-2.5 pointer-coarse:min-h-[44px]"
+            onClick={link.connect}>{whoop === "setup" ? "Set up" : whoop === "reconnect" ? "Reconnect" : "Connect"}</Button>
         )}
       </div>
-      {(writing.whoop || connected && writing["whoop-latest"]) && <p className="mt-2 text-[12px] text-muted-foreground" role="status">Checking WHOOP…</p>}
-      {connected && errors["whoop-latest"] && <p className="mt-2 text-[12px] text-destructive" role="alert">Couldn’t load WHOOP</p>}
-      {errors.whoop && <p className="mt-2 text-[12px] text-destructive" role="alert">{errors.whoop}</p>}
+      {loading && <p className="mt-2 text-[12px] text-muted-foreground" role="status">Checking WHOOP…</p>}
       {!catalog && connected && latest && (
         <section id={details} aria-label="Latest WHOOP readings" className="@container mt-3 border-t pt-3 pb-1.5 text-body tabular-nums [&_dd]:mt-0.5 [&_dd]:font-medium [&_dt]:text-small [&_dt]:text-muted-foreground">
           {reading(latest)}

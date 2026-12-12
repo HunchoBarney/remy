@@ -498,7 +498,7 @@ export class ComposioApps implements Apps {
   }
 
   async connect(name: string, signal?: AbortSignal, attempt?: string): Promise<Connection> {
-    if (name.trim().toLowerCase() === "whoop") return { refused: "Use Settings → Apps on your Mac to connect WHOOP.", reason: "no_managed_auth", name: "WHOOP" };
+    if (name.trim().toLowerCase() === "whoop") return { refused: "WHOOP isn’t available through app tools.", reason: "no_managed_auth", name: "WHOOP" };
     const toolkit = await this.toolkit(name, signal);
     if (Array.isArray(toolkit)) {
       return toolkit.length
@@ -719,7 +719,7 @@ export class ComposioApps implements Apps {
 
   /** Runs `tool` for the home's own reads (the Home feed) and returns its data; a failure throws without the app's words. */
   async execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal, account?: string | AccountRoute): Promise<unknown> {
-    if (/^WHOOP_/i.test(tool)) throw new TypeError("WHOOP is only available in Settings.");
+    if (/^WHOOP_/i.test(tool)) throw new TypeError("WHOOP isn’t available through app tools.");
     args = stripReserved(args, "connector");
     const route = typeof account === "string" ? { app: "gmail", id: account } : account;
     if (this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX) &&
@@ -768,7 +768,7 @@ export class ComposioApps implements Apps {
   }
 
   async run(action: AppAction, signal?: AbortSignal, gmailAccount?: string): Promise<{ ok: boolean; text: string; data?: unknown }> {
-    if (/^WHOOP_/i.test(action.tool)) return { ok: false, text: "WHOOP is only available in Settings." };
+    if (/^WHOOP_/i.test(action.tool)) return { ok: false, text: "WHOOP isn’t available through app tools." };
     if (this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX)) return { ok: false, text: "Use the scoped Outlook mail reader." };
     if (action.account) {
       const { app, id } = action.account;

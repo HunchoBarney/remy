@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Check, Search } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -9,7 +9,12 @@ import type { CatalogApp } from "@/bridge/types"
 import { useClient, useRemyState } from "@/state"
 import { AppLogo } from "./app-logo"
 import { InlineError } from "./inline-error"
-import { Whoop } from "./whoop"
+
+export interface PersonalApp {
+  name: string
+  tile: (close: () => void) => ReactNode
+  row?: ReactNode
+}
 
 function Tile({ app, onConnect }: { app: CatalogApp; onConnect: () => void }) {
   const connected = app.status === "connected"
@@ -30,9 +35,9 @@ function Tile({ app, onConnect }: { app: CatalogApp; onConnect: () => void }) {
   )
 }
 
-export function AppBrowser({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+export function AppBrowser({ open, onOpenChange, personal }: { open: boolean; onOpenChange: (open: boolean) => void; personal?: PersonalApp }) {
   const client = useClient()
-  const { catalog, connection, errors, whoop } = useRemyState()
+  const { catalog, connection, errors } = useRemyState()
   const [query, setQuery] = useState("")
   const [category, setCategory] = useState("")
   const more = useRef<HTMLDivElement>(null)
@@ -53,8 +58,8 @@ export function AppBrowser({ open, onOpenChange }: { open: boolean; onOpenChange
 
   const current = catalog?.query === query && catalog?.category === category ? catalog : null
   const apps = current?.apps ?? []
-  const showWhoop = !!whoop && !category && "whoop".includes(query.trim().toLowerCase())
-  const count = apps.length + Number(showWhoop)
+  const extra = !category && personal?.name.toLowerCase().includes(query.trim().toLowerCase()) ? personal : undefined
+  const count = apps.length + Number(!!extra)
   const offline = connection === "offline"
   const failed = current ? errors.catalog : undefined
   const loading = !offline && !failed && (!current || current.loading)
@@ -78,7 +83,7 @@ export function AppBrowser({ open, onOpenChange }: { open: boolean; onOpenChange
         </DialogHeader>
         <ScrollArea className="min-h-0 flex-1">
           <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-2">
-            {showWhoop && <Whoop catalog />}
+            {extra?.tile(() => onOpenChange(false))}
             {apps.map((a) => <Tile key={a.slug} app={a} onConnect={() => client.send({ type: "apps.connect", slug: a.slug }, `connect-${a.slug}`)} />)}
             {loading && [0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="h-[66px] rounded-xl" />)}
           </div>
@@ -91,7 +96,7 @@ export function AppBrowser({ open, onOpenChange }: { open: boolean; onOpenChange
           )}
           <div ref={more} className="h-px" />
         </ScrollArea>
-        <p className="border-t px-5 py-2.5 text-[11.5px] text-muted-foreground tabular">{current && count ? `Showing ${count} of ${(current.total + Number(showWhoop)).toLocaleString()}` : " "}</p>
+        <p className="border-t px-5 py-2.5 text-[11.5px] text-muted-foreground tabular">{current && count ? `Showing ${count} of ${(current.total + Number(!!extra)).toLocaleString()}` : " "}</p>
       </DialogContent>
     </Dialog>
   )
