@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, runLabel, runLimit, SLOTS } from "../src/runs.ts";
+import { control, declines, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, runLabel, runLimit, SLOTS } from "../src/runs.ts";
 
 const runs = [
   { id: "desk", request: "look for a standing desk on Amazon", label: "Standing desk", started: 1 },
@@ -94,6 +94,84 @@ test("a stop that names two runs stops both, even when one shares more words wit
   assert.deepEqual(control("how are the grocery list and the calendar going?", going), { kind: "status", runs: ["calendar", "grocery"] });
 });
 
+test("a stop matches only affirmative names, even when an excluded name shares more words", () => {
+  assert.deepEqual(control("stop the table not the standing desk", runs), { kind: "stop", runs: ["table"] });
+  assert.deepEqual(control("stop the table, not the desk, please", runs), { kind: "stop", runs: ["table"] });
+  assert.deepEqual(control("Cancel the desk and the inbox, but NOT the table.", runs, true), { kind: "stop", runs: ["inbox", "desk"] });
+  assert.deepEqual(control("stop the table, don’t stop the desk", runs), { kind: "stop", runs: ["table"] });
+  assert.deepEqual(control("stop the music, not the desk", runs), { kind: "clarify" });
+  assert.deepEqual(control("stop not the inbox", runs), { kind: "clarify" });
+  assert.deepEqual(control("stop the table, not", runs), { kind: "clarify" });
+  assert.equal(control("don't stop the desk one", runs), undefined);
+});
+
+test("an exclusion breaks a naming tie without promoting a weaker match", () => {
+  const lamp = { id: "lamp", request: "find a desk lamp", label: "Desk lamp", started: 4 };
+  assert.deepEqual(control("stop the desk ones, not the lamp", [...runs, lamp]), { kind: "stop", runs: ["desk"] });
+  assert.deepEqual(control("stop the desk ones except the lamp", [...runs, lamp]), { kind: "stop", runs: ["desk"] });
+  assert.deepEqual(control("stop the desk lamp, not the lamp", [...runs, lamp]), { kind: "clarify" });
+  assert.deepEqual(control("stop the desk lamp, not the desk", [...runs, lamp]), { kind: "clarify" });
+});
+
+test("an incidental channel label cannot displace the actual draft", () => {
+  const tasks = ["Search my messages for the tracking number", "Draft messages to Dana"].map((request, i) =>
+    ({ id: `job${i}`, request, label: runLabel(request), started: i }));
+  assert.equal(tasks[0].label, "Messages");
+  assert.deepEqual(control("Cancel the messages, not the email", tasks), { kind: "clarify" });
+  assert.deepEqual(control("Cancel the messages, not the search", tasks), { kind: "stop", runs: ["job1"] });
+});
+
+test("a modifier of the item being written is not a second action", () => {
+  for (const role of ["draft", "send", "message"]) {
+    const tasks = [`Write the ${role} count in my spreadsheet`, "Search for hotels"].map((request, i) =>
+      ({ id: `job${i}`, request, label: runLabel(request), started: i }));
+    assert.deepEqual(control(`Cancel the ${role}, not the search`, tasks), { kind: "clarify" });
+  }
+});
+
+test("a body after an app-qualified or recipient-first draft cannot extend its addressee", () => {
+  for (const lead of ["Draft a Slack message to Ann", "Draft Ann a message", "Draft a message to Ann"]) {
+    for (const boundary of [": ", " — ", ". "]) {
+      const tasks = [`${lead}${boundary}Lee called.`, "Draft messages to Ann Lee", "Search for hotels"].map((request, i) =>
+        ({ id: `job${i}`, request, label: runLabel(request), started: i }));
+      assert.deepEqual(control("Cancel Ann Lee’s drafts, not the search", tasks), { kind: "stop", runs: ["job1"] });
+    }
+  }
+});
+
+test("only the addressed recipient distinguishes two drafts, not a name in the body", () => {
+  for (const channel of ["message", "text", "email"]) {
+    const tasks = [`Draft ${channel}s to Dana`, `Draft a ${channel} to Bea saying Dana called`, "Search for a flight"].map((request, i) =>
+      ({ id: `job${i}`, request, label: runLabel(request), started: i }));
+    for (const target of [`Dana’s ${channel}s`, `the ${channel} to Dana`, "Dana’s drafts"]) {
+      assert.deepEqual(control(`Cancel ${target}, not the search`, tasks), { kind: "stop", runs: ["job0"] });
+      assert.deepEqual(control(`Cancel the ${channel}s, not ${target}`, tasks), { kind: "stop", runs: ["job1"] });
+    }
+  }
+});
+
+test("a person's name in a Stop is not normalized as a task word", () => {
+  for (const who of ["Will", "Will Price", "Ada Will", "Will Woods", "Price", "Go"]) {
+    const tasks = [`Draft messages to ${who}`, "Draft a message to Bea", "Draft an email to Ada"].map((request, i) =>
+      ({ id: `job${i}`, request, label: runLabel(request), started: i }));
+    for (const target of [`${who}’s messages`, `the messages to ${who}`]) {
+      assert.deepEqual(control(`Cancel ${target}, not the email`, tasks), { kind: "stop", runs: ["job0"] });
+      assert.deepEqual(control(`Cancel the messages, not ${target}`, tasks), { kind: "stop", runs: ["job1"] });
+      assert.deepEqual(control(`Cancel ${target}, not the email`, tasks.slice(1)), { kind: "clarify" });
+    }
+  }
+});
+
+test("a negative verb in a reminder's name is not a second Stop instruction", () => {
+  for (const name of ["reminder don't forget the groceries", "reminder do not forget the groceries"]) {
+    const reminders = [
+      { id: "groceries", request: `set a ${name}`, label: "Reminder", started: 1 },
+      { id: "milk", request: "set a reminder to buy milk", label: "Reminder", started: 2 },
+    ];
+    assert.deepEqual(control(`stop the ${name}`, reminders), { kind: "stop", runs: ["groceries"] });
+  }
+});
+
 test("a stop about something no run is doing is a new request", () => {
   assert.equal(control("stop the music", runs), undefined);
   assert.equal(control("cancel all my meetings tomorrow", runs), undefined);
@@ -124,6 +202,130 @@ test("while Remy waits on a yes or no, a bare stop or a correction answers it in
   assert.equal(control("actually yes, send it", runs, true), undefined);
   assert.deepEqual(control("stop the desk one", runs, true), { kind: "stop", runs: ["desk"] });
   assert.deepEqual(control("stop everything", runs, true), { kind: "stop", runs: ["inbox", "table", "desk"] });
+});
+
+test("a generic message badge cannot select a replacement or break a tie between live messages", () => {
+  const calendar = { id: "calendar", request: "No, read my calendar instead", label: "Message", started: 1, sendHints: [] };
+  const send = { id: "send", request: "Message Bea", label: "Message Bea", started: 2, sendHints: ["message", "send"] };
+  const draft = { id: "draft", request: "Draft a message", label: "Message", started: 3, sendHints: ["message"] };
+  assert.deepEqual(control("Cancel the message", [calendar]), { kind: "clarify" });
+  assert.deepEqual(control("Cancel the message", [calendar, send]), { kind: "stop", runs: ["send"] });
+  assert.deepEqual(control("Cancel the message", [draft]), { kind: "stop", runs: ["draft"] });
+  assert.deepEqual(control("Cancel the message", [send, draft]), { kind: "clarify" });
+  assert.equal(control("Cancel the message", [calendar, send], true), undefined);
+});
+
+test("no, don't stop is not a correction and leaves an actual decline to its question", () => {
+  for (const text of ["no, don’t stop the table", "no don't stop the table", "no dont stop the table", "no do not stop the table"]) {
+    assert.deepEqual(control(text, runs), { kind: "keep" });
+    assert.equal(control(text, runs, true), undefined);
+  }
+  assert.deepEqual(control("no, make it 9 instead", runs), { kind: "redirect", run: "inbox" });
+});
+
+test("an ordinary decline does not take a named Stop or a new request for an answer", () => {
+  for (const answer of ["No", "Cancel", "Stop", "Cancel, not now", "No, cancel the message, not now", "No, don't send it"]) {
+    assert.equal(declines(answer, runs, true), true, answer);
+  }
+  for (const answer of ["Don't send it", "No, don't send it", "Do not send that"]) {
+    assert.equal(declines(answer, runs, true), true, answer);
+    assert.equal(declines(answer, runs, false), false, answer);
+  }
+  for (const request of ["Stop the desk one", "Stop everything", "Stop the table, not the desk", "Stop the call", "Cancel my meetings", "No, cancel my meetings", "No, make it 9 instead", "Yes"]) {
+    assert.equal(declines(request, runs, true), false, request);
+  }
+});
+
+test("a No with a cancellation steers a named task only when a target survives", () => {
+  const search = { id: "search", request: "Search my messages for the tracking number", label: "Tracking number", started: 1 };
+  const message = { id: "draft", request: "Draft a message to Dana", label: "Message Dana", started: 2 };
+  assert.equal(declines("No, cancel the message", [search], true), true);
+  assert.equal(declines("Cancel the message", [search], false), false);
+  assert.equal(declines("Stop the call", [search], true), false);
+  for (const text of ["No, cancel the message, not the search.", "Cancel the message not the search"]) {
+    assert.equal(declines(text, [search], true), true);
+    assert.equal(declines(text, [search], false), false);
+    assert.equal(declines(text, [search, message], true), false);
+    assert.deepEqual(control(text, [search, message], true), { kind: "stop", runs: ["draft"] });
+  }
+});
+
+test("a pending send does not make every time-qualified or named Stop its refusal", () => {
+  for (const text of ["Stop the table, not now", "Cancel the emails, not the email to Ada", "Stop the text to Dana", "Cancel the task, not the email",
+    "Cancel the message, not the email to Ada", "Cancel the message not the other message", "Cancel the message, not Ada"]) {
+    assert.equal(declines(text, runs, true), false, text);
+  }
+});
+
+test("a qualified message Stop cannot decline an unresolved or explicitly excluded send", () => {
+  const lookup = { id: "lookup", request: "Research a search of my messages for the tracking number", label: "Messages", started: 1 };
+  assert.equal(declines("Cancel the message, not the search", [lookup], true), true);
+  for (const role of ["reply", "draft", "search"]) {
+    const reminder = { id: "reminder", request: `Set a reminder to review the ${role} at five`, label: "Reminder", started: 1 };
+    const message = { id: "message", request: "Draft a message to Bea", label: "Message Bea", started: 2 };
+    const text = `Cancel the message, not the ${role}`;
+    assert.equal(declines(text, [reminder], true), false);
+    assert.equal(declines(text, [reminder, message], true), false);
+  }
+});
+
+test("a message Stop isn't a definite card refusal if another task could own it", () => {
+  const search = { id: "search", request: "Search my messages for a tracking number", label: "Messages", started: 1 };
+  for (const [request, label] of [
+    ["No, make it 9 instead", "Message Bea"],
+    ["Actually, make it tomorrow", "Slack message"],
+    ["Draft a Slack message to Bea", "Slack message"],
+    ["Send Bea a message", "Bea"],
+    ["Draft a text to Bea", "Text Bea"],
+    ["Reply to Bea’s message", "Reply to Bea"],
+  ]) {
+    const draft = { id: "draft", request, label, started: 2 };
+    for (const text of ["Cancel the message", "Cancel the message, not the search"]) {
+      assert.equal(declines(text, [search, draft], true), false);
+      assert.equal(declines(text, [search], true), true);
+    }
+  }
+});
+
+test("app placement cannot turn a task into a message or hide its actual role", () => {
+  const openApps = ["Messages", "Slack", "Team Chat"];
+  const task = (id: string, request: string) => ({ id, request, started: 1, label: runLabel(request, openApps), turn: { openApps } });
+  const settings = task("settings", "In Messages open Settings");
+  const search = task("search", "Search my messages for the tracking number");
+  for (const app of openApps) for (const request of [`In ${app}, draft a message to Bea`, `Draft a message to Bea in ${app}`]) {
+    const draft = task("draft", request);
+    const text = "Cancel the message, not the search";
+    assert.deepEqual(control(text, [settings, search, draft]), { kind: "stop", runs: ["draft"] });
+    assert.equal(declines(text, [search, draft], true), false);
+    assert.equal(declines(text, [search, settings], true), true);
+  }
+});
+
+test("a leading app is a location even when it is not running yet", () => {
+  for (const app of ["Slack", "Team Chat", "Messages"]) for (const pause of ["", ","]) {
+    const task = (request: string) => ({ id: "work", request, label: runLabel(request), started: 1, turn: { openApps: [] } });
+    const draft = task(`In ${app}${pause} draft a message to Bea`);
+    const read = task(`In ${app}${pause} read the message from Bea`);
+    assert.equal(declines("Cancel the message", [draft], true), false, draft.request);
+    assert.equal(declines("Cancel the message", [read], true), true, read.request);
+    assert.deepEqual(control("Cancel the message", [draft]), { kind: "stop", runs: ["work"] });
+  }
+});
+
+test("a noun after a leading location and a question cannot hide the sole active message", () => {
+  const sam = { id: "sam", request: "Message Sam that I'm running late", label: "Message Sam", started: 2 };
+  for (const app of ["Slack", "Team Chat"]) for (const openApps of [[], [app]]) for (const pause of [",", ""]) {
+    for (const question of ["which message mentions lunch?", "what text mentions lunch?", "what did Sam send?",
+      "who did Sam send a message to", "which file did Sam send to Bea", "did Sam send an email", "why did Sam send that"]) {
+      const request = `In ${app}${pause} ${question}`;
+      const read = { id: "read", request, label: runLabel(request, openApps), started: 1, turn: { openApps } };
+      assert.equal(declines("Cancel the message", [read], true), true, request);
+      assert.deepEqual(control("Cancel the message", [read, sam]), { kind: "stop", runs: ["sam"] }, request);
+    }
+    const request = `In ${app}${pause} send that`;
+    const send = { id: "send", request, label: runLabel(request, openApps), started: 1, turn: { openApps } };
+    assert.equal(declines("Cancel the send", [send], true), false, request);
+  }
 });
 
 test("a correction replaces the newest run", () => {

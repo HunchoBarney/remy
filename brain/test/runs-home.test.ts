@@ -1820,6 +1820,538 @@ test("voice stops the run it names and answers once for it", async () => {
   }
 });
 
+async function checkVoiceStop(tasks: Record<string, string>, text: string, stopped?: string, apps?: string[]) {
+  const { ctx, ws, say, settle, runs, sent, done } = setup({ runs: true });
+  ctx.getWebSockets = () => [ws];
+  try {
+    for (const [id, request] of Object.entries(tasks)) await say(id, request, "voice", { final: true, apps });
+    await settle();
+    const signals = Object.keys(tasks).map((id) => ({ id, signal: runs().get(id)!.turn.abort.signal }));
+    const expected = stopped ? [stopped] : [];
+    await say("control", text, "voice", { final: true });
+    await settle(() => replies(sent).length === 1 + expected.length);
+    assert.deepEqual(signals.filter(({ signal }) => signal.aborted).map(({ id }) => id), expected);
+    assert.deepEqual([...runs().keys()], Object.keys(tasks).filter((id) => id !== stopped));
+    assert.deepEqual(sent.filter((frame) => frame.type === "run.stopped").map((frame) => frame.id), expected);
+    assert.deepEqual(sent.filter((frame) => frame.type === "ended"), []);
+    const [answer, ...quiet] = replies(sent);
+    assert.deepEqual([answer.id, answer.quiet], ["control", undefined]);
+    assert.deepEqual(quiet.map((reply) => [reply.id, reply.text, reply.quiet]), expected.map((id) => [id, "Okay, I stopped.", true]));
+    return answer.text;
+  } finally {
+    await done();
+  }
+}
+
+const deskAndTable = { desk: "look for a standing desk", table: "book a table" };
+for (const text of ["stop the table, not the desk", "stop the table not the desk"]) {
+  test(`voice keeps the excluded run going: ${text}`, async () => {
+    assert.equal(await checkVoiceStop(deskAndTable, text, "table"), "Stopped the table one.");
+  });
+}
+
+test("a spoken no followed by don't stop keeps both runs instead of replacing the newest", async () => {
+  assert.equal(await checkVoiceStop(deskAndTable, "no, don’t stop the table"), "I didn't stop anything.");
+});
+
+for (const settings of ["In Messages, open Settings", "Open Settings in Messages"]) {
+  test(`voice Stop separates an app from a message: ${settings}`, async () => {
+    const apps = ["Slack", "Messages"];
+    const text = "Cancel the message, not the search";
+    const tasks = { settings, search: "Search my email for the tracking number" };
+    await checkVoiceStop({ ...tasks, draft: "Draft a message to Bea" }, text, "draft", apps);
+    assert.match(await checkVoiceStop(tasks, text, undefined, apps), /task name/);
+  });
+}
+
+for (const text of ["Cancel the messages, not the email", "Cancel the messages not the email"]) {
+  test(`voice Stop keeps the action in a spreadsheet update: ${text}`, async () => {
+    const tasks = { count: "Please update the message count in my spreadsheet", email: "Draft an email to Ada" };
+    await checkVoiceStop({ ...tasks, dana: "Draft messages to Dana" }, text, "dana");
+    assert.match(await checkVoiceStop(tasks, text), /task name/);
+  });
+  test(`voice Stop does not read a modifier in a spreadsheet write as a channel: ${text}`, async () => {
+    const tasks = { count: "Write the message count in my spreadsheet", email: "Draft an email to Ada" };
+    await checkVoiceStop({ ...tasks, dana: "Draft messages to Dana" }, text, "dana");
+    assert.match(await checkVoiceStop(tasks, text), /task name/);
+  });
+  test(`voice Stop ignores an exact search label when choosing drafts: ${text}`, async () => {
+    const tasks = { search: "Search my messages for the tracking number", draft: "Draft messages to Dana" };
+    await checkVoiceStop({ ...tasks, email: "On my Mac draft an email to Ada" }, text, "draft");
+    assert.match(await checkVoiceStop(tasks, text), /task name/);
+  });
+  test(`voice Stop ignores a channel mentioned only inside a reminder: ${text}`, async () => {
+    const { ctx, ws, say, settle, runs, sent, done } = setup({ runs: true });
+    ctx.getWebSockets = () => [ws];
+    const other = { email: "Draft an email to Ada", reminder: "Set a reminder to check the message board at five",
+      note: "Write a reminder to check the message board at six" };
+    try {
+      const tasks = { dana: "Draft messages to Dana", bea: "Draft messages to Bea", ...other };
+      for (const [id, request] of Object.entries(tasks)) await say(id, request, "voice", { final: true });
+      const signals = [...runs().values()].map((run) => run.turn.abort.signal);
+      await say("control", text, "voice", { final: true });
+      await settle(() => runs().size === 3);
+      assert.deepEqual(signals.map((signal) => signal.aborted), [true, true, false, false, false]);
+      assert.deepEqual([...runs().keys()], ["email", "reminder", "note"]);
+      assert.deepEqual(sent.filter((entry) => entry.type === "run.stopped").map((entry) => entry.id).sort(), ["bea", "dana"]);
+    } finally {
+      await done();
+    }
+    assert.match(await checkVoiceStop(other, text), /task name/);
+  });
+}
+
+for (const text of ["Cancel Dana’s messages, not the email", "Cancel Dana's messages not the email"]) {
+  test(`voice Stop checks a recipient-qualified channel against the task itself: ${text}`, async () => {
+    await checkVoiceStop({
+      draft: "Draft messages to Dana",
+      reminder: "Set a reminder to check Dana’s message board at five",
+      email: "Draft an email to Ada",
+    }, text, "draft");
+  });
+  test(`voice Stop ignores the recipient's name in another draft's body: ${text}`, async () => {
+    const tasks = { bea: "Draft a message to Bea saying Dana called", email: "Draft an email to Ada" };
+    await checkVoiceStop({ ...tasks, dana: "Draft messages to Dana" }, text, "dana");
+    assert.match(await checkVoiceStop(tasks, text), /task name/);
+  });
+}
+
+for (const comma of [",", ""]) {
+  test(`voice Stop uses the full name of the active Messages call (comma: ${!!comma})`, async () => {
+    const { ctx, home, ws, say, sent, runs, settle, done } = scriptedMac((_body, n) => n <= 3
+      ? toolCall(n, "messages", { action: "send", chat: n === 2 ? "Dana Lee" : "Dana", ...(n === 3 ? { group: true } : {}), text: ["First", "Second", "Third"][n - 1] })
+      : modelSays("Okay."), { runs: true, conn: "c1" });
+    ctx.getWebSockets = () => [ws];
+    const calls = () => sent.filter((entry) => entry.type === "call");
+    try {
+      await say("dana", "Send messages to Dana saying First", "voice", { final: true });
+      await settle(() => calls().length === 1);
+      await say("lee", "Send a message to Dana Lee saying Second", "voice", { final: true });
+      await settle(() => calls().length === 2);
+      await say("team", "Send a message to the Team group with Dana saying Third", "voice", { final: true });
+      await settle(() => calls().length === 3);
+      assert.deepEqual(calls().map((call) => [call.tool, call.args.chat, call.args.group, call.args.approval]),
+        [["messages_send", "Dana", undefined, undefined], ["messages_send", "Dana Lee", undefined, undefined], ["messages_send", "Dana", true, undefined]]);
+      const email = { id: "email", request: "Draft an email to Ada", label: "Email Ada", started: Date.now(), slot: 3,
+        turn: { abort: new AbortController() }, on: new Set() };
+      (home as any).runs.set("email", email);
+      const lee = runs().get("lee")!;
+      const team = runs().get("team")!;
+      await say("stop", `Cancel Dana’s messages${comma} not the email`, "voice", { final: true });
+      await settle(() => !runs().has("dana"));
+      assert.deepEqual(sent.filter((entry) => entry.type === "run.stopped").map((entry) => entry.id), ["dana"]);
+      assert.deepEqual(sent.filter((entry) => entry.type === "cancel").map((entry) => entry.id), [calls()[0].id]);
+      assert.equal(runs().get("lee"), lee);
+      assert.equal(lee.turn.abort.signal.aborted, false);
+      assert.equal(runs().get("team"), team);
+      assert.equal(team.turn.abort.signal.aborted, false);
+      assert.equal(email.turn.abort.signal.aborted, false);
+    } finally {
+      (home as any).runs.delete("email");
+      await done();
+    }
+  });
+  test(`voice Stop distinguishes a contact from the contact's assistant (comma: ${!!comma})`, async () => {
+    const tasks = { assistant: "Draft a message to Dana’s assistant", email: "Draft an email to Ada" };
+    const text = `Cancel Dana’s messages${comma} not the email`;
+    await checkVoiceStop({ ...tasks, dana: "Draft messages to Dana" }, text, "dana");
+    await checkVoiceStop({ ...tasks, dana: "Draft messages to Dana", lee: "Draft messages to Dana Lee" }, text, "dana");
+    assert.match(await checkVoiceStop(tasks, text), /task name/);
+  });
+  test(`voice Stop ends the recipient at the start of the message body (comma: ${!!comma})`, async () => {
+    const tasks = { ann: "Draft a message to Ann: Lee called.", email: "Draft an email to Ada" };
+    const text = `Cancel Ann Lee’s messages${comma} not the email`;
+    await checkVoiceStop({ ...tasks, lee: "Draft messages to Ann Lee" }, text, "lee");
+    assert.match(await checkVoiceStop(tasks, text), /task name/);
+  });
+  test(`voice Stop keeps a recipient even when the name is also a filler word (comma: ${!!comma})`, async () => {
+    const email = "Draft an email to Ada", will = "Draft messages to Will", bea = "Draft a message to Bea";
+    const text = `Cancel Will’s messages${comma} not the email`;
+    await checkVoiceStop({ email, will, bea }, text, "will");
+    assert.match(await checkVoiceStop({ email, bea }, text), /task name/);
+    await checkVoiceStop({ email, dana: "Draft messages to Dana", will: "Draft a message to Will that Dana called" },
+      `Cancel Dana's messages${comma} not the email`, "dana");
+  });
+}
+
+for (const [action, reminder] of [["Draft", "review the draft"], ["Send", "send the invoice"]]) {
+  for (const comma of [",", ""]) {
+    const text = `Cancel the ${action.toLowerCase()}${comma} not the search`;
+    test(`voice Stop does not treat a reminder’s instructions as its action: ${text}`, async () => {
+      const tasks = { search: "Search my email for the tracking number", reminder: `Set a reminder to ${reminder} at five` };
+      await checkVoiceStop({ ...tasks, dana: `${action} a text to Dana` }, text, "dana");
+      assert.match(await checkVoiceStop(tasks, text), /task name/);
+      const fillers = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`job${i}`, `Research topic ${i}`]));
+      await checkVoiceStop({ ...tasks, ...fillers, dana: `${action} a text to Dana` }, text, "dana");
+      assert.match(await checkVoiceStop({ ...tasks, ...fillers, other: "Compare hotels" }, text), /task name/);
+    });
+  }
+}
+
+for (const text of ["wait, don’t stop the table", "actually don’t stop the table", "no, don’t cancel the table", "no, please, don’t stop the table"]) {
+  test(`voice keeps both runs when a correction negates Stop: ${text}`, async () => {
+    assert.equal(await checkVoiceStop(deskAndTable, text), "I didn't stop anything.");
+  });
+}
+
+test("voice Stop preserves 'not to' in the requested reminder", async () => {
+  const reminders = { groceries: "set a reminder not to forget the groceries", milk: "set a reminder to buy milk" };
+  await checkVoiceStop(reminders, "stop the reminder not to forget the groceries", "groceries");
+  await checkVoiceStop(reminders, "stop the reminder not to forget the groceries, please.", "groceries");
+  await checkVoiceStop(reminders, "stop the reminder not to forget groceries", "groceries");
+  await checkVoiceStop({ ...reminders, groceries: "set a reminder to not forget the groceries" }, "stop the reminder to not forget the groceries", "groceries");
+  await checkVoiceStop({ ...reminders, groceries: "set a reminder for tomorrow not to forget the groceries" }, "stop the reminder not to forget the groceries", "groceries");
+  await checkVoiceStop({ ...reminders, groceries: "set a reminder about not forgetting the groceries" }, "stop the reminder about not forgetting the groceries", "groceries");
+  await checkVoiceStop({ ...reminders, groceries: "set a reminder: don’t forget the groceries" }, "stop the reminder not to forget the groceries", "groceries");
+});
+
+test("voice Stop treats an exception in the reminder description as part of its name", async () => {
+  const reminders = { sun: "Set a reminder to stretch every day except Sundays", mon: "Set a reminder to stretch every day except Mondays" };
+  await checkVoiceStop(reminders, "Stop the reminder to stretch every day except Sundays.", "sun");
+  await checkVoiceStop(reminders, "Stop the reminder to stretch every day except Mondays.", "mon");
+  await checkVoiceStop(reminders, "Stop the reminder to stretch every day except Fridays.");
+});
+
+test("voice Stop resolves a correction's command before replacing the newest task", async () => {
+  const newestDesk = { table: deskAndTable.table, desk: deskAndTable.desk };
+  assert.equal(await checkVoiceStop(newestDesk, "Actually, stop the table, not the desk", "table"), "Stopped the table one.");
+  assert.equal(await checkVoiceStop(newestDesk, "No, wait, don’t stop the desk"), "I didn't stop anything.");
+  assert.equal(await checkVoiceStop(newestDesk, "No, please wait, don’t stop the desk"), "I didn't stop anything.");
+});
+
+test("voice Stop distinguishes a flight search from a flight booking", async () => {
+  const trips = { search: "search for a flight", booking: "book a flight", hotel: "book a hotel" };
+  await checkVoiceStop(trips, "stop the flight search, not the hotel", "search");
+});
+
+for (const text of ["stop the email to Alex, not to Dana", "stop the email to Alex not to Dana"]) {
+  test(`voice Stop separates recipients: ${text}`, async () => {
+    const drafts = { alex: "draft an email to Alex", dana: "draft an email to Dana" };
+    assert.equal(await checkVoiceStop(drafts, text, "alex"), "Stopped the email alex one.");
+  });
+}
+
+test("voice Stop protects each alternative after except, even with different length names", async () => {
+  const desks = { lamp: "find a desk lamp", standing: "look for a white standing desk", chair: "find a desk chair" };
+  assert.equal(await checkVoiceStop(desks, "stop the desk ones except the lamp or the white standing desk", "chair"), "Stopped the desk chair one.");
+});
+
+test("voice Stop distinguishes drafts by channel even when both name the same person", async () => {
+  const drafts = { email: "draft an email to Dana", text: "draft a text to Dana" };
+  assert.equal(await checkVoiceStop(drafts, "stop the Dana drafts, not the email", "text"), "Stopped the text dana one.");
+  assert.equal(await checkVoiceStop({ ...drafts, call: "call Dana" }, "stop the Dana draft, not the email", "text"), "Stopped the text dana one.");
+  assert.equal(await checkVoiceStop(drafts, "Stop Text Dana", "text"), "Stopped the text dana one.");
+});
+
+test("voice Stop ignores an absent packing list rather than protecting the grocery list", async () => {
+  assert.equal(await checkVoiceStop({ grocery: "write a grocery list" }, "stop the grocery list, not the packing list", "grocery"), "Stopped the grocery list one.");
+});
+
+const repeatStop = "I didn't stop anything. Say “stop” followed by the task name.";
+test("voice Stop asks locally when the exclusion cannot distinguish the runs", async () => {
+  const lists = { grocery: "write a grocery list", packing: "make a packing list" };
+  assert.equal(await checkVoiceStop(lists, "stop the lists, not that one"), repeatStop);
+  assert.equal(await checkVoiceStop(deskAndTable, "stop everything but the desk"), repeatStop);
+  assert.equal(await checkVoiceStop({ grocery: "write a grocery list", desk: deskAndTable.desk }, "stop the lists, except the one for groceries"), repeatStop);
+});
+
+test("voice Stop asks locally if an incomplete exclusion still identifies the remaining draft's channel", async () => {
+  const drafts = { email: "draft an email to Dana" };
+  assert.equal(await checkVoiceStop(drafts, "stop the Dana drafts, not the email though"), repeatStop);
+  assert.equal(await checkVoiceStop(drafts, "stop Dana’s drafts, except her email"), repeatStop);
+});
+
+test("voice Stop does not assume a different description means the only draft is safe to stop", async () => {
+  const tasks = { desk: deskAndTable.desk, message: "draft a message to Dana" };
+  assert.equal(await checkVoiceStop(tasks, "stop the drafts, except the messages"), repeatStop);
+  assert.equal(await checkVoiceStop(tasks, "stop the drafts, except the most recent one"), repeatStop);
+  const email = { desk: tasks.desk, email: "draft an email to Dana" };
+  assert.equal(await checkVoiceStop(email, "Stop Dana’s drafts, except the most recent draft"), repeatStop);
+});
+
+for (const full of [false, true]) test(`a later recipient choice is not a definite refusal of an earlier card (full: ${full})`, async () => {
+  const question = "Which one: Alex Kim or Alex Rivera?";
+  const { ctx, home, ws, sent, say, settle, done } = scriptedMac((_body, n) => n === 1
+    ? toolCall(n, "messages", { action: "send", chat: "Alex", text: "hello" })
+    : n === 2 ? toolCall(n, "calendar", { action: "move", id: "e1", start: "2025-11-25T15:00:00-08:00" })
+      : modelSays("Okay."), { runs: true, conn: "c1", consentTiers: true, voiceConfirmations: full });
+  ctx.getWebSockets = () => [ws];
+  const send = ws.send;
+  const result = (id: string, fields: Record<string, unknown>) => home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id, ...fields }));
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "call" && frame.args.chat !== "Alex") queueMicrotask(() => void result(frame.id,
+      { ok: false, consent: frame.tool === "move_event" ? "Move Standup to 3?" : "Send hello?", consent_token: "fixture", consent_tier: "spoken" }));
+  };
+  const jobs = (home as any).runs;
+  const release = () => { for (let i = 0; i < 8; i++) jobs.delete(`other-${i}`); };
+  const speak = async (id: string, text: string) => {
+    await say(id, text, "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === id));
+    return replies(sent).find((reply) => reply.id === id);
+  };
+  try {
+    await say("text", "Text Alex hello", "voice", { final: true });
+    await settle(() => sent.some((frame) => frame.tool === "messages_send"));
+    const alex = sent.find((frame) => frame.tool === "messages_send");
+    assert.equal((await speak("move", "Move Standup to 3")).state, "confirm");
+    const card = sent.find((frame) => frame.type === "confirm").id;
+    await result(alex.id, { ok: false, error: question });
+    await settle(() => replies(sent).some((reply) => reply.id === "text"));
+    assert.equal(replies(sent).find((reply) => reply.id === "text").text, question);
+    if (full) {
+      for (let i = 0; i < 8; i++) jobs.set(`other-${i}`, { id: `other-${i}`, slot: i, node: "other", from: "other", started: Date.now(),
+        label: `Topic ${i}`, request: `Research topic ${i}`, turn: { abort: new AbortController() }, on: new Set() });
+      assert.match((await speak("full", "No")).text, /8 agents working/);
+      assert.equal((home as any).pendingConfirm?.id, card);
+      assert.equal(sent.some((frame) => frame.type === "confirm.cleared"), false);
+      release();
+    }
+    await speak("decline", "No");
+    assert.deepEqual(sent.filter((frame) => frame.type === "confirm.cleared"), [{ type: "confirm.cleared", id: card, outcome: "no" }]);
+    await speak("pick", "The first one");
+    assert.deepEqual(sent.filter((frame) => frame.type === "call").map((frame) => [frame.tool, frame.args.chat]),
+      [["messages_send", "Alex"], ["move_event", undefined]]);
+    assert.equal(sent.filter((frame) => frame.type === "confirm").length, 1);
+  } finally {
+    release();
+    await done();
+  }
+});
+
+for (const voiceConfirmations of [false, true]) {
+  for (const task of ["In Slack, draft a message to Bea", "Draft a message to Bea in Slack"]) {
+    test(`a message in another app keeps the Gmail card at capacity: ${task} (bound: ${voiceConfirmations})`, async () => {
+      const { ctx, ws, home, say, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", voiceConfirmations });
+      ctx.getWebSockets = () => [ws];
+      try {
+        const fields = { final: true, apps: ["Slack", "Messages"] };
+        await say("search", "Search my messages for the tracking number", "voice", fields);
+        await say("draft", task, "voice", fields);
+        assert.equal(runs().get("draft")?.label, "Message Bea");
+        for (let i = 2; i < 8; i++) await say(`job-${i}`, `research topic ${i}`);
+        assert.equal(runs().size, 8);
+        const pendingConfirm = { id: "ada", at: Date.now(), sent: { kind: "send" } };
+        Object.assign(home, { pending: "Email Ada?", pendingNode: "n1", pendingConfirm,
+          pendingAction: { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "Ada@example.test" } } });
+        await say("stop", voiceConfirmations ? "Cancel the message" : "Cancel the message not the search", "voice",
+          { ...fields, ...(voiceConfirmations ? { voice_confirmation: pendingConfirm.id } : {}) });
+        assert.equal((home as unknown as { pendingConfirm: unknown }).pendingConfirm, pendingConfirm);
+        assert.equal(sent.some((entry) => entry.type === "confirm.cleared" || entry.type === "call"), false);
+        assert.equal(runs().get("search")?.turn.abort.signal.aborted, false);
+        assert.doesNotMatch(replies(sent).find((reply) => reply.id === "stop")?.text, /won't do that/);
+      } finally {
+        await done();
+      }
+    });
+  }
+
+  for (const [kind, request, correctedLabel] of [
+    ["corrected", "Draft a message to Bea saying I’ll arrive at eight", "Message Bea"],
+    ["corrected recipient-first", "Send Bea a message saying I’ll arrive at eight", "Bea"],
+    ["corrected text", "Text Bea saying I’ll arrive at eight", "Text Bea"],
+    ["app-qualified", "Draft a Slack message to Bea", undefined],
+    ["Messages request", "Tell Priya I'll be there at 6", undefined],
+    ["iMessage request", "iMessage Biggest K good game", undefined],
+    ["in-flight Mac", "Let Priya know I'm running late", undefined],
+  ] as const) test(`a competing ${kind} message protects an unrelated send at capacity (bound: ${voiceConfirmations})`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const { ctx, ws, home, say, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations });
+    ctx.getWebSockets = () => [ws];
+    let held: Promise<unknown> | undefined;
+    let link: { close(): void } | undefined;
+    try {
+      await say("search", "Search my messages for the tracking number");
+      t.mock.timers.tick(1000);
+      await say("original", request);
+      if (correctedLabel) {
+        await say("correction", "No, make it 9 instead");
+        assert.equal(runs().get("correction")?.label, correctedLabel);
+        assert.equal(runs().has("original"), false);
+      }
+      for (let i = 2; i < 8; i++) await say(`job-${i}`, `research topic ${i}`);
+      assert.equal(runs().size, 8);
+      if (kind === "in-flight Mac") {
+        const mac = await (home as any).link(ws, "original", Date.now(), { label: "Priya", slot: 1 });
+        link = mac;
+        held = mac.call("messages_send", { chat: "Priya", text: "I'm running late" });
+        assert.equal(sent.find((entry) => entry.type === "call" && entry.run === "original")?.tool, "messages_send");
+      }
+      const pendingConfirm = { id: "ada", at: Date.now(), sent: { kind: "send" } };
+      Object.assign(home, { pending: "Email Ada?", pendingNode: "n1", pendingConfirm,
+        pendingAction: { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "Ada@example.test" } } });
+      const fields = { final: true, ...(voiceConfirmations ? { voice_confirmation: pendingConfirm.id } : {}) };
+      await say("cancel", voiceConfirmations ? "Cancel the message" : "Cancel the message, not the search", "voice", fields);
+      assert.equal((home as unknown as { pendingConfirm: unknown }).pendingConfirm, pendingConfirm);
+      assert.equal(sent.some((entry) => entry.type === "confirm.cleared"), false);
+      assert.equal(sent.filter((entry) => entry.type === "call").length, held ? 1 : 0);
+      assert.equal(runs().get("search")?.turn.abort.signal.aborted, false);
+      assert.equal(runs().get(correctedLabel ? "correction" : "original")?.turn.abort.signal.aborted, false);
+      assert.doesNotMatch(replies(sent).find((reply) => reply.id === "cancel")?.text, /won't do that/);
+    } finally {
+      if (held) {
+        const call = sent.find((entry) => entry.type === "call" && entry.run === "original");
+        await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: call.id, ok: false, error: "fixture stopped" }));
+        await held;
+        link?.close();
+      }
+      await done();
+    }
+  });
+
+  for (const [tool, kind, text, decline] of [
+    ["CONVEYOR_POST_FOLDER", "send", "Cancel the message", false],
+    ["CONVEYOR_POST_FOLDER", "send", "Don't send it", false],
+    ["GOOGLECALENDAR_INVITE_ATTENDEES", "send", "Cancel the message", false],
+    ["DISCORDBOT_CREATE_MESSAGE", "other", "Don't send it", true],
+  ] as const) test(`a send-specific refusal at capacity checks the action, not the label: ${text} / ${tool} (bound: ${voiceConfirmations})`, async () => {
+    const { ctx, ws, home, say, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations });
+    ctx.getWebSockets = () => [ws];
+    try {
+      await say("message", "Draft a message to Bea");
+      await say("search", "Search my messages for the tracking number");
+      for (let i = 2; i < 8; i++) await say(`job-${i}`, `research topic ${i}`);
+      assert.equal(runs().size, 8);
+      const pendingConfirm = { id: "card", at: Date.now(), sent: { kind } };
+      Object.assign(home, { pending: `${tool}?`, pendingNode: "n1", pendingConfirm, pendingAction: { tool, arguments: {} } });
+      const fields = { final: true, ...(voiceConfirmations ? { voice_confirmation: pendingConfirm.id } : {}) };
+      await say("cancel", text, "voice", fields);
+      assert.equal((home as unknown as { pendingConfirm: unknown }).pendingConfirm, decline ? undefined : pendingConfirm);
+      assert.deepEqual(sent.filter((entry) => entry.type === "confirm.cleared"), decline ? [{ type: "confirm.cleared", id: "card", outcome: "no" }] : []);
+      assert.equal(sent.some((entry) => entry.type === "call"), false);
+      assert.ok([...runs().values()].every((run) => !run.turn.abort.signal.aborted));
+    } finally {
+      await done();
+    }
+  });
+
+  for (const [role, tool, request, reminder] of [
+    ["reply", "GMAIL_REPLY_TO_THREAD", "Draft a message to Bea", "Set a reminder to reply to Dana tonight"],
+    ["draft", "GMAIL_SEND_DRAFT", "Message Bea on Slack", "Set a reminder to review the draft at five"],
+  ]) test(`an incidental ${role} cannot turn a message Stop into a refusal at capacity (bound: ${voiceConfirmations})`, async () => {
+    const { ctx, ws, home, say, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", voiceConfirmations });
+    ctx.getWebSockets = () => [ws];
+    try {
+      await say("message", request);
+      await say("reminder", reminder);
+      for (let i = 2; i < 8; i++) await say(`job-${i}`, `research topic ${i}`);
+      assert.equal(runs().size, 8);
+      const pendingConfirm = { id: "card", at: Date.now(), sent: { kind: "send" } };
+      Object.assign(home, { pending: `Gmail: ${role}?`, pendingNode: "n1", pendingConfirm, pendingAction: { tool, arguments: {} } });
+      const fields = { final: true, ...(voiceConfirmations ? { voice_confirmation: pendingConfirm.id } : {}) };
+      const protectedJobs = [...runs()].filter(([id]) => id !== "message");
+      await say("cancel", `Cancel the message${voiceConfirmations ? "," : ""} not the ${role}`, "voice", fields);
+      assert.equal((home as unknown as { pendingConfirm: unknown }).pendingConfirm, pendingConfirm);
+      assert.deepEqual(sent.filter((entry) => entry.type === "confirm.cleared" || entry.type === "call"), []);
+      assert.ok(protectedJobs.every(([id, job]) => runs().get(id) === job && !job.turn.abort.signal.aborted));
+      assert.doesNotMatch(replies(sent).find((reply) => reply.id === "cancel")?.text, /won't do that/);
+    } finally {
+      await done();
+    }
+  });
+
+  for (const [title, refusal] of [
+    ["a message cancellation", "Cancel the message not the search"],
+    ["a send-specific refusal", "Don't send it."],
+  ]) test(`${title} at capacity leaves a waiting calendar question intact (bound: ${voiceConfirmations})`, async () => {
+    const { ctx, ws, home, say, settle, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations });
+    const peer = { ...ws, deserializeAttachment: () => ({ ...ws.deserializeAttachment(), node: "n2", conn: "c2" }) };
+    ctx.getWebSockets = () => [ws, peer];
+    try {
+      await say("search", "Search my messages for the tracking number", "voice", { final: true });
+      for (let i = 1; i < 7; i++) await say(`job-${i}`, `research topic ${i}`);
+      const card = { id: "move", at: Date.now(), sent: { kind: "other" }, mac: { request: "Move Standup", tier: "spoken", consentTiers: true } };
+      Object.assign(home, {
+        pending: "Move Standup?", pendingNode: "n1", pendingToken: "fixture-token", pendingConfirm: card,
+        pendingAction: { tool: "REMY_MAC", arguments: { tool: "move_event", args: { title: "Standup" }, step: "Moving Standup" } },
+      });
+      await home.webSocketMessage(peer as never, JSON.stringify({ type: "request", id: "last", text: "compare hotels", via: "typed" }));
+      await settle(() => runs().size === 8);
+      assert.equal(runs().size, 8);
+      const jobs = [...runs().values()];
+      const fields = { final: true, ...(voiceConfirmations ? { voice_confirmation: card.id } : {}) };
+      await say("cancel", refusal, "voice", fields);
+      assert.equal((home as unknown as { pendingConfirm: unknown }).pendingConfirm, card);
+      assert.deepEqual(sent.filter((entry) => entry.type === "confirm.cleared" || entry.type === "run.stopped" || entry.type === "call"), []);
+      assert.equal(runs().size, 8);
+      assert.ok(jobs.every((job) => !job.turn.abort.signal.aborted));
+      assert.doesNotMatch(replies(sent).find((reply) => reply.id === "cancel")?.text, /won't do that/);
+      await say("no", "No", "voice", fields);
+      assert.deepEqual(sent.filter((entry) => entry.type === "confirm.cleared"), [{ type: "confirm.cleared", id: card.id, outcome: "no" }]);
+    } finally {
+      if (runs().has("last")) await home.webSocketMessage(peer as never, JSON.stringify({ type: "stop", run: "last" }));
+      await done();
+    }
+  });
+
+  for (const [title, task, decline, full] of [
+    ["a non-task cancel", deskAndTable.desk, voiceConfirmations ? "No, cancel it, not now" : "Cancel, not now", false],
+    ["a cancel sharing a search term", "Find the tracking number in my messages", "No, cancel the message, not now", false],
+    ["a cancel explicitly excluding the search", "Search my messages for the tracking number", "No, cancel the message, not the search.", false],
+    ["a cancel excluding the search at capacity", "Search my messages for the tracking number", "Cancel the message not the search", true],
+    ["a cancel naming the pending send at capacity", "Search my messages for the tracking number", "Cancel the message", true],
+    ["a decline at capacity", deskAndTable.desk, voiceConfirmations ? "No" : "Cancel, not now", true],
+  ] as const) test(`${title} declines the waiting send before a late yes (bound: ${voiceConfirmations})`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const { ctx, ws, home, say, settle, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations });
+    ctx.getWebSockets = () => [ws];
+    const send = ws.send;
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type === "call") queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ok: true, text: "Sent." })));
+    };
+    try {
+      await say("desk", task, "voice", { final: true });
+      if (full) for (let i = 1; i < 7; i++) await say(`job-${i}`, `research topic ${i}`);
+      const desk = runs().get("desk")!.turn.abort.signal;
+      Object.assign(home, {
+        pending: "Send the message?", pendingNode: "n1", pendingToken: "fixture-token",
+        pendingAction: { tool: "REMY_MAC", arguments: { tool: "messages_send", args: messageArgs, step: "Messaging", final: true } },
+        pendingConfirm: { id: "card", at: Date.now(), sent: { kind: "send" }, mac: { request: "Send the message", tier: "spoken", consentTiers: true } },
+      });
+      const peer = { ...ws, deserializeAttachment: () => ({ ...ws.deserializeAttachment(), node: "n2", conn: "c2" }) };
+      if (full) {
+        ctx.getWebSockets = () => [ws, peer];
+        await home.webSocketMessage(peer as never, JSON.stringify({ type: "request", id: "last", text: "compare hotels", via: "typed" }));
+        await settle(() => runs().size === 8);
+        assert.equal(runs().size, 8);
+      }
+      const before = [...runs().keys()];
+      if (full) {
+        await say("partial", "No", "voice", { final: false });
+        assert.equal((home as any).pendingConfirm?.id, "card");
+        assert.equal(sent.some((frame) => frame.type === "confirm.cleared"), false);
+      }
+      await say("decline", decline, "voice", { final: true });
+      assert.deepEqual(sent.filter((frame) => frame.type === "confirm.cleared"), [{ type: "confirm.cleared", id: "card", outcome: "no" }]);
+      assert.equal((home as any).pendingConfirm, undefined);
+      assert.equal((home as any).pendingAction, undefined);
+      assert.deepEqual([...runs().keys()], before);
+      assert.ok([...runs().values()].every((run) => !run.turn.abort.signal.aborted));
+      assert.equal(replies(sent).find((reply) => reply.id === "decline")?.text, "Okay, I won't do that.");
+      if (full) {
+        await home.webSocketMessage(peer as never, JSON.stringify({ type: "stop", run: "last" }));
+        await settle(() => !runs().has("last"));
+        assert.equal(runs().size, 7);
+      }
+      t.mock.timers.tick(6000);
+      await say("late", "Yes", "voice", { final: true, ...(voiceConfirmations ? { voice_confirmation: "card" } : {}) });
+      await settle();
+      const late = replies(sent).find((reply) => reply.id === "late");
+      if (voiceConfirmations) assert.match(late?.text, /confirmation changed/i);
+      else assert.ok(runs().has("late") || late?.state === "done");
+      assert.equal(desk.aborted, false);
+      assert.deepEqual(sent.filter((frame) => frame.type === "call").map((frame) => frame.tool), []);
+      assert.deepEqual(sent.filter((frame) => frame.type === "confirm.cleared"), [{ type: "confirm.cleared", id: "card", outcome: "no" }]);
+    } finally {
+      if (runs().has("last")) await home.webSocketMessage(ws as never, JSON.stringify({ type: "stop", run: "last" }));
+      await done();
+    }
+  });
+}
+
 for (const via of ["voice", "home"] as const) {
   test(`a stop (${via}) while an agent's batch is under way says that step may still finish`, async () => {
     const { home, ws, sent, say, settle, stored, runs, done } = scriptedMac((_body, n) => n === 1
