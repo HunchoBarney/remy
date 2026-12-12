@@ -10,6 +10,21 @@ test("KAR-537: a subsequent unnamed Send cannot borrow the previous recipient as
   assert.deepEqual(pendingReply("Stop the message to Bea, not the email", [], next), { kind: "clarify" });
 });
 
+test("KAR-537: a second press uses the current prompt or bounded next address, not the previous mailbox or body", () => {
+  const first = stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true, mailbox: "Ada@example.test" });
+  const prior = stopRecipient("Email Ada and then email Bea", { body: "Hi" });
+  const next = nextSendAction(first, undefined, "click", "Pressing “Send” sends this to other people.", prior);
+  assert.deepEqual(next.recipients, [["bea"]]);
+  assert.deepEqual(pendingReply("Stop the email to Bea, not the email to Ada", [], next), { kind: "decline" });
+  assert.deepEqual(pendingReply("Stop the email to Ada, not the email to Bea", [], next), { kind: "clarify" });
+  const explicit = nextSendAction(first, undefined, "click", "Send the email to Cara?", prior);
+  assert.deepEqual(explicit.recipients, [["cara"]]);
+  const body = stopRecipient("Email Ada and then email Bea", { body: "and then email Bea" });
+  const unresolved = nextSendAction(first, undefined, "press_key", "Press Return?", body);
+  assert.deepEqual(unresolved.recipients, [[]]);
+  assert.deepEqual(pendingReply("Stop the email to Bea, not the email to Ada", [], unresolved), { kind: "decline" });
+});
+
 const runs = [
   { id: "desk", request: "look for a standing desk on Amazon", label: "Standing desk", started: 1 },
   { id: "table", request: "book a table at Nopa for 8 tonight", label: "Table", started: 2 },

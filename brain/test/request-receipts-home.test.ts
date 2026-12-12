@@ -1810,6 +1810,48 @@ for (const bulk of [false, true]) for (const text of ["Stop", "No", "none"]) tes
   }
 });
 
+for (const source of ["voice", "tap"]) for (const withdraw of ["Stop", "No"]) {
+  test(`KAR-537: ${withdraw} during a confirmed Notion ${source} edit preserves the result`, async (t) => {
+    const { ws, hooks, models, say, frame, untilReply, drain, stored } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+    const started = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const writes: string[] = [];
+    t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+      if (input.endsWith("/tools/NOTION_UPDATE_PAGE")) return Response.json({ toolkit: { name: "Notion", slug: "notion" } });
+      assert.ok(input.endsWith("/execute"));
+      writes.push(JSON.parse(String(init.body)).arguments.page_id);
+      started.resolve();
+      await resume.promise;
+      return Response.json({ result_type: "completed", data: { successful: true } });
+    });
+    const model = hooks.model;
+    hooks.model = async () => appsCall({ action: "run", tool: "NOTION_UPDATE_PAGE", arguments: { page_id: "page-1", title: "Review" } }, models());
+    await say("edit", "Rename my Notion page to Review");
+    hooks.model = model;
+    const id = ws.last("confirm")!.id;
+    try {
+      const yes = source === "tap" ? frame(ws, "confirm.answer", { id, source, yes: true }) : frame(ws, "request", spokenAnswer("yes", id));
+      await started.promise;
+      if (withdraw === "Stop") {
+        const stopped = untilReply("stop");
+        await frame(ws, "request", spokenAnswer("stop", undefined, "Stop"));
+        await stopped;
+      } else await frame(ws, "confirm.answer", { id, source: "tap", yes: false });
+      resume.resolve();
+      await yes;
+      await drain();
+      assert.deepEqual(writes, ["page-1"]);
+      const turn = ws.last("turn")!.turn;
+      assert.equal(turn.actions[0].summary, "NOTION_UPDATE_PAGE: done");
+      assert.match(JSON.stringify(stored.get("history")), /NOTION_UPDATE_PAGE: done/);
+      assert.equal(turn.text, "Done.");
+    } finally {
+      resume.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
 for (const source of ["voice", "tap"]) test(`KAR-537: Stop after a partial Notion ${source} approval records the edited count`, async (t) => {
   const { ws, hooks, models, say, frame, untilReply, drain, stored } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
   const writes: string[] = [];
@@ -2167,6 +2209,146 @@ for (const tool of ["click", "press_key"]) for (const text of ["Stop everything"
     } finally {
       admission?.release();
       await frame(ws, "result", { id: call.id, ok: false });
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
+async function macSendQueue(t: TestContext, tool: string, pipelined?: boolean) {
+  const receipt = pipelined !== undefined;
+  const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
+  const f = await mailFixture(t, undefined, receipt ? [...capabilities, PIPELINE] : capabilities);
+  const { ws, frame, hooks, models } = f;
+  await frame(ws, "hello", { device: "mac", runs: true, capabilities: [...capabilities, ...(receipt ? [CAP] : []), ...(pipelined ? [PIPELINE] : [])],
+    tools: [{ name: tool, input_schema: { type: "object" }, description: tool }] });
+  const queued = Promise.withResolvers<{ id: string; run: string }>();
+  const args = tool === "click" ? { pid: 1, window_id: 9, element_token: "s00000001:1" }
+    : tool === "messages" ? { action: "send", chat: "Ada", text: "Hello", final: true } : { key: "Return", pid: 1, window_id: 9 };
+  const consent = tool === "click" ? "Pressing “Send” sends this to other people. Send it? Say “yes, send it”, or “not yet”."
+    : tool === "messages" ? "Send “Hello” to Ada, one-on-one, in Messages?"
+    : "That key in “Message” could submit it, and “Send” is right there. Do you want me to press it? Say “yes”, or “not yet”.";
+  const model = hooks.model;
+  hooks.model = async (request) => models() === (receipt ? 1 : 3) ? modelReply([{ type: "function_call", id: "press", call_id: "press",
+    name: tool, status: "completed", arguments: JSON.stringify(args) }], models()) : model(request);
+  const send = ws.send.bind(ws);
+  t.mock.method(ws, "send", (raw: string) => {
+    send(raw);
+    const event = JSON.parse(raw);
+    if (event.type !== "call") return;
+    if (event.args.approval) queued.resolve(event);
+    else queueMicrotask(() => void frame(ws, "result", { id: event.id, ok: false, consent, consent_token: "press", consent_tier: "spoken" }));
+  });
+  return { ...f, queued: queued.promise, consent };
+}
+
+for (const tool of ["click", "press_key", "messages"]) for (const fast of [false, true]) for (const valid of [true, false]) {
+  test(`KAR-537: a ${fast ? "pipelined" : "reserved"} receipt No follows a queued ${tool} past replacement (valid key: ${valid})`, async (t) => {
+    const f = await macSendQueue(t, tool, fast);
+    const { ws, frame, hooks, access, drain, queued } = f;
+    const initial = crypto.randomUUID();
+    if (!fast) await frame(ws, "request.reserve", { request: initial });
+    await frame(ws, "request", { ...spokenAnswer(initial, undefined, tool === "messages" ? "Text Ada hello" : "Send the email to Ada"), reserve: fast });
+    await drain();
+    const card = ws.last("confirm")!;
+    assert.ok(card.run);
+    await frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true, request: "approve" });
+    const call = await queued;
+    assert.equal(call.run, card.run);
+    const checked = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>();
+    const key = hooks.key;
+    hooks.key = async (hash) => {
+      checked.resolve();
+      await ready.promise;
+      return valid ? key(hash) : null;
+    };
+    try {
+      const stop = frame(ws, "confirm.answer", { id: card.id, yes: false, source: "tap" });
+      await checked.promise;
+      const next = await calendarSuccessor(t, f);
+      assert.equal(access().receiptOpen(call.run), false);
+      ready.resolve();
+      await stop;
+      assert.equal(access().pendingConfirm.id, next);
+      assert.equal(access().runs.get(call.run).turn.abort.signal.aborted, false);
+      assert.deepEqual(ws.sent.filter((event) => event.type === "run.stopped").map((event) => event.id), valid ? [call.run] : []);
+      await frame(ws, "result", { id: call.id, ...(valid ? { ok: false, error: "This request was stopped or ended." } : { ok: true, text: "Sent.", effect: "confirmed" }) });
+      await drain();
+      assert.equal(access().pendingConfirm.id, next);
+      assert.equal(ws.sent.filter((event) => event.type === "call" && event.args.approval).length, 1);
+    } finally {
+      ready.resolve();
+      await frame(ws, "result", { id: call.id, ok: false });
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
+for (const tool of ["click", "press_key"]) for (const via of ["tap", "voice"]) for (const slots of [4, 8, 0]) for (const withdraw of [true, false]) {
+  const stop = withdraw ? "Stop the email to Bea, not the email to Ada" : "Stop the email to Ada, not the email to Bea";
+  test(`KAR-537: ${stop} on a second Mac ${tool} via ${via} ${slots ? `at ${slots}/${slots}` : "in the queue"}`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const { ws, frame, connect, hooks, access, drain, queued, consent, say, sent, untilReply } = await macSendQueue(t, tool);
+    if (slots) access().env.RUN_LIMITS = JSON.stringify({ owner: slots, trial: slots, standard: slots, max: slots, pro: slots });
+    await say("ask", "Email Ada and then email Bea");
+    const original = ws.last("confirm")!.id;
+    await frame(ws, "request", spokenAnswer("first", original));
+    await drain();
+    const card = ws.last("confirm")!;
+    assert.notEqual(card.id, original);
+    assert.equal(card.prompt, consent);
+    assert.deepEqual(sent, ["Ada@example.test"]);
+    const busy = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>(), end = Promise.withResolvers<void>();
+    if (slots) hooks.get = async (key) => {
+      if (key === "learning" && access().pendingConfirm?.busy) {
+        busy.resolve();
+        await resume.promise;
+      }
+    };
+    if (via === "voice") await frame(ws, "request", spokenAnswer("second", card.id, "Yes, send it"));
+    else await frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true, request: "second" });
+    const approved = () => ws.sent.filter((event) => event.type === "call" && event.args.approval);
+    try {
+      if (slots) {
+        await busy.promise;
+        hooks.get = async () => {};
+        const peer = await connect("mac-2", { kind: "mac", runs: true, capabilities: [VOICE_CONFIRMATION] });
+        const model = hooks.model;
+        for (let i = 1; i < slots; i++) {
+          const started = Promise.withResolvers<void>();
+          hooks.model = async () => {
+            started.resolve();
+            await end.promise;
+            return modelReply([{ type: "message", id: `answer${i}`, role: "assistant", status: "completed", content: [{ type: "output_text", text: "Research complete." }] }], i);
+          };
+          await frame(peer, "request", spokenAnswer(`research${i}`, undefined, `Research hotels ${i}`));
+          await started.promise;
+        }
+        hooks.model = model;
+        assert.equal(access().runs.size, slots);
+        t.mock.timers.tick(30000);
+        assert.deepEqual(approved(), []);
+      } else assert.equal((await queued).run, "second");
+      const replied = untilReply("withdraw");
+      await frame(ws, "request", spokenAnswer("withdraw", undefined, stop));
+      await replied;
+      assert.deepEqual(ws.sent.filter((event) => event.type === "run.stopped").map((event) => event.id), !slots && withdraw ? ["second"] : []);
+      assert.equal(!!access().runs.get("second").approval.withdrawn, withdraw);
+      resume.resolve();
+      end.resolve();
+      if (!slots || !withdraw) {
+        const call = await queued;
+        assert.equal(access().runs.get(call.run).turn.abort.signal.aborted, false);
+        await frame(ws, "result", { id: call.id, ...(withdraw ? { ok: false, error: "This request was stopped or ended." } : { ok: true, text: "Sent.", effect: "confirmed" }) });
+      }
+      await drain();
+      assert.deepEqual(sent, ["Ada@example.test"]);
+      assert.equal(approved().length, slots && withdraw ? 0 : 1);
+    } finally {
+      end.resolve();
+      resume.resolve();
+      for (const call of approved()) await frame(ws, "result", { id: call.id, ok: false });
       await frame(ws, "stop");
       await drain();
     }

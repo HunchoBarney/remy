@@ -451,16 +451,19 @@ export function stopAction(pending: PendingTask): StopAction {
   return { words: identity, subjects: identity, recipients, label, sending: !!pending.sending };
 }
 
-export function nextSendAction(previous: StopAction, request: string, tool: string, prompt: string): StopAction {
+export function nextSendAction(previous: StopAction, request: string | undefined, tool: string, prompt: string, prior = previous.recipients[0]): StopAction {
   if (stopRecipient(prompt).length) return stopAction({ request: prompt, tool, sending: true });
-  const [prior] = previous.recipients;
   const end = prior.findIndex((word) => BREAK.has(word));
   if (end > 0) {
     const next = prior.slice(end + 1);
     const address = messageAddress(next);
-    if (address && address.start < address.end) return stopAction({ request: next.join(" "), tool, sending: true });
+    if (address && address.start < address.end) {
+      return stopAction({ request: address.role, recipient: next.slice(address.start, address.end), tool, sending: true });
+    }
   }
-  return { ...stopAction({ request, tool, sending: true }), recipients: [[]], unknownRecipient: true };
+  const action = stopAction({ request, tool, sending: true });
+  if (!request) action.words = action.subjects = new Set([...action.subjects, ...[...previous.subjects].filter((word) => CHANNEL.has(word))]);
+  return { ...action, recipients: [[]], unknownRecipient: true };
 }
 
 function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], generic = false) {

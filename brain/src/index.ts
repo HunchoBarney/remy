@@ -303,6 +303,7 @@ interface SendApproval extends StopAction {
 }
 
 const connectorTool = (action: AppAction) => action.tool === REMY_BULK ? String(action.arguments.tool) : action.tool;
+const sendPress = (tool: string, args: Record<string, unknown>) => screenWrite(tool, args) || tool === "phone_tap" || (tool === "phone_type" && args.submit === true);
 
 async function finishApproval(approval: SendApproval, turn: Turn) {
   approval.completed = true;
@@ -3197,14 +3198,15 @@ export class Home extends DurableObject<Env> {
           ? { type: "error", id: message.id, error: "confirmation_changed" }
           : { type: "confirm.cleared", id: message.id, outcome: "expired" });
         if (decline) {
-          const admitted = decline.receipt ? await this.receiptAdmission(ws) && this.receiptOpen(decline.receipt) : await this.admitted(ws, true);
+          const admitted = decline.receipt ? await this.receiptAdmission(ws) : await this.admitted(ws, true);
           if (!admitted || this.wiped || attached(ws).node !== decline.node || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws)) return;
+          const run = [...this.runs.values()].find((job) => job.approval === decline);
+          if (decline.receipt && !this.receiptOpen(decline.receipt) && !run) return;
           if (this.pendingConfirm?.send === decline && this.pendingAction === decline.action && this.waiting(ws)) {
             decline.withdrawn = true;
             this.retireQuestion(ws, this.pendingConfirm);
             return;
           }
-          const run = [...this.runs.values()].find((job) => job.approval === decline);
           if (!run && !this.tappedSends.has(decline)) return expired();
           decline.withdrawn = true;
           if (run && (!decline.dispatched || decline.completed)) this.stopRun(run);
@@ -3890,13 +3892,12 @@ export class Home extends DurableObject<Env> {
     const action = this.pendingAction;
     const mac = action?.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
     const request = card.continued ? undefined : card.mac?.request;
-    const sendPress = mac && (screenWrite(mac.tool, mac.args) || mac.tool === "phone_tap" || (mac.tool === "phone_type" && mac.args.submit === true));
     const unsubscribe = action?.tool === REMY_UNSUBSCRIBE && Array.isArray(action.arguments.targets)
       && action.arguments.targets.some((target) => target.mailto);
     const mailboxes = action?.tool === REMY_BULK && action.arguments.idsArg === "recipient_email"
       ? [...bulkArguments(action.arguments as unknown as Bulk)].flatMap((batch) => batch.recipient_email) : undefined;
     return card.stopAction = stopAction({
-      tool: mac?.tool ?? (action && connectorTool(action)), sending: this.messageSend(action) || !!sendPress || unsubscribe,
+      tool: mac?.tool ?? (action && connectorTool(action)), sending: this.messageSend(action) || (!!mac && sendPress(mac.tool, mac.args)) || unsubscribe,
       request, label: card.continued ? undefined : this.pendingRun?.label,
       contact: mac?.tool === "messages_send" && mac.args?.group !== true ? mac.args?.chat : card.requestedTo,
       recipient: card.recipient, display: card.display, mailbox: card.mailbox ?? mailboxes ?? action?.arguments.recipient_email,
@@ -5934,7 +5935,10 @@ export class Home extends DurableObject<Env> {
       turn.steps.push(step);
       if (step.app) turn.working?.(step.app);
     });
-    if (approval) turn.finishApproval = () => finishApproval(approval, turn);
+    if (approval) turn.finishApproval = (confirmed) => {
+      if (confirmed && !approval.sending && !this.receipted(approval.action)) approval.confirmed = "Done.";
+      return finishApproval(approval, turn);
+    };
     const here: Local = {
       home: attachment.home, apps: cloud, signal: turn.abort.signal, canDispatch, approval, receipt: (item) => link.activity?.(item), updated: (item) => this.activity(ws, item),
       status: (step) => link.status({ state: "acting", device: "cloud", step }),
@@ -6287,6 +6291,9 @@ export class Home extends DurableObject<Env> {
     if (state === "confirm" && !keepConfirm && turn.consentAction?.tool === REMY_MAC && link.kind === "mac") {
       const { tool: name, args } = turn.consentAction.arguments as { tool: string; args: Record<string, unknown> };
       const request = replay?.mac?.request ?? (chosenRecipient && recipient ? recipient.request : text);
+      if (confirm.continued && approval?.sending && sendPress(name, args)) {
+        confirm.stopAction = nextSendAction(approval, undefined, name, turn.consent ?? "", admittedCard?.recipient);
+      }
       let reminder = "That action is ready. Tap Approve on the Mac to continue.";
       if (turn.consentTier === "tap") {
         const what = reply.replace(/\?.*$/s, "");
