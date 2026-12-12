@@ -2058,26 +2058,7 @@ final class NodeTools {
             guard actions.count == steps.count else {
                 return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
             }
-            if actions.contains(where: { $0.typedWindow }) {
-                func namesWindow(_ fields: [String: JSONValue]) -> Bool {
-                    ["pid", "window_id", "app", "window"].contains { fields[$0] != nil }
-                }
-                var inherited = namesWindow(args)
-                for (step, action) in zip(steps, actions) {
-                    if action.typedWindow {
-                        if let stop = foreignToken(action.args) ?? tokenMismatch(action.args) { return stop }
-                        guard !inherited, !namesWindow(step["wait_for"]?.object ?? [:]),
-                              action.args["app"] == nil, action.args["window"] == nil else {
-                            return .failed("A window target can't inherit another window. Run this step separately.")
-                        }
-                    } else if namesWindow(action.args) { inherited = true }
-                    if Self.checks(step.object ?? [:]).contains(where: namesWindow) { inherited = true }
-                }
-                if !inherited, let observe = args["observe"], observe != .null,
-                   observe["pid"] == nil || observe["window_id"] == nil {
-                    return .failed("Give observe its own pid and window_id. It can't inherit a typed window target.")
-                }
-            }
+            if let stop = typedWindowRefusal(args, steps: steps, actions: actions) { return stop }
             var questions: [NodeResult] = []
             var acted = false
             let lines = (CodeSurfaces.typed, CodeSurfaces.unsure)
@@ -2238,13 +2219,51 @@ final class NodeTools {
         "click", "double_click", "right_click", "set_value", "type_text", "press_key", "hotkey", "scroll", "drag", "move_cursor",
     ]
     private static let stepKeys: Set<String> = ["tool", "args", "wait_for", "expect", "timeout_ms"]
+    private typealias BatchAction = (name: String, args: [String: JSONValue], typedWindow: Bool)
+
+    private func typedWindowRefusal(_ batch: [String: JSONValue], steps: [JSONValue], actions: [BatchAction]) -> NodeResult? {
+        guard actions.contains(where: { $0.typedWindow }) else { return nil }
+        func present(_ field: JSONValue?) -> Bool { field != nil && field != .null }
+        func namesWindow(_ fields: [String: JSONValue]) -> Bool {
+            ["pid", "window_id", "app", "window"].contains { present(fields[$0]) }
+        }
+        let missing = NodeResult.failed("Give the check its own window. It can't inherit a typed window target.")
+        var inherited = namesWindow(batch)
+        var resolved = inherited
+        for (step, action) in zip(steps, actions) {
+            if let wait = step["wait_for"]?.object {
+                guard inherited || namesWindow(wait) else { return missing }
+                inherited = true
+            }
+            if action.typedWindow {
+                if let stop = foreignToken(action.args) ?? tokenMismatch(action.args) { return stop }
+                guard !inherited, !present(action.args["app"]), !present(action.args["window"]) else {
+                    return .failed("A window target can't inherit another window. Run this step separately.")
+                }
+            } else if namesWindow(action.args) { inherited = true }
+            resolved = resolved || inherited
+            let checks = Self.checks(step.object ?? [:])
+            guard resolved || checks.allSatisfy(namesWindow) else { return missing }
+            if checks.contains(where: namesWindow) {
+                resolved = true
+                if action.name.isEmpty { inherited = true }
+            }
+        }
+        if let observe = batch["observe"], observe != .null, observe != .bool(false) {
+            guard observe["pid"] != .null, observe["window_id"] != .null,
+                  resolved || (present(observe["pid"]) && present(observe["window_id"])) else {
+                return .failed("Give observe its own pid and window_id. It can't inherit a typed window target.")
+            }
+        }
+        return nil
+    }
 
     /// One run_steps step as cua-driver 0.38.0 resolves it: {tool, args} or
     /// {<tool>: args}, its aliases ("type", "press", "key"), a key name as
     /// the tool ("return"), and "triple_click". Each step then gets the
     /// checks its direct call would. An empty name is a step that only
     /// waits or checks; nil is a step Remy can't read, which is refused.
-    private static func batchStep(_ step: JSONValue) -> (name: String, args: [String: JSONValue], typedWindow: Bool)? {
+    private static func batchStep(_ step: JSONValue) -> BatchAction? {
         guard let object = step.object else { return nil }
         let actions = object.filter { key, value in
             if stepKeys.contains(key) { return false }

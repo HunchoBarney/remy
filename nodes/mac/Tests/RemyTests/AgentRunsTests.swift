@@ -490,6 +490,63 @@ struct AgentRunsTests {
         }
     }
 
+    @Test func aTypedWindowDoesNotImplicitlyTargetBatchChecks() async throws {
+        let first = NodeTools(run: AgentRun(id: "check-first", label: "First", slot: 0))
+        let second = NodeTools(run: AgentRun(id: "check-second", label: "Second", slot: 1))
+        defer { AppLocks.release("check-first"); AppLocks.release("check-second") }
+        let pid: Int32 = 1_500_000_013
+        let window: [String: JSONValue] = ["pid": .number(Double(pid)), "window_id": .number(456)]
+        let target = JSONValue.object(window.merging(["kind": .string("window")]) { $1 })
+        let point: [String: JSONValue] = ["x": .number(10), "y": .number(20)]
+        let click = JSONValue.object(point.merging(["target": target]) { $1 })
+        let flat = JSONValue.object(["click": .object(point.merging(window) { $1 })])
+        let check: [String: JSONValue] = ["role": .string("button")]
+        let addressed = JSONValue.object(check.merging(window) { $1 })
+        let noWindow = JSONValue.object(["click": .object(point.merging(["window": .null]) { $1 })])
+        for action: [String: JSONValue] in [["tool": .string("click"), "args": click], ["click": click]] {
+            let step = JSONValue.object(action)
+            for request: [String: JSONValue] in [
+                ["steps": .array([.object(action.merging(["wait_for": .object(check)]) { $1 })])],
+                ["steps": .array([.object(action.merging(["expect": .object(check)]) { $1 })])],
+                ["steps": .array([step, .object(["wait_for": .object(check)])])],
+                ["steps": .array([step, .object(["expect": .array([addressed, .object(check)])])])],
+                ["steps": .array([step, noWindow]), "observe": .bool(true)],
+                ["steps": .array([step]), "observe": .object(["pid": .number(Double(pid)), "window_id": .null])],
+            ] {
+                let result = try await first.passthrough("run_steps", request, approval: nil) { _, _ in
+                    Issue.record("Dispatched a batch without an independent check window")
+                    return NodeResult()
+                }
+                #expect(!result.ok)
+                #expect(AppLocks.owner(of: pid) == nil)
+                let next = try await second.passthrough("click", point.merging(window) { $1 }, approval: nil) { _, _ in
+                    NodeResult(text: "Recorded")
+                }
+                #expect(next.text == "Recorded")
+                #expect(AppLocks.owner(of: pid) == "check-second")
+                AppLocks.release("check-first")
+                AppLocks.release("check-second")
+            }
+            for request: [String: JSONValue] in [
+                ["steps": .array([step, .object(["wait_for": addressed])])],
+                ["steps": .array([.object(action.merging(["expect": addressed]) { $1 })])],
+                ["steps": .array([step, .object(["expect": .array([addressed])])])],
+                ["steps": .array([step, flat]), "observe": .bool(true)],
+                ["steps": .array([step]), "observe": .bool(false)],
+                ["steps": .array([flat, .object(["expect": .object(check)])]), "observe": .bool(true)],
+            ] {
+                let result = try await first.passthrough("run_steps", request, approval: nil) { _, args in
+                    #expect(args["steps"] == request["steps"])
+                    #expect(args["observe"] == request["observe"])
+                    return NodeResult(text: "Recorded")
+                }
+                #expect(result.ok && result.text == "Recorded")
+                #expect(AppLocks.owner(of: pid) == "check-first")
+                AppLocks.release("check-first")
+            }
+        }
+    }
+
     @Test func aWindowIdOrPidNoAppCanHaveClaimsNothing() throws {
         #expect(AppLocks.app(ofWindow: -1) == nil)
         #expect(AppLocks.app(ofWindow: 1 << 40) == nil)
