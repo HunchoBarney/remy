@@ -236,9 +236,10 @@ test("a provider redirect is never followed with client credentials or bearer to
 function night(hoursAgo = 5) {
   return { id: "main", cycle_id: 43, user_id: 12, end: new Date(Date.now() - hoursAgo * 3600_000).toISOString(),
     nap: false, score_state: "SCORED", score: { stage_summary: { total_light_sleep_time_milli: 240 * 60_000,
-      total_slow_wave_sleep_time_milli: 65 * 60_000, total_rem_sleep_time_milli: 130 * 60_000 }, respiratory_rate: 17 } };
+      total_slow_wave_sleep_time_milli: 65 * 60_000, total_rem_sleep_time_milli: 130 * 60_000 }, sleep_performance_percentage: 88, respiratory_rate: 17 } };
 }
-const recovery = { sleep_id: "main", cycle_id: 43, user_id: 12, score_state: "SCORED", score: { recovery_score: 82, resting_heart_rate: 47 } };
+const recovery = { sleep_id: "main", cycle_id: 43, user_id: 12, score_state: "SCORED",
+  score: { recovery_score: 82, resting_heart_rate: 47, hrv_rmssd_milli: 64.26, spo2_percentage: 95, skin_temp_celsius: 33 } };
 
 test("latest is an explicit read on the authorizing Mac: one bounded sleep page, matching cycle only, no shared view or stored results", async (t) => {
   const { mac, provider, stored, calls, authorize, device, home } = await fixture(t);
@@ -254,13 +255,15 @@ test("latest is an explicit read on the authorizing Mac: one bounded sleep page,
   provider.reply = async (req) => req.url.includes("/activity/sleep")
     ? Response.json({ records: [{ ...record, nap: true, id: "nap" }, record], next_token: "more" }) : Response.json(recovery);
   const { latest } = await mac.ask("apps.list", "latest");
-  assert.deepEqual(latest, { ended: Date.parse(record.end), sleep: 435, recovery: 82 });
+  assert.deepEqual(latest, { ended: Date.parse(record.end), sleep: 435, light: 240, deep: 65, rem: 130,
+    performance: 88, recovery: 82, hrvMs: 64.3, restingBpm: 47 });
   assert.deepEqual(calls.slice(1).map((r) => new URL(r.url).pathname), ["/developer/v2/activity/sleep", "/developer/v2/cycle/43/recovery"]);
   assert.equal(new URL(calls[1].url).searchParams.get("limit"), "5");
   assert.ok(new URL(calls[1].url).searchParams.get("start"));
   assert.ok(calls.slice(1).every((r) => r.method === "GET" && r.headers.get("authorization") === "Bearer fixture-bearer"));
-  assert.doesNotMatch(JSON.stringify([...stored, ...other.sent]), /"recovery"|respiratory_rate|resting_heart_rate|435,/);
-  assert.doesNotMatch(JSON.stringify(mac.sent), /respiratory_rate|resting_heart_rate|fixture-bearer|fixture-renewal/);
+  assert.doesNotMatch(JSON.stringify([...stored, ...other.sent]), /"recovery"|respiratory_rate|resting_heart_rate|435,|"hrvMs"|"restingBpm"|"performance"|"light"|"deep"|"rem"/);
+  assert.doesNotMatch(JSON.stringify(mac.sent), /respiratory_rate|resting_heart_rate|hrv_rmssd_milli|spo2_percentage|skin_temp|fixture-bearer|fixture-renewal/);
+  assert.equal(mac.sent.filter((frame) => frame.latest && typeof frame.latest === "object").length, 1);
 });
 
 test("screen sharing, retired installs and failed final admission cannot expose a WHOOP result", async (t) => {
@@ -282,7 +285,7 @@ test("screen sharing, retired installs and failed final admission cannot expose 
   };
   assert.equal((await mac.ask("apps.list", "latest")).latest, "unavailable");
   assert.equal(calls.length, 3);
-  assert.doesNotMatch(JSON.stringify(mac.sent), /"sleep":435|"recovery":82/);
+  assert.doesNotMatch(JSON.stringify(mac.sent), /"sleep":435|"recovery":82|"hrvMs"|"restingBpm"|"performance"|"light"|"deep"|"rem"/);
 });
 
 test("missing, unscored, mismatched, invalid, and pending measurements do not turn into old or zero scores", async (t) => {
@@ -300,12 +303,65 @@ test("missing, unscored, mismatched, invalid, and pending measurements do not tu
   assert.equal((await read([sleep], null)).recovery, "missing");
   assert.equal((await read([{ ...sleep, score: {} }])).sleep, "missing");
   for (const mismatch of [{ user_id: 987 }, { cycle_id: 99 }, { sleep_id: "previous" }, { score: { recovery_score: 123 } }]) {
-    assert.equal((await read([sleep], { ...recovery, ...mismatch })).recovery, "missing");
+    const result = await read([sleep], { ...recovery, ...mismatch });
+    assert.equal(result.recovery, "missing");
+    assert.equal(result.restingBpm, undefined);
+    assert.equal(result.hrvMs, undefined);
   }
   const pending = await read([{ ...sleep, score_state: "PENDING_SCORE" }, night(25)], { ...recovery, score_state: "UNSCORABLE" });
   assert.equal(pending.sleep, "pending");
   assert.equal(pending.recovery, "unscorable");
+  assert.deepEqual(pending, { ended: Date.parse(sleep.end), sleep: "pending", recovery: "unscorable" });
   assert.equal((await read([sleep], { ...recovery, score: { recovery_score: 0 } })).recovery, 0);
+});
+
+test("sleep stage minutes add up; incomplete or invalid fields never manufacture a total, a score or a heart measurement", async (t) => {
+  const { mac, provider, authorize } = await fixture(t);
+  await authorize();
+  const sleep = night();
+  const stage = sleep.score.stage_summary;
+  const read = async (record: object, answer: Response) => {
+    provider.reply = async (req) => req.url.includes("/activity/sleep") ? Response.json({ records: [record] }) : answer;
+    return (await mac.ask("apps.list", "latest")).latest;
+  };
+  const record = { ...sleep, score: { ...sleep.score, stage_summary: {
+    total_light_sleep_time_milli: 240 * 60_000, total_slow_wave_sleep_time_milli: 84 * 60_000, total_rem_sleep_time_milli: 120 * 60_000,
+  } } };
+  const complete = await read(record, Response.json({ ...recovery, score: { recovery_score: 72, resting_heart_rate: 52, hrv_rmssd_milli: 64 } }));
+  assert.deepEqual(complete, { ended: Date.parse(sleep.end), sleep: 444, light: 240, deep: 84, rem: 120,
+    performance: 88, recovery: 72, restingBpm: 52, hrvMs: 64 });
+  const rounded = await read({ ...sleep, score: { stage_summary: Object.fromEntries(Object.entries(stage).map(([k, v]) => [k, v + 31_000])) } }, Response.json(recovery));
+  assert.equal(rounded.sleep, 437);
+  assert.equal(rounded.light + rounded.deep + rounded.rem, rounded.sleep);
+  const partial = await read({ ...sleep, score: { stage_summary: { ...stage, total_slow_wave_sleep_time_milli: -1 }, sleep_performance_percentage: 101 } },
+    Response.json({ ...recovery, score: { recovery_score: 74, hrv_rmssd_milli: -2, resting_heart_rate: "51" } }));
+  assert.deepEqual(partial, { ended: Date.parse(sleep.end), sleep: "missing", light: 240, rem: 130, recovery: 74 });
+  const absent = await read(sleep, new Response(null, { status: 503 }));
+  assert.equal(absent.recovery, "unavailable");
+  assert.equal(absent.sleep, 435);
+  assert.equal(absent.hrvMs, undefined);
+  const malformed = await read(sleep, Response.json(null));
+  assert.equal(malformed.sleep, 435);
+  assert.equal(malformed.recovery, "unavailable");
+  const pending = await read({ ...sleep, score_state: "UNSCORABLE" }, Response.json({ ...recovery, score_state: "PENDING_SCORE" }));
+  assert.deepEqual(pending, { ended: Date.parse(sleep.end), sleep: "unscorable", recovery: "pending" });
+});
+
+test("rejected Recovery access withholds even the scored sleep and revokes the renewed grant", async (t) => {
+  const { mac, provider, calls, authorize } = await fixture(t);
+  await authorize();
+  provider.reply = async (req) => {
+    if (req.method === "POST") return Response.json({ ...tokens, access_token: "new-access", refresh_token: "new-renewal" });
+    if (req.method === "DELETE") return new Response(null, { status: 204 });
+    if (req.url.includes("/activity/sleep")) return Response.json({ records: [night()] });
+    return new Response(null, { status: 403 });
+  };
+  const result = await mac.ask("apps.list", "latest");
+  assert.equal(result.status, "reconnect");
+  assert.equal(result.latest, undefined);
+  assert.equal(calls.at(-1)?.method, "DELETE");
+  assert.equal(calls.at(-1)?.headers.get("authorization"), "Bearer new-access");
+  assert.doesNotMatch(JSON.stringify(mac.sent), /"sleep":435|"recovery"|"hrvMs"|"restingBpm"|"performance"|"light"|"deep"|"rem"/);
 });
 
 test("renewal is serialized, rotates both tokens, and a lost grant needs reconnect", async (t) => {

@@ -14,7 +14,10 @@ export type ConnectError = "no_managed_auth" | "no_auth" | "unknown" | "ambiguou
 export type AppStatus = "connected" | "needs_auth" | "error"
 export type WhoopStatus = "setup" | "verify" | "ready" | "pending" | "connected" | "reconnect" | "other_mac" | "revoking" | "denied" | "failed" | "expired"
 type WhoopScore = number | "pending" | "missing" | "unscorable"
-export type WhoopLatest = { ended: number; sleep: WhoopScore; recovery: WhoopScore } | "missing" | "unavailable" | "private"
+export type WhoopLatest = {
+  ended: number; sleep: WhoopScore; light?: number; deep?: number; rem?: number; performance?: number
+  recovery: WhoopScore | "unavailable"; hrvMs?: number; restingBpm?: number
+} | "missing" | "unavailable" | "private"
 export interface ConnectedApp { slug: string; name: string; logo?: string; account?: string; status: AppStatus; error?: string; /** When the provider ended a connection that stopped, in ms. */ stopped_at?: number; /** Accounts of this app that stopped, labelled, even while another still works. */ lost?: { account?: string; stopped_at?: number }[] }
 /** Someone a detail shows: their name, and a photo when the app gives one. */
 export type DeviceKind = "mac" | "windows" | "ios" | "tv"

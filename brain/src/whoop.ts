@@ -27,7 +27,11 @@ type Tokens = { access: string; refresh: string; until: number };
 type Sealed = { node: string; iv: Uint8Array; data: ArrayBuffer; revoking?: boolean };
 type Status = "setup" | "ready" | "pending" | "connected" | "reconnect" | "other_mac" | "revoking" | "denied" | "failed" | "expired";
 type Metric = number | "missing" | "pending" | "unscorable";
-type Latest = { ended: number; sleep: Metric; recovery: Metric } | "missing" | "unavailable";
+type Reading = {
+  ended: number; sleep: Metric; light?: number; deep?: number; rem?: number; performance?: number;
+  recovery: Metric | "unavailable"; hrvMs?: number; restingBpm?: number;
+};
+type Latest = Reading | "missing" | "unavailable";
 export type WhoopRequest = { ticket: string } | { nonce: string; state: string; code?: string; error?: string };
 type BrowserReply = { location: string; nonce: string } | { status: Status } | null;
 
@@ -82,12 +86,34 @@ class InvalidGrant extends Error {}
 class Unauthorized extends Error {}
 
 type RecordData = { id?: string; user_id?: number; cycle_id?: number; sleep_id?: string; nap?: boolean; end?: string; score_state?: string;
-  score?: { stage_summary?: Record<string, unknown>; recovery_score?: number } };
+  score?: { stage_summary?: Record<string, unknown>; sleep_performance_percentage?: number; recovery_score?: number;
+    hrv_rmssd_milli?: number; resting_heart_rate?: number } };
+
+function percent(value?: number) {
+  return typeof value === "number" && value >= 0 && value <= 100 ? value : undefined;
+}
 
 function metric(record: RecordData, value?: number): Metric {
   if (record.score_state === "PENDING_SCORE") return "pending";
   if (record.score_state === "UNSCORABLE") return "unscorable";
   return record.score_state === "SCORED" && value !== undefined ? value : "missing";
+}
+
+function sleepReading(sleep: RecordData, ended: number): Reading {
+  const result: Reading = { ended, sleep: metric(sleep), recovery: "missing" };
+  if (sleep.score_state !== "SCORED") return result;
+  result.performance = percent(sleep.score?.sleep_performance_percentage);
+  const stages = sleep.score?.stage_summary;
+  let total = 0;
+  for (const [stage, key] of [["light", "light"], ["deep", "slow_wave"], ["rem", "rem"]] as const) {
+    const ms = stages?.[`total_${key}_sleep_time_milli`];
+    if (typeof ms !== "number" || !Number.isSafeInteger(ms) || ms < 0 || ms > 86_400_000) continue;
+    const previous = Math.round(total / 60_000);
+    total += ms;
+    result[stage] = Math.round(total / 60_000) - previous;
+  }
+  if (result.light !== undefined && result.deep !== undefined && result.rem !== undefined) result.sleep = Math.round(total / 60_000);
+  return result;
 }
 
 async function latest(access: string, live: () => boolean): Promise<Latest> {
@@ -107,17 +133,25 @@ async function latest(access: string, live: () => boolean): Promise<Latest> {
   const ended = Date.parse(sleep.end ?? "");
   if (!sleep.id || !Number.isSafeInteger(sleep.cycle_id) || !Number.isSafeInteger(sleep.user_id)
       || !Number.isFinite(ended) || ended < since || ended > Date.now()) return "unavailable";
-  const stages = ["light", "slow_wave", "rem"].map((key) => sleep.score?.stage_summary?.[`total_${key}_sleep_time_milli`]);
-  const minutes = stages.every((ms): ms is number => typeof ms === "number" && Number.isSafeInteger(ms) && ms >= 0 && ms <= 86_400_000)
-    ? Math.round(stages.reduce((sum, ms) => sum + ms, 0) / 60_000) : undefined;
-  const result: Latest = { ended, sleep: metric(sleep, minutes), recovery: "missing" };
-  const response = await read(`cycle/${sleep.cycle_id}/recovery`);
-  if (response.status === 404) return result;
-  if (!response.ok) return "unavailable";
-  const recovery = await response.json<RecordData>();
+  const result = sleepReading(sleep, ended);
+  let recovery: RecordData | null;
+  try {
+    const response = await read(`cycle/${sleep.cycle_id}/recovery`);
+    if (response.status === 404) return result;
+    if (!response.ok) return { ...result, recovery: "unavailable" };
+    recovery = await response.json<RecordData | null>();
+  } catch (error) {
+    if (error instanceof Unauthorized || !live()) throw error;
+    return { ...result, recovery: "unavailable" };
+  }
+  if (!recovery || typeof recovery !== "object" || Array.isArray(recovery)) return { ...result, recovery: "unavailable" };
   if (recovery.sleep_id !== sleep.id || recovery.user_id !== sleep.user_id || recovery.cycle_id !== sleep.cycle_id) return result;
-  const score = recovery.score?.recovery_score;
-  result.recovery = metric(recovery, typeof score === "number" && score >= 0 && score <= 100 ? score : undefined);
+  result.recovery = metric(recovery, percent(recovery.score?.recovery_score));
+  if (recovery.score_state === "SCORED") {
+    const { hrv_rmssd_milli: hrv, resting_heart_rate: resting } = recovery.score ?? {};
+    if (typeof hrv === "number" && Number.isFinite(hrv) && hrv >= 0) result.hrvMs = Number(hrv.toFixed(1));
+    if (typeof resting === "number" && Number.isFinite(resting) && resting > 0) result.restingBpm = resting;
+  }
   return result;
 }
 

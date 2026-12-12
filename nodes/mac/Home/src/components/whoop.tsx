@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { Check } from "lucide-react"
 import type { WhoopLatest, WhoopStatus } from "@/bridge/types"
 import { useClient, useRemyState } from "@/state"
@@ -10,7 +10,7 @@ const labels: Record<WhoopStatus, string> = {
   verify: "This Mac needs verification",
   ready: "Sleep and Recovery · Read only",
   pending: "Waiting for WHOOP",
-  connected: "Connected · Read only",
+  connected: "Connected",
   other_mac: "Connected on another Mac",
   reconnect: "Access expired",
   denied: "Permission declined",
@@ -19,18 +19,80 @@ const labels: Record<WhoopStatus, string> = {
   revoking: "Access stopped · Revocation unconfirmed",
 }
 
+const score = { missing: "Not available", unscorable: "Not scored", pending: "Pending", unavailable: "Couldn’t load" }
+
+function duration(minutes: number) {
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  return hours && rest ? `${hours}h ${rest}m` : hours ? `${hours}h` : `${rest}m`
+}
+
 function reading(value: WhoopLatest) {
   if (value === "missing") return <p>No main sleep in the last 3 days</p>
   if (value === "unavailable") return <p>Couldn’t load WHOOP</p>
   if (value === "private") return <p>Unavailable while screen sharing is enabled</p>
-  const score = { missing: "Not available", unscorable: "Not scored", pending: "Pending" }
   const date = new Date(value.ended)
+  const stages = [
+    { label: "Light", minutes: value.light, color: "bg-blue/50 dark:bg-blue-300" },
+    { label: "Deep", minutes: value.deep, color: "bg-blue" },
+    { label: "REM", minutes: value.rem, color: "bg-pink" },
+  ]
+  const total = typeof value.sleep === "number" ? value.sleep : 0
+  const breakdown = total > 0 && value.light !== undefined && value.deep !== undefined && value.rem !== undefined
+    && value.light + value.deep + value.rem === total
+  const heart = typeof value.recovery === "number" || value.hrvMs !== undefined || value.restingBpm !== undefined
+  const columns = "grid grid-cols-[1fr_1fr_1.3fr] gap-2 @min-[360px]:grid-cols-3"
   return (
     <>
-      <time className="text-[12px] text-muted-foreground" dateTime={date.toISOString()}>Sleep ended {date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
-      <dl className="mt-2 flex flex-wrap gap-x-10 gap-y-2 tabular-nums">
-        <div><dt className="text-[12px] text-muted-foreground">Time asleep</dt><dd className="text-[18px] font-medium">{typeof value.sleep === "number" ? `${Math.floor(value.sleep / 60)}h ${value.sleep % 60}m` : score[value.sleep]}</dd></div>
-        <div><dt className="text-[12px] text-muted-foreground">Recovery</dt><dd className="text-[18px] font-medium">{typeof value.recovery === "number" ? `${value.recovery}%` : score[value.recovery]}</dd></div>
+      <time className="text-small text-muted-foreground" dateTime={date.toISOString()}>
+        {date.toLocaleDateString(undefined, { dateStyle: "medium" })} · Sleep ended {date.toLocaleTimeString(undefined, { timeStyle: "short" })}
+      </time>
+      <dl className="mt-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-2">
+        <div>
+          <dt>Time asleep</dt>
+          <dd className={typeof value.sleep === "number" ? "text-display" : "text-lead"}>
+            {typeof value.sleep === "number" ? duration(value.sleep) : score[value.sleep]}
+          </dd>
+        </div>
+        {(typeof value.sleep === "number" || value.performance !== undefined) && (
+          <div className="text-right">
+            <dt>Sleep performance</dt>
+            <dd className={value.performance === undefined ? "text-lead" : "text-[18px] leading-[28px]"}>{value.performance === undefined ? score.missing : `${value.performance}%`}</dd>
+          </div>
+        )}
+      </dl>
+      {breakdown && (
+        <div data-slot="sleep-stages" aria-hidden className="mt-3 flex h-2.5 gap-0.5 overflow-hidden rounded-full">
+          {stages.map(({ label, minutes, color }) => minutes ? (
+            <div key={label} className={color} style={{ width: `${minutes / total * 100}%` }} />
+          ) : null)}
+        </div>
+      )}
+      {stages.some(({ minutes }) => minutes !== undefined) && (
+        <dl className={`mt-2.5 ${columns}`}>
+          {stages.map(({ label, minutes, color }) => (
+            <div key={label}>
+              <dt className="flex items-center gap-1.5">{breakdown && <span aria-hidden className={`size-2 rounded-full ${color}`} />}{label}</dt>
+              <dd className={minutes === undefined ? "text-small" : "text-lead"}>{minutes === undefined ? score.missing : duration(minutes)}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      <dl className={`mt-4 border-t pt-3 text-lead ${columns}`}>
+        <div className={heart ? "" : "col-span-3"}>
+          <dt>Recovery</dt>
+          <dd>{typeof value.recovery === "number" ? `${value.recovery}%` : score[value.recovery]}</dd>
+        </div>
+        {heart && <>
+          <div>
+            <dt>HRV<span className="sr-only"> (heart rate variability)</span></dt>
+            <dd>{value.hrvMs === undefined ? score.missing : `${value.hrvMs} ms`}</dd>
+          </div>
+          <div>
+            <dt>Resting heart rate</dt>
+            <dd>{value.restingBpm === undefined ? score.missing : `${value.restingBpm} bpm`}</dd>
+          </div>
+        </>}
       </dl>
     </>
   )
@@ -38,6 +100,7 @@ function reading(value: WhoopLatest) {
 
 export function Whoop({ catalog = false }: { catalog?: boolean }) {
   const client = useClient()
+  const details = useId()
   const { whoop, writing, errors } = useRemyState()
   const [latest, setLatest] = useState<WhoopLatest>()
   const generation = useRef(0)
@@ -65,15 +128,16 @@ export function Whoop({ catalog = false }: { catalog?: boolean }) {
     <div className={catalog ? "rounded-xl border bg-card p-3" : "px-3.5 py-2.5"}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <AppLogo name="WHOOP" className={catalog ? "size-8 rounded-lg" : "size-6"} />
-        <div className="min-w-28 flex-1">
+        <div className="@container min-w-28 flex-1">
           <p className="text-[13px] font-medium">WHOOP</p>
           <p className="mt-0.5 text-[11.5px] leading-4 text-muted-foreground" role="status">
             {connected && <Check aria-hidden className="mr-1 inline size-3.5 text-lime-600 dark:text-lime-400" />}
             {labels[whoop]}
+            {connected && <><span className="@max-[136px]:hidden"> · </span><span className="@max-[136px]:block">Read only</span></>}
           </p>
         </div>
         {connected && !catalog && (
-          <Button size="xs" variant="outline" className="min-w-[70px] rounded-full px-2.5 pointer-coarse:min-h-[44px]" disabled={writing.whoop || writing["whoop-latest"]} aria-expanded={!!latest} onClick={show}>
+          <Button size="xs" variant="outline" className="min-w-[84px] rounded-full px-2.5 pointer-coarse:min-h-[44px]" disabled={writing.whoop || writing["whoop-latest"]} aria-expanded={!!latest} aria-controls={latest ? details : undefined} onClick={show}>
             {latest ? "Hide" : "View latest"}
           </Button>
         )}
@@ -88,7 +152,11 @@ export function Whoop({ catalog = false }: { catalog?: boolean }) {
       {(writing.whoop || connected && writing["whoop-latest"]) && <p className="mt-2 text-[12px] text-muted-foreground" role="status">Checking WHOOP…</p>}
       {connected && errors["whoop-latest"] && <p className="mt-2 text-[12px] text-destructive" role="alert">Couldn’t load WHOOP</p>}
       {errors.whoop && <p className="mt-2 text-[12px] text-destructive" role="alert">{errors.whoop}</p>}
-      {!catalog && connected && latest && <div className="mt-3 border-t pt-3 pb-1 text-[13px]" role="status">{reading(latest)}</div>}
+      {!catalog && connected && latest && (
+        <section id={details} aria-label="Latest WHOOP readings" className="@container mt-3 border-t pt-3 pb-1.5 text-body tabular-nums [&_dd]:mt-0.5 [&_dd]:font-medium [&_dt]:text-small [&_dt]:text-muted-foreground">
+          {reading(latest)}
+        </section>
+      )}
     </div>
   )
 }
