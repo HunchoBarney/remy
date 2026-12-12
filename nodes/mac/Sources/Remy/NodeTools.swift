@@ -2065,6 +2065,7 @@ final class NodeTools {
                 var inherited = namesWindow(args)
                 for (step, action) in zip(steps, actions) {
                     if action.typedWindow {
+                        if let stop = foreignToken(action.args) ?? tokenMismatch(action.args) { return stop }
                         guard !inherited, !namesWindow(step["wait_for"]?.object ?? [:]),
                               action.args["app"] == nil, action.args["window"] == nil else {
                             return .failed("A window target can't inherit another window. Run this step separately.")

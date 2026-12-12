@@ -428,7 +428,8 @@ struct AgentRunsTests {
 
     @Test func aTypedWindowCannotMixIdentitiesOrBorrowAnotherAppsToken() async throws {
         let tools = NodeTools(run: AgentRun(id: "window-mismatch", label: "Desk", slot: 0))
-        defer { AppLocks.release("window-mismatch") }
+        let peer = NodeTools(run: AgentRun(id: "window-peer", label: "Table", slot: 1))
+        defer { AppLocks.release("window-mismatch"); AppLocks.release("window-peer") }
         let target: JSONValue = .object(["kind": .string("window"), "pid": .number(1_500_000_002), "window_id": .number(23)])
         tools.remember(.object(["snapshot_id": .string("other")]), pid: 1_500_000_003, window: 24)
         for args: [String: JSONValue] in [
@@ -446,6 +447,9 @@ struct AgentRunsTests {
                     return NodeResult()
                 }
                 #expect(!result.ok)
+                #expect(throws: Never.self) { try peer.claim(1_500_000_002) }
+                AppLocks.release("window-peer")
+                AppLocks.release("window-mismatch")
             }
         }
     }
