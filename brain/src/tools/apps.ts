@@ -116,6 +116,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
     } as any,
     strict: false,
     execute: async (args: any) => {
+      const finished = args.action === "run" || args.action === "bulk" ? turn.onTool?.(String(args.tool ?? ""), false) : undefined;
       try {
         return await act(args);
       } catch (error) {
@@ -123,6 +124,8 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
         const logged = error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error";
         console.error(JSON.stringify({ event: "apps_failed", action: args.action, tool: args.tool, error: logged }));
         return `Failed: ${untrusted("Composio", error instanceof Error ? error.message : String(error))}`;
+      } finally {
+        if (!turn.consentAction && !turn.uncertain) finished?.();
       }
     },
   });
@@ -190,7 +193,6 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
           }
         }
         const read = appRead(action.tool, action.arguments);
-        if (!read) turn.onTool?.(action.tool, false);
         const app = await apps.appOf(action.tool);
         if (!app) return "Run takes a tool name from find.";
         if ((mail && action.tool === "GOOGLECALENDAR_CREATE_EVENT") || asksFirst(action.tool, action.arguments)) {
@@ -276,7 +278,6 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
     const tool = String(args.tool ?? "");
     const shared = stripReserved((args.arguments ?? {}) as Record<string, unknown>, "connector");
     const read = appRead(tool, shared);
-    if (!read) turn.onTool?.(tool, false);
     const app = await apps.appOf(tool);
     if (!app) return "Bulk takes a tool name from find.";
     if (tooLarge([shared, ...(Array.isArray(args.groups) ? args.groups.map((group: any) => group?.arguments) : [])])) return "That change has more in it than I can read out to him, so it can't run. Split it into smaller changes.";

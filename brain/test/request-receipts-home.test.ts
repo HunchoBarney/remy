@@ -1081,6 +1081,65 @@ for (const kind of ["spreadsheet", "reminder", "text"]) test(`a full-slot refusa
   }
 });
 
+for (const [tool, args] of [
+  ["messages_send", { action: "send", chat: "Bea", text: "I’ll arrive at eight" }],
+  ["mail_send", { action: "send", draft_id: 1 }],
+  ["mail_draft", { action: "draft", to: "Bea", body: "I’ll arrive at eight", send: false }],
+  ["mail_reply", { action: "reply", id: 1, body: "I’ll arrive at eight", send: true }],
+] as const) for (const phase of ["live", "failed", "replaced"]) {
+  test(`a full-slot refusal after editing a ${phase} ${tool} call uses the role before cancellation`, async (t) => {
+    const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
+    const original = Promise.withResolvers<string>(), supporting = Promise.withResolvers<string>();
+    const send = ws.send.bind(ws), model = hooks.model;
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      if (call.tool === tool && phase === "failed") {
+        queueMicrotask(() => void frame(ws, "result", { id: call.id, ok: false, error: "That item is no longer available." }));
+      } else if (call.run === "old") original.resolve(call.id);
+      else if (call.run === "edit") supporting.resolve(call.id);
+    });
+    hooks.model = async (request) => {
+      const n = models();
+      const step = (name: string, input: object) => modelReply([{ type: "function_call", id: `tool-${n}`, call_id: `call-${n}`,
+        name, status: "completed", arguments: JSON.stringify(input) }], n);
+      if (n === 1) return step(tool.split("_")[0], args);
+      if (phase === "failed" && n === 2) return step("calendar", { action: "events" });
+      if (n === (phase === "failed" ? 3 : 2)) return step("open", { app: phase === "replaced" ? "Calendar" : "Messages", background: true });
+      return model(request);
+    };
+    try {
+      const request = tool === "messages_send" ? "Text Bea saying I’ll arrive at eight" : "Email Bea saying I’ll arrive at eight";
+      await frame(ws, "request", spokenAnswer("old", undefined, request));
+      const prior = await original.promise;
+      assert.equal(ws.last("call")!.tool, phase === "failed" ? "calendar_events" : tool);
+      t.mock.timers.tick(6000);
+      await frame(ws, "request", spokenAnswer("edit", undefined, phase === "replaced" ? "No, read my calendar instead" : "No, make it 9 instead"));
+      const open = await supporting.promise;
+      assert.equal(ws.last("call")!.tool, "open_app");
+      assert.deepEqual(ws.sent.filter((event) => event.type === "ended").map((event) => event.id), ["old"]);
+      await say("ask", "Email Ada");
+      const card = ws.last("confirm")!.id;
+      fill();
+      await say("decline", "Cancel the message", card);
+      assert.equal(access().pendingConfirm?.id, phase === "live" ? card : undefined);
+      assert.equal(jobs.get("edit").turn.abort.signal.aborted, false);
+      assert.deepEqual(ws.sent.filter((event) => event.type === "cancel").map((event) => event.id), [prior]);
+      assert.deepEqual(sent, []);
+      jobs.delete("job-7");
+      await say("late", "Yes", card);
+      await frame(ws, "result", { id: open, ok: true, text: "Ready." });
+      await drain();
+      assert.deepEqual(sent, phase === "live" ? ["Ada@example.test"] : []);
+    } finally {
+      clear();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
 for (const [action, send] of [
   ["draft"], ["draft", false], ["reply", false], ["gmail"], ["draft", true], ["reply", true],
 ] as const) for (const subject of ["send", "message"]) {
@@ -1448,6 +1507,68 @@ for (const stop of ["by ID", "by voice", "still live"]) test(`a full-slot refusa
     await drain();
   }
 });
+
+for (const phase of ["missing tool", "empty batch", "failed lookup", "address search"]) {
+  for (const refusal of ["Cancel the message", "Cancel the send", undefined]) {
+    test(`${phase} before a read keeps only live send work: ${refusal ?? "no card"}`, async (t) => {
+      const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
+      const supporting = phase === "address search";
+      const reading = Promise.withResolvers<string>(), send = ws.send.bind(ws);
+      t.mock.method(ws, "send", (raw: string) => {
+        send(raw);
+        const call = JSON.parse(raw);
+        if (call.type !== "call") return;
+        if (call.tool === "mail_draft") {
+          queueMicrotask(() => void frame(ws, "result", { id: call.id, ok: false, error: "I can't find an email address for Priya in Contacts. What's their address?" }));
+        } else reading.resolve(call.id);
+      });
+      const fetch = globalThis.fetch, model = hooks.model;
+      t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+        if (input.endsWith("/tools/GMAIL_SEND_DRAFT")) return Response.json({}, { status: phase === "missing tool" ? 404 : 500 });
+        return fetch(input, init);
+      });
+      hooks.model = async (request) => {
+        const n = models();
+        if (n > 2) return model(request);
+        if (n === 1 && !supporting) return phase === "empty batch"
+          ? appsCall({ action: "bulk", tool: "GMAIL_SEND_EMAIL", id_arg: "recipient_email", ids: [], arguments: { body: "Hi" } })
+          : appsCall({ action: "run", tool: "GMAIL_SEND_DRAFT", arguments: { draft_id: "d1" } });
+        const args = n === 1 ? { action: "draft", to: "Priya", subject: "Meeting", body: "Running late", send: true }
+          : supporting ? { action: "search", query: "Priya" } : { action: "events" };
+        return modelReply([{ type: "function_call", id: `step-${n}`, call_id: `step-${n}`, name: supporting ? "mail" : "calendar",
+          status: "completed", arguments: JSON.stringify(args) }], n);
+      };
+      try {
+        await frame(ws, "request", spokenAnswer("work", undefined, supporting ? "Let Priya know I'm running late by email" : "Send the draft to Ada and then read my calendar"));
+        const read = await reading.promise;
+        assert.deepEqual(ws.sent.filter((event) => event.type === "call").map((event) => event.tool),
+          supporting ? ["mail_draft", "mail_search"] : ["calendar_events"]);
+        assert.equal(access().pendingConfirm, undefined);
+        const work = jobs.get("work");
+        if (refusal) await say("next", "Email Bea");
+        const card = access().pendingConfirm?.id;
+        assert.equal(!!card, !!refusal);
+        fill();
+        await say("stop", refusal ?? "Cancel the message", card);
+        const stopped = supporting && !refusal;
+        assert.equal(work.turn.abort.signal.aborted, stopped);
+        assert.deepEqual(ws.sent.filter((event) => event.type === "cancel").map((event) => event.id), stopped ? [read] : []);
+        assert.deepEqual(ws.sent.filter((event) => event.type === "run.stopped").map((event) => event.id), stopped ? ["work"] : []);
+        assert.equal(access().pendingConfirm?.id, supporting ? card : undefined);
+        assert.deepEqual(sent, []);
+        if (refusal) {
+          jobs.delete("job-7");
+          await say("late", "Yes", card);
+          assert.deepEqual(sent, supporting ? ["Bea@example.test"] : []);
+        }
+      } finally {
+        clear();
+        await frame(ws, "stop");
+        await drain();
+      }
+    });
+  }
+}
 
 for (const [tool, args, error] of [
   ["mail_send", { action: "send", draft_id: 1 }, "There's no open draft 1 in Mail any more."],

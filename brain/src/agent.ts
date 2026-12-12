@@ -192,7 +192,7 @@ export class Turn {
   asksForget?: ForgetTarget;
   /** A direct tool's report that answers the whole request; the run ends on it without another model call. */
   finalText?: string;
-  onTool?: (name: string, final: boolean, draftForSend?: boolean) => void;
+  onTool?: (name: string, final: boolean, draftForSend?: boolean) => (() => void) | undefined;
   /** The app whose sign-in this turn opened so it could finish the request: the request runs again once that sign-in lands. */
   resume?: string;
   /** False when the request means something only with a note this turn carries (a task's buttons), so it's never kept to run again on its own. */
