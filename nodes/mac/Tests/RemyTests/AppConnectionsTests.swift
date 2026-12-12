@@ -199,6 +199,18 @@ struct AppConnectionsTests {
         #expect(apps.state("notion") == .connected)
     }
 
+    @Test func comingBackBeforeTheSignInOpensFailsNothing() async throws {
+        let (apps, brain) = make(grace: .milliseconds(20))
+        apps.connect("gmail")
+        apps.cameBack()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(apps.state("gmail") == .opening)
+        #expect(apps.note == nil)
+        apps.fromBrain(["type": "apps.connect", "id": brain.id("apps.connect", slug: "gmail"), "url": "https://connect.composio.dev/g"])
+        #expect(apps.state("gmail") == .signingIn)
+        #expect(apps.note == nil)
+    }
+
     @Test func otherRepliesAreLeftForHome() {
         let (apps, _) = make()
         #expect(!apps.fromBrain(["type": "apps.connect", "id": "connect-gmail", "url": "https://x"]))
@@ -206,17 +218,17 @@ struct AppConnectionsTests {
     }
 
     @Test func theAppsStepSitsBetweenPermissionsAndHello() {
-        #expect(Onboarding.plan(account: .signedOut, missing: [.microphone], resuming: false) == [.signIn, .permission(.microphone), .apps, .devices, .hello])
-        #expect(Onboarding.plan(account: .signedIn, missing: [], resuming: true) == [.apps, .devices, .hello])
+        #expect(Onboarding.plan(account: .signedOut, missing: [.microphone], resuming: false) == [.signIn, .permission(.microphone), .email, .watch, .apps, .devices, .hello])
+        #expect(Onboarding.plan(account: .signedIn, missing: [], resuming: true) == [.email, .watch, .apps, .devices, .hello])
         #expect(Onboarding.plan(account: .signedIn, missing: [], resuming: false).isEmpty)
     }
 
     @Test func aRelaunchedFirstRunComesBackToItsStep() async {
         #expect(Onboarding.plan(account: .signedIn, missing: [], resuming: true, at: .devices) == [.devices, .hello])
         #expect(Onboarding.plan(account: .signedIn, missing: [.automation], resuming: true, at: .hello) == [.permission(.automation), .hello])
-        #expect(Onboarding.plan(account: .signedIn, missing: [.automation], resuming: true, at: .permission(.screenRecording)) == [.permission(.automation), .apps, .devices, .hello])
+        #expect(Onboarding.plan(account: .signedIn, missing: [.automation], resuming: true, at: .permission(.screenRecording)) == [.permission(.automation), .email, .watch, .apps, .devices, .hello])
         #expect(Onboarding.plan(account: .signedIn, missing: [.location], resuming: false).isEmpty, "Location alone never opens first run")
-        #expect(Onboarding.plan(account: .signedIn, missing: [.microphone, .location], resuming: false) == [.permission(.microphone), .permission(.location), .apps, .devices, .hello])
+        #expect(Onboarding.plan(account: .signedIn, missing: [.microphone, .location], resuming: false) == [.permission(.microphone), .permission(.location), .email, .watch, .apps, .devices, .hello])
         let all: [Onboarding.Step] = [.signIn, .apps, .devices, .hello] + Permission.allCases.map(Onboarding.Step.permission)
         #expect(all.map { Onboarding.Step(key: $0.key) } == all)
         let defaults = UserDefaults(suiteName: "remy.onboarding.resume.\(UUID().uuidString)")!

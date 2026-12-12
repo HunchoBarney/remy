@@ -243,7 +243,7 @@ type Inbound =
   | { type: "catchup.get"; id: string; suggestion: string }
   | { type: "task.errand"; id: string; task: WindowTask }
   | { type: "task.help"; id: string; task: WindowTask; step?: boolean }
-  | { type: "suggestions.settings"; id: string; on?: boolean; brief_at?: string; kinds?: Record<string, boolean>; unmute?: string | string[] }
+  | { type: "suggestions.settings"; id: string; on?: boolean; brief_at?: string; kinds?: Record<string, boolean>; unmute?: string | string[]; mute?: string | string[] }
   | { type: "devices.link"; id: string; pc_sign_in?: boolean }
   | { type: "devices.list"; id: string }
   | { type: "device.remove"; id: string; device: string }

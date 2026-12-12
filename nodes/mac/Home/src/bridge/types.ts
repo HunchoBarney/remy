@@ -105,7 +105,7 @@ export type SettingKey = "login" | "crash_reports" | "floating" | "menu_events" 
 export interface OfferAlertSettings { notify: boolean; speak: boolean; quiet_nights: boolean; permission: "on" | "off" | "ask"; focus_readable: boolean }
 /** login is "approval" while macOS still waits for the person's OK in Login Items, and "unavailable" when this copy can't be added. */
 /** The epoch names the Home this Mac is signed in to now; a card write carries the one its yes was given in. */
-export interface Settings { epoch?: string; hotkey: string; apps: AppPermission[]; wake?: { on: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean; alerts?: OfferAlertSettings }
+export interface Settings { epoch?: string; hotkey: string; apps: AppPermission[]; wake?: { on: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean; alerts?: OfferAlertSettings; /** Email was skipped in first run: Home leads with Connect your email until it's connected. */ connect_email?: boolean }
 export type PlanId = "trial" | "standard" | "pro" | "max"
 export type BillingPlan = "remy" | "pro" | "max"
 export type BillingAction = "checkout" | "portal" | "site"
@@ -219,7 +219,7 @@ export type BrainOut =
   | { type: "scan.status"; id: string }
   | { type: "scan.retry"; id: string; scan: string }
   | { type: "suggestion.act"; id: string; suggestion: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number; draft?: string; mail_action?: MailActionKind }
-  | { type: "suggestions.settings"; id: string; on?: boolean; brief_at?: string; kinds?: Partial<Record<SuggestionKind, boolean>>; unmute?: string }
+  | { type: "suggestions.settings"; id: string; on?: boolean; brief_at?: string; kinds?: Partial<Record<SuggestionKind, boolean>>; unmute?: string | string[]; mute?: string | string[] }
   | { type: "memory.list"; id: string; query?: string; limit?: number }
   | { type: "memory.update"; id: string; fact: string; text: string }
   | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }

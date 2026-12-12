@@ -549,6 +549,20 @@ export class MockBrain implements Bridge {
   private devices: Device[] = homeDevices()
   private states: Record<string, DeviceState> = homeStates()
   /** break-ui: the longest names, a device still setting up, one asleep for weeks, a Roku-style TV (steps, mute toggle) paused on a long title. */
+  /** First run skipped email: no mail app, so Home leads with Connect your email; connecting Gmail takes it away. */
+  emailSkipped() {
+    const d = this.data
+    d.apps = d.apps.filter((a) => a.slug !== "gmail" && a.slug !== "outlook")
+    d.feed = d.feed.filter((f) => f.app !== "gmail")
+    const mail = d.confirms.filter((c) => /^(mail|gmail|outlook)$/i.test(c.app ?? ""))
+    for (const confirm of mail) this.emit({ type: "confirm.cleared", id: confirm.id, outcome: "no" }, 0)
+    d.confirms = d.confirms.filter((c) => !mail.includes(c))
+    d.settings = { ...d.settings, connect_email: true }
+    this.emit({ type: "settings", settings: d.settings }, 0)
+    this.emit({ type: "apps", apps: d.apps }, 0)
+    this.emit({ type: "feed", items: this.feedItems() }, 0)
+  }
+
   worstDevices() {
     const now = clock()
     this.devices = [
@@ -958,8 +972,10 @@ export class MockBrain implements Bridge {
         this.tvRun++
         return
       case "suggestions.settings": {
-        const { kinds, unmute, on, brief_at } = message
-        d.proactive = { ...d.proactive, on: on ?? d.proactive.on, brief_at: brief_at ?? d.proactive.brief_at, kinds: { ...d.proactive.kinds, ...kinds }, muted: d.proactive.muted.filter((m) => m.id !== unmute) }
+        const { kinds, unmute, mute, on, brief_at } = message
+        const off = new Set([unmute ?? []].flat())
+        const muted = [...d.proactive.muted.filter((m) => !off.has(m.id)), ...[mute ?? []].flat().filter((id) => !d.proactive.muted.some((m) => m.id === id)).map((id) => ({ id, label: id }))]
+        d.proactive = { ...d.proactive, on: on ?? d.proactive.on, brief_at: brief_at ?? d.proactive.brief_at, kinds: { ...d.proactive.kinds, ...kinds }, muted }
         return this.emit({ type: "suggestions.settings", id: message.id, ...d.proactive }, 140)
       }
       case "quick.pin":

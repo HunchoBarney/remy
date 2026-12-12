@@ -21,11 +21,14 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     var onMessage: (([String: Any]) -> Void)?
     private var window: NSWindow?
     private(set) var webView: WKWebView?
-    private var pageReady = false
+    private(set) var pageReady = false
     private var requestedView: (view: View, live: () -> Bool)?
     private var renderedView: (view: View, revision: Int)?
     private var showRevision = 0
     private var requestedOffer: String?
+    #if DEBUG
+    private var offDisplay: NSWindow?
+    #endif
 
     func show() {
         let window = window ?? make()
@@ -140,16 +143,36 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     }
 
     #if DEBUG
-    /// For the debug harness: the window renders but stays off screen and
-    /// never takes focus.
-    func showHidden() {
-        let window = window ?? make()
-        window.alphaValue = 0
-        window.ignoresMouseEvents = true
-        window.setFrameOrigin(NSPoint(x: -6000, y: -6000))
-        window.orderBack(nil)
+    /// For the harnesses: the page in a borderless window placed off
+    /// every display, which macOS never pulls back onto a screen the way it
+    /// does a titled one, and never ordered to the front. WebKit stops
+    /// painting a page whose window is occluded, as one off every display
+    /// is, so the web view is told not to watch occlusion.
+    func showOffDisplay() {
+        let titled = window ?? make()
+        guard let webView else { return }
+        let frame = Self.offDisplayFrame(CGSize(width: 1080, height: 720), screens: NSScreen.screens.map(\.frame))
+        let stage = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        stage.isReleasedWhenClosed = false
+        stage.ignoresMouseEvents = true
+        stage.appearance = NSAppearance(named: .aqua)
+        titled.contentView = NSView()
+        stage.contentView = webView
+        if webView.responds(to: NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")) {
+            webView.setValue(false, forKey: "windowOcclusionDetectionEnabled")
+        }
+        precondition(stage.frame == frame && !NSScreen.screens.contains { $0.frame.intersects(stage.frame) }, "the harness's Home must stay off every display")
+        stage.orderBack(nil)
+        offDisplay = stage
     }
     #endif
+
+    /// A frame left of and below every display, by twice its own size, so nothing of it can show on any of them.
+    nonisolated static func offDisplayFrame(_ size: CGSize, screens: [CGRect]) -> CGRect {
+        let left = screens.map(\.minX).min() ?? 0
+        let bottom = screens.map(\.minY).min() ?? 0
+        return CGRect(x: left - 2 * size.width - 1000, y: bottom - 2 * size.height - 1000, width: size.width, height: size.height)
+    }
 
     func windowWillClose(_ notification: Notification) {
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "remy")

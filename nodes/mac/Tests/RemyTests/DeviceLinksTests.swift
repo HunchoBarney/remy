@@ -420,7 +420,7 @@ final class DeviceLinksTests: XCTestCase {
 
     func testFirstRunOffersDevicesAfterAppsAndNamesEachStep() {
         let steps = Onboarding.plan(account: .signedOut, missing: [.microphone, .accessibility], resuming: false)
-        XCTAssertEqual(steps, [.signIn, .permission(.microphone), .permission(.accessibility), .apps, .devices, .hello])
-        XCTAssertEqual(Array(NSOrderedSet(array: steps.map(\.name))) as? [String], ["Welcome", "Permissions", "Connect your apps", "Your devices", "Try it"])
+        XCTAssertEqual(steps, [.signIn, .permission(.microphone), .permission(.accessibility), .email, .watch, .apps, .devices, .hello])
+        XCTAssertEqual(Array(NSOrderedSet(array: steps.map(\.name))) as? [String], ["Welcome", "Permissions", "Email", "What to watch", "Connect your apps", "Your devices", "Try it"])
     }
 }
