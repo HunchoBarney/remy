@@ -24,6 +24,7 @@ import { Route as SitePrivacyRouteImport } from './routes/_site/privacy'
 import { Route as SiteSupportRouteImport } from './routes/_site/support'
 import { Route as SiteTermsRouteImport } from './routes/_site/terms'
 import { Route as SiteWhatsIncludedRouteImport } from './routes/_site/whats-included'
+import { Route as ApiBetaLeaveRouteImport } from './routes/api/beta-leave'
 import { Route as ApiStagingBillingRouteImport } from './routes/api/staging-billing'
 import { Route as ApiWaitlistRouteImport } from './routes/api/waitlist'
 import { Route as SiteDocsIndexRouteImport } from './routes/_site/docs.index'
@@ -103,6 +104,11 @@ const SiteWhatsIncludedRoute = SiteWhatsIncludedRouteImport.update({
   path: '/whats-included',
   getParentRoute: () => SiteRoute,
 } as any)
+const ApiBetaLeaveRoute = ApiBetaLeaveRouteImport.update({
+  id: '/api/beta-leave',
+  path: '/api/beta-leave',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiStagingBillingRoute = ApiStagingBillingRouteImport.update({
   id: '/api/staging-billing',
   path: '/api/staging-billing',
@@ -139,6 +145,7 @@ export interface FileRoutesByFullPath {
   '/support': typeof SiteSupportRoute
   '/terms': typeof SiteTermsRoute
   '/whats-included': typeof SiteWhatsIncludedRoute
+  '/api/beta-leave': typeof ApiBetaLeaveRoute
   '/api/staging-billing': typeof ApiStagingBillingRoute
   '/api/waitlist': typeof ApiWaitlistRoute
   '/docs/$slug': typeof SiteDocsSlugRoute
@@ -158,6 +165,7 @@ export interface FileRoutesByTo {
   '/support': typeof SiteSupportRoute
   '/terms': typeof SiteTermsRoute
   '/whats-included': typeof SiteWhatsIncludedRoute
+  '/api/beta-leave': typeof ApiBetaLeaveRoute
   '/api/staging-billing': typeof ApiStagingBillingRoute
   '/api/waitlist': typeof ApiWaitlistRoute
   '/docs/$slug': typeof SiteDocsSlugRoute
@@ -180,6 +188,7 @@ export interface FileRoutesById {
   '/_site/support': typeof SiteSupportRoute
   '/_site/terms': typeof SiteTermsRoute
   '/_site/whats-included': typeof SiteWhatsIncludedRoute
+  '/api/beta-leave': typeof ApiBetaLeaveRoute
   '/api/staging-billing': typeof ApiStagingBillingRoute
   '/api/waitlist': typeof ApiWaitlistRoute
   '/_site/docs/$slug': typeof SiteDocsSlugRoute
@@ -202,6 +211,7 @@ export interface FileRouteTypes {
     | '/support'
     | '/terms'
     | '/whats-included'
+    | '/api/beta-leave'
     | '/api/staging-billing'
     | '/api/waitlist'
     | '/docs/$slug'
@@ -221,6 +231,7 @@ export interface FileRouteTypes {
     | '/support'
     | '/terms'
     | '/whats-included'
+    | '/api/beta-leave'
     | '/api/staging-billing'
     | '/api/waitlist'
     | '/docs/$slug'
@@ -242,6 +253,7 @@ export interface FileRouteTypes {
     | '/_site/support'
     | '/_site/terms'
     | '/_site/whats-included'
+    | '/api/beta-leave'
     | '/api/staging-billing'
     | '/api/waitlist'
     | '/_site/docs/$slug'
@@ -252,6 +264,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   SiteRoute: typeof SiteRouteWithChildren
   BillingRoute: typeof BillingRoute
+  ApiBetaLeaveRoute: typeof ApiBetaLeaveRoute
   ApiStagingBillingRoute: typeof ApiStagingBillingRoute
   ApiWaitlistRoute: typeof ApiWaitlistRoute
 }
@@ -363,6 +376,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SiteWhatsIncludedRouteImport
       parentRoute: typeof SiteRoute
     }
+    '/api/beta-leave': {
+      id: '/api/beta-leave'
+      path: '/api/beta-leave'
+      fullPath: '/api/beta-leave'
+      preLoaderRoute: typeof ApiBetaLeaveRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/staging-billing': {
       id: '/api/staging-billing'
       path: '/api/staging-billing'
@@ -444,6 +464,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   SiteRoute: SiteRouteWithChildren,
   BillingRoute: BillingRoute,
+  ApiBetaLeaveRoute: ApiBetaLeaveRoute,
   ApiStagingBillingRoute: ApiStagingBillingRoute,
   ApiWaitlistRoute: ApiWaitlistRoute,
 }

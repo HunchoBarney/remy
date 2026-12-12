@@ -66,15 +66,22 @@ export async function leaveWaitlist(reserveToken: string) {
 
 /** The private link that deletes this entry later. It's the only copy: the
  * server keeps a hash of the token, never the token. */
-function LeaveLink({ token }: { token: string }) {
-  const link = `${window.location.origin}/leave#${token}`;
+export function LeaveLink({
+  token,
+  beta = false,
+}: {
+  token: string;
+  beta?: boolean;
+}) {
+  const link = `${window.location.origin}/leave#${beta ? "beta." : ""}${token}`;
   const [copied, setCopied] = useState(false);
   return (
     <div className="mt-5 rounded-2xl border border-border bg-bg px-4 py-3 text-left text-sm">
       <p className="font-medium text-fg">Your private leave link</p>
       <p className="mt-1 text-fg-muted">
-        Keep it to leave the list or remove your reservation at any time. Anyone
-        with the link can remove your entry.
+        {beta
+          ? "Keep this link private. Anyone with it can withdraw a new request. If you asked before, only your original link or support can remove that earlier request."
+          : "Keep it to leave the list or remove your reservation at any time. Anyone with the link can remove your entry."}
       </p>
       <div className="mt-3 flex gap-2">
         <input

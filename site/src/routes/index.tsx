@@ -16,9 +16,7 @@ import {
 } from "@/components/home-product-shot";
 import { type Demo, ScrollDemos } from "@/components/home/scroll-demos";
 import { DitherBand, useIdleAfterLoad } from "@/components/dither-band";
-import { PreviewInvite } from "@/components/home/preview-invite";
-import { FocusBeam } from "@/components/focus-beam";
-import { LaunchWaitlist } from "@/components/launch-waitlist";
+import { BetaInvite } from "@/components/home/beta-invite";
 import {
   MotionPauseProvider,
   useMotionPause,
@@ -366,23 +364,12 @@ function Home() {
           aria-labelledby="waitlist-title"
         >
           <span id="join" aria-hidden="true" />
-          {import.meta.env.VITE_DOCS_PREVIEW === "1" ? (
-            <>
-              <h2 id="waitlist-title">Request a beta invite</h2>
-              <p className="h-lede">
-                The invite beta is available on Mac and Windows. We’ll email you
-                when there’s a spot.
-              </p>
-              <PreviewInvite />
-            </>
-          ) : (
-            <>
-              <h2 id="waitlist-title">Join the waitlist</h2>
-              <FocusBeam className="mx-auto mt-7 max-w-lg bg-bg-raised p-5 text-left sm:p-8">
-                <LaunchWaitlist />
-              </FocusBeam>
-            </>
-          )}
+          <h2 id="waitlist-title">Request a beta invite</h2>
+          <p className="h-lede">
+            The invite beta is available on Mac and Windows. We’ll email you
+            when there’s a spot.
+          </p>
+          <BetaInvite />
         </section>
 
         <section id="faq" className="h-faq" aria-labelledby="h-faq-title">

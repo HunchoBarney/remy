@@ -750,7 +750,7 @@ export default function AgentCursors() {
     const active = new Map<Element, Section>();
     const appGrid = document.querySelector(".h-logos");
     const lastTiles = [...(appGrid?.children ?? [])].slice(-4);
-    const form = document.querySelector(".preview-invite");
+    const form = document.querySelector(".beta-invite");
     const button = form?.querySelector<HTMLButtonElement>(
       "button[type=submit]",
     );
