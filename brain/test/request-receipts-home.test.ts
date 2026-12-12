@@ -581,8 +581,8 @@ test("a named Stop reaches the approving message run before declining a waiting 
   }
 });
 
-test("an unresolved message Stop at capacity cannot decline the excluded email", async (t) => {
-  const { ws, ask, frame, access, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+for (const bound of [true, false]) test("an unresolved message Stop at capacity cannot decline the excluded email" + (bound ? "" : " (legacy)"), async (t) => {
+  const { ws, ask, frame, access, drain, sent } = await mailFixture(t, undefined, bound ? [VOICE_CONFIRMATION] : []);
   const id = await ask();
   const runs = access().runs;
   for (let i = 0; i < 8; i++) {
@@ -591,12 +591,17 @@ test("an unresolved message Stop at capacity cannot decline the excluded email",
       slot: i, started: Date.now(), from: i ? "other" : ws.attachment.conn, approvalFor: i ? undefined : "slack",
       turn: { abort: new AbortController() }, status: { state: "thinking" }, on: new Set() });
   }
-  await frame(ws, "request", spokenAnswer("stop", id, "Cancel the message, not the email to Ada"));
+  await frame(ws, "request", { id: "partial", via: "voice", text: "No", final: false, quiet: true });
+  await drain();
+  assert.equal(access().pendingConfirm?.id, id);
+  assert.equal(ws.last("confirm.cleared"), undefined);
+  const voice = { via: "voice", final: true, quiet: true, ...(bound ? { voice_confirmation: id } : {}) };
+  await frame(ws, "request", { ...voice, id: "stop", text: "Cancel the message, not the email to Ada" });
   await drain();
   assert.equal(access().pendingConfirm?.id, id);
   assert.equal(ws.last("confirm.cleared"), undefined);
   assert.doesNotMatch(ws.last("reply")?.text, /won't do that/);
-  await frame(ws, "request", spokenAnswer("short", id, "Cancel the message"));
+  await frame(ws, "request", { ...voice, id: "short", text: "Cancel the message" });
   await drain();
   assert.equal(access().pendingConfirm?.id, id);
   assert.equal(ws.last("confirm.cleared"), undefined);

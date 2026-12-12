@@ -1716,6 +1716,11 @@ test("a spoken no followed by don't stop keeps both runs instead of replacing th
 });
 
 for (const text of ["Cancel the messages, not the email", "Cancel the messages not the email"]) {
+  test(`voice Stop ignores an exact search label when choosing drafts: ${text}`, async () => {
+    const tasks = { search: "Search my messages for the tracking number", draft: "Draft messages to Dana" };
+    await checkVoiceStop({ ...tasks, email: "On my Mac draft an email to Ada" }, text, "draft");
+    assert.match(await checkVoiceStop(tasks, text), /task name/);
+  });
   test(`voice Stop ignores a channel mentioned only inside a reminder: ${text}`, async () => {
     const { ctx, ws, say, settle, runs, sent, done } = setup({ runs: true });
     ctx.getWebSockets = () => [ws];
@@ -1735,6 +1740,30 @@ for (const text of ["Cancel the messages, not the email", "Cancel the messages n
     }
     assert.match(await checkVoiceStop(other, text), /task name/);
   });
+}
+
+for (const text of ["Cancel Dana’s messages, not the email", "Cancel Dana's messages not the email"]) {
+  test(`voice Stop checks a recipient-qualified channel against the task itself: ${text}`, async () => {
+    await checkVoiceStop({
+      draft: "Draft messages to Dana",
+      reminder: "Set a reminder to check Dana’s message board at five",
+      email: "Draft an email to Ada",
+    }, text, "draft");
+  });
+}
+
+for (const [action, reminder] of [["Draft", "review the draft"], ["Send", "send the invoice"]]) {
+  for (const comma of [",", ""]) {
+    const text = `Cancel the ${action.toLowerCase()}${comma} not the search`;
+    test(`voice Stop does not treat a reminder’s instructions as its action: ${text}`, async () => {
+      const tasks = { search: "Search my email for the tracking number", reminder: `Set a reminder to ${reminder} at five` };
+      await checkVoiceStop({ ...tasks, dana: `${action} a text to Dana` }, text, "dana");
+      assert.match(await checkVoiceStop(tasks, text), /task name/);
+      const fillers = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`job${i}`, `Research topic ${i}`]));
+      await checkVoiceStop({ ...tasks, ...fillers, dana: `${action} a text to Dana` }, text, "dana");
+      assert.match(await checkVoiceStop({ ...tasks, ...fillers, other: "Compare hotels" }, text), /task name/);
+    });
+  }
 }
 
 for (const text of ["wait, don’t stop the table", "actually don’t stop the table", "no, don’t cancel the table", "no, please, don’t stop the table"]) {

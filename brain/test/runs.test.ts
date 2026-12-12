@@ -113,6 +113,14 @@ test("an exclusion breaks a naming tie without promoting a weaker match", () => 
   assert.deepEqual(control("stop the desk lamp, not the desk", [...runs, lamp]), { kind: "clarify" });
 });
 
+test("an incidental channel label cannot displace the actual draft", () => {
+  const tasks = ["Search my messages for the tracking number", "Draft messages to Dana"].map((request, i) =>
+    ({ id: `job${i}`, request, label: runLabel(request), started: i }));
+  assert.equal(tasks[0].label, "Messages");
+  assert.deepEqual(control("Cancel the messages, not the email", tasks), { kind: "clarify" });
+  assert.deepEqual(control("Cancel the messages, not the search", tasks), { kind: "stop", runs: ["job1"] });
+});
+
 test("a negative verb in a reminder's name is not a second Stop instruction", () => {
   for (const name of ["reminder don't forget the groceries", "reminder do not forget the groceries"]) {
     const reminders = [
