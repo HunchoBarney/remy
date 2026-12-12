@@ -1,5 +1,6 @@
 import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
+import { dayScene, sampleWeather } from "./mock-day"
 import { mockMailOffers } from "./mock-mail"
 import { worstCase } from "./mock-worst"
 import type { NewEvent, NewTask, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
@@ -467,7 +468,7 @@ export class MockBrain implements Bridge {
   private timers = new Set<ReturnType<typeof setTimeout>>()
   private data = seed(clock())
   /** The brain prefetches weather after ready; the preview starts it as the page loads. */
-  private prefetched = brainWeather(this.data.place).catch(() => null)
+  private prefetched = import.meta.env.MODE === "day-strip" ? null : brainWeather(this.data.place).catch(() => null)
   private learning = true
   private hidden = new Set<string>()
   private parked = new Map<string, Suggestion>()
@@ -629,6 +630,7 @@ export class MockBrain implements Bridge {
     this.mailScene = Boolean(mailScene)
     this.travelProfileAsked = false
     this.data = seed(clock())
+    if (import.meta.env.MODE === "day-strip") dayScene(this.data, clock())
     this.calendarDelete = undefined
     this.devices = homeDevices()
     this.states = homeStates()
@@ -679,6 +681,11 @@ export class MockBrain implements Bridge {
 
   private async locate() {
     let place = this.data.place
+    if (import.meta.env.MODE === "day-strip") {
+      this.emit({ type: "place", ...place }, 0)
+      if (this.mode !== "offline") this.emit({ type: "weather", ...sampleWeather(clock()) }, 0)
+      return
+    }
     try {
       const res = await fetch("./geo")
       if (res.ok) {
@@ -972,6 +979,7 @@ export class MockBrain implements Bridge {
         this.paused = message.on
         return this.emit({ type: "paused", paused: message.on }, 120)
       case "place.set":
+        if (import.meta.env.MODE === "day-strip") return this.emit({ type: "error", id: message.id, error: "Sample location only" }, 0)
         d.place = message.place
         brainWeather(message.place).then((w) => this.emit({ type: "weather", ...w }, 0)).catch(() => {})
         return this.emit({ type: "place", ...message.place }, 160)

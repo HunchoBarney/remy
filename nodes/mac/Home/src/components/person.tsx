@@ -9,7 +9,7 @@ const tints = [
   "bg-[#EEF7DC] text-[#4F7A12] dark:bg-[#4F7A12]/35 dark:text-[#CDE89A]",
   "bg-[#FDF0DD] text-[#A8661A] dark:bg-[#A8661A]/35 dark:text-[#F7CD95]",
   "bg-[#F1E9FB] text-[#6E3FB8] dark:bg-[#6E3FB8]/35 dark:text-[#D6C2F7]",
-  "bg-[#E3F4F4] text-[#1F7A7A] dark:bg-[#1F7A7A]/35 dark:text-[#A6E0E0]",
+  "bg-[#E3F4F4] text-[#1C7272] dark:bg-[#1F7A7A]/35 dark:text-[#A6E0E0]",
 ]
 const tint = (name: string) => tints[[...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % tints.length]
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })

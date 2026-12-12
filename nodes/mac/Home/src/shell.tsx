@@ -94,7 +94,7 @@ function useSidebar() {
     try { localStorage.setItem(STORED, pref ? "expanded" : "collapsed") } catch { /* private mode */ }
     setPref(!pref)
   }
-  return { collapsed, toggle }
+  return { collapsed, toggle, narrow }
 }
 
 /** Labels leave before the sidebar narrows and come back once it has opened, so no text is squeezed. */
@@ -164,7 +164,7 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
 
 const titles: Record<View, string> = { home: "Home", calendar: "Calendar", tasks: "Tasks", inbox: "Inbox", chat: "Chat", devices: "Devices", memory: "Memory", activity: "Activity", settings: "Settings" }
 
-export function Shell({ native }: { native: boolean }) {
+export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: ReactNode }) {
   const client = useClient()
   const { learning, link, quick, settings, paused } = useRemyState()
   const { resolvedTheme, setTheme } = useTheme()
@@ -236,9 +236,10 @@ export function Shell({ native }: { native: boolean }) {
   const run = (fn: () => void) => { setPalette(false); setQuery(""); fn() }
 
   return (
-    <div ref={setRoot} className="relative isolate flex h-full min-h-0 bg-background text-foreground">
+    <div ref={setRoot} data-shell={view} data-collapsed={sidebar.collapsed} className="relative isolate flex h-full min-h-0 bg-background text-foreground">
       {dither && <HomeDither />}
-      <Sidebar view={view} go={setView} openApps={() => openSettings("apps")} native={native} collapsed={sidebar.collapsed} />
+      {sidebar.narrow && !sidebar.collapsed && <button aria-label="Close sidebar" className="absolute inset-0 z-10 hidden bg-black/15 max-[740px]:block" onClick={sidebar.toggle} />}
+      <Sidebar view={view} go={(to) => { if (sidebar.narrow && !sidebar.collapsed) sidebar.toggle(); setView(to) }} openApps={() => openSettings("apps")} native={native} collapsed={sidebar.collapsed} />
       {!native && (
         <span className="pointer-events-none absolute top-5 left-4 z-20 flex gap-2" aria-hidden>
           <span className="size-3 rounded-full bg-[#FF5F57] shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.12)]" />
@@ -266,7 +267,7 @@ export function Shell({ native }: { native: boolean }) {
               key={view}
               className={cn("@container/view absolute inset-0", view === "chat" ? "flex flex-col" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
-              {view === "home" && <Home go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
+              {view === "home" && <Home preview={native ? undefined : dayPreview} go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
               {view === "calendar" && <CalendarView />}
               {view === "tasks" && <Tasks />}
               {view === "inbox" && <InboxView onChat={() => setView("chat")} />}
