@@ -2153,12 +2153,16 @@ final class NodeTools {
     /// default for its steps.
     static func inBackground(_ args: [String: JSONValue]) -> [String: JSONValue] {
         var args = args
-        if args["delivery_mode"]?.string == "foreground" { args.removeValue(forKey: "delivery_mode") }
+        for key in ["delivery_mode", "dispatch"] where args[key]?.string?.lowercased() == "foreground" {
+            args.removeValue(forKey: key)
+        }
         args.removeValue(forKey: "foreground_fallback")
         if case .array(let steps)? = args["steps"] {
             args["steps"] = .array(steps.map { step in
                 guard case .object(var object) = step else { return step }
-                if case .object(let inner)? = object["args"] { object["args"] = .object(inBackground(inner)) }
+                for (key, value) in object where key == "args" || !stepKeys.contains(key) {
+                    if case .object(let inner) = value { object[key] = .object(inBackground(inner)) }
+                }
                 if object["delivery_mode"]?.string == "foreground" { object.removeValue(forKey: "delivery_mode") }
                 return .object(object)
             })
@@ -2187,6 +2191,7 @@ final class NodeTools {
     private static let batchable: Set<String> = [
         "click", "double_click", "right_click", "set_value", "type_text", "press_key", "hotkey", "scroll", "drag", "move_cursor",
     ]
+    private static let stepKeys: Set<String> = ["tool", "args", "wait_for", "expect", "timeout_ms"]
 
     /// One run_steps step as cua-driver 0.38.0 resolves it: {tool, args} or
     /// {<tool>: args}, its aliases ("type", "press", "key"), a key name as
@@ -2195,7 +2200,6 @@ final class NodeTools {
     /// waits or checks; nil is a step Remy can't read, which is refused.
     private static func batchStep(_ step: JSONValue) -> (String, [String: JSONValue])? {
         guard let object = step.object else { return nil }
-        let stepKeys: Set<String> = ["tool", "args", "wait_for", "expect", "timeout_ms"]
         let actions = object.filter { key, value in
             if stepKeys.contains(key) { return false }
             if case .null = value { return false }
