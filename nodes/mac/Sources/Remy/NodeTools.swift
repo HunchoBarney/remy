@@ -1011,21 +1011,27 @@ final class NodeTools {
                             area: area, pid: window.pid, frame: window.frame)
     }
 
-    /// One scroll of the working window in the background: a bit, a screen, or
-    /// to the top or bottom, said only once the pane reads a different
-    /// position than before (KAR-435).
+    /// One scroll of the working window in the background: verify movement for a bit or a screen, or the requested edge.
     func scrollPage(_ direction: String, amount: String, pane: String? = nil) async throws -> NodeResult {
         guard let target = try await scrollTarget(pane: pane) else { return .failed("There's no window to scroll.") }
-        let down = amount == "top" || amount == "bottom" ? amount == "bottom" : direction != "up"
+        let toEdge = amount == "top" || amount == "bottom"
+        let down = toEdge ? amount == "bottom" : direction != "up"
         let page = { Panes.window(pid: target.pid, frame: target.frame).flatMap { window in Self.webArea(in: window) { $0 } } }
         var probe = target.area?.element ?? page()
         if probe == nil, let app = NSRunningApplication(processIdentifier: target.pid), Self.exposeWebContent(of: app) {
             try await Task.sleep(for: .milliseconds(250))
             probe = page()
         }
-        let position = { probe.map(Panes.position(of:)) ?? "" }
-        let before = position()
-        if amount == "top" || amount == "bottom" {
+        let app = NSRunningApplication(processIdentifier: target.pid)?.localizedName ?? "the window"
+        if toEdge {
+            func observedArea() -> AXUIElement? {
+                guard let id = target.args["window_id"]?.integer, let window = Self.axWindow(pid: target.pid, windowID: id) else { return nil }
+                let anchor = pane == nil ? focused(in: target.pid) : target.area?.element
+                return Panes.focusedArea(from: anchor, parent: Self.parent(of:),
+                                         role: { Self.attribute($0, kAXRoleAttribute) }, isTargetWindow: { CFEqual($0, window) })
+            }
+            let area = observedArea()
+            let before = area.flatMap(Panes.verticalPosition(of:))
             if pane == nil {
                 _ = try await cuaCall("press_key", ["pid": target.args["pid"]!, "window_id": target.args["window_id"]!,
                                                     "key": .string(amount == "top" ? "home" : "end"), "session": .string(session)])
@@ -1034,10 +1040,15 @@ final class NodeTools {
                     _ = try await cuaCall("scroll", target.args.merging(["direction": .string(down ? "down" : "up"), "amount": .number(50)]) { $1 })
                 }
             }
-        } else {
-            let notches = amount == "bit" ? Self.bitNotches : Self.screenNotches
-            _ = try await cuaCall("scroll", target.args.merging(["direction": .string(down ? "down" : "up"), "amount": .number(Double(notches))]) { $1 })
+            return await DoneCheck.scrollToEdge(before: before, down: down, app: app, samePane: {
+                guard let area, let current = observedArea() else { return false }
+                return CFEqual(area, current)
+            }) { area.flatMap(Panes.verticalPosition(of:)) }
         }
+        let position = { probe.map(Panes.position(of:)) ?? "" }
+        let before = position()
+        let notches = amount == "bit" ? Self.bitNotches : Self.screenNotches
+        _ = try await cuaCall("scroll", target.args.merging(["direction": .string(down ? "down" : "up"), "amount": .number(Double(notches))]) { $1 })
         var after = position()
         if DoneCheck.scroll(before: before, after: after, down: down) == .still {
             _ = await DoneCheck.settles(within: .milliseconds(600)) {
@@ -1045,10 +1056,9 @@ final class NodeTools {
                 return DoneCheck.scroll(before: before, after: after, down: down) != .still
             }
         }
-        let app = NSRunningApplication(processIdentifier: target.pid)?.localizedName ?? "the window"
         let edge = down ? "bottom" : "top"
         switch DoneCheck.scroll(before: before, after: after, down: down) {
-        case .moved: return NodeResult(text: amount == "top" || amount == "bottom" ? "Went to the \(amount)." : "Scrolled \(down ? "down" : "up").")
+        case .moved: return NodeResult(text: "Scrolled \(down ? "down" : "up").")
         case .atEdge: return NodeResult(text: "\(app) is already at the \(edge).")
         case .still: return .unsure("\(app) didn't move, so it may already be at the \(edge).")
         case .unread: return .unsure("I scrolled \(down ? "down" : "up"), but couldn't read \(app) to confirm it moved.")
