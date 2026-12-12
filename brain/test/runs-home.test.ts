@@ -1907,13 +1907,21 @@ for (const busy of [false, true]) {
     ["mail_send", "Send the email to Ada saying I am running late", ["Draft an email to Ada", "Search my email for the tracking number"], "No cancel the email to Ada not the search", true],
     ["messages_send", "text Sam I'm running late", ["Draft a text to Dana"], "No, cancel the text to Sam, not the other text.", true],
     ["messages_send", "Text Sam hello", ["Draft an email to Dana", "Search my email for the tracking number"], "Cancel the email to Dana and the text to Sam not the search", true, [0]],
+    ["messages_send", "Send Sam a text saying hello", ["Draft an email to Dana", "Search my email for the tracking number"], "Cancel the email to Dana and the text to Sam not the search", true, [0]],
+    ["messages_send", "Send Sam a text saying hello", ["Draft a text to Dana", "Search my email for the tracking number", "Book a table"], "No, cancel the text to Sam, not the other text", true],
+    ["mail_send", "Send Ada Smith an email", ["Draft a text to Ada Jones", "Search my email for the tracking number"], "No, cancel the email to Ada Smith and the text to Ada Jones, not the search", true, [0]],
+    ["mail_send", "Send Ada Smith an email", ["Draft an email to Ada Jones", "Draft an email to Bea"], "Cancel the emails, not the email to Ada Smith", false],
+    ["mail_send", "Email Ada", ["Draft a text to Ada"], "Stop the Ada one, not the email to Ada", false],
+    ["mail_send", "Email Ada", ["Draft a text to Ada"], "Stop the Ada one not the email", false],
+    ["mail_send", "Email Ada", ["Draft a text to Ada"], "Stop the Ada one, not the text to Ada", true],
+    ["mail_send", "Email Ada", ["Draft a text to Ada"], "Stop the Ada one not the text", true],
     ["click", "Send the email to Ada", ["Write a note to Dana"], "Stop the note, not the email", false],
     ["press_key", "Send the email to Ada", ["Write a note to Dana"], "Stop the note, not the email", false],
     ["move_event", "Move the meeting to noon", ["Write a note to Dana"], "Stop the note, not the meeting", false],
   ] as const) test(`voice Stop with ${busy ? "busy" : "waiting"} ${tool} (${request}): ${text}`, async () => {
     const { pending, checking, release, ws, home, say, settle, sent, runs, done } = heldApproval(busy);
     pending.pendingAction.arguments.tool = tool;
-    if (tool === "messages_send") pending.pendingAction.arguments.args = { chat: "Sam", text: request.slice("text Sam ".length) };
+    if (tool === "messages_send") pending.pendingAction.arguments.args = { chat: "Sam", text: request.endsWith("hello") ? "hello" : "I'm running late" };
     pending.pendingConfirm.mac.request = request;
     pending.pendingConfirm.sent.kind = tool.endsWith("_send") ? "send" : "other";
     const fields = { final: true, ...(busy ? { voice_confirmation: "card" } : {}) };
@@ -1975,6 +1983,7 @@ for (const [via, decline, dispatched] of [["voice", "No", false], ["voice", "Can
       }
       await say("withdraw", decline, via, via === "voice" ? fields : {});
       assert.deepEqual(cleared(), dispatched ? [] : [{ type: "confirm.cleared", id: "card", outcome: "no" }]);
+      assert.deepEqual(sent.filter((frame) => frame.type === "run.stopped").map((frame) => frame.id), dispatched ? ["approve"] : []);
       if (dispatched) assert.match(replies(sent).find((reply) => reply.id === "withdraw")?.text, /may still finish/);
     } finally {
       release.resolve();
@@ -1992,6 +2001,37 @@ for (const [via, decline, dispatched] of [["voice", "No", false], ["voice", "Can
 }
 
 for (const voiceConfirmations of [false, true]) {
+  for (const [tool, args] of [["click", { element_token: "field-1" }], ["press_key", { key: "Return", pid: 1, window_id: 2 }]] as const) {
+    test(`a named withdrawal stops the queued ${tool} replay and awaits its result (bound: ${voiceConfirmations})`, async () => {
+      const { ctx, ws, home, say, settle, sent, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, cancels: true, voiceConfirmations });
+      ctx.getWebSockets = () => [ws];
+      const pending = pendingMessage();
+      const request = "Send the email to Ada";
+      Object.assign(pending.pendingAction.arguments, { tool, args });
+      pending.pendingConfirm.mac.request = request;
+      pending.pendingConfirm.sent.kind = "other";
+      Object.assign(home, pending, { pendingRun: { id: "original", label: runLabel(request), slot: 0, budget: { handoff: false, steps: 0 } } });
+      const fields = { final: true, ...(voiceConfirmations ? { voice_confirmation: "card" } : {}) };
+      try {
+        await say("approve", "Yes", "voice", fields);
+        await settle(() => sent.some((frame) => frame.type === "call"));
+        const call = sent.find((frame) => frame.type === "call");
+        assert.equal(call.run, "approve");
+        assert.equal(call.args.approval, pending.pendingToken);
+        await say("withdraw", "Stop the email to Ada", "voice", fields);
+        assert.deepEqual(sent.filter((frame) => frame.type === "run.stopped"), [{ type: "run.stopped", id: "approve" }]);
+        assert.match(replies(sent).find((reply) => reply.id === "withdraw")?.text, /may still finish/);
+        assert.equal(sent.some((frame) => frame.type === "cancel" || frame.type === "confirm.cleared"), false);
+        await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: call.id, ok: false, error: "Stopped before it ran." }));
+        await settle(() => replies(sent).some((reply) => reply.id === "approve"));
+        assert.deepEqual(sent.filter((frame) => frame.type === "confirm.cleared"), [{ type: "confirm.cleared", id: "card", outcome: "no" }]);
+        assert.equal(sent.filter((frame) => frame.type === "call").length, 1);
+      } finally {
+        await done();
+      }
+    });
+  }
+
   for (const result of ["same token", "fresh token", "app busy"]) {
     test(`a withdrawn call cannot retry or reissue consent: ${result} (bound: ${voiceConfirmations})`, async () => {
       const { ctx, ws, home, say, settle, sent, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations });

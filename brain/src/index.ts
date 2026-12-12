@@ -5296,9 +5296,13 @@ export class Home extends DurableObject<Env> {
       const card = this.pendingConfirm;
       if (!card || card.id !== ingress.confirmation || !waiting()) return void await confirmationChanged();
       if (response.kind !== "decline") return void await this.steer(ws, id, text, via, response);
-      const dispatched = card.busy && [...(card.answers ?? [])].some((answer) => this.runs.get(answer)?.dispatched !== undefined);
-      if (dispatched) card.withdrawn = true;
-      this.clearConfirm(dispatched);
+      const dispatched = card.busy && [...this.runs.values()].find((run) => card.answers?.has(run.id)
+        && run.turn.pendingAction === admittedAction && run.dispatched !== undefined);
+      if (dispatched) {
+        card.withdrawn = true;
+        this.runStopped(dispatched.id);
+      }
+      this.clearConfirm(!!dispatched);
       if (!dispatched) ws.send(JSON.stringify({ type: "confirm.cleared", id: card.id, outcome: "no" }));
       const warning = "That step has already started and may still finish.";
       if (response.runs?.length) {
