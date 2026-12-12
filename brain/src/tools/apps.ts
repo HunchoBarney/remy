@@ -130,6 +130,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
   async function act(args: any): Promise<string> {
     const mail = turn.mailScope;
     if (mail && args.action !== "run") return "That operation isn't available from an email offer.";
+    if (args.action === "run" || args.action === "bulk" || args.action === "scan") turn.onTool?.(String(args.tool ?? ""), false);
     switch (args.action) {
       case "connect": {
         const name = String(args.app ?? "").trim();

@@ -314,7 +314,7 @@ export function control(text: string, running: Addressable[], answering = false,
     if (EVERY_WORD.test(rest) && EVERY.test(rest)) return { kind: "stop", runs: runs.map((run) => run.id) };
     if (THIS.test(rest)) return answering ? undefined : { kind: "stop", runs: [runs[0].id] };
     if (approval) {
-      const named = addressed(rest.replace(NOT_NOW, ""), runs);
+      const named = addressed(rest.replace(NOT_NOW, "").split(STOP_EXCLUSION).join(" "), runs);
       return named.length ? { kind: "stop", runs: named } : undefined;
     }
     const [all, exception] = rest.split(/\bbut\b/i, 2);

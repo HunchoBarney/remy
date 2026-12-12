@@ -5516,8 +5516,9 @@ export class Home extends DurableObject<Env> {
     const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), approvalFor, sendHints: carried?.sendHints, ...(approvedCleanup ? { archive: true } : {}) };
     if (approvalFor) run.sendHints = [];
     else if (messaging || carried?.sendHints) run.sendHints = sendRoles(run, messagingNote);
-    turn.onDirect = (tool, final) => {
-      if (final || tool === "add_reminder" || (carried?.sendHints && !tool.startsWith("messages_") && !tool.startsWith("mail_"))) run.sendHints = [];
+    turn.onTool = (tool, final) => {
+      if (remoteSendEffect(tool)) run.sendHints = SEND_HINTS;
+      else if (final || tool === "add_reminder" || (carried?.sendHints && !tool.startsWith("messages_") && !tool.startsWith("mail_"))) run.sendHints = [];
     };
     this.runs.set(id, run);
     const status = link.status;
