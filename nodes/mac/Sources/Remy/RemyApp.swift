@@ -981,7 +981,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .stopScrolling:
                 tools.stopScrolling()
                 result = NodeResult(text: "Stopped scrolling.")
-            case .back: result = try await tools.goBack()
+            case .back: result = await tools.goBack()
             case .sleep: result = NodeResult(text: "Okay, going quiet. Say Hey Remy when you need me.")
             case .media(let key): result = await tools.media(key)
             case .system(let action): result = await SystemControls.run(["action": .string(action)]) { _ in .failed("That needs a yes first, so ask Remy for it.") }
