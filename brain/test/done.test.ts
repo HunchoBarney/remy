@@ -478,7 +478,7 @@ async function recover(batch: Record<string, unknown> = refused, body = state(1,
   let reads = 0;
   node.call = async (name, args) => {
     if (name === "run_steps" && !batches++) return { ok: false, result_code: "batch_needs_target" };
-    if (name === "get_window_state") return { ok: true, text: reads++ ? state(2, '- [4] AXButton "Details"') : body };
+    if (name === "get_window_state") return { ok: true, text: reads++ ? state(2, '- [4] AXButton "Details" [id=details]') : body };
     return forward(name, args);
   };
   const turn = new Turn(node, ASKED);
@@ -541,7 +541,7 @@ test("KAR-397: consume an exact press before dispatch, including on failure or a
   for (const reason of ["partial", "failed", "threw", "overlap", "complete", "stale snapshot"] as const) {
     const batch = reason === "complete" ? refused : { ...scope, steps: [...refused.steps, { press: { name: "Details" } }] };
     const receipt: NodeResult = reason === "partial" ? { ok: true, effect: "partial" } : reason === "failed" ? { ok: false } : CLICKED;
-    const { turn, node, calls } = await recover(batch, state(reason === "stale snapshot" ? 2 : 1, previewRow), {}, receipt);
+    const { turn, node, calls } = await recover(batch, state(reason === "stale snapshot" ? 2 : 1, `${previewRow} [id=preview]`), {}, receipt);
     const forward = node.call;
     node.call = async (name, args) => {
       const result = await forward(name, args);
@@ -624,8 +624,23 @@ test("KAR-397: a completed control cannot rename itself to the next step", async
   }
 });
 
+test("KAR-397: a label-only AXPress can stand alone but cannot establish distinct successive controls", async () => {
+  const body = state(1, `${previewRow} [actions=[press]]`);
+  const single = await recover(refused, body);
+  assert.equal((await single.turn.call("click", BUTTON, "")).ok, true);
+  assert.deepEqual(single.calls.map((call) => call.args.element_token), ["s00000001:4"]);
+  const { turn, node, calls } = await recover({ ...scope, steps: [...refused.steps, { click: { name: "Details" } }] }, body);
+  const forward = node.call;
+  node.call = async (name, args) => name === "get_window_state"
+    ? { ok: true, text: state(2, '- [4] AXButton "Details" [actions=[press]]') } : forward(name, args);
+  await turn.call("click", BUTTON, "");
+  await turn.call("get_window_state", scope, "");
+  await turn.call("click", { ...scope, element_token: "s00000002:4" }, "");
+  assert.deepEqual(calls, []);
+});
+
 test("KAR-397: keep the role, identifier and ambiguity seen before a later press", async () => {
-  const details = '- [4] AXButton "Details" [actions=[press]]';
+  const details = '- [4] AXButton "Details" [id=first actions=[press]]';
   const preview = '- [5] AXButton "Preview" [id=original actions=[press]]';
   for (const route of ["stable", "changed ID", "changed role", "duplicate before", "missing ID"] as const) {
     const { node, calls } = mac();

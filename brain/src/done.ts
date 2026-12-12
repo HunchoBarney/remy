@@ -295,9 +295,9 @@ export class MacScreenProof {
         if (rows && recovery && sameScope(recovery.scope, read) && trackControls(recovery.remaining, rows)) {
           const next = recovery.remaining[0];
           const token = next && rows.get(next.label)?.token;
-          if (!next || (token && (!recovery.consumed.size || (next.identifier && !recovery.consumed.has(next.identifier))))) {
-            this.recovery = { ...recovery, token };
-          }
+          const distinct = next?.identifier ? !recovery.consumed.has(next.identifier)
+            : recovery.remaining.length === 1 && recovery.consumed.size === 0;
+          if (!next || (token && distinct)) this.recovery = { ...recovery, token };
         }
       }
       const candidate = write ?? prior;
