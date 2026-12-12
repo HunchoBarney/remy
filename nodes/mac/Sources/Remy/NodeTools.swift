@@ -749,9 +749,13 @@ final class NodeTools {
     /// matches any app's window in cua-driver, so it's refused.
     func claimTargets(_ args: [String: JSONValue]) throws {
         guard run != nil else { return }
-        for target in [args] + Self.checks(args) {
+        for target in Self.claimInputs(args) {
             for pid in try appsToClaim(target) { try claim(pid) }
         }
+    }
+
+    private static func claimInputs(_ args: [String: JSONValue]) -> [[String: JSONValue]] {
+        [args] + checks(args)
     }
 
     private func appsToClaim(_ target: [String: JSONValue]) throws -> [Int32] {
@@ -2058,7 +2062,10 @@ final class NodeTools {
         guard actions.count == steps.count else {
             return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
         }
-        if let stop = try typedWindowRefusal(args, steps: steps, actions: actions) { return stop }
+        let stepTargets = zip(steps, actions).map { step, action in
+            action.args.merging(["wait_for": step["wait_for"], "expect": step["expect"]].compactMapValues { $0 }) { $1 }
+        }
+        if let stop = try typedWindowRefusal(args, stepTargets: stepTargets, actions: actions) { return stop }
         if messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
         if let system = await systemKeys(tool, args) { return system }
         if tool == "run_steps" {
@@ -2067,8 +2074,7 @@ final class NodeTools {
             let lines = (CodeSurfaces.typed, CodeSurfaces.unsure)
             var batchRuns = false
             defer { if !batchRuns { (CodeSurfaces.typed, CodeSurfaces.unsure) = lines } }
-            for (step, (name, stepArgs, _)) in zip(steps, actions) {
-                let targets = stepArgs.merging(["wait_for": step["wait_for"], "expect": step["expect"]].compactMapValues { $0 }) { $1 }
+            for (targets, (name, stepArgs, _)) in zip(stepTargets, actions) {
                 try claimTargets(targets)
                 guard !name.isEmpty else { continue }
                 if let stop = Self.takesThePointer(stepArgs) { return stop }
@@ -2224,8 +2230,13 @@ final class NodeTools {
     private static let stepKeys: Set<String> = ["tool", "args", "wait_for", "expect", "timeout_ms"]
     private typealias BatchAction = (name: String, args: [String: JSONValue], typedWindow: Bool)
 
-    private func typedWindowRefusal(_ batch: [String: JSONValue], steps: [JSONValue], actions: [BatchAction]) throws -> NodeResult? {
+    private func typedWindowRefusal(_ batch: [String: JSONValue], stepTargets: [[String: JSONValue]], actions: [BatchAction]) throws -> NodeResult? {
         guard actions.contains(where: { $0.typedWindow }) else { return nil }
+        for call in [batch] + stepTargets {
+            for target in Self.claimInputs(call) {
+                _ = try appsToClaim(target.filter { $0.value != .null })
+            }
+        }
         func present(_ field: JSONValue?) -> Bool { field != nil && field != .null }
         func namesWindow(_ fields: [String: JSONValue]) -> Bool {
             ["pid", "window_id", "app", "window"].contains { present(fields[$0]) }
@@ -2233,11 +2244,8 @@ final class NodeTools {
         let missing = NodeResult.failed("Give the check its own window. It can't inherit a typed window target.")
         var inherited = namesWindow(batch)
         var resolved = inherited
-        for (step, action) in zip(steps, actions) {
-            let checks = Self.checks(step.object ?? [:])
-            for check in checks where check["window"]?.string != nil {
-                _ = try appsToClaim(check.filter { $0.value != .null })
-            }
+        for (step, action) in zip(stepTargets, actions) {
+            let checks = Self.checks(step)
             if let wait = step["wait_for"]?.object {
                 guard inherited || namesWindow(wait) else { return missing }
                 inherited = true
