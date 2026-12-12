@@ -4,6 +4,7 @@ import { test, type TestContext } from "node:test";
 import type { NodeTool } from "../src/agent.ts";
 import { sha256 } from "../src/homes.ts";
 import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY } from "../src/request-receipts.ts";
+import { runLabel } from "../src/runs.ts";
 import { memorySql } from "./sqlite.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
@@ -549,6 +550,56 @@ test("a continued Gmail approval matches the next recipient, not the first task 
   await frame(ws, "request", spokenAnswer("late", second));
   await drain();
   assert.deepEqual(sent, ["Ada@example.test"]);
+});
+
+for (const [text, tasks, stopped] of [
+  ["No, cancel the email to Ada Smith and the text to Dana, not the search.", ["Draft a text to Dana", "Search my email for the tracking number"], ["job0", "yes"]],
+  ["No cancel the email to Ada Smith not the other email", ["Draft an email to Dana"], ["yes"]],
+  ["No, cancel the email, not the search.", ["Draft an email to Dana", "Draft an email to Bea", "Search my email for the tracking number"], ["yes"]],
+  ["Cancel the emails, not the email to Ada Smith", ["Draft an email to Dana", "Draft an email to Bea"], ["job0", "job1"]],
+] as const) test(`a fresh Stop after Gmail consumes Yes but before dispatch: ${text}`, async (t) => {
+  const { ws, ask, access, frame, drain, sent, hooks } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const id = await ask("original", "Ada Smith");
+  const runs = access().runs;
+  const jobs = tasks.map((request, i) => {
+    const abort = new AbortController();
+    const id = `job${i}`;
+    runs.set(id, { id, request, label: runLabel(request), slot: i + 1, started: Date.now(), from: ws.attachment.conn,
+      turn: { abort }, status: { state: "thinking" }, on: new Set() });
+    return { id, signal: abort.signal };
+  });
+  const preparing = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>(), replied = Promise.withResolvers<void>();
+  hooks.get = async (key) => {
+    if (key !== "composioSessionAll") return;
+    preparing.resolve();
+    await ready.promise;
+  };
+  const answer = frame(ws, "request", spokenAnswer("yes", id));
+  try {
+    await preparing.promise;
+    assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id, outcome: "yes" });
+    assert.deepEqual(sent, []);
+    const approval = runs.get("yes").turn.abort.signal;
+    const send = ws.send.bind(ws);
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      if (ws.last("reply")?.id === "stop") replied.resolve();
+    });
+    await frame(ws, "request", { id: "stop", via: "voice", final: true, quiet: true, text });
+    await replied.promise;
+    ready.resolve();
+    await answer;
+    await drain();
+    const expected = new Set<string>(stopped);
+    assert.deepEqual(sent, expected.has("yes") ? [] : ["Ada@example.test"]);
+    assert.equal(approval.aborted, expected.has("yes"));
+    for (const job of jobs) assert.equal(job.signal.aborted, expected.has(job.id));
+    assert.deepEqual(ws.sent.filter((message) => message.type === "run.stopped").map((message) => message.id).sort(), stopped);
+  } finally {
+    ready.resolve();
+    for (const job of jobs) runs.delete(job.id);
+    await drain();
+  }
 });
 
 for (const bound of [false, true]) {

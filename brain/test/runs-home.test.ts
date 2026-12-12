@@ -1952,6 +1952,55 @@ for (const [first, request, draft, target, other] of [
   });
 }
 
+for (const [request, action] of [
+  ["Send the email to Ada Smith", { action: "send", draft_id: 7 }],
+  ["Reply to the email from Ada Smith", { action: "reply", id: 31, body: "Hi", send: true }],
+] as const) for (const withdraw of [true, false]) {
+  test(`an address-only Mail card keeps the requested name: ${request} (${withdraw ? "withdraw" : "protect"})`, async () => {
+    const { home, ws, say, settle, sent, runs, done, current, hold, checking, release } = heldApproval(true,
+      (_body, n) => n === 1 ? toolCall(n, "mail", { ...action, final: true }) : modelSays("Done."));
+    const send = ws.send;
+    ws.send = (raw) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      const result = call.tool === "mail_reply" ? { ok: true, text: "Drafted a reply as draft 7: to ada@example.test, “Hello”, “Hi”." }
+        : call.args.approval ? { ok: true, text: "Sent.", effect: "confirmed" }
+        : { ok: false, consent: "Send the email to ada@example.test, “Hello”, saying “Hi”?", consent_tier: "spoken", consent_token: "token" };
+      queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: call.id, ...result })));
+    };
+    const tasks = withdraw ? ["Draft a text to Dana", "Search my email for the tracking number"] : ["Draft an email to Dana", "Draft an email to Bea"];
+    const jobs = tasks.map((request, i) => ({ id: `job${i}`, request, label: runLabel(request), started: Date.now(), slot: i + 1, from: "c1",
+      turn: { abort: new AbortController(), agent: true }, status: { state: "thinking" }, on: new Set() }));
+    try {
+      await say("original", request, "voice", { final: true });
+      await settle(() => replies(sent).some((reply) => reply.id === "original"));
+      const id = current()?.id;
+      assert.ok(id);
+      for (const job of jobs) runs().set(job.id, job);
+      const fields = { final: true, voice_confirmation: id };
+      if (withdraw) {
+        hold(id);
+        await say("approve", "Yes", "voice", fields);
+        await checking.promise;
+      }
+      await say("stop", withdraw ? "No, cancel the email to Ada Smith and the text to Dana, not the search."
+        : "Cancel the emails not the email to Ada Smith", "voice", fields);
+      release.resolve();
+      if (withdraw) await settle(() => replies(sent).some((reply) => reply.id === "approve"));
+      assert.deepEqual(sent.filter((entry) => entry.type === "call" && entry.args.approval), []);
+      assert.equal(current()?.id, withdraw ? undefined : id);
+      assert.deepEqual(sent.filter((entry) => entry.type === "confirm.cleared").map((entry) => entry.outcome), withdraw ? ["no"] : []);
+      assert.deepEqual(sent.filter((entry) => entry.type === "run.stopped").map((entry) => entry.id).sort(), withdraw ? ["job0"] : ["job0", "job1"]);
+      assert.deepEqual(jobs.map((job) => job.turn.abort.signal.aborted), [true, !withdraw]);
+    } finally {
+      for (const job of jobs) runs().delete(job.id);
+      release.resolve();
+      await done();
+    }
+  });
+}
+
 for (const [tool, request, args, consent, withdrawal] of [
   ...["Sam Woods, one-on-one,", "the chat “Sam Woods”", "the group Sam Woods"].map((who) => [
     "messages", "text her that I'm outside", { text: "I'm outside" }, `Send “I'm outside” to ${who} in Messages?`, "No, cancel the text to Sam Woods, not the other text",

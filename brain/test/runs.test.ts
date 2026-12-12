@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, pendingReply, runLabel, runLimit, SLOTS, stopRecipient } from "../src/runs.ts";
+import { control, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, pendingReply, runLabel, runLimit, SLOTS, stopAction, stopRecipient } from "../src/runs.ts";
 
 const runs = [
   { id: "desk", request: "look for a standing desk on Amazon", label: "Standing desk", started: 1 },
@@ -175,9 +175,9 @@ test("an ordinary decline does not take a named Stop or a new request for an ans
 test("a No with a cancellation steers a named task only when a target survives", () => {
   const search = { id: "search", request: "Search my messages for the tracking number", label: "Tracking number", started: 1 };
   const message = { id: "draft", request: "Draft a message to Dana", label: "Message Dana", started: 2 };
-  const card = { tool: "messages_send", request: "Text Sam hello" };
+  const card = stopAction({ tool: "messages_send", request: "Text Sam hello" });
   assert.equal(pendingReply("No, cancel the message", [search], card)?.kind, "decline");
-  assert.equal(pendingReply("Cancel the message", [search], { tool: "move_event" }), undefined);
+  assert.equal(pendingReply("Cancel the message", [search], stopAction({ tool: "move_event" })), undefined);
   assert.equal(pendingReply("Stop the call", [search], card), undefined);
   for (const text of ["No, cancel the message, not the search.", "Cancel the message not the search"]) {
     assert.equal(pendingReply(text, [search], card)?.kind, "decline");
@@ -195,7 +195,7 @@ test("the first word of a held message is not part of the recipient name", () =>
     ["email", "GMAIL_SEND_EMAIL", { recipient_email: "Sam@example.test", body: "Woods is late" }],
   ] as const) {
     const request = `${channel} Sam Woods is late`;
-    const card = { tool, request, recipient: stopRecipient(request, args) };
+    const card = stopAction({ tool, request, recipient: stopRecipient(request, args) });
     const draft = { id: "draft", request: `Draft the ${channel} to Sam Woods`, label: runLabel(request), started: 1 };
     assert.deepEqual(pendingReply(`Cancel the ${channel} to Sam Woods, not the ${channel} to Sam`, [draft], card), { kind: "stop", runs: ["draft"] });
     assert.deepEqual(pendingReply(`Cancel the ${channel} to Sam, not the ${channel} to Sam Woods`, [draft], card), { kind: "decline" });
@@ -204,7 +204,7 @@ test("the first word of a held message is not part of the recipient name", () =>
 
 test("a Messages withdrawal can name the requested chat or its resolved contact", () => {
   const request = "text her that I'm outside";
-  const card = { tool: "messages_send", request, contact: "Sam", recipient: stopRecipient(request, { chat: "Samuel" }) };
+  const card = stopAction({ tool: "messages_send", request, contact: "Sam", recipient: stopRecipient(request, { chat: "Samuel" }) });
   const draft = { id: "draft", request: "Draft a text to Dana", label: "Text Dana", started: 1 };
   for (const name of ["Sam", "Samuel"]) {
     assert.deepEqual(pendingReply(`Cancel the text to ${name}, not the other text`, [draft], card), { kind: "decline" });

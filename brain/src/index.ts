@@ -61,7 +61,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Control, control, freeSlot, isHandoff, listed, midStep, pendingReply, runLabel, runLimit, stopRecipient, type Tier } from "./runs.ts";
+import { type Addressable, type Control, control, freeSlot, isHandoff, listed, midStep, pendingReply, runLabel, runLimit, type StopAction, stopAction, stopRecipient, type Tier } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -287,7 +287,7 @@ interface Attachment { device: string; timeZone: string; locationTimeZone?: stri
 /** `from`: the connection that asked; `on`: the other devices' connections it has called; `asking`: one of them holds a call while it asks the person for a yes. */
 interface ReceiptWork { abort: AbortController; conn?: string; node?: string; close?: () => void }
 interface RunBudget { handoff: boolean; steps: number }
-interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approvalFor?: string }
+interface Run extends Addressable { slot: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approvalFor?: string }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
 interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; canDispatch?: () => boolean; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
@@ -1037,7 +1037,7 @@ export class Home extends DurableObject<Env> {
   private pendingAction?: AppAction;
   /** The confirm the Home window shows for `pending`, when it was asked, and the message it went out as, sent again to the install's next socket. */
   private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean; withdrawn?: boolean; answers?: Set<string>;
-    recipient?: string[]; requestedTo?: string; continued?: boolean;
+    recipient?: string[]; requestedTo?: string; continued?: boolean; stopAction?: StopAction;
     mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; consentTiers?: boolean; mailScope?: MailScope; outlookSource?: string } };
   private pendingRecipient?: RecipientQuestion;
   private readonly clarifications = new WeakMap<WebSocket, ClarificationPrompt>();
@@ -5287,15 +5287,17 @@ export class Home extends DurableObject<Env> {
       const tier = this.approvalTier(action);
       return tier === "tap" || (via !== "typed" && (via !== "voice" || !speechFinal || (tier === "trusted" && !speechTrusted)));
     };
+    const question = mine ? this.pendingConfirm : undefined;
+    const identity = question && (question.stopAction ??= stopAction({
+      tool: heldMac?.tool ?? admittedAction?.tool,
+      contact: heldMac?.tool === "messages_send" ? heldMac.args?.chat : question.requestedTo ?? admittedAction?.arguments.recipient_email,
+      request: question.continued ? undefined : question.mac?.request,
+      label: question.continued ? undefined : this.pendingRun?.label, sending: question.sent?.kind === "send",
+      recipient: question.recipient,
+    }));
     const response = install && ingress && !separate && !clarification && fresh === undefined && !approving && !archive && !this.pendingConfirm?.cloud
       && (via === "typed" || (via === "voice" && speechFinal)) && (ingress.confirmation || waiting())
-      ? pendingReply(text, concurrent ? [...this.runs.values()].filter((run) => !admittedAction || run.turn.pendingAction !== admittedAction) : [], {
-        tool: heldMac?.tool ?? admittedAction?.tool,
-        contact: heldMac?.tool === "messages_send" ? heldMac.args?.chat : this.pendingConfirm?.requestedTo ?? admittedAction?.arguments.recipient_email,
-        request: this.pendingConfirm?.continued ? undefined : this.pendingConfirm?.mac?.request,
-        label: this.pendingConfirm?.continued ? undefined : this.pendingRun?.label, sending: this.pendingConfirm?.sent?.kind === "send",
-        recipient: this.pendingConfirm?.recipient,
-      }) : undefined;
+      ? pendingReply(text, concurrent ? [...this.runs.values()].filter((run) => !admittedAction || run.turn.pendingAction !== admittedAction) : [], identity) : undefined;
     if (response && ingress) {
       if (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester)) return;
       const card = this.pendingConfirm;
@@ -5460,6 +5462,7 @@ export class Home extends DurableObject<Env> {
     let approvedBudget = replay ? this.pendingRun?.budget : undefined;
     const original = this.pendingRun && !isReceiptRun(this.pendingRun.id) ? this.pendingRun.id : undefined;
     let approvalFor = replay ? original : undefined;
+    let approval: StopAction | undefined;
     if (mine && this.pendingConfirm && !replay) {
       const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS;
       const outcome = expired || freshScreen ? "expired" : cleanupPending ? approvedCleanup ? "yes" : "no" : !affirmative(text) ? "no" : unkeyed ? "refused" : "yes";
@@ -5467,6 +5470,7 @@ export class Home extends DurableObject<Env> {
       if (outcome === "yes") {
         approvedBudget = this.pendingRun?.budget;
         if (this.pendingAction) approvalFor = original;
+        if (this.pendingAction && admittedCard?.sent?.kind === "send") approval = admittedCard.stopAction;
       }
       if (this.pendingRun && isReceiptRun(this.pendingRun.id) && !(resuming && outcome === "yes")) this.clearConfirm();
       else if (cleanupPending) this.clearConfirm(resuming);
@@ -5511,7 +5515,7 @@ export class Home extends DurableObject<Env> {
       this.pendingAction = undefined;
       this.pendingRun = undefined;
     }
-    const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), approvalFor, ...(approvedCleanup ? { archive: true } : {}) };
+    const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), approvalFor, approval, ...(approvedCleanup ? { archive: true } : {}) };
     this.runs.set(id, run);
     const status = link.status;
     link.status = (now) => {
@@ -5948,8 +5952,14 @@ export class Home extends DurableObject<Env> {
         if (typeof body === "string") reminder = `Text to ${who ?? "the open chat"}: “${body}”. Tap Approve on the Mac to send it.`;
       }
       if (name === "mail_send") {
-        if (reply.startsWith("Send the email to ")) confirm.recipient = stopRecipient(reply);
         confirm.requestedTo = turn.consentRecipient ?? (turn.releasedMac ? undefined : replay?.requestedTo);
+        const to = /^Send the email to ([^,]+),/.exec(reply)?.[1];
+        const mailbox = /^[^\s<>]+@[^\s<>]+$/;
+        if (to && !confirm.continued && mailbox.test(to) && (!confirm.requestedTo || mailbox.test(confirm.requestedTo))) {
+          confirm.requestedTo = to;
+          const body = /, saying “([\s\S]*?)…?”\?$/.exec(reply)?.[1];
+          confirm.recipient = stopRecipient(request, { body });
+        } else if (to) confirm.recipient = stopRecipient(reply);
       }
       confirm.mac = { request, reminder: turn.private ? masked(reminder) : reminder,
         reminded: (!!replay && !turn.releasedMac) || turn.consentTier === "tap", tier: turn.consentTier, consentTiers: attachment.consentTiers, mailScope,
