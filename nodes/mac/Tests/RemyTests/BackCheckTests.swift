@@ -228,6 +228,40 @@ struct BackCheckTests {
         }
     }
 
+    @Test func switchingTabsDuringAReadEndsVerificationEvenIfTheOriginalReturns() async throws {
+        var reads = 0
+        let outcome = try await BackCheck.goBack(initial: issues, read: {
+            reads += 1
+            if reads == 2 { throw BackCheck.TargetChanged() }
+            return reads == 1 ? issues : thread
+        }, press: {}, pressOther: { _ in Issue.record("pressed a button after losing the tab"); return false },
+        reads: 3, pause: .milliseconds(1))
+        #expect(outcome == .unreadable)
+        #expect(reads == 2)
+    }
+
+    @Test func onlyAToolbarInsideTheSelectedContentCanSupplyHistoryOrABackButton() async throws {
+        let window = BackCheck.Scope<Int>()
+        let outside = window.child(enteringTab: false, under: 1)
+        let content = outside.child(enteringTab: true, under: 1)
+        let inside = content.child(enteringTab: false, under: 2)
+        #expect(outside.toolbar == nil && !outside.inTab)
+        #expect(content.toolbar == nil && content.inTab)
+        #expect(inside.toolbar == 2 && inside.inTab)
+        #expect(inside.child(enteringTab: false, under: nil).toolbar == 2)
+        #expect(inside.child(enteringTab: true, under: nil).toolbar == nil)
+        for (back, forward) in [(outside, inside), (inside, outside), (content, content)] {
+            var mixed = issues
+            if back.toolbar == nil { mixed.back = .unknown }
+            if forward.toolbar == nil { mixed.forward = .unknown }
+            #expect(BackCheck.compare(mixed, thread) == .unreadable)
+            let refused = Window([mixed, mixed], button: .some(thread))
+            refused.pressError = notSent
+            let result = try await refused.run()
+            #expect(!result.ok && result.unsure && refused.buttonPresses == 0)
+        }
+    }
+
     @Test func thePredecessorComesFromTheOriginalTabNotARecognizedDestination() async throws {
         var leaving = issues
         leaving.back = .destination("https://test.invalid/activity")
@@ -261,7 +295,7 @@ struct BackCheckTests {
         var arrived = thread
         arrived.back = hidden
         for pair in [(leaving, arrived), (leaving, thread), (issues, arrived)] {
-            let window = Window([pair.0, pair.1], button: .some(thread))
+            let window = Window([pair.0, pair.1, thread], button: .some(thread))
             let result = try await window.run()
             #expect(!result.ok && result.unsure && result.text == nil)
             #expect(window.presses == 1 && window.buttonPresses == 0)

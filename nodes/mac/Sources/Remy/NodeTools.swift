@@ -1258,18 +1258,18 @@ final class NodeTools {
         }
         Self.exposeWebContent(of: app)
         let name = app.localizedName ?? "the app"
-        let initial = Self.backView(in: pinned)
-        guard initial.view != nil, live() else { return missing }
         do {
+            let initial = try Self.backView(in: pinned)
+            guard initial.view != nil, live() else { return missing }
             let driver = try await cua()
             guard live() else { return missing }
             let outcome = try await BackCheck.goBack(
                 initial: initial.view,
                 read: {
                     guard live() else { throw RunEnded() }
-                    let state = Self.backView(in: pinned)
-                    guard live() else { throw RunEnded() }
-                    return state.view
+                    let state = try Self.backView(in: pinned)
+                    guard live(), let view = state.view else { throw BackCheck.TargetChanged() }
+                    return view
                 },
                 press: {
                     guard live() else { throw RunEnded() }
@@ -1278,7 +1278,7 @@ final class NodeTools {
                         "key": .string("["), "modifiers": .array([.string("cmd")]), "session": .string(session)])
                 },
                 pressOther: { before in
-                    let fresh = Self.backView(in: pinned)
+                    let fresh = try Self.backView(in: pinned)
                     guard fresh.view == before, let button = fresh.button, let original = initial.button,
                           CFEqual(button, original), live() else { return false }
                     return AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
@@ -1287,6 +1287,24 @@ final class NodeTools {
         } catch {
             return BackCheck.result(.unreadable, app: name)
         }
+    }
+
+    /// The accessibility window of `windowID`: the one of its app's windows at the window's frame on screen.
+    private static func axWindow(pid: Int32, windowID: Int) -> AXUIElement? {
+        guard let id = CGWindowID(exactly: windowID),
+              let row = (CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[CFString: Any]])?.first,
+              row[kCGWindowOwnerPID] as? Int32 == pid, let bounds = row[kCGWindowBounds] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var windows: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) == .success else { return nil }
+        let matched = (windows as? [AXUIElement] ?? []).filter { window in
+            Panes.frame(of: window).map {
+                abs($0.minX - frame.minX) < 2 && abs($0.minY - frame.minY) < 2 && abs($0.width - frame.width) < 2 && abs($0.height - frame.height) < 2
+            } == true
+        }
+        return matched.count == 1 ? matched[0] : nil
     }
 
     private struct BackTarget: Equatable {
@@ -1304,7 +1322,7 @@ final class NodeTools {
         }
     }
 
-    private static func backView(in window: AXUIElement) -> (view: BackCheck.View<BackTarget>?, button: AXUIElement?) {
+    private static func backView(in window: AXUIElement) throws -> (view: BackCheck.View<BackTarget>?, button: AXUIElement?) {
         func selectedTab(_ group: AXUIElement) -> AXUIElement? {
             var selected: CFTypeRef?, tabs: CFTypeRef?
             guard AXUIElementCopyAttributeValue(group, kAXValueAttribute as CFString, &selected) == .success,
@@ -1314,39 +1332,40 @@ final class NodeTools {
             let matching = tabs.filter { CFEqual($0, selected) }
             return matching.count == 1 ? matching[0] : nil
         }
+        func tabContent(_ group: AXUIElement) -> AXUIElement? {
+            var raw: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(group, kAXContentsAttribute as CFString, &raw) == .success,
+                  let contents = raw as? [AXUIElement], contents.count == 1 else { return nil }
+            return contents[0]
+        }
         let deadline = ContinuousClock.now + .milliseconds(150)
-        var queue: [(AXUIElement, AXUIElement?, Bool)] = [(window, nil, false)]
+        var queue = [(window, BackCheck.Scope<AXUIElement>())]
         var index = 0
         var area: AXUIElement?, toolbar: AXUIElement?, back: AXUIElement?, forward: AXUIElement?
-        var pageInTab = false, toolbarInTab = false
-        var selection: (group: AXUIElement, tab: AXUIElement)?
+        var pageInTab = false
+        var selection: (group: AXUIElement, tab: AXUIElement, content: AXUIElement?)?
         while index < queue.count {
             guard index < 500, ContinuousClock.now < deadline, !Task.isCancelled else { return (nil, nil) }
-            let (element, bar, inTab) = queue[index]
+            let (element, scope) = queue[index]
             index += 1
             guard let role = attribute(element, kAXRoleAttribute) else { return (nil, nil) }
             if role == "AXWebArea" {
                 guard area == nil else { return (nil, nil) }
                 area = element
-                pageInTab = inTab
+                pageInTab = scope.inTab
                 continue
             }
             var content: AXUIElement?
             if role == kAXTabGroupRole {
                 guard selection == nil, let tab = selectedTab(element) else { return (nil, nil) }
-                selection = (element, tab)
-                var raw: CFTypeRef?
-                if AXUIElementCopyAttributeValue(element, kAXContentsAttribute as CFString, &raw) == .success,
-                   let contents = raw as? [AXUIElement], contents.count == 1 {
-                    content = contents[0]
-                }
+                content = tabContent(element)
+                selection = (element, tab, content)
             }
-            if let bar, role == kAXButtonRole {
+            if let bar = scope.toolbar, role == kAXButtonRole {
                 let label = [kAXTitleAttribute, kAXDescriptionAttribute].compactMap { attribute(element, $0) }.first { !$0.isEmpty }
                 if BackCheck.isBackLabel(label) || BackCheck.isForwardLabel(label) {
                     guard toolbar.map({ CFEqual($0, bar) }) ?? true else { return (nil, nil) }
                     toolbar = bar
-                    toolbarInTab = inTab
                     if BackCheck.isBackLabel(label) {
                         guard back == nil else { return (nil, nil) }
                         back = element
@@ -1357,16 +1376,18 @@ final class NodeTools {
                 }
             }
             if ["AXList", "AXOutline", "AXTable", "AXButton", "AXTextField", "AXTextArea", "AXStaticText", "AXImage"].contains(role) { continue }
-            let container = role == kAXToolbarRole ? element : bar
+            let container = role == kAXToolbarRole ? element : nil
             var raw: CFTypeRef?
             let status = AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &raw)
             if status == .attributeUnsupported || status == .noValue { continue }
             guard status == .success, let children = raw as? [AXUIElement] else { return (nil, nil) }
-            queue += children.map { child in (child, container, inTab || content.map { CFEqual(child, $0) } == true) }
+            queue += children.map { child in
+                (child, scope.child(enteringTab: content.map { CFEqual(child, $0) } == true, under: container))
+            }
         }
         func destination(_ item: AXUIElement?) -> BackCheck.Neighbor {
             var enabled: CFTypeRef?
-            guard pageInTab, toolbarInTab, let item,
+            guard pageInTab, back != nil, forward != nil, let item,
                   AXUIElementCopyAttributeValue(item, kAXEnabledAttribute as CFString, &enabled) == .success else { return .unknown }
             return .init(enabled: enabled as? Bool, url: url(of: item)?.absoluteString)
         }
@@ -1374,8 +1395,15 @@ final class NodeTools {
         let target = selection.map { BackTarget(window: window, toolbar: toolbar, tab: $0.tab) }
         let view = BackCheck.View(target: target, title: attribute(window, kAXTitleAttribute), page: page,
                                   pageTitle: area.flatMap { attribute($0, kAXTitleAttribute) }, back: destination(back), forward: destination(forward))
-        if let selection, selectedTab(selection.group).map({ CFEqual($0, selection.tab) }) != true { return (nil, nil) }
-        return (view, back)
+        if let selection {
+            if let content = selection.content, tabContent(selection.group).map({ CFEqual($0, content) }) != true {
+                throw BackCheck.TargetChanged()
+            }
+            guard selectedTab(selection.group).map({ CFEqual($0, selection.tab) }) == true else {
+                throw BackCheck.TargetChanged()
+            }
+        }
+        return (view, view.predecessor == nil ? nil : back)
     }
 
     /// The computer tool's key names in cua-driver's vocabulary.

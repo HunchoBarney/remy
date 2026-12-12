@@ -1,6 +1,19 @@
 import Foundation
 
 enum BackCheck {
+    struct Scope<Bar> {
+        private(set) var inTab = false
+        private(set) var toolbar: Bar?
+
+        func child(enteringTab: Bool, under bar: Bar?) -> Self {
+            if enteringTab { return Self(inTab: true) }
+            if inTab, let bar { return Self(inTab: true, toolbar: bar) }
+            return self
+        }
+    }
+
+    struct TargetChanged: Error {}
+
     enum Neighbor: Equatable {
         case unknown, disabled, destination(String)
 
@@ -52,15 +65,17 @@ enum BackCheck {
         for _ in 0..<reads {
             guard ContinuousClock.now < deadline else { return .unreadable }
             try await Task.sleep(for: pause)
-            let after = try await read()
+            let after: View<T>?
+            do { after = try await read() }
+            catch is TargetChanged { return .unreadable }
             try Task.checkCancellation()
-            guard let previous = before.predecessor else { return .unreadable }
+            guard before.predecessor != nil else { return .unreadable }
             if let after, after.target != before.target { return .unreadable }
             switch compare(before, after) {
             case .wentBack: return .wentBack
             case .unchanged: break
             case .unreadable:
-                if let page = after?.page, page != before.page, page != previous { return .unreadable }
+                if let page = after?.page, page != before.page { return .unreadable }
                 unchanged = false
             }
         }
