@@ -35,13 +35,16 @@ enum BackCheck {
                       && label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
               }) else { return nil }
         if source[hostRange.upperBound...].hasPrefix(":") {
-            guard let port = parts.port, (1...65535).contains(port) else { return nil }
+            guard scheme == "https" || scheme == "http", let port = parts.port, (1...65535).contains(port) else { return nil }
             parts.port = port
         }
+        let encodedPath = parts.percentEncodedPath
+        guard let path = encodedPath.removingPercentEncoding,
+              !encodedPath.lowercased().contains("%2f"), !path.contains("\\") else { return nil }
         parts.scheme = scheme
         parts.host = name
         if (scheme == "https" && parts.port == 443) || (scheme == "http" && parts.port == 80) { parts.port = nil }
-        parts.path = parts.path.isEmpty ? "/" : parts.path
+        parts.path = path.isEmpty ? "/" : path
         return parts.url?.standardized.absoluteString.removingPercentEncoding
     }
 

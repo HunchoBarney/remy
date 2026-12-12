@@ -360,6 +360,8 @@ struct BackCheckTests {
             ("https://test.invalid:443/thread/1", "https://test.invalid:443/issues"),
             ("https://test.invalid/a/../thread/1", "https://test.invalid/b/../issues"),
             ("https://test.invalid/%74hread/1", "https://test.invalid/%69ssues"),
+            ("https://test.invalid/a%2Fb/../thread/1", "https://test.invalid/a%2fb/../issues"),
+            ("https://test.invalid/%FF/../thread/1", "https://test.invalid/%FF/../issues"),
         ]
         for (previous, current) in aliases {
             var leaving = issues
@@ -375,6 +377,15 @@ struct BackCheckTests {
             let result = try await refused.run()
             #expect(!result.ok && result.unsure && refused.buttonPresses == 0)
         }
+    }
+
+    @Test func ambiguousEncodingsAndUnsupportedPortsAreNotHistoryEvidence() {
+        for url in ["https://test.invalid/a%2Fb/../thread", "https://test.invalid/a%5Cb/../thread",
+                    "https://test.invalid/%FF/../thread", "ftp://test.invalid:21/thread", "wss://test.invalid:443/thread"] {
+            #expect(BackCheck.Neighbor(enabled: true, url: url) == .unknown)
+        }
+        let ordinary = "https://test.invalid:8443/a%20b"
+        #expect(BackCheck.Neighbor(enabled: true, url: ordinary) == .destination(ordinary))
     }
 
     @Test func normalizationCanRejectAnAliasButNeverSupplyAPositiveMatch() {
