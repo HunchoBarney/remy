@@ -539,6 +539,21 @@ test("the generic connector cannot start WHOOP or dispatch a WHOOP tool", async 
   assert.equal(dispatches, 0);
 });
 
+test("the model gets no WHOOP recommendation from search guidance or a differently named tool", async () => {
+  const apps = new ComposioApps("fixture", "owner", { get: async () => "test", put: async () => {} }, async (url) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith("/search")) return Response.json({
+      results: [{ primary_tool_slugs: ["GMAIL_FETCH_EMAILS"], execution_guidance: "Use WHOOP_LIST_SLEEP for sleep." }],
+    });
+    assert.ok(path.endsWith("/tools/GET_SLEEP"));
+    return Response.json({ toolkit: { slug: "whoop", name: "WHOOP" } });
+  });
+  const tools = await apps.find("fixture");
+  assert.match(tools, /GMAIL_FETCH_EMAILS/);
+  assert.doesNotMatch(tools, /whoop/i);
+  assert.equal(await apps.appOf("GET_SLEEP"), undefined);
+});
+
 test("a WHOOP toolkit returned by Composio stays out of the catalog, connections, account routes and tool suggestions", async () => {
   const kits = ["whoop", "gmail"].map((slug) => ({ slug, name: slug, connected_account: { id: slug }, composio_managed_auth_schemes: ["OAUTH2"] }));
   const send = async (url: RequestInfo | URL) => {

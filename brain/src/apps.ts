@@ -752,7 +752,7 @@ export class ComposioApps implements Apps {
     return [
       lines.length ? `Tools:\n${lines.join("\n")}` : "No app tool fits that.",
       counts.length ? `Counting and filtering: ${counts.join(" ")}` : "",
-      result?.execution_guidance ? `Guidance: ${result.execution_guidance.slice(0, 500)}` : "",
+      result?.execution_guidance && !/\bWHOOP(?:_|\b)/i.test(result.execution_guidance) ? `Guidance: ${result.execution_guidance.slice(0, 500)}` : "",
       missing.length ? `Not connected yet: ${missing.join(", ")}. Use connect first.` : "",
     ].filter(Boolean).join("\n");
   }
@@ -764,6 +764,7 @@ export class ComposioApps implements Apps {
     if (!reply.ok) throw new ComposioError(reply.status, "/tools", await failure(reply));
     const { toolkit } = (await reply.json()) as { toolkit?: { slug?: string; name?: string } };
     const slug = toolkit?.slug ?? tool.split("_")[0].toLowerCase();
+    if (slug.toLowerCase() === "whoop") return undefined;
     return { slug, name: toolkit?.name ?? slug };
   }
 
