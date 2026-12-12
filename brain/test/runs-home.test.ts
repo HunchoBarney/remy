@@ -82,7 +82,7 @@ const toolCall = (n: number, name: string, args: Record<string, unknown>) => ({
 });
 const modelSays = (text: string) => ({ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text }] });
 
-for (const route of ["stable", "changed", "repeat Details", "renamed", "stale read", "wrong window", "missing step", "refusal only", "uncoded", "partial", "lost reply"] as const) {
+for (const route of ["stable", "changed", "repeat Details", "renamed", "stale read", "wrong window", "missing step", "busy", "refusal only", "uncoded", "partial", "lost reply"] as const) {
   test(`KAR-397: a Mac batch stopped before dispatch needs fresh targeted steps and final proof (${route})`, async () => {
     const scope = { pid: 7001, window_id: 71 };
     const batch = { ...scope, steps: [{ click: { name: "Details" } }, { click: { name: "Preview" } }] };
@@ -127,6 +127,7 @@ for (const route of ["stable", "changed", "repeat Details", "renamed", "stale re
         : { ok: false, error: "No steps ran. Read the intended window.", result_code: route === "uncoded" ? undefined : "batch_needs_target", unsure: route === "lost reply" };
       const result = frame.tool === "run_steps" ? refusal : frame.tool === "get_window_state"
         ? { ok: true, text: `window_id=${window} pid=7001 elements=${rows.split("\n").length} snapshot_id=s0000000${++reads}\n\n- ${rows}${invalidated}` }
+        : route === "busy" && calls.length === 3 ? { ok: false, error: "Busy.", busy: { app: "Sample Forms", run: "just-ended" } }
         : { ok: true, text: "Pressed the fixture control." };
       queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
     };
@@ -142,7 +143,7 @@ for (const route of ["stable", "changed", "repeat Details", "renamed", "stale re
         assert.match(prompts[1], /No steps ran\. Read the intended window\./);
         const expected = ["run_steps"];
         if (route !== "refusal only") expected.push("get_window_state", "s00000001:1");
-        if (route !== "refusal only" && route !== "stale read" && route !== "missing step") expected.push("get_window_state");
+        if (!["refusal only", "stale read", "missing step", "busy"].includes(route)) expected.push("get_window_state");
         if (route === "stable" || route === "uncoded") expected.push("s00000002:2");
         if (route === "stable") expected.push("get_window_state");
         assert.deepEqual(calls, expected);
@@ -154,12 +155,14 @@ for (const route of ["stable", "changed", "repeat Details", "renamed", "stale re
   });
 }
 
-for (const route of ["stale", "replacement", "consumed", "final verified", "final unverified"] as const) {
+for (const route of ["stale", "replacement", "consumed", "final verified", "final unverified", "final token verified", "final token unverified", "final busy"] as const) {
   test(`KAR-397: a Mac yes releases only the exact recovery press (${route})`, async () => {
     const scope = { pid: 7001, window_id: 71 };
     const last = route.startsWith("final");
     const question = "Submit this draft?";
-    const target = { ...scope, element_token: "s00000001:1" };
+    const target = { ...(route.includes("token") ? {} : scope), element_token: "s00000001:1" };
+    const verified = route === "final verified" || route === "final token verified";
+    const prove = last && route !== "final busy";
     const submit = { click: { name: "Submit" } };
     const batch = { ...scope, steps: last ? [submit] : [submit, { click: { name: "Preview" } }] };
     let checks = 0;
@@ -167,7 +170,7 @@ for (const route of ["stale", "replacement", "consumed", "final verified", "fina
     const { home, ws, sent, say, settle, stored, done } = scriptedMac((body, n) => {
       if (body.text?.format?.name === "remy_check") {
         checks++;
-        return modelSays(JSON.stringify({ achieved: route !== "final unverified", evidence: "Fixture receipt" }));
+        return modelSays(JSON.stringify({ achieved: !route.endsWith("unverified"), evidence: "Fixture receipt" }));
       }
       plans++;
       if (plans === 1) return toolCall(n, "run_steps", batch);
@@ -193,6 +196,7 @@ for (const route of ["stale", "replacement", "consumed", "final verified", "fina
         : frame.tool === "get_window_state" ? { ok: true, text: `window_id=71 pid=7001 elements=${reads ? 1 : 2} snapshot_id=s0000000${++reads}\n\n${rows}` }
         : frame.args.element_token === target.element_token && !frame.args.approval
           ? { ok: false, consent: question, consent_token: "fixture-token", consent_tier: "spoken" }
+          : route === "final busy" && calls.length === 4 ? { ok: false, error: "Busy.", busy: { app: "Sample Forms", run: "just-ended" } }
           : { ok: true, text: "Submitted.", effect: "confirmed" };
       queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
     };
@@ -206,10 +210,11 @@ for (const route of ["stale", "replacement", "consumed", "final verified", "fina
         target, { ...target, approved: question, approval: "fixture-token" },
       ]);
       assert.equal(plans, 3);
-      assert.equal(reads, last ? 2 : 1);
-      assert.equal(checks, last ? 1 : 0);
-      assert.equal(replies(sent).at(-1).state, route === "final verified" ? "done" : "error");
-      assert.equal(replies(sent).at(-1).text, route === "final verified" ? "Submitted." : MAC_UNCONFIRMED);
+      assert.equal(reads, prove ? 2 : 1);
+      if (prove) assert.deepEqual(calls.at(-1).args, { ...scope, include_screenshot: false });
+      assert.equal(checks, prove ? 1 : 0);
+      assert.equal(replies(sent).at(-1).state, verified ? "done" : "error");
+      assert.equal(replies(sent).at(-1).text, verified ? "Submitted." : route === "final busy" ? "Busy." : MAC_UNCONFIRMED);
     } finally {
       await done();
     }

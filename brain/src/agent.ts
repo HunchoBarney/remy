@@ -208,6 +208,8 @@ export class Turn {
   get screenProof() {
     return this.openItem && !this.macProof.write ? (this.openItemProof ??= new MacScreenProof()) : this.macProof;
   }
+  private approvingBatchPress = false;
+  get singleUsePress() { return this.approvingBatchPress || this.screenProof.recovering; }
   private openItemBatch?: Write;
   private openItemCalls = 0;
   /** This turn ran a step he said yes to, or pressed a send, pay or delete control, so a failed done check never retries. */
@@ -260,17 +262,21 @@ export class Turn {
   }
 
   async replayMac(action: AppAction, question: string, token?: string): Promise<NodeResult> {
-    const { tool, args, step, final } = action.arguments as { tool: string; args: Record<string, unknown>; step: string; final?: boolean };
+    const { tool, args, step, final, heldPress } = action.arguments as {
+      tool: string; args: Record<string, unknown>; step: string; final?: boolean; heldPress?: MacScreenProof["heldPress"];
+    };
     this.approved = question;
     this.approval = token;
+    this.approvingBatchPress = !!heldPress;
     try {
       return await this.call(tool, args, step, this.node, final);
     } finally {
       if (this.consent === question) this.consentAction = action;
-      if (typeof action.arguments.lastInBatch === "boolean") {
-        this.macProof.endBatchAfterApproval(action.arguments.lastInBatch);
-        if (this.consentAction) this.consentAction.arguments.lastInBatch = action.arguments.lastInBatch;
+      if (heldPress) {
+        this.macProof.endBatchAfterApproval(heldPress);
+        if (this.consentAction) this.consentAction.arguments.heldPress = heldPress;
       }
+      this.approvingBatchPress = false;
       this.approved = this.approval = undefined;
     }
   }
@@ -299,7 +305,7 @@ export class Turn {
     args = stripReserved(args);
     const released = this.releasedMac;
     if (released?.action.arguments.tool === tool && jcs(released.action.arguments.args) === jcs(args)) return released.result;
-    const remaining = tool === "click" ? this.screenProof.remainingPresses : 0;
+    const heldPress = tool === "click" ? this.screenProof.heldPress : undefined;
     const finishProof = this.screenProof.begin(node, tool, args);
     if (typeof finishProof === "object") return finishProof;
     this.node.status({ state: "acting", device: this.node.device, step });
@@ -352,8 +358,8 @@ export class Turn {
       this.consent = result.consent;
       this.consentToken = result.consent_token;
       this.consentTier = result.consent_tier;
-      this.consentAction = macAction(tool, args, step, final || remaining > 0);
-      if (remaining) this.consentAction.arguments.lastInBatch = remaining === 1;
+      this.consentAction = macAction(tool, args, step, final || !!heldPress);
+      if (heldPress) this.consentAction.arguments.heldPress = heldPress;
       if (tool === "messages_send") this.consentApp = "Messages";
       this.abort.abort();
       throw new Error("needs consent");

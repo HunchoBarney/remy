@@ -70,6 +70,7 @@ interface Outline extends Scope { controls: Controls }
 interface Control { label: string; role?: string; identifier?: string }
 type Controls = Map<string, { token: string; control: Control } | null>;
 interface Presses { scope: Scope; remaining: Control[]; consumed: Set<string>; token?: string }
+interface HeldPress extends Scope { token: string; last: boolean }
 interface MacWrite extends Write {
   node: NodeLink;
   settled: boolean;
@@ -203,10 +204,19 @@ export class MacScreenProof {
 
   get recovering() { return this.recovery !== undefined; }
   get incomplete() { return this.recovery === null || !!this.recovery?.remaining.length; }
-  get remainingPresses() { return this.recovery?.remaining.length ?? 0; }
+  get heldPress(): HeldPress | undefined {
+    if (!this.recovery?.token) return;
+    const { pid, window_id } = this.recovery.scope;
+    return { pid, window_id, token: this.recovery.token, last: this.recovery.remaining.length === 1 };
+  }
 
-  endBatchAfterApproval(lastInBatch: boolean) {
-    this.recovery = lastInBatch && this.write?.scope ? { scope: this.write.scope, remaining: [], consumed: new Set() } : null;
+  endBatchAfterApproval(held: HeldPress) {
+    this.recovery = null;
+    const write = this.write;
+    if (!held.last || write?.tool !== "click" || write.outcome !== "ambiguous" || write.args.element_token !== held.token
+      || !sameTarget(write.args, held) || (write.scope && !sameScope(write.scope, held))) return;
+    write.scope = { pid: held.pid, window_id: held.window_id };
+    this.recovery = { scope: write.scope, remaining: [], consumed: new Set() };
   }
 
   begin(node: NodeLink, tool: string, args: Record<string, unknown>): ((result?: NodeResult) => void) | NodeResult | undefined {
