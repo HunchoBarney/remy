@@ -532,7 +532,7 @@ export function stopTargets(text: string, running: Addressable[], actions: StopA
   return actionStop(phrase, [...running].sort((a, b) => b.started - a.started), actions, generic);
 }
 
-function selectedRuns(running: Addressable[], selected: NonNullable<ReturnType<typeof actionStop>>) {
+function selectedRuns(running: Addressable[], selected: NonNullable<ReturnType<typeof stopTargets>>) {
   return running.filter((run) => run.approval ? selected.declines.has(run.approval) : selected.stopped.has(run.id)).map((run) => run.id);
 }
 
