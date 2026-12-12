@@ -301,6 +301,17 @@ test("app placement cannot turn a task into a message or hide its actual role", 
   }
 });
 
+test("a leading app is a location even when it is not running yet", () => {
+  for (const app of ["Slack", "Team Chat", "Messages"]) for (const pause of ["", ","]) {
+    const task = (request: string) => ({ id: "work", request, label: runLabel(request), started: 1, turn: { openApps: [] } });
+    const draft = task(`In ${app}${pause} draft a message to Bea`);
+    const read = task(`In ${app}${pause} read the message from Bea`);
+    assert.equal(declines("Cancel the message", [draft], true), false, draft.request);
+    assert.equal(declines("Cancel the message", [read], true), true, read.request);
+    assert.deepEqual(control("Cancel the message", [draft]), { kind: "stop", runs: ["work"] });
+  }
+});
+
 test("a correction replaces the newest run", () => {
   assert.deepEqual(control("no, not that one, the walnut one", runs), { kind: "redirect", run: "inbox" });
   assert.deepEqual(control("actually make it 9 instead", runs), { kind: "redirect", run: "inbox" });
