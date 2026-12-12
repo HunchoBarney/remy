@@ -6806,3 +6806,64 @@ for (const route of ["cc", "bcc", "extra_recipients", "comma", "opaque cc", "Out
     });
   }
 }
+
+for (const route of ["cc", "bcc", "comma", "opaque cc", "explicit To", "copy on send"]) {
+  for (const source of ["voice", "tap"]) for (const phase of ["waiting", "crossing Yes", "approved", "positive"]) {
+    test(`KAR-537: copied Gmail draft with ${route} respects Stop at ${source} (${phase})`, async (t) => {
+      const { ws, frame, hooks, models, say, holdAdmission, holdDispatch, untilReply, drain, access } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+      const create = "GMAIL_CREATE_EMAIL_DRAFT", send = "GMAIL_SEND_DRAFT";
+      const ada = "ada@example.test", bea = route === "opaque cc" ? "b42@example.test" : "bea@example.test";
+      const recipients = route === "comma" ? { recipient_email: `${ada}, ${bea}` }
+        : { recipient_email: ada, ...(route === "copy on send" ? {} : { [route === "bcc" ? "bcc" : "cc"]: [bea] }) };
+      const email = { ...recipients, subject: "Lunch", body: "Hi" };
+      const args = { draft_id: "d2", ...(route === "explicit To" ? { recipient_email: ada } : route === "copy on send" ? { cc: [bea] } : {}) };
+      const calls: string[] = [];
+      const model = hooks.model;
+      hooks.model = async (input) => models() === 1 ? appsCall({ action: "run", tool: create, arguments: email })
+        : models() === 3 ? appsCall({ action: "run", tool: send, arguments: args }, 3) : model(input);
+      t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+        if (input.includes("/tools/")) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
+        assert.ok(input.endsWith("/execute"));
+        const call = JSON.parse(String(init.body));
+        calls.push(call.tool_slug);
+        assert.deepEqual(call.arguments, call.tool_slug === create ? email : args);
+        return Response.json({ result_type: "completed", data: { successful: true, data: { id: call.tool_slug === create ? "d2" : "m2" } } });
+      });
+      await say("ask", `Draft an email to Ada and ${route === "bcc" ? "bcc " : route === "comma" ? "" : "cc "}Bea and send it`);
+      const first = ws.last("confirm")!;
+      await frame(ws, "request", spokenAnswer("yes", first.id));
+      await drain();
+      const second = ws.last("confirm")!;
+      assert.notEqual(first.id, second.id);
+      assert.equal(access().pendingAction.tool, send);
+      assert.deepEqual(calls, [create]);
+      const dispatch = phase === "waiting" ? undefined : holdDispatch();
+      const admission = phase === "crossing Yes" ? holdAdmission() : undefined;
+      const withdraw = () => frame(ws, "request", spokenAnswer("stop", source === "tap" ? second.id : undefined, "Stop the email to Bea, not the email to Ada"));
+      const tap = () => frame(ws, "confirm.answer", { id: second.id, source: "tap", yes: true });
+      try {
+        const replied = phase === "positive" ? undefined : untilReply("stop");
+        const early = admission && withdraw();
+        await admission?.checking;
+        const yes = dispatch && (source === "tap" ? tap() : frame(ws, "request", spokenAnswer("approve", second.id)));
+        await dispatch?.preparing;
+        if (dispatch) assert.equal(ws.last("confirm.cleared")?.outcome, "yes");
+        admission?.release();
+        if (replied) await Promise.all([early ?? withdraw(), replied]);
+        assert.deepEqual(calls, [create]);
+        dispatch?.release();
+        await yes;
+        await drain();
+        assert.equal(access().pendingConfirm, undefined);
+        await tap();
+        await drain();
+        assert.deepEqual(calls, phase === "positive" ? [create, send] : [create]);
+      } finally {
+        admission?.release();
+        dispatch?.release();
+        await frame(ws, "stop");
+        await drain();
+      }
+    });
+  }
+}

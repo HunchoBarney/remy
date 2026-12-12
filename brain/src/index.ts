@@ -6310,9 +6310,12 @@ export class Home extends DurableObject<Env> {
     if (state === "confirm" && !keepConfirm) {
       confirm.continued = !!(turn.releasedMac || replay?.continued || (admittedCard && !replay && turn.consequential));
       const action = turn.consentAction;
-      if (confirm.continued && createdDraft && approval && action?.tool === "GMAIL_SEND_DRAFT" && !action.arguments.recipient_email
+      if (confirm.continued && createdDraft && approval && action?.tool === "GMAIL_SEND_DRAFT"
           && action.arguments.draft_id === createdDraft && action.account?.id === approval.action.account?.id) {
-        confirm.stopAction = stopAction({ tool: action.tool, sending: true, recipient: admittedCard?.continuation, ...this.sendDestinations(approval.action) });
+        const draft = sendMailboxes(approval.action.arguments), send = sendMailboxes(action.arguments);
+        const mailboxes = [...new Set([...draft, ...send])].filter((address) => address || (!draft[0] && !send[0]));
+        confirm.stopAction = stopAction({ tool: action.tool, sending: true, recipient: admittedCard?.continuation,
+          mailbox: mailboxes.length === 1 ? mailboxes[0] : mailboxes });
       } else if (confirm.continued && approval?.sending && action) {
         const mac = action.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
         if (mac ? sendPress(mac.tool, mac.args, turn.consentTier, turn.consent) : action.tool !== REMY_BULK && this.messageSend(action)) {
