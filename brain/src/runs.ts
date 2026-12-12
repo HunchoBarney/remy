@@ -157,15 +157,16 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean): Con
   const requested = targets.split(NAME_SEPARATOR).map(terms).filter((name) => name.length);
   const candidates = names.filter(({ words }) => requested.some((name) => matches(name, words)));
   if (!candidates.length) return answering ? undefined : { kind: "clarify" };
-  if (/\b(?:not\s+to|to\s+not)\b/i.test(phrase)) {
-    const description = words(phrase).filter((word) => !FILLER.has(word));
-    const literal = candidates.filter(({ run }) => {
+  const description = (text: string) => words(text.replace(/\b(?:don['’]?t|do\s+not)\b/gi, "not")).filter((word) => !FILLER.has(word));
+  const negativeNames = candidates.filter(({ run }) => description(run.request).includes("not"));
+  if (negativeNames.length) {
+    const asked = description(phrase);
+    const literal = negativeNames.filter(({ run }) => {
       let next = 0;
-      for (const word of words(run.request)) if (word === description[next]) next++;
-      return next === description.length;
+      for (const word of description(run.request)) if (word === asked[next]) next++;
+      return next === asked.length;
     });
-    if (literal.length === 1) return { kind: "stop", runs: [literal[0].run.id] };
-    if (candidates.some(({ words }) => words.has("not"))) return { kind: "clarify" };
+    return literal.length === 1 ? { kind: "stop", runs: [literal[0].run.id] } : { kind: "clarify" };
   }
   const selected = exact.length === 1 ? candidates.filter(({ run }) => run === exact[0]) : candidates;
   const alternatives = exclusions.flatMap((phrase) => phrase.split(/,|&|\b(?:and|plus|or)\b/i))
@@ -186,6 +187,13 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean): Con
   }
   const stopped = selected.filter(({ run }) => !excluded.has(run.id)).map(({ run }) => run.id);
   return stopped.length ? { kind: "stop", runs: stopped } : { kind: "clarify" };
+}
+
+export function declines(text: string): boolean {
+  const said = words(text.trim().replace(REQUEST_PREFIX, "")).join(" ").replace(/ (?:please|thanks|thank you)$/, "");
+  if (/^(?:(?:no|nope) )?(?:no|nope|not (?:now|yet)|(?:don't|dont|do not)(?: (?:send|do) (?:it|that))?)$/.test(said)) return true;
+  const stop = STOP.exec(said);
+  return !!stop && (THIS.test((stop[1] ?? stop[2] ?? "").trim()) || /\bnot (?:now|yet)$/.test(said));
 }
 
 /**

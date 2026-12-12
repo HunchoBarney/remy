@@ -61,7 +61,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Control, control, freeSlot, isHandoff, listed, midStep, runLabel, runLimit, type Tier } from "./runs.ts";
+import { type Control, control, declines, freeSlot, isHandoff, listed, midStep, runLabel, runLimit, type Tier } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -5282,6 +5282,15 @@ export class Home extends DurableObject<Env> {
       const tier = this.approvalTier(action);
       return tier === "tap" || (via !== "typed" && (via !== "voice" || !speechFinal || (tier === "trusted" && !speechTrusted)));
     };
+    if (install && ingress && !separate && !clarification && fresh === undefined && !approving && !archive && !this.pendingConfirm?.cloud
+        && (via === "typed" || (via === "voice" && speechFinal)) && (ingress.confirmation || waiting()) && declines(text)) {
+      if (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester)) return;
+      const card = this.pendingConfirm;
+      if (!card || card.id !== ingress.confirmation || card.busy || !waiting()) return void await confirmationChanged();
+      this.clearConfirm();
+      ws.send(JSON.stringify({ type: "confirm.cleared", id: card.id, outcome: "no" }));
+      return void await this.say(ws, id, text, via, "Okay, I won't do that.");
+    }
     const held = owned.filter((run) => run.asking);
     if (held.length && !confirmId && (affirmative(text) || archiveAnswer === "yes" || /^\s*(?:no|nope|don't|do not|cancel|never mind)[\s.!]*$/i.test(text))) {
       const where = KIND[attached(ws).kind ?? "mac"].label;

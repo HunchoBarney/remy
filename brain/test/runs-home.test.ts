@@ -1728,6 +1728,8 @@ test("voice Stop preserves 'not to' in the requested reminder", async () => {
   await checkVoiceStop(reminders, "stop the reminder not to forget groceries", "groceries");
   await checkVoiceStop({ ...reminders, groceries: "set a reminder to not forget the groceries" }, "stop the reminder to not forget the groceries", "groceries");
   await checkVoiceStop({ ...reminders, groceries: "set a reminder for tomorrow not to forget the groceries" }, "stop the reminder not to forget the groceries", "groceries");
+  await checkVoiceStop({ ...reminders, groceries: "set a reminder about not forgetting the groceries" }, "stop the reminder about not forgetting the groceries", "groceries");
+  await checkVoiceStop({ ...reminders, groceries: "set a reminder: don’t forget the groceries" }, "stop the reminder not to forget the groceries", "groceries");
 });
 
 test("voice Stop resolves a correction's command before replacing the newest task", async () => {
@@ -1788,8 +1790,12 @@ test("voice Stop does not assume a different description means the only draft is
 });
 
 for (const voiceConfirmations of [false, true]) {
-  test(`a non-task cancel declines the waiting send before a late yes (bound: ${voiceConfirmations})`, async () => {
-    const { ctx, ws, home, say, settle, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", consentTiers: true, voiceConfirmations });
+  for (const [title, task, decline, full] of [
+    ["a non-task cancel", deskAndTable.desk, voiceConfirmations ? "No, cancel it, not now" : "Cancel, not now", false],
+    ["a cancel sharing a search term", "Find the tracking number in my messages", "No, cancel the message, not now", false],
+    ["a decline at capacity", deskAndTable.desk, voiceConfirmations ? "No" : "Cancel, not now", true],
+  ] as const) test(`${title} declines the waiting send before a late yes (bound: ${voiceConfirmations})`, async () => {
+    const { ctx, ws, home, say, settle, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations });
     ctx.getWebSockets = () => [ws];
     const send = ws.send;
     ws.send = (raw) => {
@@ -1798,21 +1804,39 @@ for (const voiceConfirmations of [false, true]) {
       if (frame.type === "call") queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ok: true, text: "Sent." })));
     };
     try {
-      await say("desk", deskAndTable.desk, "voice", { final: true });
+      await say("desk", task, "voice", { final: true });
+      if (full) for (let i = 1; i < 7; i++) await say(`job-${i}`, `research topic ${i}`);
       const desk = runs().get("desk")!.turn.abort.signal;
       Object.assign(home, {
         pending: "Send the message?", pendingNode: "n1", pendingToken: "fixture-token",
         pendingAction: { tool: "REMY_MAC", arguments: { tool: "messages_send", args: messageArgs, step: "Messaging", final: true } },
         pendingConfirm: { id: "card", at: Date.now(), mac: { request: "Send the message", tier: "spoken", consentTiers: true } },
       });
-      await say("decline", voiceConfirmations ? "No, cancel it, not now" : "Cancel, not now", "voice", { final: true });
+      const peer = { ...ws, deserializeAttachment: () => ({ ...ws.deserializeAttachment(), node: "n2", conn: "c2" }) };
+      if (full) {
+        ctx.getWebSockets = () => [ws, peer];
+        await home.webSocketMessage(peer as never, JSON.stringify({ type: "request", id: "last", text: "compare hotels", via: "typed" }));
+        await settle(() => runs().size === 8);
+        assert.equal(runs().size, 8);
+      }
+      const before = [...runs().keys()];
+      await say("decline", decline, "voice", { final: true });
       assert.deepEqual(sent.filter((frame) => frame.type === "confirm.cleared"), [{ type: "confirm.cleared", id: "card", outcome: "no" }]);
+      assert.deepEqual([...runs().keys()], before);
+      assert.ok([...runs().values()].every((run) => !run.turn.abort.signal.aborted));
+      assert.equal(replies(sent).find((reply) => reply.id === "decline")?.text, "Okay, I won't do that.");
+      if (full) {
+        await home.webSocketMessage(peer as never, JSON.stringify({ type: "stop", run: "last" }));
+        await settle(() => !runs().has("last"));
+        assert.equal(runs().size, 7);
+      }
       await say("late", "Yes", "voice", { final: true, ...(voiceConfirmations ? { voice_confirmation: "card" } : {}) });
       await settle();
       assert.equal(desk.aborted, false);
       assert.deepEqual(sent.filter((frame) => frame.type === "call").map((frame) => frame.tool), []);
       assert.deepEqual(sent.filter((frame) => frame.type === "confirm.cleared"), [{ type: "confirm.cleared", id: "card", outcome: "no" }]);
     } finally {
+      if (runs().has("last")) await home.webSocketMessage(ws as never, JSON.stringify({ type: "stop", run: "last" }));
       await done();
     }
   });

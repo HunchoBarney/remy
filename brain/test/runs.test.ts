@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, runLabel, runLimit, SLOTS } from "../src/runs.ts";
+import { control, declines, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, runLabel, runLimit, SLOTS } from "../src/runs.ts";
 
 const runs = [
   { id: "desk", request: "look for a standing desk on Amazon", label: "Standing desk", started: 1 },
@@ -161,6 +161,15 @@ test("no, don't stop is not a correction and leaves an actual decline to its que
     assert.equal(control(text, runs, true), undefined);
   }
   assert.deepEqual(control("no, make it 9 instead", runs), { kind: "redirect", run: "inbox" });
+});
+
+test("an ordinary decline does not take a named Stop or a new request for an answer", () => {
+  for (const answer of ["No", "Cancel", "Stop", "Cancel, not now", "No, cancel the message, not now", "No, don't send it"]) {
+    assert.equal(declines(answer), true, answer);
+  }
+  for (const request of ["Stop the desk one", "Stop everything", "Stop the table, not the desk", "Cancel my meetings", "No, make it 9 instead", "Yes"]) {
+    assert.equal(declines(request), false, request);
+  }
 });
 
 test("a correction replaces the newest run", () => {

@@ -506,6 +506,24 @@ const spokenAnswer = (id: string, confirmation: unknown, text = "Yes") => ({
   id, text, via: "voice", final: true, quiet: true, voice_confirmation: confirmation,
 });
 
+test("a delayed voice decline cannot retire a different send than the one at ingress", async (t) => {
+  const { ws, ask, frame, holdAdmission, sent, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const first = await ask();
+  const { checking, release } = holdAdmission();
+  const delayed = frame(ws, "request", { id: "delayed", text: "No", via: "voice", final: true });
+  await checking;
+  await frame(ws, "confirm.answer", { id: first, yes: false });
+  const next = await ask("b", "Bea");
+  release();
+  await delayed;
+  await drain();
+  assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: first, outcome: "no" });
+  assert.deepEqual(sent, []);
+  await frame(ws, "request", spokenAnswer("fresh", next));
+  await drain();
+  assert.deepEqual(sent, ["Bea@example.test"]);
+});
+
 for (const change of ["decline", "expiry", "none"]) {
   test(`KAR-532: ${change} then a different question before ingress cannot redirect a spoken yes`, async (t) => {
     const { ask, ws, frame, sent, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
