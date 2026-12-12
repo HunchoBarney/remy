@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, declines, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, pendingReply, runLabel, runLimit, SLOTS, stopAction, stopRecipient } from "../src/runs.ts";
+import { control, declines, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, SLOTS, stopAction, stopRecipient } from "../src/runs.ts";
+
+test("KAR-537: a subsequent unnamed Send cannot borrow the previous recipient as an exclusion", () => {
+  const request = "On my PC send the email to Ada";
+  const first = stopAction({ request, tool: "computer", sending: true });
+  const next = nextSendAction(first, request, "computer", "Pressing “Send” sends this to other people. Send it?");
+  assert.deepEqual(pendingReply("Stop the email to Bea, not the email to Ada", [], next), { kind: "decline" });
+  assert.deepEqual(pendingReply("Stop the message to Bea, not the email", [], next), { kind: "clarify" });
+});
 
 const runs = [
   { id: "desk", request: "look for a standing desk on Amazon", label: "Standing desk", started: 1 },

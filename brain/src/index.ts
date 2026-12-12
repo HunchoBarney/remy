@@ -61,7 +61,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Addressable, type Control, control, declines, freeSlot, isHandoff, listed, midStep, pendingReply, runLabel, runLimit, sendRoles, type StopAction, stopAction, stopRecipient, stopTargets, type Tier } from "./runs.ts";
+import { type Addressable, type Control, control, declines, freeSlot, isHandoff, listed, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendRoles, type StopAction, stopAction, stopRecipient, stopTargets, type Tier } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -147,6 +147,7 @@ const remoteYesSource = (message: ConfirmAnswer, spoken: string | undefined) => 
 type RemoteOutcome = "yes" | "no" | "expired" | "refused" | "approval_key_required";
 type RemoteHold = {
   step: RemoteStep & RemoteFields;
+  identity: StopAction;
   run: string;
   job: Run;
   requester: WebSocket;
@@ -1791,9 +1792,14 @@ export class Home extends DurableObject<Env> {
             const batch = send.batches.next();
             if (batch.done || JSON.stringify(batch.value) !== JSON.stringify(execution.arguments)) throw new Refusal("That batch is no longer approved.");
           }
+          const count = Array.isArray(execution.arguments?.recipient_email) ? execution.arguments.recipient_email.length : 1;
+          if (send.nextRecipient !== undefined) send.nextRecipient += count;
           send.dispatched = true;
           const response = await fetch(input, init);
-          if (!refreshing && (response.status === 404 || response.status === 410) && typeof body === "string") send.refresh = body;
+          if (!refreshing && (response.status === 404 || response.status === 410) && typeof body === "string") {
+            send.refresh = body;
+            if (send.nextRecipient !== undefined) send.nextRecipient -= count;
+          }
           return response;
         }
         let refill = this.refills.get(service);
@@ -3195,8 +3201,7 @@ export class Home extends DurableObject<Env> {
           const run = [...this.runs.values()].find((job) => job.approval === decline);
           if (!run && !this.tappedSends.has(decline)) return expired();
           decline.withdrawn = true;
-          if (run && !decline.dispatched) this.stopRun(run);
-          if (run && decline.completed) run.turn.abort.abort();
+          if (run && (!decline.dispatched || decline.completed)) this.stopRun(run);
           return;
         }
         const archive = this.pendingConfirm;
@@ -3873,24 +3878,28 @@ export class Home extends DurableObject<Env> {
   }
 
   private stopIdentity(card: NonNullable<Home["pendingConfirm"]>): StopAction {
+    if (card.stopAction) return card.stopAction;
     const action = this.pendingAction;
     const mac = action?.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
     const request = card.continued ? undefined : card.mac?.request;
     const sendPress = mac && (screenWrite(mac.tool, mac.args) || mac.tool === "phone_tap" || (mac.tool === "phone_type" && mac.args.submit === true));
     const unsubscribe = action?.tool === REMY_UNSUBSCRIBE && Array.isArray(action.arguments.targets)
       && action.arguments.targets.some((target) => target.mailto);
-    return card.stopAction ??= stopAction({
+    const mailboxes = action?.tool === REMY_BULK && action.arguments.idsArg === "recipient_email"
+      ? [...bulkArguments(action.arguments as unknown as Bulk)].flatMap((batch) => batch.recipient_email) : undefined;
+    return card.stopAction = stopAction({
       tool: mac?.tool ?? (action && connectorTool(action)), sending: this.messageSend(action) || !!sendPress || unsubscribe,
       request, label: card.continued ? undefined : this.pendingRun?.label,
       contact: mac?.tool === "messages_send" && mac.args?.group !== true ? mac.args?.chat : card.requestedTo,
-      recipient: card.recipient, display: card.display, mailbox: card.mailbox ?? action?.arguments.recipient_email,
+      recipient: card.recipient, display: card.display, mailbox: card.mailbox ?? mailboxes ?? action?.arguments.recipient_email,
     });
   }
 
   private pendingSend(ws: WebSocket, selected = false): SendApproval | undefined {
     const card = this.pendingConfirm, action = this.pendingAction, node = this.pendingNode;
     if (!node || !card || !action || (card.cloud && card.cloud.requester !== ws)) return;
-    if (!selected && !card.send?.checks.size && this.receipted(action) && action.tool !== REMY_UNSUBSCRIBE && !this.messageSend(action)) return;
+    if (!selected && !card.send?.checks.size && this.receipted(action) && action.tool !== REMY_UNSUBSCRIBE
+        && (action.tool !== REMY_BULK || isCleanup(action))) return;
     if (card.send && (card.send.action !== action || card.send.node !== node || card.send.id !== card.id)) return;
     const receipt = this.pendingRun && isReceiptRun(this.pendingRun.id) ? this.pendingRun.id : undefined;
     return card.send ??= { id: card.id, node, action, receipt, ...this.stopIdentity(card), checks: new Set(),
@@ -3931,9 +3940,7 @@ export class Home extends DurableObject<Env> {
     if (ingress.voiceConfirmation != null && !bound && !captured && ingress.voiceConfirmation !== ingress.confirmation) return;
     const actions = bound ? [] : captured ? [captured] : waiting ? [...new Set([...active, waiting])] : active;
     const send = captured ?? waiting ?? actions[0];
-    const choices = (bound ? [bound] : captured ? [] : held).map((hold) => ({
-      hold, action: stopAction({ request: hold.job.request, tool: hold.step.tool, sending: hold.step.said === "send" }),
-    }));
+    const choices = (bound ? [bound] : captured ? [] : held).map((hold) => ({ hold, action: hold.identity }));
     if (!send && !choices.some(({ action }) => action.sending) || send && (send.node !== node || send.withdrawn)) return;
     const others = runs ? running.filter((run) => !run.approval && !held.some((hold) => hold.job === run)
       && !actions.some((action) => run.turn.pendingAction === action.action)) : [];
@@ -3951,11 +3958,11 @@ export class Home extends DurableObject<Env> {
     const jobs = others.filter((run) => selected.stopped.has(run.id));
     const all = "all" in selected && selected.all;
     const targets = all ? [...new Set([...actions, ...active])] : actions.filter((action) => selected.declines.has(action));
-    const remotes = choices.filter(({ action }) => selected.declines.has(action)).map(({ hold }) => hold);
-    if (other && selected.declines.has(other)) {
-      if (!targets.length && !remotes.length) return;
+    const remotes = all ? held : choices.filter(({ action }) => selected.declines.has(action)).map(({ hold }) => hold);
+    if ((all && ingress.confirmation) || (other && selected.declines.has(other))) {
+      if (!all && !targets.length && !remotes.length) return;
       const pending = this.pendingSend(ws, true);
-      if (pending) targets.push(pending);
+      if (pending && !targets.includes(pending)) targets.push(pending);
     }
     for (const hold of remotes) jobs.push(hold.job);
     return { send, remotes, jobs, targets, release: targets.length || remotes.length ? pauseDispatch([...remotes, ...targets]) : undefined };
@@ -4169,9 +4176,13 @@ export class Home extends DurableObject<Env> {
       return reply.status < 400;
     };
     context.status?.("Unsubscribing");
+    const targets = (action.arguments.targets ?? []) as Unsubscribe[];
     const done = await runUnsubscribe((tool, args) => apps.execute(tool, args, context.signal), post,
-      (action.arguments.targets ?? []) as Unsubscribe[], context.signal, () => !!context.approval?.withdrawn);
-    if (context.approval && done.ok && !done.unsure) context.approval.confirmed = done.text;
+      targets, context.signal, () => !!context.approval?.withdrawn);
+    if (context.approval && done.ok && !done.unsure) {
+      if (done.done === targets.length) context.approval.confirmed = done.text;
+      else if (context.approval.withdrawn) context.approval.partial = done.text;
+    }
     context.receipt?.(activity({ app: "gmail", text: done.text, undoable: false, afterYes: true, verified: false }));
     return done;
   }
@@ -5114,7 +5125,7 @@ export class Home extends DurableObject<Env> {
               const hold = confirm && this.remoteHolds.get(confirm);
               if (outcome === "yes" && going && hold && hold.step.said === "send") {
                 released = going.approval = {
-                  ...stopAction({ request: going.request, tool, sending: true }),
+                  ...hold.identity,
                   id: hold.step.confirm, node: hold.step.requester, requester: hold.requester, action: { tool, arguments: args },
                   receipt: isReceiptRun(id) ? id : undefined, checks: hold.checks, dispatched: true,
                 };
@@ -5162,7 +5173,12 @@ export class Home extends DurableObject<Env> {
               if (!this.calls.has(call)) return;
               if (going.approval?.withdrawn) return finish("no");
               if (!fields || (payment && !fields.approval)) return finish(payment ? "approval_key_required" : "refused");
-              const hold: RemoteHold = { step: { ...step, ...fields }, run: id, job: going, requester: origin, target: ws, busy: false, checks: new Set(), finish };
+              const sending = step.said === "send";
+              const previous = going.approval?.completed ? going.approval : undefined;
+              const identity = previous && sending ? nextSendAction(previous, going.request, tool, prompt)
+                : stopAction({ request: going.request, tool, sending });
+              if (previous) going.approval = undefined;
+              const hold: RemoteHold = { step: { ...step, ...fields }, identity, run: id, job: going, requester: origin, target: ws, busy: false, checks: new Set(), finish };
               confirm = step.confirm;
               this.remoteHolds.set(confirm, hold);
               if (!this.remoteLive(hold)) return finish("expired");
@@ -5444,12 +5460,10 @@ export class Home extends DurableObject<Env> {
         if (waiting(target)) {
           declined = true;
           dispatched = this.retireQuestion(ws, this.pendingConfirm!) || dispatched;
-        } else if (target.dispatched) {
-          dispatched = true;
-          if (target.completed) running.find((run) => run.approval === target)?.turn.abort.abort();
         } else {
+          if (target.dispatched) dispatched = true;
           const approving = running.find((run) => run.approval === target);
-          if (approving) stopped.add(approving);
+          if (approving && (!target.dispatched || target.completed)) stopped.add(approving);
         }
       }
       const warning = "That step has already started and may still finish.";

@@ -736,7 +736,7 @@ export function unsubscribePlan(found: Awaited<ReturnType<typeof unsubscribeTarg
 }
 
 /** Runs an approved unsubscribe: a one-click POST through `post`, or an email to the list address, one sender at a time. */
-export async function runUnsubscribe(run: Execute, post: (url: string) => Promise<boolean>, targets: Unsubscribe[], signal?: AbortSignal, withdrawn = () => false): Promise<{ ok: boolean; text: string; unsure?: boolean }> {
+export async function runUnsubscribe(run: Execute, post: (url: string) => Promise<boolean>, targets: Unsubscribe[], signal?: AbortSignal, withdrawn = () => false): Promise<{ ok: boolean; done: number; text: string; unsure?: boolean }> {
   const failed: string[] = [];
   let done = 0;
   let unconfirmed = 0;
@@ -757,6 +757,7 @@ export async function runUnsubscribe(run: Execute, post: (url: string) => Promis
   }
   console.log(JSON.stringify({ event: "unsubscribed", done, failed: failed.length }));
   return {
+    done,
     ok: done > 0,
     ...(unconfirmed ? { unsure: true } : {}),
     text: `Unsubscribed from ${fmt(done)} of ${counted(targets.length, "sender")}${failed.length ? `; ${listed(failed)} didn't take it` : ""}${unconfirmed ? `; ${fmt(unconfirmed)} unconfirmed` : ""}${signal?.aborted || (withdrawn() && done < targets.length) ? "; stopped" : ""}. Senders can take a few days to stop.`,
