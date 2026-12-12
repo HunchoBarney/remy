@@ -4956,8 +4956,7 @@ export class Home extends DurableObject<Env> {
         ws.send(JSON.stringify({ type: "call", id: call, tool, args, ...(run ? { run: id, label: run.label, slot: run.slot } : {}), ...(from ? { from } : {}) }));
         if (going) {
           going.dispatched ??= Date.now();
-          if (tool === "messages_send" || tool === "mail_send") going.sendHints = SEND_HINTS;
-          if (tool === "add_reminder") going.sendHints = [];
+          if (tool === "messages_send" || tool === "mail_send" || tool === "mail_draft" || tool === "mail_reply") going.sendHints = SEND_HINTS;
           if (tool === "messages_send" && args.group !== true && typeof args.chat === "string") going.chat = args.chat;
         }
       } catch {
@@ -5517,6 +5516,9 @@ export class Home extends DurableObject<Env> {
     const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), approvalFor, sendHints: carried?.sendHints, ...(approvedCleanup ? { archive: true } : {}) };
     if (approvalFor) run.sendHints = [];
     else if (messaging || carried?.sendHints) run.sendHints = sendRoles(run, messagingNote);
+    turn.onDirect = (tool, final) => {
+      if (final || tool === "add_reminder" || (carried?.sendHints && !tool.startsWith("messages_") && !tool.startsWith("mail_"))) run.sendHints = [];
+    };
     this.runs.set(id, run);
     const status = link.status;
     link.status = (now) => {
