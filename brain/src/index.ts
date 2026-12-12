@@ -294,8 +294,11 @@ interface Run extends Addressable { slot: number; turn: Turn; status: Status; di
 
 interface SendApproval extends StopAction {
   id: string; node: string; action: AppAction; receipt?: string;
+  requester?: WebSocket; batches?: ReturnType<typeof bulkArguments>;
   checks: Set<Promise<void>>; dispatched?: boolean; withdrawn?: boolean;
 }
+
+const connectorTool = (action: AppAction) => action.tool === REMY_BULK ? String(action.arguments.tool) : action.tool;
 
 function pauseDispatch(approvals: { checks: Set<Promise<void>> }[]) {
   let release!: () => void;
@@ -1744,8 +1747,9 @@ export class Home extends DurableObject<Env> {
     const block = billingAccounts(this.env).includes(home) ? 1 : CALL_BLOCK;
     return async (input, init) => {
       if (init?.method === "DELETE") return fetch(input, init);
-      const send = approval && init?.method === "POST" && String(input).endsWith("/execute") && typeof init.body === "string"
-        && JSON.parse(init.body).tool_slug === approval.action.tool ? approval : undefined;
+      const execution = approval && init?.method === "POST" && String(input).endsWith("/execute") && typeof init.body === "string"
+        ? JSON.parse(init.body) : undefined;
+      const send = approval && execution?.tool_slug === connectorTool(approval.action) ? approval : undefined;
       for (;;) {
         const day = new Date().toISOString().slice(0, 10);
         const held = this.allowances.get(service);
@@ -1754,7 +1758,7 @@ export class Home extends DurableObject<Env> {
             await Promise.all(send.checks);
             continue;
           }
-          if (send?.withdrawn || send?.dispatched) throw new Refusal("That approval is no longer available.");
+          if (send?.withdrawn || (send?.dispatched && !send.batches)) throw new Refusal("That approval is no longer available.");
           if (canDispatch && (all || init?.method === "POST" && /\/(execute|auth_configs|link)$/.test(String(input))) && !canDispatch()) {
             throw new Error("The request was stopped or its approval expired before dispatch.");
           }
@@ -1766,6 +1770,10 @@ export class Home extends DurableObject<Env> {
           const body = init?.body;
           if (service === "supermemory" && init?.method === "POST" && typeof body === "string" && String(input).endsWith("/document")) {
             this.ctx.waitUntil(this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).spendCharge(home, body.length * INGEST_CENTS_PER_CHAR));
+          }
+          if (send?.batches) {
+            const batch = send.batches.next();
+            if (batch.done || JSON.stringify(batch.value) !== JSON.stringify(execution.arguments)) throw new Refusal("That batch is no longer approved.");
           }
           if (send) send.dispatched = true;
           return fetch(input, init);
@@ -2321,8 +2329,8 @@ export class Home extends DurableObject<Env> {
       if (remote?.requester === ws && remote.step.said === "send" && this.remoteLive(remote)) {
         ingress.withdrawal = { remote, jobs: [], targets: [], release: pauseDispatch([remote]) };
       } else {
-        const send = this.waiting(ws) && this.pendingConfirm?.id === message.id ? this.pendingSend()
-          : this.activeSends(node).find((item) => item.id === message.id);
+        const send = this.waiting(ws) && this.pendingConfirm?.id === message.id ? this.pendingSend(ws)
+          : this.activeSends(node, ws).find((item) => item.id === message.id);
         if (send) ingress.withdrawal = { send, targets: [send], jobs: [], release: pauseDispatch([send]) };
       }
     }
@@ -3200,6 +3208,7 @@ export class Home extends DurableObject<Env> {
           const verdict = action?.tool === step.tool && action.arguments === step.args && attached(ws).keyed === true && message.action === step.action
             ? await this.directory().verifyRemote(step, message.signature).catch(() => "refused" as const)
             : "refused";
+          while (pending.send?.checks.size) await Promise.all(pending.send.checks);
           if (this.pendingConfirm !== pending || (receiptRun && (!this.receiptOpen(receiptRun) || !this.receiptSocket(ws)))) return;
           const now = Date.now();
           const outcome = verdict !== "ok" ? verdict : step.expires <= now || !remoteYesHome(this.env.REMOTE_YES_HOMES, step.home, now)
@@ -3247,7 +3256,7 @@ export class Home extends DurableObject<Env> {
         const work = receiptRun && stop ? { abort: stop, conn, node } : undefined;
         if (receiptRun && work) this.receiptWork.set(receiptRun, work);
         const localWrite = cloud ? undefined : this.trackLocal(node, this.pendingRun?.id);
-        const approval = this.pendingSend();
+        const approval = this.pendingSend(ws);
         if (approval) this.tappedSends.add(approval);
         this.clearConfirm(true);
         const remoteAllowed = () => !cloud || remoteYesHome(this.env.REMOTE_YES_HOMES, cloud.step.home);
@@ -3834,25 +3843,27 @@ export class Home extends DurableObject<Env> {
     const action = this.pendingAction;
     const mac = action?.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
     return card.stopAction ??= stopAction({
-      tool: mac?.tool ?? action?.tool, sending: this.messageSend(action),
+      tool: mac?.tool ?? (action && connectorTool(action)), sending: this.messageSend(action),
       request: card.continued ? undefined : card.mac?.request, label: card.continued ? undefined : this.pendingRun?.label,
       contact: mac?.tool === "messages_send" ? mac.args?.chat : card.requestedTo,
       recipient: card.recipient, display: card.display, mailbox: card.mailbox ?? action?.arguments.recipient_email,
     });
   }
 
-  private pendingSend(): SendApproval | undefined {
+  private pendingSend(ws: WebSocket): SendApproval | undefined {
     const card = this.pendingConfirm, action = this.pendingAction, node = this.pendingNode;
-    if (!node || !card || card.cloud || !action || !this.messageSend(action)) return;
+    if (!node || !card || !action || (card.cloud && card.cloud.requester !== ws)) return;
+    if (action.tool !== REMY_MAC && !this.messageSend(action)) return;
     if (card.send && (card.send.action !== action || card.send.node !== node || card.send.id !== card.id)) return;
     const receipt = this.pendingRun && isReceiptRun(this.pendingRun.id) ? this.pendingRun.id : undefined;
-    return card.send ??= { id: card.id, node, action, receipt, ...this.stopIdentity(card), checks: new Set() };
+    return card.send ??= { id: card.id, node, action, receipt, ...this.stopIdentity(card), checks: new Set(),
+      requester: card.cloud?.requester, batches: action.tool === REMY_BULK ? bulkArguments(action.arguments as unknown as Bulk) : undefined };
   }
 
-  private activeSends(node: string) {
+  private activeSends(node: string, ws: WebSocket) {
     const active = [...this.tappedSends];
     for (const run of this.runs.values()) if (run.approval) active.push(run.approval);
-    return active.filter((send) => send.node === node);
+    return active.filter((send) => send.node === node && (!send.requester || send.requester === ws));
   }
 
   private retireQuestion(ws: WebSocket, card: NonNullable<Home["pendingConfirm"]>): boolean {
@@ -3878,20 +3889,23 @@ export class Home extends DurableObject<Env> {
       remote = held[0];
       remoteAction = stopAction({ request: this.runs.get(remote.run)?.request, tool: remote.step.tool, sending: true });
     }
-    const active = this.activeSends(node).filter((send) => !send.withdrawn);
+    const active = this.activeSends(node, ws).filter((send) => !send.withdrawn);
     const captured = active.find((send) => send.id === ingress.voiceConfirmation);
     if (!captured && !remote && ingress.confirmation && this.pendingRecipient?.node === node
         && Date.now() - this.pendingRecipient.at <= CONFIRM_TTL_MS && !this.pendingConfirm?.busy) return;
-    const waiting = !captured && ingress.confirmation ? this.pendingSend() : undefined;
-    if (ingress.confirmation && !captured && !waiting && !remote) return;
+    const waiting = !captured && ingress.confirmation ? this.pendingSend(ws) : undefined;
+    const other = !captured && !waiting && ingress.confirmation && this.pendingConfirm ? this.stopIdentity(this.pendingConfirm) : undefined;
     const send = captured ?? waiting ?? active[0];
-    if (ingress.voiceConfirmation != null && ingress.voiceConfirmation !== (captured ?? waiting)?.id) return;
+    if (ingress.voiceConfirmation != null && ingress.voiceConfirmation !== (captured?.id ?? ingress.confirmation)) return;
     if (!send && !remote || send && (send.node !== node || send.withdrawn)) return;
     const actions = captured ? [captured] : waiting ? [...active, waiting] : active;
     const others = runs ? running.filter((run) => !run.approval && run.id !== remote?.run && !actions.some((action) => run.turn.pendingAction === action.action)) : [];
-    const focus = (ingress.voiceConfirmation == null ? remoteAction : undefined) ?? captured ?? waiting ?? (active.length === 1 ? active[0] : undefined);
-    const selected = stopTargets(text, others, remoteAction && !captured ? [...actions, remoteAction] : actions, focus);
-    if (!selected) return;
+    const focus = (ingress.voiceConfirmation == null ? remoteAction : undefined) ?? captured ?? waiting ?? other ?? (active.length === 1 ? active[0] : undefined);
+    const options: StopAction[] = [...actions];
+    if (other) options.push(other);
+    if (remoteAction && !captured) options.push(remoteAction);
+    const selected = stopTargets(text, others, options, focus);
+    if (!selected || (other && selected.declines.has(other))) return;
     const jobs = others.filter((run) => selected.stopped.has(run.id));
     const targets = actions.filter((action) => selected.declines.has(action));
     if (remote && remoteAction && selected.declines.has(remoteAction)) {
@@ -3949,7 +3963,7 @@ export class Home extends DurableObject<Env> {
 
   private messageSend(action?: AppAction): boolean {
     if (!action) return false;
-    return action.tool === REMY_MAC ? action.arguments.tool === "messages_send" || action.arguments.tool === "mail_send" : remoteSendEffect(action.tool);
+    return action.tool === REMY_MAC ? action.arguments.tool === "messages_send" || action.arguments.tool === "mail_send" : remoteSendEffect(connectorTool(action));
   }
 
   private approvalTier(action: AppAction | undefined, tier?: NodeResult["consent_tier"], question = "", consentTiers = false): "tap" | "trusted" | "spoken" {
@@ -5126,6 +5140,8 @@ export class Home extends DurableObject<Env> {
         recent.push(`${tool} ${JSON.stringify(args)}`);
         if (recent.length > 3) recent.shift();
         const approval = this.pendingConfirm?.answers?.has(id) ? this.pendingConfirm : undefined;
+        while (approval?.send?.checks.size) await Promise.all(approval.send.checks);
+        if (approval && this.pendingConfirm !== approval) return { ok: false, error: "That approval is no longer current." };
         let result = await ask(tool, args);
         const busy = result.busy;
         const abort = this.runs.get(id)?.turn.abort.signal;
@@ -5323,7 +5339,7 @@ export class Home extends DurableObject<Env> {
       const node = attached(ws).node;
       if (!node || this.wiped || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws) || (send && node !== send.node)) return;
       const held = remote && remote.requester === ws && remote.step.requester === node && this.remoteLive(remote);
-      const live = this.activeSends(node);
+      const live = this.activeSends(node, ws);
       const waiting = (target: SendApproval) => target === this.pendingConfirm?.send && target.action === this.pendingAction && this.waiting(ws);
       const selected = targets.filter((target) => live.includes(target) || waiting(target));
       if (!held && !selected.length && (targets.length || remote || (send && !live.includes(send) && !waiting(send)))) return void await confirmationChanged();
@@ -5639,7 +5655,7 @@ export class Home extends DurableObject<Env> {
       if (outcome === "yes") {
         approvedBudget = this.pendingRun?.budget;
         if (this.pendingAction) approvalFor = original;
-        if (this.pendingConfirm === admittedCard && admittedAction === this.pendingAction) approval = this.pendingSend();
+        if (this.pendingConfirm === admittedCard && admittedAction === this.pendingAction) approval = this.pendingSend(ws);
       }
       if (this.pendingRun && isReceiptRun(this.pendingRun.id) && !(resuming && outcome === "yes")) this.clearConfirm();
       else if (cleanupPending) this.clearConfirm(resuming);
@@ -5767,9 +5783,12 @@ export class Home extends DurableObject<Env> {
     const connected = view ? undefined : await this.apps(attachment.home, true, canDispatch, approval);
     const cloud = connected && recording(connected, (step) => {
       turn.steps.push(step);
-      if (approval?.withdrawn && step.tool === approval.action.tool) turn.abort.abort();
       if (step.app) turn.working?.(step.app);
     });
+    if (approval) turn.finishApproval = async () => {
+      while (approval.checks.size) await Promise.all(approval.checks);
+      if (approval.withdrawn) turn.abort.abort();
+    };
     const here: Local = {
       home: attachment.home, apps: cloud, signal: turn.abort.signal, canDispatch, receipt: (item) => link.activity?.(item), updated: (item) => this.activity(ws, item),
       status: (step) => link.status({ state: "acting", device: "cloud", step }),
@@ -5907,6 +5926,7 @@ export class Home extends DurableObject<Env> {
           };
           if (legacyMac && !legacyRepeat) link.call = async (tool, args) => {
             const first = await nodeCall(tool, args);
+            while (replay.send?.checks.size) await Promise.all(replay.send.checks);
             if (!first.consent || first.consent_tier !== undefined || first.consent_token === admittedToken || !liveApproval()) return first;
             const { approved: _approved, approval: _approval, ...unapproved } = args;
             return rearm(tool, unapproved);
@@ -5923,6 +5943,7 @@ export class Home extends DurableObject<Env> {
           } finally {
             link.call = nodeCall;
           }
+          while (replay.send?.checks.size) await Promise.all(replay.send.checks);
           reply = result.ok ? spoken(result.text ?? "Done.") : result.error ?? "That action didn't go through.";
           if (!result.ok) state = "error";
           let continued = false;

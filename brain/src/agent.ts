@@ -182,6 +182,7 @@ export class Turn {
   releasedMac?: { action: AppAction; result: NodeResult };
   recipient?: { args: Record<string, unknown>; question: string; final?: boolean };
   canDispatch?: () => boolean;
+  finishApproval?: () => Promise<void>;
   outlookSource?: { content: { subject: string; from?: string; text: string }; fingerprint: string; stillLinked: () => boolean };
   /** Remy asked the person, in the last few minutes, to confirm forgetting everything. */
   forgetAllAsked = false;
@@ -814,6 +815,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
           turn.actions.push(`${action.tool}: ${result.ok ? "done" : result.unsure ? "unconfirmed, it may have gone through" : `failed (${result.text.slice(0, 160)})`}`);
           const app = apps && !turn.receipted?.(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
           if (app) turn.node.activity?.({ id: crypto.randomUUID(), at: Date.now(), ...receipt(action, app, result) });
+          if (turn.finishApproval) await turn.finishApproval();
           const name = app?.name ?? "the app";
           const source = app?.name ?? "app";
           answered = result.unsure && result.ok ? `Approved, but not every change confirmed. Say exactly this: ${untrusted(source, result.text)}`

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { memorySql } from "./sqlite.ts";
 import { MAC_UNCONFIRMED, screenWrite } from "../src/done.ts";
 import { runLabel } from "../src/runs.ts";
@@ -2559,13 +2559,110 @@ for (const voiceConfirmations of [false, true]) {
   }
 }
 
-test("KAR-537: a busy Mac cannot retry while a matching Stop is in admission", async (t) => {
+function holdRequest(t: TestContext, ctx: ReturnType<typeof setup>["ctx"]) {
+  const checking = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const get = ctx.storage.get;
+  t.mock.method(ctx.storage, "get", async (key: string) => {
+    if (key === "rateBuckets") {
+      checking.resolve();
+      await release.promise;
+    }
+    return get(key);
+  });
+  return { checking, release };
+}
+
+for (const [tool, args] of [["click", { element_token: "field-1" }], ["press_key", { key: "Return", pid: 1, window_id: 2 }]] as const) {
+  for (const via of ["tap", "voice"]) test(`KAR-537: a pending withdrawal blocks the ${via} Send ${tool} before dispatch`, async (t) => {
+    const { ctx, ws, home, pending, sent, checking, release, done } = heldApproval();
+    Object.assign(pending.pendingAction.arguments, { tool, args });
+    Object.assign(pending.pendingConfirm.mac, { request: "Send the email to Ada", tier: via === "tap" ? "tap" : "spoken" });
+    pending.pendingConfirm.sent.kind = "other";
+    Object.assign(home, pending);
+    const tell = (frame: object) => home.webSocketMessage(ws as never, JSON.stringify(frame));
+    const admit = via === "tap" ? { type: "confirm.answer", id: "card", request: "approve", source: "tap", yes: true }
+      : { type: "request", id: "approve", text: "Yes", via: "voice", final: true, voice_confirmation: "card" };
+    await tell(admit);
+    await checking.promise;
+    const admission = holdRequest(t, ctx);
+    try {
+      const stop = tell({ type: "request", id: "withdraw", text: "Stop the email to Ada", via: "voice", final: true });
+      await admission.checking.promise;
+      release.resolve();
+      await new Promise<void>((ready) => setImmediate(ready));
+      assert.deepEqual(sent.filter((frame) => frame.type === "call"), []);
+      admission.release.resolve();
+      await stop;
+      await new Promise<void>((ready) => setImmediate(ready));
+      assert.deepEqual(sent.filter((frame) => frame.type === "confirm.cleared"), [{ type: "confirm.cleared", id: "card", outcome: "no" }]);
+      assert.deepEqual(sent.filter((frame) => frame.type === "call"), []);
+    } finally {
+      admission.release.resolve();
+      release.resolve();
+      for (const call of sent.filter((frame) => frame.type === "call")) await tell({ type: "result", id: call.id, ok: false, error: "Stopped." });
+      await done();
+    }
+  });
+}
+
+test("KAR-537: a completed Messages send cannot start a reminder while Stop is in admission", async (t) => {
+  const { home, ws, sent, say, ctx, settle, done } = scriptedMac((_body, n) => n === 1
+    ? toolCall(n, "messages", { action: "send", chat: "Ada", text: "hello", final: false })
+    : n === 2 ? toolCall(n, "reminders", { action: "add", title: "milk", final: true }) : modelSays("Done."),
+    { runs: true, conn: "c1", consentTiers: true, voiceConfirmations: true });
+  ctx.getWebSockets = () => [ws];
+  const tell = (frame: object) => home.webSocketMessage(ws as never, JSON.stringify(frame));
+  const first = Promise.withResolvers<string>();
+  const send = ws.send;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type !== "call") return;
+    if (frame.args.approval) first.resolve(frame.id);
+    else queueMicrotask(() => void tell({ type: "result", id: frame.id, ok: false,
+      consent: "Send “hello” to Ada, one-on-one, in Messages?", consent_token: "one", consent_tier: "spoken" }));
+  };
+  await say("ask", "Text Ada hello and then remind me to get milk", "voice", { final: true });
+  await settle(() => sent.some((frame) => frame.type === "confirm"));
+  const id = sent.find((frame) => frame.type === "confirm").id;
+  await say("approve", "Yes", "voice", { final: true, voice_confirmation: id });
+  const dispatched = await first.promise;
+  const admission = holdRequest(t, ctx);
+  try {
+    const stop = tell({ type: "request", id: "withdraw", text: "Stop", via: "voice", final: true });
+    await admission.checking.promise;
+    await tell({ type: "result", id: dispatched, ok: true, text: "Sent." });
+    await new Promise<void>((ready) => setImmediate(ready));
+    assert.equal(sent.some((frame) => frame.type === "confirm.cleared"), false);
+    admission.release.resolve();
+    await stop;
+    await settle(() => replies(sent).some((reply) => reply.id === "approve"));
+    assert.deepEqual(sent.filter((frame) => frame.type === "call").map((call) => [call.tool, call.args.approval]),
+      [["messages_send", undefined], ["messages_send", "one"]]);
+    assert.equal(replies(sent).find((reply) => reply.id === "approve").text, "Sent.");
+    assert.match(replies(sent).find((reply) => reply.id === "withdraw").text, /may still finish/);
+  } finally {
+    admission.release.resolve();
+    await done();
+  }
+});
+
+for (const [title, tool] of [
+  ["KAR-537: a busy Mac cannot retry while a matching Stop is in admission", "messages_send"],
+  ["KAR-537: a busy Mac cannot repeat a Send click while a matching Stop is in admission", "click"],
+]) test(title, async (t) => {
   const { ctx, home, ws, sent, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations: true });
   ctx.getWebSockets = () => [ws];
-  Object.assign(home, pendingMessage());
+  const pending = pendingMessage();
+  if (tool === "click") {
+    Object.assign(pending.pendingAction.arguments, { tool, args: { pid: 7, element_token: "button" } });
+    pending.pendingConfirm.mac.request = "Send the email to Ada";
+    pending.pendingConfirm.sent.kind = "other";
+  }
+  Object.assign(home, pending);
   const fields = { final: true, voice_confirmation: "card" };
   const calls = () => sent.filter((entry) => entry.type === "call");
-  const checking = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let admission: ReturnType<typeof holdRequest> | undefined;
   try {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "approve", text: "Yes", via: "voice", ...fields }));
@@ -2574,27 +2671,21 @@ test("KAR-537: a busy Mac cannot retry while a matching Stop is in admission", a
     assert.equal(call.args.approval, "fixture-token");
     await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: call.id, ok: false, busy: { run: "other", app: "Messages" } }));
     await new Promise<void>((ready) => setImmediate(ready));
-    const get = ctx.storage.get;
-    t.mock.method(ctx.storage, "get", async (key: string) => {
-      if (key === "rateBuckets") {
-        checking.resolve();
-        await release.promise;
-      }
-      return get(key);
-    });
-    const stop = home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "withdraw", text: "Stop", via: "voice", ...fields }));
-    await checking.promise;
+    admission = holdRequest(t, ctx);
+    const text = tool === "click" ? "Stop the email to Ada" : "Stop";
+    const stop = home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "withdraw", text, via: "voice", ...fields }));
+    await admission.checking.promise;
     t.mock.timers.tick(1100);
     await new Promise<void>((ready) => setImmediate(ready));
     assert.equal(calls().length, 1);
-    release.resolve();
+    admission.release.resolve();
     await stop;
     await new Promise<void>((ready) => setImmediate(ready));
     assert.deepEqual(sent.filter((entry) => entry.type === "run.stopped").map((entry) => entry.id), ["approve"]);
     assert.equal(calls().length, 1);
     assert.deepEqual(sent.filter((entry) => entry.type === "confirm.cleared"), [{ type: "confirm.cleared", id: "card", outcome: "no" }]);
   } finally {
-    release.resolve();
+    admission?.release.resolve();
     t.mock.timers.reset();
     for (const call of calls()) await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: call.id, ok: false, error: "Stopped." }));
     await done();
