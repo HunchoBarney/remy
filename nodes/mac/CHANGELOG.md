@@ -6,6 +6,7 @@
 
 - “Go back” says “Went back” only after the same window shows a different view. If the view doesn't change, Remy presses that window's own Back button once. If it still can't see a change, or can't read the window, it says so and doesn't press Back again. (#369; KAR-496)
 - Remy says an action is done only when a fresh read of what you asked about shows the result. Otherwise it tells you what it sees instead and doesn't repeat the action. “Show Home” opens Remy's own Home, not Apple's Home app. (#351, #381; KAR-435, KAR-424)
+- “Scroll to the bottom” and “Scroll to the top” now check that the same pane reached the requested edge. Movement alone doesn’t count. If the scroll bar is briefly unreadable, Remy checks again without scrolling twice. When following the focused pane, it stops checking if focus leaves, even if it returns. (#423; KAR-435)
 - Typing hands-free into web and Electron message boxes, such as Slack, Chrome pages and Capy, now lands the text and says done only after reading it back. If two tries leave a field unchanged, Remy doesn't type into that field again in the same request. (#374, #392; KAR-423)
 - Remy stays signed in when the Keychain doesn't answer right away, for example just after the Mac wakes. App connections stay connected unless the provider ended them. A Keychain item that is there but can't be read no longer signs you out, and an unfinished sign-in that never worked isn't shown as a lost connection. (#378, #394; KAR-419)
 - In Home, one press sends one action. Stop and Undo say so only after they're confirmed, Devices shows why a run is stuck, and runs that were cut off say why. Every failure you can reach names its cause and the fix, and a broken app connection shows once, as one card at the top of Home. (#383; KAR-501) Overlapping meetings in the day timeline sit side by side, up to three across, with the rest behind a **+N** you can open. (#382, #390, #397; KAR-502)
@@ -35,6 +36,7 @@
 - For approvals handled by the Brain, Remy checks which question was open when you started answering. If there wasn’t exactly one, or if it changed or expired, your “yes” won’t approve anything. (#416; KAR-532)
 - Stop now catches a task whose first action is already waiting on your Mac but hasn’t started yet, whether you stop one task or all of them. (#420; KAR-535)
 - When Remy sends several actions to a background window, clicks and key presses written in shorthand no longer ask to use the foreground. An app can refuse the action instead of taking focus. (#422; KAR-535)
+- Asking for a specific window no longer lets one Remy task use an app another task is using. If a later step or check names only a window title without identifying the app, Remy can refuse the sequence before it ties up the app. (#424; KAR-535)
 - If typing into a background window fails, Remy no longer replaces your clipboard and presses Command-V to try again. If it can’t verify an edit, it stops rather than risk typing twice. (#421; KAR-536)
 - Fixes a timing problem in the app-connection tests that failed on slower Macs. (#373; KAR-499)
 - Fixes a build failure with Xcode 26.3. (#395)
@@ -43,7 +45,7 @@
 ### Known limits
 
 - None of these changes has been checked yet in the signed app with the real microphone.
-- Stop can’t recall input once Remy has sent it to the Mac’s input driver. Typing in the frontmost app can still use your clipboard. We haven’t yet verified on a live Mac that you can use the trackpad and copy text uninterrupted while Remy works in another window. (#420, #421, #422; KAR-535, KAR-536)
+- Stop can’t recall input once Remy has sent it to the Mac’s input driver. Typing in the frontmost app can still use your clipboard. We haven’t yet verified on a live Mac that you can use the trackpad and copy text uninterrupted while Remy works in another window. (#420, #421, #422, #424; KAR-535, KAR-536)
 - The new approval check needs both Mac 0.1.8 and the updated Brain. Until your Mac connects to that Brain, it refuses spoken approvals it can’t verify. Ordinary voice requests still work. Older Macs keep their previous behavior. This doesn’t change approvals handled locally in Messages. (#416; KAR-532)
 - In Messages, a yes said just before Remy's question reaches the Mac can still count as approval. This happens when Live delivers that yes a few seconds late and a short sound (up to about 1.5 s) follows the question. A real Messages send hasn't been checked yet. (#371; KAR-479)
 - Remy reads Focus from a system file that needs Full Disk Access. Without it, Remy never speaks a heads-up, though notifications still follow Focus. Alerts and spoken items also need the 0.1.8 Brain deploy. (#386; KAR-500)
