@@ -81,26 +81,6 @@ function data(path: string, access: string, method = "GET") {
 class InvalidGrant extends Error {}
 class Unauthorized extends Error {}
 
-async function exchange(env: WhoopEnv, params: Record<string, string>): Promise<Tokens> {
-  const response = await api("/oauth/oauth2/token", { method: "POST", body: new URLSearchParams({
-    client_id: env.WHOOP_CLIENT_ID!, client_secret: env.WHOOP_CLIENT_SECRET!, ...params,
-  }) });
-  const body = await response.json<Record<string, unknown>>();
-  if (!response.ok) {
-    if (response.status === 400 && body.error === "invalid_grant") throw new InvalidGrant();
-    throw new Error("Token exchange failed");
-  }
-  const { token_type, access_token, refresh_token, scope, expires_in } = body;
-  const granted = typeof scope === "string" ? scope.trim().split(/\s+/).sort().join(" ") : "";
-  if (typeof token_type !== "string" || token_type.toLowerCase() !== "bearer" || typeof access_token !== "string" || !access_token
-      || typeof refresh_token !== "string" || !refresh_token || granted !== scopes.split(" ").sort().join(" ")
-      || typeof expires_in !== "number" || !Number.isSafeInteger(expires_in) || expires_in <= 0) {
-    if (typeof access_token === "string" && access_token) await data("user/access", access_token, "DELETE").catch(() => {});
-    throw new InvalidGrant();
-  }
-  return { access: access_token, refresh: refresh_token, until: Date.now() + 1000 * expires_in };
-}
-
 type RecordData = { id?: string; user_id?: number; cycle_id?: number; sleep_id?: string; nap?: boolean; end?: string; score_state?: string;
   score?: { stage_summary?: Record<string, unknown>; recovery_score?: number } };
 
@@ -209,7 +189,7 @@ export class Whoop {
       let status: Status = input.error === "access_denied" ? "denied" : "failed";
       if (input.code) {
         try {
-          const tokens = await exchange(this.env, { grant_type: "authorization_code", redirect_uri: redirect, code: input.code });
+          const tokens = await this.exchange(attempt.node, { grant_type: "authorization_code", redirect_uri: redirect, code: input.code });
           const saved = await this.seal(attempt.node, tokens);
           if (!await current()) {
             await this.revoke(saved, tokens);
@@ -250,8 +230,30 @@ export class Whoop {
     }
   }
 
+  private async exchange(node: string, params: Record<string, string>): Promise<Tokens> {
+    const response = await api("/oauth/oauth2/token", { method: "POST", body: new URLSearchParams({
+      client_id: this.env.WHOOP_CLIENT_ID!, client_secret: this.env.WHOOP_CLIENT_SECRET!, ...params,
+    }) });
+    const body = await response.json<Record<string, unknown>>();
+    if (!response.ok) {
+      if (response.status === 400 && body.error === "invalid_grant") throw new InvalidGrant();
+      throw new Error("Token exchange failed");
+    }
+    const { token_type, access_token, refresh_token, scope, expires_in } = body;
+    if (typeof access_token !== "string" || !access_token) throw new InvalidGrant();
+    const granted = typeof scope === "string" ? scope.trim().split(/\s+/).sort().join(" ") : "";
+    const until = typeof expires_in === "number" && Number.isSafeInteger(expires_in) && expires_in > 0 ? Date.now() + 1000 * expires_in : 0;
+    const tokens = { access: access_token, refresh: typeof refresh_token === "string" ? refresh_token : "", until };
+    if (typeof token_type !== "string" || token_type.toLowerCase() !== "bearer" || !tokens.refresh || !until || granted !== scopes.split(" ").sort().join(" ")) {
+      await this.revoke(await this.seal(node, tokens), tokens);
+      if (!this.closing && params.grant_type === "refresh_token") this.kv.put("whoop:state", "reconnect");
+      throw new InvalidGrant();
+    }
+    return tokens;
+  }
+
   private async refresh(saved: Sealed, tokens: Tokens) {
-    const next = await exchange(this.env, { grant_type: "refresh_token", refresh_token: tokens.refresh, scope: "offline" });
+    const next = await this.exchange(saved.node, { grant_type: "refresh_token", refresh_token: tokens.refresh, scope: "offline" });
     this.kv.put(grant, { ...await this.seal(saved.node, next), revoking: saved.revoking || this.closing });
     return next;
   }
@@ -309,7 +311,7 @@ export class Whoop {
         const saved = this.kv.get<Sealed>(grant);
         if (!saved) return;
         let tokens = await this.open(saved);
-        if (tokens.until <= Date.now() + 15_000) tokens = await this.refresh(saved, tokens);
+        if (tokens.refresh && tokens.until <= Date.now() + 15_000) tokens = await this.refresh(saved, tokens);
         await this.revoke(this.kv.get<Sealed>(grant)!, tokens);
       } finally { this.closing = false; }
     });

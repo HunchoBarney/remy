@@ -177,6 +177,50 @@ test("broader or unverified scopes do not connect, even with a successful token 
   assert.equal((await mac.ask("apps.list", "latest")).latest, undefined);
 });
 
+test("a rejected grant stays encrypted and unusable until a failed revocation can be retried", async (t) => {
+  const { calls, mac, provider, browser, begin, stored } = await fixture(t);
+  for (const rejected of [{ scope: undefined }, { scope: `${scopes} read:profile` }, { refresh_token: undefined, expires_in: 1 }]) {
+    const { complete, cookie } = await begin();
+    provider.reply = async (req) => {
+      if (req.method !== "DELETE") return Response.json({ ...tokens, ...rejected });
+      if (rejected.scope) throw new Error("Lost connection");
+      return new Response(null, { status: 503 });
+    };
+    await browser(complete, cookie);
+    assert.equal(mac.sent.at(-1).status, "revoking");
+    assert.equal(calls.at(-1)?.method, "DELETE");
+    const saved = stored.get("whoop:grant") as { revoking: boolean; data: ArrayBuffer };
+    assert.equal(saved.revoking, true);
+    assert.doesNotMatch(JSON.stringify([...stored, ...mac.sent]) + Buffer.from(saved.data).toString(), /fixture-bearer|fixture-renewal/);
+    const count = calls.length;
+    assert.equal((await mac.ask("apps.list", "latest")).latest, undefined);
+    assert.equal((await mac.ask("apps.connect")).url, undefined);
+    assert.equal(calls.length, count);
+    provider.reply = async () => new Response(null, { status: 204 });
+    assert.equal((await mac.ask("apps.disconnect")).status, "ready");
+    assert.equal(calls.length, count + 1);
+    assert.equal(calls.at(-1)?.method, "DELETE");
+    assert.equal(calls.at(-1)?.headers.get("authorization"), "Bearer fixture-bearer");
+    assert.equal(stored.has("whoop:grant"), false);
+  }
+});
+
+test("a rejected refresh retains the rotated grant, not the invalidated one, for a revocation retry", async (t) => {
+  const { mac, calls, authorize, provider } = await fixture(t);
+  await authorize();
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + 3600_000);
+  provider.reply = async (req) => req.method === "DELETE" ? new Response(null, { status: 503 })
+    : Response.json({ ...tokens, access_token: "rotated-access", refresh_token: "rotated-renewal", scope: `${scopes} read:profile` });
+  const read = await mac.ask("apps.list", "latest");
+  assert.equal(read.status, "revoking");
+  assert.equal(read.latest, undefined);
+  provider.reply = async () => new Response(null, { status: 204 });
+  assert.equal((await mac.ask("apps.disconnect")).status, "ready");
+  assert.deepEqual(calls.map((req) => req.method), ["POST", "POST", "DELETE", "DELETE"]);
+  assert.ok(calls.slice(-2).every((req) => req.headers.get("authorization") === "Bearer rotated-access"));
+});
+
 test("a provider redirect is never followed with client credentials or bearer tokens", async (t) => {
   const { provider, calls, mac, begin, browser } = await fixture(t);
   provider.reply = async () => Response.redirect("https://untrusted.test", 307);
