@@ -6,7 +6,6 @@
 // paint.
 "use client";
 
-import { motion } from "motion/react";
 import { useEffect, useState } from "react";
 
 /** A single navigation link entry. */
@@ -73,7 +72,12 @@ export const Navbar = ({
   const [menuOpen, setMenuOpen] = useState(false);
 
   useEffect(() => {
-    const onScroll = () => setIsCollapsed(window.scrollY >= shrinkAfter);
+    const onScroll = () => {
+      if (window.scrollY >= shrinkAfter) setIsCollapsed(true);
+      else if (window.scrollY <= Math.max(0, shrinkAfter - 40))
+        setIsCollapsed(false);
+    };
+    onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, [shrinkAfter]);
@@ -85,12 +89,14 @@ export const Navbar = ({
         if (e.key === "Escape") setMenuOpen(false);
       }}
     >
-      <motion.nav
-        initial={false}
-        animate={{
-          width: isCollapsed ? collapsedWidth : expandedWidth,
-        }}
-        transition={{ type: "spring", stiffness: 300, damping: 30 }}
+      <nav
+        style={
+          {
+            width: expandedWidth,
+            "--compact-width": collapsedWidth,
+          } as React.CSSProperties
+        }
+        data-compact={isCollapsed || undefined}
         aria-label="Site navigation"
         className="relative bg-white/75 backdrop-blur-xl ring-1 ring-black/5 pl-2 md:pl-5 pr-2 rounded-xl py-1 flex justify-between items-center shadow-sm overflow-hidden"
       >
@@ -106,9 +112,7 @@ export const Navbar = ({
         </a>
 
         {links.length > 0 && (
-          <ul
-            className={`absolute left-1/2 -translate-x-1/2 hidden md:flex items-center gap-1 transition-opacity duration-150 ${isCollapsed ? "opacity-0 invisible" : "opacity-100"}`}
-          >
+          <ul className="absolute left-1/2 -translate-x-1/2 hidden lg:flex items-center gap-1">
             {links.map((l) => (
               <li key={l.href}>
                 <a
@@ -136,7 +140,7 @@ export const Navbar = ({
               aria-expanded={menuOpen}
               aria-controls="site-menu"
               onClick={() => setMenuOpen((v) => !v)}
-              className="md:hidden inline-flex size-10 items-center justify-center rounded-full text-neutral-900"
+              className="lg:hidden inline-flex size-11 items-center justify-center rounded-full text-neutral-900"
             >
               <span className="sr-only">
                 {menuOpen ? "Close menu" : "Open menu"}
@@ -157,13 +161,13 @@ export const Navbar = ({
             </button>
           )}
         </div>
-      </motion.nav>
+      </nav>
 
       {links.length > 0 && (
         <ul
           id="site-menu"
           hidden={!menuOpen}
-          className="md:hidden absolute left-1/2 top-full mt-2 w-[calc(100vw-2rem)] -translate-x-1/2 rounded-xl bg-white/90 p-2 shadow-sm ring-1 ring-black/5 backdrop-blur-xl"
+          className="lg:hidden absolute left-1/2 top-full mt-2 w-[calc(100vw-2rem)] -translate-x-1/2 rounded-xl bg-white/90 p-2 shadow-sm ring-1 ring-black/5 backdrop-blur-xl"
         >
           {links.map((l) => (
             <li key={l.href}>

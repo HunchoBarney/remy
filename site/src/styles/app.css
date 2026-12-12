@@ -149,11 +149,66 @@
   );
   padding-top: env(safe-area-inset-top, 0px);
 }
+.site-header nav {
+  background-color: rgb(255 255 255 / 0.93);
+}
 
 .site-header :is(nav, #site-menu) {
   max-width: var(--site-nav-available);
 }
 
+.site-header nav {
+  --trim: 0px;
+  container-type: inline-size;
+}
+.site-header {
+  pointer-events: none;
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.1));
+}
+.site-header > :is(nav, #site-menu) {
+  pointer-events: auto;
+}
+.site-header nav > ul a {
+  color: var(--color-fg-muted);
+}
+.site-header nav > ul a:hover {
+  color: var(--color-fg);
+}
+@media (min-width: 64rem) {
+  .site-header nav {
+    clip-path: inset(0 var(--trim) round 12px);
+  }
+  .site-header nav[data-compact]:not(:has(:focus-visible)) {
+    --trim: calc((100% - var(--compact-width)) / 2);
+  }
+  .site-header nav[data-compact]:not(:has(:focus-visible)) > a {
+    transform: translateX(calc((100cqw + 28px - var(--compact-width)) / 2));
+  }
+  .site-header nav[data-compact]:not(:has(:focus-visible)) > div {
+    transform: translateX(calc((var(--compact-width) - 100cqw - 28px) / 2));
+  }
+  .site-header nav[data-compact]:not(:has(:focus-visible)) > ul {
+    visibility: hidden;
+    opacity: 0;
+  }
+}
+@media (min-width: 64rem) and (prefers-reduced-motion: no-preference) {
+  .site-header nav:not(:has(:focus-visible)) {
+    transition: clip-path 240ms var(--ease-out-quint);
+  }
+  .site-header nav:not(:has(:focus-visible)) > :is(a, div) {
+    transition: transform 240ms var(--ease-out-quint);
+  }
+  .site-header nav:not([data-compact]) > ul {
+    transition: opacity 140ms ease-out 90ms;
+  }
+}
+@media (max-width: 400px) {
+  .site-header .nav-cta {
+    padding-inline: 10px;
+    font-size: 13px;
+  }
+}
 .site-header #site-menu {
   max-height: calc(
     100svh - 6rem - env(safe-area-inset-top, 0px) -
@@ -270,29 +325,6 @@ label {
   .h-btn svg,
   .nav-cta {
     transition: none;
-  }
-}
-
-/* Short pages (Support, Leave) mark themselves with data-short-page, and the
-   Pin UI footer then takes its drawn height instead of the whole screen. */
-@media (min-width: 1200px) {
-  :root:has([data-short-page]) .rf-page {
-    --u: min(calc(100vw / 1440), calc(100svh / 772), 1px);
-  }
-  :root:has([data-short-page]) .rf {
-    height: calc(772 * var(--u));
-  }
-}
-:root:has([data-short-page]) .rf-page {
-  height: auto;
-  min-height: 0;
-}
-@media (max-width: 1199px) {
-  :root:has([data-short-page]) .rf {
-    height: auto;
-  }
-  :root:has([data-short-page]) .rf__stage {
-    position: relative;
   }
 }
 
@@ -425,6 +457,107 @@ label {
   .wl-more {
     transition: opacity 200ms ease-out;
   }
+}
+
+/* The Dither band at the top of every page (KAR-438): a still of the Dither,
+   solid at the top and gone 40% of the way down the first screen. */
+:root {
+  --dither-opacity: 0.7;
+  --dither-filter: saturate(1.25);
+  --dither-scrim: rgb(255 255 255 / 0.7);
+}
+.dither-band {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 100svh;
+  pointer-events: none;
+  background: #fff;
+  -webkit-mask-image: linear-gradient(#000 12%, transparent 40%);
+  mask-image: linear-gradient(#000 12%, transparent 40%);
+}
+.dither-band > * {
+  width: 100%;
+  height: 100%;
+}
+.dither-band {
+  opacity: var(--dither-opacity);
+  filter: var(--dither-filter);
+}
+.dither-band > .dither-band-still {
+  position: absolute;
+  inset: 0;
+  opacity: 1;
+  background: url(/media/dither-still.webp) center top / cover no-repeat;
+  image-rendering: pixelated;
+}
+.dither-band[data-live] > .dither-band-still {
+  opacity: 0;
+  transition: opacity 220ms var(--ease-out-quint);
+}
+@media (max-width: 760px) {
+  .dither-band > .dither-band-still {
+    background-image: url(/media/dither-still.mobile.webp);
+  }
+}
+
+/* A soft scrim behind each page's opening copy keeps it readable on the band. */
+#main > * > header:first-child > h1 {
+  font-size: clamp(2.625rem, 5vw, 4.25rem);
+  line-height: 1.06;
+  text-wrap: balance;
+}
+#main > * > header:first-child {
+  padding-block: clamp(3.5rem, 6.25vw, 5.5rem);
+}
+#main > * > header:first-child > p {
+  text-wrap: pretty;
+}
+.docs-preview-note {
+  background: var(--color-bg);
+}
+.docs > .docs-grid {
+  position: relative;
+}
+.docs > .docs-grid::before {
+  content: "";
+  position: absolute;
+  inset: -84px -1.25rem auto;
+  height: min(44svh, 380px);
+  background: linear-gradient(
+    transparent,
+    var(--dither-scrim) 30%,
+    transparent
+  );
+  pointer-events: none;
+  z-index: -1;
+}
+.docs {
+  isolation: isolate;
+}
+.h-hero-copy,
+#main > * > header:first-child > *,
+#main > * > h1:first-child,
+.op-pricing__heading {
+  position: relative;
+  isolation: isolate;
+}
+.h-hero-copy::before,
+#main > * > header:first-child > *::before,
+#main > * > h1:first-child::before,
+.op-pricing__heading::before {
+  content: "";
+  position: absolute;
+  inset: -20px -1.25rem;
+  z-index: -1;
+  background: var(--dither-scrim);
+  -webkit-mask-image: radial-gradient(farthest-side, #000 45%, transparent);
+  mask-image: radial-gradient(farthest-side, #000 45%, transparent);
+  pointer-events: none;
+}
+.h-hero-copy::before {
+  inset-inline: -48px;
 }
 
 /* Docs (/docs). A still reading surface: no motion, native scrolling, and

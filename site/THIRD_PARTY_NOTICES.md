@@ -4,7 +4,7 @@ Components and assets on the Remy website that come from other projects. The ful
 
 ## React Bits: Dither
 
-`src/components/Dither.tsx`, installed with the shadcn CLI from https://reactbits.dev/r/Dither-TS-TW.json and used unchanged as the home hero background. Remy uses it as part of the website and doesn't sell or redistribute the component on its own.
+`src/components/Dither.tsx`, installed with the shadcn CLI from https://reactbits.dev/r/Dither-TS-TW.json. The hero and footer share this background, adapted to schedule visible frames, pause and fall back to a still. Remy uses it as part of the website and doesn't sell or redistribute the component on its own.
 
 ```
 MIT + Commons Clause License Condition v1.0

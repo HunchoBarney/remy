@@ -1,354 +1,235 @@
-/* Layout: one viewport-locked footer. A rounded light panel (Figma: 52 from the top, 130 corners) holds the logo
-   + copyright on the left and four link columns; a giant Remy mark bleeds off the bottom edge.
-   Desktop uses Figma's coordinates inside a 1440-wide stage, as N × --u (fits both width and height).
-   Below 1200px it becomes a flowing layout: logo, link grid (4 → 2 columns), copyright, mark. */
-
 .rf-page {
-  --paper: #ffffff;
-  --panel: #f5f6fa;
   --ink: #141414;
-  --ink-60: rgba(20, 20, 20, 0.64);
-  --green: #507eec;
   --font: var(--font-sans);
-  /* 1 Figma px; the footer frame is 1440 × 772 */
-  --u: min(calc(100vw / 1440), calc(100svh / 772));
-
-  color-scheme: light;
-  height: 100%;
-  background: var(--paper);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
-.rf-page *,
-.rf-page *::before,
-.rf-page *::after {
-  box-sizing: border-box;
-}
-.rf-page {
-  margin: 0;
-  height: 100%;
-  overflow-x: hidden;
-  overflow-x: clip;
-  background: var(--paper);
   color: var(--ink);
-  font-family: var(--font);
-}
-.rf-page {
-  min-height: 100%;
+  font: 500 1rem/1.4 var(--font);
+  letter-spacing: -0.015em;
+  padding-top: clamp(24px, 4vw, 56px);
 }
 
 .rf {
   position: relative;
   isolation: isolate;
-  height: 100vh;
-  height: 100svh;
-  overflow: hidden;
   overflow: clip;
-  background: var(--paper);
+  border-radius: min(9vw, 130px) min(9vw, 130px) 0 0;
+  background: var(--color-bg);
 }
 
-/* ---------- panel ---------- */
-
-.rf__panel {
-  position: absolute;
-  inset: calc(52 * var(--u)) 0 0;
-  isolation: isolate;
-  overflow: hidden;
-  border-radius: calc(130 * var(--u)) calc(130 * var(--u)) 0 0;
-  background: var(--panel);
-}
-/* The texture's deep blob (≈15% across, 60% down the image) is placed at the panel's bottom-left corner,
-   where Figma pools the darkest green; the soft top edge means no seam on tall screens. */
-.rf__texture {
-  position: absolute;
-  left: -22%;
-  bottom: 0;
-  width: 152%;
-  height: auto;
-  max-width: none;
-  translate: 0 22%;
-  opacity: 0.59;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 22%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 22%);
-  user-select: none;
-  pointer-events: none;
-}
-.rf__hue {
+.rf__panel,
+.rf__panel > .dither-band {
   position: absolute;
   inset: 0;
-  background: rgba(245, 246, 250, 0.35);
+  height: 100%;
+  mask-image: none;
+  -webkit-mask-image: none;
 }
 
-/* ---------- stage: Figma's 1440-wide frame, centred ---------- */
+.rf__panel > .dither-band > .dither-band-still {
+  background-position: center bottom;
+}
 
 .rf__stage {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 50%;
-  width: calc(1440 * var(--u));
-  margin-left: calc(-720 * var(--u));
+  position: relative;
+  max-width: 1440px;
+  padding: clamp(40px, 6vw, 88px) clamp(24px, 6.8vw, 98px)
+    calc(min(19vw, 274px) + 32px + env(safe-area-inset-bottom));
+  margin-inline: auto;
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) 2.35fr;
+  align-items: start;
+  gap: clamp(36px, 4vw, 64px);
 }
 
 .rf__brand {
+  justify-self: start;
+}
+.rf__brand,
+.rf__col,
+.rf__copy {
+  position: relative;
+  isolation: isolate;
+}
+.rf__brand::before,
+.rf__col::before,
+.rf__copy::before {
   position: absolute;
-  left: calc(98 * var(--u));
-  top: calc(137 * var(--u));
-  display: block;
-  width: calc(204 * var(--u));
-  border-radius: 6px;
+  content: "";
+  z-index: -1;
+  pointer-events: none;
+  inset: -32px -40px;
+  background: radial-gradient(
+    ellipse at 45% 48%,
+    rgb(255 255 255 / 0.52) 10%,
+    transparent 73%
+  );
+}
+.rf__col::before {
+  inset: -40px auto -40px -54px;
+  width: min(135%, 248px);
+}
+.rf__copy::before {
+  background: linear-gradient(
+    transparent,
+    rgb(255 255 255 / 0.42) 40% 60%,
+    transparent
+  );
+  mask-image: linear-gradient(to right, transparent, #000 6% 94%, transparent);
 }
 .rf__brand img {
   display: block;
-  width: 100%;
+  width: min(26vw, 204px);
+}
+.rf__lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: clamp(7px, 0.8vw, 12px);
+}
+.rf__lockup-mark {
+  width: clamp(44px, 4.7vw, 67px);
   height: auto;
 }
+.rf__lockup-word {
+  font: 600 clamp(34px, 3.6vw, 52px)/1 var(--font);
+  letter-spacing: -0.035em;
+}
 
-/* columns: x 474, gap 80; rows at 0 / 39 / 72 / 105 / 138 (heading, then a 33px rhythm) */
 .rf__cols {
-  position: absolute;
-  left: calc(474 * var(--u));
-  top: calc(137 * var(--u));
-  display: flex;
-  gap: calc(80 * var(--u));
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
 }
 .rf__heading {
-  margin: 0;
-  color: var(--ink-60);
-  font: 500 calc(16 * var(--u)) / 1.2 var(--font);
+  font: 600 1rem/1.4 var(--font);
   letter-spacing: -0.02em;
 }
 .rf__list {
-  list-style: none;
-  margin: calc(20 * var(--u)) 0 0; /* 39 − 19 (heading line box) */
+  margin-top: 10px;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: calc(13.8 * var(--u)); /* 33 − 19.2 */
+  list-style: none;
 }
-.rf__link {
-  position: relative;
-  display: inline-block;
-  color: var(--ink);
-  font: 500 calc(16 * var(--u)) / 1.2 var(--font);
-  letter-spacing: -0.02em;
-  text-decoration: none;
-  white-space: nowrap;
-  transition: color 0.25s ease;
-}
-/* quiet underline that draws from the left */
-.rf__link::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -2px;
-  height: 1px;
-  background: currentColor;
-  transform: scaleX(0);
-  transform-origin: left;
-  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.rf__link:hover {
-  color: #2f5fd0;
-}
-.rf__link:hover::after {
-  transform: scaleX(1);
-}
-.rf__link:focus-visible,
-.rf__brand:focus-visible {
-  outline: 2px solid var(--green);
-  outline-offset: 3px;
-  border-radius: 3px;
-}
-
-/* copyright: 240 below the logo (137 + 50 + 240) */
-.rf__copy {
-  position: absolute;
-  left: calc(98 * var(--u));
-  top: calc(427 * var(--u));
-  margin: 0;
-  color: var(--ink);
-  font: 500 calc(16 * var(--u)) / 1.2 var(--font);
-  letter-spacing: -0.02em;
-  white-space: nowrap;
-}
-
-/* giant mark: 1440 × 354, top at 518 → 254 of it shows above the frame's bottom edge */
-.rf__mark {
-  position: absolute;
-  left: 0;
-  bottom: calc(-100 * var(--u));
-  width: calc(1440 * var(--u));
-  height: calc(354 * var(--u));
-  overflow: visible;
-  mix-blend-mode: overlay;
-  pointer-events: none;
-}
-.rf__mark-shape {
-  fill: var(--ink);
-  fill-opacity: 0.6;
-}
-.rf__mark-word {
-  font: 600 340px/1 var(--font);
-  letter-spacing: -0.05em;
-}
-
-/* ---------- below 1200px: flowing layout (Figma scaling would push link text under 13px) ---------- */
-
-@media (max-width: 1199px) {
-  .rf__panel {
-    inset: clamp(16px, 3svh, 40px) 0 0;
-    border-radius: clamp(36px, 8vw, 80px) clamp(36px, 8vw, 80px) 0 0;
-  }
-  /* portrait panels are tall: a bigger texture so the green still pools bottom-left */
-  .rf__texture {
-    left: -70%;
-    width: 280%;
-    translate: 0 14%;
-  }
-  .rf__stage {
-    left: 0;
-    right: 0;
-    width: auto;
-    margin: 0;
-    display: flex;
-    flex-direction: column;
-    padding: calc(clamp(16px, 3svh, 40px) + clamp(32px, 6svh, 64px))
-      clamp(24px, 6vw, 56px) 0;
-  }
-  .rf__brand,
-  .rf__cols,
-  .rf__copy,
-  .rf__mark {
-    position: relative;
-    left: auto;
-    top: auto;
-    bottom: auto;
-  }
-  .rf__brand {
-    width: clamp(150px, 26vw, 204px);
-  }
-  /* columns sized to their content and spread across the width, so no link ever wraps */
-  .rf__cols {
-    display: grid;
-    grid-template-columns: repeat(4, max-content);
-    justify-content: space-between;
-    gap: clamp(20px, 3.4svh, 40px) clamp(16px, 3vw, 32px);
-    margin-top: clamp(28px, 5svh, 56px);
-  }
-  .rf__heading {
-    font-size: clamp(13px, 1.8vw, 16px);
-  }
-  .rf__list {
-    margin-top: clamp(10px, 1.8svh, 18px);
-    gap: clamp(8px, 1.5svh, 14px);
-  }
-  .rf__link {
-    font-size: clamp(14px, 1.9vw, 16px);
-  }
-  /* like desktop: the copyright sits apart from the links, just above the giant mark */
-  .rf__copy {
-    margin-top: auto;
-    margin-bottom: calc(24vw + clamp(20px, 3svh, 36px));
-    padding-top: 24px;
-    font-size: clamp(13px, 1.8vw, 16px);
-  }
-  /* the mark sits on the bottom edge and bleeds off it, sized by width */
-  .rf__mark {
-    position: absolute;
-    left: -3vw;
-    bottom: -8vw;
-    width: 128vw; /* bigger than the screen: the wordmark runs off the right edge, like the design */
-    height: auto;
-    aspect-ratio: 1440 / 354;
-  }
-}
-
-@media (max-width: 699px) {
-  .rf__cols {
-    grid-template-columns: repeat(2, max-content);
-  }
-  .rf__copy {
-    margin-bottom: calc(28vw + 16px);
-  }
-  .rf__mark {
-    left: -4vw;
-    width: 150vw; /* bigger on phones; the wordmark runs off the right edge like the design */
-    bottom: -9vw;
-  }
-}
-
-.rf__copy p {
-  margin: 0;
-}
-.rf__copy {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 24px;
-}
+.rf__link,
 .rf__cursor {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-height: 44px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--ink-60);
+  color: var(--ink);
   font: inherit;
   letter-spacing: inherit;
-  cursor: pointer;
-  transition: color 0.25s ease;
+  text-decoration: none;
+  overflow-wrap: anywhere;
 }
-.rf__cursor:hover,
-.rf__cursor[aria-pressed="true"] {
-  color: var(--ink);
+.rf__cursor {
+  font-weight: 600;
 }
-.rf__cursor:focus-visible {
-  outline: 2px solid var(--green);
-  outline-offset: 3px;
-  border-radius: 3px;
-}
-@media (max-width: 1199px) {
-  .rf__copy {
-    white-space: normal;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .rf__cursor,
-  .rf__link,
-  .rf__link::after {
-    transition: none;
-  }
-}
-
-/* live: the animated Remy, in full colour above the blended wordmark */
-.rf__mark--live {
-  mix-blend-mode: normal;
-}
-.rf__lockup {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(12 * var(--u));
-  color: #1b1e26;
-}
-.rf__lockup-mark {
-  width: calc(67 * var(--u));
-  height: calc(67 * var(--u));
+.rf__cursor svg {
   flex: none;
 }
-.rf__lockup-word {
-  font: 600 calc(52 * var(--u)) / 1 var(--font);
-  letter-spacing: -0.03em;
+.rf__link:focus-visible,
+.rf__cursor:focus-visible,
+.rf__brand:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+  border-radius: 4px;
 }
-@media (max-width: 1199px) {
-  .rf__lockup-mark {
-    width: clamp(44px, 7vw, 67px);
-    height: clamp(44px, 7vw, 67px);
+
+.rf__copy {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 24px;
+  border-top: 1px solid rgb(20 20 20 / 0.22);
+  padding-top: 16px;
+  font-size: 0.9375rem;
+}
+.rf__copy p {
+  margin-right: auto;
+}
+.rf__mark {
+  position: absolute;
+  left: 0;
+  bottom: max(-7vw, -100px);
+  width: 100%;
+  aspect-ratio: 1440 / 354;
+  overflow: visible;
+  pointer-events: none;
+}
+.rf__mark-word {
+  font: 600 340px/1 var(--font);
+  letter-spacing: -0.05em;
+  fill: #272938;
+  fill-opacity: 0.39;
+  pointer-events: visiblePainted;
+  user-select: none;
+  -webkit-user-select: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .rf__link:hover,
+  .rf__cursor:hover {
+    text-decoration: underline;
+    text-underline-offset: 4px;
   }
-  .rf__lockup-word {
-    font-size: clamp(34px, 5.4vw, 52px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rf__mark-word {
+    transition: fill-opacity 140ms var(--ease-out-quint);
+  }
+  .rf__mark-word[data-touch-press] {
+    fill-opacity: 0.53;
+    transition-duration: 80ms;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .rf__mark-word:hover {
+      fill-opacity: 0.53;
+    }
+  }
+}
+@media (max-width: 900px) {
+  .rf__stage {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+  .rf__copy p {
+    flex-basis: 100%;
+  }
+}
+@media (max-width: 599px) {
+  .rf__stage {
+    padding: 36px max(22px, env(safe-area-inset-right))
+      calc(24vw + 24px + env(safe-area-inset-bottom))
+      max(22px, env(safe-area-inset-left));
+    gap: 20px;
+  }
+  .rf__cols {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    font-size: 0.9375rem;
+  }
+  .rf__col:last-child {
+    grid-column: 1 / -1;
+  }
+  .rf__col:last-child::before {
+    width: auto;
+    right: -32px;
+  }
+  .rf__col:last-child .rf__list {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 16px;
+  }
+  .rf__list {
+    margin-top: 3px;
+  }
+  .rf__copy {
+    gap: 0 16px;
+    padding-top: 14px;
+    font-size: 0.875rem;
+    line-height: 1.45;
+  }
+  .rf__mark {
+    left: -6px;
+    bottom: -4.5vw;
+    width: 112vw;
   }
 }

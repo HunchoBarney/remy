@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef } from "react";
+import { useMotionPause } from "@/components/remy/motion-pause";
 import {
   animate,
   motion,
@@ -220,7 +221,8 @@ export function RemyCharacter({
   ink?: string;
 }) {
   const id = useId().replace(/:/g, "");
-  const reduce = Boolean(useReducedMotionConfig());
+  const { paused } = useMotionPause();
+  const reduce = Boolean(useReducedMotionConfig()) || paused;
   const pose = {
     dx: useMotionValue(rest.dx),
     cy: useMotionValue(rest.cy),
@@ -359,12 +361,15 @@ export function RemyCharacter({
   }, [state, reduce]);
 
   useEffect(() => {
-    if (state === "done" || state === "error") return;
+    if (state === "done" || state === "error" || reduce) {
+      open.jump(1);
+      return;
+    }
     let timer: ReturnType<typeof setTimeout>;
     const blink = () => {
       timer = setTimeout(
         () => {
-          if (!seen.current) return blink();
+          if (!seen.current || document.hidden) return blink();
           animate(
             open,
             0.1,
