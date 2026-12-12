@@ -169,13 +169,14 @@ test("denial, overwritten attempts, expiry, closed sockets and unbound installs 
 });
 
 test("broader or unverified scopes do not connect, even with a successful token response", async (t) => {
-  const { calls, mac, provider, browser, begin } = await fixture(t);
+  const { calls, mac, provider, browser, begin, stored } = await fixture(t);
   for (const scope of [undefined, "read:sleep offline", `${scopes} read:profile`]) {
-    provider.reply = async () => Response.json({ ...tokens, scope });
+    provider.reply = async (req) => req.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json({ ...tokens, scope });
     const { complete, cookie } = await begin();
     await browser(complete, cookie);
     assert.equal(mac.sent.at(-1).status, "failed");
     assert.equal(calls.at(-1)?.method, "DELETE");
+    assert.equal(stored.has("whoop:grant"), false);
   }
   assert.equal((await mac.ask("apps.list", "latest")).latest, undefined);
 });
@@ -407,6 +408,20 @@ test("disconnect cancels an unfinished sign-in, disables reads immediately, and 
   assert.equal((await mac.ask("apps.disconnect")).status, "ready");
   assert.equal(calls.at(-1)?.method, "DELETE");
   assert.equal(calls.at(-1)?.url, "https://api.prod.whoop.com/developer/v2/user/access");
+  assert.equal(stored.has("whoop:grant"), false);
+});
+
+test("a queued revocation is not confirmation: keep the sealed grant disabled until WHOOP returns 204", async (t) => {
+  const { mac, provider, calls, authorize, stored } = await fixture(t);
+  await authorize();
+  provider.reply = async () => new Response(null, { status: 202 });
+  assert.equal((await mac.ask("apps.disconnect")).status, "revoking");
+  assert.equal((stored.get("whoop:grant") as { revoking: boolean }).revoking, true);
+  assert.equal((await mac.ask("apps.list", "latest")).latest, undefined);
+  assert.equal((await mac.ask("apps.connect")).url, undefined);
+  provider.reply = async () => new Response(null, { status: 204 });
+  assert.equal((await mac.ask("apps.disconnect")).status, "ready");
+  assert.deepEqual(calls.map((req) => req.method), ["POST", "DELETE", "DELETE"]);
   assert.equal(stored.has("whoop:grant"), false);
 });
 

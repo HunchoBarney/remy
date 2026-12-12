@@ -329,7 +329,7 @@ export class Whoop {
 
   private async revoke(saved: Sealed, tokens: Tokens) {
     this.kv.put(grant, { ...saved, revoking: true });
-    if (!(await data("user/access", tokens.access, "DELETE")).ok) throw new Error("WHOOP revocation not confirmed");
+    if ((await data("user/access", tokens.access, "DELETE")).status !== 204) throw new Error("WHOOP revocation not confirmed");
     this.kv.delete(grant);
   }
 
