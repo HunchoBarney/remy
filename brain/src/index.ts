@@ -5355,7 +5355,7 @@ export class Home extends DurableObject<Env> {
       else if (steer) return void await this.steer(ws, id, text, via, steer);
     }
     if (install && ingress && !separate && !clarification && fresh === undefined && !approving && !archive && !this.pendingConfirm?.cloud
-        && !held.length && !approvingRun
+        && !recipient && !held.length && !approvingRun
         && (via === "typed" || (via === "voice" && speechFinal)) && waiting() && !this.pendingConfirm?.busy
         && declines(text, running, this.messageSend(admittedAction))) {
       if (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester)) return;

@@ -174,7 +174,7 @@ function taskWords(run: Addressable, bounded = false) {
   if (placed && start === first && CHANNEL.has(raw[first])) start++;
   if (!bounded) return raw.slice(start);
   const at = [...source.matchAll(/[\p{L}\p{N}'’]+/gu)][start]?.index;
-  return at === undefined ? [] : words(source.slice(at).split(/[,;:!?“"—–]|\.(?=\s)|\s-\s/, 1)[0]);
+  return at === undefined ? [] : tokens(source.slice(at).split(/[,;:!?“"—–]|\.(?=\s)|\s-\s/, 1)[0]);
 }
 
 function taskName(run: Addressable) {
