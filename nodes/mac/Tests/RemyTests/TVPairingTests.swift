@@ -190,8 +190,10 @@ struct TVPairingTests {
             calls.withLock { $0.append("pair \(picked.host)") }
         }, scanClock: .init(now: { now.withLock { $0 } }, sleepUntil: { _ in throw CancellationError() }))
         var messages: [[String: Any]] = []
-        pairing.onChange = { if let message = TVPairing.homeMessage($0) { messages.append(message) } }
-        _ = await pairing.handle("tv.scan", [:], defaults: defaults)
+        pairing.onChange = { [weak pairing] state in
+            if let message = pairing?.homeEvent(state) { messages.append(message) }
+        }
+        _ = await pairing.handle("tv.scan", ["id": "search"], defaults: defaults)
         let listed = await until(pairing) { $0 == .searching([tv]) && finder.withLock { $0 != nil } }
         let deadline = origin.advanced(by: .seconds(12))
         now.withLock { $0 = timely ? deadline - .nanoseconds(1) : deadline }
@@ -203,14 +205,38 @@ struct TVPairingTests {
             #expect(messages.last?["done"] as? Bool == true)
             #expect(!messages.contains { $0["type"] as? String == "tv.pairing" })
             #expect(calls.withLock { $0 }.isEmpty)
-            _ = await pairing.handle("tv.pair", ["host": tv.host], defaults: defaults)
+            _ = await pairing.handle("tv.pair", ["id": "pick", "host": tv.host], defaults: defaults)
         }
         #expect(await until(pairing) { $0 == .connected(tv) })
         #expect(calls.withLock { $0 } == ["probe \(tv.host)", "pair \(tv.host)"])
+        let lists = messages.filter { $0["type"] as? String == "tv.found" }
+        #expect(lists.first?["done"] as? Bool == false)
+        #expect(lists.last?["done"] as? Bool == true)
+        #expect(lists.allSatisfy { $0["id"] as? String == "search" })
+        let pairingIDs = messages.filter { $0["type"] as? String == "tv.pairing" }.compactMap { $0["id"] as? String }
+        #expect(pairingIDs == (timely ? ["search", "search"] : ["pick"]))
         if timely {
             let steps = messages.compactMap { $0["state"] as? String }
             #expect(steps == ["connecting", "connected"])
         }
+    }
+
+    @Test func homeCodeResponseUsesTheCodeRequestAndCancelRetiresIt() async {
+        let defaults = UserDefaults(suiteName: "tv-code-\(UUID().uuidString)")!
+        defaults.set(true, forKey: "tv.enabled")
+        let tv = TVFound(name: "Den", host: "192.168.1.80", brand: .googleTV)
+        let pairing = TVPairing(find: { _ in [tv] }, pairGoogle: { _, code in
+            let entered = await code()
+            #expect(entered == "A1B2C3")
+        })
+        _ = await pairing.handle("tv.scan", ["id": "search"], defaults: defaults)
+        #expect(await until(pairing) { $0 == .needsCode(tv, length: 6) })
+        #expect(pairing.homeEvent(pairing.state)?["id"] as? String == "search")
+        _ = await pairing.handle("tv.code", ["id": "code", "host": tv.host, "code": "A1B2C3"], defaults: defaults)
+        #expect(await until(pairing) { $0 == .connected(tv) })
+        #expect(pairing.homeEvent(pairing.state)?["id"] as? String == "code")
+        pairing.cancel()
+        #expect(pairing.homeEvent(pairing.state) == nil)
     }
 
     @Test(arguments: [false, true])

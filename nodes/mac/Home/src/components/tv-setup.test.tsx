@@ -18,12 +18,19 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function setup(previous: Inbound[] = []) {
+function setup(previouslyConnected = false) {
   let receive: (message: Inbound) => void = () => {}
   const sent: Outbound[] = []
   const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (listener) => { receive = listener; return () => {} } })
   client.start()
-  previous.forEach(receive)
+  const scans = () => sent.filter((m) => m.type === "tv.scan")
+  if (previouslyConnected) {
+    client.scanTv()
+    const id = scans().at(-1)!.id
+    receive({ type: "tv.found", id, tvs: [tv], done: true })
+    receive({ type: "tv.pairing", id, host: tv.host, state: "connected" })
+    expect(client.state.tv.pairing?.state).toBe("connected")
+  }
   const el = document.createElement("div")
   document.body.append(el)
   const root = createRoot(el)
@@ -31,18 +38,18 @@ function setup(previous: Inbound[] = []) {
   act(() => root.render(<MotionConfig reducedMotion="always"><RemyProvider client={client}><TVSetup onDone={onDone} /></RemyProvider></MotionConfig>))
   unmounts.push(() => { act(() => root.unmount()); client.dispose(); el.remove() })
   const push = (message: Inbound) => act(() => receive(message))
-  const scan = sent.find((m) => m.type === "tv.scan")!
+  const scan = scans().at(-1)!
   const pairs = () => sent.filter((m) => m.type === "tv.pair")
-  return { el, push, scan, pairs, client, onDone }
+  return { el, push, scan, scans, pairs, client, onDone }
 }
 
 describe("TV setup", () => {
   it("keeps the sole TV retained at timeout selectable without pairing until pressed", () => {
     const { el, push, scan, pairs, client } = setup()
     push({ type: "ok", id: scan.id })
-    push({ type: "tv.found", tvs: [tv], done: false })
+    push({ type: "tv.found", id: scan.id, tvs: [tv], done: false })
     expect(pairs()).toHaveLength(0)
-    push({ type: "tv.found", tvs: [tv], done: true })
+    push({ type: "tv.found", id: scan.id, tvs: [tv], done: true })
     expect(pairs()).toHaveLength(0)
     expect(client.state.tv).toMatchObject({ scanning: false, pairing: null })
     expect(el.querySelector('[aria-label="Searching"]')).toBeNull()
@@ -53,12 +60,9 @@ describe("TV setup", () => {
   })
 
   it("doesn't treat a previous pairing of the same TV as a choice in a new scan", () => {
-    const { el, push, pairs } = setup([
-      { type: "tv.found", tvs: [tv], done: true },
-      { type: "tv.pairing", host: tv.host, state: "connected" },
-    ])
-    push({ type: "tv.found", tvs: [tv], done: false })
-    push({ type: "tv.found", tvs: [tv], done: true })
+    const { el, push, scan, pairs } = setup(true)
+    push({ type: "tv.found", id: scan.id, tvs: [tv], done: false })
+    push({ type: "tv.found", id: scan.id, tvs: [tv], done: true })
     expect(pairs()).toHaveLength(0)
     expect(el.querySelector('[aria-label="Living Room, 10.0.0.20"]')).not.toBeNull()
   })
@@ -66,10 +70,10 @@ describe("TV setup", () => {
   it("ignores a queued connection from the previous attempt after the new scan starts", () => {
     vi.useFakeTimers()
     const { el, push, scan, pairs, onDone } = setup()
-    push({ type: "tv.pairing", host: tv.host, state: "connected" })
+    push({ type: "tv.pairing", id: "old", host: tv.host, state: "connected" })
     push({ type: "ok", id: scan.id })
-    push({ type: "tv.found", tvs: [tv], done: false })
-    push({ type: "tv.found", tvs: [tv], done: true })
+    push({ type: "tv.found", id: scan.id, tvs: [tv], done: false })
+    push({ type: "tv.found", id: scan.id, tvs: [tv], done: true })
     act(() => vi.advanceTimersByTime(2_000))
     expect(el.textContent).not.toMatch(/Connected|Done/)
     expect(onDone).not.toHaveBeenCalled()
@@ -79,11 +83,32 @@ describe("TV setup", () => {
     expect(pairs()).toHaveLength(1)
   })
 
-  it("still follows an explicit row choice while the search is in progress", () => {
-    const { el, push, pairs } = setup()
-    push({ type: "tv.found", tvs: [tv], done: false })
+  it.each([false, true])("ignores a previous scan's terminal list and pairing even if the new scan was acknowledged: %s", (acknowledged) => {
+    vi.useFakeTimers()
+    const { el, push, client, scan, pairs, onDone } = setup()
+    if (acknowledged) push({ type: "ok", id: scan.id })
+    push({ type: "tv.found", id: "old", tvs: [tv], done: true })
+    push({ type: "tv.pairing", id: "old", host: tv.host, state: "connecting" })
+    push({ type: "tv.pairing", id: "old", host: tv.host, state: "connected" })
+    expect(client.state.tv).toEqual({ found: [], scanning: true, pairing: null })
+    if (!acknowledged) push({ type: "ok", id: scan.id })
+    push({ type: "tv.found", id: scan.id, tvs: [tv], done: false })
+    push({ type: "tv.found", id: scan.id, tvs: [tv], done: true })
+    act(() => vi.advanceTimersByTime(2_000))
+    expect(el.textContent).not.toMatch(/Connected|Done/)
+    expect(onDone).not.toHaveBeenCalled()
+    expect(pairs()).toHaveLength(0)
     act(() => el.querySelector<HTMLElement>('[aria-label="Living Room, 10.0.0.20"]')!.click())
-    push({ type: "tv.pairing", host: tv.host, state: "waiting_for_allow" })
+    expect(pairs()).toHaveLength(1)
+  })
+
+  it("still follows an explicit row choice while the search is in progress", () => {
+    const { el, push, scan, pairs } = setup()
+    push({ type: "tv.found", id: scan.id, tvs: [tv], done: false })
+    act(() => el.querySelector<HTMLElement>('[aria-label="Living Room, 10.0.0.20"]')!.click())
+    push({ type: "tv.pairing", id: scan.id, host: tv.host, state: "connected" })
+    expect(el.textContent).not.toContain("Connected")
+    push({ type: "tv.pairing", id: pairs()[0].id, host: tv.host, state: "waiting_for_allow" })
     expect(el.textContent).toContain("Waiting for OK on the TV")
     expect(pairs()).toHaveLength(1)
   })
@@ -91,21 +116,21 @@ describe("TV setup", () => {
   it("follows timely automatic pairing from the Mac without requesting a second attempt", () => {
     const { el, push, scan, pairs } = setup()
     push({ type: "ok", id: scan.id })
-    push({ type: "tv.found", tvs: [tv], done: true })
-    push({ type: "tv.pairing", host: tv.host, state: "connecting" })
+    push({ type: "tv.found", id: scan.id, tvs: [tv], done: true })
+    push({ type: "tv.pairing", id: scan.id, host: tv.host, state: "connecting" })
     expect(el.textContent).toContain("Connecting")
-    push({ type: "tv.pairing", host: tv.host, state: "waiting_for_allow" })
+    push({ type: "tv.pairing", id: scan.id, host: tv.host, state: "waiting_for_allow" })
     expect(el.textContent).toContain("Waiting for OK on the TV")
     expect(pairs()).toHaveLength(0)
   })
 
   it("never pairs after an empty scan, multiple results or disabled control", () => {
-    const { el, push, scan, pairs } = setup()
+    const { el, push, scan, scans, pairs } = setup()
     push({ type: "ok", id: scan.id })
-    push({ type: "tv.found", tvs: [], done: true })
+    push({ type: "tv.found", id: scan.id, tvs: [], done: true })
     expect(el.textContent).toContain("No TV found")
     act(() => el.querySelector("button")!.click())
-    push({ type: "tv.found", tvs: [tv, { name: "Bedroom", host: "10.0.0.21" }], done: true })
+    push({ type: "tv.found", id: scans().at(-1)!.id, tvs: [tv, { name: "Bedroom", host: "10.0.0.21" }], done: true })
     expect(el.querySelectorAll('[aria-label="TVs"] [role=button]')).toHaveLength(2)
     expect(pairs()).toHaveLength(0)
     const off = setup()

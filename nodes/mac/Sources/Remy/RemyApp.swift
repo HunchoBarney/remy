@@ -284,7 +284,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         tvPairing.onChange = { [weak self] state in
             guard let self else { return }
-            if let message = TVPairing.homeMessage(state) { self.home.window.send(message) }
+            if let message = self.tvPairing.homeEvent(state) { self.home.window.send(message) }
             guard case .connected = state else { return }
             if !TVSettings(.standard).enabled {
                 UserDefaults.standard.set(true, forKey: "tv.enabled")
