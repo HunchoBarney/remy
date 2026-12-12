@@ -66,12 +66,13 @@ export function batchObservation(args: Record<string, unknown>, text: string | u
 
 interface Scope { pid: number; window_id: number }
 interface Snapshot extends Scope { rows: Set<number> }
+interface Control { label: string; role?: string; identifier?: string }
+interface Presses { scope: Scope; remaining: Control[]; token?: string }
 interface MacWrite extends Write {
   node: NodeLink;
   settled: boolean;
   scope?: Scope;
   outcome?: "ambiguous" | "unproven" | "not-started";
-  freshTarget?: string;
   beforeConsent?: MacWrite;
 }
 
@@ -85,17 +86,65 @@ const windowScope = (args: Record<string, unknown>): Scope | undefined =>
 const fullOutline = (args: Record<string, unknown>) =>
   args.full_output !== true && args.max_depth == null && args.include_accessibility_tree !== false && args.display_only !== true;
 
-function matchesRefusedBatch(batch: Record<string, unknown>, read: Scope, scopes: Map<string, Snapshot>): boolean {
-  const matches = (target: unknown) => {
-    if (!target || typeof target !== "object") return true;
-    const { pid, window_id, element_token } = target as Record<string, unknown>;
-    const token = tokenParts(element_token);
-    const original = token && scopes.get(token[1]);
-    return (pid == null || pid === read.pid) && (window_id == null || window_id === read.window_id)
-      && (!original || sameScope(original, read));
-  };
-  return matches(batch) && Array.isArray(batch.steps) && batch.steps.every((step) =>
-    step && typeof step === "object" && Object.values(step).flat().every(matches));
+const only = (value: unknown, ...keys: string[]): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every((key) => keys.includes(key));
+const sameTarget = (args: Record<string, unknown>, scope: Scope) =>
+  (args.pid === undefined || args.pid === scope.pid) && (args.window_id === undefined || args.window_id === scope.window_id);
+const targetRead = (args: Record<string, unknown>) =>
+  only(args, "pid", "window_id", "include_screenshot", "include_accessibility_tree", "tree_format")
+  && args.include_accessibility_tree !== false && (args.tree_format === undefined || args.tree_format === "both");
+
+function controls(id: string, body: string) {
+  const rows = new Map<string, Control>();
+  const counts = new Map<string, number>();
+  for (const line of body.split("\n").slice(1)) {
+    if (!line) continue;
+    const invalidated = /^Invalidated snapshots (s[0-9a-f]{8}(?:, s[0-9a-f]{8})*): their element_tokens are stale\.$/.exec(line);
+    if (invalidated && !invalidated[1].includes(id)) continue;
+    const hint = /^element_token for row \[N\] = (s[0-9a-f]{8}):N \(row \[(\d+)\] is "\1:\2"\)$/.exec(line);
+    if (hint?.[1] === id) continue;
+    const row = /^[ \t]*- (?:\[(\d+)\] )?AX(\w+)(?: (.*))?$/.exec(line);
+    if (!row) return;
+    if (!row[3] || (!row[1] && row[2] !== "Button" && row[2] !== "Link")) continue;
+    for (const field of row[3].matchAll(/"([^"]+)"|\(([^()]+)\)/g)) {
+      const label = field[1] ?? field[2];
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    }
+    const title = /^(?:"([^"]+)"|\(([^()]+)\))(?: \[id=([\w.:-]+)\])?$/.exec(row[3]);
+    if (title && row[1] && (row[2] === "Button" || row[2] === "Link")) {
+      rows.set(`${id}:${row[1]}`, { label: title[1] ?? title[2], role: row[2].toLowerCase(), identifier: title[3] });
+    }
+  }
+  for (const [token, row] of rows) if (counts.get(row.label) !== 1) rows.delete(token);
+  return rows;
+}
+
+function intendedPresses(batch: Record<string, unknown>, original?: { scope: Scope; rows: Map<string, Control> }): Presses | null {
+  if (!only(batch, "pid", "window_id", "steps", "observe") || !Array.isArray(batch.steps) || !batch.steps.length
+    || (batch.observe !== undefined && !only(batch.observe, "include_screenshot"))) return null;
+  const remaining: Control[] = [];
+  let scope = windowScope(batch);
+  for (const step of batch.steps) {
+    const press = only(step, "tool", "args") && (step.tool === "click" || step.tool === "press") ? step.args
+      : only(step, "click") ? step.click : only(step, "press") ? step.press : undefined;
+    if (!only(press, "pid", "window_id", "name", "label", "role", "element_token")) return null;
+    if (press.element_token !== undefined) {
+      if (!original || typeof press.element_token !== "string" || !only(press, "pid", "window_id", "element_token")) return null;
+      const control = original.rows.get(press.element_token);
+      if (!control || (scope && !sameScope(scope, original.scope))) return null;
+      scope = original.scope;
+      remaining.push(control);
+    } else {
+      const label = press.name ?? press.label;
+      const role = typeof press.role === "string" ? press.role.toLowerCase().replace(/^ax/, "") : undefined;
+      if (typeof label !== "string" || !label.trim() || (press.name !== undefined && press.label !== undefined)
+        || (press.role !== undefined && role !== "button" && role !== "link")) return null;
+      scope ??= windowScope({ ...batch, ...press });
+      remaining.push({ label, role });
+    }
+    if (!scope || !sameTarget(batch, scope) || !sameTarget(press, scope)) return null;
+  }
+  return scope && new Set(remaining.map((step) => step.label)).size === remaining.length ? { scope, remaining } : null;
 }
 
 /** Cua 0.38.0's Markdown and the Mac node's 20,000-character projection; a diff or partial tree isn't a full read. */
@@ -124,8 +173,23 @@ export class MacScreenProof {
   private readonly snapshots = new Map<NodeLink, { latest: number; scopes: Map<string, Snapshot> }>();
   private inFlight = 0;
   private sequence = 0;
+  private lastRead?: { node: NodeLink; scope: Scope; rows: Map<string, Control> };
+  private recovery?: Presses | null;
 
-  begin(node: NodeLink, tool: string, args: Record<string, unknown>): ((result?: NodeResult) => void) | undefined {
+  get recovering() { return this.recovery !== undefined; }
+  get incomplete() { return this.recovery === null || !!this.recovery?.remaining.length; }
+
+  begin(node: NodeLink, tool: string, args: Record<string, unknown>): ((result?: NodeResult) => void) | NodeResult | undefined {
+    const recovery = this.recovery;
+    if (recovery !== undefined) {
+      this.recovery = null;
+      if (!recovery || this.inFlight || this.write?.node !== node || !sameTarget(args, recovery.scope)
+        || !(tool === "get_window_state" && targetRead(args) && sameScope(windowScope(args), recovery.scope)
+          || tool === "click" && only(args, "pid", "window_id", "element_token") && recovery.token && args.element_token === recovery.token)) {
+        this.sequence++;
+        return { ok: false, error: "Stopped: I couldn't verify the next exact control in the original window. Don't retry or substitute another action." };
+      }
+    }
     if ((node.kind ?? "mac") !== "mac") return;
     const writing = screenWrite(tool, args);
     if (!writing && tool !== "get_window_state") return;
@@ -134,6 +198,8 @@ export class MacScreenProof {
     const exclusive = this.inFlight++ === 0;
     const sequence = ++this.sequence;
     const previous = this.write;
+    const original = this.lastRead;
+    this.lastRead = undefined;
     const prior = previous?.settled && previous.node === node ? previous : undefined;
     const batch = tool === "run_steps" ? oneClick(args) : undefined;
     const batchScoped = batch && !batch.step.expect && args.reads === undefined
@@ -153,13 +219,9 @@ export class MacScreenProof {
       node, tool, args, settled: false, scope: scope && (!tokenScope || sameScope(scope, tokenScope)) ? scope : undefined,
     } : undefined;
     const earlierUnproven = previous && (!previous.settled || previous.outcome === "unproven"
-      || (previous.outcome === "not-started" && (!prior?.freshTarget || token?.[1] !== prior.freshTarget || !tokenScope || !write?.scope))
       || (previous.outcome === "ambiguous" && (previous.node !== node || !write?.scope || !sameScope(previous.scope, write.scope))));
     if (write) this.write = write;
-    else if (prior) {
-      prior.observed = undefined;
-      prior.freshTarget = undefined;
-    }
+    else if (prior) prior.observed = undefined;
     return (result) => {
       this.inFlight--;
       const isolated = exclusive && this.sequence === sequence;
@@ -168,10 +230,13 @@ export class MacScreenProof {
       const raw = text.slice(hint?.[0].length ?? 0);
       if (write) {
         write.settled = true;
-        if (!previous && isolated && tool === "run_steps" && result?.ok === false && result.result_code === "batch_needs_target"
-          && !result.unsure && !result.consent && !result.busy && !result.effect) {
-          write.outcome = "not-started";
-          return;
+        if (tool === "run_steps" && result?.ok === false && result.result_code === "batch_needs_target") {
+          this.recovery = null;
+          if (!previous && isolated && !result.unsure && !result.consent && !result.busy && !result.effect && !result.text) {
+            write.outcome = "not-started";
+            this.recovery = intendedPresses(args, original?.node === node ? original : undefined);
+            return;
+          }
         }
         if (result?.consent) {
           write.beforeConsent = previous;
@@ -187,6 +252,9 @@ export class MacScreenProof {
           && tool !== "type_text" && (tool !== "set_value" || (isolated && exactNativeValue(write, result)))
           && (tool !== "run_steps" || (batchScoped && /^run_steps: 1\/1 steps ok\n1\. click ok(?:: |\n|$)/.test(raw)));
         write.outcome = mayInspect ? "ambiguous" : "unproven";
+        if (recovery && isolated && mayInspect && !result.error && !result.busy) {
+          this.recovery = { scope: recovery.scope, remaining: recovery.remaining.slice(1) };
+        }
       }
       if (!result?.ok || result.unsure || result.consent || !result.text) return;
       const observation = tool === "run_steps"
@@ -202,12 +270,22 @@ export class MacScreenProof {
         ? snapshot(body, header) : undefined;
       if (!read) return;
       snapshots.scopes.set(id, read);
+      if (!writing && isolated && targetRead(args) && sameScope(windowScope(args), read) && read.rows.size === Number(header?.[3])
+        && !result.busy && !result.error && !result.effect) {
+        const rows = controls(id, raw);
+        if (rows && !previous) this.lastRead = { node, scope: read, rows };
+        if (rows && recovery && sameScope(recovery.scope, read)) {
+          const next = recovery.remaining[0];
+          const token = next && [...rows].find(([, row]) => row.label === next.label && (!next.role || row.role === next.role)
+            && (!next.identifier || row.identifier === next.identifier))?.[0];
+          if (!next || token) this.recovery = { ...recovery, token };
+        }
+      }
       const candidate = write ?? prior;
       if (!isolated || !candidate || candidate !== this.write
         || (writing ? !batchScoped || !batchObservation(args, raw) || !fullOutline(batch.observe as Record<string, unknown>)
           : args.since != null || !sameScope(windowScope(args), read) || !fullOutline(args))) return;
       if (candidate.outcome === "ambiguous" && sameScope(candidate.scope, read)) candidate.observed = body;
-      if (!writing && candidate.outcome === "not-started" && matchesRefusedBatch(candidate.args, read, snapshots.scopes)) candidate.freshTarget = id;
     };
   }
 }
@@ -215,11 +293,13 @@ export class MacScreenProof {
 export const MAC_UNCONFIRMED = "I attempted the action, but I couldn't confirm it worked.";
 
 export async function macWriteReply(turn: Turn, reply: string, check: Check): Promise<string> {
-  const write = turn.macProof.write;
+  const proof = turn.screenProof;
+  const write = proof.write;
+  if (proof.incomplete) return MAC_UNCONFIRMED;
   if (!write || turn.uncertain) return reply;
   if (write.outcome !== "ambiguous" || !write.scope) return MAC_UNCONFIRMED;
   const verdict = await check(write);
-  return verdict?.achieved && write.observed && turn.macProof.write === write ? reply : MAC_UNCONFIRMED;
+  return verdict?.achieved && write.observed && proof.write === write && !proof.incomplete ? reply : MAC_UNCONFIRMED;
 }
 
 export interface Verdict {
@@ -262,6 +342,11 @@ export async function checkedRun(turn: Turn, run: (input: AgentInputItem[]) => P
   if (turn.openItem) {
     const item = turn.openItem;
     for (let retried = false; ; retried = true) {
+      if (turn.screenProof.recovering) {
+        const reply = await macWriteReply(turn, `Opened ${item.label}.`, check);
+        item.verified = reply !== MAC_UNCONFIRMED;
+        return reply;
+      }
       const reply = String(result.finalOutput ?? "");
       if (item.verified || turn.uncertain) return reply;
       const claims = claimsDone(reply);
@@ -352,14 +437,14 @@ export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: str
       }
     }
     try {
-      const mac = turn.macProof.write;
+      const mac = turn.screenProof.write;
       if (write === mac && mac.scope) {
         if (!mac.observed && !turn.screenFailed && mac.node.tools.some((tool) => tool.name === "get_window_state")) {
           const { pid, window_id } = mac.scope;
           await turn.call("get_window_state", { pid, window_id, include_screenshot: false }, "Checking it worked", mac.node);
         }
         const text = mac.observed;
-        if (!text || mac !== turn.macProof.write) return undefined;
+        if (!text || mac !== turn.screenProof.write || turn.screenProof.incomplete) return undefined;
         const verdict = await judge({ text }, mac.node.device, true);
         return mac.observed === text ? verdict : undefined;
       }

@@ -205,6 +205,9 @@ export class Turn {
   unverified?: Write;
   readonly macProof = new MacScreenProof();
   private openItemProof?: MacScreenProof;
+  get screenProof() {
+    return this.openItem && !this.macProof.write ? (this.openItemProof ??= new MacScreenProof()) : this.macProof;
+  }
   private openItemBatch?: Write;
   private openItemCalls = 0;
   /** This turn ran a step he said yes to, or pressed a send, pay or delete control, so a failed done check never retries. */
@@ -292,6 +295,8 @@ export class Turn {
     args = stripReserved(args);
     const released = this.releasedMac;
     if (released?.action.arguments.tool === tool && jcs(released.action.arguments.args) === jcs(args)) return released.result;
+    const finishProof = this.screenProof.begin(node, tool, args);
+    if (typeof finishProof === "object") return finishProof;
     this.node.status({ state: "acting", device: this.node.device, step });
     const started = Date.now();
     const phone = tool.startsWith("phone_");
@@ -310,8 +315,6 @@ export class Turn {
       }
     }
     if (this.unverified?.observed && tool !== "list_windows") this.unverified.observed = undefined;
-    const proof = item ? (this.openItemProof ??= new MacScreenProof()) : this.macProof;
-    const finishProof = proof.begin(node, tool, args);
     let result: NodeResult;
     this.openItemCalls++;
     try {
@@ -398,7 +401,8 @@ export class Turn {
     node.status({ state: "acting", device: node.device, step: where });
     const started = Date.now();
     args = stripReserved(args);
-    const finishProof = !this.openItem ? this.macProof.begin(node, tool, args) : undefined;
+    const finishProof = this.screenProof.begin(node, tool, args);
+    if (typeof finishProof === "object") return finishProof;
     let result: NodeResult;
     try {
       result = await node.call(tool, args);
@@ -548,7 +552,7 @@ ${screen
     : "- No Screen Recording: use list_windows and get_window_state for the outline, then act by element_token or use app keys."}
 - If a link, video, result or control is already on screen, find it in that window (query its words or look) and press it there. Don't open another tab or window and never guess a URL for a specific page. Don't relist a known window; use run_steps' end observation.
 - Prefer app shortcuts over hunting for controls. press_key with pid and window_id works in the background. YouTube: k play/pause, c captions on or off, f video full screen, m mute, j/l 10s back/forward, arrows 5s, shift+n next, t theater. Netflix: space, f, m. Labels can be stale; believe what he sees.
-- Use invoke_menu for menu commands. Use run_steps for navigation keys or one immediate click by a current element_token with an end observation. For successive presses or a batch refused before it started, continue in this request with separate calls: read the intended pid and window_id before each press, then use the exact control's token. Don't substitute a changed control or repeat a step that may have run. In web-based apps or browser fields use type_text by element_token in its own call, not set_value. For "what's on my screen", look and describe what matters.
+- Use invoke_menu for menu commands. Use run_steps for navigation keys or one immediate click by a current element_token with an end observation. For successive presses or a batch refused before it started, continue in this request with separate calls: get_window_state with the original pid and window_id, no query or diff, before each click. Use only the next exact control's new element_token. If the original order, window or control is unclear, stop. Don't substitute a changed control or repeat a step that may have run. In web-based apps or browser fields use type_text by element_token in its own call, not set_value. For "what's on my screen", look and describe what matters.
 - For a typing request, type only the dictated text, not "type this" or directions naming the destination. If they name an app or draft, find that field first and use type_text with its exact element_token. Use type_focused, when offered, only if they mean the focused field in front. Otherwise use list_windows and get_window_state to find an exact writable element_token. Ask if the field is unclear. Use spaces instead of line breaks; don't send, submit, or press Return.
 
 Do the work; don't hand it to him. Try another route when one fails. For a step only he can do, say what you tried and why. Check known facts before asking what only he knows, then remember his answer.

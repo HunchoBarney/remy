@@ -460,30 +460,198 @@ test("KAR-397: a refusal code cannot override a conflicting outcome", () => {
   for (const conflict of [{ unsure: true }, { busy: { app: "Player", run: "other" } }, { effect: "partial" }, { consent: "Continue?" }]) {
     const proof = new Turn(node, ASKED).macProof;
     const batch = { ...scope, steps: [{ click: { name: "Captions" } }] };
-    proof.begin(node, "run_steps", batch)?.({ ok: false, result_code: "batch_needs_target", ...conflict });
+    const finish = proof.begin(node, "run_steps", batch);
+    assert.ok(typeof finish === "function");
+    finish({ ok: false, result_code: "batch_needs_target", ...conflict });
     assert.notEqual(proof.write?.outcome, "not-started");
   }
 });
 
+const preview = { name: "Preview", role: "button" };
+const refused = { ...scope, steps: [{ click: preview }] };
+const previewRow = '- [4] AXButton "Preview"';
+
+async function recover(batch: Record<string, unknown> = refused, body = state(1, previewRow), read = {}, receipt = CLICKED) {
+  const { node, calls } = mac(false, receipt);
+  const forward = node.call;
+  let batches = 0;
+  let reads = 0;
+  node.call = async (name, args) => {
+    if (name === "run_steps" && !batches++) return { ok: false, result_code: "batch_needs_target" };
+    if (name === "get_window_state") return { ok: true, text: reads++ ? state(2, '- [4] AXButton "Details"') : body };
+    return forward(name, args);
+  };
+  const turn = new Turn(node, ASKED);
+  await turn.call("run_steps", batch, "");
+  await turn.call("get_window_state", { ...scope, ...read }, "");
+  return { turn, node, calls };
+}
+
+test("KAR-397: a fresh read cannot authorize an unknown sequence, target or scope", async () => {
+  for (const batch of [
+    { app: "Forms", steps: refused.steps }, { pid: scope.pid, steps: refused.steps }, { window_id: scope.window_id, steps: refused.steps },
+    { ...refused, app: "Forms" }, { ...scope, steps: [] }, { ...scope, steps: [{ wait_for: preview }, ...refused.steps] },
+    { ...scope, steps: [{ click: preview, wait_for: preview }] }, { ...scope, steps: [{ click: preview, press: preview }] },
+    { ...scope, steps: [{ click: { ...preview, label: "Other" } }] }, { ...scope, steps: [{ click: { element_token: "s00000000:4" } }] },
+    { ...scope, steps: [{ click: { name: "Preview", nth: 1 } }] }, { ...scope, steps: [{ click: preview }, { press_key: { key: "enter" } }] },
+    { ...scope, steps: [{ click: preview }, { click: { name: "Details", window_id: 78 } }] },
+  ]) {
+    const { turn, calls } = await recover(batch);
+    assert.equal((await turn.call("click", BUTTON, "")).ok, false, JSON.stringify(batch));
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("KAR-397: refuse ambiguous, incomplete, mislabelled or unbound read rows before a node call", async () => {
+  const duplicate = `${previewRow}\n- [5] AXButton "Preview" [id=other]`;
+  for (const [body, options] of [
+    [state(1, duplicate).replace("elements=1", "elements=2")], [state(1, previewRow).replace("elements=1", "elements=2")],
+    [state(1, `${previewRow}\n- [5] AXButton = "Preview"`).replace("elements=1", "elements=2")],
+    [state(1, `${previewRow}\n and Submit"`)],
+    [state(1, '- [4] AXLink "Preview"')], [state(1, '- [4] AXButton "Preview and Submit"')],
+    [state(1, '- [4] AXButton "Other" (Preview)')], [state(1, '- [4] AXButton "Preview" and Submit"')],
+    [state(1, '- [4] AXButton "Other" [help="Preview"]')], [state(1, `${previewRow}\nTree truncated at max_elements=2`)],
+    [state(1, previewRow, { ...scope, pid: 502 })], [state(1, previewRow), { query: "Preview" }],
+    [state(1, previewRow), { tree_format: "markdown" }], [state(1, previewRow), { full_output: false }],
+    [state(1, previewRow), { since: "latest" }], [state(1, previewRow), { include_accessibility_tree: false }],
+    [state(1, previewRow), { max_depth: 2 }], [state(1, previewRow), { app: "Forms" }],
+  ] as const) {
+    const { turn, calls } = await recover(refused, body, options);
+    assert.equal((await turn.call("click", BUTTON, "")).ok, false, JSON.stringify([body, options]));
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("KAR-397: the exact token cannot be combined with another target or replaced by another action", async () => {
+  for (const [tool, args] of [
+    ["click", { ...BUTTON, pid: 502 }], ["click", { ...BUTTON, window_id: 78 }], ["click", { ...BUTTON, x: 10, y: 10 }],
+    ["click", { ...BUTTON, click_count: 2 }], ["click", { ...BUTTON, button: "right" }], ["click", { ...BUTTON, name: "Other" }],
+    ["run_steps", { ...scope, steps: [{ click: BUTTON }] }], ["press_key", { ...scope, key: "return" }],
+    ["computer", { action: { type: "click", x: 10, y: 10 } }], ["type_focused", { text: "Hello" }],
+  ] as const) {
+    const { turn, calls } = await recover();
+    assert.equal((await turn.call(tool, args, "")).ok, false);
+    assert.equal((await turn.call("click", BUTTON, "")).ok, false);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("KAR-397: consume an exact press before dispatch, including on failure or a competing request", async () => {
+  for (const reason of ["partial", "failed", "threw", "overlap", "complete", "stale snapshot"] as const) {
+    const batch = reason === "complete" ? refused : { ...scope, steps: [...refused.steps, { press: { name: "Details" } }] };
+    const receipt: NodeResult = reason === "partial" ? { ok: true, effect: "partial" } : reason === "failed" ? { ok: false } : CLICKED;
+    const { turn, node, calls } = await recover(batch, state(reason === "stale snapshot" ? 2 : 1, previewRow), {}, receipt);
+    const forward = node.call;
+    node.call = async (name, args) => {
+      const result = await forward(name, args);
+      if (reason === "threw" && name === "click") throw new Error("fixture timeout");
+      return result;
+    };
+    const next = { ...BUTTON, element_token: "s00000002:4" };
+    const click = turn.call("click", reason === "stale snapshot" ? next : BUTTON, "");
+    if (reason === "overlap") await turn.call("click", BUTTON, "");
+    if (reason === "threw") await assert.rejects(click, /fixture timeout/);
+    else await click;
+    await turn.call("get_window_state", scope, "");
+    await turn.call("click", next, "");
+    assert.equal(calls.length, 1, reason);
+    const { run } = agent(turn, { steps: [], reply: "Done." });
+    const { client, bodies } = model({ achieved: true, evidence: "fixture" });
+    assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), MAC_UNCONFIRMED);
+    assert.equal(bodies.length, 0);
+  }
+});
+
+test("KAR-397: an intended protected press still asks for Mac consent", async () => {
+  const question = "Send the draft?";
+  const name = "Preview and Submit";
+  const { turn, calls } = await recover({ ...scope, steps: [{ tool: "click", args: { name } }] },
+    state(1, `- [4] AXButton "${name}"`), {}, { ok: false, consent: question });
+  await assert.rejects(turn.call("click", { element_token: BUTTON.element_token }, ""), /needs consent/);
+  assert.equal(turn.consent, question);
+  assert.deepEqual(calls, [{ tool: "click", args: { element_token: BUTTON.element_token } }]);
+});
+
+test("KAR-397: a matching token can't move the press to another Mac", async () => {
+  const { turn, calls } = await recover();
+  const other = mac();
+  other.node.remoteYes = true;
+  assert.equal((await turn.call("click", BUTTON, "", other.node)).ok, false);
+  assert.deepEqual(other.calls, []);
+  assert.deepEqual(calls, []);
+});
+
+test("KAR-397: a known token can't change control identity behind the same title", async () => {
+  const { node, calls } = mac();
+  const forward = node.call;
+  let reads = 0;
+  node.call = async (name, args) => {
+    if (name === "run_steps") return { ok: false, result_code: "batch_needs_target" };
+    if (name === "get_window_state") return { ok: true, text: state(++reads, `${previewRow} [id=control${reads}]`) };
+    return forward(name, args);
+  };
+  const turn = new Turn(node, ASKED);
+  await turn.call("get_window_state", scope, "");
+  await turn.call("run_steps", { ...scope, steps: [{ click: BUTTON }, { click: { name: "Details" } }] }, "");
+  await turn.call("get_window_state", scope, "");
+  assert.equal((await turn.call("click", { ...scope, element_token: "s00000002:4" }, "")).ok, false);
+  assert.deepEqual(calls, []);
+});
+
+test("KAR-397: the open-item route cannot bypass dispatch or final proof", async () => {
+  for (const route of ["stable", "changed", "negative judge"] as const) {
+    const { node, calls } = mac();
+    const forward = node.call;
+    let reads = 0;
+    node.call = async (name, args) => {
+      if (name === "run_steps") return { ok: false, result_code: "batch_needs_target" };
+      if (name === "get_window_state") return { ok: true, text: state(++reads, reads > 1 ? '- [4] AXHeading "Preview visible"'
+        : route === "changed" ? '- [4] AXButton "Preview and Submit"' : previewRow) };
+      return forward(name, args);
+    };
+    const turn = new Turn(node, "Open Preview");
+    turn.openItem = { label: "Preview" };
+    const { client, bodies } = model({ achieved: route !== "negative judge", evidence: "fixture" });
+    const { run } = agent(turn, { steps: [], reply: "I couldn't locate it." },
+      { steps: [["run_steps", refused], ["get_window_state", scope], ["click", BUTTON]], reply: "Done." });
+    assert.equal(await checkedRun(turn, run, [user(turn.request)], windowCheck(client, "sol", turn, turn.request)),
+      route === "stable" ? "Opened Preview." : MAC_UNCONFIRMED);
+    assert.equal(turn.openItem.verified, route === "stable");
+    assert.equal(reads, route === "changed" ? 1 : 2);
+    assert.equal(calls.length, route === "changed" ? 0 : 1);
+    assert.equal(bodies.length, route === "changed" ? 0 : 1);
+  }
+});
+
 for (const [target, batch] of [
-  ["window ID", { window_id: 77, steps: [{ click: { name: "Captions" } }] }],
-  ["PID", { pid: 501, steps: [{ click: { name: "Captions" } }] }],
+  ["window ID", { window_id: 77, steps: [{ click: { pid: 501, name: "Captions" } }] }],
+  ["PID", { pid: 501, steps: [{ click: { window_id: 77, name: "Captions" } }] }],
   ["shorthand step", { steps: [{ click: { ...scope, name: "Captions" } }] }],
   ["tool step", { steps: [{ tool: "click", args: { ...scope, name: "Captions" } }] }],
   ["earlier token", { steps: [{ click: { element_token: "s00000002:4" } }, { click: { name: "Captions" } }] }],
 ] as const) {
   for (const same of [true, false]) test(`KAR-397: recovery ${same ? "respects" : "contradicts"} the refused batch's ${target}`, async () => {
-    const { node } = mac();
+    const { node, calls } = mac();
     const forward = node.call;
-    node.call = async (name, args) => name === "run_steps" ? { ok: false, result_code: "batch_needs_target" } : forward(name, args);
+    let id = 1;
+    node.call = async (name, args) => {
+      if (name === "run_steps") return { ok: false, result_code: "batch_needs_target" };
+      const result = await forward(name, args);
+      if (name !== "get_window_state") return result;
+      const label = target === "earlier token" && id < 3 ? "Details" : "Captions";
+      return { ok: true, text: state(++id, `- [4] AXButton "${label}"`, args as typeof scope) };
+    };
     const turn = new Turn(node, ASKED);
     const { client, bodies } = model({ achieved: true, evidence: "captions off" });
     const recovered = same ? scope : target === "PID" ? { ...scope, pid: 502 } : { ...scope, window_id: 78 };
-    const { run } = agent(turn, { steps: [
+    const steps: [string, Record<string, unknown>][] = [
       ["get_window_state", scope], ["run_steps", batch], ["get_window_state", recovered],
       ["click", { ...recovered, element_token: "s00000003:4" }],
-    ], reply: "Done." });
+    ];
+    if (target === "earlier token") steps.push(["get_window_state", recovered], ["click", { ...recovered, element_token: "s00000004:4" }]);
+    const { run } = agent(turn, { steps, reply: "Done." });
     assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), same ? "Done." : MAC_UNCONFIRMED);
+    assert.equal(calls.filter((call) => call.tool === "click").length, !same ? 0 : target === "earlier token" ? 2 : 1);
     assert.equal(bodies.length, same ? 1 : 0);
   });
 }
@@ -499,7 +667,7 @@ for (const reason of ["earlier write", "different window", "old token", "no fres
     const steps: [string, Record<string, unknown>][] = [];
     if (reason === "earlier write") steps.push(["double_click", BUTTON]);
     if (reason === "no fresh read") steps.push(["get_window_state", scope]);
-    steps.push(["run_steps", { ...scope, steps: [{ click: { name: "Captions" } }] }]);
+    steps.push(["run_steps", { ...scope, steps: [{ click: { name: "Subtitles/closed captions (c)" } }] }]);
     const target = reason === "different window" ? { ...scope, window_id: 78 } : scope;
     if (reason !== "no fresh read") steps.push(["get_window_state", target]);
     if (reason !== "read only") steps.push(["click", { ...target, element_token: reason === "old token" ? "s00000001:4" : "s00000002:4" }]);
