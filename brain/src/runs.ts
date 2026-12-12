@@ -118,6 +118,7 @@ export type Control =
 
 const STOP = /^(?:(?:ok(?:ay)?|hey remy|remy|please|wait|no)[, ]+)*(?:stop|cancel|kill|end|abort|halt|quit)\b(.*)$|^(?:never ?mind|forget (?:it|that))\b(.*)$/i;
 const STOP_EXCLUSION = /\b(?:but\s+)?(?:(?<!\bdo\s+)not|except|(?:don['’]?t|do\s+not)\s+(?:stop|cancel|kill|end|abort|halt|quit))\b/i;
+const NOT_NOW = /\bnot\s+(?:now|yet)(?:[,\s]+(?:please|thanks|thank you))?$/i;
 const QUESTION = /^(?:(?:hey remy|remy|so|and|ok(?:ay)?)[, ]+)*(?:how|what|where|is|are|any|status|update|give me|tell me|check on)\b/i;
 const PROGRESS = /\b(?:going|doing|coming along|progress|status|done|finished|update|news|luck|up to|how far)\b/i;
 const EVERY = /^(?:(?:all|everything|every|both|them|of|the|my|your|you|you're|are|it|that|those|these|agents?|tasks?|runs?|ones?|doing|going|now|right|please)\b[\s,]*)*$/i;
@@ -209,12 +210,13 @@ function taskName(run: Addressable) {
   return { run, heading, subject, recipient, words: new Set([...raw, ...words(run.label)].map(nameStem)) };
 }
 
-export function sendRoles(run: Addressable) {
+export function sendRoles(run: Addressable, inferred = false) {
   const { heading, subject, words: named } = taskName(run);
   const roles = new Set(run.sendHints);
   const messaging = (word: string) => MESSAGING.has(word) && word !== "call" && word !== "ring";
-  if (subject[0] === "send" || messaging(subject[0])) roles.add("send");
-  if (roles.has("send") || [...heading].some(messaging)) roles.add("message");
+  const classified = inferred && (subject[0] === "tell" || !VERBS.has(subject[0]));
+  if (classified || subject[0] === "send" || messaging(subject[0])) roles.add("send");
+  if (roles.has("send") || subject.some(messaging) || messaging([...heading].at(-1) ?? "")) roles.add("message");
   if (!VERBS.has(subject[0])) {
     if (named.has("send")) roles.add("send");
     if ([...named].some(messaging)) roles.add("message");
@@ -386,7 +388,7 @@ export function declines(text: string, running: Addressable[], sending: boolean)
   if (!stop) return false;
   const [target, ...exclusions] = (stop[1] ?? stop[2] ?? "").split(STOP_EXCLUSION);
   const subject = target.trim().replace(/^(?:the|my|your)\s+/i, "");
-  const qualified = exclusions.length && !(exclusions.length === 1 && /\bnot (?:now|yet)$/.test(said));
+  const qualified = exclusions.length && !(exclusions.length === 1 && NOT_NOW.test(said));
   if (THIS.test(target.trim())) return !qualified;
   if (!sending || !(subject === "send" || subject === "message")) return false;
   if (running.some((run) => sendRoles(run).includes(subject))) return false;
@@ -506,7 +508,7 @@ export function control(text: string, running: Addressable[], answering = false,
     if (EVERY_WORD.test(rest) && EVERY.test(rest)) return { kind: "stop", runs: runs.map((run) => run.id) };
     if (THIS.test(rest)) return answering ? undefined : { kind: "stop", runs: [runs[0].id] };
     if (approval) {
-      const named = addressed(rest, runs);
+      const named = addressed(rest.replace(NOT_NOW, ""), runs);
       return named.length ? { kind: "stop", runs: named } : undefined;
     }
     const [all, exception] = rest.split(/\bbut\b/i, 2);
