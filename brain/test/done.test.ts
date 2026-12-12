@@ -502,6 +502,19 @@ test("KAR-397: a fresh read cannot authorize an unknown sequence, target or scop
   }
 });
 
+test("KAR-397: a second AX row with the same ID makes a press ambiguous even if that row isn't a candidate", async () => {
+  for (const other of [
+    '"Other" [id=action help="Other control" actions=[press]]',
+    '"Other" = "1" [id=action actions=[press]]',
+    '[id=action actions=[press]]',
+  ]) {
+    const rows = `${previewRow} [id=action actions=[press]]\n- [5] AXButton ${other}`;
+    const { turn, calls } = await recover(refused, state(1, rows).replace("elements=1", "elements=2"));
+    assert.equal((await turn.call("click", BUTTON, "")).ok, false, other);
+    assert.deepEqual(calls, []);
+  }
+});
+
 test("KAR-397: refuse ambiguous, incomplete, mislabelled or unbound read rows before a node call", async () => {
   const duplicate = `${previewRow}\n- [5] AXButton "Preview" [id=other]`;
   for (const [body, options] of [

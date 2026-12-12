@@ -107,9 +107,11 @@ function controls(id: string, body: string) {
     const row = /^[ \t]*- (?:\[(\d+)\] )?AX(\w+)(?: (.*))?$/.exec(line);
     if (!row) return;
     if (!row[3] || (!row[1] && row[2] !== "Button" && row[2] !== "Link")) continue;
+    for (const [, id] of row[3].matchAll(/(?:^| )\[id=([\w.:-]+)(?= |\])/g)) {
+      identifiers.set(id, (identifiers.get(id) ?? 0) + 1);
+    }
     const title = /^(?:"[^"]+"|\([^()]+\))(?: \[(?:id=([\w.:-]+)(?: actions=\[press\])?|actions=\[press\])\])?$/.exec(row[3]);
     const identifier = title?.[1];
-    if (identifier) identifiers.set(identifier, (identifiers.get(identifier) ?? 0) + 1);
     for (const field of row[3].matchAll(/"([^"]+)"|\(([^()]+)\)/g)) {
       const label = field[1] ?? field[2];
       const exact = title && row[1] && (row[2] === "Button" || row[2] === "Link") && !rows.has(label);
