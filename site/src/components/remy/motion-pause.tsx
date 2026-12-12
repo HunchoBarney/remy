@@ -12,14 +12,13 @@ type MotionPause = {
   reduce: boolean;
   /** False until the browser's Reduce Motion setting has been read. */
   ready: boolean;
-  toggle: () => void;
+  toggle?: () => void;
 };
 
 const Context = createContext<MotionPause>({
   paused: false,
   reduce: false,
   ready: false,
-  toggle: () => {},
 });
 
 /** One pause for every moving thing on a page: the demo, shaders, glows,
@@ -56,7 +55,7 @@ export const useMotionPause = () => useContext(Context);
 
 export function PauseButton({ className = "" }: { className?: string }) {
   const { paused, reduce, toggle } = useMotionPause();
-  if (reduce) return null;
+  if (reduce || !toggle) return null;
   return (
     <button type="button" onClick={toggle} className={className}>
       <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
