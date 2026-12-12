@@ -391,6 +391,59 @@ struct AgentRunsTests {
         AppLocks.release("table-batch")
     }
 
+    @Test func aTypedWindowHonorsTheSameAppLockDirectlyAndInBothBatchForms() async throws {
+        let desk = NodeTools(run: AgentRun(id: "desk-window", label: "Desk", slot: 0))
+        let table = NodeTools(run: AgentRun(id: "table-window", label: "Table", slot: 1))
+        defer { AppLocks.release("desk-window"); AppLocks.release("table-window") }
+        let pid: Int32 = 1_500_000_011
+        let flat: [String: JSONValue] = ["pid": .number(Double(pid)), "window_id": .number(456)]
+        let target = JSONValue.object(flat.merging(["kind": .string("window")]) { $1 })
+        let typed: [String: JSONValue] = ["target": target, "x": .number(10), "y": .number(20)]
+        let calls: [(String, [String: JSONValue])] = [
+            ("click", typed),
+            ("run_steps", ["steps": .array([.object(["tool": .string("click"), "args": .object(typed)])])]),
+            ("run_steps", ["steps": .array([.object(["click": .object(typed)])])]),
+        ]
+        var sent: [JSONValue] = []
+        func record(_ tool: String, _ args: [String: JSONValue]) -> NodeResult {
+            sent.append(.object([tool: .object(args.filter { $0.key != "session" })]))
+            return NodeResult()
+        }
+        try desk.claimTargets(flat)
+        for (tool, args) in calls {
+            await #expect(throws: AppTaken.self) { try await table.passthrough(tool, args, approval: nil, dispatch: record) }
+        }
+        #expect(sent.isEmpty)
+        #expect(AppLocks.owner(of: pid) == "desk-window")
+        AppLocks.release("desk-window")
+        for (tool, args) in calls {
+            let result = try await table.passthrough(tool, args, approval: nil, dispatch: record)
+            #expect(result.ok)
+            #expect(AppLocks.owner(of: pid) == "table-window")
+            #expect(throws: AppTaken.self) { try desk.claimTargets(flat) }
+            AppLocks.release("table-window")
+        }
+        #expect(sent == calls.map { .object([$0.0: .object($0.1)]) })
+    }
+
+    @Test func aTypedWindowCannotMixIdentitiesOrBorrowAnotherAppsToken() async throws {
+        let tools = NodeTools(run: AgentRun(id: "window-mismatch", label: "Desk", slot: 0))
+        defer { AppLocks.release("window-mismatch") }
+        let target: JSONValue = .object(["kind": .string("window"), "pid": .number(1_500_000_002), "window_id": .number(23)])
+        tools.remember(.object(["snapshot_id": .string("other")]), pid: 1_500_000_003, window: 24)
+        for args: [String: JSONValue] in [
+            ["target": target, "element_token": .string("other:1")],
+            ["target": target, "pid": .number(1_500_000_003), "x": .number(10), "y": .number(20)],
+            ["target": .object(["kind": .string("window"), "pid": .number(Double(1 << 40)), "window_id": .number(23)])],
+        ] {
+            let result = try await tools.passthrough("click", args, approval: nil) { _, _ in
+                Issue.record("Dispatched a conflicting or invalid window")
+                return NodeResult()
+            }
+            #expect(!result.ok)
+        }
+    }
+
     @Test func aWindowIdOrPidNoAppCanHaveClaimsNothing() throws {
         #expect(AppLocks.app(ofWindow: -1) == nil)
         #expect(AppLocks.app(ofWindow: 1 << 40) == nil)

@@ -365,7 +365,7 @@ final class NodeTools {
                 }
                 if await Roku.meant(tool, args, settings: settings) { return await Roku.run(tool, args, link: RokuHTTP(), settings: settings, confirm: confirm) }
                 return await TV.run(tool, args, tv: TVLink.shared, settings: settings, confirm: confirm)
-            case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args, approval: approval)
+            case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args, approval: approval, dispatch: callDriver)
             default: return .failed("This Mac has no tool called \(tool).")
             }
         } catch let taken as AppTaken {
@@ -383,8 +383,8 @@ final class NodeTools {
     /// no app.
     func targetApp(_ tool: String, _ args: [String: JSONValue]) -> String? {
         func named(_ pid: Int32?) -> String? { pid.flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName } }
-        if let pid = args["pid"]?.integer ?? args["steps"]?.array?.lazy.compactMap({ Self.batchStep($0)?.1["pid"]?.integer }).first {
-            return named(Int32(pid))
+        if let pid = Self.windowForChecks(args)?["pid"]?.integer ?? args["steps"]?.array?.lazy.compactMap({ Self.batchStep($0)?.1["pid"]?.integer }).first {
+            return named(Int32(exactly: pid))
         }
         switch tool {
         case "window": return try? Windows.application(named: args["app"]?.string).get().localizedName
@@ -808,10 +808,22 @@ final class NodeTools {
         return .failed("That pid and element_token are in different apps. Give the token's own pid, or leave pid out.")
     }
 
+    private static func windowForChecks(_ args: [String: JSONValue]) -> [String: JSONValue]? {
+        guard let target = args["target"], target["kind"] == .string("window") else { return args }
+        guard target.object?.count == 3, args["scope"] == nil, args["pid"] == nil, args["window_id"] == nil,
+              let pid = target["pid"]?.integer.flatMap(Int32.init(exactly:)), pid > 0,
+              let window = target["window_id"]?.integer.flatMap(UInt32.init(exactly:)), window > 0 else { return nil }
+        var checked = args
+        checked["target"] = nil
+        checked["pid"] = target["pid"]
+        checked["window_id"] = target["window_id"]
+        return checked
+    }
+
     /// The apps a call acts in: its pid, its element token's app, its window's owner, or every running app its `app` names
     /// the way cua-driver matches it (a case-insensitive name or substring of one, or a bundle id).
     private func apps(of args: [String: JSONValue]) -> [Int32] {
-        if let pid = args["pid"]?.integer { return Int32(exactly: pid).map { [$0] } ?? [] }
+        if let pid = Self.windowForChecks(args)?["pid"]?.integer { return Int32(exactly: pid).map { [$0] } ?? [] }
         if let token = args["element_token"]?.string,
            let pid = fields[token].map({ Int32($0.pid) }) ?? token.split(separator: ":").first.flatMap({ snapshotApps[String($0)] }) { return [pid] }
         if let window = args["window_id"]?.integer.flatMap({ AppLocks.app(ofWindow: $0) }) { return [window] }
@@ -2030,12 +2042,16 @@ final class NodeTools {
 
     // MARK: cua-driver passthrough
 
-    private func passthrough(_ tool: String, _ args: [String: JSONValue], approval: String?) async throws -> NodeResult {
-        var args = Self.inBackground(args)
+    func passthrough(_ tool: String, _ args: [String: JSONValue], approval: String?,
+                     dispatch: @MainActor (String, [String: JSONValue]) async throws -> NodeResult) async throws -> NodeResult {
+        var request = Self.inBackground(args)
+        request["session"] = .string(session)
+        guard let args = Self.windowForChecks(request) else {
+            return .failed("Give one window target with a valid pid and window_id, not both a target and separate window fields.")
+        }
         adoptGazeRead(args)
         if messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
         if let system = await systemKeys(tool, args) { return system }
-        args["session"] = .string(session)
         if tool == "run_steps" {
             var questions: [NodeResult] = []
             var acted = false
@@ -2111,7 +2127,11 @@ final class NodeTools {
             return Windows.refused(status) ? .failed("\u{201C}\(name)\u{201D} didn't take the press.")
                 : .unsure("I pressed \u{201C}\(name)\u{201D}, but the app didn't say whether it took it, so I won't press it again.")
         }
-        if tool == "get_window_state" && !CGPreflightScreenCaptureAccess() { args["include_screenshot"] = .bool(false) }
+        if tool == "get_window_state" && !CGPreflightScreenCaptureAccess() { request["include_screenshot"] = .bool(false) }
+        return try await dispatch(tool, request)
+    }
+
+    private func callDriver(_ tool: String, _ args: [String: JSONValue]) async throws -> NodeResult {
         let result: CuaToolResult
         let driver = try await cua()
         let ends = Self.actingBound(tool, args).map { ContinuousClock.now + $0 }
@@ -2227,7 +2247,8 @@ final class NodeTools {
         } else {
             name = aliases[name] ?? name
         }
-        return batchable.contains(name) ? (name, args) : nil
+        guard batchable.contains(name), let checked = windowForChecks(args) else { return nil }
+        return (name, checked)
     }
 
     /// A token from Eyes' read becomes this run's own, with its labels, so the
