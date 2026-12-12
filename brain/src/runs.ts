@@ -209,8 +209,11 @@ export function sendRoles(run: Addressable, classify?: (text: string) => string 
   if (run.sendHints) {
     const request = correctedCommand(run.request);
     if (request !== run.request) {
-      const [verb, object] = taskWords({ ...run, request });
-      if (VERBS.has(verb) && object && !THIS.test(object)) {
+      const [verb, ...object] = taskWords({ ...run, request }, true);
+      const subject = object.find((word) => !FILLER.has(word));
+      const edit = subject && (verb === "make" || verb === "fix" || verb === "update")
+        && (CHANNEL.has(subject) || COMPOSING.has(subject));
+      if (VERBS.has(verb) && object[0] !== "it" && !THIS.test(object.join(" ")) && !edit) {
         run = { ...run, request, label: runLabel(request, run.turn?.openApps), sendHints: undefined };
       }
     }

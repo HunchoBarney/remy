@@ -880,8 +880,14 @@ for (const kind of ["run", "bulk", "draft", "corrected draft"]) test(`a full-slo
   }
 });
 
-for (const phase of ["calendar planning", "calendar discovery", "draft discovery", "address lookup", "address read"]) {
-  test(`a full-slot refusal distinguishes a replacement from a supporting read: ${phase}`, async (t) => {
+for (const [phase, description] of [
+  ["calendar planning"], ["calendar discovery"], ["draft discovery"], ["address lookup"], ["address read"],
+  ["calendar discovery", "No, read this week’s calendar instead"],
+  ["calendar read", "No, read this week’s calendar instead"],
+  ["draft discovery", "No, make the message say I’ll arrive at nine"],
+  ["address read", "No, make the message say I’ll arrive at nine"],
+]) {
+  test(`a full-slot refusal distinguishes a replacement from a supporting read: ${phase}${description ? ` / ${description}` : ""}`, async (t) => {
     const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
     const started = Promise.withResolvers<void>(), paused = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     const draft = !phase.startsWith("calendar");
@@ -900,6 +906,11 @@ for (const phase of ["calendar planning", "calendar discovery", "draft discovery
         if (input.endsWith("GMAIL_FETCH_EMAILS")) await pause("address lookup");
         return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
       }
+      if (input.endsWith("/tools/GOOGLECALENDAR_EVENTS_LIST")) return Response.json({ toolkit: { name: "Google Calendar", slug: "googlecalendar" } });
+      if (input.endsWith("/execute") && JSON.parse(String(init.body)).tool_slug === "GOOGLECALENDAR_EVENTS_LIST") {
+        await pause("calendar read");
+        return Response.json({ result_type: "completed", data: { items: [] } });
+      }
       if (input.endsWith("/execute") && JSON.parse(String(init.body)).tool_slug === "GMAIL_FETCH_EMAILS") {
         await pause("address read");
         return Response.json({ result_type: "completed", data: { items: [{ from: "Priya@example.test" }] } });
@@ -907,7 +918,7 @@ for (const phase of ["calendar planning", "calendar discovery", "draft discovery
       return fetch(input, init);
     });
     const model = hooks.model;
-    const correction = draft ? "No, make it 9 instead" : "No, read my calendar instead";
+    const correction = description ?? (draft ? "No, make it 9 instead" : "No, read my calendar instead");
     let step = 0;
     hooks.model = async (request) => {
       const n = models();
@@ -922,6 +933,7 @@ for (const phase of ["calendar planning", "calendar discovery", "draft discovery
         await pause("calendar planning");
         return appsCall({ action: "find", task: draft ? "Look up Priya’s address for the draft" : "Read my Google calendar" }, n);
       }
+      if (phase === "calendar read" && step === 2) return appsCall({ action: "run", tool: "GOOGLECALENDAR_EVENTS_LIST", arguments: { calendar_id: "primary" } }, n);
       if (!draft) return model(request);
       if (step === 2) return appsCall({ action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: { query: "from:Priya" } }, n);
       return appsCall({ action: "run", tool: "GMAIL_CREATE_EMAIL_DRAFT", arguments: { recipient_email: "Priya@example.test", body: "I’ll arrive at nine" } }, n);
