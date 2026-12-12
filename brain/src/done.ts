@@ -107,11 +107,9 @@ function controls(id: string, body: string) {
     if (invalidated && !invalidated[1].includes(id)) continue;
     const hint = /^element_token for row \[N\] = (s[0-9a-f]{8}):N \(row \[(\d+)\] is "\1:\2"\)$/.exec(line);
     if (hint?.[1] === id) continue;
-    const row = /^[ \t]*- (?:\[(\d+)\] )?AX(\w+)(?: (.*))?$/.exec(line);
-    if (!row) {
-      complete = false;
-      continue;
-    }
+    const row = /^(?:[ \t]*-|[+~]) (?:\[(\d+)\] )?AX(\w+)(?: (.*))?$/.exec(line);
+    if (!row || line[0] === "+" || line[0] === "~") complete = false;
+    if (!row) continue;
     if (!row[3] || (!row[1] && row[2] !== "Button" && row[2] !== "Link")) continue;
     for (const [, id] of row[3].matchAll(/(?:^| )\[id=([\w.:-]+)(?= |\])/g)) {
       identifiers.set(id, (identifiers.get(id) ?? 0) + 1);

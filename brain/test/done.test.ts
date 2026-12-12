@@ -673,6 +673,31 @@ test("KAR-397: an earlier narrow or incomplete outline constrains a named press 
   }
 });
 
+test("KAR-397: earlier added and changed diff rows constrain a named press without supplying a token", async () => {
+  for (const marker of ["+", "~"]) {
+    for (const route of ["stable", "replacement", "different role", "diff token"]) {
+      const { node, calls } = mac();
+      const forward = node.call;
+      const counts = marker === "+" ? "1 added, 0 changed" : "0 added, 1 changed";
+      const diff = `since s00000000: ${counts}, 0 removed. Use element_tokens s00000001:N for + and ~ rows and unchanged rows; - ids are from s00000000.`;
+      const row = 'AXButton "Preview" [id=original actions=[press]]';
+      const current = route === "replacement" ? row.replace("original", "other") : route === "different role" ? row.replace("Button", "Link") : row;
+      const reads = [state(1, `${diff}\n${marker} [4] ${row}`).replace("elements=1", "elements=5"), state(2, `- [4] ${current}`)];
+      node.call = async (name, args) => {
+        if (name === "run_steps") return { ok: false, result_code: "batch_needs_target" };
+        if (name === "get_window_state") return { ok: true, text: reads.shift() };
+        return forward(name, args);
+      };
+      const turn = new Turn(node, ASKED);
+      await turn.call("get_window_state", { ...scope, since: "latest" }, "");
+      await turn.call("run_steps", { ...scope, steps: [{ click: route === "diff token" ? BUTTON : { name: "Preview" } }] }, "");
+      await turn.call("get_window_state", scope, "");
+      await turn.call("click", { element_token: "s00000002:4" }, "");
+      assert.deepEqual(calls.map((call) => call.args.element_token), route === "stable" ? ["s00000002:4"] : [], `${marker} ${route}`);
+    }
+  }
+});
+
 test("KAR-397: a completed control cannot rename itself to the next step", async () => {
   for (const id of ["details", "", "preview"]) {
     const { node, calls } = mac();
