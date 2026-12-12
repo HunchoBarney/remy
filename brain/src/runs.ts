@@ -113,7 +113,7 @@ export type Control =
   | { kind: "redirect"; run: string };
 
 const STOP = /^(?:(?:ok(?:ay)?|hey remy|remy|please|wait|no)[, ]+)*(?:stop|cancel|kill|end|abort|halt|quit)\b(.*)$|^(?:never ?mind|forget (?:it|that))\b(.*)$/i;
-const STOP_EXCLUSION = /\b(?:but\s+)?(?:not|do\s+not|don['’]?t|except)\b/i;
+const STOP_EXCLUSION = /\b(?:but\s+)?(?:(?:do\s+)?not(?!\s+to\b)|don['’]?t|except)\b/i;
 const QUESTION = /^(?:(?:hey remy|remy|so|and|ok(?:ay)?)[, ]+)*(?:how|what|where|is|are|any|status|update|give me|tell me|check on)\b/i;
 const PROGRESS = /\b(?:going|doing|coming along|progress|status|done|finished|update|news|luck|up to|how far)\b/i;
 const EVERY = /^(?:(?:all|everything|every|both|them|of|the|my|your|you|you're|are|it|that|those|these|agents?|tasks?|runs?|ones?|doing|going|now|right|please)\b[\s,]*)*$/i;

@@ -1681,47 +1681,43 @@ test("voice stops the run it names and answers once for it", async () => {
   }
 });
 
+async function checkVoiceStop(tasks: Record<string, string>, text: string, stopped?: string) {
+  const { ctx, ws, say, settle, runs, sent, done } = setup({ runs: true });
+  ctx.getWebSockets = () => [ws];
+  try {
+    for (const [id, request] of Object.entries(tasks)) await say(id, request, "voice", { final: true });
+    await settle();
+    const signals = Object.keys(tasks).map((id) => ({ id, signal: runs().get(id)!.turn.abort.signal }));
+    const expected = stopped ? [stopped] : [];
+    await say("control", text, "voice", { final: true });
+    await settle(() => replies(sent).length === 1 + expected.length);
+    assert.deepEqual(signals.filter(({ signal }) => signal.aborted).map(({ id }) => id), expected);
+    assert.deepEqual([...runs().keys()], Object.keys(tasks).filter((id) => id !== stopped));
+    assert.deepEqual(sent.filter((frame) => frame.type === "run.stopped").map((frame) => frame.id), expected);
+    assert.deepEqual(sent.filter((frame) => frame.type === "ended"), []);
+    const [answer, ...quiet] = replies(sent);
+    assert.deepEqual([answer.id, answer.quiet], ["control", undefined]);
+    assert.deepEqual(quiet.map((reply) => [reply.id, reply.text, reply.quiet]), expected.map((id) => [id, "Okay, I stopped.", true]));
+    return answer.text;
+  } finally {
+    await done();
+  }
+}
+
+const deskAndTable = { desk: "look for a standing desk", table: "book a table" };
 for (const text of ["stop the table, not the desk", "stop the table not the desk"]) {
   test(`voice keeps the excluded run going: ${text}`, async () => {
-    const { ctx, ws, say, settle, runs, sent, done } = setup({ runs: true });
-    ctx.getWebSockets = () => [ws];
-    try {
-      await say("desk", "look for a standing desk", "voice", { final: true });
-      await say("table", "book a table", "voice", { final: true });
-      await settle();
-      const desk = runs().get("desk")!.turn.abort.signal;
-      const table = runs().get("table")!.turn.abort.signal;
-      await say("stop", text, "voice", { final: true });
-      await settle(() => !runs().has("table"));
-      assert.equal(table.aborted, true);
-      assert.equal(desk.aborted, false);
-      assert.deepEqual([...runs().keys()], ["desk"]);
-      assert.deepEqual(sent.filter((frame) => frame.type === "run.stopped").map((frame) => frame.id), ["table"]);
-      assert.deepEqual(replies(sent).map((reply) => [reply.id, reply.text, reply.quiet]), [["stop", "Stopped the table one.", undefined], ["table", "Okay, I stopped.", true]]);
-    } finally {
-      await done();
-    }
+    assert.equal(await checkVoiceStop(deskAndTable, text, "table"), "Stopped the table one.");
   });
 }
 
 test("a spoken no followed by don't stop keeps both runs instead of replacing the newest", async () => {
-  const { ctx, ws, say, settle, runs, sent, done } = setup({ runs: true });
-  ctx.getWebSockets = () => [ws];
-  try {
-    await say("desk", "look for a standing desk", "voice", { final: true });
-    await say("table", "book a table", "voice", { final: true });
-    const desk = runs().get("desk")!.turn.abort.signal;
-    const table = runs().get("table")!.turn.abort.signal;
-    await say("keep", "no, don’t stop the table", "voice", { final: true });
-    await settle();
-    assert.equal(desk.aborted, false);
-    assert.equal(table.aborted, false);
-    assert.deepEqual([...runs().keys()], ["desk", "table"]);
-    assert.deepEqual(sent.filter((frame) => frame.type === "run.stopped" || frame.type === "ended"), []);
-    assert.deepEqual(replies(sent).map((reply) => [reply.id, reply.text]), [["keep", "I didn't stop anything."]]);
-  } finally {
-    await done();
-  }
+  assert.equal(await checkVoiceStop(deskAndTable, "no, don’t stop the table"), "I didn't stop anything.");
+});
+
+test("voice Stop preserves 'not to' in the requested reminder", async () => {
+  const reminders = { groceries: "set a reminder not to forget the groceries", milk: "set a reminder to buy milk" };
+  await checkVoiceStop(reminders, "stop the reminder not to forget the groceries", "groceries");
 });
 
 for (const via of ["voice", "home"] as const) {
