@@ -1,26 +1,46 @@
 import Foundation
 
 enum BackCheck {
+    enum Neighbor: Equatable {
+        case unknown, disabled, destination(String)
+
+        init(enabled: Bool?, url: String?) {
+            if enabled == false { self = .disabled }
+            else if enabled == true, let url, !url.isEmpty { self = .destination(url) }
+            else { self = .unknown }
+        }
+
+        func excludes(_ page: String, _ other: String) -> Bool {
+            switch self {
+            case .unknown: false
+            case .disabled: true
+            case .destination(let url): !url.isEmpty && url != page && url != other
+            }
+        }
+    }
+
     struct View<Target: Equatable>: Equatable {
         var target: Target?
         var title: String?
         var page: String?
         var pageTitle: String?
-        var back: String?
-        var forward: String?
+        var back: Neighbor = .unknown
+        var forward: Neighbor = .unknown
 
-        var hasDistinctPredecessor: Bool {
-            guard target != nil, let page, !page.isEmpty, let back, !back.isEmpty else { return false }
-            return page != back && forward != back && forward != page
+        var predecessor: String? {
+            guard target != nil, let page, !page.isEmpty, case .destination(let previous) = back,
+                  !previous.isEmpty, previous != page, forward.excludes(page, previous) else { return nil }
+            return previous
         }
     }
 
     enum Outcome: Equatable, Sendable { case wentBack, unchanged, unreadable }
-    enum Key { case attempted, notSent }
+    private enum Key { case attempted, notSent, unknown }
 
     static func compare<T>(_ before: View<T>?, _ after: View<T>?) -> Outcome {
-        guard let before, before.hasDistinctPredecessor, let after, after.target == before.target else { return .unreadable }
-        if after.page == before.back, after.forward == before.page, after.back != before.page { return .wentBack }
+        guard let before, let current = before.page, let previous = before.predecessor,
+              let after, after.target == before.target else { return .unreadable }
+        if after.page == previous, after.forward == .destination(current), after.back.excludes(current, previous) { return .wentBack }
         return before == after ? .unchanged : .unreadable
     }
 
@@ -28,17 +48,19 @@ enum BackCheck {
     private static func watch<T>(from before: View<T>, reads: Int, pause: Duration,
                                  read: @MainActor () async throws -> View<T>?) async throws -> Outcome {
         var unchanged = reads > 0
+        let deadline = ContinuousClock.now + .seconds(2)
         for _ in 0..<reads {
+            guard ContinuousClock.now < deadline else { return .unreadable }
             try await Task.sleep(for: pause)
             let after = try await read()
             try Task.checkCancellation()
-            guard before.hasDistinctPredecessor else { return .unreadable }
+            guard let previous = before.predecessor else { return .unreadable }
             if let after, after.target != before.target { return .unreadable }
             switch compare(before, after) {
             case .wentBack: return .wentBack
             case .unchanged: break
             case .unreadable:
-                if let page = after?.page, page != before.page, page != before.back { return .unreadable }
+                if let page = after?.page, page != before.page, page != previous { return .unreadable }
                 unchanged = false
             }
         }
@@ -46,24 +68,29 @@ enum BackCheck {
     }
 
     @MainActor
-    static func goBack<T>(read: @MainActor () async throws -> View<T>?, press: @MainActor (View<T>?) async throws -> Key,
+    static func goBack<T>(initial: View<T>?, read: @MainActor () async throws -> View<T>?, press: @MainActor () async throws -> Void,
                           pressOther: @MainActor (View<T>) throws -> Bool,
-                          reads: Int = 16, pause: Duration = .milliseconds(125)) async throws -> Outcome {
-        let before = try await read()
+                          reads: Int = 8, pause: Duration = .milliseconds(125)) async throws -> Outcome {
+        guard let initial, let before = try await read(), before == initial else { return .unreadable }
         try Task.checkCancellation()
-        let key: Key?
-        do { key = try await press(before) }
+        let key: Key
+        do {
+            try await press()
+            key = .attempted
+        }
+        catch DriverConnectionError.toolRefused("press_key", "window_not_key", _) { key = .notSent }
         catch let error as RunEnded { throw error }
         catch let error as CancellationError { throw error }
-        catch { key = nil }
-        guard let before else { return .unreadable }
+        catch { key = .unknown }
         let outcome = try await watch(from: before, reads: reads, pause: pause, read: read)
-        guard let key else { return outcome == .wentBack ? .wentBack : .unreadable }
-        guard key == .notSent else { return outcome }
-        guard outcome == .unchanged else { return .unreadable }
-        try Task.checkCancellation()
-        guard try pressOther(before) else { return .unreadable }
-        return try await watch(from: before, reads: reads, pause: pause, read: read)
+        switch key {
+        case .attempted: return outcome
+        case .unknown: return outcome == .wentBack ? .wentBack : .unreadable
+        case .notSent:
+            try Task.checkCancellation()
+            guard outcome == .unchanged, try pressOther(before) else { return .unreadable }
+            return try await watch(from: before, reads: reads, pause: pause, read: read)
+        }
     }
 
     /// What Remy says. Every failure is unsure, so neither Live nor the brain presses Back again.

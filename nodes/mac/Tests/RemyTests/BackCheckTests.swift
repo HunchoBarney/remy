@@ -11,9 +11,9 @@ struct BackCheckTests {
 
     private typealias View = BackCheck.View<Target>
     private let issues = View(target: Target(), title: "Capy", page: "https://test.invalid/issues", pageTitle: "Issues",
-                              back: "https://test.invalid/thread/1")
+                              back: .destination("https://test.invalid/thread/1"), forward: .disabled)
     private let thread = View(target: Target(), title: "Capy", page: "https://test.invalid/thread/1", pageTitle: "Thread",
-                              forward: "https://test.invalid/issues")
+                              back: .disabled, forward: .destination("https://test.invalid/issues"))
 
     /// A window whose reads follow a script: the first is the view before any
     /// press, then one per read after it; the last one stays. The Back button,
@@ -21,13 +21,14 @@ struct BackCheckTests {
     @MainActor
     private final class Window {
         var views: [View?]
+        var initial: View?
         let button: View??
-        var pressFails = false
-        var key = BackCheck.Key.attempted
+        var pressError: DriverConnectionError?
         var presses = 0, buttonPresses = 0
 
         init(_ views: [View?], button: View?? = .none) {
             self.views = views
+            self.initial = views[0]
             self.button = button
         }
 
@@ -39,11 +40,11 @@ struct BackCheckTests {
 
         func run() async throws -> NodeResult {
             let outcome = try await BackCheck.goBack(
+                initial: initial,
                 read: { self.read() },
-                press: { _ in
+                press: {
                     self.presses += 1
-                    if self.pressFails { throw CuaFailed() }
-                    return self.key
+                    if let error = self.pressError { throw error }
                 },
                 pressOther: { _ in
                     guard case .some(let after) = self.button else { return false }
@@ -56,10 +57,11 @@ struct BackCheckTests {
         }
     }
 
-    private struct CuaFailed: Error {}
+    private let notSent = DriverConnectionError.toolRefused(tool: "press_key", code: "window_not_key", detail: "fixture")
 
     @Test func aDifferentViewOnTheSameWindowIsWentBack() async throws {
         #expect(LaneCommand.match("go back", scrolling: false) == .back)
+        #expect(LaneCommand.match("go back in my other tab", scrolling: false) != .back)
         let window = Window([issues, thread])
         let result = try await window.run()
         #expect(result.ok && result.text == "Went back in Capy.")
@@ -83,7 +85,7 @@ struct BackCheckTests {
 
     @Test func anUnchangedViewTriesTheAppsBackButtonOnceAndVerifiesIt() async throws {
         let window = Window([issues, issues], button: .some(thread))
-        window.key = .notSent
+        window.pressError = notSent
         let result = try await window.run()
         #expect(result.ok && result.text == "Went back in Capy.")
         #expect(window.presses == 1 && window.buttonPresses == 1)
@@ -91,7 +93,7 @@ struct BackCheckTests {
 
     @Test func stillUnchangedAfterTheBackButtonSaysItCouldNotAndPressesNothingMore() async throws {
         let window = Window([issues, issues], button: .some(issues))
-        window.key = .notSent
+        window.pressError = notSent
         let result = try await window.run()
         #expect(!result.ok && result.unsure && result.error == "I couldn't go back; Capy still shows the same view.")
         #expect(window.presses == 1 && window.buttonPresses == 1)
@@ -110,7 +112,19 @@ struct BackCheckTests {
         let result = try await window.run()
         #expect(!result.ok && result.unsure)
         #expect(result.error == "I couldn't confirm Capy went back, so I didn't press Back again.")
-        #expect(window.presses == 1 && window.buttonPresses == 0)
+        #expect(window.presses == 0 && window.buttonPresses == 0)
+    }
+
+    @Test func anAmbiguousOrChangedPreflightCannotSendBack() async throws {
+        var otherTab = issues
+        otherTab.target = Target(tab: 2)
+        for current in [nil, otherTab, thread] {
+            let window = Window([current], button: .some(thread))
+            window.initial = issues
+            let result = try await window.run()
+            #expect(!result.ok && result.unsure)
+            #expect(window.presses == 0 && window.buttonPresses == 0)
+        }
     }
 
     @Test func anUnreadableViewAfterBackNeverSaysWentBackOrPressesAgain() async throws {
@@ -128,21 +142,28 @@ struct BackCheckTests {
     }
 
     @Test func aFailedHistoryCommandIsCheckedButNeverFollowedByTheButton() async throws {
-        let unchanged = Window([issues, issues], button: .some(thread))
-        unchanged.pressFails = true
-        let result = try await unchanged.run()
-        #expect(!result.ok && result.unsure && result.error?.hasPrefix("I couldn't confirm") == true)
-        #expect(unchanged.presses == 1 && unchanged.buttonPresses == 0)
+        let errors: [DriverConnectionError] = [
+            .timedOut, .closed, .malformed, .refused("window_not_key"),
+            .toolRefused(tool: "press_key", code: "delivery_failed", detail: "fixture"),
+            .toolRefused(tool: "another_tool", code: "window_not_key", detail: "fixture"),
+        ]
+        for error in errors {
+            let unchanged = Window([issues, issues], button: .some(thread))
+            unchanged.pressError = error
+            let result = try await unchanged.run()
+            #expect(!result.ok && result.unsure && result.error?.hasPrefix("I couldn't confirm") == true)
+            #expect(unchanged.presses == 1 && unchanged.buttonPresses == 0)
+        }
 
         let landed = Window([issues, thread])
-        landed.pressFails = true
+        landed.pressError = .timedOut
         #expect(try await landed.run().text == "Went back in Capy.")
     }
 
     @Test func anEndedRunStopsWithoutAVerdict() async {
         let view = issues
         await #expect(throws: RunEnded.self) {
-            _ = try await BackCheck.goBack(read: { view }, press: { _ in throw RunEnded() },
+            _ = try await BackCheck.goBack(initial: view, read: { view }, press: { throw RunEnded() },
                                            pressOther: { _ in Issue.record("pressed the Back button"); return false },
                                            reads: 2, pause: .milliseconds(1))
         }
@@ -150,13 +171,14 @@ struct BackCheckTests {
 
     @Test func aRequestStoppedDuringTheLastReadNeverPressesTheButton() async {
         let view = issues
+        let refusal = notSent
         let run = Task { @MainActor in
             var reads = 0
-            return try await BackCheck.goBack(read: {
+            return try await BackCheck.goBack(initial: view, read: {
                 reads += 1
                 if reads == 2 { withUnsafeCurrentTask { $0?.cancel() } }
                 return view
-            }, press: { _ in .notSent }, pressOther: { _ in Issue.record("pressed the Back button"); return true },
+            }, press: { throw refusal }, pressOther: { _ in Issue.record("pressed the Back button"); return true },
             reads: 1, pause: .milliseconds(1))
         }
         await #expect(throws: CancellationError.self) { _ = try await run.value }
@@ -183,9 +205,9 @@ struct BackCheckTests {
         var unrelated = thread
         unrelated.page = "https://test.invalid/thread/2"
         var directNavigation = thread
-        directNavigation.forward = nil
+        directNavigation.forward = .disabled
         var wrongForward = thread
-        wrongForward.forward = "https://test.invalid/home"
+        wrongForward.forward = .destination("https://test.invalid/home")
         for after in [badge, retitled, unrelated, directNavigation, wrongForward] {
             let window = Window([issues, after], button: .some(thread))
             let result = try await window.run()
@@ -208,9 +230,9 @@ struct BackCheckTests {
 
     @Test func thePredecessorComesFromTheOriginalTabNotARecognizedDestination() async throws {
         var leaving = issues
-        leaving.back = "https://test.invalid/activity"
+        leaving.back = .destination("https://test.invalid/activity")
         var activity = thread
-        activity.page = leaving.back
+        activity.page = "https://test.invalid/activity"
         let unrelated = Window([leaving, thread, activity])
         let wrong = try await unrelated.run()
         #expect(!wrong.ok && wrong.unsure && wrong.text == nil)
@@ -220,19 +242,36 @@ struct BackCheckTests {
 
     @Test func anAmbiguousHistoryLoopCannotProveDirection() {
         var leaving = issues
-        leaving.forward = thread.page
+        leaving.forward = issues.back
         #expect(BackCheck.compare(leaving, thread) == .unreadable)
-        leaving.forward = issues.page
+        leaving.forward = thread.forward
         #expect(BackCheck.compare(leaving, thread) == .unreadable)
         var arrived = thread
-        arrived.back = issues.page
+        arrived.back = thread.forward
         #expect(BackCheck.compare(issues, arrived) == .unreadable)
+    }
+
+    @Test func unreadableNeighborsCannotRuleOutForwardOnARepeatingHistory() async throws {
+        let hidden = BackCheck.Neighbor(enabled: true, url: nil)
+        #expect(hidden == .unknown)
+        #expect(BackCheck.Neighbor(enabled: nil, url: issues.page) == .unknown)
+        #expect(BackCheck.Neighbor(enabled: false, url: nil) == .disabled)
+        var leaving = issues
+        leaving.forward = hidden
+        var arrived = thread
+        arrived.back = hidden
+        for pair in [(leaving, arrived), (leaving, thread), (issues, arrived)] {
+            let window = Window([pair.0, pair.1], button: .some(thread))
+            let result = try await window.run()
+            #expect(!result.ok && result.unsure && result.text == nil)
+            #expect(window.presses == 1 && window.buttonPresses == 0)
+        }
     }
 
     @Test func missingOrIndistinguishableHistoryStillSendsOneShortcutWithoutGuessing() async throws {
         for previous in [nil, "", issues.page] {
             var unknown = issues
-            unknown.back = previous
+            unknown.back = .init(enabled: true, url: previous)
             let window = Window([unknown, thread], button: .some(thread))
             let result = try await window.run()
             #expect(!result.ok && result.unsure && result.text == nil)
@@ -249,7 +288,7 @@ struct BackCheckTests {
 
     @Test func aLostReadFollowedByTheOriginalPageCannotAuthorizeTheButton() async throws {
         let window = Window([issues, nil, issues], button: .some(thread))
-        window.key = .notSent
+        window.pressError = notSent
         let result = try await window.run()
         #expect(!result.ok && result.unsure && result.text == nil)
         #expect(window.presses == 1 && window.buttonPresses == 0)

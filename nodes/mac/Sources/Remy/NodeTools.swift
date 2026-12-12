@@ -1235,50 +1235,47 @@ final class NodeTools {
 
     func goBack() async -> NodeResult {
         let missing = NodeResult.unsure("I couldn't identify the same window for Back.")
-        guard let front = NSWorkspace.shared.frontmostApplication else { return missing }
-        let own = front.processIdentifier == ProcessInfo.processInfo.processIdentifier
-        guard let window = Self.taskWindow(preferring: own ? workingPID : front.processIdentifier),
-              own || window.pid == front.processIdentifier,
-              let app = NSRunningApplication(processIdentifier: window.pid),
-              !Self.isPasswordManager([window.pid]) else { return missing }
-        let pid = window.pid, windowID = window.windowID, session = self.session
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              !Self.isPasswordManager([app.processIdentifier]) else { return missing }
+        let pid = app.processIdentifier, session = self.session
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.12)
-        func focusedWindow() -> AXUIElement? {
+        func focusedWindow() -> (element: AXUIElement, id: Int)? {
             var raw: CFTypeRef?
             guard !self.finished, !Task.isCancelled, self.session == session, !app.isTerminated,
-                  NSWorkspace.shared.frontmostApplication == front,
+                  NSWorkspace.shared.frontmostApplication == app,
                   AXUIElementCopyAttributeValue(root, kAXFocusedWindowAttribute as CFString, &raw) == .success,
                   let raw, CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
             let focused = raw as! AXUIElement
-            guard Self.focusedTypingWindow(pid: pid, frame: Panes.frame(of: focused))?.id == windowID else { return nil }
-            return focused
+            guard let window = Self.focusedTypingWindow(pid: pid, frame: Panes.frame(of: focused)) else { return nil }
+            return (focused, window.id)
         }
-        guard let pinned = focusedWindow() else { return missing }
-        func live() -> Bool { focusedWindow().map { CFEqual($0, pinned) } == true }
+        guard let (pinned, windowID) = focusedWindow() else { return missing }
+        func live() -> Bool {
+            guard let current = focusedWindow() else { return false }
+            return current.id == windowID && CFEqual(current.element, pinned)
+        }
         Self.exposeWebContent(of: app)
         let name = app.localizedName ?? "the app"
         let initial = Self.backView(in: pinned)
+        guard initial.view != nil, live() else { return missing }
         do {
             let driver = try await cua()
             guard live() else { return missing }
             let outcome = try await BackCheck.goBack(
+                initial: initial.view,
                 read: {
                     guard live() else { throw RunEnded() }
                     let state = Self.backView(in: pinned)
                     guard live() else { throw RunEnded() }
                     return state.view
                 },
-                press: { before in
-                    guard live(), initial.view == before else { throw RunEnded() }
-                    do {
-                        _ = try await driver.callResult("press_key", arguments: [
-                            "pid": .number(Double(pid)), "window_id": .number(Double(windowID)),
-                            "key": .string("["), "modifiers": .array([.string("cmd")]), "session": .string(session)])
-                        return .attempted
-                    } catch DriverConnectionError.toolRefused("press_key", "target_focus_unconfirmed", _) {
-                        return .notSent
-                    }
+                press: {
+                    guard live() else { throw RunEnded() }
+                    _ = try await driver.callResult("press_key", arguments: [
+                        "pid": .number(Double(pid)), "window_id": .number(Double(windowID)),
+                        "key": .string("["), "modifiers": .array([.string("cmd")]), "session": .string(session)])
                 },
                 pressOther: { before in
                     let fresh = Self.backView(in: pinned)
@@ -1314,32 +1311,42 @@ final class NodeTools {
                   let selected, CFGetTypeID(selected) == AXUIElementGetTypeID(),
                   AXUIElementCopyAttributeValue(group, kAXTabsAttribute as CFString, &tabs) == .success,
                   let tabs = tabs as? [AXUIElement] else { return nil }
-            return tabs.first { CFEqual($0, selected) }
+            let matching = tabs.filter { CFEqual($0, selected) }
+            return matching.count == 1 ? matching[0] : nil
         }
         let deadline = ContinuousClock.now + .milliseconds(150)
-        var queue: [(AXUIElement, AXUIElement?)] = [(window, nil)]
+        var queue: [(AXUIElement, AXUIElement?, Bool)] = [(window, nil, false)]
         var index = 0
         var area: AXUIElement?, toolbar: AXUIElement?, back: AXUIElement?, forward: AXUIElement?
+        var pageInTab = false, toolbarInTab = false
         var selection: (group: AXUIElement, tab: AXUIElement)?
         while index < queue.count {
             guard index < 500, ContinuousClock.now < deadline, !Task.isCancelled else { return (nil, nil) }
-            let (element, bar) = queue[index]
+            let (element, bar, inTab) = queue[index]
             index += 1
             guard let role = attribute(element, kAXRoleAttribute) else { return (nil, nil) }
             if role == "AXWebArea" {
                 guard area == nil else { return (nil, nil) }
                 area = element
+                pageInTab = inTab
                 continue
             }
+            var content: AXUIElement?
             if role == kAXTabGroupRole {
                 guard selection == nil, let tab = selectedTab(element) else { return (nil, nil) }
                 selection = (element, tab)
+                var raw: CFTypeRef?
+                if AXUIElementCopyAttributeValue(element, kAXContentsAttribute as CFString, &raw) == .success,
+                   let contents = raw as? [AXUIElement], contents.count == 1 {
+                    content = contents[0]
+                }
             }
             if let bar, role == kAXButtonRole {
                 let label = [kAXTitleAttribute, kAXDescriptionAttribute].compactMap { attribute(element, $0) }.first { !$0.isEmpty }
                 if BackCheck.isBackLabel(label) || BackCheck.isForwardLabel(label) {
                     guard toolbar.map({ CFEqual($0, bar) }) ?? true else { return (nil, nil) }
                     toolbar = bar
+                    toolbarInTab = inTab
                     if BackCheck.isBackLabel(label) {
                         guard back == nil else { return (nil, nil) }
                         back = element
@@ -1349,15 +1356,19 @@ final class NodeTools {
                     }
                 }
             }
+            if ["AXList", "AXOutline", "AXTable", "AXButton", "AXTextField", "AXTextArea", "AXStaticText", "AXImage"].contains(role) { continue }
             let container = role == kAXToolbarRole ? element : bar
-            queue += children(of: element).map { ($0, container) }
+            var raw: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &raw)
+            if status == .attributeUnsupported || status == .noValue { continue }
+            guard status == .success, let children = raw as? [AXUIElement] else { return (nil, nil) }
+            queue += children.map { child in (child, container, inTab || content.map { CFEqual(child, $0) } == true) }
         }
-        func destination(_ item: AXUIElement?) -> String? {
+        func destination(_ item: AXUIElement?) -> BackCheck.Neighbor {
             var enabled: CFTypeRef?
-            guard back != nil, forward != nil, let item,
-                  AXUIElementCopyAttributeValue(item, kAXEnabledAttribute as CFString, &enabled) == .success,
-                  (enabled as? Bool) == true else { return nil }
-            return url(of: item)?.absoluteString
+            guard pageInTab, toolbarInTab, let item,
+                  AXUIElementCopyAttributeValue(item, kAXEnabledAttribute as CFString, &enabled) == .success else { return .unknown }
+            return .init(enabled: enabled as? Bool, url: url(of: item)?.absoluteString)
         }
         let page = area == nil ? attribute(window, kAXDocumentAttribute) : area.flatMap(url(of:))?.absoluteString
         let target = selection.map { BackTarget(window: window, toolbar: toolbar, tab: $0.tab) }
