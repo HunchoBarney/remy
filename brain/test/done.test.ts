@@ -455,6 +455,28 @@ test("a saved batch observation can't prove a later Mac write, or be replayed wi
   assert.deepEqual(calls.map((call) => call.tool), ["run_steps", "click", "get_window_state"]);
 });
 
+for (const reason of ["earlier write", "different window", "old token", "no fresh read", "read only"] as const) {
+  test(`KAR-397: a batch refusal does not excuse missing proof (${reason})`, async () => {
+    const { node } = mac();
+    const forward = node.call;
+    node.call = async (name, args) => name === "run_steps" ? { ok: false, result_code: "batch_needs_target" }
+      : name === "double_click" ? { ok: false, error: "could not confirm" } : forward(name, args);
+    const turn = new Turn(node, ASKED);
+    const { client, bodies } = model({ achieved: true, evidence: "captions off" });
+    const steps: [string, Record<string, unknown>][] = [];
+    if (reason === "earlier write") steps.push(["double_click", BUTTON]);
+    if (reason === "no fresh read") steps.push(["get_window_state", scope]);
+    steps.push(["run_steps", { ...scope, steps: [{ click: { name: "Captions" } }] }]);
+    const target = reason === "different window" ? { ...scope, window_id: 78 } : scope;
+    if (reason !== "no fresh read") steps.push(["get_window_state", target]);
+    if (reason !== "read only") steps.push(["click", { ...target, element_token: reason === "old token" ? "s00000001:4" : "s00000002:4" }]);
+    const { run, inputs } = agent(turn, { steps, reply: "Done." });
+    assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), MAC_UNCONFIRMED);
+    assert.equal(inputs.length, 1);
+    assert.equal(bodies.length, 0);
+  });
+}
+
 test("a later window's positive result cannot hide an earlier unproved action", async () => {
   const { node, calls } = mac();
   const turn = new Turn(node, "pin it here, then set hello in the other window");

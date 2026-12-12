@@ -70,7 +70,8 @@ interface MacWrite extends Write {
   node: NodeLink;
   settled: boolean;
   scope?: Scope;
-  outcome?: "ambiguous" | "unproven";
+  outcome?: "ambiguous" | "unproven" | "not-started";
+  freshTarget?: string;
   beforeConsent?: MacWrite;
 }
 
@@ -139,9 +140,13 @@ export class MacScreenProof {
       node, tool, args, settled: false, scope: scope && (!tokenScope || sameScope(scope, tokenScope)) ? scope : undefined,
     } : undefined;
     const earlierUnproven = previous && (!previous.settled || previous.outcome === "unproven"
+      || (previous.outcome === "not-started" && (!prior?.freshTarget || token?.[1] !== prior.freshTarget || !tokenScope || !write?.scope))
       || (previous.outcome === "ambiguous" && (previous.node !== node || !write?.scope || !sameScope(previous.scope, write.scope))));
     if (write) this.write = write;
-    else if (prior) prior.observed = undefined;
+    else if (prior) {
+      prior.observed = undefined;
+      prior.freshTarget = undefined;
+    }
     return (result) => {
       this.inFlight--;
       const isolated = exclusive && this.sequence === sequence;
@@ -150,6 +155,12 @@ export class MacScreenProof {
       const raw = text.slice(hint?.[0].length ?? 0);
       if (write) {
         write.settled = true;
+        if (!previous && isolated && tool === "run_steps" && result?.ok === false && result.result_code === "batch_needs_target"
+          && !result.unsure && !result.consent && !result.busy && !result.effect) {
+          write.outcome = "not-started";
+          write.scope = windowScope(args);
+          return;
+        }
         if (result?.consent) {
           write.beforeConsent = previous;
           if (this.write === write) {
@@ -180,10 +191,11 @@ export class MacScreenProof {
       if (!read) return;
       snapshots.scopes.set(id, read);
       const candidate = write ?? prior;
-      if (!isolated || !candidate || candidate !== this.write || candidate.outcome !== "ambiguous" || !sameScope(candidate.scope, read)
+      if (!isolated || !candidate || candidate !== this.write
         || (writing ? !batchScoped || !batchObservation(args, raw) || !fullOutline(batch.observe as Record<string, unknown>)
           : args.since != null || !sameScope(windowScope(args), read) || !fullOutline(args))) return;
-      candidate.observed = body;
+      if (candidate.outcome === "ambiguous" && sameScope(candidate.scope, read)) candidate.observed = body;
+      if (!writing && candidate.outcome === "not-started" && (!candidate.scope || sameScope(candidate.scope, read))) candidate.freshTarget = id;
     };
   }
 }

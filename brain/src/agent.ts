@@ -44,7 +44,7 @@ export interface NodeResult {
   busy?: { app: string; run: string };
   /** cua-driver's own verdict on a write: "confirmed" when it read the change back. */
   effect?: string;
-  /** For focused typing on a Mac: what the readback showed when it wasn't the requested text ("typing_twice", "typing_altered"). */
+  /** Mac preflight refusals and focused typing readback codes. */
   result_code?: string;
   /** For focused typing on a Mac: the readback that confirmed the text, the field's accessibility value or the screen. */
   typing_verification?: string;
@@ -548,7 +548,7 @@ ${screen
     : "- No Screen Recording: use list_windows and get_window_state for the outline, then act by element_token or use app keys."}
 - If a link, video, result or control is already on screen, find it in that window (query its words or look) and press it there. Don't open another tab or window and never guess a URL for a specific page. Don't relist a known window; use run_steps' end observation.
 - Prefer app shortcuts over hunting for controls. press_key with pid and window_id works in the background. YouTube: k play/pause, c captions on or off, f video full screen, m mute, j/l 10s back/forward, arrows 5s, shift+n next, t theater. Netflix: space, f, m. Labels can be stale; believe what he sees.
-- Use invoke_menu for menu commands and run_steps for known steps in one app (role/name targets don't need a prior read). In web-based apps or browser fields use type_text by element_token in its own call, not set_value. For "what's on my screen", look and describe what matters.
+- Use invoke_menu for menu commands. Use run_steps for navigation keys or one immediate click by a current element_token with an end observation. For successive presses or a batch refused before it started, continue in this request with separate calls: read the intended pid and window_id before each press, then use the exact control's token. Don't substitute a changed control or repeat a step that may have run. In web-based apps or browser fields use type_text by element_token in its own call, not set_value. For "what's on my screen", look and describe what matters.
 - For a typing request, type only the dictated text, not "type this" or directions naming the destination. If they name an app or draft, find that field first and use type_text with its exact element_token. Use type_focused, when offered, only if they mean the focused field in front. Otherwise use list_windows and get_window_state to find an exact writable element_token. Ask if the field is unclear. Use spaces instead of line breaks; don't send, submit, or press Return.
 
 Do the work; don't hand it to him. Try another route when one fails. For a step only he can do, say what you tried and why. Check known facts before asking what only he knows, then remember his answer.

@@ -82,6 +82,68 @@ const toolCall = (n: number, name: string, args: Record<string, unknown>) => ({
 });
 const modelSays = (text: string) => ({ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text }] });
 
+for (const route of ["stable", "changed", "refusal only", "uncoded", "partial", "lost reply"] as const) {
+  test(`KAR-397: a Mac batch stopped before dispatch needs fresh targeted steps and final proof (${route})`, async () => {
+    const scope = { pid: 7001, window_id: 71 };
+    const batch = { ...scope, steps: [{ click: { name: "Details" } }, { click: { name: "Preview" } }] };
+    const read = { ...scope, include_screenshot: false };
+    let checks = 0;
+    const prompts: string[] = [];
+    const { home, ws, sent, say, settle, stored, done } = scriptedMac((body, n) => {
+      const input = JSON.stringify(body.input);
+      if (body.text?.format?.name === "remy_check") {
+        checks++;
+        return modelSays(JSON.stringify({ achieved: input.includes("Draft preview visible"), evidence: "Current view" }));
+      }
+      prompts.push(input);
+      if (n === 1) return toolCall(n, "run_steps", batch);
+      if (route === "refusal only") return modelSays("Done.");
+      if (n === 2 || n === 4) return toolCall(n, "get_window_state", read);
+      if (n === 3) return toolCall(n, "click", { ...scope, element_token: "s00000001:1" });
+      if (n === 5 && !input.includes("Preview and Submit")) return toolCall(n, "click", { ...scope, element_token: "s00000002:2" });
+      return modelSays("Done.");
+    }, { runs: true });
+    stored.set("nodeTools:n1", ["run_steps", "click", "get_window_state"].map((name) => ({ name, description: name, input_schema: { type: "object" } })));
+    const send = ws.send;
+    const calls: string[] = [];
+    let reads = 0;
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type !== "call") return;
+      calls.push(frame.args.element_token ?? frame.tool);
+      const row = reads === 0 ? '[1] AXButton "Details"' : route === "changed" ? '[2] AXButton "Preview and Submit"'
+        : reads === 1 ? '[2] AXButton "Preview"' : '[3] AXHeading "Draft preview visible"';
+      const refusal = route === "partial"
+        ? { ok: false, unsure: true, error: "Cua reported a partial or uncertain outcome for run_steps." }
+        : { ok: false, error: "No steps ran. Read the intended window.", result_code: route === "uncoded" ? undefined : "batch_needs_target", unsure: route === "lost reply" };
+      const result = frame.tool === "run_steps" ? refusal : frame.tool === "get_window_state"
+        ? { ok: true, text: `window_id=71 pid=7001 elements=1 snapshot_id=s0000000${++reads}\n\n- ${row}` }
+        : { ok: true, text: "Pressed the fixture control." };
+      queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+    };
+    try {
+      await say("task", "In Sample Forms, show Details and then Preview the current draft.", "voice", { final: true });
+      await settle(() => replies(sent).length > 0);
+      assert.equal(replies(sent).length, 1);
+      assert.equal(replies(sent)[0].state, route === "stable" ? "done" : "error");
+      assert.equal(calls.filter((tool) => tool === "run_steps").length, 1);
+      assert.equal(checks, route === "stable" || route === "changed" ? 1 : 0);
+      if (route === "lost reply" || route === "partial") assert.ok(calls.every((tool) => !tool.startsWith("s0000")));
+      else {
+        assert.match(prompts[1], /No steps ran\. Read the intended window\./);
+        const expected = ["run_steps"];
+        if (route !== "refusal only") expected.push("get_window_state", "s00000001:1", "get_window_state");
+        if (route === "stable" || route === "uncoded") expected.push("s00000002:2");
+        if (route === "stable") expected.push("get_window_state");
+        assert.deepEqual(calls, expected);
+      }
+    } finally {
+      await done();
+    }
+  });
+}
+
 for (const route of ["direct final", "approved final", "verified approval", "failed screenshot"] as const) {
   test(`KAR-435: ${route} respects Mac write proof without replaying the write`, async () => {
     const target = { pid: 2, window_id: 9, element_token: "s00000001:1" };
