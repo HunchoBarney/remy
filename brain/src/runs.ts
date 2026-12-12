@@ -57,6 +57,12 @@ const tokens = (text: string) => text.toLowerCase().replace(/[’']/g, "'").spli
 const wordOf = (token: string) => token.replace(/'s$/, "");
 const words = (text: string) => tokens(text).map(wordOf);
 
+export function looksUpRecipient(name: string, lookup: unknown): boolean {
+  if (typeof lookup !== "string") return false;
+  const recipient = words(name), query = words(lookup);
+  return recipient.length > 0 && query.some((word, i) => word === recipient[0] && recipient.every((part, j) => query[i + j] === part));
+}
+
 /** A word's rough stem, so "booking", "booked" and "book" match. */
 export function stem(word: string): string {
   if (word.length > 5 && word.endsWith("ing")) return word.slice(0, -3);
