@@ -129,6 +129,56 @@ struct AgentRunsTests {
         #expect(calls == ["other"])
     }
 
+    @Test(arguments: [false, true])
+    func stopBetweenTheFirstCallAndItsTaskPreventsDispatch(stopAll: Bool) async {
+        let tools = NodeTools()
+        let link = BrainLink(tools: tools)
+        let run = stopAll ? "before-stop-all" : "before-named-stop"
+        var actions: [String] = []
+        tools.showRemyView = { view, _ in
+            actions.append(view.rawValue)
+            return NodeResult(text: "Shown")
+        }
+        let (results, replies) = AsyncStream<Bool>.makeStream()
+        link.frames = { frame in
+            if frame["id"] as? String == "first-call", let ok = frame["ok"] as? Bool { replies.yield(ok) }
+        }
+        link.handle(.object(["type": .string("call"), "id": .string("first-call"), "run": .string(run),
+                             "tool": .string("remy_show_view"), "args": .object(["view": .string("chat")])]))
+        #expect(link.runs[run] == nil)
+        if stopAll { link.stopRun() }
+        else { link.handle(.object(["type": .string("run.stopped"), "id": .string(run)])) }
+
+        var result = results.makeAsyncIterator()
+        #expect(await result.next() == false)
+        let late = await link.dispatchCall("type_text", [:], run: run, slot: 0, label: "Stopped") { _, _, _ in
+            actions.append("write")
+            return NodeResult(text: "Typed")
+        }
+        #expect(!late.ok)
+        #expect(actions.isEmpty)
+        #expect(link.runs[run] == nil)
+    }
+
+    @Test func aStopBroadcastOnlyRevokesRequestsKnownOnThisConnection() async {
+        let link = BrainLink(tools: NodeTools())
+        link.recordRequest("sent")
+        for id in ["sent", "elsewhere"] {
+            link.handle(.object(["type": .string("run.stopped"), "id": .string(id)]))
+        }
+        var writes: [String] = []
+        for id in ["sent", "elsewhere"] {
+            _ = await link.dispatchCall("type_text", [:], run: id, slot: 0, label: "Test") { _, _, _ in
+                writes.append(id)
+                return NodeResult(text: "Typed")
+            }
+        }
+        #expect(writes == ["elsewhere"])
+        link.disconnect(message: "Fixture disconnected")
+        let fresh = await link.dispatchCall("test", [:], run: "sent", slot: 0, label: "Test") { _, _, _ in NodeResult(text: "New connection") }
+        #expect(fresh.ok)
+    }
+
     @Test func stopAfterSpeechSettlesStillInvalidatesTheCodeGate() async {
         let consent = LocalConsent()
         let link = BrainLink(tools: NodeTools())

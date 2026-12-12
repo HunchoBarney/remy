@@ -84,7 +84,7 @@ final class BrainLink {
     private let tools: NodeTools
     private var socket: URLSessionWebSocketTask?
     private var connecting: Task<Void, Never>?
-    private var calls: [String: Task<Void, Never>] = [:]
+    private var calls: [String: (run: String?, task: Task<Void, Never>)] = [:]
     private var running = false
     private var generation = 0
     private var backoff = 1.0
@@ -244,7 +244,7 @@ final class BrainLink {
         onClarificationRetired?(nil)
         receipts = false
         pipelined = false
-        for call in calls.values { call.cancel() }
+        for call in calls.values { call.task.cancel() }
         calls.removeAll()
         answerRelink(.retry)
         acting = nil
@@ -575,12 +575,16 @@ final class BrainLink {
         onReply?(id, message, state, (ContinuousClock.now - started).milliseconds, false, [])
     }
 
+    private var activeRunIDs: Set<String> {
+        Set(sentAt.keys).union(runs.keys).union(receiptOf.keys).union(calls.values.compactMap(\.run))
+    }
+
     /// Stops one agent run, or all of them, including requests whose first tool call hasn't arrived yet.
     /// A request under a receipt stops by its client UUID, which works from a newer connection too: while the link is
     /// down, the Stop waits for the next connection, and the Stop's own receipt says how the request ended.
     /// A request that never reached a socket settles here as stopped, as the brain's own reply would.
     func stopRun(_ run: String? = nil) {
-        let stopping = run.map { Set([$0]) } ?? Set(sentAt.keys).union(runs.keys).union(receiptOf.keys)
+        let stopping = run.map { Set([$0]) } ?? activeRunIDs
         for id in stopping { finish(id, keepQuestion: false) }
         var local: [String] = []
         for id in stopping {
@@ -720,7 +724,7 @@ final class BrainLink {
             let localRequest = run.map { localOf[$0] ?? $0 }
                 ?? (message["from"] == nil && sentAt.count == 1 ? sentAt.keys.first : nil)
             let callSocket = socket
-            calls[id] = Task {
+            let task = Task {
                 defer { if self.socket === callSocket, !Task.isCancelled { self.calls[id] = nil } }
                 guard self.socket === callSocket, !Task.isCancelled else { return }
                 let started = ContinuousClock.now
@@ -751,6 +755,7 @@ final class BrainLink {
                 RequestLog.shared.write("tool", logged)
                 send(["type": "result", "id": id].merging(Self.wire(result, readsUnsure: self.readsUnsure)) { $1 })
             }
+            calls[id] = (run, task)
         case "status":
             if let id = message["id"]?.string { takeSlot(message["slot"]?.integer, for: id) }
             onRunStatus?(message)
@@ -782,7 +787,7 @@ final class BrainLink {
             onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false || items != nil, brain)
             if let items { onLocalSpeech?(id, items, message["text"]?.string ?? "") }
         case "run.stopped":
-            guard let id = message["id"]?.string, runs[id] != nil else { return }
+            guard let id = message["id"]?.string, activeRunIDs.contains(id) else { return }
             finish(id, keepQuestion: false)
         case "ended":
             guard let id = message["id"]?.string else { return }
