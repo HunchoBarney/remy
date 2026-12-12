@@ -5720,7 +5720,7 @@ export class Home extends DurableObject<Env> {
     if (unkeyed && affirmative(text)) console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", kind: attached(ws).kind ?? "mac" }));
     turn.pending = mine && !unkeyed ? this.pending : undefined;
     turn.pendingToken = mine && !unkeyed ? this.pendingToken : undefined;
-    turn.pendingAction = mine && !unkeyed ? this.pendingAction : undefined;
+    turn.pendingAction = approving && mine && !unkeyed ? this.pendingAction : undefined;
     const asked = approvedCleanup ?? turn.pendingAction;
     if (mine && !replay) {
       this.pending = this.pendingToken = undefined;
