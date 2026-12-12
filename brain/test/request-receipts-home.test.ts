@@ -589,6 +589,35 @@ test("an older choice cannot hide the newer Gmail card from a refusal at capacit
   }
 });
 
+for (const text of ["Don't send it", "Cancel the message"]) test(`a waiting Gmail batch can be declined at capacity: ${text}`, async (t) => {
+  const { ws, access, hooks, frame, sent, say, models, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const model = hooks.model;
+  hooks.model = async () => appsCall({ action: "bulk", tool: "GMAIL_SEND_EMAIL", ids: ["ada@example.test", "bea@example.test"],
+    id_arg: "recipient_email", arguments: { subject: "Lunch", body: "Hi" }, noun: "emails", verb: "sent", plan: "Send 2 emails?" }, models());
+  await say("batch", "Email Ada and Bea");
+  hooks.model = model;
+  const card = ws.last("confirm")!.id;
+  assert.equal(access().pendingAction.tool, "REMY_BULK");
+  const jobs = access().runs;
+  try {
+    for (let i = 0; i < 8; i++) jobs.set(`job-${i}`, { id: `job-${i}`, request: `Research topic ${i}`, label: `Topic ${i}`,
+      slot: i, started: Date.now(), from: "other", turn: { abort: new AbortController() }, on: new Set() });
+    await frame(ws, "request", spokenAnswer("no", card, text));
+    await drain();
+    assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: card, outcome: "no" });
+    assert.equal(access().pendingConfirm, undefined);
+    assert.equal(ws.sent.some((frame) => frame.type === "run.stopped"), false);
+    jobs.delete("job-7");
+    await frame(ws, "request", spokenAnswer("late", card));
+    await drain();
+    assert.match(ws.last("reply")?.text, /confirmation changed/i);
+    assert.deepEqual(sent, []);
+  } finally {
+    for (let i = 0; i < 8; i++) jobs.delete(`job-${i}`);
+    await drain();
+  }
+});
+
 test("a delayed voice decline cannot retire a different send than the one at ingress", async (t) => {
   const { ws, ask, frame, holdAdmission, sent, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
   const first = await ask();

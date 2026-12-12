@@ -5126,7 +5126,7 @@ export class Home extends DurableObject<Env> {
           going.dispatched ??= Date.now();
           if (going.approval?.action.tool === REMY_MAC) going.approval.dispatched = true;
           if (tool === "messages_send" || tool === "mail_send") going.sendHints = SEND_HINTS;
-          if (tool === "messages_send" && typeof args.chat === "string") going.chat = args.chat;
+          if (tool === "messages_send" && args.group !== true && typeof args.chat === "string") going.chat = args.chat;
         }
       } catch {
         if (going && isReceiptRun(id)) {
