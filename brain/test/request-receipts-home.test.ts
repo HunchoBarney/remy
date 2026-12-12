@@ -524,6 +524,63 @@ test("a delayed voice decline cannot retire a different send than the one at ing
   assert.deepEqual(sent, ["Bea@example.test"]);
 });
 
+test("a named Stop reaches the approving message run before declining a waiting email", async (t) => {
+  const { ws, frame, hooks, models, access, say, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+  const model = hooks.model;
+  hooks.model = async () => appsCall({ action: "run", tool: "SLACK_SEND_MESSAGE", arguments: { channel: "C1", text: "Hi" } }, models());
+  const fetch = globalThis.fetch;
+  const dispatched: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    if (input.endsWith("/tools/SLACK_SEND_MESSAGE")) return Response.json({ toolkit: { name: "Slack", slug: "slack" } });
+    if (input.endsWith("/execute")) {
+      dispatched.push(JSON.parse(String(init.body)).tool_slug);
+      return Response.json({ result_type: "completed", data: { successful: true } });
+    }
+    return fetch(input, init);
+  });
+  await say("message", "Message Ada on Slack");
+  hooks.model = model;
+  const first = ws.last("confirm")?.id;
+  assert.ok(first);
+  const preparing = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>();
+  hooks.get = async (key) => {
+    if (key !== "composioSessionAll") return;
+    hooks.get = async () => {};
+    preparing.resolve();
+    await ready.promise;
+  };
+  const email = Promise.withResolvers<string>(), stopped = Promise.withResolvers<void>();
+  const send = ws.send.bind(ws);
+  t.mock.method(ws, "send", (raw: string) => {
+    send(raw);
+    const message = JSON.parse(raw);
+    if (message.type === "confirm") email.resolve(message.id);
+    if (message.type === "reply" && message.id === "stop") stopped.resolve();
+  });
+  const answer = frame(ws, "request", spokenAnswer("yes", first));
+  try {
+    await preparing.promise;
+    const approval = access().runs.get("yes");
+    assert.deepEqual(ws.last("confirm.cleared"), { type: "confirm.cleared", id: first, outcome: "yes" });
+    await frame(ws, "request", { id: "email", text: "Email Ada", via: "voice", final: true, quiet: true });
+    const second = await email.promise;
+    assert.notEqual(second, first);
+    await frame(ws, "request", spokenAnswer("stop", second, "Cancel the message, not the email to Ada"));
+    await stopped.promise;
+    ready.resolve();
+    await answer;
+    await drain();
+    assert.deepEqual(dispatched, []);
+    assert.deepEqual(sent, []);
+    assert.equal(approval.turn.abort.signal.aborted, true);
+    assert.deepEqual(ws.sent.filter((entry) => entry.type === "run.stopped").map((entry) => entry.id), ["yes"]);
+    assert.equal(access().pendingConfirm?.id, second);
+  } finally {
+    ready.resolve();
+    await drain();
+  }
+});
+
 for (const change of ["decline", "expiry", "none"]) {
   test(`KAR-532: ${change} then a different question before ingress cannot redirect a spoken yes`, async (t) => {
     const { ask, ws, frame, sent, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);

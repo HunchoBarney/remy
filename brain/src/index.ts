@@ -5282,16 +5282,6 @@ export class Home extends DurableObject<Env> {
       const tier = this.approvalTier(action);
       return tier === "tap" || (via !== "typed" && (via !== "voice" || !speechFinal || (tier === "trusted" && !speechTrusted)));
     };
-    if (install && ingress && !separate && !clarification && fresh === undefined && !approving && !archive && !this.pendingConfirm?.cloud
-        && (via === "typed" || (via === "voice" && speechFinal)) && waiting() && !this.pendingConfirm?.busy
-        && declines(text, concurrent ? [...this.runs.values()] : [], this.pendingConfirm?.sent?.kind === "send")) {
-      if (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester)) return;
-      const card = this.pendingConfirm;
-      if (!card || card.id !== ingress.confirmation) return void await confirmationChanged();
-      this.clearConfirm();
-      ws.send(JSON.stringify({ type: "confirm.cleared", id: card.id, outcome: "no" }));
-      return void await this.say(ws, id, text, via, "Okay, I won't do that.");
-    }
     const held = owned.filter((run) => run.asking);
     if (held.length && !confirmId && (affirmative(text) || archiveAnswer === "yes" || /^\s*(?:no|nope|don't|do not|cancel|never mind)[\s.!]*$/i.test(text))) {
       const where = KIND[attached(ws).kind ?? "mac"].label;
@@ -5354,6 +5344,16 @@ export class Home extends DurableObject<Env> {
       const steer = resuming || approveArchive ? undefined : control(text, runs, answering, approval);
       if (steer?.kind === "redirect") carried = this.replace(this.runs.get(steer.run)!, ws);
       else if (steer) return void await this.steer(ws, id, text, via, steer);
+    }
+    if (install && ingress && !separate && !clarification && fresh === undefined && !approving && !archive && !this.pendingConfirm?.cloud
+        && (via === "typed" || (via === "voice" && speechFinal)) && waiting() && !this.pendingConfirm?.busy
+        && declines(text, concurrent ? [...this.runs.values()] : [], this.pendingConfirm?.sent?.kind === "send")) {
+      if (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester)) return;
+      const card = this.pendingConfirm;
+      if (!card || card.id !== ingress.confirmation) return void await confirmationChanged();
+      this.clearConfirm();
+      ws.send(JSON.stringify({ type: "confirm.cleared", id: card.id, outcome: "no" }));
+      return void await this.say(ws, id, text, via, "Okay, I won't do that.");
     }
     const limit = concurrent ? runLimit(await this.tier(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home), this.env.RUN_LIMITS) : 1;
     carried ??= mine && this.pending ? this.pendingRun : undefined;

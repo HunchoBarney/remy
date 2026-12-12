@@ -189,7 +189,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean): Con
   return stopped.length ? { kind: "stop", runs: stopped } : { kind: "clarify" };
 }
 
-export function declines(text: string, running: Addressable[], sending = false): boolean {
+export function declines(text: string, running: Addressable[], sending: boolean): boolean {
   const said = words(text.trim().replace(REQUEST_PREFIX, "")).join(" ").replace(/ (?:please|thanks|thank you)$/, "");
   if (/^(?:(?:no|nope) )?(?:no|nope|not (?:now|yet)|(?:don't|dont|do not)(?: (?:send|do) (?:it|that))?)$/.test(said)) return true;
   const stop = STOP.exec(said);
@@ -197,8 +197,7 @@ export function declines(text: string, running: Addressable[], sending = false):
   const [target, exclusion] = (stop[1] ?? stop[2] ?? "").split(STOP_EXCLUSION, 2);
   const subject = target.trim().replace(/^(?:the|my|your)\s+/i, "");
   const answer = THIS.test(target.trim()) && (exclusion === undefined || /\bnot (?:now|yet)$/.test(said))
-    || sending && subject === "send"
-    || subject === "message" && (sending || exclusion !== undefined);
+    || sending && (subject === "send" || subject === "message");
   return answer && control(text, running, true)?.kind !== "stop";
 }
 

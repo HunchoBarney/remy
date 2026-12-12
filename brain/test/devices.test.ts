@@ -630,6 +630,63 @@ test("remote yes stays on the keyed requester and matches the held call; stop re
   }
 });
 
+test("a refusal while the PC is verifying approval cancels that hold before a local card", async (t) => {
+  const { instance, tell, settled, connect, directory } = home(() => [], { REMOTE_YES_HOMES: "owner@2099-04-20" });
+  const keys = new ApprovalKeys(memorySql());
+  const checking = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>();
+  directory.prepareRemote = (step: RemoteStep) => remoteConfirm(keys, step);
+  directory.verifyRemote = async (step: RemoteStep & RemoteFields, signature: unknown) => {
+    checking.resolve();
+    await ready.promise;
+    return remoteYes(keys, step, signature, false);
+  };
+  const mac = await connect("mac-1", { device: "mac", remote_requester: true, runs: true }, 1);
+  const pc = await connect("pc-1", { device: { kind: "windows", name: "PC", remote: true } }, 2);
+  for (const ws of [mac, pc]) ws.serializeAttachment({ ...ws.deserializeAttachment(), keyed: true });
+  const abort = new AbortController();
+  (instance as any).runs.set("remote-run", { id: "remote-run", request: "On my PC send the message", label: "Message", started: Date.now(),
+    turn: { abort }, on: new Set(), from: "mac-1" });
+  const link = await (instance as any).link(pc, "remote-run", Date.now(), undefined, mac);
+  const respond = pc.send;
+  t.mock.method(pc, "send", (raw: string) => {
+    respond(raw);
+    const message = JSON.parse(raw);
+    if (message.type === "approval") queueMicrotask(() => tell(pc, { type: "result", id: message.id, ok: message.yes === true }));
+  });
+  const question = Promise.withResolvers<{ id: string; action: string }>(), replied = Promise.withResolvers<void>();
+  const send = mac.send;
+  t.mock.method(mac, "send", (raw: string) => {
+    send(raw);
+    const message = JSON.parse(raw);
+    if (message.type === "confirm") question.resolve(message);
+    if (message.type === "reply" && message.id === "no") replied.resolve();
+  });
+  try {
+    const result = link.call("computer", { action: { type: "click", x: 1, y: 2 } });
+    const id = calls(pc).at(-1).id;
+    const local = { id: "local", at: Date.now(), sent: { kind: "send" } };
+    Object.assign(instance, { pending: "Send the email?", pendingNode: mac.deserializeAttachment().node, pendingConfirm: local,
+      pendingAction: { tool: "REMY_MAC", arguments: { tool: "mail_send", args: { draft_id: 7 } } } });
+    await tell(pc, { type: "asking", id, kind: "send", prompt: "Send the message?", app: "mail.exe" });
+    const confirm = await question.promise;
+    const answer = tell(mac, { type: "confirm.answer", id: confirm.id, action: confirm.action, yes: true, source: "tap" });
+    await checking.promise;
+    await tell(mac, { type: "request", id: "no", text: "No", via: "voice", final: true });
+    await replied.promise;
+    ready.resolve();
+    await answer;
+    await settled();
+    assert.deepEqual(pc.sent.filter((message) => message.type === "approval" && message.yes), []);
+    assert.equal(pc.sent.find((message) => message.type === "cancel")?.id, id);
+    assert.deepEqual(await result, { ok: false, error: "stopped" });
+    assert.equal((instance as any).pendingConfirm, local);
+  } finally {
+    ready.resolve();
+    abort.abort();
+    link.close();
+  }
+});
+
 test("remote dispatch needs an allowlisted, unexpired home and two keyed same-home sockets", async () => {
   const held = { action: { type: "click", x: 1, y: 2 } };
   const other = "acct_" + "b".repeat(20);

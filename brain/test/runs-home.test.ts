@@ -1797,6 +1797,36 @@ test("voice Stop does not assume a different description means the only draft is
 });
 
 for (const voiceConfirmations of [false, true]) {
+  test(`a message cancellation at capacity leaves a waiting calendar question intact (bound: ${voiceConfirmations})`, async () => {
+    const { ctx, ws, home, say, settle, sent, runs, done } = setup({ runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations });
+    const peer = { ...ws, deserializeAttachment: () => ({ ...ws.deserializeAttachment(), node: "n2", conn: "c2" }) };
+    ctx.getWebSockets = () => [ws, peer];
+    try {
+      await say("search", "Search my messages for the tracking number", "voice", { final: true });
+      for (let i = 1; i < 7; i++) await say(`job-${i}`, `research topic ${i}`);
+      const card = { id: "move", at: Date.now(), sent: { kind: "other" }, mac: { request: "Move Standup", tier: "spoken", consentTiers: true } };
+      Object.assign(home, {
+        pending: "Move Standup?", pendingNode: "n1", pendingToken: "fixture-token", pendingConfirm: card,
+        pendingAction: { tool: "REMY_MAC", arguments: { tool: "move_event", args: { title: "Standup" }, step: "Moving Standup" } },
+      });
+      await home.webSocketMessage(peer as never, JSON.stringify({ type: "request", id: "last", text: "compare hotels", via: "typed" }));
+      await settle(() => runs().size === 8);
+      assert.equal(runs().size, 8);
+      const jobs = [...runs().values()];
+      const fields = { final: true, ...(voiceConfirmations ? { voice_confirmation: card.id } : {}) };
+      await say("cancel", "Cancel the message not the search", "voice", fields);
+      assert.equal((home as unknown as { pendingConfirm: unknown }).pendingConfirm, card);
+      assert.deepEqual(sent.filter((entry) => entry.type === "confirm.cleared" || entry.type === "run.stopped" || entry.type === "call"), []);
+      assert.equal(runs().size, 8);
+      assert.ok(jobs.every((job) => !job.turn.abort.signal.aborted));
+      await say("no", "No", "voice", fields);
+      assert.deepEqual(sent.filter((entry) => entry.type === "confirm.cleared"), [{ type: "confirm.cleared", id: card.id, outcome: "no" }]);
+    } finally {
+      if (runs().has("last")) await home.webSocketMessage(peer as never, JSON.stringify({ type: "stop", run: "last" }));
+      await done();
+    }
+  });
+
   for (const [title, task, decline, full] of [
     ["a non-task cancel", deskAndTable.desk, voiceConfirmations ? "No, cancel it, not now" : "Cancel, not now", false],
     ["a cancel sharing a search term", "Find the tracking number in my messages", "No, cancel the message, not now", false],
