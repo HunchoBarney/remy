@@ -2676,7 +2676,7 @@ export class Home extends DurableObject<Env> {
           const decline = message.via === "voice" && /^\s*(?:no|nope|cancel|never mind)[.!\s]*$/i.test(message.text);
           if (controls?.kind === "stop" || decline) {
             this.retireClarification(ws, atIngress);
-            if (!ingress.withdrawal && (decline || control(message.text, [...this.runs.values()], true)?.kind !== "stop")) {
+            if (!ingress.withdrawal && (decline || control(message.text, this.steeringRuns(), true)?.kind !== "stop")) {
               this.ctx.waitUntil(this.say(ws, id, message.text, message.via, "Okay, I stopped asking.", false)
                 .finally(() => { if (work) this.finishReceiptWork(id, work); }));
               break;
@@ -3881,9 +3881,9 @@ export class Home extends DurableObject<Env> {
       requester: card.cloud?.requester, batches: action.tool === REMY_BULK ? bulkArguments(action.arguments as unknown as Bulk) : undefined };
   }
 
-  private activeSends(node: string, ws: WebSocket) {
+  private activeSends(node: string, ws: WebSocket, running = this.steeringRuns()) {
     const active = [...this.tappedSends];
-    for (const run of this.runs.values()) if (run.approval) active.push(run.approval);
+    for (const run of running) if (run.approval) active.push(run.approval);
     return active.filter((send) => send.node === node && (!send.requester || send.requester === ws));
   }
 
@@ -3903,9 +3903,9 @@ export class Home extends DurableObject<Env> {
   private withdrawal(ws: WebSocket, text: string, ingress: RequestContext): RequestContext["withdrawal"] {
     const { node, runs } = attached(ws);
     if (!node || this.wiped || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws)) return;
-    const running = [...this.runs.values()];
+    const running = this.steeringRuns();
     const held = [...this.remoteHolds.values()].filter((item) => item.requester === ws && this.remoteLive(item));
-    const active = this.activeSends(node, ws).filter((send) => !send.withdrawn);
+    const active = this.activeSends(node, ws, running).filter((send) => !send.withdrawn);
     const captured = active.find((send) => send.id === ingress.voiceConfirmation);
     const bound = held.find((item) => item.step.confirm === ingress.voiceConfirmation);
     const choosing = !captured && !held.length && !!ingress.confirmation && this.pendingRecipient?.node === node && !!this.pendingConfirm
@@ -5152,7 +5152,7 @@ export class Home extends DurableObject<Env> {
           going.dispatched ??= Date.now();
           if (going.approval?.action.tool === REMY_MAC) going.approval.dispatched = true;
           if (tool === "messages_send" || tool === "mail_send") going.sendHints = SEND_HINTS;
-          if (tool === "add_reminder") going.sendHints = undefined;
+          if (tool === "add_reminder") going.sendHints = [];
           if (tool === "messages_send" && args.group !== true && typeof args.chat === "string") going.chat = args.chat;
         }
       } catch {
@@ -5322,6 +5322,10 @@ export class Home extends DurableObject<Env> {
     this.runStopped(run.id);
   }
 
+  private steeringRuns(): Run[] {
+    return [...this.runs.values()].filter((run) => !run.stopped && (!run.turn.abort.signal.aborted || run.turn.consent !== undefined));
+  }
+
   /** A spoken stop or progress question about the runs going now, answered from their state. */
   private async steer(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, steer: Exclude<Control, { kind: "redirect" }>, prefix = ""): Promise<void> {
     if (steer.kind === "keep") return this.say(ws, id, text, via, "I didn't stop anything.");
@@ -5389,11 +5393,12 @@ export class Home extends DurableObject<Env> {
       const node = attached(ws).node;
       if (!node || this.wiped || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws) || (send && node !== send.node)) return;
       const held = remotes.filter((remote) => remote.requester === ws && remote.step.requester === node && this.remoteLive(remote));
-      const live = this.activeSends(node, ws);
+      const running = this.steeringRuns();
+      const live = this.activeSends(node, ws, running);
       const waiting = (target: SendApproval) => target === this.pendingConfirm?.send && target.action === this.pendingAction && this.waiting(ws);
       const selected = targets.filter((target) => live.includes(target) || waiting(target));
       if (!held.length && !selected.length && (targets.length || remotes.length || (send && !live.includes(send) && !waiting(send)))) return void await confirmationChanged();
-      const stopped = new Set(jobs.filter((job) => this.runs.get(job.id) === job
+      const stopped = new Set(jobs.filter((job) => running.includes(job)
         && !remotes.some((remote) => remote.run === job.id && !held.includes(remote))));
       let dispatched = false, declined = false;
       for (const target of selected) {
@@ -5403,9 +5408,9 @@ export class Home extends DurableObject<Env> {
           dispatched = this.retireQuestion(ws, this.pendingConfirm!) || dispatched;
         } else if (target.dispatched) {
           dispatched = true;
-          if (target.completed) [...this.runs.values()].find((run) => run.approval === target)?.turn.abort.abort();
+          if (target.completed) running.find((run) => run.approval === target)?.turn.abort.abort();
         } else {
-          const approving = [...this.runs.values()].find((run) => run.approval === target);
+          const approving = running.find((run) => run.approval === target);
           if (approving) stopped.add(approving);
         }
       }
@@ -5475,7 +5480,7 @@ export class Home extends DurableObject<Env> {
     }
     /** A fresh request (a finished sign-in's Finish it) never reads, answers or clears a question waiting on this install. */
     let mine = !separate && fresh === undefined && this.pendingNode === install;
-    const owned = [...this.runs.values()].filter((run) => run.from === from || (registered === "ios" && install !== undefined && run.node === install));
+    const owned = this.steeringRuns().filter((run) => run.from === from || (registered === "ios" && install !== undefined && run.node === install));
     const offered = mine && this.pendingRun && isReceiptRun(this.pendingRun.id) ? this.pendingConfirm : undefined;
     const resuming = offered?.id === confirmId && offered !== undefined && this.pendingRun?.id === id;
     if (isReceiptRun(id) && confirmId && !resuming) return;
@@ -5549,7 +5554,7 @@ export class Home extends DurableObject<Env> {
     const pendingRecipient = clarification?.recipient ?? (!separate && fresh === undefined ? this.pendingRecipient : undefined);
     const recipient = pendingRecipient && pendingRecipient.node === install && started - pendingRecipient.at <= CONFIRM_TTL_MS ? pendingRecipient : undefined;
     const identity = mine && this.pendingConfirm ? this.stopIdentity(this.pendingConfirm) : undefined;
-    const steerable = () => [...this.runs.values()].filter((run) => {
+    const steerable = () => this.steeringRuns().filter((run) => {
       const approvingSend = run.approval || (run.turn.pendingAction === admittedAction && this.messageSend(admittedAction));
       return !approvingSend || (run.node === install && !!install && !separate && (via === "typed" || (via === "voice" && speechFinal)));
     });
@@ -5756,7 +5761,7 @@ export class Home extends DurableObject<Env> {
     }
     const messaging = messagingNote(text);
     const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), approvalFor, approval, sendHints: carried?.sendHints, ...(approvedCleanup ? { archive: true } : {}) };
-    if (messaging) run.sendHints = sendRoles(run, true);
+    if (messaging || carried?.sendHints) run.sendHints = sendRoles(run, messagingNote);
     this.runs.set(id, run);
     const status = link.status;
     link.status = (now) => {
