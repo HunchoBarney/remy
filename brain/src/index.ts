@@ -148,6 +148,7 @@ type RemoteOutcome = "yes" | "no" | "expired" | "refused" | "approval_key_requir
 type RemoteHold = {
   step: RemoteStep & RemoteFields;
   run: string;
+  job: Run;
   requester: WebSocket;
   target: WebSocket;
   busy: boolean;
@@ -2342,7 +2343,7 @@ export class Home extends DurableObject<Env> {
         && this.ctx.getWebSockets().includes(ws) && (message.source !== "spoken" || message.final === true)) {
       const remote = this.remoteHolds.get(message.id);
       if (remote?.requester === ws && remote.step.said === "send" && this.remoteLive(remote)) {
-        ingress.withdrawal = { jobs: [], targets: [], release: pauseDispatch([remote]) };
+        ingress.withdrawal = { jobs: [], targets: [], remotes: [remote], release: pauseDispatch([remote]) };
       } else {
         const send = this.waiting(ws) && this.pendingConfirm?.id === message.id ? this.pendingSend(ws)
           : this.activeSends(node, ws).find((item) => item.id === message.id);
@@ -2775,7 +2776,7 @@ export class Home extends DurableObject<Env> {
           ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST }));
           break;
         }
-        const handled = this.window(ws, message, ingress.withdrawal?.send).catch((error) => {
+        const handled = this.window(ws, message, ingress.withdrawal).catch((error) => {
           const status = (error as { status?: unknown } | null | undefined)?.status;
           const detail = error instanceof ComposioError ? (message.type === "apps.disconnect" ? error.summary : error.logged)
             : error instanceof Error ? error.name : "error";
@@ -2795,7 +2796,7 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The Home window's requests: the chat transcript, connected apps, the feed, confirms, the Memory page, the calendar and tasks. */
-  private async window(ws: WebSocket, message: Exclude<Inbound, ReceiptMessage | { type: "hello" | "request" | "result" | "stop" }>, decline?: SendApproval): Promise<void> {
+  private async window(ws: WebSocket, message: Exclude<Inbound, ReceiptMessage | { type: "hello" | "request" | "result" | "stop" }>, withdrawal?: RequestContext["withdrawal"]): Promise<void> {
     const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
     const { home, install, node, timeZone = "America/Los_Angeles" } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     const mailActions = attached(ws).mailActions === true;
@@ -3170,7 +3171,13 @@ export class Home extends DurableObject<Env> {
       }
       case "confirm.answer": {
         const hold = this.remoteHolds.get(message.id);
+        const captured = withdrawal?.remotes?.[0];
+        if (captured && captured !== hold) {
+          if (this.remoteCurrent(captured, ws) && !tapEffect(captured.step.tool, captured.step.args)) captured.job.turn.abort.abort();
+          return;
+        }
         if (hold) return this.remoteAnswer(ws, message, hold);
+        const decline = withdrawal?.send;
         const expired = () => send(this.waiting(ws) && this.pendingConfirm?.id !== message.id
           ? { type: "error", id: message.id, error: "confirmation_changed" }
           : { type: "confirm.cleared", id: message.id, outcome: "expired" });
@@ -3865,7 +3872,7 @@ export class Home extends DurableObject<Env> {
     const action = this.pendingAction;
     const mac = action?.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
     const request = card.continued ? undefined : card.mac?.request;
-    const sendPress = mac && screenWrite(mac.tool, mac.args);
+    const sendPress = mac && (screenWrite(mac.tool, mac.args) || mac.tool === "phone_tap" || (mac.tool === "phone_type" && mac.args.submit === true));
     return card.stopAction ??= stopAction({
       tool: mac?.tool ?? (action && connectorTool(action)), sending: this.messageSend(action) || !!sendPress,
       request, label: card.continued ? undefined : this.pendingRun?.label,
@@ -3919,10 +3926,10 @@ export class Home extends DurableObject<Env> {
     const actions = bound ? [] : captured ? [captured] : waiting ? [...new Set([...active, waiting])] : active;
     const send = captured ?? waiting ?? actions[0];
     const choices = (bound ? [bound] : captured ? [] : held).map((hold) => ({
-      hold, action: stopAction({ request: this.runs.get(hold.run)?.request, tool: hold.step.tool, sending: hold.step.said === "send" }),
+      hold, action: stopAction({ request: hold.job.request, tool: hold.step.tool, sending: hold.step.said === "send" }),
     }));
     if (!send && !choices.some(({ action }) => action.sending) || send && (send.node !== node || send.withdrawn)) return;
-    const others = runs ? running.filter((run) => !run.approval && !held.some((hold) => hold.run === run.id)
+    const others = runs ? running.filter((run) => !run.approval && !held.some((hold) => hold.job === run)
       && !actions.some((action) => run.turn.pendingAction === action.action)) : [];
     const local = captured ?? waiting ?? other;
     const pinned = ingress.voiceConfirmation != null;
@@ -3943,7 +3950,7 @@ export class Home extends DurableObject<Env> {
       const pending = this.pendingSend(ws, true);
       if (pending) targets.push(pending);
     }
-    for (const hold of remotes) jobs.push(this.runs.get(hold.run)!);
+    for (const hold of remotes) jobs.push(hold.job);
     return { send, remotes, jobs, targets, release: targets.length || remotes.length ? pauseDispatch([...remotes, ...targets]) : undefined };
   }
 
@@ -4936,16 +4943,20 @@ export class Home extends DurableObject<Env> {
     return false;
   }
 
+  private remoteCurrent(hold: RemoteHold, ws: WebSocket): boolean {
+    const requester = attached(ws);
+    return !this.wiped && ws === hold.requester && requester.keyed === true
+      && requester.home === hold.step.home && requester.node === hold.step.requester
+      && this.runs.get(hold.run) === hold.job && !hold.job.turn.abort.signal.aborted
+      && this.ctx.getWebSockets().includes(ws) && !(ws.readyState >= 2);
+  }
+
   private remoteLive(hold: RemoteHold): boolean {
-    const sockets = this.ctx.getWebSockets();
-    const requester = attached(hold.requester);
     const target = attached(hold.target);
-    return remoteYesHome(this.env.REMOTE_YES_HOMES, hold.step.home) && requester.home === hold.step.home
-      && target.home === hold.step.home && requester.keyed === true && target.keyed === true
+    return remoteYesHome(this.env.REMOTE_YES_HOMES, hold.step.home) && this.remoteCurrent(hold, hold.requester)
+      && target.home === hold.step.home && target.keyed === true
       && this.remoteHolds.get(hold.step.confirm) === hold && hold.step.expires > Date.now()
-      && this.runs.get(hold.run)?.turn.abort.signal.aborted === false
-      && sockets.includes(hold.requester) && !(hold.requester.readyState >= 2)
-      && sockets.includes(hold.target) && !(hold.target.readyState >= 2);
+      && this.ctx.getWebSockets().includes(hold.target) && !(hold.target.readyState >= 2);
   }
 
   private async link(ws: WebSocket, id: string, started: number, run?: { label: string; slot: number }, requester?: WebSocket): Promise<NodeLink & { close(): void; finish(changes: { app: string; text: string; activity: string }[]): void }> {
@@ -5023,9 +5034,13 @@ export class Home extends DurableObject<Env> {
       going?.turn.abort.signal.addEventListener("abort", cutOff, { once: true });
       let confirm: string | undefined;
       let released: SendApproval | undefined;
+      let closing: Set<Promise<void>> | undefined;
       let relayStarted = false;
       const clear = (outcome: RemoteOutcome) => {
-        if (!confirm || !this.remoteHolds.delete(confirm)) return;
+        const held = confirm && this.remoteHolds.get(confirm);
+        if (!held) return;
+        this.remoteHolds.delete(held.step.confirm);
+        if (outcome !== "yes" && held.checks.size) closing = held.checks;
         try { origin && origin.send(JSON.stringify({ type: "confirm.cleared", id: confirm, outcome })); } catch {}
       };
       const settle = (result: NodeResult) => {
@@ -5042,6 +5057,7 @@ export class Home extends DurableObject<Env> {
           released.confirmed = result.ok && !result.unsure && result.effect === "confirmed";
           return resolve(finishApproval(released, going.turn).then(() => result));
         }
+        if (closing) return resolve(Promise.all(closing).then(() => result));
         resolve(result);
       };
       const cancel = (result: NodeResult) => {
@@ -5130,7 +5146,7 @@ export class Home extends DurableObject<Env> {
               const fields = await this.directory().prepareRemote(step);
               if (!this.calls.has(call)) return;
               if (!fields || (payment && !fields.approval)) return finish(payment ? "approval_key_required" : "refused");
-              const hold: RemoteHold = { step: { ...step, ...fields }, run: id, requester: origin, target: ws, busy: false, checks: new Set(), finish };
+              const hold: RemoteHold = { step: { ...step, ...fields }, run: id, job: going, requester: origin, target: ws, busy: false, checks: new Set(), finish };
               confirm = step.confirm;
               this.remoteHolds.set(confirm, hold);
               if (!this.remoteLive(hold)) return finish("expired");
@@ -5398,14 +5414,14 @@ export class Home extends DurableObject<Env> {
       const { send, remotes = [], jobs, targets } = withdrawal;
       const node = attached(ws).node;
       if (!node || this.wiped || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws) || (send && node !== send.node)) return;
-      const held = remotes.filter((remote) => remote.requester === ws && remote.step.requester === node && this.remoteLive(remote));
+      const held = remotes.filter((remote) => this.remoteCurrent(remote, ws));
       const running = this.steeringRuns();
       const live = this.activeSends(node, ws, running);
       const waiting = (target: SendApproval) => target === this.pendingConfirm?.send && target.action === this.pendingAction && this.waiting(ws);
       const selected = targets.filter((target) => live.includes(target) || waiting(target));
-      if (!held.length && !selected.length && (targets.length || remotes.length || (send && !live.includes(send) && !waiting(send)))) return void await confirmationChanged();
       const stopped = new Set(jobs.filter((job) => running.includes(job)
-        && !remotes.some((remote) => remote.run === job.id && !held.includes(remote))));
+        && !remotes.some((remote) => remote.job === job && !held.includes(remote))));
+      if (!stopped.size && !held.length && !selected.length && (targets.length || remotes.length || (send && !live.includes(send) && !waiting(send)))) return void await confirmationChanged();
       let dispatched = false, declined = false;
       for (const target of selected) {
         target.withdrawn = true;
@@ -6145,6 +6161,7 @@ export class Home extends DurableObject<Env> {
       }
     }
     learning = learning && (await this.ctx.storage.get<boolean>("learning")) !== false;
+    if (state === "confirm") while (run.approval?.checks.size) await Promise.all(run.approval.checks);
     clearTimeout(run.alone);
     if (run.replaced) {
       if (replay && this.pendingConfirm === replay) replay.busy = false;
@@ -6157,7 +6174,7 @@ export class Home extends DurableObject<Env> {
       stopped = true;
       reply = "Okay, I stopped. Check any steps already sent before trying again.";
     }
-    if (state === "confirm" && (run.stopped
+    if (state === "confirm" && (run.stopped || run.approval?.withdrawn
         || (confirm.cloud && (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester))))) {
       state = "done";
       stopped = true;
