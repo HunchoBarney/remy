@@ -6930,3 +6930,43 @@ for (const route of ["first group", "next", "next group", "next copy"]) {
     });
   }
 }
+
+for (const command of ["Cancel the message", "Don't send it", "Stop the email to Priya, not the email to Ada"]) {
+  test(`KAR-537: a competing send proposal cannot answer a waiting question at capacity: ${command}`, async (t) => {
+    const { ws, frame, access, hooks, models, drain, sent, jobs, say, fill, clear } = await mailAtCapacity(t);
+    const lookup = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const model = hooks.model, fetch = globalThis.fetch;
+    t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+      assert.ok(input.endsWith("/tools/GMAIL_SEND_EMAIL"));
+      lookup.resolve();
+      await resume.promise;
+      return fetch(input, init);
+    }, { times: 1 });
+    hooks.model = async (input) => models() === 1 ? appsCall({
+      action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "Priya@example.test", body: "Running late" },
+    }) : model(input);
+    try {
+      await frame(ws, "request", spokenAnswer("mail", undefined, "Let Priya know I'm running late by email"));
+      await lookup.promise;
+      await say("ask", "Email Ada");
+      const id = ws.last("confirm")!.id;
+      const work = jobs.get("mail");
+      fill();
+      await say("stop", command);
+      const named = command.startsWith("Stop");
+      assert.equal(access().pendingConfirm?.id, command === "Don't send it" ? undefined : id);
+      assert.equal(work.turn.abort.signal.aborted, named);
+      assert.deepEqual(sent, []);
+      resume.resolve();
+      await drain();
+      if (named) assert.equal(access().pendingConfirm?.id, id);
+      else assert.equal(access().pendingAction.arguments.recipient_email, "Priya@example.test");
+      assert.deepEqual(sent, []);
+    } finally {
+      clear();
+      resume.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}

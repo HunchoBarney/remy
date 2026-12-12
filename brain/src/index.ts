@@ -3985,9 +3985,10 @@ export class Home extends DurableObject<Env> {
     if (other) options.push(other);
     options.push(...choices.map(({ action }) => action));
     const prepared = new Map<Run, StopAction>();
+    const answeringSend = waiting?.sending && declines(text, [], true);
     for (const job of others) {
       const { consent, consentAction, consentTier } = job.turn;
-      const action = consent ? consentAction : job.proposed;
+      const action = consent ? consentAction : answeringSend ? undefined : job.proposed;
       if (job.node !== node || !action || !this.messageSend(action, consentTier, consent)) continue;
       const mac = action.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
       const request = steeringTask(job).request;
