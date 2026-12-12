@@ -2,7 +2,7 @@ import { tool, type Tool } from "@openai/agents";
 import type { Direct, Turn } from "../agent.ts";
 import type { MailMatches } from "../runs.ts";
 import { type App, type AppAction, type Apps, appRead, asksFirst, ComposioError, longestList, pagingOf, question, tooLarge, unknownOutcome } from "../apps.ts";
-import { askBulk, type Bulk, type Execute, fmt, type Id, inverseOf, scanAll } from "../bulk.ts";
+import { askBulk, type Bulk, bulkAction, type Execute, fmt, type Id, inverseOf, scanAll } from "../bulk.ts";
 import { stripReserved, untrusted } from "../untrusted.ts";
 import type { UndoOffer } from "./inbox.ts";
 
@@ -223,6 +223,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
           }
         }
         const read = appRead(action.tool, action.arguments);
+        if (!read) turn.preparingConnector?.(action);
         const app = await apps.appOf(action.tool);
         if (!app) return "Run takes a tool name from find.";
         if ((mail && action.tool === "GOOGLECALENDAR_CREATE_EVENT") || asksFirst(action.tool, action.arguments)) {
@@ -310,8 +311,6 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
     const tool = String(args.tool ?? "");
     const shared = stripReserved((args.arguments ?? {}) as Record<string, unknown>, "connector");
     const read = appRead(tool, shared);
-    const app = await apps.appOf(tool);
-    if (!app) return "Bulk takes a tool name from find.";
     if (tooLarge([shared, ...(Array.isArray(args.groups) ? args.groups.map((group: any) => group?.arguments) : [])])) return "That change has more in it than I can read out to him, so it can't run. Split it into smaller changes.";
     if (read) return "That tool only reads. Use scan to read every page.";
     const idArg = String(args.id_arg ?? "").trim();
@@ -344,9 +343,13 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
     const noun = String(args.noun ?? "").trim() || "items";
     const verb = String(args.verb ?? "").trim() || "changed";
     const plan: Bulk = {
-      app: app.slug, tool, idsArg: idArg, batch, args: shared, ids, noun, verb,
+      app: "", tool, idsArg: idArg, batch, args: shared, ids, noun, verb,
       ...(grouped ? { groups: parts.map((part) => ({ args: part.args, ids: part.ids, ...(part.label ? { label: part.label } : {}) })) } : {}), ...(steps ? { undo: steps } : {}),
     };
+    turn.preparingConnector?.(bulkAction(plan));
+    const app = await apps.appOf(tool);
+    if (!app) return "Bulk takes a tool name from find.";
+    plan.app = app.slug;
     const said = String(args.plan ?? "").trim();
     const countWord = COUNT_WORDS[ids.length - 2];
     const statedNoun = noun.split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");

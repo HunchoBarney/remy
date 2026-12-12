@@ -606,18 +606,19 @@ export function stopAction(pending: PendingTask): StopAction {
     unknownRecipient: pending.sending && !recipients.some((name) => name.length) };
 }
 
-export function nextSendAction(previous: StopAction, request: string | undefined, tool: string, prompt: string, prior = previous.recipients[0], mailbox?: unknown): StopAction {
-  if (stopRecipient(prompt).length) return stopAction({ request: prompt, tool, sending: true, mailbox });
+export function nextSendAction(previous: StopAction, request: string | undefined, tool: string, prompt: string, prior = previous.recipients[0],
+  destinations: Pick<PendingTask, "mailbox" | "labels"> = {}): StopAction {
+  if (stopRecipient(prompt).length) return stopAction({ request: prompt, tool, sending: true, ...destinations });
   const end = prior.findIndex((word) => BREAK.has(word));
   if (end > 0) {
     const next = prior.slice(end + 1);
     const address = messageAddress(next);
     if (address && address.start < address.end) {
-      return stopAction({ request: address.role, recipient: next.slice(address.start, address.end), tool, sending: true, mailbox });
+      return stopAction({ request: address.role, recipient: next.slice(address.start, address.end), tool, sending: true, ...destinations });
     }
   }
-  const action = stopAction({ request, tool, sending: true, mailbox });
-  if (mailbox && !action.unknownRecipient) return action;
+  const action = stopAction({ request, tool, sending: true, ...destinations });
+  if (destinations.mailbox && !action.unknownRecipient) return action;
   if (!request && ![...action.subjects].some((word) => CHANNEL.has(word))) {
     action.words = action.subjects = new Set([...action.subjects, ...[...previous.subjects].filter((word) => CHANNEL.has(word))]);
   }
@@ -643,17 +644,18 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
       const identity = new Set([...card.words, "message"]);
       card = { ...card, words: identity, subjects: identity };
     }
+    const unassigned = (name: Reference) => name.recipient.length && name.terms.every((word) => card.subjects.has(word))
+      && card.unassigned?.some((part) => part.some((_, start) => name.recipient.every((word, i) => part[start + i] === word)));
     const targets = requested.filter((name) => matches(name, card) || (name.recipient.length
-      && (card.unknownRecipient || card.unassigned?.some((part) =>
-        part.some((_, start) => name.recipient.every((word, i) => part[start + i] === word))))
+      && (card.unknownRecipient || unassigned(name))
       && name.terms.every((word) => card.subjects.has(word)) && !names.some((task) => matches(name, task))
       && !cards.some((other) => matches(name, other.card))));
     const protectedCard = protectedNames.some((name) => matches(name, card) && !targets.some((target) => moreSpecific(target, name))
       && (index === undefined || !name.recipient.length || [...card.recipients, action.members?.[index].local].some((address) =>
         address?.length === name.recipient.length && name.recipient.every((word, i) => address[i] === word))));
-    return { card, action, index, targets, protectedCard };
+    return { card, action, index, targets, protectedCard, unresolvedExclusion: protectedNames.some(unassigned) };
   });
-  if (!decisions.some(({ targets, protectedCard }) => targets.length || protectedCard)) return;
+  if (!decisions.some(({ targets, protectedCard, unresolvedExclusion }) => targets.length || protectedCard || unresolvedExclusion)) return;
   const steer = namedStop(phrase, runs, true, decisions.map(({ card }) => card), resolved);
   const selected = steer?.kind === "stop" ? names.filter(({ run }) => steer.runs.includes(run.id)) : [];
   const stopped = new Set<string>();

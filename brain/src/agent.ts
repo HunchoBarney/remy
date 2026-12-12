@@ -183,6 +183,7 @@ export class Turn {
   releasedMac?: { action: AppAction; result: NodeResult };
   recipient?: { args: Record<string, unknown>; question: string; final?: boolean };
   canDispatch?: () => boolean;
+  preparingConnector?: (action: AppAction) => void;
   finishApproval?: (confirmed: boolean, data?: unknown) => Promise<string | undefined>;
   outlookSource?: { content: { subject: string; from?: string; text: string }; fingerprint: string; stillLinked: () => boolean };
   /** Remy asked the person, in the last few minutes, to confirm forgetting everything. */

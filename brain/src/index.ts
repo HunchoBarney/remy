@@ -293,7 +293,7 @@ interface ReceiptWork { abort: AbortController; conn?: string; node?: string; cl
 interface RunBudget { handoff: boolean; steps: number }
 const SEND_HINTS = ["message", "send"];
 const sendWork = (tool: string) => tool === "messages_send" || tool === "mail_send" || remoteSendEffect(tool);
-interface Run extends Addressable { slot: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approval?: SendApproval; afterSend?: string; checks?: Set<Promise<void>>; interrupted?: InterruptedDraft }
+interface Run extends Addressable { slot: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approval?: SendApproval; afterSend?: string; checks?: Set<Promise<void>>; interrupted?: InterruptedDraft; proposed?: AppAction }
 
 interface SendApproval extends StopAction {
   id: string; node: string; action: AppAction; receipt?: string;
@@ -3986,8 +3986,9 @@ export class Home extends DurableObject<Env> {
     options.push(...choices.map(({ action }) => action));
     const prepared = new Map<Run, StopAction>();
     for (const job of others) {
-      const { consent, consentAction: action, consentTier } = job.turn;
-      if (job.node !== node || !consent || !action || !this.messageSend(action, consentTier, consent)) continue;
+      const { consent, consentAction, consentTier } = job.turn;
+      const action = consent ? consentAction : job.proposed;
+      if (job.node !== node || !action || !this.messageSend(action, consentTier, consent)) continue;
       const mac = action.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
       const request = steeringTask(job).request;
       const step = stopAction({ tool: mac?.tool ?? connectorTool(action), sending: true, request,
@@ -5932,7 +5933,12 @@ export class Home extends DurableObject<Env> {
       if (hints) {
         run.interrupted = undefined;
         run.sendHints = hints;
-        return { finished: () => retireAttempt(run, hints) };
+        return { finished: () => {
+          if (run.sendHints !== hints) return;
+          run.proposed = undefined;
+          if (approval?.completed) approval.preparing = undefined;
+          retireAttempt(run, hints);
+        } };
       }
       if (final || tool === "add_reminder" || tool === "add_event" || tool === "add_task" || tool === "set_timer") {
         run.interrupted = undefined;
@@ -6028,6 +6034,27 @@ export class Home extends DurableObject<Env> {
       if (step.app) turn.working?.(step.app);
     });
     let createdDraft: string | undefined;
+    const continuation = (action: AppAction, prompt = "", tier?: NodeResult["consent_tier"]) => {
+      if (!approval) return;
+      if (createdDraft && action.tool === "GMAIL_SEND_DRAFT"
+          && action.arguments.draft_id === createdDraft && action.account?.id === approval.action.account?.id) {
+        const draft = sendMailboxes(approval.action.arguments), send = sendMailboxes(action.arguments);
+        const mailboxes = [...new Set([...draft, ...send])].filter((address) => address || (!draft[0] && !send[0]));
+        return stopAction({ tool: action.tool, sending: true, recipient: admittedCard?.continuation,
+          mailbox: mailboxes.length === 1 ? mailboxes[0] : mailboxes });
+      }
+      if (!approval.sending || !this.messageSend(action, tier, prompt)) return;
+      const mac = action.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
+      if (mac && !sendPress(mac.tool, mac.args, tier, prompt)) return;
+      return nextSendAction(approval, undefined, mac?.tool ?? connectorTool(action), action.tool === REMY_BULK ? "" : prompt,
+        admittedCard?.continuation ?? admittedCard?.recipient, this.sendDestinations(action));
+    };
+    turn.preparingConnector = (action) => {
+      if (!this.messageSend(action)) return;
+      if (!approval) run.proposed = action;
+      else if (approval.completed) approval.preparing = continuation(action)
+        ?? stopAction({ tool: connectorTool(action), sending: true, ...this.sendDestinations(action) });
+    };
     if (approval) turn.finishApproval = (confirmed, data) => {
       if (confirmed && approval.action.tool === "GMAIL_CREATE_EMAIL_DRAFT") {
         const result = data as { id?: unknown; data?: { id?: unknown } } | undefined;
@@ -6310,19 +6337,7 @@ export class Home extends DurableObject<Env> {
     if (state === "confirm" && !keepConfirm) {
       confirm.continued = !!(turn.releasedMac || replay?.continued || (admittedCard && !replay && turn.consequential));
       const action = turn.consentAction;
-      if (confirm.continued && createdDraft && approval && action?.tool === "GMAIL_SEND_DRAFT"
-          && action.arguments.draft_id === createdDraft && action.account?.id === approval.action.account?.id) {
-        const draft = sendMailboxes(approval.action.arguments), send = sendMailboxes(action.arguments);
-        const mailboxes = [...new Set([...draft, ...send])].filter((address) => address || (!draft[0] && !send[0]));
-        confirm.stopAction = stopAction({ tool: action.tool, sending: true, recipient: admittedCard?.continuation,
-          mailbox: mailboxes.length === 1 ? mailboxes[0] : mailboxes });
-      } else if (confirm.continued && approval?.sending && action) {
-        const mac = action.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
-        if (mac ? sendPress(mac.tool, mac.args, turn.consentTier, turn.consent) : action.tool !== REMY_BULK && this.messageSend(action)) {
-          confirm.stopAction = nextSendAction(approval, undefined, mac?.tool ?? action.tool, turn.consent ?? "",
-            admittedCard?.continuation ?? admittedCard?.recipient, this.sendDestinations(action).mailbox);
-        }
-      }
+      if (confirm.continued && action) confirm.stopAction = continuation(action, turn.consent, turn.consentTier);
       if (approval?.completed && action && this.messageSend(action, turn.consentTier, turn.consent)) approval.preparing = this.stopIdentity({ ...confirm }, action);
     }
     if (!run.replaced && !unconfirmed && state === "confirm" && this.receiptOpen(id) && remoteCloud && turn.consentAction && turn.consentAction.tool !== REMY_MAC) {

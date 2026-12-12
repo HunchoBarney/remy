@@ -6867,3 +6867,66 @@ for (const route of ["cc", "bcc", "comma", "opaque cc", "explicit To", "copy on 
     });
   }
 }
+
+for (const route of ["first group", "next", "next group", "next copy"]) {
+  for (const source of ["tap", "voice"]) for (const mode of ["withdraw", "protect", "none"]) {
+    test(`KAR-537: ${route} send during tool lookup (${mode}, ${source})`, async (t) => {
+      const { ws, frame, hooks, models, say, holdAdmission, untilReply, drain, access, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+      const first = route === "first group", group = route.endsWith("group");
+      const tool = "GMAIL_SEND_EMAIL";
+      const ids = first ? ["ada@example.test", "bea@example.test"] : ["b42@example.test", "c33@example.test"];
+      const args = route === "next copy" ? { recipient_email: "cara@example.test", cc: ["bea@example.test"] } : { recipient_email: "bea@example.test" };
+      const model = hooks.model;
+      hooks.model = async (input) => models() === (first ? 1 : 3) ? appsCall(group
+        ? { action: "bulk", tool, id_arg: "recipient_email", ids, arguments: { subject: "Lunch", body: "Hi" },
+          noun: "emails", verb: "sent", plan: "Send 2 emails?" }
+        : { action: "run", tool, arguments: { ...args, body: "Hi" } }, models()) : model(input);
+      if (!first) await say("ask", group ? "Email Ada and then email Bea and Cara" : "Email Ada and then email Bea");
+      const previous = ws.last("confirm")?.id;
+      const lookup = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+      const fetch = globalThis.fetch;
+      t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+        if (models() === (first ? 1 : 3) && input.endsWith(`/tools/${tool}`)) {
+          lookup.resolve();
+          await resume.promise;
+        }
+        return fetch(input, init);
+      });
+      const replied = untilReply("step");
+      await frame(ws, "request", spokenAnswer("step", previous, first ? "Email Ada and Bea" : "Yes"));
+      await lookup.promise;
+      const before = first ? [] : ["Ada@example.test"];
+      const stop = mode === "withdraw" || (first && mode === "protect");
+      const admission = mode !== "none" ? holdAdmission() : undefined;
+      try {
+        assert.deepEqual(sent, before);
+        const command = mode === "protect" ? "Stop the email to Ada, not the email to Bea" : "Stop the email to Bea, not the email to Ada";
+        const answered = admission && untilReply("stop");
+        const withdrawal = admission && frame(ws, "request", spokenAnswer("stop", undefined, command));
+        await admission?.checking;
+        resume.resolve();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (stop) assert.equal(ws.last("confirm")?.id, previous);
+        admission?.release();
+        await Promise.all([withdrawal, answered, replied]);
+        await drain();
+        const id = access().pendingConfirm?.id;
+        assert.equal(!!id, !stop);
+        if (id) {
+          assert.notEqual(id, previous);
+          if (source === "voice") await frame(ws, "request", spokenAnswer("approve", id));
+          else await frame(ws, "confirm.answer", { id, source, yes: true });
+          await drain();
+        }
+        await frame(ws, "confirm.answer", { id: id ?? previous ?? "stale", source: "tap", yes: true });
+        await drain();
+        assert.deepEqual(sent, stop ? before : [...before, ...(group ? ids : [args.recipient_email])]);
+      } finally {
+        admission?.release();
+        resume.resolve();
+        await frame(ws, "stop");
+        await drain();
+      }
+    });
+  }
+}
