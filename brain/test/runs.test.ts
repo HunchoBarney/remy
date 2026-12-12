@@ -175,12 +175,13 @@ test("an ordinary decline does not take a named Stop or a new request for an ans
 test("a No with a cancellation steers a named task only when a target survives", () => {
   const search = { id: "search", request: "Search my messages for the tracking number", label: "Tracking number", started: 1 };
   const message = { id: "draft", request: "Draft a message to Dana", label: "Message Dana", started: 2 };
-  assert.equal(pendingReply("No, cancel the message", [search], true)?.kind, "decline");
-  assert.equal(pendingReply("Cancel the message", [search], false), undefined);
-  assert.equal(pendingReply("Stop the call", [search], true), undefined);
+  const card = { tool: "messages_send", request: "Text Sam hello" };
+  assert.equal(pendingReply("No, cancel the message", [search], card)?.kind, "decline");
+  assert.equal(pendingReply("Cancel the message", [search], { tool: "move_event" }), undefined);
+  assert.equal(pendingReply("Stop the call", [search], card), undefined);
   for (const text of ["No, cancel the message, not the search.", "Cancel the message not the search"]) {
-    assert.equal(pendingReply(text, [search])?.kind, "decline");
-    assert.equal(pendingReply(text, [search, message]), undefined);
+    assert.equal(pendingReply(text, [search], card)?.kind, "decline");
+    assert.deepEqual(pendingReply(text, [search, message], card), { kind: "stop", runs: ["draft"] });
     assert.deepEqual(control(text, [search, message], true), { kind: "stop", runs: ["draft"] });
   }
   const both = [{ ...search, label: runLabel(search.request) }, message];

@@ -5286,7 +5286,10 @@ export class Home extends DurableObject<Env> {
     };
     const response = install && ingress && !separate && !clarification && fresh === undefined && !approving && !archive && !this.pendingConfirm?.cloud
       && (via === "typed" || (via === "voice" && speechFinal)) && (ingress.confirmation || waiting())
-      ? pendingReply(text, concurrent ? [...this.runs.values()] : [], this.pendingConfirm?.sent?.kind === "send") : undefined;
+      ? pendingReply(text, concurrent ? [...this.runs.values()].filter((run) => !admittedAction || run.turn.pendingAction !== admittedAction) : [], {
+        tool: admittedAction?.tool === REMY_MAC ? String(admittedAction.arguments.tool) : admittedAction?.tool,
+        request: this.pendingConfirm?.mac?.request, label: this.pendingRun?.label, sending: this.pendingConfirm?.sent?.kind === "send",
+      }) : undefined;
     if (response && ingress) {
       if (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester)) return;
       const card = this.pendingConfirm;

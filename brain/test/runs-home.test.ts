@@ -1855,24 +1855,83 @@ for (const voiceConfirmations of [false, true]) {
   });
 }
 
-for (const [via, decline, dispatched] of [["voice", "No", false], ["voice", "Cancel", false], ["voice", "Stop", false], ["typed", "No", false], ["voice", "No", true]] as const) {
-  test(`a ${via} ${decline} during approval ${dispatched ? "does not undo a dispatched call" : "retires the card before dispatch"}`, async () => {
-    const pending = pendingMessage();
-    const checking = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
-    const directory = {
-      plan: async () => {
-        if (pending.pendingConfirm.busy) {
-          checking.resolve();
-          await release.promise;
-        }
-        return "standard";
-      },
-      planFinished: async () => undefined,
+function heldApproval(voiceConfirmations = true) {
+  const pending = pendingMessage();
+  const checking = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let held = false;
+  const directory = {
+    plan: async () => {
+      if (!held && pending.pendingConfirm.busy) {
+        held = true;
+        checking.resolve();
+        await release.promise;
+      }
+      return "standard";
+    },
+    planFinished: async () => undefined, spendCheck: async () => ({ held: 0 }), spendCharge: async () => {},
+    callsTake: async () => ({ granted: 30 }),
+  };
+  const fixture = setup({
+    home: "acct_0123456789abcdef0123", runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations,
+  }, { DIRECTORY: { idFromName: () => "directory", get: () => directory } });
+  fixture.ctx.getWebSockets = () => [fixture.ws];
+  return { ...fixture, pending, checking, release };
+}
+
+for (const busy of [false, true]) {
+  for (const [tool, request, tasks, text, withdraw] of [
+    ["mail_send", "Send the email to Ada", ["Draft a text to Dana"], "No, cancel the email, not the text.", true],
+    ["mail_send", "Send the email to Ada", ["Draft an email to Dana", "Draft an email to Bea", "Draft a text to Dana"], "Cancel the email not the text", true],
+    ["mail_send", "Send the email to Ada", ["Draft a text to Dana"], "Cancel the text not the email", false],
+    ["messages_send", "Text Sam hello", ["Draft an email to Dana"], "Cancel the text not the email", true],
+    ["messages_send", "Text Sam hello", ["Draft an email to Dana"], "Cancel the email not the text", false],
+    ["mail_send", "Send the email to Ada", ["Search my email for the tracking number", "Set a reminder to send the invoice at five"], "No, cancel the send, not the search.", true],
+    ["click", "Send the email to Ada", ["Write a note to Dana"], "Stop the note, not the email", false],
+    ["press_key", "Send the email to Ada", ["Write a note to Dana"], "Stop the note, not the email", false],
+    ["move_event", "Move the meeting to noon", ["Write a note to Dana"], "Stop the note, not the meeting", false],
+  ] as const) test(`voice Stop with ${busy ? "busy" : "waiting"} ${tool}: ${text}`, async () => {
+    const { pending, checking, release, ws, home, say, settle, sent, runs, done } = heldApproval(busy);
+    pending.pendingAction.arguments.tool = tool;
+    pending.pendingConfirm.mac.request = request;
+    pending.pendingConfirm.sent.kind = tool.endsWith("_send") ? "send" : "other";
+    const fields = { final: true, ...(busy ? { voice_confirmation: "card" } : {}) };
+    const send = ws.send;
+    ws.send = (raw) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type === "call") queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: call.id, ok: true, text: "Done.", effect: "confirmed" })));
     };
-    const { ctx, ws, home, say, settle, sent, done } = setup({
-      home: "acct_0123456789abcdef0123", runs: true, kind: "mac", node: "n1", conn: "c1", consentTiers: true, voiceConfirmations: true,
-    }, { DIRECTORY: { idFromName: () => "directory", get: () => directory } });
-    ctx.getWebSockets = () => [ws];
+    try {
+      for (const [i, task] of tasks.entries()) await say(`job-${i}`, task, "voice", { final: true });
+      const signals = [...runs().values()].map((run) => run.turn.abort.signal);
+      assert.equal(signals.length, tasks.length);
+      Object.assign(home, pending);
+      if (busy) {
+        await say("approve", "Yes", "voice", fields);
+        await checking.promise;
+      }
+      await say("control", text, "voice", fields);
+      assert.deepEqual(sent.filter((entry) => entry.type === "confirm.cleared"), withdraw ? [{ type: "confirm.cleared", id: "card", outcome: "no" }] : []);
+      assert.deepEqual(sent.filter((entry) => entry.type === "run.stopped").map((entry) => entry.id), withdraw ? [] : ["job-0"]);
+      assert.deepEqual(signals.map((signal) => signal.aborted), tasks.map(() => !withdraw));
+      release.resolve();
+      if (busy) await settle(() => replies(sent).some((reply) => reply.id === "approve"));
+      else if (withdraw) await say("late", "Yes", "voice", fields);
+      assert.deepEqual(sent.filter((entry) => entry.type === "call").map((entry) => entry.tool), busy && !withdraw ? [tool] : []);
+    } finally {
+      release.resolve();
+      await done();
+    }
+  });
+}
+
+for (const [via, decline, dispatched] of [["voice", "No", false], ["voice", "Cancel", false], ["voice", "Stop", false], ["typed", "No", false], ["voice", "No", true], ["voice", "Stop", true]] as const) {
+  test(`a ${via} ${decline} during approval ${dispatched ? "does not undo a dispatched call" : "retires the card before dispatch"}`, async () => {
+    const { pending, checking, release, ws, home, say, settle, sent, models, done } = heldApproval();
+    if (dispatched && decline === "Stop") {
+      pending.pendingAction.arguments.final = false;
+      pending.pendingConfirm.mac.request = "Send the draft then remind me to get milk";
+    }
     Object.assign(home, pending);
     const fields = { final: true, voice_confirmation: "card" };
     const calls = () => sent.filter((frame) => frame.type === "call");
@@ -1898,6 +1957,9 @@ for (const [via, decline, dispatched] of [["voice", "No", false], ["voice", "Can
     }
     assert.deepEqual(calls().map((call) => call.tool), dispatched ? ["messages_send"] : []);
     assert.deepEqual(cleared(), [{ type: "confirm.cleared", id: "card", outcome: dispatched ? "yes" : "no" }]);
+    assert.equal(models.length, 0);
+    assert.ok(replies(sent).some((reply) => reply.id === "approve"));
+    if (dispatched) assert.equal(replies(sent).find((reply) => reply.id === "approve")?.text, "Sent.");
   });
 }
 
