@@ -8,13 +8,15 @@ import {
 } from "@animate-ui/react/primitives/radix-ui/accordion";
 import { ArrowRightIcon, PlusIcon } from "@phosphor-icons/react/dist/ssr";
 import { domAnimation, LazyMotion } from "motion/react";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import {
   HomeProductShot,
   landingShotPreloads,
   landingShotSizes,
 } from "@/components/home-product-shot";
 import { type Demo, ScrollDemos } from "@/components/home/scroll-demos";
+import { DitherBand, useIdleAfterLoad } from "@/components/dither-band";
+import { PreviewInvite } from "@/components/home/preview-invite";
 import { FocusBeam } from "@/components/focus-beam";
 import { LaunchWaitlist } from "@/components/launch-waitlist";
 import {
@@ -23,7 +25,6 @@ import {
 } from "@/components/remy/motion-pause";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
-import PresenceCards from "@/components/pinui/PresenceCards";
 import { Marquee } from "@/components/ui/marquee";
 import { faqs } from "@/lib/content";
 import { devices } from "@/lib/devices";
@@ -66,103 +67,7 @@ export const Route = createFileRoute("/")({
   ),
 });
 
-/* The owner's components, as given: React Bits Dither loads on its own. */
-const Dither = lazy(() => import("@/components/Dither"));
 const AgentCursors = lazy(() => import("@/components/remy/agent-cursors"));
-
-/** True once the page has loaded and the browser is idle, so decoration never
- * competes with the first paint. */
-function useIdleAfterLoad(enabled = true) {
-  const [ready, setReady] = useState(false);
-  useEffect(() => {
-    if (!enabled) return;
-    let id: number | undefined;
-    const start = () => {
-      id = window.requestIdleCallback
-        ? window.requestIdleCallback(() => setReady(true), { timeout: 1500 })
-        : window.setTimeout(() => setReady(true), 200);
-    };
-    if (document.readyState === "complete") start();
-    else window.addEventListener("load", start, { once: true });
-    return () => {
-      window.removeEventListener("load", start);
-      if (id === undefined) return;
-      if (window.cancelIdleCallback) window.cancelIdleCallback(id);
-      else window.clearTimeout(id);
-    };
-  }, [enabled]);
-  return enabled && ready;
-}
-
-/** The first paint is a still of the Dither's first frame, so the hero looks
- * finished at once. Once the page is idle the live Dither mounts under it and
- * the still fades away. Under Reduce Motion the still stays. */
-function HeroDither() {
-  const { reduce, paused, ready } = useMotionPause();
-  const on = useIdleAfterLoad(ready && !reduce);
-  const [live, setLive] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    setLive(false);
-    const root = ref.current;
-    if (!on || !root) return;
-    /* The still stays until the Dither has sized its canvas and drawn a
-       frame, however long its chunk takes. Without WebGL the canvas is never
-       sized, so the still stays. */
-    let id = 0;
-    const sized = () => {
-      const canvas = root.querySelector("canvas");
-      return !!canvas && (canvas.width !== 300 || canvas.height !== 150);
-    };
-    const reveal = () => {
-      seen.disconnect();
-      id = requestAnimationFrame(() => {
-        id = requestAnimationFrame(() => setLive(true));
-      });
-    };
-    const seen = new MutationObserver(() => sized() && reveal());
-    seen.observe(root, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: ["width", "height"],
-    });
-    if (sized()) reveal();
-    return () => {
-      seen.disconnect();
-      cancelAnimationFrame(id);
-    };
-  }, [on]);
-  return (
-    <div
-      ref={ref}
-      className="h-dither"
-      data-live={(on && live) || undefined}
-      aria-hidden="true"
-    >
-      {on && (
-        <Suspense fallback={null}>
-          <Dither
-            palette={["#ffffff", "#F784AA", "#E85262", "#507EEC", "#B8DC36"]}
-            backgroundColor="#ffffff"
-            waveColor="#507EEC"
-            colorNum={5}
-            pixelSize={3}
-            waveSpeed={0.03}
-            waveFrequency={2.4}
-            waveAmplitude={0.32}
-            brightness={0.18}
-            mouseRadius={0.6}
-            dpr={1}
-            disableAnimation={reduce || paused}
-            intro={false}
-          />
-        </Suspense>
-      )}
-      <div className="h-dither-still" />
-    </div>
-  );
-}
 
 /* The pain-point demos (JARA-105). Each clip is a real recording of Remy on
    a Mac with test accounts; until a clip lands, a still scene of the app
@@ -290,24 +195,6 @@ const APPS: [string, string][] = [
   ["duolingo", "Duolingo"],
 ];
 
-const PEOPLE = [
-  {
-    who: "If your inbox runs your day",
-    body: "The reply you owe, the meeting that moved, the invoice due Friday. Remy keeps the list and drafts the reply.",
-    tint: "#FCE3E6",
-  },
-  {
-    who: "If you run the business yourself",
-    body: "Quotes, invoices and follow-ups between jobs. Say it once, and Remy does the Mac part.",
-    tint: "#EFF7CF",
-  },
-  {
-    who: "If you’re juggling classes",
-    body: "Deadlines buried in emails and syllabi. Remy finds them and puts them on your calendar.",
-    tint: "#E6EDFD",
-  },
-] as const;
-
 const FAQ = [
   ...[
     "What is Remy?",
@@ -346,8 +233,8 @@ function usePauseOffscreen() {
 }
 
 function Home() {
-  const { paused } = useMotionPause();
-  const crew = useIdleAfterLoad();
+  const { paused, ready, reduce } = useMotionPause();
+  const crew = useIdleAfterLoad(ready && !reduce);
   usePauseOffscreen();
   return (
     <div className={`home${paused ? " is-paused" : ""}`}>
@@ -357,7 +244,7 @@ function Home() {
       <SiteHeader />
       <main id="main">
         <section className="h-hero" aria-labelledby="h-title">
-          <HeroDither />
+          <DitherBand live />
           <div className="h-hero-copy">
             <p className="mb-2 text-sm font-semibold text-fg-muted">
               Invite beta on Mac and Windows
@@ -458,33 +345,6 @@ function Home() {
           <ScrollDemos demos={DEMOS} />
         </section>
 
-        <section className="h-agents" aria-labelledby="h-agents-title">
-          <h2 id="h-agents-title">Keep using your Mac while Remy works</h2>
-          <p className="h-lede">
-            Remy can work in the background with its own cursor without moving
-            yours.
-          </p>
-          <div className="h-presence">
-            <PresenceCards
-              fill
-              autoplay={!paused}
-              copy={{ title: "Deck", subtitle: "Draft" }}
-            />
-          </div>
-        </section>
-
-        <section className="h-who" aria-labelledby="h-who-title">
-          <h2 id="h-who-title">Made for a busy day</h2>
-          <ul className="h-cards">
-            {PEOPLE.map((p) => (
-              <li key={p.who} style={{ background: p.tint }}>
-                <h3>{p.who}</h3>
-                <p>{p.body}</p>
-              </li>
-            ))}
-          </ul>
-        </section>
-
         <section id="apps" className="h-works" aria-labelledby="h-works-title">
           <h2 id="h-works-title">Ask Remy to work in apps you already use</h2>
           <p className="h-lede">
@@ -505,10 +365,24 @@ function Home() {
           className="h-final"
           aria-labelledby="waitlist-title"
         >
-          <h2 id="waitlist-title">Join the waitlist</h2>
-          <FocusBeam className="mx-auto mt-7 max-w-lg bg-bg-raised p-5 text-left sm:p-8">
-            <LaunchWaitlist />
-          </FocusBeam>
+          <span id="join" aria-hidden="true" />
+          {import.meta.env.VITE_DOCS_PREVIEW === "1" ? (
+            <>
+              <h2 id="waitlist-title">Request a beta invite</h2>
+              <p className="h-lede">
+                The invite beta is available on Mac and Windows. We’ll email you
+                when there’s a spot.
+              </p>
+              <PreviewInvite />
+            </>
+          ) : (
+            <>
+              <h2 id="waitlist-title">Join the waitlist</h2>
+              <FocusBeam className="mx-auto mt-7 max-w-lg bg-bg-raised p-5 text-left sm:p-8">
+                <LaunchWaitlist />
+              </FocusBeam>
+            </>
+          )}
         </section>
 
         <section id="faq" className="h-faq" aria-labelledby="h-faq-title">

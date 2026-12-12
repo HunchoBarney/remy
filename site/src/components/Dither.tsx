@@ -1,6 +1,6 @@
 // React Bits · Dither · https://reactbits.dev/backgrounds/dither
 // Licence: MIT + Commons Clause (React Bits, David Haz). Installed with the
-// shadcn CLI from https://reactbits.dev/r/Dither-TS-TW.json, unchanged.
+// shadcn CLI from https://reactbits.dev/r/Dither-TS-TW.json.
 "use client";
 
 import { useEffect, useRef, type CSSProperties } from "react";
@@ -511,7 +511,9 @@ const Dither = ({
     };
     let raf = 0;
     let last = 0;
-    let visible = true;
+    let visible = false;
+    let drawn = false;
+    let lost = false;
 
     const allocate = () => {
       const s = settingsRef.current;
@@ -633,12 +635,32 @@ const Dither = ({
       gl.uniform3fv(d.uPalette, paletteData);
       gl.uniform1i(d.uPaletteCount, s.palette.length);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (!drawn) {
+        drawn = true;
+        canvas.setAttribute("data-drawn", "");
+      }
     };
 
     const frame = (now: number) => {
       raf = 0;
-      if (!visible || document.hidden) return;
+      if (!visible || document.hidden || lost) return;
       const s = settingsRef.current;
+      if (s.disableAnimation && drawn) {
+        pointer.inside = false;
+        pointer.set = false;
+        state.presence = 0;
+        ripples.length = trailPoints.length = 0;
+        last = 0;
+        return;
+      }
+      const interval =
+        pointer.inside || ripples.length || state.presence > 0.01
+          ? 1000 / 60
+          : 1000 / 30;
+      if (last && now - last < interval - 1) {
+        raf = requestAnimationFrame(frame);
+        return;
+      }
       const dt = last ? clamp((now - last) / 1000, 0.0005, 0.05) : 1 / 60;
       last = now;
       if (!s.disableAnimation && !reduce) state.time += dt;
@@ -694,18 +716,12 @@ const Dither = ({
         state.reveal = Math.min(1, state.reveal + dt / INTRO_SECONDS);
 
       render();
-      const busy =
-        !s.disableAnimation ||
-        state.reveal < 1 ||
-        ripples.length > 0 ||
-        state.presence > 0.002 ||
-        trailPoints.some((point) => point.weight > 0.01);
-      if (busy && !reduce) raf = requestAnimationFrame(frame);
+      if (!s.disableAnimation && !reduce) raf = requestAnimationFrame(frame);
       else last = 0;
     };
 
     const wake = () => {
-      if (!raf && visible && !document.hidden)
+      if (!raf && visible && !document.hidden && !lost)
         raf = requestAnimationFrame(frame);
     };
 
@@ -714,13 +730,20 @@ const Dither = ({
       const width = Math.max(1, container.clientWidth);
       const height = Math.max(1, container.clientHeight);
       const ratio = Math.min(s.dpr || window.devicePixelRatio || 1, 2);
+      if (
+        view.width === width &&
+        view.height === height &&
+        view.ratio === ratio &&
+        drawn
+      )
+        return;
       view.width = width;
       view.height = height;
       canvas.width = Math.max(1, Math.round(width * ratio));
       canvas.height = Math.max(1, Math.round(height * ratio));
       view.ratio = canvas.width / width;
+      drawn = false;
       allocate();
-      render();
       wake();
     };
 
@@ -742,14 +765,21 @@ const Dither = ({
     };
 
     const onPointerMove = (event: PointerEvent) => {
+      if (
+        !visible ||
+        document.hidden ||
+        !settingsRef.current.enableMouseInteraction
+      )
+        return;
       locate(event);
       wake();
     };
 
     const onPointerDown = (event: PointerEvent) => {
       const s = settingsRef.current;
+      if (!visible || document.hidden || !s.clickRipple || reduce) return;
       locate(event);
-      if (!pointer.inside || !s.clickRipple || reduce) return;
+      if (!pointer.inside) return;
       const [x, y] = toUv(pointer.x, pointer.y);
       ripples.push({ x, y, age: 0 });
       if (ripples.length > MAX_RIPPLES) ripples.shift();
@@ -766,25 +796,35 @@ const Dither = ({
 
     const onVisibility = () => {
       last = 0;
-      wake();
+      if (visible && !document.hidden) wake();
+      else {
+        cancelAnimationFrame(raf);
+        raf = 0;
+        pointer.inside = false;
+      }
+    };
+    const onLost = () => {
+      lost = true;
+      canvas.removeAttribute("data-drawn");
+      cancelAnimationFrame(raf);
+      raf = 0;
     };
 
     const resizeObserver = new ResizeObserver(resize);
     resizeObserver.observe(container);
     const intersection = new IntersectionObserver((entries) => {
       visible = entries.some((entry) => entry.isIntersecting);
-      if (visible) {
-        last = 0;
-        wake();
-      }
+      onVisibility();
     });
     intersection.observe(container);
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("pointerdown", onPointerDown, { passive: true });
     window.addEventListener("pointerup", onPointerUp, { passive: true });
     window.addEventListener("pointercancel", onPointerUp, { passive: true });
+    window.addEventListener("scroll", onPointerLeave, { passive: true });
     document.documentElement.addEventListener("pointerleave", onPointerLeave);
     document.addEventListener("visibilitychange", onVisibility);
+    canvas.addEventListener("webglcontextlost", onLost);
     resize();
 
     let lastDpr = settingsRef.current.dpr;
@@ -795,7 +835,6 @@ const Dither = ({
         resize();
         return;
       }
-      if (!raf) render();
       wake();
     };
 
@@ -808,11 +847,14 @@ const Dither = ({
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointercancel", onPointerUp);
+      window.removeEventListener("scroll", onPointerLeave);
       document.documentElement.removeEventListener(
         "pointerleave",
         onPointerLeave,
       );
       document.removeEventListener("visibilitychange", onVisibility);
+      canvas.removeEventListener("webglcontextlost", onLost);
+      canvas.removeAttribute("data-drawn");
       gl.deleteProgram(wave.program);
       gl.deleteProgram(dither.program);
       gl.deleteBuffer(buffer);

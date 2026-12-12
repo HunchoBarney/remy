@@ -1,13 +1,15 @@
 // Remy's footer, adapted from Pin UI · Blocx · CareMetric Footer · https://www.pinui.xyz/blocx/caremetric-footer
 // Installed with the shadcn CLI from https://www.pinui.xyz/r/blocx/caremetric-footer.json.
 // Changed for Remy: Remy's links (from site.config), lockup and mark, the
-// Gradient Lab export as the panel texture, Open Runde in place of Geist, no
+// hero's Dither as the panel texture, Open Runde in place of Geist, no
 // <main>, and it renders in its final state so it reads the same with or
 // without script.
 "use client";
 
 import { useEffect, useState } from "react";
+import { DitherBand } from "@/components/dither-band";
 import { CursorToggle } from "@/components/cursor-toggle";
+import { PauseButton } from "@/components/remy/motion-pause";
 import {
   type CharacterState,
   RemyCharacter,
@@ -15,18 +17,7 @@ import {
 import { siteConfig } from "@/site.config";
 import "./remy-footer.css";
 
-/**
- * Remy's footer: a soft tinted panel with a giant Remy mark.
- *
- * A rounded panel tinted by a gradient texture under a hue wash holds the
- * logo and the link columns, and the Remy mark (the logo and the wordmark,
- * set huge) bleeds off the bottom edge. Figma's coordinates hold on desktop;
- * below 1200px it becomes a flowing layout, and on a phone the links fold to
- * two columns.
- */
-
 const LOGO = "/lockup.svg";
-const TEXTURE = "/media/gradient-lab.webp";
 
 /** live: the real animated Remy (the app's buddy) in place of the still logo. */
 export default function RemyFooter({ live = false }: { live?: boolean }) {
@@ -40,9 +31,7 @@ export default function RemyFooter({ live = false }: { live?: boolean }) {
     <div className="rf-page">
       <footer className="rf" aria-label="Remy">
         <div className="rf__panel">
-          {/* Figma's background: #f1f2ef, the gradient texture at 59%, then a hue wash that turns it green */}
-          <img className="rf__texture" src={TEXTURE} alt="" draggable={false} />
-          <span className="rf__hue" aria-hidden />
+          <DitherBand live={live} defer />
         </div>
 
         <div className="rf__stage">
@@ -90,6 +79,7 @@ export default function RemyFooter({ live = false }: { live?: boolean }) {
               affiliated with them.
             </p>
             <CursorToggle className="rf__cursor" />
+            <PauseButton className="rf__cursor" />
           </div>
 
           {/* giant mark bleeding off the bottom edge */}
@@ -97,7 +87,24 @@ export default function RemyFooter({ live = false }: { live?: boolean }) {
             {!live && (
               <image href="/logo.svg" x={60} y={20} width={330} height={330} />
             )}
-            <text x={420} y={330} className="rf__mark-shape rf__mark-word">
+            <text
+              x={420}
+              y={330}
+              className="rf__mark-shape rf__mark-word"
+              onPointerDown={(event) => {
+                if (event.pointerType === "touch")
+                  event.currentTarget.setAttribute("data-touch-press", "");
+              }}
+              onPointerUp={(event) =>
+                event.currentTarget.removeAttribute("data-touch-press")
+              }
+              onPointerCancel={(event) =>
+                event.currentTarget.removeAttribute("data-touch-press")
+              }
+              onLostPointerCapture={(event) =>
+                event.currentTarget.removeAttribute("data-touch-press")
+              }
+            >
               Remy
             </text>
           </svg>

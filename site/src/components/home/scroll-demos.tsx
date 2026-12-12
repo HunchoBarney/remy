@@ -40,7 +40,7 @@ function useScene(
   live: boolean,
   host: RefObject<HTMLDivElement | null>,
 ) {
-  const { reduce } = useMotionPause();
+  const { reduce, paused } = useMotionPause();
   const [fx, setFx] = useState<Set<string>>(() => new Set());
   const [at, setAt] = useState({ step, i: 0 });
   const i = at.step === step ? at.i : 0;
@@ -53,7 +53,7 @@ function useScene(
   useEffect(() => {
     const win = host.current as (HTMLDivElement & { cue?: Cue | null }) | null;
     const act = script?.[step]?.[i];
-    if (!win || !act || !play) return;
+    if (!win || !act || !play || paused) return;
     const timers: number[] = [];
     let fired = false;
     const fire = () => {
@@ -71,10 +71,11 @@ function useScene(
     win.cue = cue;
     timers.push(window.setTimeout(fire, 2600));
     return () => {
+      fired = true;
       timers.forEach((t) => clearTimeout(t));
       if (win.cue === cue) win.cue = null;
     };
-  }, [script, step, i, play, host]);
+  }, [script, step, i, play, paused, host]);
   return fx;
 }
 
@@ -174,26 +175,26 @@ function ScrollDemo({ demo }: { demo: Demo }) {
   const ref = useRef<HTMLElement>(null);
   const [step, setStep] = useState(0);
   const [inView, setInView] = useState(false);
-  const { reduce } = useMotionPause();
+  const { reduce, paused } = useMotionPause();
   const last = demo.steps.length - 1;
   useEffect(() => {
-    if (!inView) return;
+    if (!inView) {
+      setStep(0);
+      return;
+    }
     if (reduce) {
       setStep(last);
       return;
     }
-    setStep(0);
-    const t = window.setInterval(
-      () => setStep((s) => Math.min(last, s + 1)),
-      3400,
-    );
-    return () => window.clearInterval(t);
-  }, [inView, reduce, last]);
+    if (paused || step >= last) return;
+    const t = window.setTimeout(() => setStep(step + 1), 3400);
+    return () => window.clearTimeout(t);
+  }, [inView, reduce, paused, last, step]);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const seen = new IntersectionObserver(
-      ([e]) => setInView(e.isIntersecting),
+      ([e]) => setInView(e.intersectionRatio >= 0.25),
       {
         threshold: 0.25,
       },

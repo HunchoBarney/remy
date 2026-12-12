@@ -7,8 +7,7 @@ import {
 } from "react";
 
 type MotionPause = {
-  /** True while the visitor has paused the page's motion. Starts true under
-   * Reduce Motion, so nothing loops until they press Play. */
+  /** True during Reduce Motion or while the visitor has paused the page. */
   paused: boolean;
   reduce: boolean;
   /** False until the browser's Reduce Motion setting has been read. */
@@ -33,7 +32,6 @@ export function MotionPauseProvider({ children }: { children: ReactNode }) {
     const query = window.matchMedia("(prefers-reduced-motion: reduce)");
     const apply = () => {
       setReduce(query.matches);
-      if (query.matches) setPaused(true);
     };
     apply();
     setReady(true);
@@ -42,7 +40,12 @@ export function MotionPauseProvider({ children }: { children: ReactNode }) {
   }, []);
   return (
     <Context.Provider
-      value={{ paused, reduce, ready, toggle: () => setPaused((p) => !p) }}
+      value={{
+        paused: paused || reduce,
+        reduce,
+        ready,
+        toggle: () => setPaused((p) => !p),
+      }}
     >
       {children}
     </Context.Provider>
@@ -52,7 +55,8 @@ export function MotionPauseProvider({ children }: { children: ReactNode }) {
 export const useMotionPause = () => useContext(Context);
 
 export function PauseButton({ className = "" }: { className?: string }) {
-  const { paused, toggle } = useMotionPause();
+  const { paused, reduce, toggle } = useMotionPause();
+  if (reduce) return null;
   return (
     <button type="button" onClick={toggle} className={className}>
       <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
@@ -62,7 +66,7 @@ export function PauseButton({ className = "" }: { className?: string }) {
           <path d="M3 1.5h2v9H3zM7 1.5h2v9H7z" fill="currentColor" />
         )}
       </svg>
-      {paused ? "Play" : "Pause"}
+      {paused ? "Resume motion" : "Pause motion"}
     </button>
   );
 }

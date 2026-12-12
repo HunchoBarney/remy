@@ -20,9 +20,11 @@
   background: #fff;
 }
 .home {
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --ink: #141414;
-  --muted: #4a5560;
+  position: relative;
+  --ease-out: var(--ease-out-quint);
+  --ink: var(--color-fg);
+  --muted: var(--color-fg-muted);
+  --section-space: clamp(32px, 4vw, 56px);
   --hair: rgba(20, 20, 20, 0.09);
   color-scheme: light;
   overflow-x: clip;
@@ -101,34 +103,12 @@
   padding: 128px 24px 64px;
   overflow: hidden;
 }
-.h-dither {
-  position: absolute;
+.h-hero > .dither-band {
   inset: 0;
   z-index: -1;
-  background: #fff;
+  height: auto;
   -webkit-mask-image: linear-gradient(#000 120px, transparent 460px);
   mask-image: linear-gradient(#000 120px, transparent 460px);
-}
-.h-dither > * {
-  width: 100%;
-  height: 100%;
-  opacity: 0.2;
-}
-.h-dither > .h-dither-still {
-  position: absolute;
-  inset: 0;
-  opacity: 1;
-  background: url(/media/dither-still.webp) center top / cover no-repeat;
-  image-rendering: pixelated;
-}
-.h-dither[data-live] > .h-dither-still {
-  opacity: 0;
-  transition: opacity 300ms var(--ease-out);
-}
-@media (max-width: 760px) {
-  .h-dither > .h-dither-still {
-    background-image: url(/media/dither-still.mobile.webp);
-  }
 }
 .h-hero-copy {
   max-width: 880px;
@@ -152,6 +132,9 @@
   line-height: 28px;
   color: var(--muted);
   text-wrap: balance;
+}
+.h-sub + .h-sub {
+  margin-top: 8px;
 }
 .h-ctas {
   display: flex;
@@ -254,7 +237,7 @@
 
 /* ---------- Just say it: two rows, real app logos ---------- */
 .h-said {
-  padding: 48px 0;
+  padding: var(--section-space) 0;
 }
 .home .h-said h2 {
   max-width: none;
@@ -287,8 +270,7 @@
 .is-paused .marquee-copy {
   animation-play-state: paused;
 }
-[data-offscreen] .marquee-copy,
-[data-offscreen] .ppres__bloom {
+[data-offscreen] .marquee-copy {
   animation-play-state: paused;
 }
 .h-chip {
@@ -313,19 +295,24 @@
 
 /* ---------- Demos: one per row, every step on the page ---------- */
 .h-demos {
-  padding: 48px 24px 0;
+  padding: var(--section-space) 24px 0;
 }
 .sd-list {
-  margin-top: 32px;
+  margin-top: 12px;
 }
 .sd-pin {
   display: grid;
   grid-template-columns: minmax(0, 5fr) minmax(0, 8fr);
   align-items: center;
-  gap: 64px;
-  max-width: 1240px;
+  gap: clamp(32px, 5vw, 72px);
+  max-width: 1120px;
   margin: 0 auto;
-  padding: 48px 0;
+  padding: var(--section-space) 0;
+}
+.sd + .sd {
+  border-top: 1px solid var(--hair);
+  max-width: 1120px;
+  margin-inline: auto;
 }
 .sd-said {
   display: inline-flex;
@@ -371,7 +358,6 @@
   padding-left: 32px;
   color: var(--ink);
   counter-increment: step;
-  transition: color 300ms var(--ease-out);
 }
 /* A numbered dot per step: a ring while it waits, filled while it plays. */
 .sd-steps li::before {
@@ -383,7 +369,7 @@
   height: 20px;
   border-radius: 50%;
   box-shadow: inset 0 0 0 1px rgba(20, 20, 20, 0.16);
-  color: rgba(20, 20, 20, 0.45);
+  color: var(--muted);
   font: 600 11px/20px var(--font-sans);
   font-variant-numeric: tabular-nums;
   text-align: center;
@@ -402,7 +388,7 @@
 }
 .sd-steps li.is-done::before {
   box-shadow: inset 0 0 0 1px rgba(80, 126, 236, 0.55);
-  color: #507eec;
+  color: #305cbf;
 }
 .sd-note {
   margin: 20px 0 0;
@@ -411,112 +397,17 @@
   color: var(--muted);
 }
 
-/* ---------- Several at once: Pin UI Presence Cards ---------- */
-.h-agents {
-  padding: 48px 24px;
-}
-/* The stage takes the scene's own proportions, so the cards fill it. */
-.h-presence {
-  max-width: 880px;
-  aspect-ratio: 960 / 520;
-  margin: 48px auto 0;
-  border-radius: 28px;
-  overflow: hidden;
-}
-/* The short title fits before the card's edge fade, which only has to catch
-   longer text someone types. */
-.h-presence .ppres__card--content .ppres__fade {
-  width: 16px;
-}
-/* Grow each handle outward, leaving the artwork's centre available to press. */
-.h-presence .ppres__radius {
-  --dot-x: 8px;
-  --dot-y: 8px;
-  width: 48px;
-  height: 48px;
-  border: 0;
-  background: none;
-  border-radius: 12px;
-}
-.h-presence .ppres__radius[data-sx="1"] {
-  --dot-x: 32px;
-  margin-left: -32px;
-}
-.h-presence .ppres__radius[data-sx="-1"] {
-  margin-right: -32px;
-}
-.h-presence .ppres__radius[data-sy="1"] {
-  --dot-y: 32px;
-  margin-top: -32px;
-}
-.h-presence .ppres__radius[data-sy="-1"] {
-  margin-bottom: -32px;
-}
-.h-presence .ppres__radius::before {
-  inset: var(--dot-y) auto auto var(--dot-x);
-  width: 8px;
-  height: 8px;
-  border: 1.5px solid var(--ppres-select);
-  background: var(--ppres-handle);
-}
-.h-presence .ppres__radius[data-dragging],
-.h-presence .ppres__radius:focus-visible {
-  background: none;
-  box-shadow: none;
-}
-.h-presence .ppres__radius[data-dragging]::before,
-.h-presence .ppres__radius:focus-visible::before {
-  background: var(--ppres-select);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ppres-select) 22%, transparent);
-}
-@media (hover: hover) and (pointer: fine) {
-  .h-presence .ppres__radius:hover {
-    background: none;
-  }
-  .h-presence .ppres__radius:hover::before {
-    background: var(--ppres-select);
-  }
-}
-
-/* ---------- Who it's for ---------- */
-.h-who {
-  max-width: 1168px;
-  margin: 0 auto;
-  padding: 48px 24px;
-}
-.h-cards {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
-  margin: 48px 0 0;
-  padding: 0;
-  list-style: none;
-}
-.h-cards li {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  padding: 24px;
-  border-radius: 24px;
-}
-.h-cards h3 {
-  margin-top: 0 !important;
-}
-.h-cards p {
-  margin: 8px 0 0;
-}
-
 /* ---------- Works with: Logoforge logos ---------- */
 .h-works {
   max-width: 1168px;
   margin: 0 auto;
-  padding: 48px 24px;
+  padding: var(--section-space) 24px;
 }
 .h-logos {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
   gap: 12px;
-  margin: 48px 0 0;
+  margin: 32px 0 0;
   padding: 0;
   list-style: none;
 }
@@ -556,7 +447,7 @@
   gap: 48px;
   max-width: 1168px;
   margin: 0 auto;
-  padding: 48px 24px;
+  padding: var(--section-space) 24px;
 }
 .home .h-faq h2,
 .h-faq .h-lede {
@@ -609,7 +500,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 48px 24px;
+  padding: var(--section-space) 24px;
   text-align: center;
 }
 .h-final-form {
@@ -635,9 +526,8 @@
   }
 }
 
-/* ---------- The agents' cursors: a fixed layer above the page ---------- */
 .ac-layer {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 40;
   overflow: hidden;
@@ -725,12 +615,10 @@
   justify-content: center;
 }
 /* The small hover lift the app tiles already have, given by an agent. */
-.h-chip,
-.h-cards li {
+.h-chip {
   transition: transform 200ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .h-chip[data-agent-on],
-.h-cards li[data-agent-on],
 .h-logos li[data-agent-on] {
   transform: translateY(-2px);
 }
@@ -750,24 +638,15 @@
   opacity: 1;
   transition-duration: 160ms;
 }
-/* A click on the invite button spreads from where it landed. */
-.h-final-form button[type="submit"] {
-  position: relative;
-  overflow: hidden;
-  isolation: isolate;
+.ac-arrow {
+  transition: scale 160ms var(--ease-out);
 }
-.ac-wave {
-  position: absolute;
-  z-index: -1;
-  width: 120px;
-  height: 120px;
-  border-radius: 50%;
-  background: radial-gradient(
-    circle,
-    color-mix(in oklab, var(--c) 70%, transparent) 0 40%,
-    transparent 70%
-  );
-  pointer-events: none;
+.ac[data-invite-actor] .ac-arrow {
+  scale: 0.62;
+}
+.ac-layer[data-invite-quiet],
+.is-paused .ac-layer {
+  visibility: hidden;
 }
 @media (max-width: 760px) {
   .ac {
@@ -779,7 +658,7 @@
     line-height: 16px;
   }
 }
-@media (prefers-reduced-motion: reduce) and (max-width: 760px) {
+@media (prefers-reduced-motion: reduce) {
   .ac-layer {
     display: none;
   }
@@ -1406,15 +1285,14 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 24px;
   }
-  .h-cards,
   .h-faq {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 760px) {
   .home main h2 {
-    font-size: 32px;
-    line-height: 36px;
+    font-size: clamp(28px, 8vw, 34px);
+    line-height: 1.1;
   }
   .home h3 {
     font-size: 20px;
@@ -1426,22 +1304,18 @@
     line-height: 27px;
   }
   .h-hero {
-    padding: 112px 16px 48px;
+    padding: calc(96px + env(safe-area-inset-top)) 20px 40px;
   }
   .h-hero-copy {
-    padding: 16px 8px 24px;
+    padding: 16px 0;
   }
   .h-demos,
-  .h-agents,
-  .h-who,
   .h-works,
   .h-faq,
   .h-final {
-    padding-inline: 16px;
+    padding-inline: 20px;
   }
   .h-said,
-  .h-agents,
-  .h-who,
   .h-works,
   .h-faq,
   .h-final {
@@ -1453,13 +1327,28 @@
   .sd-pin {
     padding-block: 32px;
   }
-  /* Stacked, the scene's own phone arrangement. */
-  .h-presence {
-    max-width: 440px;
-    aspect-ratio: 520 / 640;
-  }
   .h-chip {
     height: 48px;
+  }
+  .h-film {
+    margin-top: 24px;
+  }
+  .sd-copy h3 {
+    text-wrap: balance;
+  }
+  .sd-said {
+    border-radius: 24px;
+  }
+  .h-logos {
+    gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .h-logos li {
+    padding-inline: clamp(8px, 3vw, 16px);
+    gap: 8px;
+  }
+  .h-faq {
+    gap: 24px;
   }
   .home .h-said h2 {
     font-size: 20px;
@@ -1488,8 +1377,65 @@
   .sd-steps li {
     transition: none;
   }
+  .sd-steps li::before {
+    transition: none;
+  }
   .h-faq-icon,
   .h-logos li {
     transition: none;
+  }
+}
+
+.preview-invite {
+  max-width: 560px;
+}
+.preview-invite-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 188px;
+  align-items: start;
+  gap: 8px;
+}
+.preview-invite-row input {
+  width: 100%;
+  min-width: 0;
+  padding-inline: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  font-size: 16px;
+}
+.preview-invite-action {
+  position: relative;
+}
+.preview-invite-action button {
+  justify-content: center;
+  width: 100%;
+  white-space: nowrap;
+  padding: 0 16px;
+}
+.preview-invite-consent,
+#invite-error {
+  margin-top: 20px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--color-fg-muted);
+  overflow-wrap: anywhere;
+}
+.preview-invite-consent a {
+  color: var(--color-fg);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#invite-error {
+  color: #a91f34;
+}
+.preview-invite-success {
+  border: 1px solid var(--color-border);
+  border-radius: 20px;
+  padding: 20px;
+}
+@media (max-width: 760px) {
+  .preview-invite-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
   }
 }
