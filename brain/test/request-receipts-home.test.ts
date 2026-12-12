@@ -6643,3 +6643,103 @@ test("KAR-512: a resent pipelined request the brain already ran gets its receipt
   assert.equal(again.last("reply")?.id, fresh);
   assert.equal(again.last("reply")?.state, "error");
 });
+
+for (const route of ["draft", "Slack", "labeled draft", "shared caption", "repeated caption", "overlapping labels", "ampersand", "comma"]) {
+  for (const phase of ["prepared", "waiting", "crossing Yes", "approved", "during", "positive"]) {
+    test(`KAR-537: ${route} destinations honor withdrawal (${phase})`, async (t) => {
+      const slack = route === "Slack", draft = route.endsWith("draft");
+      const tool = slack ? "SLACK_SEND_MESSAGE" : draft ? "GMAIL_SEND_DRAFT" : "GMAIL_SEND_EMAIL";
+      const field = slack ? "channel" : draft ? "draft_id" : "recipient_email";
+      const ids = slack ? ["C123", "C456"] : draft ? ["d1", "d2"] : ["b42@example.test", route === "ampersand" ? "ada@example.test" : "a17@example.test"];
+      const individual = route === "labeled draft" || route === "overlapping labels";
+      const grouped = individual || route === "repeated caption";
+      const groups = route === "shared caption" ? [{ ids, label: "Ada and Bea" }]
+        : grouped ? ids.map((id, i) => ({ ids: [id], label: !individual ? "Ada and Bea" : i ? "Ada" : draft ? "Bea" : "Ada Smith" })) : undefined;
+      const { ws, frame, access, hooks, models, holdDispatch, holdAdmission, untilReply, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION], tool);
+      const sent: string[] = [];
+      const ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      const model = hooks.model;
+      t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+        if (input.endsWith(`/tools/${tool}`)) return Response.json({ toolkit: slack ? { name: "Slack", slug: "slack" } : { name: "Gmail", slug: "gmail" } });
+        assert.ok(input.endsWith("/execute"));
+        const action = JSON.parse(String(init.body));
+        assert.equal(action.tool_slug, tool);
+        sent.push(action.arguments[field]);
+        if (phase === "during" && sent.length === 1) {
+          ready.resolve();
+          await release.promise;
+        }
+        return Response.json({ result_type: "completed", data: { successful: true } });
+      });
+      const noun = slack ? "message" : "email";
+      hooks.model = async (input) => models() === 1 ? appsCall({
+        action: "bulk", tool, id_arg: field, ...(groups ? { groups } : { ids }),
+        arguments: slack ? { markdown_text: "Hi" } : draft ? {} : { subject: "Lunch", body: "Hi" },
+        noun: noun + "s", verb: "sent", plan: `Send 2 ${noun}s to Ada and Bea?`,
+      }) : model(input);
+      if (phase === "prepared") hooks.get = async (key) => {
+        if (key === "learning" && access().runs.get("ask")?.turn.consent) {
+          ready.resolve();
+          await release.promise;
+        }
+      };
+      const request = slack ? "Message Ada and Bea on Slack" : draft ? "Send the emails to Ada and Bea"
+        : route === "ampersand" ? "Email Ada & Bea" : route === "comma" ? "Email Ada, Bea" : "Email Ada and Bea";
+      const stop = () => frame(ws, "request", spokenAnswer("stop", undefined, `Stop the ${noun} to Bea, not the ${noun} to Ada`));
+      await frame(ws, "request", spokenAnswer("ask", undefined, request));
+      if (phase === "prepared") {
+        await ready.promise;
+        const admission = holdAdmission();
+        try {
+          assert.deepEqual(access().runs.get("ask").turn.consentAction.arguments.ids, ids);
+          const withdrawal = stop();
+          await admission.checking;
+          release.resolve();
+          admission.release();
+          await withdrawal;
+          await drain();
+          assert.equal(ws.last("confirm"), undefined);
+          assert.equal(ws.last("run.stopped")?.id, "ask");
+          assert.deepEqual(sent, []);
+        } finally {
+          admission.release();
+          release.resolve();
+        }
+        return;
+      }
+      await drain();
+      const id = ws.last("confirm")!.id;
+      assert.equal(access().pendingConfirm.id, id);
+      assert.deepEqual(access().pendingAction.arguments.ids, ids);
+      const dispatch = phase === "approved" || phase === "crossing Yes" ? holdDispatch() : undefined;
+      const admission = phase === "crossing Yes" ? holdAdmission() : undefined;
+      try {
+        const replied = phase !== "positive" ? untilReply("stop") : undefined;
+        const early = admission && stop();
+        await admission?.checking;
+        const yes = phase === "waiting" ? undefined : frame(ws, "request", spokenAnswer("yes", id));
+        await dispatch?.preparing;
+        if (phase === "during") await ready.promise;
+        admission?.release();
+        if (replied) await Promise.all([early ?? stop(), replied]);
+        if (replied) assert.deepEqual(sent, phase === "during" ? ids.slice(0, 1) : []);
+        dispatch?.release();
+        release.resolve();
+        await yes;
+        await drain();
+        assert.equal(access().pendingConfirm, undefined);
+        await frame(ws, "confirm.answer", { id, yes: true, source: "tap" });
+        await drain();
+        const started = phase === "during" ? ids.slice(0, 1) : [];
+        const excluded = phase !== "waiting" && (individual || route === "ampersand") ? ids.slice(1) : [];
+        assert.deepEqual(sent, phase === "positive" ? ids : [...started, ...excluded]);
+      } finally {
+        admission?.release();
+        dispatch?.release();
+        release.resolve();
+        await frame(ws, "stop");
+        await drain();
+      }
+    });
+  }
+}

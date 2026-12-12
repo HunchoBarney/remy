@@ -167,7 +167,7 @@ function capitalised(label: string): string {
   return (label.charAt(0).toUpperCase() + label.slice(1)).slice(0, 24);
 }
 
-export interface TaskIdentity { subject: string[]; recipient?: string[] }
+export interface TaskIdentity { subject: string[]; recipient?: string[]; batchRecipient?: string[] }
 
 /** A run as voice addresses it. */
 export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[]; pendingAction?: unknown }; sendHints?: string[]; chat?: string; editOf?: TaskIdentity; approval?: StopAction; approvalFor?: string; nonSendApproval?: boolean; asking?: boolean }
@@ -216,7 +216,10 @@ const termsOf = (raw: string[]) => raw.filter(meaningful).map(nameStem);
 const stopTerms = (part: string) => termsOf(words(part));
 
 interface StopName { words: ReadonlySet<string>; subjects: ReadonlySet<string>; recipients: string[][]; addressed?: string[] }
-export interface StopAction extends StopName { label: string[]; sending: boolean; completed?: boolean; nextRecipient?: number; aliases?: string[][]; unassigned?: string[]; unknownRecipient?: boolean }
+export interface StopAction extends StopName {
+  label: string[]; sending: boolean; completed?: boolean; unknownRecipient?: boolean;
+  nextRecipient?: number; members?: { alias: string[]; local: string[] }[]; unassigned?: string[][];
+}
 interface Reference { literal?: ReturnType<typeof stopName>; terms: string[]; recipient: string[] }
 
 function stopName(part: string) {
@@ -230,7 +233,7 @@ function stopName(part: string) {
   });
 }
 
-function taskWords(run: Pick<Addressable, "request" | "turn">, bounded = false) {
+function taskWords(run: Pick<Addressable, "request" | "turn">, bounded = false, list = false) {
   const source = withoutDevice(run.request).replace(REQUEST_PREFIX, "");
   const raw = words(source);
   const first = raw.findIndex((word) => !FILLER.has(word));
@@ -254,7 +257,9 @@ function taskWords(run: Pick<Addressable, "request" | "turn">, bounded = false) 
   if (placed && start === first && CHANNEL.has(raw[first])) start++;
   if (!bounded) return raw.slice(start);
   const at = [...source.matchAll(/[\p{L}\p{N}'’]+/gu)][start]?.index;
-  return at === undefined ? [] : tokens(source.slice(at).split(CLAUSE_END, 1)[0]);
+  if (at === undefined) return [];
+  const span = source.slice(at);
+  return tokens((list ? span.replace(/[,&]/g, " and ") : span).split(CLAUSE_END, 1)[0]);
 }
 
 function taskSubject(clause: string[]) {
@@ -302,10 +307,11 @@ function correctedCommand(text: string) {
 export function editIdentity(run: Addressable, text: string): TaskIdentity | undefined {
   const [verb, ...object] = taskWords({ ...run, request: correctedCommand(text) }, true);
   if (verb !== "make" && verb !== "fix" && verb !== "update") return;
-  const { subject, recipient } = taskName(steeringTask(run), true);
+  const previous = steeringTask(run);
+  const { subject, recipient } = taskName(previous, true);
   const target = nameStem(object.find((word) => !FILLER.has(word)) ?? "");
   if (object[0] !== "it" && !((CHANNEL.has(target) || COMPOSING.has(target)) && subject.includes(target))) return;
-  return { subject, recipient };
+  return { subject, recipient, batchRecipient: previous.editOf?.batchRecipient ?? batchRecipient(previous) };
 }
 
 export function steeringTask(run: Addressable): Addressable {
@@ -363,7 +369,15 @@ function messageAddress(raw: string[]) {
   return { role, start: channel + (raw[channel + 1] === "to" || raw[channel + 1] === "from" ? 2 : 1), end: raw.length };
 }
 
-export function stopRecipient(request: string, args?: Record<string, unknown>, openApps?: string[]): string[] {
+function batchRecipient(run: Pick<Addressable, "request" | "turn">) {
+  const raw = taskWords(run, true, true);
+  const address = messageAddress(raw);
+  return address ? recipientWords(raw.slice(address.start, address.end)) : [];
+}
+
+export function stopRecipient(request: string, args?: Record<string, unknown>, openApps?: string[], editOf?: TaskIdentity): string[] {
+  if (Array.isArray(args?.ids)) return editOf?.batchRecipient ?? batchRecipient({ request, turn: { openApps } });
+  if (editOf?.recipient?.length) return editOf.recipient;
   if (typeof args?.chat === "string" && args.chat.trim()) return words(args.chat);
   const raw = taskWords({ request, turn: { openApps } }, true);
   const address = messageAddress(raw);
@@ -525,6 +539,29 @@ interface PendingTask {
   recipient?: string[]; contact?: unknown; display?: string; mailbox?: unknown; labels?: (string | undefined)[];
 }
 
+function batchNames(destinations: unknown[], labels: PendingTask["labels"], recipient: string[] = []) {
+  const mailboxes = destinations.map((mailbox) => typeof mailbox === "string" ? mailbox.trim().toLowerCase() : "");
+  const recipients = mailboxes.map(words);
+  const owners = new Map<string, string | number | null>();
+  const names = mailboxes.map((mailbox, i) => {
+    const label = labels?.[i];
+    if (!label || NAME_SEPARATOR.test(label)) return [];
+    const name = words(label), key = name.join(" ");
+    const owner = mailbox || i;
+    owners.set(key, owners.has(key) && owners.get(key) !== owner ? null : owner);
+    return name;
+  });
+  const members = names.map((name, i) => ({
+    alias: owners.get(name.join(" ")) != null ? name : [],
+    local: words(mailboxes[i].split("@", 1)[0]),
+  }));
+  const known = [...recipients, ...members.map(({ alias }) => alias)];
+  const captions = labels?.flatMap((label, i) => label && !members[i].alias.length ? [label] : []) ?? [];
+  const unassigned = [recipientWords(recipient).join(" "), ...new Set(captions)].flatMap((text) => text.split(NAME_SEPARATOR)).map(words)
+    .filter((name) => name.length && !known.some((address) => name.every((word, i) => word === address[i])));
+  return { recipients, nextRecipient: 0, members, unassigned };
+}
+
 export function stopAction(pending: PendingTask): StopAction {
   const label = pending.sending ? [] : stopTerms(pending.label ?? (pending.request ? runLabel(pending.request) : ""));
   const identity = new Set([...stopTerms(pending.tool ?? ""), ...label, ...subjects(taskWords({ request: pending.request ?? "" }))]);
@@ -536,13 +573,7 @@ export function stopAction(pending: PendingTask): StopAction {
   }
   if (pending.tool === "messages_send") identity.add("text");
   if (pending.sending && Array.isArray(pending.mailbox) && pending.mailbox.length) {
-    const recipients = pending.mailbox.map((mailbox) => typeof mailbox === "string" ? words(mailbox) : []);
-    const aliases = pending.labels?.map((name) => words(name ?? ""));
-    const known = [...recipients, ...(aliases ?? [])];
-    const unassigned = recipientWords(pending.recipient ?? []).join(" ").split(NAME_SEPARATOR).map(words)
-      .filter((name) => name.length && !known.some((address) => name.every((word, i) => word === address[i])))
-      .map((name) => name.join(" "));
-    return { words: identity, subjects: identity, recipients, label, sending: true, nextRecipient: 0, aliases, unassigned };
+    return { words: identity, subjects: identity, label, sending: true, ...batchNames(pending.mailbox, pending.labels, pending.recipient) };
   }
   const recipients = [pending.contact, pending.display, pending.mailbox].flatMap((value) =>
     typeof value === "string" && value.trim() ? [words(value)] : []);
@@ -577,8 +608,9 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
     const start = Math.min(action.nextRecipient, action.recipients.length - 1);
     return action.recipients.slice(start).map((recipient, i) => {
       const index = start + i;
-      const alias = action.aliases?.[index];
-      return { action, card: { ...action, recipients: alias?.length ? [recipient, alias] : [recipient] }, index };
+      const alias = action.members?.[index].alias;
+      const unknownRecipient = !recipient.length && !alias?.length;
+      return { action, card: { ...action, recipients: alias?.length ? [recipient, alias] : [recipient], unknownRecipient }, index };
     });
   });
   const resolved = resolveNames(phrase, runs, cards.map(({ card }) => card));
@@ -588,10 +620,13 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
       const identity = new Set([...card.words, "message"]);
       card = { ...card, words: identity, subjects: identity };
     }
-    const targets = requested.filter((name) => matches(name, card) || ((card.unknownRecipient || card.unassigned?.includes(name.recipient.join(" "))) && name.recipient.length
+    const targets = requested.filter((name) => matches(name, card) || (name.recipient.length
+      && (card.unknownRecipient || card.unassigned?.some((part) => name.recipient.every((word, i) => part[i] === word)))
       && name.terms.every((word) => card.subjects.has(word)) && !names.some((task) => matches(name, task))
       && !cards.some((other) => matches(name, other.card))));
-    const protectedCard = protectedNames.some((name) => matches(name, card) && !targets.some((target) => moreSpecific(target, name)));
+    const protectedCard = protectedNames.some((name) => matches(name, card) && !targets.some((target) => moreSpecific(target, name))
+      && (index === undefined || !name.recipient.length || [...card.recipients, action.members?.[index].local].some((address) =>
+        address?.length === name.recipient.length && name.recipient.every((word, i) => address[i] === word))));
     return { card, action, index, targets, protectedCard };
   });
   if (!decisions.some(({ targets, protectedCard }) => targets.length || protectedCard)) return;

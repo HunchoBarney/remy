@@ -3902,9 +3902,7 @@ export class Home extends DurableObject<Env> {
     if (action?.tool === REMY_BULK && this.messageSend(action)) {
       const destinations = [...bulkCalls(action.arguments as unknown as Bulk)].flatMap(({ args, label }) =>
         (Array.isArray(args.recipient_email) ? args.recipient_email : [args.recipient_email]).map((mailbox) => ({ mailbox, label })));
-      if (destinations.some(({ mailbox, label }) => label || (typeof mailbox === "string" && mailbox.trim()))) {
-        return { labels: destinations.map(({ label }) => label), mailbox: destinations.map(({ mailbox }) => mailbox) };
-      }
+      return { labels: destinations.map(({ label }) => label), mailbox: destinations.map(({ mailbox }) => mailbox) };
     }
     return { mailbox: action?.arguments.recipient_email };
   }
@@ -3993,7 +3991,7 @@ export class Home extends DurableObject<Env> {
       const request = steeringTask(job).request;
       const step = stopAction({ tool: mac?.tool ?? connectorTool(action), sending: true, request,
         contact: mac?.tool === "messages_send" && mac.args.group !== true ? mac.args.chat : job.turn.consentRecipient,
-        recipient: job.editOf?.recipient ?? stopRecipient(request, mac?.args ?? action.arguments, job.turn.openApps),
+        recipient: stopRecipient(request, mac?.args ?? action.arguments, job.turn.openApps, job.editOf),
         ...this.sendDestinations(action) });
       prepared.set(job, step);
       if (!pinned) options.push(step);
@@ -6306,8 +6304,8 @@ export class Home extends DurableObject<Env> {
       && turn.consentToken === admittedToken && turn.consentTier === admittedTier;
     const keepConfirm = sameConsent && !unconfirmed && this.pendingConfirm === replay ? replay : undefined;
     const confirm: NonNullable<Home["pendingConfirm"]> = keepConfirm ?? { id: crypto.randomUUID(), at: Date.now() };
-    const requestedRecipient = (args?: Record<string, unknown>, request = text) => request === text && run.editOf?.recipient?.length
-      ? run.editOf.recipient : stopRecipient(request === text ? steeringTask(run).request : request, args, apps);
+    const requestedRecipient = (args?: Record<string, unknown>, request = text) => request === text
+      ? stopRecipient(steeringTask(run).request, args, apps, run.editOf) : stopRecipient(request, args, apps);
     if (state === "confirm" && !keepConfirm) {
       confirm.continued = !!(turn.releasedMac || replay?.continued || (admittedCard && !replay && turn.consequential));
       const action = turn.consentAction;
