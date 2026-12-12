@@ -28,6 +28,7 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
   const write = async (step: string, what: "calendar" | "tasks", final: unknown, made: () => Promise<ActivityItem | string>): Promise<string> => {
     try {
       turn.abort.signal.throwIfAborted();
+      turn.onTool?.(step, final === true);
       const item = await made();
       if (typeof item === "string") return item;
       plans.changed(item, what);
