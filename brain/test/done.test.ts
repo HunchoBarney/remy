@@ -455,6 +455,39 @@ test("a saved batch observation can't prove a later Mac write, or be replayed wi
   assert.deepEqual(calls.map((call) => call.tool), ["run_steps", "click", "get_window_state"]);
 });
 
+test("KAR-397: a refusal code cannot override a conflicting outcome", () => {
+  const { node } = mac();
+  for (const conflict of [{ unsure: true }, { busy: { app: "Player", run: "other" } }, { effect: "partial" }, { consent: "Continue?" }]) {
+    const proof = new Turn(node, ASKED).macProof;
+    const batch = { ...scope, steps: [{ click: { name: "Captions" } }] };
+    proof.begin(node, "run_steps", batch)?.({ ok: false, result_code: "batch_needs_target", ...conflict });
+    assert.notEqual(proof.write?.outcome, "not-started");
+  }
+});
+
+for (const [target, batch] of [
+  ["window ID", { window_id: 77, steps: [{ click: { name: "Captions" } }] }],
+  ["PID", { pid: 501, steps: [{ click: { name: "Captions" } }] }],
+  ["shorthand step", { steps: [{ click: { ...scope, name: "Captions" } }] }],
+  ["tool step", { steps: [{ tool: "click", args: { ...scope, name: "Captions" } }] }],
+  ["earlier token", { steps: [{ click: { element_token: "s00000002:4" } }, { click: { name: "Captions" } }] }],
+] as const) {
+  for (const same of [true, false]) test(`KAR-397: recovery ${same ? "respects" : "contradicts"} the refused batch's ${target}`, async () => {
+    const { node } = mac();
+    const forward = node.call;
+    node.call = async (name, args) => name === "run_steps" ? { ok: false, result_code: "batch_needs_target" } : forward(name, args);
+    const turn = new Turn(node, ASKED);
+    const { client, bodies } = model({ achieved: true, evidence: "captions off" });
+    const recovered = same ? scope : target === "PID" ? { ...scope, pid: 502 } : { ...scope, window_id: 78 };
+    const { run } = agent(turn, { steps: [
+      ["get_window_state", scope], ["run_steps", batch], ["get_window_state", recovered],
+      ["click", { ...recovered, element_token: "s00000003:4" }],
+    ], reply: "Done." });
+    assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), same ? "Done." : MAC_UNCONFIRMED);
+    assert.equal(bodies.length, same ? 1 : 0);
+  });
+}
+
 for (const reason of ["earlier write", "different window", "old token", "no fresh read", "read only"] as const) {
   test(`KAR-397: a batch refusal does not excuse missing proof (${reason})`, async () => {
     const { node } = mac();

@@ -85,6 +85,19 @@ const windowScope = (args: Record<string, unknown>): Scope | undefined =>
 const fullOutline = (args: Record<string, unknown>) =>
   args.full_output !== true && args.max_depth == null && args.include_accessibility_tree !== false && args.display_only !== true;
 
+function matchesRefusedBatch(batch: Record<string, unknown>, read: Scope, scopes: Map<string, Snapshot>): boolean {
+  const matches = (target: unknown) => {
+    if (!target || typeof target !== "object") return true;
+    const { pid, window_id, element_token } = target as Record<string, unknown>;
+    const token = tokenParts(element_token);
+    const original = token && scopes.get(token[1]);
+    return (pid == null || pid === read.pid) && (window_id == null || window_id === read.window_id)
+      && (!original || sameScope(original, read));
+  };
+  return matches(batch) && Array.isArray(batch.steps) && batch.steps.every((step) =>
+    step && typeof step === "object" && Object.values(step).flat().every(matches));
+}
+
 /** Cua 0.38.0's Markdown and the Mac node's 20,000-character projection; a diff or partial tree isn't a full read. */
 function snapshot(text: string, header: RegExpExecArray | null): Snapshot | undefined {
   if (!header || header.index !== 0 || text.length >= 20_000
@@ -158,7 +171,6 @@ export class MacScreenProof {
         if (!previous && isolated && tool === "run_steps" && result?.ok === false && result.result_code === "batch_needs_target"
           && !result.unsure && !result.consent && !result.busy && !result.effect) {
           write.outcome = "not-started";
-          write.scope = windowScope(args);
           return;
         }
         if (result?.consent) {
@@ -195,7 +207,7 @@ export class MacScreenProof {
         || (writing ? !batchScoped || !batchObservation(args, raw) || !fullOutline(batch.observe as Record<string, unknown>)
           : args.since != null || !sameScope(windowScope(args), read) || !fullOutline(args))) return;
       if (candidate.outcome === "ambiguous" && sameScope(candidate.scope, read)) candidate.observed = body;
-      if (!writing && candidate.outcome === "not-started" && (!candidate.scope || sameScope(candidate.scope, read))) candidate.freshTarget = id;
+      if (!writing && candidate.outcome === "not-started" && matchesRefusedBatch(candidate.args, read, snapshots.scopes)) candidate.freshTarget = id;
     };
   }
 }
