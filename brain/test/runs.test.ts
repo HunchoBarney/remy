@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, pendingReply, runLabel, runLimit, SLOTS, stopAction, stopRecipient } from "../src/runs.ts";
+import { control, declines, DEFAULT_LIMITS, freeSlot, isHandoff, midStep, runLabel, runLimit, SLOTS } from "../src/runs.ts";
 
 const runs = [
   { id: "desk", request: "look for a standing desk on Amazon", label: "Standing desk", started: 1 },
@@ -165,50 +165,29 @@ test("no, don't stop is not a correction and leaves an actual decline to its que
 
 test("an ordinary decline does not take a named Stop or a new request for an answer", () => {
   for (const answer of ["No", "Cancel", "Stop", "Cancel, not now", "No, cancel the message, not now", "No, don't send it"]) {
-    assert.equal(pendingReply(answer, runs)?.kind, "decline", answer);
+    assert.equal(declines(answer, runs), true, answer);
   }
   for (const request of ["Stop the desk one", "Stop everything", "Stop the table, not the desk", "Stop the call", "Cancel my meetings", "No, cancel my meetings", "No, make it 9 instead", "Yes"]) {
-    assert.equal(pendingReply(request, runs), undefined, request);
+    assert.equal(declines(request, runs), false, request);
   }
 });
 
 test("a No with a cancellation steers a named task only when a target survives", () => {
   const search = { id: "search", request: "Search my messages for the tracking number", label: "Tracking number", started: 1 };
   const message = { id: "draft", request: "Draft a message to Dana", label: "Message Dana", started: 2 };
-  const card = stopAction({ tool: "messages_send", request: "Text Sam hello" });
-  assert.equal(pendingReply("No, cancel the message", [search], card)?.kind, "decline");
-  assert.equal(pendingReply("Cancel the message", [search], stopAction({ tool: "move_event" })), undefined);
-  assert.equal(pendingReply("Stop the call", [search], card), undefined);
+  assert.equal(declines("No, cancel the message", [search], true), true);
+  assert.equal(declines("Cancel the message", [search], false), false);
+  assert.equal(declines("Stop the call", [search], true), false);
   for (const text of ["No, cancel the message, not the search.", "Cancel the message not the search"]) {
-    assert.equal(pendingReply(text, [search], card)?.kind, "decline");
-    assert.deepEqual(pendingReply(text, [search, message], card), { kind: "stop", runs: ["draft"] });
+    assert.equal(declines(text, [search]), true);
+    assert.equal(declines(text, [search, message]), false);
     assert.deepEqual(control(text, [search, message], true), { kind: "stop", runs: ["draft"] });
   }
-  const both = [{ ...search, label: runLabel(search.request) }, message];
-  assert.deepEqual(control("Stop the messages, not the search", both, true), { kind: "stop", runs: ["draft"] });
-  assert.deepEqual(control("Stop messages, not my notes", both, true), { kind: "clarify" });
 });
 
-test("the first word of a held message is not part of the recipient name", () => {
-  for (const [channel, tool, args] of [
-    ["text", "messages_send", { chat: "Sam", text: "Woods is late" }],
-    ["email", "GMAIL_SEND_EMAIL", { recipient_email: "Sam@example.test", body: "Woods is late" }],
-  ] as const) {
-    const request = `${channel} Sam Woods is late`;
-    const card = stopAction({ tool, request, recipient: stopRecipient(request, args) });
-    const draft = { id: "draft", request: `Draft the ${channel} to Sam Woods`, label: runLabel(request), started: 1 };
-    assert.deepEqual(pendingReply(`Cancel the ${channel} to Sam Woods, not the ${channel} to Sam`, [draft], card), { kind: "stop", runs: ["draft"] });
-    assert.deepEqual(pendingReply(`Cancel the ${channel} to Sam, not the ${channel} to Sam Woods`, [draft], card), { kind: "decline" });
-  }
-});
-
-test("a Messages withdrawal can name the requested chat or its resolved contact", () => {
-  const request = "text her that I'm outside";
-  const card = stopAction({ tool: "messages_send", request, contact: "Sam", recipient: stopRecipient(request, { chat: "Samuel" }) });
-  const draft = { id: "draft", request: "Draft a text to Dana", label: "Text Dana", started: 1 };
-  for (const name of ["Sam", "Samuel"]) {
-    assert.deepEqual(pendingReply(`Cancel the text to ${name}, not the other text`, [draft], card), { kind: "decline" });
-    assert.deepEqual(pendingReply(`Cancel the texts, not the text to ${name}`, [draft], card), { kind: "stop", runs: ["draft"] });
+test("a pending send does not make every time-qualified or named Stop its refusal", () => {
+  for (const text of ["Stop the table, not now", "Cancel the emails, not the email to Ada", "Stop the text to Dana", "Cancel the task, not the email"]) {
+    assert.equal(declines(text, runs, true), false, text);
   }
 });
 

@@ -103,7 +103,7 @@ function capitalised(label: string): string {
 }
 
 /** A run as voice addresses it. */
-export interface Addressable { id: string; request: string; label: string; started: number; approval?: StopAction }
+export interface Addressable { id: string; request: string; label: string; started: number }
 
 /** What a request says about the runs already going. `runs` are ids, newest first. */
 export type Control =
@@ -142,121 +142,21 @@ function addressed(phrase: string, runs: Addressable[]): string[] {
   return runs.filter((run) => named.has(run.id)).map((run) => run.id);
 }
 
-const nameStem = (word: string) => word === "mail" ? "email" : CHANNEL.has(word) ? word.replace(/s$/, "") : stem(word.replace(/ies$/, "y"));
-const meaningful = (word: string) => word !== "ones" && !ADDRESS_FILLER.has(word);
-const termsOf = (raw: string[]) => raw.filter(meaningful).map(nameStem);
-const stopTerms = (part: string) => termsOf(words(part));
-
-interface StopName { words: ReadonlySet<string>; subjects: ReadonlySet<string>; recipients: string[][] }
-export interface StopAction extends StopName { label: string[] }
-interface Reference { terms: string[]; recipient: string[] }
-
-function messageAddress(raw: string[]) {
-  const first = raw.findIndex(meaningful);
-  if (first < 0) return;
-  let channel = first;
-  if (COMPOSING.has(nameStem(raw[first]))) {
-    channel = -1;
-    for (let i = first + 1; i < raw.length && !BREAK.has(raw[i]); i++) {
-      if (!MESSAGING.has(nameStem(raw[i]))) continue;
-      if (channel < 0) channel = i;
-      if (FILLER.has(raw[i - 1])) { channel = i; break; }
-    }
-  }
-  if (channel < 0 || !MESSAGING.has(nameStem(raw[channel]))) return;
-  const end = FILLER.has(raw[channel - 1]) ? channel - 1 : channel;
-  const role = nameStem(raw[channel]);
-  if (end > first + 1) return { role, start: first + 1, end };
-  if (!CHANNEL.has(role)) {
-    const from = raw.findIndex((word, i) => i > channel && word === "from" && CHANNEL.has(raw[i - 1]));
-    if (from !== -1) return { role, start: from + 1, end: raw.length };
-  }
-  return { role, start: channel + (raw[channel + 1] === "to" || raw[channel + 1] === "from" ? 2 : 1), end: raw.length };
-}
-
-export function stopRecipient(request: string, args?: Record<string, unknown>): string[] {
-  if (typeof args?.chat === "string" && args.chat.trim()) return words(args.chat);
-  const raw = words(request.trim().replace(REQUEST_PREFIX, "").split(/[,;:!?“"]/, 1)[0]);
-  const address = messageAddress(raw);
-  const spoken = address ? raw.slice(address.start, address.end) : [];
-  const content = args?.body ?? args?.text;
-  if (typeof content !== "string") return spoken;
-  const body = words(content);
-  const end = spoken.length - body.length;
-  return end > 0 && body.every((word, i) => spoken[end + i] === word) ? spoken.slice(0, end) : spoken;
-}
-
-function subjects(request: string): string[] {
-  const raw = words(request);
-  const terms = termsOf(raw);
-  if (!COMPOSING.has(terms[0])) return terms.slice(0, 1);
-  const address = messageAddress(raw);
-  return address ? [terms[0], address.role] : terms.slice(0, 2);
-}
-
-function taskName(run: Addressable, competing: boolean) {
-  const primary = subjects(run.request);
-  if (competing && (primary.includes("text") || primary.includes("message"))) primary.push("text", "message");
-  const words = new Set([...stopTerms(run.label), ...(competing ? primary : stopTerms(run.request))]);
-  return { run, words, subjects: new Set(primary), recipients: [stopRecipient(run.request)] };
-}
-
-function references(targets: string, exclusions: string[], names: StopName[]) {
-  const recipients = names.flatMap((name) => name.recipients).filter((name) => name.length);
-  const reference = (part: string): Reference => {
-    const raw = words(part);
-    const address = messageAddress(raw);
-    let at = 0, length = 0;
-    for (const recipient of recipients) {
-      const i = address?.start ?? raw.indexOf(recipient[0]);
-      if (i < 0) continue;
-      let count = 0;
-      while (count < recipient.length && i + count < (address?.end ?? raw.length) && raw[i + count] === recipient[count]) count++;
-      if (count > length) { at = i; length = count; }
-    }
-    const recipient = raw.splice(at, length);
-    return { terms: termsOf(raw), recipient };
-  };
-  const requested = targets.split(NAME_SEPARATOR).map(reference).filter((name) => name.terms.length || name.recipient.length);
-  const protectedNames = exclusions.flatMap((part) => part.split(/,|&|\b(?:and|plus|or)\b/i))
-    .map((part) => part.trim()).filter((part) => part && !/^please$/i.test(part)).map(reference);
-  return { requested, protectedNames };
-}
-
-function matches({ terms, recipient }: Reference, task: StopName): boolean {
-  if (recipient.length) return task.recipients.some((name) => recipient.every((word, i) => name[i] === word)) && terms.every((word) => task.subjects.has(word));
-  if (task.recipients.some((name) => name.length && terms.includes(nameStem(name[0])))) return false;
-  const vocabulary = terms.length === 1 && (CHANNEL.has(terms[0]) || terms[0] === "send") ? task.subjects : task.words;
-  return !!terms.length && terms.every((word) => vocabulary.has(word));
-}
-
-function moreSpecific(target: Reference, exclusion: Reference): boolean {
-  const role = (word: string) => word === "text" ? "message" : word;
-  return target.recipient.length > exclusion.recipient.length
-    && exclusion.terms.every((word) => target.terms.some((term) => role(term) === role(word)));
-}
-
-function resolveNames(phrase: string, runs: Addressable[], cards: StopName[]) {
+function namedStop(phrase: string, runs: Addressable[], answering: boolean): Control | undefined {
   const [targets, ...exclusions] = phrase.split(STOP_EXCLUSION);
-  const names = runs.map((run) => taskName(run, !!cards.length));
-  return { targets, exclusions, names, ...references(targets, exclusions, [...names, ...cards]) };
-}
-
-function namedStop(phrase: string, runs: Addressable[], answering: boolean, cards: StopName[] = [], resolved = resolveNames(phrase, runs, cards)): Extract<Control, { kind: "stop" | "clarify" }> | undefined {
-  const { targets, exclusions, names, requested, protectedNames } = resolved;
   const label = words(targets).join(" ");
   const exact = runs.filter((run) => words(run.label).join(" ") === label);
-  if (!exclusions.length && !cards.length) {
+  if (!exclusions.length) {
     const named = exact.length === 1 ? [exact[0].id] : addressed(phrase, runs);
     return named.length ? { kind: "stop", runs: named } : undefined;
   }
-  const candidates = names.filter((task) => requested.some((name) => matches(name, task)));
+  const nameStem = (word: string) => CHANNEL.has(word) ? word.replace(/s$/, "") : stem(word.replace(/ies$/, "y"));
+  const terms = (part: string) => words(part).filter((word) => word !== "ones" && !ADDRESS_FILLER.has(word)).map(nameStem);
+  const names = runs.map((run) => ({ run, words: new Set(words(`${run.request} ${run.label}`).map(nameStem)) }));
+  const matches = (name: string[], vocabulary: Set<string>) => name.every((word) => vocabulary.has(word));
+  const requested = targets.split(NAME_SEPARATOR).map(terms).filter((name) => name.length);
+  const candidates = names.filter(({ words }) => requested.some((name) => matches(name, words)));
   if (!candidates.length) return answering ? undefined : { kind: "clarify" };
-  const specific = exact.length === 1 ? candidates.find(({ run }) => run === exact[0]) : undefined;
-  if (!exclusions.length) {
-    if (requested.length > 1) return { kind: "stop", runs: candidates.map(({ run }) => run.id) };
-    return specific ? { kind: "stop", runs: [specific.run.id] } : undefined;
-  }
   const description = (text: string) => words(text.replace(/\b(?:don['’]?t|do\s+not)\b/gi, "not")).filter((word) => !FILLER.has(word));
   const descriptions = candidates.map(({ run }) => ({ id: run.id, words: description(run.request) }));
   if (descriptions.some(({ words }) => STOP_EXCLUSION.test(words.join(" ")))) {
@@ -268,90 +168,38 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     });
     return literal.length === 1 ? { kind: "stop", runs: [literal[0].id] } : { kind: "clarify" };
   }
-  const selected = specific ? [specific] : candidates;
-  if (!protectedNames.length) return { kind: "clarify" };
+  const selected = exact.length === 1 ? candidates.filter(({ run }) => run === exact[0]) : candidates;
+  const alternatives = exclusions.flatMap((phrase) => phrase.split(/,|&|\b(?:and|plus|or)\b/i))
+    .map((part) => part.trim()).filter((part) => part && !/^please$/i.test(part));
+  if (!alternatives.length) return { kind: "clarify" };
   const excluded = new Set<string>();
-  for (const name of protectedNames) {
-    const { terms, recipient } = name;
-    if (!terms.length && !recipient.length) return { kind: "clarify" };
-    const protectsCard = cards.some((card) => matches(name, card));
-    const found = names.filter((task) => {
-      if (!matches(name, task)) return false;
-      return (!recipient.length && !protectsCard) || !requested.some((target) => moreSpecific(target, name) && matches(target, task));
-    });
+  for (const part of alternatives) {
+    const name = terms(part);
+    if (!name.length) return { kind: "clarify" };
+    const found = names.filter((run) => matches(name, run.words));
     if (found.length > 1) return { kind: "clarify" };
     if (!found.length) {
-      if (protectsCard) continue;
-      if (!specific || requested.length !== 1 || terms.some((word) => NOT_WHO.has(word))) return { kind: "clarify" };
-      const target = requested[0].terms;
-      const shared = terms.filter((word) => specific.words.has(word));
-      if (!shared.length || shared.some((word) => !target.includes(word)) || target.every((word) => terms.includes(word))) return { kind: "clarify" };
+      if (exact.length !== 1 || requested.length !== 1 || name.some((word) => NOT_WHO.has(word))) return { kind: "clarify" };
+      const [target] = requested;
+      const shared = name.filter((word) => selected[0].words.has(word));
+      if (!shared.length || shared.some((word) => !target.includes(word)) || target.every((word) => name.includes(word))) return { kind: "clarify" };
     } else excluded.add(found[0].run.id);
   }
   const stopped = selected.filter(({ run }) => !excluded.has(run.id)).map(({ run }) => run.id);
   return stopped.length ? { kind: "stop", runs: stopped } : { kind: "clarify" };
 }
 
-interface PendingTask { request?: string; label?: string; tool?: string; sending?: boolean; recipient?: string[]; contact?: unknown }
-
-export function stopAction(pending: PendingTask): StopAction {
-  const label = pending.sending ? [] : stopTerms(pending.label ?? (pending.request ? runLabel(pending.request) : ""));
-  const identity = new Set([...stopTerms(pending.tool ?? ""), ...label, ...subjects(pending.request ?? "")]);
-  if (pending.sending) identity.add("send");
-  if (pending.tool === "messages_send") identity.add("text");
-  const recipients = typeof pending.contact === "string" && pending.contact.trim() ? [words(pending.contact)] : [];
-  if (pending.recipient?.length) recipients.push(pending.recipient);
-  if (!recipients.length) recipients.push(stopRecipient(pending.request ?? ""));
-  return { words: identity, subjects: identity, recipients, label };
-}
-
-type StopDecision = Extract<Control, { kind: "stop" | "clarify" }> | { kind: "decline"; runs?: string[] };
-
-function actionStop(phrase: string, running: Addressable[], pending?: StopAction, direct = false): StopDecision | undefined {
-  const actions: { id?: string; card: StopAction }[] = running.flatMap((run) => run.approval ? [{ id: run.id, card: run.approval }] : []);
-  if (pending) actions.push({ card: pending });
-  if (!actions.length) return;
-  const runs = running.filter((run) => !run.approval);
-  const resolved = resolveNames(phrase, runs, actions.map(({ card }) => card));
-  const { requested, protectedNames, names } = resolved;
-  const decisions = actions.map(({ card, id }) => {
-    if (card.words.has("send") && ![...requested, ...protectedNames].some((name) => matches(name, card))) {
-      const identity = new Set([...card.words, "message"]);
-      card = { ...card, words: identity, subjects: identity };
-    }
-    const targets = requested.filter((name) => matches(name, card));
-    const protectedCard = protectedNames.some((name) => matches(name, card) && !targets.some((target) => moreSpecific(target, name)));
-    return { card, id, targets, protectedCard };
-  });
-  if (!direct && !decisions.some(({ targets, protectedCard }) => targets.length || protectedCard)) return;
-  const steer = namedStop(phrase, runs, true, decisions.map(({ card }) => card), resolved);
-  const selected = steer?.kind === "stop" ? names.filter(({ run }) => steer.runs.includes(run.id)) : [];
-  const stopped = new Set<string>();
-  let decline = direct && decisions.some(({ id, protectedCard }) => id === undefined && !protectedCard);
-  for (const name of requested) {
-    const jobs = selected.filter((task) => matches(name, task));
-    const withdraw = decisions.filter(({ card, targets, protectedCard }) => !protectedCard && targets.includes(name)
-      && (name.recipient.length || jobs.length !== 1 || (!card.recipients[0].length && card.label.length && card.label.every((word) => name.terms.includes(word)))));
-    if (!withdraw.length) for (const job of jobs) stopped.add(job.run.id);
-    for (const { id } of withdraw) {
-      if (id === undefined) decline = true;
-      else stopped.add(id);
-    }
-  }
-  const ids = running.filter((run) => stopped.has(run.id)).map((run) => run.id);
-  if (decline) return ids.length ? { kind: "decline", runs: ids } : { kind: "decline" };
-  return ids.length ? { kind: "stop", runs: ids } : { kind: "clarify" };
-}
-
-export function pendingReply(text: string, running: Addressable[], card = stopAction({})): StopDecision | undefined {
-  const command = text.trim().replace(REQUEST_PREFIX, "").replace(/[.!?]+$/, "");
-  const said = words(command).join(" ").replace(/ (?:please|thanks|thank you)$/, "");
-  if (/^(?:(?:no|nope) )?(?:no|nope|not (?:now|yet)|(?:don't|dont|do not)(?: (?:send|do) (?:it|that))?)$/.test(said)) return { kind: "decline" };
-  const stop = STOP.exec(command);
-  if (!stop) return;
-  const phrase = (stop[1] ?? stop[2] ?? "").trim().replace(/^(?:the|my|your)\s+/i, "");
-  const direct = THIS.test(words(phrase.split(STOP_EXCLUSION, 1)[0]).join(" ")) || /\bnot (?:now|yet)$/.test(said);
-  return actionStop(phrase, [...running].sort((a, b) => b.started - a.started), card, direct);
+export function declines(text: string, running: Addressable[], sending = false): boolean {
+  const said = words(text.trim().replace(REQUEST_PREFIX, "")).join(" ").replace(/ (?:please|thanks|thank you)$/, "");
+  if (/^(?:(?:no|nope) )?(?:no|nope|not (?:now|yet)|(?:don't|dont|do not)(?: (?:send|do) (?:it|that))?)$/.test(said)) return true;
+  const stop = STOP.exec(said);
+  if (!stop) return false;
+  const [target, exclusion] = (stop[1] ?? stop[2] ?? "").split(STOP_EXCLUSION, 2);
+  const subject = target.trim().replace(/^(?:the|my|your)\s+/i, "");
+  const answer = THIS.test(target.trim()) && (exclusion === undefined || /\bnot (?:now|yet)$/.test(said))
+    || sending && subject === "send"
+    || subject === "message" && (sending || exclusion !== undefined);
+  return answer && control(text, running, true)?.kind !== "stop";
 }
 
 /**
@@ -360,24 +208,27 @@ export function pendingReply(text: string, running: Addressable[], card = stopAc
  * is about music. While Remy is `answering` a question it asked, "cancel" or "no, don't send it" answers that
  * question, so only a stop that names runs or all of them steers.
  */
-export function control(text: string, running: Addressable[], answering = false): Control | undefined {
+export function control(text: string, running: Addressable[], answering = false, approval = false): Control | undefined {
   const runs = [...running].sort((a, b) => b.started - a.started);
   if (!runs.length) return undefined;
   const said = text.trim().replace(/[.!?]+$/, "");
   let command = said;
-  while (!answering && REDIRECT.test(command)) command = command.replace(REDIRECT, "").replace(REQUEST_PREFIX, "");
-  const correction = command !== said;
+  const correction = !answering && REDIRECT.test(said);
+  while (!answering && !approval && REDIRECT.test(command)) command = command.replace(REDIRECT, "").replace(REQUEST_PREFIX, "");
   const negated = correction && NEGATED.exec(command);
   if (negated && STOP.test(negated[1])) return { kind: "keep" };
   const stop = STOP.exec(command);
   if (stop) {
     const rest = (stop[1] ?? stop[2] ?? "").trim().replace(/^(?:the|my|your)\s+/i, "");
-    const [all, exception] = rest.split(/\bbut\b/i, 2);
-    if (EVERY_WORD.test(all) && EVERY.test(all)) return exception === undefined ? { kind: "stop", runs: runs.map((run) => run.id) } : { kind: "clarify" };
+    if (EVERY_WORD.test(rest) && EVERY.test(rest)) return { kind: "stop", runs: runs.map((run) => run.id) };
     if (THIS.test(rest)) return answering ? undefined : { kind: "stop", runs: [runs[0].id] };
-    const action = actionStop(rest, runs);
-    if (action && action.kind !== "decline") return action;
-    return namedStop(rest, runs.filter((run) => !run.approval), answering);
+    if (approval) {
+      const named = addressed(rest, runs);
+      return named.length ? { kind: "stop", runs: named } : undefined;
+    }
+    const [all, exception] = rest.split(/\bbut\b/i, 2);
+    if (exception !== undefined && EVERY_WORD.test(all) && EVERY.test(all)) return { kind: "clarify" };
+    return namedStop(rest, runs, answering);
   }
   if (QUESTION.test(said) && PROGRESS.test(said)) {
     const named = addressed(said, runs);
