@@ -1,6 +1,6 @@
 # Remy for Mac changelog
 
-## 0.1.8 — 2026-12-11
+## 0.1.8 — 2026-12-13
 
 ### What's new
 
@@ -32,8 +32,10 @@
 - When request receipts are on, a spoken request can go to the Brain together with its receipt in one step instead of waiting for a round trip first. This applies to voice requests only; typed requests and spoken clarification answers still reserve first. It stays dormant in this build, because receipts are off by default and the Brain must also agree to it. (#401; KAR-512)
 - Travel, event, appointment and bill emails now show as typed cards in Home. A trip becomes one card covering its flights, hotel, car and confirmations. **Add N items** puts the checked steps on your calendar and in Reminders in one go, skips anything that's already there, and reads each new item back before saying it was added. Undo takes back exactly what the card added, for 24 hours. (#393; KAR-376, KAR-319)
 - With the Brain update, stopping a pending send by its original task closes that approval, including after a reconnect. Stop can’t recall an already dispatched message. (#414; KAR-531)
+- With the matching Brain update, “Stop the table, not the desk” stops the table task and leaves the desk task running. A clear “no” to a pending send closes that question even when all task slots are full. You need a new request to send it. (#417; KAR-534)
+- If Stop and “yes” overlap, the updated Brain keeps Stop tied to the original send until it hands the message off. If you stop a send to one person on a shared message, Remy holds back that whole message rather than changing the recipient list. Separately approved sends stay independent. (#428; KAR-537)
 - If a spoken “yes” isn’t tied to a specific question, your Mac no longer saves it to send or repeat when it reconnects. (#415; KAR-532)
-- For approvals handled by the Brain, Remy checks which question was open when you started answering. If there wasn’t exactly one, or if it changed or expired, your “yes” won’t approve anything. (#416; KAR-532)
+- For spoken approvals handled by the Brain, “yes” applies only to the one question open on this Mac when you started answering. If the question changes, expires or belongs to another device, the answer doesn’t carry over. This doesn’t change the Mac’s own Messages confirmation. (#416; KAR-532)
 - Stop now catches a task whose first action is already waiting on your Mac but hasn’t started yet, whether you stop one task or all of them. (#420; KAR-535)
 - When Remy sends several actions to a background window, clicks and key presses written in shorthand no longer ask to use the foreground. An app can refuse the action instead of taking focus. (#422; KAR-535)
 - Asking for a specific window no longer lets one Remy task use an app another task is using. If a later step or check names only a window title without identifying the app, Remy can refuse the sequence before it ties up the app. (#424; KAR-535)
@@ -50,7 +52,10 @@
 
 - None of these changes has been checked yet in the signed app with the real microphone.
 - TV setup has been tested with simulated devices, not a live Insignia Fire TV. (#427; KAR-476)
-- When several tasks have similar names, a spoken Stop can target the wrong one. If Stop and an approval overlap, check the sending app before trying again. (#380, #414)
+- Until the matching Brain update is live, a spoken Stop can target the wrong task when names overlap. If Stop and an approval overlap, check the sending app before trying again. A message already handed off may still go out. (#380, #414, #417, #428)
+- Retrying an unapproved click on a busy Mac could itself take action. If Stop could apply and Remy can’t tell what the click would do, it says “I didn’t retry the action. I couldn’t confirm what it would do.” A late “yes” won’t retry it. This confirms neither success nor cancellation. (#428; KAR-537)
+- If Stop could apply to the next send and Remy can’t verify its recipient, it holds back that send and any steps that depend on it. Name the recipient or group in a new request. An earlier “yes” won’t approve it. (#428; KAR-537)
+- With request receipts enabled, Remy can reject a valid new approval for a Messages send after a Mail send. Receipts are off by default. (KAR-539)
 - Stop can’t recall input once Remy has sent it to the Mac’s input driver. Typing in the frontmost app can still use your clipboard. We haven’t yet verified on a live Mac that you can use the trackpad and copy text uninterrupted while Remy works in another window. (#420, #421, #422, #424; KAR-535, KAR-536)
 - The new approval check needs both Mac 0.1.8 and the updated Brain. Until your Mac connects to that Brain, it refuses spoken approvals it can’t verify. Ordinary voice requests still work. Older Macs keep their previous behavior. This doesn’t change approvals handled locally in Messages. (#416; KAR-532)
 - In Messages, a yes said just before Remy's question reaches the Mac can still count as approval. This happens when Live delivers that yes a few seconds late and a short sound (up to about 1.5 s) follows the question. A real Messages send hasn't been checked yet. (#371; KAR-479)
