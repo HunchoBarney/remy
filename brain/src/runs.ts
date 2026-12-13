@@ -408,14 +408,18 @@ export function groupConversation(action: StopAction, title?: string, chat?: unk
 
 function addressedNames(recipient: string[]) {
   const names: string[][] = [];
-  for (const part of recipientWords(recipient).join(" ").split(NAME_SEPARATOR)) {
-    const name = words(part);
-    if (!name.length) continue;
-    if (VERBS.has(name[0]) || BREAK.has(name[0]) || COMPOSING.has(name[0])) break;
-    const end = name.findIndex((word) => BREAK.has(word) || VERBS.has(word));
-    names.push(end < 0 ? name : name.slice(0, end));
-    if (end >= 0) break;
+  let name: string[] = [];
+  for (const token of recipientWords(recipient)) {
+    if (!token.includes("@") && NAME_SEPARATOR.test(token)) {
+      if (name.length) names.push(name);
+      name = [];
+      continue;
+    }
+    const word = wordOf(token.toLowerCase());
+    if (VERBS.has(word) || BREAK.has(word) || (!name.length && COMPOSING.has(word))) break;
+    name.push(...words(token));
   }
+  if (name.length) names.push(name);
   return names;
 }
 
@@ -467,7 +471,7 @@ export function sendBody(args?: Record<string, unknown>) {
   if (!Array.isArray(args.groups) || !args.groups.length) return messageBody(shared);
   const bodies = new Set(args.groups.map((group) => {
     const body = messageBody({ ...shared, ...group.args });
-    return body && tokens(body).join(" ");
+    return body && bodyTokens(body).join(" ");
   }));
   if (bodies.size === 1) return bodies.values().next().value;
 }
@@ -476,24 +480,33 @@ export function stopRecipient(request: string, args?: Record<string, unknown>, o
   const run = { request, turn: { openApps } };
   const body = sendBody(args);
   if (args && (Array.isArray(args.ids) || sendMailboxes(args).length > 1)) return editOf?.batchRecipient ?? batchRecipient(run, body);
+  if (editOf?.batchRecipient?.[0]?.includes("@")) return [editOf.batchRecipient[0]];
   if (editOf?.recipient?.length) return editOf.recipient;
   if (typeof args?.chat === "string" && args.chat.trim()) return words(args.chat);
   return singleSend(taskWords(run, "send"), body).recipient;
 }
 
 function sendTokens(text: string) {
-  return text.toLowerCase().replace(/[’']/g, "'").match(/[\p{L}\p{N}']+|[,@;&:!?“”"—–]|\.(?=\s)|\s-\s/gu) ?? [];
+  return text.toLowerCase().replace(/[’']/g, "'").match(/(?<![^\s<>,;:()“”"])[^\s@<>,;:()“”"]+@[\p{L}\p{N}._-]*[\p{L}\p{N}]|[\p{L}\p{N}']+|[,;&:!?“”"—–]|\.(?=\s)|\s-\s/gu) ?? [];
 }
 
 const separator = (word: string) => word === "," || word === "&";
 const punctuation = (word: string) => !/[\p{L}\p{N}']/u.test(word);
 
+function bodyTokens(body: string) {
+  return sendTokens(body).filter((word) => !punctuation(word));
+}
+
+function directRecipient(recipient: string[]) {
+  return recipient.flatMap((word) => word.includes("@") ? tokens(word) : word);
+}
+
 function sendParts(raw: string[], content?: unknown, list = true) {
-  const boundary = raw.findIndex((word) => word !== "@" && punctuation(word) && !(list && separator(word)));
+  const boundary = raw.findIndex((word) => punctuation(word) && !(list && separator(word)));
   const clause = raw.slice(0, boundary < 0 ? raw.length : boundary).map((word) => separator(word) ? "and" : word);
   const address = messageAddress(clause);
   if (!address) return { clause, recipient: [], start: -1, end: -1 };
-  const body = typeof content === "string" ? tokens(content) : [];
+  const body = typeof content === "string" ? bodyTokens(content) : [];
   const marker = clause.indexOf("saying", address.start + 1);
   const heading = clause.slice(address.start + 1, marker < 0 ? clause.length : marker);
   const current = !heading.some((word) => BREAK.has(word) && !NAME_SEPARATOR.test(word));
@@ -605,7 +618,7 @@ function stopTask(run: Addressable, competing: boolean) {
   const settled = run.retiredSend && !run.chat;
   const addressed = !settled && recipient?.length ? recipient : undefined;
   return { run, words: new Set([...stopTerms(run.label), ...primary]), subjects: new Set(primary),
-    recipients: settled ? [] : [addressed ?? stopRecipient(run.request, undefined, run.turn?.openApps)], addressed };
+    recipients: settled ? [] : [addressed ?? directRecipient(stopRecipient(run.request, undefined, run.turn?.openApps))], addressed };
 }
 
 function references(targets: string, exclusions: string[], names: StopName[], competing: boolean) {
@@ -803,13 +816,12 @@ function batchNames(destinations: unknown[], labels: PendingTask["labels"], reci
 function requestedMailboxName(mailbox: string, { recipient, contact }: PendingTask) {
   if (!mailbox) return;
   if (recipient?.length) {
+    if (recipient[0].includes("@")) return;
     const address = words(mailbox);
-    if (address.length && address.every((word, i) => recipient[i] === word)) return;
+    const requested = words(recipient.join(" "));
+    if (address.length && address.every((word, i) => requested[i] === word)) return;
     const names = addressedNames(recipient);
-    if (names.length) {
-      if (names.length !== 1 || recipient.slice(0, names[0].length + 1).includes("@")) return;
-      return names[0];
-    }
+    if (names.length) return names.length === 1 ? names[0] : undefined;
   }
   if (typeof contact === "string" && !contact.includes("@")) return words(contact);
 }
@@ -836,8 +848,8 @@ export function stopAction(pending: PendingTask): StopAction {
   }
   const recipients = [pending.contact, pending.display, pending.mailbox].flatMap((value) =>
     typeof value === "string" && value.trim() ? [words(value)] : []);
-  if (pending.recipient?.length) recipients.push(pending.recipient.filter((word) => word !== "@"));
-  if (!recipients.length) recipients.push(stopRecipient(pending.request ?? ""));
+  if (pending.recipient?.length) recipients.push(directRecipient(pending.recipient));
+  if (!recipients.length) recipients.push(directRecipient(stopRecipient(pending.request ?? "")));
   const mailbox = pending.sending && typeof pending.mailbox === "string" ? pending.mailbox.trim() : "";
   return { words: identity, subjects: identity, recipients, label, sending: !!pending.sending,
     mailboxes: mailbox ? [mailbox] : undefined, mailboxRecipient: requestedMailboxName(mailbox, pending),

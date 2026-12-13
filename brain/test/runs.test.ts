@@ -528,6 +528,78 @@ test("KAR-537: a literal mailbox with a domain boundary cannot compete with a re
   }
 });
 
+test("KAR-537: a literal local part stays intact before body, name and continuation boundaries", () => {
+  const text = "Stop the email to Bea, not the email to Ada";
+  const copy = (mailbox: string) => stopAction({ tool: "GMAIL_REPLY_TO_THREAD", sending: true, mailbox: ["ada@example.test", mailbox] });
+  const same = copy("b42@example.test"), changed = copy("b42@other.test");
+  for (const tool of ["GMAIL_SEND_EMAIL", "OUTLOOK_SEND_EMAIL", "mail_send"]) {
+    const operations = (request: string, mailbox: string, body: string) => {
+      const edit = editIdentity({ id: "one", label: "Email", request, started: 1 }, "Make it shorter");
+      const following = followingSend({ request: `Email Cara saying OK and then ${request}` }, { body: "OK" });
+      const prior = { ...stopAction({ tool, sending: true, request: "Email Cara" }), completed: true, following };
+      return [
+        stopAction({ tool, sending: true, mailbox, recipient: stopRecipient(request, { body }) }),
+        stopAction({ tool, sending: true, mailbox, recipient: stopRecipient("Make it shorter", { body }, [], edit) }),
+        nextSendAction(prior, undefined, tool, "", undefined, { mailbox }, body),
+      ];
+    };
+    for (const literal of ["bea.from.test@other.test", "bea-saying@other.test", "bea.hi.from@other.test", "bea+read.foo@other.test", "bea.and.email@other.test"]) {
+      const singles = operations(`Email ${literal} saying Hi`, literal, "Hi");
+      const named = operations(`Email Bea Green saying ${literal}`, "b42@example.test", literal);
+      const conflict = operations(`Email Bea Smith saying ${literal}`, "elsewhere@example.test", literal);
+      for (const [i, direct] of singles.entries()) {
+        assert.equal(direct.mailboxRecipient, undefined, literal);
+        assert.deepEqual(named[i].mailboxRecipient, ["bea", "green"]);
+        assert.deepEqual(conflict[i].mailboxRecipient, ["bea", "smith"]);
+        for (const reverse of [false, true]) {
+          const blocked = (...actions: typeof direct[]) => stopTargets(text, [], reverse ? actions.reverse() : actions, undefined, { bound: false })?.declines;
+          assert.deepEqual(blocked(direct, named[i], same, changed), new Set([direct, named[i], same]));
+          assert.deepEqual(blocked(direct, named[i], conflict[i], same, changed), new Set([direct, named[i], conflict[i]]));
+        }
+      }
+      const following = followingSend({ request: `Email ${literal} saying Hi and then email Cara` }, { body: "Hi" });
+      assert.deepEqual(following, ["then", "email", "cara"]);
+    }
+  }
+});
+
+test("KAR-537: a literal local part cannot hide another requested recipient or add one from the body", () => {
+  const text = "Stop the email to Cara, not the email to Bea";
+  for (const literal of ["bea.from.test@other.test", "bea-saying@other.test", "bea+read.foo@other.test", "bea.and.email@other.test",
+    "bea@today.test", "bea@from.test", "bea@read.test", "bea@example.in"]) {
+    for (const reverse of [false, true]) for (const member of [true, false]) {
+      const names = [literal, member ? "Cara" : "Dana"];
+      const mailbox = [literal, member ? "c33@example.test" : "d44@example.test"];
+      if (reverse) { names.reverse(); mailbox.reverse(); }
+      const body = "Cara", request = `Email ${names.join(" and ")} saying ${body}`;
+      const args = { recipient_email: mailbox[0], cc: mailbox.slice(1), body };
+      const group = stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true, mailbox, recipient: stopRecipient(request, args) });
+      assert.equal(!!stopTargets(text, [], [group], undefined, { bound: false })?.declines.has(group), member, request);
+    }
+  }
+});
+
+test("KAR-537: a literal mailbox cannot obscure the next quoted send or its exact copy", () => {
+  const mailbox = "b42@example.test";
+  const copy = stopAction({ tool: "GMAIL_REPLY_TO_THREAD", sending: true, mailbox: ["ada@example.test", mailbox] });
+  const peer = stopAction({ tool: "GMAIL_REPLY_TO_THREAD", sending: true, mailbox: ["ada@example.test", "b42@other.test"] });
+  for (const address of ["cara@from.test", "cara@today.test", "cara@example.in", "cara.from@other.test"]) {
+    for (const heading of ["Email", "Reply to the email from"]) for (const body of ["Hi", "Hi Sent from my Mac", undefined, "H…"]) {
+      const request = `${heading} ${address} saying “Hi” and then email Bea saying Hi and then remind me to get milk`;
+      const following = followingSend({ request }, { body }, body === "H…");
+      const first = { ...stopAction({ tool: "mail_send", sending: true, mailbox: address }), completed: true, following };
+      for (const tool of ["mail_send", "GMAIL_SEND_EMAIL", "OUTLOOK_SEND_EMAIL"]) {
+        const next = nextSendAction(first, undefined, tool, "", undefined, { mailbox, display: "Smith, Bea" }, "Hi");
+        for (const actions of [[next, copy, peer], [peer, copy, next]]) {
+          const blocked = (text: string) => stopTargets(text, [], actions, undefined, { bound: false })?.declines;
+          assert.deepEqual(blocked("Stop the email to Bea, not the email to Ada"), new Set([next, copy]));
+          assert.deepEqual(blocked("Stop the email to Cara, not the email to Bea"), new Set());
+        }
+      }
+    }
+  }
+});
+
 test("KAR-537: one requested addressee identifies the same copies before and after a preceding send", () => {
   const tool = "mail_send", mailbox = "b42@example.test";
   const text = "Stop the email to Bea, not the email to Ada";
