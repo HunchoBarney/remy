@@ -6,6 +6,7 @@ import { RemyClient } from "./client"
 import { SNAPSHOT_KEY, SNAPSHOT_MAX_AGE_MS } from "./snapshot"
 import type { Bridge, FeedItem, Inbound, Outbound } from "./types"
 import { RemyProvider } from "@/state"
+import { NextUp } from "@/components/next-up"
 import { Fresh, StaleLine, STALE_LINE_DELAY_MS } from "@/components/stale"
 import { Tasks } from "@/views/tasks"
 import { toast } from "sonner"
@@ -47,7 +48,7 @@ function firstOpen() {
 }
 
 beforeEach(() => {
-  vi.useFakeTimers()
+  vi.useFakeTimers().setSystemTime(new Date(2026, 5, 15, 12))
   localStorage.clear()
 })
 const unmounts: (() => void)[] = []
@@ -305,6 +306,34 @@ describe("stale rows on screen (KAR-525)", () => {
     const button = (name: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === name)!
     return { el, pressed, button }
   }
+
+  it("shows the saved next event but waits for a matching calendar refresh before asking for travel", () => {
+    const event = { id: "e1", calendar: "c", title: "Design review", place: "Studio 3", start: Date.now() + 45 * 60_000, end: Date.now() + 75 * 60_000 }
+    const calendar = {
+      type: "calendar", part: "brain", from: today(), to: today() + 3 * 86_400_000,
+      calendars: [{ id: "c", name: "Work", source: "googlecalendar", color: "#507EEC", writable: true, shown: true }], events: [event],
+    }
+    const first = open()
+    first.push(calendar)
+    vi.advanceTimersByTime(1000)
+    first.client.dispose()
+
+    const { client, sent, push } = open()
+    const el = document.createElement("div")
+    const root = createRoot(el)
+    unmounts.push(() => { act(() => root.unmount()); client.dispose() })
+    act(() => root.render(<RemyProvider client={client}><NextUp /></RemyProvider>))
+    const travel = () => sent.filter((m) => m.type === "travel.get")
+    expect(el.textContent).toContain(event.title)
+    expect(el.textContent).toContain(event.place)
+    expect(travel()).toEqual([])
+    push({ ...calendar, from: today() - 86_400_000 })
+    push({ ...calendar, part: "mac", calendars: [], events: [] })
+    act(() => vi.advanceTimersByTime(5 * 60_000))
+    expect(travel()).toEqual([])
+    push(calendar)
+    expect(travel()).toMatchObject([{ event: event.id, place: event.place, start: event.start }])
+  })
 
   it("holds a press on a saved row until the brain sends the feed, but never a live yes card", () => {
     firstOpen()
