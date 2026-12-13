@@ -522,6 +522,27 @@ test("KAR-537: generated words in the next heading cannot hide the independent r
   }
 });
 
+test("KAR-537: a renewed opaque envelope needs current evidence for every member", () => {
+  const request = "Email Cara about the draft and then send the draft to Bea";
+  const following = followingSend({ request }, { body: "Send the draft to Bea" });
+  const prior = { ...stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true }), completed: true, following };
+  const mailbox = ["b42@example.test", "c08@example.test"];
+  for (const tool of ["mail_send", "GMAIL_SEND_EMAIL", "OUTLOOK_SEND_EMAIL"]) {
+    const open = nextSendAction(prior, undefined, tool, "", undefined, { mailbox, labels: ["Dana", undefined] });
+    assert.deepEqual(pendingReply("Stop the email to Bea, not the email to Dana", [], open), { kind: "decline" });
+    assert.deepEqual(pendingReply("Stop the text to Bea", [], open), { kind: "clarify" });
+    assert.deepEqual(pendingReply("Stop the email to c08@other.test", [], open), { kind: "clarify" });
+    assert.deepEqual(pendingReply("Stop the email to c08@example.test", [], open), { kind: "decline" });
+  }
+  const first = nextSendAction(prior, undefined, "mail_send", "", undefined, { mailbox: mailbox[0], display: "Dana" });
+  assert.deepEqual(pendingReply("Stop the draft to Bea", [], first), { kind: "clarify" });
+  const second = stopAction({ tool: "mail_send", sending: true, ...first.mailRequest, mailbox: mailbox[0] });
+  assert.equal(second.unresolvedContinuation, true);
+  assert.deepEqual(pendingReply("Stop the draft to Bea", [], second), { kind: "decline" });
+  const third = stopAction({ tool: "mail_send", sending: true, ...second.mailRequest, mailbox: mailbox[0], display: "Dana" });
+  assert.deepEqual(pendingReply("Stop the draft to Bea", [], third), { kind: "clarify" });
+});
+
 test("KAR-537: a reminder after an address cannot become its last member or hide its copy", () => {
   const old = { id: "job", request: "Draft an email to Cara and Dana", label: "Email Cara", started: 1 };
   const copy = stopAction({ tool: "GMAIL_REPLY_TO_THREAD", sending: true, mailbox: ["ada@example.test", "b42@example.test"] });

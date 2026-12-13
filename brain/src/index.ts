@@ -6625,9 +6625,11 @@ export class Home extends DurableObject<Env> {
         const prior = renewedMail?.stopAction;
         const possible = priorRecipients?.possible;
         const overlap = possible && (!possible.size || currentRecipients?.addresses.some(({ address }) => possible.has(address)));
-        confirm.stopAction = { ...stopAction({ tool: "mail_send", sending: true, ...prior?.mailRequest,
-          possibleRecipients: prior?.possibleRecipients, ...(envelope ?? mailAddress(turn.consent ?? "")) }),
-          continued: prior?.continued, unresolvedContinuation: envelope?.unresolvedEnvelope || overlap || prior?.unresolvedContinuation };
+        const current = stopAction({ tool: "mail_send", sending: true, ...prior?.mailRequest,
+          possibleRecipients: prior?.possibleRecipients, ...(envelope ?? mailAddress(turn.consent ?? "")) });
+        const unresolved = prior?.mailRequest?.needsName ? current.unresolvedContinuation : prior?.unresolvedContinuation;
+        confirm.stopAction = { ...current, continued: prior?.continued,
+          unresolvedContinuation: envelope?.unresolvedEnvelope || overlap || unresolved };
       } else if (sameSend && replay?.stopAction && renewingMac) {
         const { tool, args } = renewingMac;
         const message = tool === "messages_send" ? messageAddress(turn.consent ?? "", args) : undefined;

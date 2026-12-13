@@ -9249,8 +9249,8 @@ for (const to of change.includes("destination") ? ["Bea", "Ada"] : ["Bea", "Zed"
 }
 
 for (const edited of [false, true]) for (const body of ["Please send the draft.", "Please send the draft to Bea."])
-for (const target of ["Bea", "Zed", "none"]) {
-  test(`KAR-537: generated first body overlaps a later Mail question (${body}, edited: ${edited}, ${target})`, async (t) => {
+for (const target of ["Bea", "Zed", "none"]) for (const copy of ["", "copying", "blind-copying"]) {
+  test(`KAR-537: generated first body overlaps a later Mail question (${body}, edited: ${edited}, ${target})${copy ? ` with opaque ${copy}` : ""}`, async (t) => {
     const { ws, frame, hooks, models, access, untilReply, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
     const request = "Email Cara about the overdue draft and then please send the draft to Bea and then remind me to get milk";
     const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
@@ -9276,8 +9276,9 @@ for (const target of ["Bea", "Zed", "none"]) {
       if (call.tool === "mail_send") assert.equal(call.args.draft_id, 42);
       const approved = call.args.approval || call.tool === "add_reminder";
       if (approved) calls.push(call.tool);
+      const envelope = copy ? `b42@example.test, ${copy} c08@example.test` : "b42@example.test";
       const result = approved ? { ok: true, text: "Done.", effect: "confirmed" }
-        : { ok: false, consent_tier: "spoken", consent_token: "draft", consent: "Send the email to b42@example.test, “Lunch”, saying “Hi”?" };
+        : { ok: false, consent_tier: "spoken", consent_token: "draft", consent: `Send the email to ${envelope}, “Lunch”, saying “Hi”?` };
       queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
     });
     try {
@@ -9314,6 +9315,54 @@ for (const target of ["Bea", "Zed", "none"]) {
       assert.deepEqual(sent, ["cara@example.test"]);
     } finally {
       resume.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
+for (const copy of ["cc", "bcc"]) for (const busy of [false, true]) for (const target of ["Bea", "Zed", "none"]) {
+  test(`KAR-537: opaque Gmail copies cannot clear an unresolved withdrawal (${copy}, busy: ${busy}, ${target})`, async (t) => {
+    const { ws, say, frame, hooks, models, untilReply, holdDispatch, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+    const model = hooks.model;
+    hooks.model = async (input) => {
+      if (models() === 1) return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL",
+        arguments: { recipient_email: "cara@example.test", body: "Please email Bea." } });
+      if (models() === 3) return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL",
+        arguments: { recipient_email: "b42@example.test", [copy]: ["c08@example.test"], body: "Hi" } }, 3);
+      return model(input);
+    };
+    await say("ask", "Email Cara about the overdue draft and then please email Bea");
+    const first = ws.last("confirm")!.id;
+    await frame(ws, "request", spokenAnswer("first", first));
+    await drain();
+    const card = ws.last("confirm")!;
+    assert.notEqual(card.id, first);
+    assert.match(card.prompt, /b42@example.test/);
+    assert.match(card.prompt, /c08@example.test/);
+    const hold = busy ? holdDispatch() : undefined;
+    try {
+      if (hold) {
+        await frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true });
+        await hold.preparing;
+        hooks.get = async () => {};
+      }
+      if (target !== "none") {
+        const reply = untilReply("stop");
+        await frame(ws, "request", spokenAnswer("stop", undefined, `Stop the email to ${target}`));
+        await reply;
+        assert.match(ws.last("reply")!.text, /new request/);
+      }
+      assert.deepEqual(sent, ["cara@example.test"]);
+      hold?.release();
+      await drain();
+      for (const request of ["late", "duplicate"]) {
+        await frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true, request });
+        await drain();
+      }
+      assert.deepEqual(sent, target === "none" ? ["cara@example.test", "b42@example.test"] : ["cara@example.test"]);
+    } finally {
+      hold?.release();
       await frame(ws, "stop");
       await drain();
     }
