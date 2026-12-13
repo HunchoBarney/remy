@@ -5790,8 +5790,9 @@ export class Home extends DurableObject<Env> {
       const warning = "That step has already started and may still finish.";
       const retry = withdrawal.proposals?.some(({ target, proposal }) => proposal.busy === "press"
         && (selected.some((item) => item === target) || [...stopped].some((item) => item === target)));
-      const withheld = retry ? "I didn’t retry the action. I couldn’t confirm what it would do."
-        : withdrawal.unresolvedContinuation && !dispatched ? "I held back the next send because I couldn’t verify the recipient. Please name the recipient in a new request."
+      const fresh = "Please name the recipient in a new request.";
+      const withheld = retry ? "I didn’t retry the action. I couldn’t confirm what it would do." + (withdrawal.unresolvedContinuation ? ` ${fresh}` : "")
+        : withdrawal.unresolvedContinuation && !dispatched ? `I held back the next send because I couldn’t verify the recipient. ${fresh}`
         : withdrawal.unresolvedChat && !dispatched ? "I held back the message because I couldn’t verify the group. Please name the chat in a new request."
         : withdrawal.wholeSend && !dispatched ? "I stopped the whole send before it went out." : undefined;
       if (stopped.size) {

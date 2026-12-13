@@ -533,6 +533,40 @@ test("KAR-537: a bounded conversation label cannot protect a withdrawn member", 
   assert.equal(selected("Stop the text to Ada, not the text to Bea & Ada"), true);
 });
 
+test("KAR-537: a reply source is confined to the address, not the body or a later task", () => {
+  const withdraw = "Stop the email to Bea, not the email to Ada";
+  const protect = "Stop the email to Ada, not the email to Bea";
+  for (const channel of ["message", "email"]) {
+    const request = `Reply to the latest ${channel} from Bea saying I got an email from Ada`;
+    const initial = stopAction({ tool: "click", sending: true, request, recipient: stopRecipient(request) });
+    const prior = stopAction({ tool: channel === "message" ? "mail_send" : "messages_send", sending: true });
+    prior.following = followingSend({ request: `Email Cara saying OK and then ${request}` }, { body: "OK" });
+    const next = nextSendAction(prior, undefined, "press_key", "");
+    for (const action of [initial, next]) {
+      assert.equal(!!stopTargets(withdraw, [], [action], action, { bound: false })?.declines.has(action), channel === "email");
+    }
+  }
+  for (const prefix of ["Reply to Bea", "Reply to the latest email from Bea", "Reply all to the email from Bea"]) {
+    for (const body of ["I got an email from Ada", "email", "Bea", "Hi"]) for (const marker of [" ", " saying "]) {
+      const request = `${prefix}${marker}${body} and then remind me to read the message from Ada`;
+      const recipient = stopRecipient(request, { message_body: body });
+      assert.deepEqual(recipient, ["bea"], request);
+      const prior = stopAction({ tool: "mail_send", sending: true });
+      prior.following = followingSend({ request: `Email Cara saying OK and then ${request}` }, { body: "OK" });
+      for (const tool of ["GMAIL_REPLY_TO_THREAD", "OUTLOOK_REPLY_EMAIL", "mail_send", "click", "press_key", "computer"]) {
+        const destinations = tool === "mail_send" || tool.includes("REPLY") ? { mailbox: "b42@example.test" } : {};
+        const initial = stopAction({ tool, sending: true, request, recipient, ...destinations });
+        const next = nextSendAction(prior, undefined, tool, "", undefined, destinations, body);
+        for (const action of [initial, next]) {
+          const decline = (text: string) => !!stopTargets(text, [], [action], action, { bound: false })?.declines.has(action);
+          assert.ok(decline(withdraw), `${tool}: ${request}`);
+          assert.ok(!decline(protect), `${tool}: ${request}`);
+        }
+      }
+    }
+  }
+});
+
 test("KAR-537: a clipped Mail preview cannot turn an opaque draft address into a known contact", () => {
   const prior = stopAction({ tool: "mail_send", request: "Email Cara", sending: true });
   prior.following = "unresolved";

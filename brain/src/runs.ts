@@ -364,11 +364,15 @@ function messageAddress(raw: string[]) {
   const role = nameStem(raw[channel]);
   if (end > first + 1 && raw[channel + 1] !== "to" && raw[channel + 1] !== "from") return { role, start: first + 1, end };
   if (first !== channel && raw[channel + 1] && !BREAK.has(raw[channel + 1])) return;
+  const start = channel + (raw[channel + 1] === "to" || raw[channel + 1] === "from" ? 2 : 1);
   if (!CHANNEL.has(role)) {
-    const from = raw.findIndex((word, i) => i > channel && word === "from" && CHANNEL.has(raw[i - 1]));
-    if (from !== -1) return { role, start: from + 1, end: raw.length };
+    for (let i = start; i < raw.length; i++) {
+      const word = raw[i];
+      if (CHANNEL.has(word) && raw[i + 1] === "from") return { role, source: nameStem(word), start: i + 2, end: raw.length };
+      if ((BREAK.has(word) && word !== "to") || (!FILLER.has(word) && !NOT_WHO.has(word) && !EVERY_WORD.test(word))) break;
+    }
   }
-  return { role, start: channel + (raw[channel + 1] === "to" || raw[channel + 1] === "from" ? 2 : 1), end: raw.length };
+  return { role, start, end: raw.length };
 }
 
 function batchRecipient(run: Pick<Addressable, "request" | "turn">, body?: string) {
@@ -558,8 +562,9 @@ export function followingSend(run: Pick<Addressable, "request" | "turn"> | strin
 
 function subjects(raw: string[]): string[] {
   const { subject, first } = taskSubject(raw);
-  const address = COMPOSING.has(first) && messageAddress(raw);
-  return address ? [first, address.role] : subject;
+  const address = messageAddress(raw);
+  if (address?.source) return [first, address.role, address.source];
+  return address && COMPOSING.has(first) ? [first, address.role] : subject;
 }
 
 function stopTask(run: Addressable, competing: boolean) {
@@ -801,27 +806,30 @@ export function stopAction(pending: PendingTask): StopAction {
 
 export function nextSendAction(previous: StopAction, request: string | undefined, tool: string, prompt: string, prior = previous.recipients[0],
   destinations: Pick<PendingTask, "mailbox" | "labels" | "display" | "contact"> = {}, body?: string): StopAction {
-  if (previous.following === "unresolved") {
-    const action = stopAction({ tool, sending: true, ...destinations });
+  const end = prior.findIndex((word) => BREAK.has(word));
+  const following = previous.following ?? (end > 0 ? prior.slice(end + 1) : []);
+  const { address, recipient } = sendParts(following === "unresolved" ? [] : following, body);
+  const continued = (part: PendingTask) => {
+    const action = stopAction({ ...part, tool, sending: true, ...destinations });
+    if (![...action.subjects].some((word) => CHANNEL.has(word))) {
+      const channels = address?.source ? [address.source] : [...previous.subjects].filter((word) => CHANNEL.has(word));
+      action.words = action.subjects = new Set([...action.subjects, ...channels]);
+    }
+    return action;
+  };
+  if (address && typeof destinations.mailbox === "string" && (tool === "mail_send" || /^(?:GMAIL|OUTLOOK)_/.test(tool))) {
+    const names = addressedNames(recipient);
+    return continued({ request: address.role, recipient: names.length === 1 ? names[0] : undefined });
+  }
+  const group = address && addressedGroup(address.role, recipient);
+  if ((!group || destinations.mailbox) && stopRecipient(prompt).length) return continued({ request: prompt });
+  if (address && recipient.length) return continued({ request: address.role, recipient, group });
+  const action = continued({ request: following === "unresolved" ? undefined : request });
+  if (following === "unresolved") {
     const named = typeof destinations.contact === "string" && destinations.contact.trim() && !destinations.contact.includes("@");
     return named ? action : { ...action, unresolvedContinuation: true };
   }
-  const end = prior.findIndex((word) => BREAK.has(word));
-  const { address, recipient } = sendParts(previous.following ?? (end > 0 ? prior.slice(end + 1) : []), body);
-  if (address && typeof destinations.mailbox === "string" && (tool === "mail_send" || /^(?:GMAIL|OUTLOOK)_/.test(tool))) {
-    const names = addressedNames(recipient);
-    return stopAction({ request: address.role, recipient: names.length === 1 ? names[0] : undefined, tool, sending: true, ...destinations });
-  }
-  const group = address && addressedGroup(address.role, recipient);
-  if ((!group || destinations.mailbox) && stopRecipient(prompt).length) return stopAction({ request: prompt, tool, sending: true, ...destinations });
-  if (address && recipient.length) {
-    return stopAction({ request: address.role, recipient, tool, sending: true, group, ...destinations });
-  }
-  const action = stopAction({ request, tool, sending: true, ...destinations });
   if (destinations.mailbox && !action.unknownRecipient) return action;
-  if (!request && ![...action.subjects].some((word) => CHANNEL.has(word))) {
-    action.words = action.subjects = new Set([...action.subjects, ...[...previous.subjects].filter((word) => CHANNEL.has(word))]);
-  }
   return { ...action, recipients: [[]], unknownRecipient: true };
 }
 
@@ -858,7 +866,12 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
     && identities.some((card) => card.resolvingChat && matches(requested[0], card));
   const resolvingMail = !settled && identities.some((card) => card.resolvingRecipient && card.subjects.has("email")
     && requested.some((name) => name.recipient.length && name.terms.every((word) => card.subjects.has(word))));
+  const possibleChannels = requested.flatMap((name) => name.recipient.length
+    ? name.terms.filter((word) => CHANNEL.has(word) && MESSAGING.has(word)) : []);
   const decisions = cards.map(({ action, card, index }) => {
+    if (card.sending && possibleChannels.length && ![...card.subjects].some((word) => CHANNEL.has(word))) {
+      card = { ...card, subjects: new Set([...card.subjects, ...possibleChannels]) };
+    }
     if (generic && card.sending && ![...requested, ...protectedNames].some((name) => matches(name, card))) {
       const identity = new Set([...card.words, "message"]);
       card = { ...card, words: identity, subjects: identity };
