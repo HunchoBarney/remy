@@ -33,10 +33,10 @@ export function Section({ title, action, children, className }: { title: string;
 }
 
 /** The count a list keeps folded, and the way to see it: nothing is hidden without saying how much. */
-export function ShowMore({ hidden, open, onToggle, className }: { hidden: number; open: boolean; onToggle: () => void; className?: string }) {
+export function ShowMore({ hidden, open, onToggle, className, allowWhileStale }: { hidden: number; open: boolean; onToggle: () => void; className?: string; allowWhileStale?: boolean }) {
   if (hidden <= 0) return null
   return (
-    <Button size="xs" variant="ghost" className={cn("rounded-full text-muted-foreground", className)} aria-expanded={open} onClick={onToggle}>
+    <Button data-live={allowWhileStale || undefined} size="xs" variant="ghost" className={cn("rounded-full text-muted-foreground", className)} aria-expanded={open} onClick={onToggle}>
       {open ? "Show fewer" : `Show ${hidden} more`}
     </Button>
   )

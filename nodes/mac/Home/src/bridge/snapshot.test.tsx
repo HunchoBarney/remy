@@ -365,6 +365,59 @@ describe("stale rows on screen (KAR-525)", () => {
     expect(actions()).toMatchObject([{ action: "dismiss", suggestion: suggestion.id }])
   })
 
+  it.each(["offline", "online"])("expands saved Inbox suggestions while %s without enabling row actions", (state) => {
+    const first = open()
+    const suggestions = Array.from({ length: 9 }, (_, i) => ({
+      id: `saved-${i + 1}`, kind: "offer", title: `Offer ${i + 1}`, at: Date.now(), mail_actions: [],
+    }))
+    const frame = { type: "suggestions", suggestions, used: 9 }
+    first.push(frame)
+    vi.advanceTimersByTime(1000)
+    first.client.dispose()
+    const { client, sent, push } = open()
+    push({ type: "connection", state })
+    push({ type: "features", types: ["suggestion.feedback"] })
+    const el = document.createElement("div")
+    document.body.append(el)
+    const root = createRoot(el)
+    unmounts.push(() => { act(() => root.unmount()); el.remove(); client.dispose() })
+    act(() => root.render(<RemyProvider client={client}><TooltipProvider><Inbox onChat={() => {}} /></TooltipProvider></RemyProvider>))
+    const section = el.querySelector('section[aria-label="From Remy"]')!
+    const toggle = [...section.querySelectorAll("button")].find((button) => button.textContent === "Show 1 more")!
+    const rows = () => section.querySelectorAll("li")
+    const press = (button: HTMLButtonElement, key?: string) => act(() => {
+      if (key) {
+        button.focus()
+        const down = button.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }))
+        const up = button.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true, cancelable: true }))
+        if (down && up) button.click()
+      } else {
+        button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))
+        button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }))
+      }
+    })
+    expect(rows()).toHaveLength(8)
+    press(toggle)
+    expect(rows()).toHaveLength(9)
+    expect(rows()[8].textContent).toContain("Offer 9")
+    press(toggle, "Enter")
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    press(toggle, " ")
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
+    expect(rows()[8].textContent).toContain("Offer 9")
+    const action = (label: string) => rows()[8].querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+    const writes = () => sent.filter((m) => m.type === "suggestion.feedback" || m.type === "suggestion.act")
+    press(action("Less like this"))
+    press(action("Less like this"), "Enter")
+    press(action("Dismiss"), " ")
+    expect(writes()).toEqual([])
+    if (state === "offline") push({ type: "connection", state: "online" })
+    push(frame)
+    expect(writes()).toEqual([])
+    press(action("Less like this"))
+    expect(writes()).toMatchObject([{ type: "suggestion.feedback", suggestion: "saved-9", less: "kind" }])
+  })
+
   it.each(["stale feed", "stale lists", "missing Mac lists", "missing Brain lists", "fresh"])("Inbox Add to to-dos with %s", async (state) => {
     const first = open()
     const issue = { id: "linear:EX-1", app: "linear", kind: "due", at: Date.now(), due_at: Date.now() + 3_600_000, url: "https://example.test/current" }
