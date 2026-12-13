@@ -7724,15 +7724,20 @@ for (const title of ["Ada & Bea", "Bea & Ada", "Ada, Bea", "Bea, Ada"]) for (con
   });
 }
 
-for (const phase of ["pending", "shown", "approving"]) for (const second of ["same", "other", "direct", "failed"]) {
-  test(`KAR-537: a late conversation label competes with the original ${phase} group (${second})`, async (t) => {
+for (const phase of ["pending", "shown", "approving"]) for (const second of ["same", "other", "direct", "failed"]) for (const bounded of ["", "first", "second", "both"]) {
+  if (bounded && second !== "same" && second !== "other") continue;
+  const title = bounded ? "Ada & Bea" : "Sam Woods";
+  const firstNamed = bounded === "first" || bounded === "both", secondNamed = bounded === "second" || bounded === "both";
+  const scenario = bounded ? `bounded group label (${bounded}) competes with the original` : "a late conversation label competes with the original";
+  test(`KAR-537: ${scenario} ${phase} group (${second})`, async (t) => {
     const { ws, frame, access, hooks, models, untilReply, holdAdmission, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
     const first = Promise.withResolvers<string>(), next = Promise.withResolvers<string>();
     const send = ws.send.bind(ws), model = hooks.model, calls: string[] = [];
     hooks.model = async (request) => {
       if (models() > 2) return model(request);
+      const named = models() === 1 ? firstNamed : secondNamed;
       return modelReply([{ type: "function_call", id: `s${models()}`, call_id: `s${models()}`, status: "completed", name: "messages",
-        arguments: JSON.stringify({ action: "send", text: models() === 1 ? "First" : "Second", final: true }) }], models());
+        arguments: JSON.stringify({ action: "send", ...(named ? { group: true, chat: title } : {}), text: models() === 1 ? "First" : "Second", final: true }) }], models());
     };
     t.mock.method(ws, "send", (raw: string) => {
       send(raw);
@@ -7744,13 +7749,13 @@ for (const phase of ["pending", "shown", "approving"]) for (const second of ["sa
     });
     const show = (id: string, body: string, who: string) => frame(ws, "result", { id, ok: false, consent_tier: "spoken",
       consent_token: body, consent: `Send “${body}” to ${who} in Messages?` });
-    await frame(ws, "request", spokenAnswer("one", undefined, "Text this chat saying First"));
+    await frame(ws, "request", spokenAnswer("one", undefined, `Text ${firstNamed ? "Ada and Bea" : "this chat"} saying First`));
     const a = await first.promise;
-    await frame(ws, "request", spokenAnswer("two", undefined, "Text this chat saying Second"));
+    await frame(ws, "request", spokenAnswer("two", undefined, `Text ${secondNamed ? "Ada and Bea" : "this chat"} saying Second`));
     const b = await next.promise;
     if (phase !== "pending") {
       const asked = untilReply("one");
-      await show(a, "First", "the group Sam Woods");
+      await show(a, "First", `the group ${title}`);
       await asked;
     }
     const busy = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
@@ -7763,11 +7768,11 @@ for (const phase of ["pending", "shown", "approving"]) for (const second of ["sa
     const admission = holdAdmission();
     try {
       const replied = untilReply("stop");
-      const stopping = frame(ws, "request", spokenAnswer("stop", undefined, "Cancel the texts, not the text to Sam Woods"));
+      const stopping = frame(ws, "request", spokenAnswer("stop", undefined, `Cancel the texts, not the text to ${title}`));
       await admission.checking;
-      if (phase === "pending") await show(a, "First", "the group Sam Woods");
+      if (phase === "pending") await show(a, "First", `the group ${title}`);
       if (second === "failed") await frame(ws, "result", { id: b, ok: false, error: "No chat found." });
-      else await show(b, "Second", second === "direct" ? "Sam Woods, one-on-one," : second === "other" ? "the group Alex Grey" : "the group Sam Woods");
+      else await show(b, "Second", second === "direct" ? "Sam Woods, one-on-one," : second === "other" ? "the group Alex Grey" : `the group ${title}`);
       admission.release();
       await Promise.all([stopping, replied]);
       assert.deepEqual(calls, []);
@@ -7790,8 +7795,9 @@ for (const phase of ["pending", "shown", "approving"]) for (const second of ["sa
   });
 }
 
-for (const copy of ["cc", "bcc"]) for (const match of [true, false]) {
-  test(`KAR-537: a late single mailbox competes with an earlier ${copy} (match: ${match})`, async (t) => {
+for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const display of ["Bea", "Smith, Bea"]) {
+  const scenario = display === "Bea" ? "a late single mailbox" : "a comma-formatted Mail recipient";
+  test(`KAR-537: ${scenario} competes with an earlier ${copy} (match: ${match})`, async (t) => {
     const tool = "GMAIL_REPLY_TO_THREAD";
     const { ws, frame, say, access, hooks, models, holdAdmission, holdDispatch, untilReply, drain, sent } =
       await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"], tool);
@@ -7822,7 +7828,7 @@ for (const copy of ["cc", "bcc"]) for (const match of [true, false]) {
       held.release();
       await new Promise<void>((resolve) => setImmediate(resolve));
       assert.deepEqual(sent, []);
-      await frame(ws, "result", { id, ok: false, consent: "Send the email to Bea <b42@example.test>, saying “Hi”?", consent_token: "single", consent_tier: "spoken" });
+      await frame(ws, "result", { id, ok: false, consent: `Send the email to ${display} <b42@example.test>, saying “Hi”?`, consent_token: "single", consent_tier: "spoken" });
       admission.release();
       await Promise.all([stopping, reply]);
       await drain();

@@ -321,8 +321,12 @@ const connectorTool = (action: AppAction) => action.tool === REMY_BULK ? String(
 const unsubscribeMail = (action?: AppAction): Unsubscribe[] => action?.tool === REMY_UNSUBSCRIBE && Array.isArray(action.arguments.targets)
   ? action.arguments.targets.filter((target) => target.mailto) : [];
 
+function mailRecipients(prompt?: string) {
+  return /^Send the email to (.+?)(?=, (?:from |attaching |“|saying “))/s.exec(prompt ?? "")?.[1];
+}
+
 function mailEnvelope(prompt?: string) {
-  const recipients = /^Send the email to (.+?)(?=, (?:from |attaching |“|saying “))/s.exec(prompt ?? "")?.[1];
+  const recipients = mailRecipients(prompt);
   if (!recipients) return;
   const addresses = [...recipients.matchAll(/(?:^|, )(?:(?:blind-)?copying )?(?:([^@<>]+?) <)?([^<>,\s]+@[^<>,\s]+)>?(?=, |$)/g)];
   if (addresses.length < 2 && !recipients.includes(", copying ") && !recipients.includes(", blind-copying ")) return;
@@ -340,7 +344,7 @@ function sendPress(tool: string, args: Record<string, unknown>, tier?: NodeResul
 }
 
 function mailAddress(prompt: string) {
-  const to = /^Send the email to ([^,]+),/.exec(prompt)?.[1]?.trim();
+  const to = (mailRecipients(prompt) ?? /^Send the email to ([^,]+),/.exec(prompt)?.[1])?.trim();
   const named = /^(.+?)\s*<([^<>]+)>$/.exec(to ?? "");
   return { display: named?.[1] ?? (to?.includes("@") ? undefined : to), mailbox: named?.[2] ?? (to?.includes("@") ? to : undefined) };
 }
@@ -369,14 +373,16 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
   }
   if (previous && tool !== "mail_send" && (!message || args.group === true || message.group)) {
     const next = nextSendAction(previous, undefined, tool, tool === "messages_send" ? "" : prompt);
-    if (tool !== "messages_send" || next.opaqueGroup) return next;
+    if (tool !== "messages_send") return next;
+    if (next.opaqueGroup) return { ...next, groupTitle: message?.group };
   }
   const recipient = message ?? (envelope ? { recipient_email: envelope.mailbox } : args);
   const action = stopAction({ tool, sending: true, request, group: !previous ? intendedGroup(task) : undefined,
     contact: tool === "messages_send" && args.group !== true ? args.chat : job.turn.consentRecipient,
     recipient: stopRecipient(request ?? "", recipient, job.turn.openApps, previous ? undefined : job.editOf),
     ...(envelope ?? mail) });
-  if (message?.group && !action.opaqueGroup) {
+  if (message?.group) {
+    if (action.opaqueGroup) return { ...action, groupTitle: message.group };
     return { ...action, recipients: [[]], unknownRecipient: true, unresolvedChat: message.group };
   }
   if (!envelope && args.group !== true && (previous?.following || tool === "messages_send")) {
@@ -4120,7 +4126,7 @@ export class Home extends DurableObject<Env> {
     }
     for (const hold of remotes) jobs.push(hold.job);
     const recipients = "recipients" in selected ? selected.recipients : undefined;
-    const wholeSend = !selected.stopped.size && selected.declines.size === 1 && [...selected.declines].some((step) => step.opaqueGroup && recipients?.has(step));
+    const wholeSend = !selected.stopped.size && selected.declines.size === 1 && [...selected.declines].some((step) => step.opaqueGroup);
     if (!all && !pinned) for (const job of running) {
       const proposal = job.proposing;
       if (!proposal || !selected.declines.has(proposal.identity)) continue;
@@ -5271,9 +5277,8 @@ export class Home extends DurableObject<Env> {
       if (going?.request && !requester && (attachment.kind ?? "mac") === "mac" && !args.approved && !args.approval
           && (!going.approval || going.approval.completed) && (tool === "messages_send" || tool === "mail_send" || sendPress(tool, args))) {
         const identity = macSendIdentity(going, tool, args);
-        const known = tool === "messages_send" && identity.opaqueGroup;
         going.retiredSend = false;
-        proposal = going.proposing = known ? { identity } : {
+        proposal = going.proposing = {
           identity: resolvingSend(identity, tool, args),
           resolved: new Promise<StopAction | undefined>((resolve) => { resolveProposal = resolve; }),
         };
@@ -5721,7 +5726,7 @@ export class Home extends DurableObject<Env> {
           const decision = actual && stopTargets(text, [], [actual], actual, { bound: false });
           if (actual && decision?.declines.has(actual)) {
             if (actual.unresolvedChat) withdrawal.unresolvedChat = true;
-            if (actual.opaqueGroup && "recipients" in decision && decision.recipients?.has(actual)) withdrawal.wholeSend = true;
+            if (actual.opaqueGroup) withdrawal.wholeSend = true;
           } else excluded.add(target);
         }
       }

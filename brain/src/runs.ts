@@ -217,7 +217,8 @@ const stopTerms = (part: string) => termsOf(words(part));
 
 interface StopName { words: ReadonlySet<string>; subjects: ReadonlySet<string>; recipients: string[][]; addressed?: string[] }
 export interface StopAction extends StopName {
-  label: string[]; sending: boolean; completed?: boolean; unknownRecipient?: boolean; resolvingRecipient?: boolean; resolvingChat?: boolean; opaqueGroup?: boolean; unresolvedChat?: string;
+  label: string[]; sending: boolean; completed?: boolean; unknownRecipient?: boolean; resolvingRecipient?: boolean; resolvingChat?: boolean;
+  opaqueGroup?: boolean; groupTitle?: string; unresolvedChat?: string;
   mailboxes?: string[]; mailboxRecipient?: string[];
   nextRecipient?: number; members?: { alias: string[]; local: string[] }[]; unassigned?: string[][]; following?: string[];
 }
@@ -581,10 +582,12 @@ function excludedConversation({ requested, exclusions, names }: ReturnType<typeo
   const label = conversationLabel(requested, exclusions);
   if (!label) return;
   const { role, terms, recipient, clause } = label;
-  const found = cards.filter((card) => card.unresolvedChat && card.subjects.has(role)
-    && terms.every((word) => card.subjects.has(word)) && clause.endsWith(` ${card.unresolvedChat.toLowerCase()}`)
-    && words(card.unresolvedChat).join(" ") === recipient.join(" "));
-  if (found.length !== 1 || [...names, ...cards].some((task) => matches({ terms, recipient }, task))) return;
+  const found = cards.filter((card) => {
+    const title = card.groupTitle ?? card.unresolvedChat;
+    return title && card.subjects.has(role) && terms.every((word) => card.subjects.has(word))
+      && clause.endsWith(` ${title.toLowerCase()}`) && words(title).join(" ") === recipient.join(" ");
+  });
+  if (found.length !== 1 || [...names, ...cards.filter((card) => !card.opaqueGroup)].some((task) => matches({ terms, recipient }, task))) return;
   return { conversation: found[0], terms, recipient: [] };
 }
 
@@ -756,7 +759,7 @@ interface ActionSelection {
 function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], generic = false, settled = false): ActionSelection | undefined {
   if (!actions.length) return;
   const cards = actions.flatMap<{ action: StopAction; card: StopAction; index?: number }>((action) => {
-    if (action.nextRecipient === undefined) return [{ action, card: action }];
+    if (action.nextRecipient === undefined || action.opaqueGroup) return [{ action, card: action }];
     const start = Math.min(action.nextRecipient, action.recipients.length - 1);
     return action.recipients.slice(start).map((recipient, i) => {
       const index = start + i;
@@ -787,11 +790,12 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
       || (unassigned(name) && !cards.some((other) => other.action === action && matches(name, other.card)))
       || (card.unknownRecipient && relevant(name)
         && !names.some((task) => matches(name, task)) && !cards.some((other) => matches(name, other.card))));
-    const protectedCard = protectedNames.some((name) => matches(name, card) && !targets.some((target) => moreSpecific(target, name))
+    const protectedCard = protectedNames.some((name) => !(action.opaqueGroup && targets.length && name.recipient.length)
+      && matches(name, card) && !targets.some((target) => moreSpecific(target, name))
       && (index === undefined || !name.recipient.length || [...card.recipients, action.members?.[index].local].some((address) =>
         address?.length === name.recipient.length && name.recipient.every((word, i) => address[i] === word))));
     if ((action.resolvingRecipient || action.unresolvedChat) && requested.some(relevant)) declines.add(action);
-    if (resolvingChats && (action.resolvingChat || action.unresolvedChat) && targets.length) declines.add(action);
+    if (resolvingChats && (action.resolvingChat || action.unresolvedChat || action.groupTitle) && targets.length) declines.add(action);
     if (resolvingMail && action.mailboxes?.length && !action.completed) declines.add(action);
     const unresolvedExclusion = protectedNames.some(unassigned) || (action.unresolvedChat && protectedNames.some(relevant));
     return { card, action, index, targets, protectedCard, unresolvedExclusion };

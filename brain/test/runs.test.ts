@@ -523,3 +523,12 @@ test("KAR-537: a later clause is neither the single recipient nor an unassigned 
     assert.deepEqual(stopTargets(text, [], [other])?.declines, new Set());
   }
 });
+
+test("KAR-537: a bounded conversation label cannot protect a withdrawn member", () => {
+  const group = { ...stopAction({ tool: "messages_send", sending: true, group: { role: "text", names: [["ada"], ["bea"]] } }), groupTitle: "Ada & Bea" };
+  const selected = (text: string) => stopTargets(text, [], [group], group, { bound: false })!.declines.has(group);
+  assert.equal(selected("Cancel the texts, not the text to Ada & Bea"), false);
+  assert.equal(selected("Cancel the texts, not the text to Bea & Ada"), true);
+  assert.equal(selected("Stop the text to Bea, not the text to Ada & Bea"), true);
+  assert.equal(selected("Stop the text to Ada, not the text to Bea & Ada"), true);
+});
