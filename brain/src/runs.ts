@@ -168,7 +168,7 @@ function capitalised(label: string): string {
 }
 
 interface EditSpan { words: string[]; minimum: number }
-export interface TaskIdentity { subject: string[]; recipient?: string[]; batchRecipient?: string[]; editSpan?: EditSpan; label?: string }
+export interface TaskIdentity { subject: string[]; recipient?: string[]; batchRecipient?: string[]; editSpan?: EditSpan; label?: string; following?: StopAction["following"] }
 
 /** A run as voice addresses it. */
 export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[]; pendingAction?: unknown }; sendHints?: string[]; retiredSend?: boolean; chat?: string; editOf?: TaskIdentity; approval?: StopAction; approvalFor?: string; nonSendApproval?: boolean; asking?: boolean }
@@ -334,7 +334,11 @@ export function editIdentity(run: Addressable, text: string): TaskIdentity | und
   if (object[0] !== "it" && !((CHANNEL.has(target) || COMPOSING.has(target)) && subject.includes(target))) return;
   const prior = previous.editOf ?? { subject, recipient, batchRecipient: batchRecipient(previous) };
   const parts = sendParts(object);
-  if (!parts.address || !["to", "from"].includes(object[parts.address.start - 1])) return prior;
+  const next = parts.address ? followingSend(object) : afterUnspecifiedBody(object, 0);
+  const following = next.length ? (parts.address ? next : "unresolved") : followingSend(previous);
+  if (!parts.address || !["to", "from"].includes(object[parts.address.start - 1])) {
+    return following.length ? { ...prior, following } : prior;
+  }
   const current = addressHeading(parts.recipient);
   const last = addressedNames(current).at(-1);
   const old = addressedNames(prior.batchRecipient ?? []);
@@ -343,7 +347,8 @@ export function editIdentity(run: Addressable, text: string): TaskIdentity | und
   const minimum = confirmed.length !== 1 ? 1 : priorSpan && confirmed[0] === old.at(-1) ? priorSpan.minimum : confirmed[0].length;
   const literal = current.some((token) => token.includes("@") && words(token).every((word, i) => last?.[i] === word));
   const editSpan = last && last.length > minimum && !literal ? { words: last, minimum } : undefined;
-  return { subject, recipient: directRecipient(current), batchRecipient: current, editSpan, label: runLabel(object.join(" ")) };
+  return { subject, recipient: directRecipient(current), batchRecipient: current, editSpan, label: runLabel(object.join(" ")),
+    following: following.length ? following : undefined };
 }
 
 export function steeringTask(run: Addressable): Addressable {
@@ -381,10 +386,12 @@ function messageAddress(raw: string[]) {
   const first = raw.findIndex((word) => !FILLER.has(word));
   if (first < 0 || raw.slice(0, first).some((word) => NAME_SEPARATOR.test(word))) return;
   let channel = first;
-  if (COMPOSING.has(nameStem(raw[first]))) {
+  const composing = nameStem(raw[first]);
+  if (COMPOSING.has(composing)) {
+    if (raw[first + 1] === "to") return { role: composing, start: first + 2, end: raw.length };
     channel = -1;
     for (let i = first + 1; i < raw.length && !BREAK.has(raw[i]); i++) {
-      if (channel < 0 && nameStem(raw[first]) === "send" && COMPOSING.has(nameStem(raw[i])) && raw[i + 1] === "to"
+      if (channel < 0 && composing === "send" && COMPOSING.has(nameStem(raw[i])) && raw[i + 1] === "to"
         && raw.slice(first + 1, i).every((word) => FILLER.has(word))) {
         return { role: nameStem(raw[i]), start: i + 2, end: raw.length };
       }
@@ -642,9 +649,10 @@ function afterUnspecifiedBody(raw: string[], start: number): string[] | "unresol
   return next ?? [];
 }
 
-export function followingSend(run: Pick<Addressable, "request" | "turn"> | string[] | "unresolved",
+export function followingSend(run: Pick<Addressable, "request" | "turn" | "editOf"> | string[] | "unresolved",
   args?: Record<string, unknown>, clipped = false, preview?: string): string[] | "unresolved" {
   if (run === "unresolved") return run;
+  if (!Array.isArray(run) && run.editOf?.following) return run.editOf.following;
   const raw = Array.isArray(run) ? run : taskWords(run, "send");
   const { address, clause, start, end, quoted, declared } = sendParts(raw, sendBody(args));
   if (!address) return [];

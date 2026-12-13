@@ -373,6 +373,46 @@ test("KAR-537: keep the requested draft addressee before and after the send chan
   }
 });
 
+test("KAR-537: a draft correction retires only the replaced destination", () => {
+  for (const request of ["Send the draft to Ada", "Draft an email to Ada"]) {
+    const original = { id: "old", request, label: runLabel(request), started: 1 };
+    for (const to of ["Bea", "Bea Green", "bea@example.test"]) {
+      const edit = `No, update the draft to ${to} and then remind me to get milk`;
+      const current = { id: "new", request: edit, label: "Draft", started: 2, editOf: editIdentity(original, edit) };
+      const neutral = "No, make it shorter";
+      const next = { ...current, request: neutral, editOf: editIdentity(current, neutral) };
+      for (const job of [current, next]) {
+        assert.deepEqual(control(`Stop the draft to ${to}`, [original, job]), { kind: "stop", runs: ["new"] });
+        assert.deepEqual(control("Stop the draft to Ada", [original, job]), { kind: "stop", runs: ["old"] });
+        assert.deepEqual(control("Stop the draft to Ada", [job]), { kind: "clarify" });
+      }
+    }
+    const edit = "No, make the draft to Bea shorter";
+    const job = { ...original, request: edit, editOf: editIdentity(original, edit) };
+    assert.deepEqual(control("Stop the draft to Bea", [job]), { kind: "stop", runs: ["old"], clarifyRecipient: true });
+  }
+});
+
+test("KAR-537: a content edit keeps the bounded next send, not the original body", () => {
+  const request = "Email Cara saying “Go and email Dana now” and then send the draft to Bea";
+  const original = { id: "first", request, label: runLabel(request), started: 1 };
+  for (const edit of ["No, make it shorter", "No, make the email to Cara shorter", "No, update the email to Cara"]) {
+    const current = { ...original, request: edit, editOf: editIdentity(original, edit) };
+    const again = "No, fix it";
+    for (const job of [current, { ...current, request: again, editOf: editIdentity(current, again) }]) {
+      const following = followingSend(job, { body: "Email Dana" });
+      assert.deepEqual(following, followingSend(original));
+      const prior = { ...stopAction({ sending: true, tool: "GMAIL_SEND_EMAIL", mailbox: "cara@example.test" }), completed: true, following };
+      const mail = nextSendAction(prior, undefined, "mail_send", "", undefined, { mailbox: "b42@example.test" });
+      assert.deepEqual(pendingReply("Stop the draft to Bea", [], mail), { kind: "decline" });
+      assert.deepEqual(pendingReply("Stop the draft to Dana", [], mail), { kind: "clarify" });
+    }
+  }
+  const replacement = "No, update the email to Cara and then send the draft to Zed";
+  const next = followingSend({ ...original, request: replacement, editOf: editIdentity(original, replacement) });
+  assert.deepEqual(next, followingSend({ request: "Email Cara and then send the draft to Zed" }));
+});
+
 test("KAR-537: a reminder after an address cannot become its last member or hide its copy", () => {
   const old = { id: "job", request: "Draft an email to Cara and Dana", label: "Email Cara", started: 1 };
   const copy = stopAction({ tool: "GMAIL_REPLY_TO_THREAD", sending: true, mailbox: ["ada@example.test", "b42@example.test"] });

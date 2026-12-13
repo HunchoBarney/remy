@@ -6739,7 +6739,7 @@ export class Home extends DurableObject<Env> {
       if (name === "messages_send") {
         const { who, chat, text: body } = messageAddress(reply, args);
         confirm.recipient = stopRecipient(confirm.continued ? "" : request, { chat, text: body }, apps);
-        confirm.following ??= followingSend(confirm.continued ? approval?.following ?? [] : { request, turn }, { text: body });
+        confirm.following ??= followingSend(confirm.continued ? approval?.following ?? [] : { request, turn, editOf: run.editOf }, { text: body });
         if (typeof body === "string") reminder = `Text to ${who ?? "the open chat"}: “${body}”. Tap Approve on the Mac to send it.`;
       }
       if (name === "mail_send") {
@@ -6749,7 +6749,7 @@ export class Home extends DurableObject<Env> {
         const preview = body === undefined ? mailPreview(reply) : undefined;
         const clipped = !!preview && [...preview].length >= 160 && reply.endsWith("…”?");
         confirm.following = confirm.stopAction?.unresolvedContinuation ? "unresolved" : renewingMail ? renewedMail?.following ?? "unresolved"
-          : followingSend(confirm.continued ? approval?.following ?? [] : { request, turn }, { body }, clipped, preview);
+          : followingSend(confirm.continued ? approval?.following ?? [] : { request, turn, editOf: run.editOf }, { body }, clipped, preview);
         if (!confirm.continued && !confirm.stopAction) {
           confirm.possibleRecipients = draftAddressees({ request, turn }, body, confirm.mailbox, turn.consentRecipient);
           confirm.recipient = requestedRecipient({ body }, request);

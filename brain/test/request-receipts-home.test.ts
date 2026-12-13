@@ -7112,7 +7112,7 @@ for (const variant of ["one", "singular", "plural"]) {
       await release.promise;
       const draft = !body.input.slice(last).some((entry) => entry.type === "function_call_output");
       const args = draft ? { action: "draft", to, subject: "Work", body: job.id } : { action: "add", title: job.id, final: true };
-      return modelReply([{ type: "function_call", id: "m", call_id: "m", name: draft ? "mail" : "reminders",
+      return modelReply([{ type: "function_call", id: draft ? "m" : "r", call_id: draft ? "m" : "r", name: draft ? "mail" : "reminders",
         status: "completed", arguments: JSON.stringify(args) }], models());
     };
     t.mock.method(ws, "send", (raw: string) => {
@@ -9097,8 +9097,9 @@ for (const [names, body, target = "Bea", keep = "Ada"] of [["Ada May and Bea", "
   }
 }
 
-for (const phase of ["prepared", "waiting", "held"]) for (const edited of [false, true]) for (const to of ["Bea", "Zed"]) {
-  test(`KAR-537: Gmail keeps the requested draft role (${phase}, edited: ${edited}, ${to})`, async (t) => {
+for (const phase of ["prepared", "waiting", "held"]) for (const edited of [false, true])
+for (const readdress of edited ? [false, true] : [false]) for (const to of readdress ? ["Bea", "Ada"] : ["Bea", "Zed"]) {
+  test(`KAR-537: Gmail keeps the requested draft role (${phase}, edited: ${edited}, ${to})${readdress ? " after a draft correction" : ""}`, async (t) => {
     const { ws, frame, hooks, models, access, untilReply, holdDispatch, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
     const model = hooks.model;
     const editing = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
@@ -9121,10 +9122,10 @@ for (const phase of ["prepared", "waiting", "held"]) for (const edited of [false
     let held: ReturnType<typeof holdDispatch> | undefined;
     try {
       const asked = untilReply(id);
-      await frame(ws, "request", spokenAnswer("ask", undefined, "Send the draft to Bea"));
+      await frame(ws, "request", spokenAnswer("ask", undefined, readdress ? "Send the draft to Ada" : "Send the draft to Bea"));
       if (edited) {
         await editing.promise;
-        await frame(ws, "request", spokenAnswer("edit", undefined, "No, make it shorter"));
+        await frame(ws, "request", spokenAnswer("edit", undefined, readdress ? "No, update the draft to Bea" : "No, make it shorter"));
       }
       await (phase === "prepared" ? ready.promise : asked);
       const card = ws.last("confirm")?.id;
@@ -9157,12 +9158,14 @@ for (const phase of ["prepared", "waiting", "held"]) for (const edited of [false
   });
 }
 
-for (const change of ["edit", "renew", "edit and renew", "continue and renew", "different envelope"])
-for (const to of ["Bea", "Zed"]) {
+for (const change of ["edit", "renew", "edit and renew", "continue and renew", "different envelope", "edit destination", "edit destination and renew",
+  "edit then continue", "edit then continue and renew"])
+for (const to of change.includes("destination") ? ["Bea", "Ada"] : ["Bea", "Zed"]) {
   test(`KAR-537: the requested draft role stays with the same Mail operation (${change}, ${to})`, async (t) => {
     const { ws, frame, hooks, models, access, untilReply, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
-    const edited = change.startsWith("edit"), continued = change.startsWith("continue");
-    const renewed = change !== "edit", changed = change === "different envelope";
+    const edited = change.startsWith("edit"), continued = change.includes("continue");
+    const readdress = change.includes("destination"), changed = change === "different envelope";
+    const renewed = change.includes("renew") || changed;
     const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
     const editing = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
     hooks.model = async (request) => {
@@ -9171,8 +9174,9 @@ for (const to of ["Bea", "Zed"]) {
         await resume.promise;
         return model(request);
       }
-      if (continued && models() === 1) return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "cara@example.test", body: "OK" } });
-      const first = models() === (continued ? 3 : edited ? 2 : 1);
+      if (continued && models() === (edited ? 2 : 1)) return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL",
+        arguments: { recipient_email: "cara@example.test", body: edited ? "Lunch today" : "OK" } });
+      const first = models() === (continued ? 3 : 1) + Number(edited);
       if (!first && !calls.includes("fresh")) return model(request);
       const args = first ? { action: "send", draft_id: 42, final: false } : { action: "add", title: "milk", final: true };
       return modelReply([{ type: "function_call", id: "m", call_id: "m", name: first ? "mail" : "reminders", status: "completed",
@@ -9191,12 +9195,13 @@ for (const to of ["Bea", "Zed"]) {
       queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
     });
     try {
-      const request = `${continued ? "Email Cara saying “OK” and then " : ""}Send the draft to Bea and then remind me to get milk`;
+      const prior = continued ? `Email Cara saying “${edited ? "I will see you at lunch today" : "OK"}” and then ` : "";
+      const request = `${prior}Send the draft to ${readdress ? "Ada" : "Bea"} and then remind me to get milk`;
       await frame(ws, "request", spokenAnswer("ask", undefined, request));
       if (edited) {
         await editing.promise;
         const reply = untilReply("edit");
-        await frame(ws, "request", spokenAnswer("edit", undefined, "No, make it shorter"));
+        await frame(ws, "request", spokenAnswer("edit", undefined, readdress ? "No, make the draft to Bea shorter" : "No, make it shorter"));
         await reply;
         resume.resolve();
       }
