@@ -644,8 +644,8 @@ function subjects(raw: string[]): string[] {
 }
 
 function taskAddressees(run: Addressable, original: string[]) {
-  if (run.chat || run.editOf) return [original];
-  const { recipient } = sendParts(taskWords(run, "send"), undefined);
+  if (run.chat) return [original];
+  const recipient = run.editOf ? run.editOf.batchRecipient ?? original : batchRecipient(run);
   const names = addressedNames(recipient, true);
   return names[0]?.every((word, i) => word === original[i]) ? names : [original];
 }
@@ -761,9 +761,15 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
   const label = words(targets).join(" ");
   const exact = runs.filter((run) => words(run.label).join(" ") === label);
   const candidates = names.filter((task) => requested.some((name) => matches(name, task)));
+  const addressedJob = requested.some((name) => name.recipient.length && name.terms.some((word) => CHANNEL.has(word)));
+  const singular = addressedJob && requested.length === 1
+    && !stopName(targets).some(({ word, person }) => !person && CHANNEL.has(word) && word !== nameStem(word));
+  const specific = exact.length === 1 && !CHANNEL.has(label) ? candidates.find(({ run }) => run === exact[0]) : undefined;
+  const selected = specific && (!addressedJob || singular) ? [specific] : candidates;
   if (!exclusions.length && !cards.length) {
-    if (requested.some((name) => name.recipient.length && name.terms.some((word) => CHANNEL.has(word)))) {
-      return candidates.length ? { kind: "stop", runs: candidates.map(({ run }) => run.id) } : { kind: "clarify" };
+    if (addressedJob) {
+      if (!selected.length || (singular && selected.length !== 1)) return { kind: "clarify" };
+      return { kind: "stop", runs: selected.map(({ run }) => run.id) };
     }
     if (label === "message" || label === "send") {
       if (answering) return;
@@ -774,7 +780,6 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     return named.length ? { kind: "stop", runs: named } : undefined;
   }
   if (!candidates.length) return answering ? undefined : { kind: "clarify" };
-  const specific = exact.length === 1 && !CHANNEL.has(label) ? candidates.find(({ run }) => run === exact[0]) : undefined;
   if (!exclusions.length) {
     if (requested.length > 1) return { kind: "stop", runs: candidates.map(({ run }) => run.id) };
     return specific ? { kind: "stop", runs: [specific.run.id] } : undefined;
@@ -790,7 +795,6 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     });
     return literal.length === 1 ? { kind: "stop", runs: [literal[0].id] } : { kind: "clarify" };
   }
-  const selected = specific ? [specific] : candidates;
   if (!protectedNames.length) return { kind: "clarify" };
   const excluded = new Set<string>();
   let clarifyExclusion: string | undefined;
@@ -811,8 +815,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     if (found.length > 1) return { kind: "clarify" };
     if (!found.length) {
       if (protectsCard || recognizedMember) continue;
-      if (recipient.length && candidates.length === 1 && candidates[0].addressed && requested.length === 1
-        && requested[0].recipient.length && requested[0].terms.some((word) => CHANNEL.has(word))) {
+      if (recipient.length && addressedJob && requested.length === 1 && selected.every((task) => task.addressed)) {
         clarifyExclusion = targets.replace(/[,\s]+$/, "");
         continue;
       }
@@ -823,6 +826,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     } else excluded.add(found[0].run.id);
   }
   const stopped = selected.filter(({ run }) => !excluded.has(run.id)).map(({ run }) => run.id);
+  if ((singular || clarifyExclusion) && stopped.length !== 1) return { kind: "clarify" };
   return stopped.length ? { kind: "stop", runs: stopped, ...(clarifyExclusion && { clarifyExclusion }) } : { kind: "clarify" };
 }
 

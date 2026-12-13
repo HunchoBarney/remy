@@ -4145,9 +4145,10 @@ export class Home extends DurableObject<Env> {
     if (!selected) {
       if (pinned || ingress.confirmation || !others.length) return;
       const ordinary = control(text, others);
-      if (ordinary?.kind !== "stop") return;
-      const jobs = others.filter((run) => ordinary.runs.includes(run.id));
+      if (ordinary?.kind !== "stop" && ordinary?.kind !== "clarify") return;
+      const jobs = ordinary.kind === "stop" ? others.filter((run) => ordinary.runs.includes(run.id)) : others;
       if (!jobs.some((run) => run.node === node && (this.messageSend(run.turn.consentAction) || sendRoles(run).length))) return;
+      if (ordinary.kind === "clarify") return { jobs: [], targets: [] };
       return { jobs, targets: [], clarifyExclusion: ordinary.clarifyExclusion, release: pauseDispatch(jobs) };
     }
     const jobs = others.filter((run) => selected.stopped.has(run.id) || (prepared.has(run) && selected.declines.has(prepared.get(run)!)));

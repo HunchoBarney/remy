@@ -83,6 +83,52 @@ test("KAR-537: recognizing an excluded member does not exempt the indivisible jo
   }
 });
 
+test("KAR-537: singular withdrawal needs one positive job, even with a recognized exception", () => {
+  const card = stopAction({ tool: "mail_send", sending: true, mailbox: "dana@example.test" });
+  const ada = { id: "ada", request: "Draft an email to Ada", label: "Email Ada", started: 3 };
+  for (const to of ["Bea", "Ada and Bea", "Bea and Ada"]) {
+    const first = { id: "one", request: `Draft an email to ${to} and then remind me to get milk`, label: "Email Bea", started: 1 };
+    const second = { ...first, id: "two", started: 2 };
+    for (const jobs of [[first, second], [second, ada, first]]) {
+      for (const except of ["", ", not the email to Ada", ", not the email to Zed"]) {
+        const text = `Stop the email to Bea${except}`;
+        assert.deepEqual(control(text, jobs), { kind: "clarify" });
+        assert.deepEqual(pendingReply(text, jobs, card), { kind: "clarify" });
+        const selected = stopTargets(text, jobs, [card], card, { bound: false, waiting: true })!;
+        assert.equal(selected.stopped.size, 0);
+        assert.equal(selected.declines.size, 0);
+        if (except.endsWith("Zed") || (except && to === "Bea" && !jobs.includes(ada))) continue;
+        const plural = `Stop the emails to Bea${except}`;
+        assert.deepEqual(control(plural, jobs), { kind: "stop", runs: ["two", "one"] });
+        assert.deepEqual(pendingReply(plural, jobs, card), { kind: "stop", runs: jobs.filter((job) => job !== ada).map((job) => job.id) });
+      }
+      assert.deepEqual(control("Stop all", jobs), { kind: "stop", runs: jobs.length === 3 ? ["ada", "two", "one"] : ["two", "one"] });
+    }
+    const send = { ...second, request: `Send the email to ${to}` };
+    const specific = "Stop the email to Bea, not the draft to Bea";
+    const result = { kind: "stop", runs: ["two"] };
+    assert.deepEqual(control(specific, [first, send]), result);
+    assert.deepEqual(pendingReply(specific, [send, first], card), result);
+  }
+});
+
+test("KAR-537: repeated same-task edits retain bounded addressees, not correction or follow-up text", () => {
+  const card = stopAction({ tool: "mail_send", sending: true, mailbox: "ada@example.test" });
+  for (const heading of ["Bea", "Bea about lunch", "Ada and Bea", "Bea and Ada", "Ada, Bea", "Bea Green", "bea@then.test", "Cara saying Bea", "Cara then email Bea"]) {
+    const request = `Draft an email to ${heading} and then remind me to call Bea`;
+    const original = { id: "one", request, label: runLabel(request), started: 1 };
+    const edit = { ...original, request: "No, make it shorter", editOf: editIdentity(original, "No, make it shorter") };
+    const again = { ...edit, request: "No, fix it", editOf: editIdentity(edit, "No, fix it") };
+    assert.ok(edit.editOf && again.editOf);
+    for (const job of [original, edit, again]) {
+      const expected = ["Bea", "Bea about lunch", "Ada and Bea", "Bea and Ada", "Ada, Bea"].includes(heading)
+        ? { kind: "stop", runs: ["one"] } : { kind: "clarify" };
+      assert.deepEqual(control("Stop the email to Bea", [job]), expected, heading);
+      assert.deepEqual(pendingReply("Stop the email to Bea", [job], card), expected, heading);
+    }
+  }
+});
+
 test("KAR-537: a topic ends an ordinary email addressee and a reminder cannot supply one", () => {
   const card = stopAction({ tool: "mail_send", sending: true, mailbox: "ada@example.test" });
   const job = (id: string, request: string) => ({ id, request, label: runLabel(request), started: 1 });

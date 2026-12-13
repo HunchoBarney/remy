@@ -7027,16 +7027,63 @@ for (const command of ["Cancel the message", "Don't send it", "Stop the email to
   });
 }
 
+for (const plural of [false, true]) {
+  test(`KAR-537: a duplicate job finishing during Stop admission cannot resolve the target (plural: ${plural})`, async (t) => {
+    const { ws, frame, access, hooks, holdAdmission, untilReply, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+    const request = "Draft an email to Ada and Bea and then remind me to get milk";
+    const jobs = ["first", "second"].map((id) => ({ id, ready: Promise.withResolvers<void>(), finish: Promise.withResolvers<void>() }));
+    const model = hooks.model;
+    let next = 0;
+    hooks.model = async (input) => {
+      const job = jobs[next++];
+      job.ready.resolve();
+      await job.finish.promise;
+      return model(input);
+    };
+    let admission: ReturnType<typeof holdAdmission> | undefined;
+    try {
+      for (const job of jobs) {
+        await frame(ws, "request", spokenAnswer(job.id, undefined, request));
+        await job.ready.promise;
+      }
+      const first = untilReply("first"), stopped = untilReply("stop");
+      admission = holdAdmission();
+      const text = `Stop the ${plural ? "emails" : "email"} to Bea, not the email to Ada`;
+      const stopping = frame(ws, "request", spokenAnswer("stop", undefined, text));
+      await admission.checking;
+      jobs[0].finish.resolve();
+      await first;
+      assert.equal(access().runs.has("first"), false);
+      assert.ok(access().runs.has("second"));
+      admission.release();
+      await Promise.all([stopping, stopped]);
+      if (!plural) assert.match(ws.last("reply")!.text, /I didn't stop anything/);
+      jobs[1].finish.resolve();
+      await drain();
+      assert.deepEqual(ws.sent.filter((item) => item.type === "run.stopped").map((item) => item.id), plural ? ["second"] : []);
+      assert.equal(next, 2);
+    } finally {
+      admission?.release();
+      for (const job of jobs) job.finish.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
 for (const heading of ["Bea", "Bea about lunch", "Ada and Bea", "Bea and Ada"]) for (const draft of [false, true])
 for (const approving of [false, true]) for (const via of ["typed", "voice"])
-for (const exclusion of heading === "Bea" ? (approving ? ["", "missing"] : ["", "missing", "solo", "crossing"]) : [""]) {
+for (const exclusion of heading === "Bea" ? (approving ? ["", "missing"] : ["", "missing", "solo", "crossing"]) : [""])
+for (const edited of via === "voice" && (!exclusion || exclusion === "crossing") ? [false, true] : [false]) {
   const mixed = heading.includes(" and ");
   const solo = exclusion === "solo" || exclusion === "crossing";
   const suffix = heading !== "Bea" ? ` to ${heading}` : exclusion ? ` with ${exclusion} exclusion` : "";
-  test(`KAR-537: a separate Mail job and its reminder stop before proposal (draft: ${draft}, approving: ${approving}, ${via})${suffix}`, async (t) => {
+  test(`KAR-537: a separate Mail job and its reminder stop before proposal (draft: ${draft}, approving: ${approving}, ${via})${suffix}${edited ? " after edit" : ""}`, async (t) => {
     const { ws, frame, access, hooks, models, holdAdmission, holdDispatch, untilReply, drain, sent } =
       await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
     const request = `${draft ? "Draft an" : "Send the"} email to ${heading} and then remind me to get milk`;
+    const correction = `No, make the email to ${heading} shorter, ${draft ? "leave it as a draft" : "send it"} and then remind me to get milk`;
+    const original = Promise.withResolvers<void>();
     const preparing = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
     hooks.model = async (input) => {
@@ -7044,7 +7091,12 @@ for (const exclusion of heading === "Bea" ? (approving ? ["", "missing"] : ["", 
       const last = JSON.stringify(body.input.findLast((row) => row.role === "user")?.content);
       if (last.includes("Email Dana")) return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL",
         arguments: { recipient_email: "Dana@example.test", body: "Hi" } });
-      if (!last.includes(request)) return model(input);
+      if (edited && last.includes(request)) {
+        original.resolve();
+        await release.promise;
+        return model(input);
+      }
+      if (!last.includes(edited ? correction : request)) return model(input);
       preparing.resolve();
       await release.promise;
       const args = draft ? { action: "draft", to: "Bea", subject: "Work", body: "Hi" } : { action: "send", draft_id: 7 };
@@ -7062,7 +7114,15 @@ for (const exclusion of heading === "Bea" ? (approving ? ["", "missing"] : ["", 
     let admission: ReturnType<typeof holdAdmission> | undefined;
     try {
       await frame(ws, "request", spokenAnswer("first", undefined, request));
+      if (edited) {
+        await original.promise;
+        await frame(ws, "request", spokenAnswer("edit", undefined, correction));
+      }
       await preparing.promise;
+      if (edited) {
+        assert.equal(access().runs.has("first"), false);
+        assert.ok(access().runs.get("edit")?.editOf);
+      }
       if (!solo) {
         const replied = untilReply("peer");
         await frame(ws, "request", spokenAnswer("peer", undefined, mixed ? "Email Dana" : "Email Ada"));
@@ -7093,7 +7153,7 @@ for (const exclusion of heading === "Bea" ? (approving ? ["", "missing"] : ["", 
       held?.release();
       release.resolve();
       await drain();
-      assert.deepEqual(ws.sent.filter((item) => item.type === "run.stopped").map((item) => item.id), ["first"]);
+      assert.deepEqual(ws.sent.filter((item) => item.type === "run.stopped").map((item) => item.id), [edited ? "edit" : "first"]);
       assert.equal(access().pendingConfirm?.id, approving ? undefined : peer);
       await frame(ws, "request", spokenAnswer("late", "retired", "Yes, send it"));
       if (peer) await frame(ws, "confirm.answer", { id: peer, source: "tap", yes: true });
