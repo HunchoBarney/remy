@@ -3780,7 +3780,7 @@ async function pcQuestion(t: TestContext, shortcut = false, pair = false) {
     return modelReply([{ type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: next ? "reminders" : "pc__computer",
       arguments: JSON.stringify(next ? { action: "add", title: "milk", final: true } : { action }), status: "completed" }], n);
   };
-  const launch = async (kind: "send" | "other") => {
+  const launch = async (kind: "send" | "other", request?: string) => {
     const forward = pc.send.bind(pc);
     const prompt = shortcut ? "Pressing “Ctrl+Enter” sends this to other people. Send it?" : "Send the email to Ada?";
     t.mock.method(pc, "send", (raw: string) => {
@@ -3790,11 +3790,67 @@ async function pcQuestion(t: TestContext, shortcut = false, pair = false) {
         id: event.id, kind, prompt: pair && !shortcut && f.models() === 2 ? "Send the email to Bea?" : kind === "send" ? prompt : "Move the file?", app: kind === "send" ? "mail.exe" : "explorer.exe",
       }));
     });
-    await frame(ws, "request", spokenAnswer("pc", undefined,
-      kind === "send" ? `On my PC send an email to Ada${pair ? " then email Bea" : ""} then remind me to get milk` : "On my PC move the file to Documents"));
+    await frame(ws, "request", spokenAnswer("pc", undefined, request ??
+      (kind === "send" ? `On my PC send an email to Ada${pair ? " then email Bea" : ""} then remind me to get milk` : "On my PC move the file to Documents")));
     return question.promise;
   };
   return { ...f, pc, launch };
+}
+
+for (const shortcut of [true, false]) for (const verifying of [true, false]) for (const channel of ["email", "message", "none"]) {
+  test(`KAR-537: a second PC send without a next clause (${channel}, shortcut: ${shortcut}, verifying: ${verifying})`, async (t) => {
+    const { ws, pc, frame, launch, access, untilReply, drain } = await pcQuestion(t, shortcut, true);
+    const first = await launch("send", "On my PC send an email to Ada then remind me to get milk");
+    const second = Promise.withResolvers<{ id: string; action: string }>();
+    const send = ws.send.bind(ws), forward = pc.send.bind(pc);
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const event = JSON.parse(raw);
+      if (event.type === "confirm") second.resolve(event);
+    });
+    t.mock.method(pc, "send", (raw: string) => {
+      forward(raw);
+      const event = JSON.parse(raw);
+      if (event.type === "approval" && event.yes) queueMicrotask(() => void frame(pc, "result", { id: event.id, ok: true, effect: "confirmed", text: "Sent." }));
+    });
+    const approve = (card: { id: string; action: string }) => frame(ws, "confirm.answer", { id: card.id, action: card.action, yes: true, source: "tap" });
+    const approvals = () => pc.sent.filter((event) => event.type === "approval" && event.yes).length;
+    await approve(first);
+    const next = await second.promise;
+    assert.notEqual(next.id, first.id);
+    const checking = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const verify = access().directory().verifyRemote;
+    if (verifying) {
+      access().directory().verifyRemote = async (step: RemoteStep & RemoteFields, signature: unknown) => {
+        checking.resolve();
+        await resume.promise;
+        return verify(step, signature);
+      };
+      await approve(next);
+      await checking.promise;
+    }
+    try {
+      assert.equal(approvals(), 1);
+      if (channel !== "none") {
+        const replied = untilReply("withdraw");
+        await frame(ws, "request", spokenAnswer("withdraw", undefined, `Stop the ${channel} to Bea, not the ${channel === "message" ? "email" : "message"}`));
+        await replied;
+      }
+      const reply = ws.last("reply")?.text;
+      resume.resolve();
+      await approve(next);
+      await approve(next);
+      await drain();
+      const withheld = channel !== "none" && (shortcut || channel === "email");
+      assert.equal(approvals(), withheld ? 1 : 2);
+      assert.deepEqual(ws.sent.filter((event) => event.type === "call").map((event) => event.tool), withheld ? [] : ["add_reminder"]);
+      if (withheld && shortcut) assert.match(reply!, /new request/);
+    } finally {
+      resume.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
 }
 
 for (const [text, shortcut] of [
@@ -8206,8 +8262,12 @@ for (const channel of ["email", "text"]) for (const phase of ["busy", "publicati
   });
 }
 
-for (const body of ["“Hi”", "I got an email from Ada", "Hi and then email Dana the notes."]) for (const target of ["Bea", "Ada", "none"]) {
-  test(`KAR-537: a generic first press keeps the next Gmail boundary (${body}, ${target})`, async (t) => {
+for (const [tool, body] of [
+  ["click", "“Hi”"], ["click", "I got an email from Ada"], ["click", "Hi and then email Dana the notes."],
+  ["messages", "“👍”"], ["mail", "“Hi”"],
+]) for (const target of ["Bea", "Ada", "none"]) {
+  const scenario = tool === "click" ? "a generic first press" : `a closed quotation before Gmail (${tool})`;
+  test(`KAR-537: ${scenario} keeps the next Gmail boundary (${body}, ${target})`, async (t) => {
     const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
     const { ws, frame, hooks, models, say, holdDispatch, untilReply, sent, drain } = await mailFixture(t, undefined, capabilities);
     await frame(ws, "hello", { device: "mac", runs: true, capabilities, tools: [{ name: "click", input_schema: { type: "object" }, description: "click" }] });
@@ -8216,8 +8276,10 @@ for (const body of ["“Hi”", "I got an email from Ada", "Hi and then email Da
       if (models() === 2) return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "b42@example.test", body: "Hi" } }, 2);
       const first = models() === 1;
       if (!first && (!sent.length || calls.includes("add_reminder"))) return model(request);
-      const args = first ? { pid: 1, window_id: 9, element_token: "s00000001:1" } : { action: "add", title: "milk", final: true };
-      return modelReply([{ type: "function_call", id: "m", call_id: "m", name: first ? "click" : "reminders", status: "completed",
+      const args = !first ? { action: "add", title: "milk", final: true }
+        : tool === "messages" ? { action: "send", chat: "Cara", text: "👍", final: false }
+        : tool === "mail" ? { action: "send", draft_id: 42, final: false } : { pid: 1, window_id: 9, element_token: "s00000001:1" };
+      return modelReply([{ type: "function_call", id: "m", call_id: "m", name: first ? tool : "reminders", status: "completed",
         arguments: JSON.stringify(args) }], models());
     };
     t.mock.method(ws, "send", (raw: string) => {
@@ -8226,11 +8288,14 @@ for (const body of ["“Hi”", "I got an email from Ada", "Hi and then email Da
       if (call.type !== "call") return;
       const approved = call.args.approval || call.tool === "add_reminder";
       if (approved) calls.push(call.tool);
+      const consent = tool === "messages" ? "Send “👍” to Cara, one-on-one, in Messages?"
+        : tool === "mail" ? "Send the email to Cara <cara@example.test>, “Work”, saying “Hi Sent from my Mac”?"
+        : "Pressing “Send” sends this to other people. Send it?";
       const result = approved ? { ok: true, text: "Done.", effect: "confirmed" }
-        : { ok: false, consent_token: "first", consent_tier: "spoken", consent: "Pressing “Send” sends this to other people. Send it?" };
+        : { ok: false, consent_token: "first", consent_tier: "spoken", consent };
       queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
     });
-    await say("ask", `Text Cara saying ${body} and then email Bea saying Hi and then remind me to get milk`);
+    await say("ask", `${tool === "mail" ? "Email" : "Text"} Cara saying ${body} and then email Bea saying Hi and then remind me to get milk`);
     const first = ws.last("confirm")!.id;
     await frame(ws, "request", spokenAnswer("first", first));
     await drain();
@@ -8257,7 +8322,8 @@ for (const body of ["“Hi”", "I got an email from Ada", "Hi and then email Da
       }
       const allowed = target === "none" || (target === "Ada" && !body.startsWith("Hi and then"));
       assert.deepEqual(sent, allowed ? ["b42@example.test"] : []);
-      assert.deepEqual(calls, allowed ? ["click", "add_reminder"] : ["click"]);
+      const initial = tool === "click" ? tool : `${tool}_send`;
+      assert.deepEqual(calls, allowed ? [initial, "add_reminder"] : [initial]);
     } finally {
       hold.release();
       await frame(ws, "stop");

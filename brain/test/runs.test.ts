@@ -43,6 +43,20 @@ test("KAR-537: a subsequent unnamed Send cannot borrow the previous recipient as
   assert.deepEqual(pendingReply("Stop the message to Bea, not the email", [], next), { kind: "clarify" });
 });
 
+test("KAR-537: an unnamed remote continuation cannot inherit a completed request", () => {
+  const request = "On my PC send the email to Ada";
+  const first = { ...stopAction({ request, tool: "computer", sending: true }), completed: true };
+  const text = "Stop the message to Bea, not the email";
+  for (const following of [undefined, []]) {
+    const next = nextSendAction({ ...first, following }, request, "computer", "Pressing “Send” sends this to other people. Send it?");
+    assert.equal(next.unresolvedContinuation, true);
+    assert.equal(next.subjects.has("email"), false);
+    assert.deepEqual(pendingReply(text, [], next), { kind: "decline" });
+    const named = nextSendAction({ ...first, following }, request, "computer", "Send the email to Bea?");
+    assert.deepEqual(pendingReply(text, [], named), { kind: "clarify" });
+  }
+});
+
 test("KAR-537: a second press uses the current prompt or bounded next address, not the previous mailbox or body", () => {
   const first = stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true, mailbox: "Ada@example.test" });
   const prior = stopRecipient("Email Ada and then email Bea", { body: "Hi" });
