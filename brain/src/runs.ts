@@ -661,11 +661,23 @@ export function followingSend(run: Pick<Addressable, "request" | "turn" | "editO
   const { after, clause, start, end, quoted, declared } = sendParts(raw, sendBody(args), true, undefined, source?.heading);
   if (after === undefined) return [];
   if (quoted && !end) return "unresolved";
-  if (source?.heading !== undefined && !quoted && !declared) {
+  if (!quoted && !declared && !clipped) {
     const next = afterUnspecifiedBody(raw, after);
-    if (next === "unresolved") return next;
-    const boundary = raw.length - next.length - 1;
-    if (next.length && (start >= boundary || end <= boundary)) return next;
+    if (next === "unresolved") {
+      if (source?.heading !== undefined) return next;
+    } else if (next.length) {
+      const boundary = raw.length - next.length - 1;
+      if (end <= boundary) return next;
+      if (start >= boundary) {
+        const address = messageAddress(next);
+        if (address) {
+          const first = boundary + 1 + address.start;
+          const names = addressHeading(next.slice(address.start, address.end));
+          if (end <= first || start >= first + names.length || (source?.heading !== undefined && start >= first)) return next;
+          return [];
+        }
+      }
+    }
   }
   if (start < 0) {
     const next = afterUnspecifiedBody(raw, after);
@@ -1060,8 +1072,9 @@ export function nextSendAction(previous: StopAction, request: string | undefined
   const group = address && addressedGroup(address.role, recipient);
   if ((!group || destinations.mailbox) && stopRecipient(prompt).length) return continued({ request: prompt });
   if (address && recipient.length) return continued({ request: address.role, recipient, group });
-  const action = continued({ request: previous.completed || following === "unresolved" ? undefined : request });
-  if (following === "unresolved") {
+  const action = continued({ request: previous.completed || following === "unresolved" ? undefined : request,
+    requestSubject: previous.completed && tool === "mail_send" ? ["draft"] : undefined });
+  if (following === "unresolved" || (previous.completed && !following.length && single && !destinations.display)) {
     const named = typeof destinations.contact === "string" && destinations.contact.trim() && !destinations.contact.includes("@");
     return named ? action : { ...action, unresolvedContinuation: true };
   }
@@ -1131,7 +1144,8 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
       && (index === undefined || !name.recipient.length || [...card.recipients, action.members?.[index].local].some((address) =>
         address?.length === name.recipient.length && name.recipient.every((word, i) => address[i] === word))));
     if ((action.resolvingRecipient || action.unresolvedChat) && requested.some(relevant)) declines.add(action);
-    if (action.unresolvedContinuation && !protectedCard && requested.some(relevant)) declines.add(action);
+    if (action.unresolvedContinuation && !protectedCard && requested.some((name) => relevant(name)
+      && !(name.mailbox && action.mailboxes && !action.mailboxes.some((mailbox) => mailbox.toLowerCase() === name.mailbox)))) declines.add(action);
     if (resolvingChats && (action.resolvingChat || action.unresolvedChat || action.groupTitle) && targets.length) declines.add(action);
     if (resolvingMail && action.mailboxes?.length && !action.completed) declines.add(action);
     const unresolvedExclusion = protectedNames.some(unassigned) || (action.unresolvedChat && protectedNames.some(relevant));

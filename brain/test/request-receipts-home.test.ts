@@ -9248,6 +9248,78 @@ for (const to of change.includes("destination") ? ["Bea", "Ada"] : ["Bea", "Zed"
   });
 }
 
+for (const edited of [false, true]) for (const body of ["Please send the draft.", "Please send the draft to Bea."])
+for (const target of ["Bea", "Zed", "none"]) {
+  test(`KAR-537: generated first body overlaps a later Mail question (${body}, edited: ${edited}, ${target})`, async (t) => {
+    const { ws, frame, hooks, models, access, untilReply, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+    const request = "Email Cara about the overdue draft and then please send the draft to Bea and then remind me to get milk";
+    const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
+    const editing = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    hooks.model = async (input) => {
+      const n = models();
+      if (edited && n === 1) {
+        editing.resolve();
+        await resume.promise;
+        return model(input);
+      }
+      if (n === (edited ? 2 : 1)) return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "cara@example.test", body } }, n);
+      const draft = n === (edited ? 4 : 3);
+      if (!draft && !calls.length) return model(input);
+      const args = draft ? { action: "send", draft_id: 42, final: false } : { action: "add", title: "milk", final: true };
+      return modelReply([{ type: "function_call", id: `m${n}`, call_id: `m${n}`, name: draft ? "mail" : "reminders", status: "completed",
+        arguments: JSON.stringify(args) }], n);
+    };
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      if (call.tool === "mail_send") assert.equal(call.args.draft_id, 42);
+      const approved = call.args.approval || call.tool === "add_reminder";
+      if (approved) calls.push(call.tool);
+      const result = approved ? { ok: true, text: "Done.", effect: "confirmed" }
+        : { ok: false, consent_tier: "spoken", consent_token: "draft", consent: "Send the email to b42@example.test, “Lunch”, saying “Hi”?" };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    try {
+      await frame(ws, "request", spokenAnswer("ask", undefined, request));
+      if (edited) {
+        await editing.promise;
+        const reply = untilReply("edit");
+        await frame(ws, "request", spokenAnswer("edit", undefined, "No, make it shorter"));
+        await reply;
+        resume.resolve();
+      }
+      await drain();
+      assert.equal(access().pendingAction.arguments.body, body);
+      const first = ws.last("confirm")!.id;
+      await frame(ws, "request", spokenAnswer("first", first));
+      await drain();
+      const card = ws.last("confirm")!;
+      assert.notEqual(card.id, first);
+      assert.match(card.prompt, /b42@example.test/);
+      const unresolved = body.includes("Bea");
+      if (target !== "none") {
+        await frame(ws, "request", spokenAnswer("stop", undefined, `Stop the draft to ${target}`));
+        await drain();
+        if (unresolved) assert.match(ws.last("reply")!.text, /new request/);
+      }
+      const keep = target === "none" || (target === "Zed" && !unresolved);
+      assert.equal(access().pendingConfirm?.id, keep ? card.id : undefined);
+      assert.deepEqual(calls, []);
+      for (const request of ["late", "duplicate"]) {
+        await frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true, request });
+        await drain();
+      }
+      assert.deepEqual(calls, keep ? ["mail_send", "add_reminder"] : []);
+      assert.deepEqual(sent, ["cara@example.test"]);
+    } finally {
+      resume.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
 for (const continued of [false, true]) for (const preview of ["Hi", "May", "Bea Green", "Green", "May and Bea Green"]) {
   for (const withdraw of [true, false]) for (const phase of preview === "Hi" ? ["", "waiting", "tap", "voice"] : [""]) {
     const suffix = phase ? ` with addressed draft (${phase})` : "";

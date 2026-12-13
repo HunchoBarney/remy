@@ -490,6 +490,38 @@ test("KAR-537: a repeated edit instruction is not a matching first-body fragment
   assert.deepEqual(followingSend(current, { body: "Hi" }), expected);
 });
 
+test("KAR-537: generated words in the next heading cannot hide the independent recipient", () => {
+  const tail = " and then please send the draft to Bea and then remind me to get milk";
+  for (const topic of ["", " about the overdue draft", " asking her for the draft"]) {
+    const request = `Email Cara${topic}${tail}`;
+    const original = { id: "one", request, label: runLabel(request), started: 1 };
+    const edit = "No, make it shorter";
+    for (const task of [original, { ...original, request: edit, editOf: editIdentity(original, edit) }]) {
+      for (const body of ["Please send the draft.", "Send the draft", "draft", "milk", "Please send me the draft."]) {
+        assert.deepEqual(followingSend(task, { body }), followingSend(original));
+      }
+      for (const body of ["Bea", "Please send the draft to Bea.", tail]) {
+        const following = followingSend(task, { body });
+        const prior = { ...stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true }), completed: true, following };
+        assert.deepEqual(following, []);
+        const mailbox = "b42@example.test";
+        const copy = stopAction({ tool: "GMAIL_REPLY_TO_THREAD", sending: true, mailbox: ["ada@example.test", mailbox] });
+        const next = nextSendAction(prior, undefined, "mail_send", "", undefined, { mailbox });
+        const named = nextSendAction(prior, undefined, "mail_send", "", undefined, { mailbox, display: "Dana" });
+        assert.equal(next.unresolvedContinuation, true);
+        assert.equal(next.mailboxRecipient, undefined);
+        assert.deepEqual(stopTargets("Stop the draft to Bea", [], [next, copy, named])?.declines, new Set([next]));
+        assert.deepEqual(stopTargets("Stop the email to Bea", [], [next, copy, named])?.declines, new Set([next]));
+        assert.deepEqual(pendingReply("Stop the email to z@example.test", [], next), { kind: "clarify" });
+        assert.deepEqual(pendingReply("Stop the draft to Dana", [], named), { kind: "decline" });
+      }
+    }
+    const repeated = edit + tail;
+    const again = { ...original, request: repeated, editOf: editIdentity(original, repeated) };
+    assert.deepEqual(followingSend(again, { body: "Please send the draft to Bea." }), []);
+  }
+});
+
 test("KAR-537: a reminder after an address cannot become its last member or hide its copy", () => {
   const old = { id: "job", request: "Draft an email to Cara and Dana", label: "Email Cara", started: 1 };
   const copy = stopAction({ tool: "GMAIL_REPLY_TO_THREAD", sending: true, mailbox: ["ada@example.test", "b42@example.test"] });
