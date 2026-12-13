@@ -15,7 +15,7 @@ import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
 import { cloudLabel, pays, remoteConfirm, remoteSendEffect, remoteSpoken, remoteYes, remoteYesHome, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
-import { ApprovalKeys, fingerprint } from "./approval-keys.ts";
+import { ApprovalKeys, fingerprint, jcs } from "./approval-keys.ts";
 import { billingAccounts, billingAction, billingEnabled, BillingHandoffs, type BillingAction, type BillingResult, billingSession, billingSite, type BillingView, fetchBilling, type Offer } from "./billing.ts";
 import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
 import { OwnerPasskeys } from "./passkeys.ts";
@@ -6558,6 +6558,14 @@ export class Home extends DurableObject<Env> {
     const sameConsent = state === "confirm" && replay && turn.consentAction === admittedAction && turn.consent === admittedPrompt
       && turn.consentToken === admittedToken && turn.consentTier === admittedTier;
     const keepConfirm = sameConsent && !unconfirmed && this.pendingConfirm === replay ? replay : undefined;
+    const renewingMail = state === "confirm" && replay && !turn.releasedMac && heldMac?.tool === "mail_send"
+      && turn.consentAction?.tool === REMY_MAC && turn.consentAction.arguments.tool === "mail_send";
+    const priorRecipients = renewingMail ? mailRecipients(admittedPrompt) : undefined;
+    const renewedMail = renewingMail && !unconfirmed && !replay?.withdrawn && !replay?.send?.withdrawn && liveApproval()
+      && asked === admittedAction && heldMac?.args && turn.consentAction?.arguments.args
+      && jcs(turn.consentAction.arguments.args) === jcs(heldMac.args)
+      && (turn.consent === admittedPrompt || (priorRecipients && priorRecipients === mailRecipients(turn.consent)))
+      ? replay : undefined;
     const confirm: NonNullable<Home["pendingConfirm"]> = keepConfirm ?? { id: crypto.randomUUID(), at: Date.now() };
     const requestedRecipient = (args?: Record<string, unknown>, request = text) => request === text
       ? stopRecipient(steeringTask(run).request, args, apps, run.editOf) : stopRecipient(request, args, apps);
@@ -6566,7 +6574,9 @@ export class Home extends DurableObject<Env> {
       const action = turn.consentAction;
       if (!confirm.continued && this.messageSend(action, turn.consentTier, turn.consent)) confirm.group = intendedGroup(steeringTask(run));
       const envelope = action?.tool === REMY_MAC && action.arguments.tool === "mail_send" ? mailEnvelope(turn.consent) : undefined;
-      if (action?.tool === REMY_MAC && run.proposing && (action.arguments.tool === "mail_send" || confirm.continued || action.arguments.tool === "messages_send")) {
+      if (renewingMail) {
+        confirm.stopAction = renewedMail?.stopAction ?? stopAction({ tool: "mail_send", sending: true, ...(envelope ?? mailAddress(turn.consent ?? "")) });
+      } else if (action?.tool === REMY_MAC && run.proposing && (action.arguments.tool === "mail_send" || confirm.continued || action.arguments.tool === "messages_send")) {
         confirm.stopAction = run.proposing.identity;
       } else if (envelope) {
         const body = turn.consentMailBody;
@@ -6670,12 +6680,13 @@ export class Home extends DurableObject<Env> {
         if (typeof body === "string") reminder = `Text to ${who ?? "the open chat"}: “${body}”. Tap Approve on the Mac to send it.`;
       }
       if (name === "mail_send") {
-        confirm.requestedTo = turn.consentRecipient ?? (turn.releasedMac ? undefined : replay?.requestedTo);
+        confirm.requestedTo = turn.consentRecipient ?? renewedMail?.requestedTo;
         Object.assign(confirm, mailAddress(reply));
         const body = turn.consentMailBody;
         const preview = body === undefined ? mailPreview(reply) : undefined;
         const clipped = !!preview && [...preview].length >= 160 && reply.endsWith("…”?");
-        confirm.following = followingSend(confirm.continued ? approval?.following ?? [] : { request, turn }, { body }, clipped, preview);
+        confirm.following = renewingMail ? renewedMail?.following ?? "unresolved"
+          : followingSend(confirm.continued ? approval?.following ?? [] : { request, turn }, { body }, clipped, preview);
         if (!confirm.continued && !confirm.stopAction) {
           confirm.possibleRecipients = draftAddressees({ request, turn }, body, confirm.mailbox, turn.consentRecipient);
           confirm.recipient = requestedRecipient({ body }, request);

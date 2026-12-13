@@ -2641,6 +2641,64 @@ for (const [first, request, draft, target, other] of [
   });
 }
 
+for (const via of ["typed", "voice"]) for (const withdraw of [true, false]) {
+  test(`KAR-537: a live Mail renewal keeps the supplied name boundary but not the approval (${via}, withdraw: ${withdraw})`, async () => {
+    const { home, ws, say, settle, sent, runs, done, current, hold, checking, release } = heldApproval(true, (_body, n) =>
+      n === 1 ? toolCall(n, "mail", { action: "draft", subject: "Hello", send: true, to: "Sam", body: "Woods is late" }) : modelSays("Done."));
+    const send = ws.send;
+    const attempts: string[] = [];
+    const consent = "Send the email to Sam <sam@example.test>, “Hello”, saying “Woods is late”?";
+    const reply = (id: string) => replies(sent).some((frame) => frame.id === id);
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type !== "call") return;
+      if (frame.args.approval) attempts.push(frame.args.approval);
+      const result = frame.tool === "mail_draft" ? { ok: true, text: "Drafted “Hello” to sam@example.test as draft 7; it's open in Mail. Ask before sending it." }
+        : attempts.length > 1 ? { ok: true, text: "Sent.", effect: "confirmed" }
+        : { ok: false, consent, consent_tier: "spoken", consent_token: attempts.length ? "fresh" : "initial" };
+      queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+    };
+    const tap = (id: string, request: string) => home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id, source: "tap", yes: true, request }));
+    try {
+      await say("original", "Email Sam Woods is late", "voice", { final: true });
+      await settle(() => reply("original"));
+      const original = current()!.id;
+      await say("renew", "Yes", "voice", { final: true, voice_confirmation: original });
+      await settle(() => reply("renew"));
+      const id = current()!.id;
+      assert.notEqual(id, original);
+      await tap(original, "stale");
+      assert.deepEqual(attempts, ["initial"]);
+      const request = "Draft the email to Sam Woods";
+      const peer = { id: "peer", request, label: runLabel(request), started: Date.now(), slot: 1, from: "c1",
+        turn: { abort: new AbortController(), agent: true }, status: { state: "thinking" }, on: new Set() };
+      runs().set(peer.id, peer);
+      const fields = { final: true, voice_confirmation: id };
+      if (withdraw) {
+        hold(id);
+        await say("approve", "Yes", "voice", fields);
+        await checking.promise;
+      }
+      await say("control", withdraw ? "Cancel the email to Sam, not the email to Sam Woods" : "Cancel the email to Sam Woods, not the email to Sam",
+        via, via === "voice" ? fields : {});
+      release.resolve();
+      if (withdraw) await settle(() => reply("approve"));
+      assert.equal(current()?.id, withdraw ? undefined : id);
+      assert.equal(peer.turn.abort.signal.aborted, !withdraw);
+      assert.deepEqual(attempts, ["initial"]);
+      await tap(id, "late");
+      if (!withdraw) await settle(() => attempts.length === 2);
+      await tap(id, "duplicate");
+      assert.deepEqual(attempts, withdraw ? ["initial"] : ["initial", "fresh"]);
+    } finally {
+      runs().delete("peer");
+      release.resolve();
+      await done();
+    }
+  });
+}
+
 for (const [request, action] of [
   ["Send the email to Ada Smith", { action: "send", draft_id: 7 }],
   ["Reply to the email from Ada Smith", { action: "reply", id: 31, body: "Hi", send: true }],
