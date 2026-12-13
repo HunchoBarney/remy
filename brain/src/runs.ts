@@ -407,17 +407,19 @@ export function groupConversation(action: StopAction, title?: string, chat?: unk
   return { ...action, opaqueGroup: false, groupTitle: undefined, nextRecipient: undefined, recipients: [[]], unknownRecipient: true, unresolvedChat: title };
 }
 
-function addressedNames(recipient: string[]) {
+function addressedNames(recipient: string[], exact = false) {
   const names: string[][] = [];
   let name: string[] = [];
-  for (const token of recipientWords(recipient)) {
+  const heading = recipientWords(recipient);
+  for (const [i, token] of heading.entries()) {
     if (!token.includes("@") && NAME_SEPARATOR.test(token)) {
       if (name.length) names.push(name);
       name = [];
+      if (exact && messageAddress(heading.slice(i + 1))) break;
       continue;
     }
     const word = wordOf(token.toLowerCase());
-    if (VERBS.has(word) || BREAK.has(word) || (!name.length && COMPOSING.has(word))) break;
+    if (exact ? word === "then" : VERBS.has(word) || BREAK.has(word) || (!name.length && COMPOSING.has(word))) break;
     name.push(...words(token));
   }
   if (name.length) names.push(name);
@@ -641,6 +643,13 @@ function subjects(raw: string[]): string[] {
   return address && COMPOSING.has(first) ? [first, address.role] : subject;
 }
 
+function taskAddressees(run: Addressable, original: string[]) {
+  if (run.chat || run.editOf) return [original];
+  const { recipient } = sendParts(taskWords(run, "send"), undefined);
+  const names = addressedNames(recipient, true);
+  return names[0]?.every((word, i) => word === original[i]) ? names : [original];
+}
+
 function stopTask(run: Addressable, competing: boolean) {
   const { subject, recipient, words } = taskName(run, competing);
   if (!competing) {
@@ -650,8 +659,9 @@ function stopTask(run: Addressable, competing: boolean) {
   if (primary.includes("text") || primary.includes("message")) primary.push("text", "message");
   const settled = run.retiredSend && !run.chat;
   const addressed = !settled && recipient?.length ? recipient : undefined;
+  const recipients = settled ? [] : addressed ? taskAddressees(run, addressed) : [directRecipient(stopRecipient(run.request, undefined, run.turn?.openApps))];
   return { run, words: new Set([...stopTerms(run.label), ...primary]), subjects: new Set(primary),
-    recipients: settled ? [] : [addressed ?? directRecipient(stopRecipient(run.request, undefined, run.turn?.openApps))], addressed };
+    recipients, addressed };
 }
 
 function references(targets: string, exclusions: string[], names: StopName[], competing: boolean) {
@@ -684,8 +694,8 @@ function references(targets: string, exclusions: string[], names: StopName[], co
 
 function matches({ terms, recipient, literal, conversation }: Reference, task: StopName): boolean {
   if (conversation) return task === conversation;
-  if (recipient.length) return (!task.addressed || task.addressed.length === recipient.length)
-    && task.recipients.some((name) => recipient.every((word, i) => name[i] === word)) && terms.every((word) => task.subjects.has(word));
+  if (recipient.length) return task.recipients.some((name) => (!task.addressed || name.length === recipient.length)
+    && recipient.every((word, i) => name[i] === word)) && terms.every((word) => task.subjects.has(word));
   if (task.recipients.some((name) => name.length && terms.includes(nameStem(name[0])))) return false;
   let at = 0;
   const match = !!terms.length && terms.every((word, i) => {
@@ -783,6 +793,8 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     const protectsCard = cards.some((card) => matches(name, card));
     const found = names.filter((task) => {
       if (!matches(name, task)) return false;
+      if (name.recipient.length && task.recipients.length > 1 && requested.some((target) =>
+        target.recipient.length && target.recipient.join(" ") !== name.recipient.join(" ") && matches(target, task))) return false;
       return (!recipient.length && !protectsCard) || !requested.some((target) => moreSpecific(target, name) && matches(target, task));
     });
     if (found.length > 1) return { kind: "clarify" };

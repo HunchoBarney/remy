@@ -7027,6 +7027,65 @@ for (const command of ["Cancel the message", "Don't send it", "Stop the email to
   });
 }
 
+for (const draft of [false, true]) for (const approving of [false, true]) for (const via of ["typed", "voice"]) {
+  test(`KAR-537: a separate Mail job and its reminder stop before proposal (draft: ${draft}, approving: ${approving}, ${via})`, async (t) => {
+    const { ws, frame, access, hooks, models, holdDispatch, untilReply, drain, sent } =
+      await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+    const request = `${draft ? "Draft an" : "Send the"} email to Bea and then remind me to get milk`;
+    const preparing = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
+    hooks.model = async (input) => {
+      const body = await input.clone().json() as { input: any[] };
+      const last = JSON.stringify(body.input.findLast((row) => row.role === "user")?.content);
+      if (!last.includes(request)) return model(input);
+      preparing.resolve();
+      await release.promise;
+      const args = draft ? { action: "draft", to: "Bea", subject: "Work", body: "Hi" } : { action: "send", draft_id: 7 };
+      return modelReply([{ type: "function_call", id: "m", call_id: "m", name: calls.length ? "reminders" : "mail", status: "completed",
+        arguments: JSON.stringify(calls.length ? { action: "add", title: "milk", final: true } : args) }], models());
+    };
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      calls.push(call.tool);
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ok: true, text: "Done.", effect: "confirmed" }));
+    });
+    let held: ReturnType<typeof holdDispatch> | undefined;
+    try {
+      await frame(ws, "request", spokenAnswer("first", undefined, request));
+      await preparing.promise;
+      const replied = untilReply("ada");
+      await frame(ws, "request", spokenAnswer("ada", undefined, "Email Ada"));
+      await replied;
+      const ada = ws.last("confirm")!.id;
+      if (approving) {
+        held = holdDispatch();
+        await frame(ws, "confirm.answer", { id: ada, source: "tap", yes: true });
+        await held.preparing;
+        hooks.get = async () => {};
+      }
+      const stopped = untilReply("stop");
+      await frame(ws, "request", { ...spokenAnswer("stop", undefined, "Stop the email to Bea"), via });
+      await stopped;
+      held?.release();
+      release.resolve();
+      await drain();
+      assert.deepEqual(ws.sent.filter((item) => item.type === "run.stopped").map((item) => item.id), ["first"]);
+      assert.equal(access().pendingConfirm?.id, approving ? undefined : ada);
+      await frame(ws, "confirm.answer", { id: ada, source: "tap", yes: true });
+      await drain();
+      assert.deepEqual(calls, []);
+      assert.deepEqual(sent, ["Ada@example.test"]);
+    } finally {
+      held?.release();
+      release.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
 for (const route of ["to", "copying", "blind-copying", "reply all", "display", "reversed display"]) {
   for (const phase of ["waiting", "crossing Yes", "busy", "sent", "protected", "positive"]) {
     test(`KAR-537: Mail recipients on one draft (${route}, ${phase})`, async (t) => {

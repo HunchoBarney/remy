@@ -46,6 +46,24 @@ test("KAR-537: an unrelated named Stop cannot consume a send question without a 
   assert.equal(pendingReply("Stop the music", [], card), undefined);
 });
 
+test("KAR-537: a separate job keeps its current addressees, not a reminder, body or later send", () => {
+  const card = stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true, mailbox: "ada@example.test" });
+  const task = (request: string) => ({ id: request, request, label: runLabel(request), started: 1 });
+  const stop = "Stop the email to Bea";
+  const protectedStop = `${stop}, not the email to Ada`;
+  for (const names of ["Bea", "Ada and Bea", "Bea and Ada"]) {
+    const job = task(`Draft an email to ${names} and then remind me to get milk`);
+    for (const text of [stop, protectedStop]) {
+      assert.deepEqual(pendingReply(text, [job], card), { kind: "stop", runs: [job.id] });
+    }
+  }
+  for (const request of ["Draft an email to Cara saying Bea", "Email Cara then email Bea", "Remind me to email Bea",
+    "Draft an email to Cara and then remind me to call Bea", "Email Bea Price and then remind me to get milk",
+    "Email bea@then.example and then remind me to get milk"]) {
+    assert.deepEqual(pendingReply(stop, [task(request)], card), { kind: "clarify" });
+  }
+});
+
 test("KAR-537: a subsequent unnamed Send cannot borrow the previous recipient as an exclusion", () => {
   const request = "On my PC send the email to Ada";
   const first = stopAction({ request, tool: "computer", sending: true });
