@@ -4,6 +4,18 @@ import type { CalendarSource, CardMade, CardStep, Inbound, Task, TaskList, Typed
 /** How long a card's Undo stays available after its yes. */
 export const UNDO_MS = 24 * 60 * 60 * 1000
 const KEY = "remy.cards.applied"
+const EXACT_KEY = "remy.cards.exact"
+
+/** Whether he last chose to include amounts and email links in this account's Home; off for any other account, or when the account isn't known. */
+export function loadExact(account?: string): boolean {
+  if (!account) return false
+  try { return localStorage.getItem(EXACT_KEY + ":" + account) === "1" } catch { return false }
+}
+
+export function saveExact(account: string | undefined, on: boolean) {
+  if (!account) return
+  try { localStorage.setItem(EXACT_KEY + ":" + account, on ? "1" : "0") } catch { return }
+}
 
 /** One item a card's yes made: which half made it and its activity id, so Undo removes exactly that. */
 export interface MadeItem { part: "mac" | "brain"; kind: "event" | "task"; id: string; title: string; existing?: boolean; verified?: boolean; undo: boolean; removed?: boolean }
@@ -76,10 +88,7 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
   }
   const unsure = "No answer yet. Check before adding it again."
   const generic = (item: { exact?: object }) => Boolean(item.exact) && !scope.exact
-  const detail = <T extends { exact?: object }>(item: T): Omit<T, "exact"> => {
-    const { exact, ...rest } = item
-    return scope.exact && exact ? { ...rest, ...exact } : rest
-  }
+  const detail = <T extends { exact?: object }>(item: T) => sent(item, Boolean(scope.exact))
   const gone = (done: AppliedStep) => {
     if (!scope.alive || scope.alive()) return false
     done.error = "Stopped: your Remy account changed."
@@ -122,7 +131,19 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
   return applied
 }
 
-/** Whether any checked step has details (a place, amount, email link or provider) that are left out unless the person includes them. */
+/** An item as a yes sends it: its exact details folded in only when the person includes them. */
+function sent<T extends { exact?: object }>(item: T, exact: boolean): Omit<T, "exact"> {
+  const { exact: details, ...rest } = item
+  return exact && details ? { ...rest, ...details } : rest
+}
+
+/** What one checked step writes, as the yes sends it: each entry's title, and its location when it has one. */
+export function stepWrites(step: CardStep, exact: boolean): { title: string; place?: string }[] {
+  if (step.kind === "event") return (step.events ?? []).map((event) => { const one = sent(event, exact); return { title: one.title, ...(one.place ? { place: one.place } : {}) } })
+  return step.task ? [{ title: sent(step.task, exact).title }] : []
+}
+
+/** Whether any checked step has details (an amount, email link or cited source) that are left out unless the person includes them. */
 export const hasExact = (card: TypedCard, chosen: Set<string>) =>
   card.steps.some((step) => chosen.has(step.id) && (step.events?.some((event) => event.exact) || step.task?.exact))
 

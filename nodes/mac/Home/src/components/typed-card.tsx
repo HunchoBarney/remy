@@ -6,7 +6,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { CardType, Suggestion, TypedCard } from "@/bridge/types"
-import { afterUndo, applyCard, destinations, hasExact, loadApplied, saveApplied, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
+import { afterUndo, applyCard, destinations, hasExact, loadApplied, loadExact, saveApplied, saveExact, stepWrites, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { appName } from "./evidence"
@@ -62,19 +62,27 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
   const [chosen, setChosen] = useState(() => new Set(card.steps.filter((step) => step.checked).map((step) => step.id)))
   const [applied, setApplied] = useState<Applied | undefined>(() => loadApplied()[s.id])
   const [busy, setBusy] = useState<"adding" | "undoing">()
-  const [exact, setExact] = useState(false)
+  const owner = settings?.account_key || undefined
+  const [choice, setExact] = useState<{ owner?: string; epoch?: string; on: boolean }>()
+  const exact = choice && choice.owner === owner && choice.epoch === account ? choice.on : loadExact(owner)
   const { label, Icon } = TYPES[card.type]
   const app = s.source?.[0]?.app ?? "gmail"
   const count = card.steps.filter((step) => chosen.has(step.id)).length
+  const writing = exact && hasExact(card, chosen)
   const places = destinations(card, chosen, { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [] })
   const canUndo = applied && Date.now() - applied.at < UNDO_MS && (applied.account === undefined || applied.account === account) && applied.steps.some((step) => step.made.some((m) => m.undo))
   const toggle = (id: string, on: boolean) => setChosen((was) => { const next = new Set(was); if (on) next.add(id); else next.delete(id); return next })
   const add = async () => {
     if (busy || !count) return
+    const live = client.state.settings
+    if (live?.epoch !== account || (live?.account_key || undefined) !== owner) {
+      toast.error("Remy's Home changed", { description: "Check this card again, then add." })
+      return
+    }
     setBusy("adding")
-    const given = client.state.settings?.epoch
+    const given = account
     const done = await applyCard(client, s.id, card, chosen, { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [], tasks: tasks?.tasks ?? [] }, Date.now(),
-      { account: given, alive: () => client.state.settings?.epoch === given, progress: saveApplied, exact: exact && hasExact(card, chosen) })
+      { account: given, alive: () => client.state.settings?.epoch === given, progress: saveApplied, exact: writing })
     setBusy(undefined)
     setApplied(done)
     saveApplied(done)
@@ -125,6 +133,9 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
                     <span className="min-w-0">
                       <span className="block">{step.label}</span>
                       {step.detail && <span className="block line-clamp-2 text-meta text-muted-foreground wrap-anywhere">{step.detail}</span>}
+                      {chosen.has(step.id) && stepWrites(step, writing).map((entry, i) => (
+                        <span key={i} data-writes="" className="block text-meta text-faint wrap-anywhere">{"“" + entry.title + "”" + (entry.place ? " at " + entry.place : "")}</span>
+                      ))}
                     </span>
                   </label>
                 </li>
@@ -133,12 +144,15 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
           )}
           {!applied && hasExact(card, chosen) && (
             <label className="mt-1.5 flex min-w-0 cursor-pointer items-start gap-2 rounded-md py-0.5 text-small">
-              <Checkbox className="mt-px" checked={exact} onCheckedChange={(on) => setExact(on === true)} disabled={Boolean(busy)} />
+              <Checkbox className="mt-px" checked={exact} onCheckedChange={(on) => { setExact({ owner, epoch: account, on: on === true }); saveExact(owner, on === true) }} disabled={Boolean(busy)} />
               <span className="min-w-0">
-                <span className="block">Include names, places, amounts and email links</span>
+                <span className="block">Include amounts and email links</span>
                 <span className="block text-meta text-muted-foreground wrap-anywhere">Anyone who shares {places.length ? places.join(" or ") : "that calendar or list"} will see them</span>
               </span>
             </label>
+          )}
+          {!applied && !hasExact(card, chosen) && places.length > 0 && (
+            <p className="mt-1.5 text-meta text-muted-foreground wrap-anywhere">Anyone who shares {places.join(" or ")} will see these entries</p>
           )}
           <div className="mt-2.5 flex flex-wrap items-center gap-2">
             {applied ? (
