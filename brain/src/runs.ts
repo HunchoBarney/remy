@@ -404,7 +404,7 @@ export function groupConversation(action: StopAction, title?: string, chat?: unk
     });
     if (!qualified) return { ...action, groupTitle: title };
   }
-  return { ...action, opaqueGroup: false, nextRecipient: undefined, recipients: [[]], unknownRecipient: true, unresolvedChat: title };
+  return { ...action, opaqueGroup: false, groupTitle: undefined, nextRecipient: undefined, recipients: [[]], unknownRecipient: true, unresolvedChat: title };
 }
 
 function addressedNames(recipient: string[]) {
@@ -989,10 +989,11 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
     const unresolvedExclusion = protectedNames.some(unassigned) || (action.unresolvedChat && protectedNames.some(relevant));
     return { card, action, index, targets, protectedCard, unresolvedExclusion };
   });
-  const namedContinuation = actions.some((action) => action.continued && !action.completed)
+  const namedSend = actions.some((action) => action.sending && !action.completed)
     && requested.some((name) => name.recipient.length && name.terms.some((word) => CHANNEL.has(word)));
-  if (!namedContinuation && !declines.size && !decisions.some(({ targets, protectedCard, unresolvedExclusion }) => targets.length || protectedCard || unresolvedExclusion)) return;
-  const steer = namedStop(phrase, runs, true, decisions.map(({ card }) => card), resolved);
+  const involved = declines.size || decisions.some(({ targets, protectedCard, unresolvedExclusion }) => targets.length || protectedCard || unresolvedExclusion);
+  if (!involved && !namedSend) return;
+  const steer = namedStop(phrase, runs, true, involved ? decisions.map(({ card }) => card) : [], resolved);
   const selected = steer?.kind === "stop" ? names.filter(({ run }) => steer.runs.includes(run.id)) : [];
   const stopped = new Set<string>();
   const recipients = new Map<StopAction, Set<number>>();

@@ -35,6 +35,17 @@ test("KAR-537: generic targeting follows live work after an approval, not the co
   }
 });
 
+test("KAR-537: an unrelated named Stop cannot consume a send question without a protected peer", () => {
+  const card = stopAction({ tool: "mail_send", sending: true, mailbox: "d93@example.test", display: "Dana" });
+  const stop = "Stop the email to Bea Green, not the email to Ada";
+  assert.deepEqual(pendingReply(stop, [], card), { kind: "clarify" });
+  const draft = { id: "draft", label: "Email Bea", request: "Draft an email to Bea", started: 1 };
+  const reminder = { id: "reminder", label: "Reminder", request: "Remind me to email Bea", started: 2 };
+  assert.deepEqual(pendingReply("Stop the email to Bea", [draft, reminder], card), { kind: "stop", runs: ["draft"] });
+  assert.deepEqual(pendingReply("Stop the email to Dana", [], card), { kind: "decline" });
+  assert.equal(pendingReply("Stop the music", [], card), undefined);
+});
+
 test("KAR-537: a subsequent unnamed Send cannot borrow the previous recipient as an exclusion", () => {
   const request = "On my PC send the email to Ada";
   const first = stopAction({ request, tool: "computer", sending: true });

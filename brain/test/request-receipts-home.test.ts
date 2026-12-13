@@ -7177,6 +7177,88 @@ for (const route of ["click", "press_key", "group", "individual"]) for (const ph
   });
 }
 
+for (const tool of ["click", "press_key", "messages"]) for (const phase of ["publishing", "shown", "busy", "approve"]) {
+  for (const list of tool === "messages" ? ["this chat", "Ada and Bea"] : ["Ada and Bea", "Bea and Ada", "Ada"]) {
+    test(`KAR-537: renewed opaque ${tool} keeps the bounded recipients (${list}, ${phase})`, async (t) => {
+      const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
+      const { ws, frame, access, hooks, models, untilReply, drain } = await mailFixture(t, undefined, capabilities);
+      const messages = tool === "messages", open = list === "this chat";
+      if (!messages) await frame(ws, "hello", { device: "mac", runs: true, capabilities,
+        tools: [{ name: tool, input_schema: { type: "object" }, description: tool }] });
+      const args = messages ? { action: "send", text: "Hi", ...(open ? {} : { chat: list, group: true }), final: true }
+        : tool === "click" ? { pid: 1, window_id: 9, element_token: "s00000001:1" } : { key: "Return", pid: 1, window_id: 9 };
+      const calls: string[] = [], send = ws.send.bind(ws);
+      hooks.model = async () => {
+        const remind = calls.includes("fresh");
+        return modelReply([{ type: "function_call", id: "step", call_id: "step", name: remind ? "reminders" : tool, status: "completed",
+          arguments: JSON.stringify(remind ? { action: "add", title: "milk", final: true } : args) }], models());
+      };
+      t.mock.method(ws, "send", (raw: string) => {
+        send(raw);
+        const call = JSON.parse(raw);
+        if (call.type !== "call") return;
+        const token = call.args.approval;
+        if (token || call.tool === "add_reminder") calls.push(token ?? call.tool);
+        const label = token ? "Send Email" : "Send";
+        const consent = messages ? `Send “Hi” to the group ${token ? "Ada & Bea" : "Bea & Ada"} in Messages?`
+          : tool === "click" ? `Pressing “${label}” sends this to other people. Send it? Say “yes, send it”, or “not yet”.`
+          : `That key in “Message” could submit it, and “${label}” is right there. Do you want me to press it? Say “yes”, or “not yet”.`;
+        const result = token === "fresh" || call.tool === "add_reminder" ? { ok: true, text: "Done.", effect: "confirmed" }
+          : { ok: false, consent, consent_token: token ? "fresh" : "initial", consent_tier: "spoken" };
+        queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+      });
+      const ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      try {
+        const asked = untilReply("ask");
+        const request = messages ? `Text ${list} saying Hi` : `Send the email to ${list} and then remind me to get milk`;
+        await frame(ws, "request", spokenAnswer("ask", undefined, request));
+        await asked;
+        const old = ws.last("confirm")!.id;
+        hooks.get = async (key) => {
+          if (key !== "learning") return;
+          const card = access().pendingConfirm;
+          if (phase === "publishing" ? access().runs.get("renew")?.turn.consentToken !== "fresh"
+            : phase !== "busy" || !card?.busy || card.id === old) return;
+          hooks.get = async () => {};
+          ready.resolve();
+          await release.promise;
+        };
+        const renewed = untilReply("renew");
+        await frame(ws, "request", spokenAnswer("renew", old, "Yes, send it"));
+        if (phase !== "publishing") {
+          await renewed;
+          const id = ws.last("confirm")!.id;
+          assert.notEqual(id, old);
+          if (phase === "busy") await frame(ws, "confirm.answer", { id, source: "tap", yes: true, request: "busy" });
+        }
+        if (phase === "publishing" || phase === "busy") await ready.promise;
+        assert.deepEqual(calls, ["initial"]);
+        const keep = list === "Ada" || phase === "approve";
+        if (phase !== "approve") {
+          const noun = messages ? "text" : "email";
+          const [target, other] = list === "Bea and Ada" ? ["Ada", "Bea"] : ["Bea", "Ada"];
+          const stopped = untilReply("stop");
+          await frame(ws, "request", spokenAnswer("stop", undefined, `Stop the ${noun} to ${target}, not the ${noun} to ${other}`));
+          await stopped;
+          if (!keep) assert.match(ws.last("reply")!.text, open ? /couldn’t verify the group/ : /stopped the whole send/i);
+        }
+        release.resolve();
+        await drain();
+        const current = ws.last("confirm")!.id;
+        for (const id of [old, current, current]) {
+          await frame(ws, "confirm.answer", { id, source: "tap", yes: true, request: crypto.randomUUID() });
+          await drain();
+        }
+        assert.deepEqual(calls, !keep ? ["initial"] : messages ? ["initial", "fresh"] : ["initial", "fresh", "add_reminder"]);
+      } finally {
+        release.resolve();
+        await frame(ws, "stop");
+        await drain();
+      }
+    });
+  }
+}
+
 for (const source of ["tap", "voice"]) for (const target of ["Ada", "Bea", "Cara"]) {
   test(`KAR-537: withdrawing ${target} keeps independent unsubscribe calls after ${source} Yes`, async (t) => {
     const { ws, access, hooks, models, say, frame, sent, holdDispatch, untilReply, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
@@ -7942,12 +8024,13 @@ for (const [before, after, target, keep] of [
   ["Ada <ada@example.test>", "Ada <ada@example.test>, copying bea@example.test", "Cara", true],
   ["b42@example.test", "b42@example.test, Dana <d93@example.test>", "Bea Green", false],
   ["b42@example.test", "Dana <d93@example.test>", "Bea Green", true],
-] as const) for (const crossing of [false, true]) {
-  test(`KAR-537: Stop sees the renewed Mail envelope before publication (${after}, ${target}, crossing: ${crossing})`, async (t) => {
+] as const) for (const crossing of [false, true]) for (const solo of target === "Bea Green" ? [false, true] : [false]) {
+  test(`KAR-537: Stop sees the renewed Mail envelope before publication (${after}, ${target}, crossing: ${crossing})${solo ? " without a peer" : ""}`, async (t) => {
     const tool = "GMAIL_REPLY_TO_THREAD";
     const { ws, frame, say, access, hooks, models, holdDispatch, holdAdmission, untilReply, drain, sent } =
       await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"], tool);
-    const peer = target === "Bea Green";
+    const requested = target === "Bea Green" ? "Bea Green" : "Ada";
+    const peer = requested === "Bea Green" && !solo;
     const model = hooks.model;
     let held: ReturnType<typeof holdDispatch> | undefined;
     if (peer) {
@@ -7983,7 +8066,7 @@ for (const [before, after, target, keep] of [
     let admission: ReturnType<typeof holdAdmission> | undefined;
     try {
       const asked = untilReply("ask");
-      await frame(ws, "request", spokenAnswer("ask", undefined, `Send the email to ${peer ? "Bea Green" : "Ada"} and then remind me to get milk`));
+      await frame(ws, "request", spokenAnswer("ask", undefined, `Send the email to ${requested} and then remind me to get milk`));
       await asked;
       const old = ws.last("confirm")!.id;
       hooks.get = async (key) => {
@@ -8006,7 +8089,7 @@ for (const [before, after, target, keep] of [
       }
       await Promise.all([stop, replied]);
       if (!keep) assert.doesNotMatch(ws.last("reply")!.text, /already started/);
-      if (peer && !keep) assert.match(ws.last("reply")!.text, /new request/);
+      if (requested === "Bea Green" && !keep) assert.match(ws.last("reply")!.text, /new request/);
       release.resolve();
       held?.release();
       await renewal;

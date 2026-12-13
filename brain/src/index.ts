@@ -6591,11 +6591,14 @@ export class Home extends DurableObject<Env> {
     const sameConsent = state === "confirm" && replay && turn.consentAction === admittedAction && turn.consent === admittedPrompt
       && turn.consentToken === admittedToken && turn.consentTier === admittedTier;
     const keepConfirm = sameConsent && !unconfirmed && this.pendingConfirm === replay ? replay : undefined;
-    const renewingMail = state === "confirm" && replay && !turn.releasedMac && heldMac?.tool === "mail_send"
-      && turn.consentAction?.tool === REMY_MAC && turn.consentAction.arguments.tool === "mail_send";
-    const sameDraft = renewingMail && !unconfirmed && !replay?.withdrawn && !replay?.send?.withdrawn && liveApproval()
-      && asked === admittedAction && heldMac?.args && turn.consentAction?.arguments.args
-      && jcs(turn.consentAction.arguments.args) === jcs(heldMac.args);
+    const renewingMac = state === "confirm" && replay && !turn.releasedMac && heldMac
+      && turn.consentAction?.tool === REMY_MAC && turn.consentAction.arguments.tool === heldMac.tool ? heldMac : undefined;
+    const sameSend = renewingMac && replay?.stopAction?.sending && !unconfirmed && !replay.withdrawn && !replay.send?.withdrawn
+      && liveApproval() && asked === admittedAction && this.messageSend(turn.consentAction, turn.consentTier, turn.consent)
+      && renewingMac.args && turn.consentAction?.arguments.args
+      && jcs(turn.consentAction.arguments.args) === jcs(renewingMac.args);
+    const renewingMail = renewingMac?.tool === "mail_send";
+    const sameDraft = renewingMail && sameSend;
     const priorRecipients = sameDraft ? mailRecipients(admittedPrompt) : undefined;
     const currentRecipients = sameDraft ? mailRecipients(turn.consent) : undefined;
     const renewedMail = priorRecipients?.key && priorRecipients.key === currentRecipients?.key ? replay : undefined;
@@ -6614,6 +6617,15 @@ export class Home extends DurableObject<Env> {
         confirm.stopAction = { ...stopAction({ tool: "mail_send", sending: true, ...prior?.mailRequest,
           possibleRecipients: prior?.possibleRecipients, ...(envelope ?? mailAddress(turn.consent ?? "")) }),
           continued: prior?.continued, unresolvedContinuation: envelope?.unresolvedEnvelope || overlap || prior?.unresolvedContinuation };
+      } else if (sameSend && replay?.stopAction && renewingMac) {
+        const { tool, args } = renewingMac;
+        const message = tool === "messages_send" ? messageAddress(turn.consent ?? "", args) : undefined;
+        if (message?.group) confirm.stopAction = groupConversation(replay.stopAction, message.group, args.chat);
+        else if (message && turn.consent !== admittedPrompt) {
+          const request = replay.continued ? "" : replay.mac?.request ?? "";
+          confirm.stopAction = macSendIdentity({ ...run, request }, tool, args, turn.consent);
+        } else confirm.stopAction = replay.stopAction;
+        confirm.following = replay.following;
       } else if (action?.tool === REMY_MAC && run.proposing && (action.arguments.tool === "mail_send" || confirm.continued || action.arguments.tool === "messages_send")) {
         confirm.stopAction = run.proposing.identity;
       } else if (envelope) {
@@ -6622,7 +6634,7 @@ export class Home extends DurableObject<Env> {
         confirm.stopAction = confirm.continued && approval ? nextSendAction(approval, undefined, "mail_send", "", undefined, { ...envelope, possibleRecipients }, body)
           : stopAction({ tool: "mail_send", sending: true, ...envelope, possibleRecipients, recipient: requestedRecipient({ recipient_email: envelope.mailbox, body }) });
       } else if (confirm.continued && action) confirm.stopAction = continuation(action, turn.consent, turn.consentTier);
-      if (approval && (approval.completed || renewingMail) && action && this.messageSend(action, turn.consentTier, turn.consent)) {
+      if (approval && (approval.completed || renewingMac) && action && this.messageSend(action, turn.consentTier, turn.consent)) {
         approval.preparing = this.stopIdentity({ ...confirm }, action);
       }
     }
@@ -6716,7 +6728,7 @@ export class Home extends DurableObject<Env> {
       if (name === "messages_send") {
         const { who, chat, text: body } = messageAddress(reply, args);
         confirm.recipient = stopRecipient(confirm.continued ? "" : request, { chat, text: body }, apps);
-        confirm.following = followingSend(confirm.continued ? approval?.following ?? [] : { request, turn }, { text: body });
+        confirm.following ??= followingSend(confirm.continued ? approval?.following ?? [] : { request, turn }, { text: body });
         if (typeof body === "string") reminder = `Text to ${who ?? "the open chat"}: “${body}”. Tap Approve on the Mac to send it.`;
       }
       if (name === "mail_send") {
