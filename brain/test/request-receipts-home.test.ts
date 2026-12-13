@@ -9159,13 +9159,15 @@ for (const readdress of edited ? [false, true] : [false]) for (const to of readd
 }
 
 for (const change of ["edit", "renew", "edit and renew", "continue and renew", "different envelope", "edit destination", "edit destination and renew",
-  "edit then continue", "edit then continue and renew", "edit repeat then continue", "edit repeat then continue and renew"])
+  "edit then continue", "edit then continue and renew", "edit repeat then continue", "edit repeat then continue and renew",
+  "edit draft heading then continue", "edit draft heading then continue and renew", "edit prefix then continue", "edit prefix then continue and renew"])
 for (const to of change.includes("destination") ? ["Bea", "Ada"] : ["Bea", "Zed"]) {
   test(`KAR-537: the requested draft role stays with the same Mail operation (${change}, ${to})`, async (t) => {
     const { ws, frame, hooks, models, access, untilReply, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
     const edited = change.startsWith("edit"), continued = change.includes("continue");
     const readdress = change.includes("destination"), changed = change === "different envelope";
     const renewed = change.includes("renew") || changed;
+    const prefix = change.includes("prefix"), heading = change.includes("heading");
     const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
     const editing = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
     hooks.model = async (request) => {
@@ -9175,7 +9177,7 @@ for (const to of change.includes("destination") ? ["Bea", "Ada"] : ["Bea", "Zed"
         return model(request);
       }
       if (continued && models() === (edited ? 2 : 1)) return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL",
-        arguments: { recipient_email: "cara@example.test", body: edited ? "Lunch today" : "OK" } });
+        arguments: { recipient_email: "cara@example.test", body: prefix ? "I will see you" : edited ? "Lunch today" : "OK" } });
       const first = models() === (continued ? 3 : 1) + Number(edited);
       if (!first && !calls.includes("fresh")) return model(request);
       const args = first ? { action: "send", draft_id: 42, final: false } : { action: "add", title: "milk", final: true };
@@ -9195,13 +9197,15 @@ for (const to of change.includes("destination") ? ["Bea", "Ada"] : ["Bea", "Zed"
       queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
     });
     try {
-      const prior = continued ? `Email Cara saying “${edited ? "I will see you at lunch today" : "OK"}” and then ` : "";
+      const prior = heading ? "Send the draft to Cara and then " : prefix ? "Email Cara saying I will see you at lunch today and then "
+        : continued ? `Email Cara saying “${edited ? "I will see you at lunch today" : "OK"}” and then ` : "";
       const request = `${prior}Send the draft to ${readdress ? "Ada" : "Bea"} and then remind me to get milk`;
       await frame(ws, "request", spokenAnswer("ask", undefined, request));
       if (edited) {
         await editing.promise;
         const reply = untilReply("edit");
-        const correction = change.includes("repeat") ? "No, make it shorter and then send the draft to Bea and then remind me to get milk"
+        const correction = heading ? "No, make the draft shorter and then send the draft to Bea and then remind me to get milk"
+          : change.includes("repeat") ? "No, make it shorter and then send the draft to Bea and then remind me to get milk"
           : readdress ? "No, make the draft to Bea shorter" : "No, make it shorter";
         await frame(ws, "request", spokenAnswer("edit", undefined, correction));
         await reply;
@@ -9223,7 +9227,8 @@ for (const to of change.includes("destination") ? ["Bea", "Ada"] : ["Bea", "Zed"
       assert.match(card.prompt, changed ? /d93@example.test/ : /b42@example.test/);
       await frame(ws, "request", spokenAnswer("stop", undefined, `Stop the draft to ${to}`));
       await drain();
-      const withdraw = to === "Bea" && !changed;
+      if (prefix) assert.match(ws.last("reply")!.text, /new request/);
+      const withdraw = prefix || (to === "Bea" && !changed);
       assert.equal(access().pendingConfirm?.id, withdraw ? undefined : card.id);
       const before = renewed ? ["initial"] : [];
       assert.deepEqual(calls, before);

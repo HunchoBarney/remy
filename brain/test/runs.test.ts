@@ -451,6 +451,27 @@ test("KAR-537: a fragment of the edited body cannot resolve the next draft", () 
   assert.deepEqual(pendingReply("Stop the text to Bea", [], mail), { kind: "clarify" });
 });
 
+test("KAR-537: edited prefixes need a body boundary before naming the next draft", () => {
+  const body = "I will see you at lunch today";
+  const tail = " and then send the draft to Bea and then remind me to get milk";
+  const request = `Email Cara saying ${body}${tail}`;
+  const original = { id: "one", request, label: runLabel(request), started: 1 };
+  const edit = "No, make it shorter";
+  const current = { ...original, request: edit, editOf: editIdentity(original, edit) };
+  for (const prefix of ["I", "I will see you", "I will see you at lunch"]) {
+    assert.equal(followingSend(current, { body: prefix }), "unresolved");
+  }
+  const expected = followingSend(original, { body });
+  assert.deepEqual(followingSend(current, { body }), expected);
+  assert.deepEqual(followingSend(current, { body: body + tail }), []);
+  for (const heading of ["it", "the draft", "the draft to Cara"]) {
+    const draft = { ...original, request: "Send the draft to Cara" + tail };
+    const correction = `No, make ${heading} shorter${tail}`;
+    const edited = { ...draft, request: correction, editOf: editIdentity(draft, correction) };
+    assert.deepEqual(followingSend(edited, { body: "Lunch today" }), expected);
+  }
+});
+
 test("KAR-537: a reminder after an address cannot become its last member or hide its copy", () => {
   const old = { id: "job", request: "Draft an email to Cara and Dana", label: "Email Cara", started: 1 };
   const copy = stopAction({ tool: "GMAIL_REPLY_TO_THREAD", sending: true, mailbox: ["ada@example.test", "b42@example.test"] });
