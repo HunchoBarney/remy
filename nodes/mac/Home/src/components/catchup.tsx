@@ -23,10 +23,12 @@ function due(ms: number, allDay?: boolean) {
 
 function Row({ row }: { row: CatchupRow }) {
   const client = useClient()
-  const { tasks } = useRemyState()
+  const { tasks, stale } = useRemyState()
+  const waitingForList = stale.tasks !== undefined
   const [done, setDone] = useState<string | null>(null)
   const list = tasks?.lists.find((l) => l.default && l.writable) ?? tasks?.lists.find((l) => l.writable)
   const addTask = () => {
+    if (waitingForList) return
     client.send({ type: "tasks.create", task: { list: list?.id ?? "remy", title: row.ask, due: row.due_at, ...(row.due_all_day ? { due_all_day: true } : {}) } }, "tasks")
     setDone("Task added")
   }
@@ -46,7 +48,7 @@ function Row({ row }: { row: CatchupRow }) {
             {done ? <span className="flex items-center gap-1 text-small text-muted-foreground"><Check className="size-3.5" />{done}</span> : (
               <>
                 {row.move?.slots.map((slot, i) => <Button key={slot} size="xs" variant={i ? "secondary" : "pill"} className="rounded-full px-2.5" onClick={() => move(slot)}>{i ? due(slot) : `Move it to ${due(slot)}`}</Button>)}
-                {row.due_at !== undefined && <Button size="xs" variant={row.move ? "secondary" : "pill"} className="rounded-full px-2.5" onClick={addTask}>Add task, due {due(row.due_at, row.due_all_day)}</Button>}
+                {row.due_at !== undefined && <Button key={waitingForList ? "saved" : "live"} disabled={waitingForList} size="xs" variant={row.move ? "secondary" : "pill"} className="rounded-full px-2.5" onClick={addTask}>Add task, due {due(row.due_at, row.due_all_day)}</Button>}
                 <Button size="xs" variant={row.move || row.due_at !== undefined ? "secondary" : "pill"} className="rounded-full px-2.5" onClick={() => openDetail({ kind: "feed", id: row.item })}>Draft reply</Button>
               </>
             )}

@@ -584,7 +584,7 @@ export class RemyClient {
 
   /** Sends an action at most once until it's answered, marking its target as writing meanwhile. */
   private once(message: Write, target: string) {
-    if (this.state.writing[target]) return
+    if (this.state.writing[target] || this.heldForStale(message)) return
     this.set({ writing: { ...this.state.writing, [target]: true } })
     this.send(message, target)
   }

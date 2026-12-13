@@ -3,9 +3,11 @@ import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "./client"
+import { mockCardOffers } from "./mock-cards"
 import { SNAPSHOT_KEY, SNAPSHOT_MAX_AGE_MS } from "./snapshot"
 import type { Bridge, FeedItem, Inbound, Outbound } from "./types"
 import { RemyProvider } from "@/state"
+import { CatchUp } from "@/components/catchup"
 import { NextUp } from "@/components/next-up"
 import { Fresh, StaleLine, STALE_LINE_DELAY_MS } from "@/components/stale"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -102,6 +104,21 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     const [s] = open().client.state.suggestions
     expect(s.source?.at(-1)).toMatchObject({ from: { name: "Ben Ito", avatar: "https://example.com/ben.png" }, text: "Can we move the review to 3?", app: "slack" })
     expect(s.source?.map((m) => m.from.name)).toEqual(["Ana Ruiz", "Ben Ito"])
+  })
+
+  it("restores mail card titles without retaining the original messages behind them", () => {
+    const first = open()
+    const suggestions = mockCardOffers(Date.now())
+    first.push({ type: "suggestions", suggestions, used: suggestions.length })
+    vi.advanceTimersByTime(1000)
+    first.client.dispose()
+    const raw = localStorage.getItem(SNAPSHOT_KEY)!
+    const restored = open().client.state.suggestions
+    expect(restored.map((s) => s.title)).toEqual(suggestions.map((s) => s.title))
+    for (const s of suggestions) {
+      expect(s.source?.at(-1)?.text).toBeTruthy()
+      expect(raw).not.toContain(s.source!.at(-1)!.text)
+    }
   })
 
   it("deletes expired parts from disk, not only from the screen", () => {
@@ -291,6 +308,63 @@ describe("the saved Home belongs to the signed-in home on this Mac (KAR-525, Sec
 })
 
 describe("stale rows on screen (KAR-525)", () => {
+  it("holds Slack catch-up Add task until a new press with the refreshed default list", () => {
+    const first = open()
+    const old = { id: "mac:old", name: "Old", source: "mac", writable: true }
+    const mac = { type: "tasks", part: "mac", lists: [{ ...old, default: true }], tasks: [] }
+    const brain = { type: "tasks", part: "brain", lists: [{ id: "remy", name: "Remy", source: "remy", writable: true, default: true }], tasks: [] }
+    first.push(mac)
+    first.push(brain)
+    vi.advanceTimersByTime(1000)
+    first.client.dispose()
+    const { client, sent, push } = open()
+    const s = { id: "slack", kind: "offer", catchup: true, title: "Catch up", at: Date.now() } as const
+    push({ type: "connection", state: "online" })
+    push(brain)
+    push({ type: "suggestions", suggestions: [s], used: 1 })
+    const ask = "Review the plan"
+    push({ type: "catchup", suggestion: s.id, summary: "One ask", rows: [{ item: "ping", who: "Sam", ask, due_at: Date.now() + 3600000, message: { app: "slack", from: { name: "Sam" }, text: ask, at: Date.now() } }] })
+    const el = document.createElement("div")
+    const root = createRoot(el)
+    unmounts.push(() => { act(() => root.unmount()); client.dispose() })
+    act(() => root.render(<RemyProvider client={client}><CatchUp s={s} /></RemyProvider>))
+    const add = () => [...el.querySelectorAll("button")].find((button) => button.textContent?.startsWith("Add task"))!
+    const writes = () => sent.filter((m) => m.type === "tasks.create")
+    const saved = add()
+    act(() => saved.click())
+    expect(writes()).toEqual([])
+    expect(el.textContent).not.toContain("Task added")
+    push({ ...mac, lists: [old, { ...old, id: "mac:new", name: "New", default: true }] })
+    act(() => saved.click())
+    expect(writes()).toEqual([])
+    act(() => add().click())
+    expect(writes()).toMatchObject([{ task: { list: "mac:new", title: ask } }])
+    expect(el.textContent).toContain("Task added")
+  })
+
+  it("does not leave a saved Inbox suggestion locked against a fresh Dismiss", () => {
+    const first = open()
+    const suggestion = mockCardOffers(Date.now())[0]
+    const frame = { type: "suggestions", suggestions: [suggestion], used: 1 }
+    first.push(frame)
+    vi.advanceTimersByTime(1000)
+    first.client.dispose()
+    const { client, sent, push } = open()
+    const el = document.createElement("div")
+    const root = createRoot(el)
+    unmounts.push(() => { act(() => root.unmount()); client.dispose() })
+    act(() => root.render(<RemyProvider client={client}><TooltipProvider><Inbox onChat={() => {}} /></TooltipProvider></RemyProvider>))
+    const dismiss = () => act(() => el.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!.click())
+    const actions = () => sent.filter((m) => m.type === "suggestion.act")
+    dismiss()
+    act(() => client.actOnSuggestion(suggestion.id, "dismiss"))
+    expect(client.state.writing[`suggestion-${suggestion.id}`]).toBeFalsy()
+    push(frame)
+    expect(actions()).toEqual([])
+    dismiss()
+    expect(actions()).toMatchObject([{ action: "dismiss", suggestion: suggestion.id }])
+  })
+
   it.each(["stale feed", "stale lists", "missing Mac lists", "missing Brain lists", "fresh"])("Inbox Add to to-dos with %s", async (state) => {
     const first = open()
     const issue = { id: "linear:EX-1", app: "linear", kind: "due", at: Date.now(), due_at: Date.now() + 3_600_000, url: "https://example.test/current" }
