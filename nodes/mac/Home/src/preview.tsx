@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { scanScenes, type MockBrain, type MockMode } from "@/bridge/mock"
 import { mailScenes } from "@/bridge/mock-mail"
 import { setDither, useDither } from "@/lib/dither"
+import { RemyMark } from "@/components/remy-mark"
 
 export function PreviewBar({ mock, mode, setMode, reduce, setReduce, hour, setHour, mail, setMail, scan, setScan }: { mock: MockBrain; mode: MockMode; setMode: (mode: MockMode) => void; reduce: boolean; setReduce: (on: boolean) => void; hour: string; setHour: (hour: string) => void; mail: string; setMail: (scene: string) => void; scan: string; setScan: (scene: string) => void }) {
   const { resolvedTheme, setTheme } = useTheme()
@@ -58,6 +59,27 @@ export function PreviewBar({ mock, mode, setMode, reduce, setReduce, hour, setHo
         <Button size="xs" variant="secondary" className="rounded-full" disabled={mode === "empty"} onClick={() => mock.planNotice()}>80% notice</Button>
         <Button size="xs" variant="secondary" className="rounded-full" disabled={mode === "empty"} onClick={() => mock.planUsedUp()}>Plan used up</Button>
       </span>
+    </div>
+  )
+}
+
+const alertHeadings: Record<string, string> = { travel: "Trip", bill: "Bill due soon", invite: "Invitation waiting on you" }
+
+/** What macOS shows for an important offer (KAR-500), drawn for the preview only; the real banner is the system's. */
+export function NotificationPreview({ scene, title, detail, onOpen, onClose }: { scene: string; title: string; detail?: string; onOpen: () => void; onClose: () => void }) {
+  return (
+    <div role="alert" aria-label="Notification preview" className="pointer-events-auto fixed top-3 right-3 z-50 flex w-[356px] gap-3 rounded-[18px] border bg-background/85 p-3 text-left shadow-lg backdrop-blur-xl">
+      <RemyMark size={32} blink={false} className="mt-0.5 shrink-0" />
+      <div className="min-w-0 flex-1">
+        <p className="flex items-center justify-between text-[11px] text-muted-foreground"><span>Remy</span><span>now</span></p>
+        <p className="truncate text-[13px] font-semibold">{alertHeadings[scene] ?? "Remy"}</p>
+        <p className="truncate text-[13px]">{title}</p>
+        {detail && <p className="line-clamp-2 text-[12px] text-muted-foreground">{detail}</p>}
+        <span className="mt-2 flex gap-1.5">
+          <Button size="xs" variant="pill" className="rounded-full px-3" onClick={onOpen}>Open</Button>
+          <Button size="xs" variant="ghost" className="rounded-full px-3 text-muted-foreground" onClick={onClose}>Not now</Button>
+        </span>
+      </div>
     </div>
   )
 }

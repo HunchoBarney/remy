@@ -114,11 +114,11 @@ async function replay({
   return { reply, verified: turn.openItem.verified, consent: turn.consent, planning, judging, calls, dispatched: appBound ? script : [LIST_CALL, ...script] };
 }
 
-for (const appBound of [false, true]) test(`opening Issues reuses a fresh full observation from the same click (${appBound ? "named app" : "front window"})`, async () => {
+for (const appBound of [false, true]) test(`opening Issues reuses a fresh full observation from the same click and ends there, without another planning call (${appBound ? "named app" : "front window"})`, async () => {
   const { reply, verified, planning, judging, calls, dispatched } = await replay({ appBound });
   assert.equal(reply, "Opened Issues.");
   assert.equal(verified, true);
-  assert.equal(planning, appBound ? 4 : 3);
+  assert.equal(planning, appBound ? 3 : 2);
   assert.equal(judging.length, 1);
   assert.deepEqual(calls, dispatched);
   assert.ok(judging[0].includes(OPEN));
@@ -142,15 +142,25 @@ for (const [label, options] of [
   ["filtered tree", { observe: { since: null, query: "Issues" } }],
   ["depth-limited tree", { observe: { since: null, max_depth: 1 } }],
   ["a consequential result", { batchText: HEADER + OBSERVED + OPEN + '\n  - AXStaticText "Share"' }],
-  ["a later tool call", { relist: true }],
+  ["a later tool call", { relist: true, judgeError: 500 }],
 ] as const) test(`opening Issues independently reads the original scoped window after ${label}`, async () => {
   const { reply, verified, planning, judging, calls, dispatched } = await replay(options);
   assert.equal(reply, "Opened Issues.");
   assert.equal(verified, true);
   assert.equal(planning, dispatched.length);
-  assert.equal(judging.length, 1);
-  assert.ok(judging[0].includes(INDEPENDENT));
+  assert.equal(judging.length, "judgeError" in options ? 2 : 1);
+  assert.ok(judging.at(-1)!.includes(INDEPENDENT));
   assert.deepEqual(calls, [...dispatched, ["get_window_state", READ]]);
+});
+
+test("a click whose own observation proves the item open ends the run before any later step the planner had in mind", async () => {
+  const { reply, verified, planning, judging, calls, dispatched } = await replay({ relist: true });
+  assert.equal(reply, "Opened Issues.");
+  assert.equal(verified, true);
+  assert.equal(planning, 2);
+  assert.equal(judging.length, 1);
+  assert.ok(judging[0].includes(OPEN));
+  assert.deepEqual(calls, dispatched.slice(0, -1));
 });
 
 test("an earlier outstanding scroll prevents batch reuse even if it started first", async () => {

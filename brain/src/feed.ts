@@ -4,7 +4,7 @@ import { type Extract, Promises, SAID } from "./promises.ts";
 import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailLabels, mailHint, marketingAddress } from "./gmail-metadata.ts";
 import { gmailMailKind } from "./mail-kind.ts";
 import { MAIL_HISTORY_DAYS, scanHomeMail } from "./mail-scan.ts";
-import { humanMailSender, type IncomingMail, type MailProvider, type MailSource, mailThreadCloser, ownMail } from "./mail-source.ts";
+import { humanMailSender, type IncomingMail, mailBody, type MailProvider, type MailSource, mailThreadCloser, ownMail } from "./mail-source.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
@@ -288,6 +288,7 @@ function incomingMail(unread: Record<string, any>[], recent: Record<string, any>
       id, thread: message.threadId, from, at, labels: [...labels], kind: verdict.kind, canReply: verdict.person && (scan
         ? (at > scan.cutoff || scan.olderRepliesVerified) && !gmailMachine(from) && !bulkHeaders(gmailHeaders(message)) : canReply.has(id)),
       subject: line(message.subject, 200) ?? "(no subject)", text: line(own(message.messageText || message.preview?.body), 900) ?? "",
+      ...(message.messageText ? { body: mailBody(message.messageText) } : {}),
     });
   }
   return [...threads.values()].sort((a, b) => b.at - a.at);

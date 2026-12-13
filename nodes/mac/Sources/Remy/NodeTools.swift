@@ -151,20 +151,93 @@ final class NodeTools {
 
     // MARK: dispatch
 
-    private static var clipboardInUse = false
+    /// Tools that click, type or press keys. In Messages they could send a text around its one verified route
+    /// (MessagesVoiceLane, KAR-479), so they're refused there.
+    private static let messagesWrites: Set<String> = ["type_focused", "type_text", "set_value", "run_steps", "computer", "click",
+                                                      "double_click", "right_click", "press_key", "hotkey", "invoke_menu"]
+
+    /// A write into Messages outside its verified route. Only the computer tool's own screenshot is a read.
+    private func messagesRefusal(_ tool: String, _ args: [String: JSONValue]) -> Bool {
+        Self.messagesWrites.contains(tool) && !(tool == "computer" && args["action"]?["type"]?.string == "screenshot") && targetsMessages(tool, args)
+    }
+
+    private func targetsMessages(_ tool: String, _ args: [String: JSONValue]) -> Bool {
+        if tool == "type_focused", NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.MobileSMS" { return true }
+        func isMessages(_ pid: Int32) -> Bool { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.MobileSMS" }
+        let steps = tool == "run_steps" ? (args["steps"]?.array ?? []).map { Self.batchStep($0)?.1 ?? [:] } : []
+        if Self.actingIn(args, steps: steps, apps: apps(of:), working: workingPID).contains(where: isMessages) { return true }
+        let specs = Self.windowSpecs(args)
+        if specs.flatMap(apps(of:)).contains(where: isMessages) { return true }
+        if Self.namesUnresolvedTarget(specs), !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").isEmpty {
+            return true
+        }
+        guard let app = targetApp(tool, args) else { return false }
+        return app == "Messages" || NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").contains { $0.localizedName == app }
+    }
+
+    /// Every app a call, and each step of its batch, could act in, the way each finds its target: everything its own pid,
+    /// element token, window or app name resolves to, else the batch's, else the app Remy is working in.
+    static func actingIn(_ args: [String: JSONValue], steps: [[String: JSONValue]], apps: ([String: JSONValue]) -> [Int32],
+                         working: Int32?) -> [Int32] {
+        let batch = apps(args)
+        let fallback = batch.isEmpty ? [working].compactMap { $0 } : batch
+        return fallback + steps.flatMap { step in
+            let own = apps(step)
+            return own.isEmpty ? fallback : own
+        }
+    }
+
+    /// Every window spec a call names: its own and each batch step's, the step's args, `window`, and `wait_for` and
+    /// `expect` checks with their `window`. cua-driver carries any of them forward as the window a later step acts in.
+    static func windowSpecs(_ args: [String: JSONValue]) -> [[String: JSONValue]] {
+        let steps = (args["steps"]?.array ?? []).compactMap(\.object)
+        let calls = [args] + steps + steps.compactMap { batchStep(.object($0))?.1 }
+        let specs = calls + calls.flatMap(checks)
+        return specs + specs.compactMap { $0["window"]?.object }
+    }
+
+    /// A target Remy can't resolve the way cua-driver will, so it may be in any app, Messages included: a window named
+    /// only by its title (cua-driver's "window": "<title>", or a title) with no pid, app or window_id, or a
+    /// pid or window_id that isn't a plain number (cua-driver reads "123" as 123).
+    static func namesUnresolvedTarget(_ specs: [[String: JSONValue]]) -> Bool {
+        specs.contains { spec in
+            let titled = spec["window"]?.string != nil || spec["title"] != nil
+            let unnamed = ["pid", "app", "window_id"].allSatisfy { spec[$0] == nil || spec[$0] == .null }
+            let loose = ["pid", "window_id"].contains { key in spec[key].map { $0 != .null && $0.integer == nil } ?? false }
+            return titled && unnamed || loose
+        }
+    }
+
+    /// The item a delete his yes released is for, so the result names it.
+    private var approvedDelete: String?
+    /// The control an approved delete by element token presses: the one the check read at the token's place, never the
+    /// driver's stored element, which can point at another row once the list changed after the read.
+    private var approvedPress: AXUIElement?
     private static let clipboardTools: Set<String> = ["type_focused", "type_text", "clipboard_read", "clipboard_write",
                                                        "run_steps", "computer", "click", "double_click", "right_click",
                                                        "press_key", "hotkey", "invoke_menu"]
 
     func run(_ tool: String, _ args: [String: JSONValue], onMinimized: ((Windows.MinimizedWindow) -> Void)? = nil) async -> NodeResult {
         guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
+        if tool == "messages_send" || messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
         let usesClipboard = Self.clipboardTools.contains(tool) || Phone.names.contains(tool)
         if usesClipboard {
-            guard !Self.clipboardInUse else { return .failed("I was finishing another clipboard action, so this one didn't start.") }
-            Self.clipboardInUse = true
+            guard await InputTurns.shared.take(live: { [weak self] in self?.finished == false }) else {
+                return finished ? .failed("This request was stopped or ended.")
+                    : .failed("Another Remy agent was still mid-step for \(InputTurns.patience.components.seconds) s, so this step didn't start. Try it again.")
+            }
         }
-        defer { if usesClipboard { Self.clipboardInUse = false } }
+        defer { if usesClipboard { InputTurns.shared.end() } }
+        guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
+        approvedDelete = nil
+        approvedPress = nil
+        if usesClipboard, messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
         var result = await perform(tool, args, onMinimized: onMinimized)
+        if result.ok, let item = approvedDelete {
+            result.text = (result.text.map { $0 + " " } ?? "") + "That delete was for \u{201C}\(item)\u{201D}; most apps move deleted items to Trash or Recently Deleted, where they can be restored."
+        }
+        approvedDelete = nil
+        approvedPress = nil
         if result.ok, Self.screenTools.contains(tool) || Self.passthrough.contains(tool),
            result.text?.contains("Mission Control") != true, MissionControl.isOpen {
             result.text = (result.text ?? "Done.") + MissionControl.coveringNote
@@ -292,7 +365,7 @@ final class NodeTools {
                 }
                 if await Roku.meant(tool, args, settings: settings) { return await Roku.run(tool, args, link: RokuHTTP(), settings: settings, confirm: confirm) }
                 return await TV.run(tool, args, tv: TVLink.shared, settings: settings, confirm: confirm)
-            case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args, approval: approval)
+            case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args, approval: approval, dispatch: callDriver)
             default: return .failed("This Mac has no tool called \(tool).")
             }
         } catch let taken as AppTaken {
@@ -310,8 +383,8 @@ final class NodeTools {
     /// no app.
     func targetApp(_ tool: String, _ args: [String: JSONValue]) -> String? {
         func named(_ pid: Int32?) -> String? { pid.flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName } }
-        if let pid = args["pid"]?.integer ?? args["steps"]?.array?.lazy.compactMap({ Self.batchStep($0)?.1["pid"]?.integer }).first {
-            return named(Int32(pid))
+        if let pid = Self.windowForChecks(args)?["pid"]?.integer ?? args["steps"]?.array?.lazy.compactMap({ Self.batchStep($0)?.1["pid"]?.integer }).first {
+            return named(Int32(exactly: pid))
         }
         switch tool {
         case "window": return try? Windows.application(named: args["app"]?.string).get().localizedName
@@ -358,7 +431,8 @@ final class NodeTools {
     /// ahead: screenshots name what the model clicks, and asking about every
     /// unnamed pixel made the old app unusable. Typing that holds a newline
     /// presses Return, so it's checked as Return too.
-    private func check(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?, near: (() -> String?)? = nil) async -> NodeResult? {
+    private func check(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?, near: (() -> String?)? = nil,
+                       pressed: AXUIElement? = nil, batched: Bool = false) async -> NodeResult? {
         guard !finished else { return .failed("This request was stopped or ended.") }
         let decision = CuaPolicy.decide(tool: tool, args: args, elementText: label, standingGrant: true)
         if case .deny(let why) = decision { return .failed(why) }
@@ -372,7 +446,7 @@ final class NodeTools {
                 guard await canContinueAfterSpeechSettles() else { return .failed("This request was stopped.") }
                 if CuaPolicy.typingTools.contains(tool), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
                 let currentLabel = Self.focusTools.contains(tool) && args["element_token"]?.string == nil ? focusedLabel(in: pid) : label
-                return await check(tool, args, label: currentLabel, pid: pid, approval: approval, near: near)
+                return await check(tool, args, label: currentLabel, pid: pid, approval: approval, near: near, pressed: pressed, batched: batched)
             }
             if let command, !CodeSurfaces.named(command, in: consent.said(run?.id), spoken: consent.spoke(run?.id)) {
                 let step = [tool, String(pid), args["window_id"]?.integer.map(String.init) ?? "", "code", command].joined(separator: "|")
@@ -387,6 +461,8 @@ final class NodeTools {
             guard let shown = near?() ?? readConsequence(pid: pid, window: args["window_id"]?.integer, around: tool == "drag" ? nil : args["element_token"]?.string) else { break }
             return confirm(Consequence.unnamed.question(target: shown, dropping: tool == "drag"), step: Self.pressStep(tool, args, pid: pid, label: "unnamed"), approval: approval,
                            tier: Self.tier(of: shown))
+        case .askFirst(.delete):
+            return deleteCheck(tool, args, label: label, pid: pid, approval: approval, pressed: pressed, batched: batched)
         case .askFirst(let consequence) where consequence != .unnamed:
             let named = Self.tapConsequences.contains(consequence) || !Consequence.all(control: label ?? "").isDisjoint(with: Self.tapConsequences)
             let beside = named || !["press_key", "hotkey"].contains(tool) ? nil : formSubmit(tool, args, pid: pid)
@@ -413,6 +489,146 @@ final class NodeTools {
         guard typed.contains(where: \.isNewline) else { return nil }
         return await check("press_key", ["key": .string("return"), "text": .string(typed), "window_id": args["window_id"] ?? .null, "element_token": args["element_token"] ?? .null],
                      label: label, pid: pid, approval: approval)
+    }
+
+    /// KAR-455: a press that deletes is bound to the one item it acts on, read fresh at the press, and the question names
+    /// it. His yes covers that item only (its name and its place or address): a replay that reads another item asks
+    /// again. No single item, an item other than the one he named, or a delete inside a batch stops before dispatch.
+    func deleteCheck(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?,
+                             pressed: AXUIElement?, batched: Bool) -> NodeResult? {
+        let control = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let that = control.isEmpty ? "that" : "\u{201C}\(control)\u{201D}"
+        if batched {
+            return .failed("I don't run a delete inside a batch: earlier steps or waits could change what it deletes. Run \(that) in its own call.")
+        }
+        let token = args["element_token"]?.string
+        if token != nil, Self.focusTools.contains(tool) {
+            return .failed("A delete key sent to an element token goes to an element I can't check against the screen now. Send \(that) without the token, so it acts on the selection I check.")
+        }
+        if token != nil, tool == "double_click" {
+            return .failed("I press a delete once, so I didn't double-click \(that). Click it instead.")
+        }
+        var button: AXUIElement?
+        if let token, CuaPolicy.pressTools.contains(tool), tool != "invoke_menu" {
+            guard let pid, let found = tokenControl(token, pid: pid) else {
+                return .failed("What's at \(that)'s place on screen isn't the control the last read showed there, so I didn't press it. Read the window again.")
+            }
+            button = found
+        }
+        let resolved = deletedItem(tool, args, pid: pid, pressed: pressed)
+        let target: DestructiveTarget.Target
+        var open = false
+        switch resolved {
+        case .unknown:
+            return .failed("I can't tell which single item \(that) would delete, so I didn't press it. Ask him which item he means, then open or select just that one.")
+        case .many(let items):
+            let shown = items.prefix(3).map { "\u{201C}\($0)\u{201D}" }.joined(separator: ", ") + (items.count > 3 ? ", …" : "")
+            return .failed("\(that.prefix(1).uppercased() + that.dropFirst()) would delete \(items.count) items (\(shown)), so I didn't press it. Ask him which one he means.")
+        case .one(let found): target = found
+        case .open(let found):
+            target = found
+            open = true
+        }
+        let said = consent.said(run?.id)
+        if !DestructiveTarget.pointsOnly(said), !DestructiveTarget.named(target.name, in: said) {
+            return .failed("\(that.prefix(1).uppercased() + that.dropFirst()) would delete \u{201C}\(target.name)\u{201D}, which isn't the item he named, so I didn't press it. Find the one he named first.")
+        }
+        if let stop = confirm(DestructiveTarget.question(control: control, item: target.name, open: open),
+                              step: DestructiveTarget.step(Self.pressStep(tool, args, pid: pid, label: control), target, open: open), approval: approval, tier: .tap) {
+            return stop
+        }
+        approvedDelete = target.name
+        approvedPress = button
+        return nil
+    }
+
+    /// The pressable control at an element token's place now, when its label is still the one the read gave the token.
+    private func tokenControl(_ token: String, pid: Int32) -> AXUIElement? {
+        guard let field = fields[token], Int32(exactly: field.pid) == pid, let read = labels[token] else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(field.rect.midX), Float(field.rect.midY), &hit) == .success else { return nil }
+        var node = hit
+        for _ in 0..<6 {
+            guard let current = node else { return nil }
+            if Self.pressable.contains(Self.attribute(current, kAXRoleAttribute) ?? "") {
+                let names = [Self.attribute(current, kAXTitleAttribute), Self.attribute(current, kAXDescriptionAttribute), Self.label(of: current)]
+                let wanted = read.trimmingCharacters(in: .whitespacesAndNewlines)
+                return names.contains { $0?.trimmingCharacters(in: .whitespacesAndNewlines) == wanted } ? current : nil
+            }
+            node = Self.parent(of: current)
+        }
+        return nil
+    }
+
+    /// The item a delete acts on: what a drag picks up, a press's row, its list's selection, or the object its window has open.
+    private func deletedItem(_ tool: String, _ args: [String: JSONValue], pid: Int32?, pressed: AXUIElement?) -> DestructiveTarget.Item {
+        guard let pid else { return .unknown }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var point = pressed
+        if point == nil, let token = tool == "drag" ? dragToken(args, pid: pid) : args["element_token"]?.string, let field = fields[token],
+           Int32(exactly: field.pid) == pid {
+            var element: AXUIElement?
+            if AXUIElementCopyElementAtPosition(app, Float(field.rect.midX), Float(field.rect.midY), &element) == .success { point = element }
+        }
+        let selected = { (element: AXUIElement) -> [AXUIElement] in
+            for key in [kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute] {
+                var value: CFTypeRef?
+                if AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success, let list = value as? [AXUIElement], !list.isEmpty { return list }
+            }
+            return []
+        }
+        let name = { (element: AXUIElement) -> String? in
+            (Self.attribute(element, kAXRoleAttribute) == "AXTextField" ? Self.attribute(element, kAXValueAttribute) : nil) ?? Self.label(of: element)
+        }
+        let place = { (element: AXUIElement) -> String in
+            var index: CFTypeRef?
+            let at = AXUIElementCopyAttributeValue(element, kAXIndexAttribute as CFString, &index) == .success ? (index as? Int).map(String.init) ?? "" : ""
+            let frame = Panes.frame(of: element).map { "\(Int($0.minX)),\(Int($0.minY)),\(Int($0.width))x\(Int($0.height))" } ?? ""
+            var link: CFTypeRef?
+            let file = AXUIElementCopyAttributeValue(element, kAXURLAttribute as CFString, &link) == .success
+                ? ((link as? URL)?.absoluteString ?? (link as? String)) : nil
+            return [file.map { "url " + $0 }, "ax \(CFHash(element))", "row \(at)@\(frame)"].compactMap { $0 }.joined(separator: " ")
+        }
+        let page = { (area: AXUIElement) -> DestructiveTarget.Target? in
+            guard let url = Self.url(of: area), DestructiveTarget.singleObject(url) else { return nil }
+            return DestructiveTarget.Target(name: Self.attribute(area, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : $0 } ?? url.absoluteString, id: url.absoluteString)
+        }
+        let focus = tool == "drag" ? nil : focused(in: pid)
+        return DestructiveTarget.item(pressed: point, byPoint: tool != "invoke_menu" && CuaPolicy.pressTools.union(["right_click", "drag"]).contains(tool),
+                                      drag: tool == "drag", focused: focus, opened: tool == "drag" ? nil : Self.openedDocument(pid: pid, near: point ?? focus),
+                                      parent: { Self.parent(of: $0) }, children: { Self.children(of: $0) }, role: { Self.attribute($0, kAXRoleAttribute) },
+                                      label: name, selected: selected, id: place, page: page)
+    }
+
+    /// The document file the window around `element` (else the app's focused window) has open, by its AXDocument.
+    private static func openedDocument(pid: Int32, near element: AXUIElement?) -> DestructiveTarget.Target? {
+        var value: CFTypeRef?
+        var window: AXUIElement?
+        if let element, AXUIElementCopyAttributeValue(element, kAXWindowAttribute as CFString, &value) == .success, let found = value,
+           CFGetTypeID(found) == AXUIElementGetTypeID() {
+            window = (found as! AXUIElement)
+        } else {
+            let root = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(root, 0.25)
+            if AXUIElementCopyAttributeValue(root, kAXFocusedWindowAttribute as CFString, &value) == .success, let found = value,
+               CFGetTypeID(found) == AXUIElementGetTypeID() { window = (found as! AXUIElement) }
+        }
+        guard let window, let document = attribute(window, kAXDocumentAttribute), let url = URL(string: document), url.isFileURL,
+              !url.lastPathComponent.isEmpty else { return nil }
+        return DestructiveTarget.Target(name: url.lastPathComponent, id: url.path)
+    }
+
+    /// The element token a pixel drag starts on, from this run's newest read of its window: the smallest one under its start.
+    private func dragToken(_ args: [String: JSONValue], pid: Int32) -> String? {
+        guard let window = args["window_id"]?.integer, let read = latestRead[window],
+              let x = args["from_x"]?.double, let y = args["from_y"]?.double else { return nil }
+        return pixels.filter { token, rect in
+            token.split(separator: ":").first.map(String.init) == read && fields[token].map { Int32(exactly: $0.pid) == pid && $0.window == window } == true
+                && rect.contains(CGPoint(x: x, y: y))
+        }.min { ($0.value.width * $0.value.height, $0.key) < ($1.value.width * $1.value.height, $1.key) }?.key
     }
 
     func canContinueAfterSpeechSettles() async -> Bool {
@@ -533,12 +749,19 @@ final class NodeTools {
     /// matches any app's window in cua-driver, so it's refused.
     func claimTargets(_ args: [String: JSONValue]) throws {
         guard run != nil else { return }
-        let checks = [args["wait_for"], args["observe"]].compactMap { $0?.object } + (args["expect"]?.array ?? [args["expect"]].compactMap { $0 }).compactMap(\.object)
-        for target in [args] + checks {
-            let pids = apps(of: target)
-            if pids.isEmpty, target["window"]?.string != nil, target["app"] == nil, target["element_token"] == nil { throw WindowWithoutApp() }
-            for pid in pids { try claim(pid) }
+        for target in Self.claimInputs(args) {
+            for pid in try appsToClaim(target) { try claim(pid) }
         }
+    }
+
+    private static func claimInputs(_ args: [String: JSONValue]) -> [[String: JSONValue]] {
+        [args] + checks(args)
+    }
+
+    private func appsToClaim(_ target: [String: JSONValue]) throws -> [Int32] {
+        let pids = apps(of: target)
+        if pids.isEmpty, target["window"]?.string != nil, target["app"] == nil, target["element_token"] == nil { throw WindowWithoutApp() }
+        return pids
     }
 
     /// Typing and keys land in the focused element, so they're checked against what the app says has focus, never a name the model gave.
@@ -592,10 +815,22 @@ final class NodeTools {
         return .failed("That pid and element_token are in different apps. Give the token's own pid, or leave pid out.")
     }
 
+    private static func windowForChecks(_ args: [String: JSONValue]) -> [String: JSONValue]? {
+        guard let target = args["target"], target["kind"] == .string("window") else { return args }
+        guard target.object?.count == 3, args["scope"] == nil, args["pid"] == nil, args["window_id"] == nil,
+              let pid = target["pid"]?.integer.flatMap(Int32.init(exactly:)), pid > 0,
+              let window = target["window_id"]?.integer.flatMap(UInt32.init(exactly:)), window > 0 else { return nil }
+        var checked = args
+        checked["target"] = nil
+        checked["pid"] = target["pid"]
+        checked["window_id"] = target["window_id"]
+        return checked
+    }
+
     /// The apps a call acts in: its pid, its element token's app, its window's owner, or every running app its `app` names
     /// the way cua-driver matches it (a case-insensitive name or substring of one, or a bundle id).
     private func apps(of args: [String: JSONValue]) -> [Int32] {
-        if let pid = args["pid"]?.integer { return Int32(exactly: pid).map { [$0] } ?? [] }
+        if let pid = Self.windowForChecks(args)?["pid"]?.integer { return Int32(exactly: pid).map { [$0] } ?? [] }
         if let token = args["element_token"]?.string,
            let pid = fields[token].map({ Int32($0.pid) }) ?? token.split(separator: ":").first.flatMap({ snapshotApps[String($0)] }) { return [pid] }
         if let window = args["window_id"]?.integer.flatMap({ AppLocks.app(ofWindow: $0) }) { return [window] }
@@ -706,7 +941,7 @@ final class NodeTools {
             let label = hit.flatMap(Self.pressLabel)
             let tool = kind == "double_click" ? "double_click" : "click"
             if let stop = await check(tool, ["window_id": .number(Double(shot.windowID)), "button": action["button"] ?? .string("left"), "x": .number(x), "y": .number(y)],
-                                label: label, pid: shot.pid, approval: approval, near: { hit.flatMap(Self.nearby) }) { return stop }
+                                label: label, pid: shot.pid, approval: approval, near: { hit.flatMap(Self.nearby) }, pressed: hit) { return stop }
             var args = window.merging(["x": .number(x), "y": .number(y)]) { $1 }
             if kind == "double_click" { args["count"] = .number(2) }
             if let button = action["button"]?.string, button == "right" || button == "middle" { args["button"] = .string(button) }
@@ -750,7 +985,7 @@ final class NodeTools {
             let points: [String: JSONValue] = ["from_x": .number(from.0), "from_y": .number(from.1), "to_x": .number(to.0), "to_y": .number(to.1)]
             let drop = hitElement(atPixel: to.0, to.1)
             if let stop = await check("drag", points.merging(["window_id": .number(Double(shot.windowID))]) { $1 }, label: drop.flatMap(Self.pressLabel), pid: shot.pid,
-                                approval: approval, near: { drop.flatMap(Self.nearby) }) { return stop }
+                                approval: approval, near: { drop.flatMap(Self.nearby) }, pressed: hitElement(atPixel: from.0, from.1)) { return stop }
             return try await cuaCall("drag", window.merging(points) { $1 })
         default:
             return .failed("Unknown computer action \(kind).")
@@ -795,21 +1030,27 @@ final class NodeTools {
                             area: area, pid: window.pid, frame: window.frame)
     }
 
-    /// One scroll of the working window in the background: a bit, a screen, or
-    /// to the top or bottom, said only once the pane reads a different
-    /// position than before (KAR-435).
+    /// One scroll of the working window in the background: verify movement for a bit or a screen, or the requested edge.
     func scrollPage(_ direction: String, amount: String, pane: String? = nil) async throws -> NodeResult {
         guard let target = try await scrollTarget(pane: pane) else { return .failed("There's no window to scroll.") }
-        let down = amount == "top" || amount == "bottom" ? amount == "bottom" : direction != "up"
+        let toEdge = amount == "top" || amount == "bottom"
+        let down = toEdge ? amount == "bottom" : direction != "up"
         let page = { Panes.window(pid: target.pid, frame: target.frame).flatMap { window in Self.webArea(in: window) { $0 } } }
         var probe = target.area?.element ?? page()
         if probe == nil, let app = NSRunningApplication(processIdentifier: target.pid), Self.exposeWebContent(of: app) {
             try await Task.sleep(for: .milliseconds(250))
             probe = page()
         }
-        let position = { probe.map(Panes.position(of:)) ?? "" }
-        let before = position()
-        if amount == "top" || amount == "bottom" {
+        let app = NSRunningApplication(processIdentifier: target.pid)?.localizedName ?? "the window"
+        if toEdge {
+            func observedArea() -> AXUIElement? {
+                guard let id = target.args["window_id"]?.integer, let window = Self.axWindow(pid: target.pid, windowID: id) else { return nil }
+                let anchor = pane == nil ? focused(in: target.pid) : target.area?.element
+                return Panes.focusedArea(from: anchor, parent: Self.parent(of:),
+                                         role: { Self.attribute($0, kAXRoleAttribute) }, isTargetWindow: { CFEqual($0, window) })
+            }
+            let area = observedArea()
+            let before = area.flatMap(Panes.verticalPosition(of:))
             if pane == nil {
                 _ = try await cuaCall("press_key", ["pid": target.args["pid"]!, "window_id": target.args["window_id"]!,
                                                     "key": .string(amount == "top" ? "home" : "end"), "session": .string(session)])
@@ -818,10 +1059,15 @@ final class NodeTools {
                     _ = try await cuaCall("scroll", target.args.merging(["direction": .string(down ? "down" : "up"), "amount": .number(50)]) { $1 })
                 }
             }
-        } else {
-            let notches = amount == "bit" ? Self.bitNotches : Self.screenNotches
-            _ = try await cuaCall("scroll", target.args.merging(["direction": .string(down ? "down" : "up"), "amount": .number(Double(notches))]) { $1 })
+            return await DoneCheck.scrollToEdge(before: before, down: down, app: app, samePane: {
+                guard let area, let current = observedArea() else { return false }
+                return CFEqual(area, current)
+            }) { area.flatMap(Panes.verticalPosition(of:)) }
         }
+        let position = { probe.map(Panes.position(of:)) ?? "" }
+        let before = position()
+        let notches = amount == "bit" ? Self.bitNotches : Self.screenNotches
+        _ = try await cuaCall("scroll", target.args.merging(["direction": .string(down ? "down" : "up"), "amount": .number(Double(notches))]) { $1 })
         var after = position()
         if DoneCheck.scroll(before: before, after: after, down: down) == .still {
             _ = await DoneCheck.settles(within: .milliseconds(600)) {
@@ -829,10 +1075,9 @@ final class NodeTools {
                 return DoneCheck.scroll(before: before, after: after, down: down) != .still
             }
         }
-        let app = NSRunningApplication(processIdentifier: target.pid)?.localizedName ?? "the window"
         let edge = down ? "bottom" : "top"
         switch DoneCheck.scroll(before: before, after: after, down: down) {
-        case .moved: return NodeResult(text: amount == "top" || amount == "bottom" ? "Went to the \(amount)." : "Scrolled \(down ? "down" : "up").")
+        case .moved: return NodeResult(text: "Scrolled \(down ? "down" : "up").")
         case .atEdge: return NodeResult(text: "\(app) is already at the \(edge).")
         case .still: return .unsure("\(app) didn't move, so it may already be at the \(edge).")
         case .unread: return .unsure("I scrolled \(down ? "down" : "up"), but couldn't read \(app) to confirm it moved.")
@@ -878,11 +1123,65 @@ final class NodeTools {
         return ended
     }
 
-    /// This agent run is over: its windows are free, its cursor leaves the
-    /// screen, and its cua-driver connection closes.
+    /// Runs one of this run's calls, counted so a stopped run can wait for the step it was on.
+    func counting(_ call: () async -> NodeResult) async -> NodeResult {
+        going += 1
+        defer {
+            going -= 1
+            if going == 0 { wakeSettled() }
+        }
+        return await call()
+    }
+
+    /// How long a stopped run waits for the step it was on: cua-driver's own call timeout and a little more.
+    static let stepGrace: Duration = .seconds(35)
+
+    /// How long a run_steps batch can go on in cua-driver after it's sent: the driver starts steps for up to 60 s
+    /// (MAX_BATCH_MS in batch_tools.rs, 0.38 to 0.75) and the last one may take its 10 s timeout and delay. It ignores
+    /// MCP cancellation and our 30 s call timeout, and checks end_session only when a request comes in.
+    static let batchBound: Duration = .seconds(75)
+    /// When a call whose reply never came may still be acting, until then.
+    var batchEnds: ContinuousClock.Instant?
+
+    /// How long cua-driver 0.38 may go on acting on a call after it's sent, for the calls that can outlast our 30 s
+    /// timeout. A type_text it can't write through accessibility goes out as keys, up to 24 ms plus `delay_ms` (default
+    /// 30, at least 8) a character and a 2 s drain, which it admits for up to 100 s plus the 20 s it keeps for posting
+    /// them (SYNTHESIS_BUDGET_MS in type_text.rs), and a batch may start such a step just before its 60 s are up.
+    static func actingBound(_ tool: String, _ args: [String: JSONValue]) -> Duration? {
+        func typing(_ args: [String: JSONValue]) -> Duration {
+            let characters = args["text"]?.string?.unicodeScalars.count ?? 0
+            let each = 24 + max(min(args["delay_ms"]?.integer ?? 30, 120_000), 8)
+            return .milliseconds(min(characters * each + 2_000, 120_000))
+        }
+        switch tool {
+        case "type_text": return typing(args) + .seconds(5)
+        case "run_steps":
+            let typed = (args["steps"]?.array ?? []).compactMap { batchStep($0) }.filter { $0.0 == "type_text" }
+            return batchBound + (typed.map { typing($0.1) }.max() ?? .zero)
+        default: return nil
+        }
+    }
+
+    /// This agent run is over: nothing new starts, and once the step it was on is done its windows are free, its
+    /// cursor leaves the screen, and its cua-driver connection closes. cua-driver 0.38 can't cancel a run_steps batch
+    /// it has started, so until that batch ends the run keeps its apps, and no other agent walks into a window it is
+    /// still typing in, and keeps its cursor, so the screen shows it finishing. A batch or typing whose reply never came
+    /// (our call timed out) keeps them until its `actingBound` after it was sent, when cua-driver has stopped acting.
     func finishRun() async {
         guard let run else { return }
         finished = true
+        if going > 0 {
+            let grace = Task { [weak self] in
+                try? await Task.sleep(for: Self.stepGrace)
+                guard !Task.isCancelled else { return }
+                self?.wakeSettled()
+            }
+            await withCheckedContinuation { settled.append($0) }
+            grace.cancel()
+        }
+        while let ends = batchEnds, ContinuousClock.now < ends, !Task.isCancelled {
+            try? await Task.sleep(for: min(ends - ContinuousClock.now, .milliseconds(250)))
+        }
         AppLocks.release(run.id)
         guard let connection else { return }
         _ = try? await connection.callResult("end_session", arguments: ["session": .string(session)], timeout: 5)
@@ -891,6 +1190,16 @@ final class NodeTools {
     }
 
     func invalidate() { finished = true }
+
+    /// Calls of this run still going, and the stop waiting for them to end.
+    private(set) var going = 0
+    private var settled: [CheckedContinuation<Void, Never>] = []
+
+    private func wakeSettled() {
+        let waiting = settled
+        settled = []
+        waiting.forEach { $0.resume() }
+    }
 
     private var unlanded = FocusedTyping.Unlanded<AXUIElement>()
 
@@ -953,23 +1262,65 @@ final class NodeTools {
         return true
     }
 
-    /// Back in the working window's history (a browser's Back), said only
-    /// once the window reads a different view (BackCheck).
-    func goBack() async throws -> NodeResult {
-        guard let window = Self.taskWindow(preferring: workingPID) else { return .failed("There's no window to go back in.") }
-        let (pid, windowID) = (window.pid, window.windowID)
-        let app = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "the app"
-        let outcome = try await BackCheck.goBack(
-            read: { await Self.backView(pid: pid, windowID: windowID) },
-            press: {
-                _ = try await self.cuaCall("press_key", ["pid": .number(Double(pid)), "window_id": .number(Double(windowID)),
-                                                         "key": .string("["), "modifiers": .array([.string("cmd")]), "session": .string(self.session)])
-            },
-            pressOther: {
-                if self.finished { throw RunEnded() }
-                return Self.pressBackButton(pid: pid, windowID: windowID)
-            })
-        return BackCheck.result(outcome, app: app)
+    func goBack() async -> NodeResult {
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+            return .unsure("I couldn't identify the foreground app for Back.")
+        }
+        return await BackCheck.inForegroundApp(bundle: app.bundleIdentifier) { await self.goBack(in: app) }
+    }
+
+    private func goBack(in app: NSRunningApplication) async -> NodeResult {
+        let missing = NodeResult.unsure("I couldn't identify the same window for Back.")
+        let pid = app.processIdentifier, session = self.session
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 0.12)
+        func focusedWindow() -> (element: AXUIElement, id: Int)? {
+            var raw: CFTypeRef?
+            guard !self.finished, !Task.isCancelled, self.session == session, !app.isTerminated,
+                  NSWorkspace.shared.frontmostApplication == app,
+                  AXUIElementCopyAttributeValue(root, kAXFocusedWindowAttribute as CFString, &raw) == .success,
+                  let raw, CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+            let focused = raw as! AXUIElement
+            guard let window = Self.focusedTypingWindow(pid: pid, frame: Panes.frame(of: focused)) else { return nil }
+            return (focused, window.id)
+        }
+        guard let (pinned, windowID) = focusedWindow() else { return missing }
+        func live() -> Bool {
+            guard let current = focusedWindow() else { return false }
+            return current.id == windowID && CFEqual(current.element, pinned)
+        }
+        Self.exposeWebContent(of: app)
+        let name = app.localizedName ?? "the app"
+        do {
+            let initial = try Self.backView(in: pinned)
+            guard initial.view != nil, live() else { return missing }
+            let driver = try await cua()
+            guard live() else { return missing }
+            let outcome = try await BackCheck.goBack(
+                initial: initial.view,
+                read: {
+                    guard live() else { throw RunEnded() }
+                    let state = try Self.backView(in: pinned)
+                    guard live(), let view = state.view else { throw BackCheck.TargetChanged() }
+                    return view
+                },
+                press: {
+                    guard live() else { throw RunEnded() }
+                    _ = try await driver.callResult("press_key", arguments: [
+                        "pid": .number(Double(pid)), "window_id": .number(Double(windowID)),
+                        "key": .string("["), "modifiers": .array([.string("cmd")]), "session": .string(session)])
+                },
+                prepareButton: { before in
+                    let fresh = try Self.backView(in: pinned)
+                    guard fresh.view == before, let button = fresh.button, let original = initial.button,
+                          CFEqual(button, original), live() else { return nil }
+                    return { AXUIElementPerformAction(button, kAXPressAction as CFString) == .success }
+                })
+            return BackCheck.result(outcome, app: name)
+        } catch {
+            return BackCheck.result(.unreadable, app: name)
+        }
     }
 
     /// The accessibility window of `windowID`: the one of its app's windows at the window's frame on screen.
@@ -990,50 +1341,103 @@ final class NodeTools {
         return matched.count == 1 ? matched[0] : nil
     }
 
-    /// What `windowID` shows for BackCheck. An Electron or Chromium app may
-    /// build its web area only once asked, so a window without one is read
-    /// again shortly after asking.
-    private static func backView(pid: Int32, windowID: Int) async -> BackCheck.View? {
-        func read() -> BackCheck.View? {
-            guard let window = axWindow(pid: pid, windowID: windowID) else { return nil }
-            let area = webArea(in: window) { $0 }
-            func text(_ element: AXUIElement?, _ key: String) -> String? {
-                element.flatMap { attribute($0, key) }.flatMap { $0.isEmpty ? nil : $0 }
+    private struct BackTarget: Equatable {
+        let window: AXUIElement
+        let toolbar: AXUIElement?
+        let tab: AXUIElement
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            guard CFEqual(lhs.window, rhs.window), CFEqual(lhs.tab, rhs.tab) else { return false }
+            switch (lhs.toolbar, rhs.toolbar) {
+            case (nil, nil): return true
+            case let (left?, right?): return CFEqual(left, right)
+            default: return false
             }
-            return BackCheck.View(title: text(window, kAXTitleAttribute), page: area.flatMap(url(of:))?.absoluteString,
-                                  pageTitle: text(area, kAXTitleAttribute))
         }
-        guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
-        let asked = exposeWebContent(of: app)
-        let view = read()
-        guard asked, view != nil, view?.page == nil else { return view }
-        try? await Task.sleep(for: .milliseconds(250))
-        return read()
     }
 
-    /// Presses the window's one enabled button labelled Back, the app's own
-    /// Back control. False, pressing nothing, when it has none or several, or
-    /// the window is too large to search in time.
-    private static func pressBackButton(pid: Int32, windowID: Int) -> Bool {
-        guard let window = axWindow(pid: pid, windowID: windowID) else { return false }
-        let deadline = ContinuousClock.now + .milliseconds(750)
-        var queue = [window], next = 0
-        var found: [AXUIElement] = []
-        while next < queue.count {
-            guard next < 4000, ContinuousClock.now < deadline else { return false }
-            let element = queue[next]
-            next += 1
-            if attribute(element, kAXRoleAttribute) == kAXButtonRole,
-               BackCheck.isBackLabel(attribute(element, kAXTitleAttribute)) || BackCheck.isBackLabel(attribute(element, kAXDescriptionAttribute)) {
-                var enabled: CFTypeRef?
-                if AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &enabled) == .success, (enabled as? Bool) == true {
-                    found.append(element)
+    private static func backView(in window: AXUIElement) throws -> (view: BackCheck.View<BackTarget>?, button: AXUIElement?) {
+        func selectedTab(_ group: AXUIElement) -> AXUIElement? {
+            var selected: CFTypeRef?, tabs: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(group, kAXValueAttribute as CFString, &selected) == .success,
+                  let selected, CFGetTypeID(selected) == AXUIElementGetTypeID(),
+                  AXUIElementCopyAttributeValue(group, kAXTabsAttribute as CFString, &tabs) == .success,
+                  let tabs = tabs as? [AXUIElement] else { return nil }
+            let matching = tabs.filter { CFEqual($0, selected) }
+            return matching.count == 1 ? matching[0] : nil
+        }
+        func tabContent(_ group: AXUIElement) -> AXUIElement? {
+            var raw: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(group, kAXContentsAttribute as CFString, &raw) == .success,
+                  let contents = raw as? [AXUIElement], contents.count == 1 else { return nil }
+            return contents[0]
+        }
+        let deadline = ContinuousClock.now + .milliseconds(150)
+        var queue = [(window, BackCheck.Scope<AXUIElement>())]
+        var index = 0
+        var area: AXUIElement?, toolbar: AXUIElement?, back: AXUIElement?, forward: AXUIElement?
+        var pageInTab = false
+        var selection: (group: AXUIElement, tab: AXUIElement, content: AXUIElement?)?
+        while index < queue.count {
+            guard index < 500, ContinuousClock.now < deadline, !Task.isCancelled else { return (nil, nil) }
+            let (element, scope) = queue[index]
+            index += 1
+            guard let role = attribute(element, kAXRoleAttribute) else { return (nil, nil) }
+            if role == "AXWebArea" {
+                guard area == nil else { return (nil, nil) }
+                area = element
+                pageInTab = scope.inTab
+                continue
+            }
+            var content: AXUIElement?
+            if role == kAXTabGroupRole {
+                guard selection == nil, let tab = selectedTab(element) else { return (nil, nil) }
+                content = tabContent(element)
+                selection = (element, tab, content)
+            }
+            if let bar = scope.toolbar, role == kAXButtonRole {
+                let label = [kAXTitleAttribute, kAXDescriptionAttribute].compactMap { attribute(element, $0) }.first { !$0.isEmpty }
+                if BackCheck.isBackLabel(label) || BackCheck.isForwardLabel(label) {
+                    guard toolbar.map({ CFEqual($0, bar) }) ?? true else { return (nil, nil) }
+                    toolbar = bar
+                    if BackCheck.isBackLabel(label) {
+                        guard back == nil else { return (nil, nil) }
+                        back = element
+                    } else {
+                        guard forward == nil else { return (nil, nil) }
+                        forward = element
+                    }
                 }
             }
-            queue += children(of: element)
+            if ["AXList", "AXOutline", "AXTable", "AXButton", "AXTextField", "AXTextArea", "AXStaticText", "AXImage"].contains(role) { continue }
+            let container = role == kAXToolbarRole ? element : nil
+            var raw: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &raw)
+            if status == .attributeUnsupported || status == .noValue { continue }
+            guard status == .success, let children = raw as? [AXUIElement] else { return (nil, nil) }
+            queue += children.map { child in
+                (child, scope.child(enteringTab: content.map { CFEqual(child, $0) } == true, under: container))
+            }
         }
-        guard found.count == 1 else { return false }
-        return AXUIElementPerformAction(found[0], kAXPressAction as CFString) == .success
+        func destination(_ item: AXUIElement?) -> BackCheck.Neighbor {
+            var enabled: CFTypeRef?
+            guard pageInTab, back != nil, forward != nil, let item,
+                  AXUIElementCopyAttributeValue(item, kAXEnabledAttribute as CFString, &enabled) == .success else { return .unknown }
+            return .init(enabled: enabled as? Bool, url: url(of: item)?.absoluteString)
+        }
+        let page = area == nil ? attribute(window, kAXDocumentAttribute) : area.flatMap(url(of:))?.absoluteString
+        let target = selection.map { BackTarget(window: window, toolbar: toolbar, tab: $0.tab) }
+        let view = BackCheck.View(target: target, title: attribute(window, kAXTitleAttribute), page: page,
+                                  pageTitle: area.flatMap { attribute($0, kAXTitleAttribute) }, back: destination(back), forward: destination(forward))
+        if let selection {
+            if let content = selection.content, tabContent(selection.group).map({ CFEqual($0, content) }) != true {
+                throw BackCheck.TargetChanged()
+            }
+            guard selectedTab(selection.group).map({ CFEqual($0, selection.tab) }) == true else {
+                throw BackCheck.TargetChanged()
+            }
+        }
+        return (view, view.predecessor == nil ? nil : back)
     }
 
     /// The computer tool's key names in cua-driver's vocabulary.
@@ -1750,22 +2154,33 @@ final class NodeTools {
 
     // MARK: cua-driver passthrough
 
-    private func passthrough(_ tool: String, _ args: [String: JSONValue], approval: String?) async throws -> NodeResult {
-        var args = Self.inBackground(args)
+    func passthrough(_ tool: String, _ args: [String: JSONValue], approval: String?,
+                     dispatch: @MainActor (String, [String: JSONValue]) async throws -> NodeResult) async throws -> NodeResult {
+        var request = Self.inBackground(args)
+        request["session"] = .string(session)
+        guard let args = Self.windowForChecks(request) else {
+            return .failed("Give one window target with a valid pid and window_id, not both a target and separate window fields.")
+        }
         adoptGazeRead(args)
+        let steps = tool == "run_steps" ? args["steps"]?.array ?? [] : []
+        let actions = steps.compactMap(Self.batchStep)
+        guard actions.count == steps.count else {
+            return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
+        }
+        let stepTargets = zip(steps, actions).map { step, action in
+            action.args.merging(["wait_for": step["wait_for"], "expect": step["expect"]].compactMapValues { $0 }) { $1 }
+        }
+        if let stop = try typedWindowRefusal(args, stepTargets: stepTargets, actions: actions) { return stop }
+        if messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
         if let system = await systemKeys(tool, args) { return system }
-        args["session"] = .string(session)
         if tool == "run_steps" {
+            if let stop = batchPressRefusal(args) { return stop }
             var questions: [NodeResult] = []
             var acted = false
             let lines = (CodeSurfaces.typed, CodeSurfaces.unsure)
             var batchRuns = false
             defer { if !batchRuns { (CodeSurfaces.typed, CodeSurfaces.unsure) = lines } }
-            for step in args["steps"]?.array ?? [] {
-                guard let (name, stepArgs) = Self.batchStep(step) else {
-                    return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
-                }
-                let targets = stepArgs.merging(["wait_for": step["wait_for"], "expect": step["expect"]].compactMapValues { $0 }) { $1 }
+            for (targets, (name, stepArgs, _)) in zip(stepTargets, actions) {
                 try claimTargets(targets)
                 guard !name.isEmpty else { continue }
                 if let stop = Self.takesThePointer(stepArgs) { return stop }
@@ -1783,7 +2198,7 @@ final class NodeTools {
                     return .failed("An earlier step may move focus, so I can't check where this lands. Give it the field's element_token, or run it in its own call.")
                 }
                 acted = true
-                guard let stop = await check(name, stepArgs, label: label, pid: pid, approval: approval) else { continue }
+                guard let stop = await check(name, stepArgs, label: label, pid: pid, approval: approval, batched: true) else { continue }
                 guard stop.consent != nil else { return stop }
                 questions.append(stop)
             }
@@ -1821,13 +2236,35 @@ final class NodeTools {
             if let stop = await check(tool, args, label: label, pid: pid, approval: approval) { return stop }
         }
         if let pid = args["pid"]?.integer { workingPID = Int32(pid) }
-        if tool == "get_window_state" && !CGPreflightScreenCaptureAccess() { args["include_screenshot"] = .bool(false) }
+        if let control = approvedPress {
+            approvedPress = nil
+            guard !finished, !Task.isCancelled else { return .failed("This request was stopped.") }
+            let status = AXUIElementPerformAction(control, kAXPressAction as CFString)
+            let name = args["element_token"]?.string.flatMap { labels[$0] } ?? "it"
+            if status == .success { return NodeResult(text: "Pressed \u{201C}\(name)\u{201D}.") }
+            return Windows.refused(status) ? .failed("\u{201C}\(name)\u{201D} didn't take the press.")
+                : .unsure("I pressed \u{201C}\(name)\u{201D}, but the app didn't say whether it took it, so I won't press it again.")
+        }
+        if tool == "get_window_state" && !CGPreflightScreenCaptureAccess() { request["include_screenshot"] = .bool(false) }
+        return try await dispatch(tool, request)
+    }
+
+    private func callDriver(_ tool: String, _ args: [String: JSONValue]) async throws -> NodeResult {
         let result: CuaToolResult
+        let driver = try await cua()
+        let ends = Self.actingBound(tool, args).map { ContinuousClock.now + $0 }
+        if let ends { batchEnds = max(batchEnds ?? ends, ends) }
         do {
-            result = try await cua().callResult(tool, arguments: args)
+            result = try await driver.callResult(tool, arguments: args)
+            if batchEnds == ends { batchEnds = nil }
         } catch let error as DriverConnectionError {
-            guard tool == "type_text", case .toolRefused(_, "background_unavailable", _) = error,
-                  let typed = try await typeAtField(args) else { throw error }
+            if batchEnds == ends, error != .timedOut, error != .closed { batchEnds = nil }
+            guard tool == "type_text", case .toolRefused("type_text", "background_unavailable", _) = error else { throw error }
+            let typed = try await typeAtField(args, capture: { request in
+                guard CGPreflightScreenCaptureAccess() else { return nil }
+                return try await driver.callResult("get_window_state", arguments: request).structured
+            }, secure: Self.secureField, call: cuaCall)
+            guard let typed else { throw error }
             return typed
         }
         if tool == "clipboard_read" {
@@ -1841,6 +2278,39 @@ final class NodeTools {
             text = "Element tokens from this read are \(snapshot):<index>, like \(snapshot):1.\n" + text
         }
         return NodeResult(text: String(text.prefix(20_000)), effect: result.structured["effect"]?.string)
+    }
+
+    func batchPressRefusal(_ batch: [String: JSONValue]) -> NodeResult? {
+        let stop = NodeResult(ok: false, error: "No steps ran. Read the intended window with get_window_state and press the exact element_token in a separate call. Read it again before another press.", resultCode: "batch_needs_target")
+        let navigation: Set<String> = ["tab", "escape", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"]
+        for (index, step) in (batch["steps"]?.array ?? []).enumerated() {
+            guard let (name, args, _) = Self.batchStep(step) else { continue }
+            let click = CuaPolicy.pressTools.contains(name) || name == "right_click"
+            let key = name == "press_key" || name == "hotkey"
+            let typed = CuaPolicy.typingTools.contains(name)
+            if click || key || typed, ["name", "label", "role", "nth", "element_index", "x", "y"].contains(where: { args[$0] != nil }) { return stop }
+            if key {
+                if let chord = args["keys"]?.string {
+                    guard navigation.contains(Self.keyName(chord)) else { return stop }
+                    continue
+                }
+                let keys = CuaPolicy.keyNames(args)
+                if keys.count == 1, let only = keys.first, navigation.contains(Self.keyName(only)) { continue }
+            }
+            let newline = typed && (args["text"] ?? args["value"])?.string?.contains(where: \.isNewline) == true
+            guard click || key || newline || name == "drag" else { continue }
+            guard index == 0, step["wait_for"] == nil else { return stop }
+            guard click else { continue }
+            guard args["button"]?.string != "middle", let token = args["element_token"]?.string, let field = fields[token],
+                  labels[token]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+                  let snapshot = latestRead[field.window], token.hasPrefix(snapshot + ":") else { return stop }
+            for scope in [batch, args] {
+                guard scope["app"] == nil, scope["window"] == nil, scope["target"] == nil,
+                      scope["pid"] == nil || scope["pid"]?.integer == field.pid,
+                      scope["window_id"] == nil || scope["window_id"]?.integer == field.window else { return stop }
+            }
+        }
+        return nil
     }
 
     /// Desktop scope would take the person's own pointer, so it's refused.
@@ -1858,12 +2328,16 @@ final class NodeTools {
     /// default for its steps.
     static func inBackground(_ args: [String: JSONValue]) -> [String: JSONValue] {
         var args = args
-        if args["delivery_mode"]?.string == "foreground" { args.removeValue(forKey: "delivery_mode") }
+        for key in ["delivery_mode", "dispatch"] where args[key]?.string?.lowercased() == "foreground" {
+            args.removeValue(forKey: key)
+        }
         args.removeValue(forKey: "foreground_fallback")
         if case .array(let steps)? = args["steps"] {
             args["steps"] = .array(steps.map { step in
                 guard case .object(var object) = step else { return step }
-                if case .object(let inner)? = object["args"] { object["args"] = .object(inBackground(inner)) }
+                for (key, value) in object where key == "args" || !stepKeys.contains(key) {
+                    if case .object(let inner) = value { object[key] = .object(inBackground(inner)) }
+                }
                 if object["delivery_mode"]?.string == "foreground" { object.removeValue(forKey: "delivery_mode") }
                 return .object(object)
             })
@@ -1892,15 +2366,58 @@ final class NodeTools {
     private static let batchable: Set<String> = [
         "click", "double_click", "right_click", "set_value", "type_text", "press_key", "hotkey", "scroll", "drag", "move_cursor",
     ]
+    private static let stepKeys: Set<String> = ["tool", "args", "wait_for", "expect", "timeout_ms"]
+    private typealias BatchAction = (name: String, args: [String: JSONValue], typedWindow: Bool)
+
+    private func typedWindowRefusal(_ batch: [String: JSONValue], stepTargets: [[String: JSONValue]], actions: [BatchAction]) throws -> NodeResult? {
+        guard actions.contains(where: { $0.typedWindow }) else { return nil }
+        for call in [batch] + stepTargets {
+            for target in Self.claimInputs(call) {
+                _ = try appsToClaim(target.filter { $0.value != .null })
+            }
+        }
+        func present(_ field: JSONValue?) -> Bool { field != nil && field != .null }
+        func namesWindow(_ fields: [String: JSONValue]) -> Bool {
+            ["pid", "window_id", "app", "window"].contains { present(fields[$0]) }
+        }
+        let missing = NodeResult.failed("Give the check its own window. It can't inherit a typed window target.")
+        var inherited = namesWindow(batch)
+        var resolved = inherited
+        for (step, action) in zip(stepTargets, actions) {
+            let checks = Self.checks(step)
+            if let wait = step["wait_for"]?.object {
+                guard inherited || namesWindow(wait) else { return missing }
+                inherited = true
+            }
+            if action.typedWindow {
+                if let stop = foreignToken(action.args) ?? tokenMismatch(action.args) { return stop }
+                guard !inherited, !present(action.args["app"]), !present(action.args["window"]) else {
+                    return .failed("A window target can't inherit another window. Run this step separately.")
+                }
+            } else if namesWindow(action.args) { inherited = true }
+            resolved = resolved || inherited
+            guard resolved || checks.allSatisfy(namesWindow) else { return missing }
+            if checks.contains(where: namesWindow) {
+                resolved = true
+                if action.name.isEmpty { inherited = true }
+            }
+        }
+        if let observe = batch["observe"], observe != .null, observe != .bool(false) {
+            guard observe["pid"] != .null, observe["window_id"] != .null,
+                  resolved || (present(observe["pid"]) && present(observe["window_id"])) else {
+                return .failed("Give observe its own pid and window_id. It can't inherit a typed window target.")
+            }
+        }
+        return nil
+    }
 
     /// One run_steps step as cua-driver 0.38.0 resolves it: {tool, args} or
     /// {<tool>: args}, its aliases ("type", "press", "key"), a key name as
     /// the tool ("return"), and "triple_click". Each step then gets the
     /// checks its direct call would. An empty name is a step that only
     /// waits or checks; nil is a step Remy can't read, which is refused.
-    private static func batchStep(_ step: JSONValue) -> (String, [String: JSONValue])? {
+    private static func batchStep(_ step: JSONValue) -> BatchAction? {
         guard let object = step.object else { return nil }
-        let stepKeys: Set<String> = ["tool", "args", "wait_for", "expect", "timeout_ms"]
         let actions = object.filter { key, value in
             if stepKeys.contains(key) { return false }
             if case .null = value { return false }
@@ -1908,7 +2425,7 @@ final class NodeTools {
         }
         var name: String, args: [String: JSONValue]
         switch (object["tool"], actions.count) {
-        case (nil, 0): return ("", [:])
+        case (nil, 0): return ("", [:], false)
         case (nil, 1): (name, args) = (actions.first!.key, actions.first!.value.object ?? [:])
         case (.string(let tool)?, 0): (name, args) = (tool, object["args"]?.object ?? [:])
         default: return nil
@@ -1924,7 +2441,8 @@ final class NodeTools {
         } else {
             name = aliases[name] ?? name
         }
-        return batchable.contains(name) ? (name, args) : nil
+        guard batchable.contains(name), let checked = windowForChecks(args) else { return nil }
+        return (name, checked, args["target"]?["kind"] == .string("window"))
     }
 
     /// A token from Eyes' read becomes this run's own, with its labels, so the
@@ -2017,57 +2535,31 @@ final class NodeTools {
     /// Types where a field sits when cua-driver won't type into it by element
     /// in the background, as in Electron apps and web pages: its pixel form
     /// clicks the field and types in one call, measured on a fresh capture of
-    /// the window. When that fails too, the text is pasted into the field and
-    /// his clipboard put back. Nil when the field's position isn't known.
-    private func typeAtField(_ args: [String: JSONValue]) async throws -> NodeResult? {
+    /// the window. Nil when the field's position isn't known.
+    func typeAtField(_ args: [String: JSONValue], capture: @MainActor ([String: JSONValue]) async throws -> JSONValue?,
+                     secure: @MainActor (Int, CGPoint) -> Bool,
+                     call: @MainActor (String, [String: JSONValue]) async throws -> NodeResult) async throws -> NodeResult? {
+        guard !finished, !Task.isCancelled else { throw RunEnded() }
         guard let token = args["element_token"]?.string, let field = fields[token] else { return nil }
-        let text = args["text"]?.string ?? ""
         let window: [String: JSONValue] = ["pid": .number(Double(field.pid)), "window_id": .number(Double(field.window)), "session": .string(session)]
-        var focus: [String: JSONValue] = ["element_token": .string(token), "session": .string(session)]
+        let shot = try await capture(window.merging(["include_screenshot": .bool(true), "include_accessibility_tree": .bool(false)]) { $1 })
+        guard !finished, !Task.isCancelled else { throw RunEnded() }
+        guard let shot, let bounds = shot["window_bounds"], let left = bounds["x"]?.double, let top = bounds["y"]?.double,
+              let width = bounds["width"]?.double, let height = bounds["height"]?.double, width > 0, height > 0,
+              let pixelsWide = shot["screenshot_width"]?.double, let pixelsHigh = shot["screenshot_height"]?.double else { return nil }
         var center = CGPoint(x: field.rect.midX, y: field.rect.midY)
-        let pixels = CGPreflightScreenCaptureAccess()
-        if pixels {
-            let shot = try await cua().callResult("get_window_state", arguments: window.merging(["include_screenshot": .bool(true), "include_accessibility_tree": .bool(false)]) { $1 }).structured
-            guard let bounds = shot["window_bounds"], let left = bounds["x"]?.double, let top = bounds["y"]?.double,
-                  let width = bounds["width"]?.double, let height = bounds["height"]?.double, width > 0, height > 0,
-                  let pixelsWide = shot["screenshot_width"]?.double, let pixelsHigh = shot["screenshot_height"]?.double else { return nil }
-            if let origin = field.origin { center = CGPoint(x: left + center.x - origin.x, y: top + center.y - origin.y) }
-            focus = window.merging(["x": .number((center.x - left) * pixelsWide / width),
-                                    "y": .number((center.y - top) * pixelsHigh / height)]) { $1 }
+        if let origin = field.origin { center = CGPoint(x: left + center.x - origin.x, y: top + center.y - origin.y) }
+        if field.secure || secure(field.pid, center) { return .failed("Refused: I never type passwords.") }
+        let target = window.merging(["x": .number((center.x - left) * pixelsWide / width),
+                                     "y": .number((center.y - top) * pixelsHigh / height),
+                                     "text": .string(args["text"]?.string ?? "")]) { $1 }
+        let unconfirmed = NodeResult.unsure("I couldn't confirm the background edit, so I stopped without pasting.")
+        do {
+            let result = try await call("type_text", target)
+            return result.effect == "confirmed" ? result : unconfirmed
+        } catch is DriverConnectionError {
+            return unconfirmed
         }
-        if field.secure || Self.secureField(pid: field.pid, at: center) { return .failed("Refused: I never type passwords.") }
-        if pixels {
-            do {
-                return try await cuaCall("type_text", focus.merging(["text": .string(text)]) { $1 })
-            } catch let error as DriverConnectionError {
-                switch error {
-                case .toolRefused, .refused: Self.log.notice("type_at_field_keys_failed \(error.localizedDescription, privacy: .public)")
-                default: throw error
-                }
-            }
-        }
-        return try await paste(text, focus: focus, window: window)
-    }
-
-    /// The pasteboard is shared by every run's tools, so pastes go one at a time: a run never pastes another's text,
-    /// and each puts back the clipboard it found.
-    private func paste(_ text: String, focus: [String: JSONValue], window: [String: JSONValue]) async throws -> NodeResult {
-        let board = NSPasteboard.general
-        let saved = (board.pasteboardItems ?? []).map { item in
-            let copy = NSPasteboardItem()
-            for type in item.types { if let data = item.data(forType: type) { copy.setData(data, forType: type) } }
-            return copy
-        }
-        board.clearContents()
-        board.setString(text, forType: .string)
-        defer {
-            board.clearContents()
-            if !saved.isEmpty { board.writeObjects(saved) }
-        }
-        _ = try await cuaCall("click", focus)
-        _ = try await cuaCall("hotkey", window.merging(["keys": .array([.string("cmd"), .string("v")])]) { $1 })
-        try? await Task.sleep(for: .milliseconds(300))
-        return NodeResult(text: "Pasted the text into the field.")
     }
 
     /// Whether the element at a screen point in an app is a password field,

@@ -26,6 +26,12 @@ final class QuestionSpeaker: NSObject, AVSpeechSynthesizerDelegate {
         if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
     }
 
+    /// Stops the question only if it's this one, so one owner's question can't cut off another's.
+    func stop(saying text: String) {
+        guard current?.utterance.speechString == text else { return }
+        stop()
+    }
+
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         let at = ProcessInfo.processInfo.systemUptime
         let id = ObjectIdentifier(utterance)

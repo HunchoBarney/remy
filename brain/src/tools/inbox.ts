@@ -1,11 +1,11 @@
 import { tool, type Tool } from "@openai/agents";
 import type { Turn } from "../agent.ts";
 import { type AppAction, ComposioError } from "../apps.ts";
-import { askBulk } from "../bulk.ts";
+import { askBulk, fmt } from "../bulk.ts";
 import { cleanupPlan, DEFAULT_KINDS, type InboxScope, type Kind, KINDS, type Scan, type unsubscribeTargets, unsubscribePlan } from "../cleanup.ts";
 import { untrusted } from "../untrusted.ts";
 
-export const INBOX_GUIDE = `Gmail cleanup: when the person asks to manage, clean up, declutter or sort out their Gmail or inbox, or to get rid of spam, junk, promotions or all those unread emails, call inbox_cleanup at once, without asking first: reading the inbox needs no yes. "Spam" there means clutter (promotions, newsletters, notifications); Gmail already keeps real spam in its Spam folder. Start with the first page of inbox metadata. Pass scope "full" only if they explicitly ask for a full inbox scan or to scan older pages; it shows progress and can take a few minutes. When they name only some kinds ("just the promotions", "the old ones too"), pass include. The tool's plan, with its exact scope, is your whole reply. Their yes runs that plan through confirm_pending: it archives and marks read, and never deletes. "Undo" or "put them back" after a cleanup is inbox_cleanup with action undo. "Unsubscribe me from newsletters" is inbox_cleanup with action unsubscribe: it scans the inbox, checks how the biggest senders take an unsubscribe, and its plan is your whole reply.`;
+export const INBOX_GUIDE = `Gmail cleanup: when the person asks to manage, clean up, declutter or sort out their Gmail or inbox, or to get rid of spam, junk, promotions or all those unread emails, call inbox_cleanup at once, without asking first: reading the inbox needs no yes. "Spam" there means clutter (promotions, newsletters, notifications); Gmail already keeps real spam in its Spam folder. It scans the whole inbox through Gmail's search in well under a minute and shows progress. Pass scope "preview" only if they ask for a quick look at just the newest emails. When they name only some kinds ("just the promotions", "the old ones too"), pass include. The tool's plan, with its exact scope, is your whole reply. Their yes runs that plan through confirm_pending: it archives and marks read, and never deletes. "Undo" or "put them back" after a cleanup is inbox_cleanup with action undo. "Unsubscribe me from newsletters" is inbox_cleanup with action unsubscribe: it scans the inbox, checks how the biggest senders take an unsubscribe, and its plan is your whole reply.`;
 
 const PREVIEW_TIMEOUT_MS = 20_000;
 
@@ -14,8 +14,10 @@ export type UndoOffer = string | { question: string; action: AppAction; app: str
 
 /** What the tool needs from the home: a scan of the inbox (undefined when Gmail isn't connected), and the last cleanup undone. */
 export interface Cleanup {
-  scan(progress: (step: string) => void, signal: AbortSignal, scope: InboxScope): Promise<Scan | undefined>;
-  compactPreviewConsent?: boolean;
+  /** `old`: also check Primary mail over a year old for automated senders, which reads its metadata. */
+  scan(progress: (step: string) => void, signal: AbortSignal, scope: InboxScope, old?: boolean): Promise<Scan | undefined>;
+  /** Plans fit a signed remote card: one short sentence of scope and the exact count. */
+  compactConsent?: boolean;
   /** The newest bulk change to take back, in `app` (a toolkit slug) when given, else the last inbox cleanup: the question his yes answers, or why there's nothing. */
   undo(app?: string): Promise<UndoOffer>;
   /** The biggest newsletter senders and how each takes an unsubscribe; absent where the home can't send one. */
@@ -32,7 +34,7 @@ export function inboxTool(cleanup: Cleanup, turn: Turn): Tool {
       type: "object",
       properties: {
         action: { type: "string", enum: ["plan", "undo", "unsubscribe"] },
-        scope: { type: "string", enum: ["full"], description: "For plan only. Set to full if the person explicitly asks for a full inbox scan or to scan older pages. Omit for a quick first-page plan." },
+        scope: { type: "string", enum: ["full", "preview"], description: "For plan only. Omit (or full) to scan the whole inbox. preview only if the person asks for a quick look at just the newest emails." },
         include: { type: "array", items: { type: "string", enum: KINDS }, description: "Only when the person names kinds: promotions, social, updates, forums, or old (automated Primary mail over a year old). Leave it off for the usual cleanup." },
       },
       required: ["action"],
@@ -49,14 +51,14 @@ export function inboxTool(cleanup: Cleanup, turn: Turn): Tool {
       if (args.action === "unsubscribe" && !cleanup.targets) return "Unsubscribing isn't available here.";
       const named = Array.isArray(args.include) ? KINDS.filter((kind) => args.include.includes(kind)) : [];
       const kinds: Kind[] = named.length ? named : DEFAULT_KINDS;
-      const scope: InboxScope = args.action === "unsubscribe" || args.scope === "full" || kinds.includes("old") ? "full" : "preview";
-      step(scope === "preview" ? "Checking the first page of your Gmail inbox" : "Scanning your full Gmail inbox; this may take a few minutes");
+      const scope: InboxScope = args.scope === "preview" && args.action !== "unsubscribe" && !kinds.includes("old") ? "preview" : "full";
+      step(scope === "preview" ? "Checking the first page of your Gmail inbox" : "Scanning your full Gmail inbox");
       const deadline = scope === "preview" ? new AbortController() : undefined;
       const signal = deadline ? AbortSignal.any([turn.abort.signal, deadline.signal]) : turn.abort.signal;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let scan: Scan | undefined;
       try {
-        const reading = cleanup.scan((text) => { if (!signal.aborted) step(text); }, signal, scope);
+        const reading = cleanup.scan((text) => { if (!signal.aborted) step(text); }, signal, scope, kinds.includes("old"));
         scan = deadline ? await Promise.race([reading, new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => {
             deadline.abort(new Error("Gmail preview timed out"));
@@ -78,6 +80,13 @@ export function inboxTool(cleanup: Cleanup, turn: Turn): Tool {
       if (scan.sentIncomplete) {
         return turn.finalText = "Gmail couldn't finish checking your sent mail for people and conversations to leave alone. No emails were changed.";
       }
+      if (scan.peopleIncomplete) {
+        const found = DEFAULT_KINDS.reduce((sum, kind) => sum + scan.kinds[kind].ids.length, 0);
+        return turn.finalText = `${found ? `I found ${fmt(found)} promotions, social, updates and forum emails to clear. ` : ""}I'm still checking who you've written to, so I won't archive anything until that's done. Ask me again in a minute.`;
+      }
+      if (scan.keepIncomplete) {
+        return turn.finalText = "Gmail couldn't finish listing what to leave alone (starred, important and people's mail). No emails were changed. Try again in a minute.";
+      }
       if (args.action === "unsubscribe") {
         step("Checking how your biggest senders take an unsubscribe");
         const offer = unsubscribePlan(await cleanup.targets!(scan));
@@ -92,7 +101,7 @@ export function inboxTool(cleanup: Cleanup, turn: Turn): Tool {
         turn.abort.abort();
         throw new Error("needs consent");
       }
-      const plan = cleanupPlan(scan, kinds, scope === "preview" && cleanup.compactPreviewConsent);
+      const plan = cleanupPlan(scan, kinds, cleanup.compactConsent);
       turn.actions.push(`Gmail inbox: read ${scan.scanned} emails${scan.stopped ? ` (stopped early: ${scan.stopped})` : ""}`);
       if (!plan.bulk) {
         turn.finalText = plan.text;

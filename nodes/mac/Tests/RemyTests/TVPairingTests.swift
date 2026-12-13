@@ -172,6 +172,124 @@ struct TVPairingTests {
     }
 
     @Test(arguments: [false, true])
+    func homePairsOnceAutomaticallyOnlyBeforeTheDeadline(timely: Bool) async {
+        await checkHomeDeadline(timely ? .timely : .expired)
+    }
+
+    @Test func explicitHomeChoiceAtTheDeadlineStartsOnceBeforeTheTimerRuns() async {
+        await checkHomeDeadline(.explicitChoice)
+    }
+
+    private enum DeadlineOrder { case timely, expired, explicitChoice }
+
+    private func checkHomeDeadline(_ order: DeadlineOrder) async {
+        let timely = order == .timely
+        let defaults = UserDefaults(suiteName: "tv-deadline-\(UUID().uuidString)")!
+        defaults.set(true, forKey: "tv.enabled")
+        let tv = living
+        let origin = ContinuousClock.now
+        let now = OSAllocatedUnfairLock(initialState: origin)
+        let finder = OSAllocatedUnfairLock<CheckedContinuation<[TVFound], Never>?>(initialState: nil)
+        let calls = OSAllocatedUnfairLock(initialState: [String]())
+        let pairing = TVPairing(find: { found in
+            found(tv)
+            return await withCheckedContinuation { done in finder.withLock { $0 = done } }
+        }, probe: { host in
+            calls.withLock { $0.append("probe \(host)") }
+            return nil
+        }, pair: { picked, _, _ in
+            calls.withLock { $0.append("pair \(picked.host)") }
+        }, scanClock: .init(now: { now.withLock { $0 } }, sleepUntil: { _ in throw CancellationError() }))
+        var messages: [[String: Any]] = []
+        pairing.onChange = { [weak pairing] state in
+            if let message = pairing?.homeEvent(state) { messages.append(message) }
+        }
+        _ = await pairing.handle("tv.scan", ["id": "search"], defaults: defaults)
+        let listed = await until(pairing) { $0 == .searching([tv]) && finder.withLock { $0 != nil } }
+        let deadline = origin.advanced(by: .seconds(12))
+        now.withLock { $0 = timely ? deadline - .nanoseconds(1) : deadline }
+        if listed && order == .explicitChoice {
+            #expect(calls.withLock { $0 }.isEmpty)
+            _ = await pairing.handle("tv.pair", ["id": "pick", "host": tv.host], defaults: defaults)
+        }
+        finder.withLock { $0 }?.resume(returning: [tv])
+        guard listed else { Issue.record("the TV was not listed while scanning"); return }
+
+        if order == .expired {
+            #expect(await until(pairing) { $0 == .found([tv]) })
+            #expect(messages.last?["done"] as? Bool == true)
+            #expect(!messages.contains { $0["type"] as? String == "tv.pairing" })
+            #expect(calls.withLock { $0 }.isEmpty)
+            _ = await pairing.handle("tv.pair", ["id": "pick", "host": tv.host], defaults: defaults)
+        }
+        #expect(await until(pairing) { $0 == .connected(tv) })
+        #expect(calls.withLock { $0 } == ["probe \(tv.host)", "pair \(tv.host)"])
+        let lists = messages.filter { $0["type"] as? String == "tv.found" }
+        #expect(lists.first?["done"] as? Bool == false)
+        #expect(lists.last?["done"] as? Bool == (order != .explicitChoice))
+        #expect(lists.allSatisfy { $0["id"] as? String == "search" })
+        let pairingIDs = messages.filter { $0["type"] as? String == "tv.pairing" }.compactMap { $0["id"] as? String }
+        #expect(pairingIDs == (timely ? ["search", "search"] : ["pick"]))
+        if timely {
+            let steps = messages.compactMap { $0["state"] as? String }
+            #expect(steps == ["connecting", "connected"])
+        }
+    }
+
+    @Test func homeCodeResponseUsesTheCodeRequestAndCancelRetiresIt() async {
+        let defaults = UserDefaults(suiteName: "tv-code-\(UUID().uuidString)")!
+        defaults.set(true, forKey: "tv.enabled")
+        let tv = TVFound(name: "Den", host: "192.168.1.80", brand: .googleTV)
+        let pairing = TVPairing(find: { _ in [tv] }, pairGoogle: { _, code in
+            let entered = await code()
+            #expect(entered == "A1B2C3")
+        })
+        _ = await pairing.handle("tv.scan", ["id": "search"], defaults: defaults)
+        #expect(await until(pairing) { $0 == .needsCode(tv, length: 6) })
+        #expect(pairing.homeEvent(pairing.state)?["id"] as? String == "search")
+        _ = await pairing.handle("tv.code", ["id": "code", "host": tv.host, "code": "A1B2C3"], defaults: defaults)
+        #expect(await until(pairing) { $0 == .connected(tv) })
+        #expect(pairing.homeEvent(pairing.state)?["id"] as? String == "code")
+        pairing.cancel()
+        #expect(pairing.homeEvent(pairing.state) == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func rejectedHomeCodeRepliesWithoutRetryingOrTakingAnotherTVsCode(alreadyFailed: Bool) async {
+        let defaults = UserDefaults(suiteName: "tv-rejected-code-\(UUID().uuidString)")!
+        defaults.set(true, forKey: "tv.enabled")
+        let tv = TVFound(name: "Den", host: "192.168.1.80", brand: .googleTV)
+        let calls = OSAllocatedUnfairLock(initialState: [String]())
+        let pairing = TVPairing(find: { _ in [tv] }, pairGoogle: { _, code in
+            calls.withLock { $0.append("pair") }
+            if alreadyFailed { throw TVError.lost }
+            let entered = await code()
+            calls.withLock { $0.append(entered ?? "cancelled") }
+        })
+        defer { pairing.cancel() }
+        _ = await pairing.handle("tv.scan", ["id": "search"], defaults: defaults)
+        let active: TVPairing.State = alreadyFailed ? .failed(tv, TVError.lost.localizedDescription) : .needsCode(tv, length: 6)
+        #expect(await until(pairing) { $0 == active })
+        let host = alreadyFailed ? tv.host : "192.168.1.81"
+        var replies: [[String: Any]] = []
+        _ = await pairing.handle("tv.code", ["id": "rejected", "host": host, "code": "B1B2B3"],
+                                 defaults: defaults, reply: { replies.append($0) })
+        #expect(replies.count == 1)
+        #expect(replies.first?["type"] as? String == "tv.pairing")
+        #expect(replies.first?["id"] as? String == "rejected")
+        #expect(replies.first?["host"] as? String == host)
+        #expect(replies.first?["state"] as? String == "failed")
+        #expect(replies.first?["message"] as? String == (alreadyFailed ? TVError.lost.localizedDescription : nil))
+        #expect(pairing.state == active)
+        #expect(pairing.homeEvent(pairing.state)?["id"] as? String == "search")
+        if !alreadyFailed {
+            _ = await pairing.handle("tv.code", ["id": "valid", "host": tv.host, "code": "A1B2C3"], defaults: defaults)
+            #expect(await until(pairing) { $0 == .connected(tv) })
+        }
+        #expect(calls.withLock { $0 } == (alreadyFailed ? ["pair"] : ["pair", "A1B2C3"]))
+    }
+
+    @Test(arguments: [false, true])
     func finderCannotSelectADeviceAtTheDeadlineBeforeTheTimerRuns(partialFirst: Bool) async {
         let tv = living
         let origin = ContinuousClock.now

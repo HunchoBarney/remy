@@ -25,6 +25,7 @@ import { useDither } from "@/lib/dither"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import { acknowledgeNativeView } from "@/bridge/native"
+import { openDetail } from "@/lib/detail"
 
 /** Views first paint never needs load on their own, then once the page is idle, so opening one never waits. */
 const later = {
@@ -203,11 +204,12 @@ export function Shell({ native }: { native: boolean }) {
   useLayoutEffect(() => {
     if (!native) return
     const navigate = (event: Event) => {
-      const { detail } = event as CustomEvent<{ type: "navigate"; view: View; section?: string; revision?: number }>
+      const { detail } = event as CustomEvent<{ type: "navigate"; view: View; section?: string; offer?: string; revision?: number }>
       if (detail?.type !== "navigate") return
       if (detail.view === "settings") openSettings(detail.section as SettingsSection | undefined)
       else if (detail.view === "home" || detail.view === "chat" || detail.view === "activity") setView(detail.view)
       else return
+      if (detail.view === "home" && typeof detail.offer === "string") openDetail({ kind: "suggestion", id: detail.offer })
       setNativeViewRevision(detail.revision)
     }
     window.addEventListener("remy:navigate", navigate)

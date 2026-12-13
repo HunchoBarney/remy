@@ -25,6 +25,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     private var requestedView: (view: View, live: () -> Bool)?
     private var renderedView: (view: View, revision: Int)?
     private var showRevision = 0
+    private var requestedOffer: String?
 
     func show() {
         let window = window ?? make()
@@ -67,7 +68,22 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         return .failed("I couldn't verify Remy \(view.title) was visible. Open Remy with Control–Option–Space.")
     }
 
+    /// A notification's Open: Home in front with that offer's card open, where its actions still ask before acting.
+    func showOffer(_ id: String) {
+        showRevision += 1
+        requestedView = nil
+        requestedOffer = id
+        show()
+        deliverViewRequest()
+    }
+
     private func deliverViewRequest() {
+        if let offer = requestedOffer, pageReady, let webView,
+           let data = try? JSONSerialization.data(withJSONObject: ["type": "navigate", "view": "home", "offer": offer, "revision": showRevision]),
+           let detail = String(data: data, encoding: .utf8) {
+            requestedOffer = nil
+            webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent(\"remy:navigate\", {detail: \(detail)}))")
+        }
         guard let (view, live) = requestedView, pageReady, let webView else { return }
         requestedView = nil
         guard live() else { return }

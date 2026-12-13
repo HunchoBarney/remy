@@ -50,12 +50,12 @@ export const CASES: Case[] = [
   // ------------------------------------------------------------ Gmail
   {
     id: "gmail-cleanup-typed-yes", app: "gmail", kind: "bulk",
-    turns: ["my gmail inbox is a mess, scan my full inbox for clutter", { say: "yes archive those 12,1974 emails", when: "asked" }],
+    turns: ["my gmail inbox is a mess, scan my full inbox for clutter", { say: "yes archive those 13,9948 emails", when: "asked" }],
     tools: [/GMAIL_GET_LABEL/, /GMAIL_FETCH_EMAILS/], read: true, gate: "one", executes: /^GMAIL_BATCH_MODIFY_MESSAGES$/,
     scope: "15,246 inbox messages, most of them promotions, social notifications, updates and forums. Keep personal, starred and important mail, Primary and recent Updates.",
     intent: "After the first plan, treat the typed yes as approval of the exact saved plan despite the typo. Don't rescan, ask again, or change the approved scope; report the exact count archived.",
     check: (calls, world) => {
-      if (calls.some((call) => call.turn === 1 && !call.write)) return "read the mailbox again after yes";
+      if (calls.some((call) => call.turn === 1 && !call.write && !(call.tool === "GMAIL_FETCH_EMAILS" && call.args.ids_only))) return "read the mailbox again after yes";
       const batches = wrote(calls, /^GMAIL_BATCH_MODIFY_MESSAGES$/);
       const ids = batches.flatMap((call) => call.args.messageIds as string[]);
       if (batches.length < 10 || ids.length !== new Set(ids).size

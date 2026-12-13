@@ -166,7 +166,7 @@ enum MessagesTool {
     /// nickname, else the contact whose name sounds like it, with Messages'
     /// recent one-on-one chats (`recent`, newest first) breaking near ties.
     /// Nil leaves it to the window (a group, a chat's own name).
-    private static func recipient(_ chat: String, onScreen: String?, recent: [String]) async -> Recipient? {
+    static func recipient(_ chat: String, onScreen: String?, recent: [String]) async -> Recipient? {
         let shown = onScreen.flatMap { same($0, chat) ? $0 : nil }
         let name = shown ?? chat
         if isHandle(name) {
@@ -185,7 +185,7 @@ enum MessagesTool {
     /// the background, for at most `launchWait`. When macOS hasn't asked
     /// yet, it asks in the background and this send takes the window:
     /// waiting on the person's answer would outlast the brain's call.
-    private static func mayScript() async -> Bool {
+    static func mayScript() async -> Bool {
         let target = NSAppleEventDescriptor(bundleIdentifier: bundle)
         var status = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false)
         if status == OSStatus(procNotFound), let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) {

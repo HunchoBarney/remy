@@ -21,7 +21,7 @@ private actor FakeGoogleTVLink: GoogleTVFramedLink {
 struct GoogleTVTests {
     private typealias Message = GoogleTVMessage
 
-    @Test func identityRoundTripsEntirelyInMemory() throws {
+    @Test nonisolated func identityRoundTripsEntirelyInMemory() throws {
         let identity = try GoogleTVIdentity.make()
         let restored = try GoogleTVIdentity(certificate: identity.certificate, privateKey: identity.privateKey)
         var certificate: SecCertificate?

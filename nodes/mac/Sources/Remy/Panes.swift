@@ -31,6 +31,19 @@ enum Panes {
         }
     }
 
+    static func focusedArea<Node>(from focus: Node?, parent: (Node) -> Node?, role: (Node) -> String?,
+                                  isTargetWindow: (Node) -> Bool) -> Node? {
+        var node = focus
+        var area: Node?
+        for _ in 0..<32 {
+            guard let current = node, let kind = role(current) else { return nil }
+            if kind == "AXWindow" { return isTargetWindow(current) ? area : nil }
+            if area == nil, kind == "AXScrollArea" || kind == "AXWebArea" { area = current }
+            node = parent(current)
+        }
+        return nil
+    }
+
     /// The first element under `root` whose title, value or description
     /// contains `text` and that shows inside `visible`.
     static func find(_ text: String, under root: AXUIElement, visible: CGRect?) -> Hit? {
@@ -46,16 +59,19 @@ enum Panes {
         return hit
     }
 
+    static func verticalPosition(of area: AXUIElement) -> Double? {
+        var bar: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(area, kAXVerticalScrollBarAttribute as CFString, &bar) == .success, let bar,
+              CFGetTypeID(bar) == AXUIElementGetTypeID() else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(bar as! AXUIElement, kAXValueAttribute as CFString, &value) == .success else { return nil }
+        return (value as? NSNumber)?.doubleValue
+    }
+
     /// Where a scroll area is scrolled to: its vertical scroll bar's value,
     /// else the labels and positions of its first elements.
     static func position(of area: AXUIElement) -> String {
-        var bar: CFTypeRef?
-        if AXUIElementCopyAttributeValue(area, kAXVerticalScrollBarAttribute as CFString, &bar) == .success, let bar {
-            var value: CFTypeRef?
-            if AXUIElementCopyAttributeValue(bar as! AXUIElement, kAXValueAttribute as CFString, &value) == .success, let number = value as? NSNumber {
-                return "bar:\(number.doubleValue)"
-            }
-        }
+        if let value = verticalPosition(of: area) { return "bar:\(value)" }
         return descendants(of: area, limit: 400) { label(of: $0) != nil }.prefix(40)
             .map { "\(label(of: $0) ?? ""):\(Int(frame(of: $0)?.minY ?? 0))" }.joined(separator: "|")
     }

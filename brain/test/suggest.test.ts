@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type FeedItem, SOURCES } from "../src/feed.ts";
 import { brief, briefDue, type Candidate, candidates, nextCheck, Suggestions } from "../src/suggest.ts";
+import { MAIL_RULE, MAIL_RULES } from "../src/mail-actions.ts";
 import type { Forecast } from "../src/weather.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -125,6 +126,18 @@ test("dismissed and accepted suggestions never return, a snoozed one returns at 
   assert.equal(store.configure({ on: true, brief_at: "07:30" }).brief_at, "07:30");
   assert.throws(() => store.configure({ brief_at: "7:30am" }), /like 08:00/);
   assert.throws(() => store.mute("nope"), /can't be stopped/);
+});
+
+test("stopping all email next steps also hides the typed email cards already on Home; stopping one type leaves the others", () => {
+  const store = new Suggestions(memorySql());
+  const offer = (rule: { id: string; label: string }, item: string): Candidate => ({ app: "gmail", item, suggestion: {
+    id: `${MAIL_RULE.id}:${item}`, kind: "offer", rule, title: rule.label, why: "From your email.", at: NOW, expires_at: NOW + 7 * DAY } });
+  store.found([offer(MAIL_RULES.travel, "gmail:t1"), offer(MAIL_RULES.bill, "gmail:b1"), offer(MAIL_RULE, "gmail:n1")], NOW, []);
+  assert.deepEqual(store.open(NOW, () => false).map((s) => s.rule.id).sort(), [MAIL_RULE.id, MAIL_RULES.bill.id, MAIL_RULES.travel.id].sort());
+  store.mute(MAIL_RULES.travel.id);
+  assert.deepEqual(store.open(NOW, () => false).map((s) => s.rule.id).sort(), [MAIL_RULE.id, MAIL_RULES.bill.id].sort());
+  store.mute(MAIL_RULE.id);
+  assert.deepEqual(store.open(NOW, () => false), []);
 });
 
 test("an expired suggestion is forgotten only once its source has gone, so a dismissed one never comes back", () => {

@@ -40,11 +40,15 @@ export interface ActivityItem {
   /** Past tense, the way the person would say it. */
   text: string;
   undoable: boolean;
+  /** The run that made it, so Activity's Undo takes it back the way the run card's does (run.review). */
+  run?: string;
   undone?: boolean;
   /** It ran after the person said yes. */
   afterYes?: boolean;
   /** true: Remy saw the change land; false: it acted but couldn't check. */
   verified?: boolean;
+  /** It was already there, so nothing was added. */
+  existing?: true;
   /** A link to the exact result, never an app's home page. */
   proof?: { label: string; url: string };
 }

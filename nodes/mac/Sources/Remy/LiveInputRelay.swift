@@ -53,6 +53,7 @@ final class LiveInputRelay: @unchecked Sendable {
         var capturing = false
         var sending = false
         var skipped = 0
+        var padding = 0
         var overflowed = false
         var spoken = 0
         var quiet = 0
@@ -117,6 +118,7 @@ final class LiveInputRelay: @unchecked Sendable {
             state.capturing = true
             state.sending = false
             state.skipped = 0
+            state.padding = 0
             state.overflowed = false
             state.loud = 0
             let after = min(max(Int((state.ringEnd - moment) * sampleRate), 0), kept)
@@ -202,6 +204,14 @@ final class LiveInputRelay: @unchecked Sendable {
     /// Speech heard while capturing, on the systemUptime clock (KAR-449 clarification replies).
     var timeline: SpeechTimeline { lock.withLock { $0.timeline } }
 
+    func requestStart(capture: TimeInterval?, firstOffsetMs: Int, startMs: Int, arrived: TimeInterval) -> TimeInterval? {
+        lock.withLock { state in
+            guard state.capturing, state.sending, state.spoken > 0, !state.overflowed else { return nil }
+            return state.timeline.requestStart(capture: capture, firstOffsetMs: firstOffsetMs, startMs: startMs,
+                                               padding: Double(state.padding) / sampleRate, arrived: arrived)
+        }
+    }
+
     var stats: Stats {
         lock.withLock { state in
             Stats(behind: Double(state.queue.count - state.head) / sampleRate,
@@ -231,6 +241,8 @@ final class LiveInputRelay: @unchecked Sendable {
                     for index in 0..<out.count { out[index] = state.queue[state.head + index] }
                     state.head += out.count
                     written = out.count
+                } else {
+                    state.padding += out.count
                 }
                 if state.head > 1 << 16 {
                     state.queue.removeFirst(state.head)

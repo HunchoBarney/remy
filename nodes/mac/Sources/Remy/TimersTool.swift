@@ -8,17 +8,10 @@ import UserNotifications
 enum TimersTool {
     static let names: Set<String> = ["set_timer", "timers", "cancel_timer"]
     private static let prefix = "remy-timer-"
-    private static let presenter = Presenter()
-
-    /// Shows a timer that ends while Remy is the active app, which macOS would otherwise hold back.
-    private final class Presenter: NSObject, UNUserNotificationCenterDelegate {
-        func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async
-            -> UNNotificationPresentationOptions { [.banner, .list, .sound] }
-    }
 
     static func run(_ tool: String, _ args: [String: JSONValue]) async -> NodeResult {
         let center = UNUserNotificationCenter.current()
-        center.delegate = presenter
+        center.delegate = NotificationRouter.shared
         switch tool {
         case "set_timer":
             guard let seconds = args["seconds"]?.integer, seconds > 0, seconds <= 7 * 86_400 else {

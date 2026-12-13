@@ -56,8 +56,9 @@ struct AppIntegrations: Sendable {
         return output
     }
 
-    static func runAppleScriptOutcome(_ source: String, arguments: [String] = [],
-                                      timeout: Duration = .seconds(8)) async -> ScriptOutcome {
+    /// `launchIf`, when given, is asked once just before osascript starts; false starts nothing and fails.
+    static func runAppleScriptOutcome(_ source: String, arguments: [String] = [], timeout: Duration = .seconds(8),
+                                      launchIf: (@Sendable () -> Bool)? = nil) async -> ScriptOutcome {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = ["-e", source, "remy"] + arguments
@@ -66,7 +67,7 @@ struct AppIntegrations: Sendable {
         process.standardError = errors
         let (finished, done) = AsyncStream<Void>.makeStream()
         process.terminationHandler = { _ in done.finish() }
-        guard !Task.isCancelled else { return .failed }
+        guard !Task.isCancelled, launchIf?() ?? true else { return .failed }
         do { try process.run() } catch { return .failed }
         let reading = Task.detached { output.fileHandleForReading.readDataToEndOfFile() }
         let pid = process.processIdentifier

@@ -14,6 +14,8 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-certificates", exact: "1.21.2"),
         // First run's guide beside System Settings (Sources/Remy/Onboarding.swift, PermissionGuide). MIT.
         .package(url: "https://github.com/jaywcjlove/PermissionFlow", exact: "2.11.4"),
+        // Reads a message Messages stored only as an archived attributed string (MessagesReadback). MIT.
+        .package(url: "https://github.com/mattt/Madrid", exact: "0.6.0"),
     ],
     targets: [
         .target(name: "RemyBuddy", path: "Sources/RemyBuddy"),
@@ -26,6 +28,7 @@ let package = Package(
                 "RemyBuddy", "LiveKitWebRTC", .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "X509", package: "swift-certificates"),
                 .product(name: "PermissionFlow", package: "PermissionFlow"),
+                .product(name: "TypedStream", package: "Madrid"),
             ],
             path: "Sources/Remy",
             swiftSettings: [.swiftLanguageMode(.v5)]

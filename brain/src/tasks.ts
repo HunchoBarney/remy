@@ -1,4 +1,4 @@
-import { activity, type ActivityItem, instant, list, localDay, native, optional, PlanCache, proof, Refusal, REMY, startOfDay, text, Undos, when } from "./calendar.ts";
+import { activity, type ActivityItem, cardRef, instant, list, localDay, native, optional, PlanCache, proof, Refusal, REMY, startOfDay, text, Undos, when } from "./calendar.ts";
 import type { Execute } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 
@@ -214,6 +214,12 @@ export const TASK_APPS: Record<string, {
 };
 
 /** The task the window or the voice tool sent, checked; a refusal says what's missing. A null due clears it; notes given as "" clear them. */
+/** A to-do a card adds, as Remy's list keeps it, for its Undo's unchanged check. */
+export function madeTask(task: unknown): { title: string; due: number | null; notes: string | null } {
+  const made = checked(task);
+  return { title: made.title, due: made.due ?? null, notes: made.notes || null };
+}
+
 function checked(task: unknown): Omit<Task, "due"> & Change {
   const given = (task && typeof task === "object" ? task : {}) as Record<string, unknown>;
   const title = text(given.title, 300);
@@ -294,10 +300,14 @@ export class Tasks {
     return named.id;
   }
 
-  async create(apps: string[], run: Execute | undefined, task: unknown, timeZone: string): Promise<ActivityItem> {
+  async create(apps: string[], run: Execute | undefined, task: unknown, timeZone: string, dedupe = false): Promise<ActivityItem> {
     const made = checked(task);
     const said = `Added "${made.title}" to your tasks${made.due === undefined || made.due === null ? "" : ` for ${when(made.due, timeZone, made.due_all_day, this.now())}`}`;
     if (made.list === REMY) {
+      const ref = cardRef(made.notes);
+      const there = dedupe && this.sql.exec("SELECT id, due, notes FROM remy_tasks WHERE done_at IS NULL AND lower(trim(title)) = lower(trim(?))", made.title).toArray()
+        .some((row) => (row.due === null ? null : Number(row.due)) === (made.due ?? null) && (!ref || String(row.notes ?? "").includes(ref)));
+      if (there) return activity({ app: REMY, text: `"${made.title}" is already in your tasks`, undoable: false, verified: true, existing: true });
       const id = "remy:" + crypto.randomUUID();
       this.sql.exec("INSERT INTO remy_tasks (id, title, due, due_all_day, notes, priority, done_at, at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)",
         id, made.title, made.due ?? null, made.due_all_day ? 1 : 0, made.notes || null, this.now());
@@ -313,6 +323,17 @@ export class Tasks {
     this.cache.drop(`tasks:${app}:tasks:`);
     console.log(JSON.stringify({ event: "task_write", app, op: "create" }));
     return activity({ app, text: said, undoable: false, ...receipt(app, written.url) });
+  }
+
+  /** Whether one of Remy's own tasks is still open and exactly as a card added it. */
+  unchanged(id: string, made: { row?: string }): boolean {
+    return made.row !== undefined && this.ownRow(id) === made.row;
+  }
+
+  /** One of Remy's own tasks exactly as stored, every column, for a card's Undo to compare against. */
+  ownRow(id: string): string | undefined {
+    const row = this.sql.exec("SELECT * FROM remy_tasks WHERE id = ?", id).toArray()[0];
+    return row ? JSON.stringify(row) : undefined;
   }
 
   /** Deletes one of Remy's own tasks; false if it had gone. */

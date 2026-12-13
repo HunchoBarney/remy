@@ -14,6 +14,9 @@ struct SettingsSnapshot {
         case crashReports = "crash_reports"
         case floating
         case menuEvents = "menu_events"
+        case alertsNotify = "alerts_notify"
+        case alertsSpeak = "alerts_speak"
+        case alertsQuietNights = "alerts_quiet_nights"
     }
 
     var account: SignedIn?
@@ -24,6 +27,8 @@ struct SettingsSnapshot {
     var crashReports: Bool
     var floating: Bool
     var menuEvents: Bool
+    /// Important offers as notifications, one spoken line, and quiet nights (OfferAlerts).
+    var alerts = OfferAlertSnapshot()
 
     var fields: [String: Any] {
         var fields: [String: Any] = [
@@ -31,10 +36,24 @@ struct SettingsSnapshot {
             "crash_reports": crashReports,
             "floating": floating,
             "menu_events": menuEvents,
+            "alerts": alerts.fields,
         ]
         if let account { fields["account"] = ["name": account.name, "home": account.home, "mac": mac] }
         if let version { fields["version"] = ["version": version.version, "build": version.build] }
         return fields
+    }
+
+    struct OfferAlertSnapshot {
+        var notify = true
+        var speak = true
+        var quietNights = true
+        /// "on", "off" (turned off in System Settings) or "ask".
+        var permission = "ask"
+        var focusReadable = true
+
+        var fields: [String: Any] {
+            ["notify": notify, "speak": speak, "quiet_nights": quietNights, "permission": permission, "focus_readable": focusReadable]
+        }
     }
 
     static func version(_ info: [String: Any]) -> (version: String, build: String)? {

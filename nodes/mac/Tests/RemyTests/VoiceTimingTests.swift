@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import Remy
 
@@ -198,14 +199,21 @@ struct VoiceTimingTests {
 
 @MainActor
 struct VoiceTimingLinkTests {
-    @Test func aCutWaitReturnsAtOnce() async {
-        let retry = RetryWait()
-        let started = ContinuousClock.now
+    /// The wait's sleep is cancelled by the cut, never slept out, however long a busy main actor delays this test.
+    @Test(.timeLimit(.minutes(1))) func aCutWaitReturnsAtOnce() async {
+        let pauses = OSAllocatedUnfairLock(initialState: (asked: [Duration](), cancelled: [Bool]()))
+        let retry = RetryWait { duration in
+            pauses.withLock { $0.asked.append(duration) }
+            let cancelled = (try? await Task.sleep(for: .seconds(3600))) == nil
+            pauses.withLock { $0.cancelled.append(cancelled) }
+        }
         let waiting = Task { await retry.wait(.seconds(30)) }
         while !retry.waiting { await Task.yield() }
         retry.now()
         #expect(await waiting.value)
-        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(!retry.waiting)
+        #expect(pauses.withLock { $0.asked } == [.seconds(30)])
+        #expect(pauses.withLock { $0.cancelled } == [true])
         #expect(retry.cut == 1)
         retry.now()
         #expect(retry.cut == 1)
@@ -221,6 +229,21 @@ struct VoiceTimingLinkTests {
         link.submit("r1", ["type": "request", "id": "r1", "text": "fixture"])
         #expect(await waiting.value)
         #expect(link.retry.cut == 1)
+    }
+
+    /// Home's "Retrying in 30 s" turns into "Retrying now" when a held request cuts the reconnect wait short.
+    @Test func aCutReconnectWaitTellsHomeItIsRetryingNow() async {
+        let link = BrainLink(tools: NodeTools(), scheduleReceiptTimer: { _, _ in })
+        var tries: [Date] = []
+        link.onRetry = { tries.append($0) }
+        let started = Date()
+        let waiting = Task { await link.waitToRetry(seconds: 30) }
+        while !link.retry.waiting { await Task.yield() }
+        #expect(tries.count == 1)
+        #expect(tries.first.map { $0.timeIntervalSince(started) > 25 } == true)
+        link.retry.now()
+        #expect(await waiting.value)
+        #expect(tries.count == 2 && tries[1] < tries[0])
     }
 
     /// The request's sent mark comes when its text goes out (after `reserved` under a receipt), under its local id,

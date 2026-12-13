@@ -14,6 +14,7 @@ export type { Execute };
 
 /** The action one yes runs; its arguments are a Bulk, and the home runs it itself. */
 export const REMY_BULK = "REMY_BULK";
+export class WithdrawnRecipient extends Error {}
 /** The undo the home keeps for it: `{app, noun, receipt, steps}`, each step with its ids resolved. */
 export const REMY_BULK_UNDO = "REMY_BULK_UNDO";
 /** Marks an undo that code built from the change he approved; one kept before code built them may carry the model's steps (JARA-148-02). */
@@ -152,7 +153,8 @@ export interface Bulk {
   /** For the receipt: "Archived and marked read 1,200 emails". */
   noun: string;
   verb: string;
-  gmailCleanup?: { account?: string };
+  /** A Gmail inbox cleanup: the account it was planned on, and its biggest senders with their counts for the confirm card. */
+  gmailCleanup?: { account?: string; breakdown?: { label: string; count: number }[]; primary?: string[] };
   undo?: BulkStep[];
 }
 
@@ -184,17 +186,21 @@ const idsOf = (value: unknown): Id[] => (Array.isArray(value)
   ? value.filter((id): id is Id => (typeof id === "string" && id.length > 0) || (typeof id === "number" && Number.isFinite(id))) : []);
 
 const bulkParts = (bulk: BulkStep & Pick<Bulk, "groups">) => bulk.groups?.length
-  ? bulk.groups.map((group) => ({ args: { ...bulk.args, ...group.args }, ids: idsOf(group.ids) }))
-  : [{ args: bulk.args, ids: idsOf(bulk.ids) }];
+  ? bulk.groups.map((group) => ({ args: { ...bulk.args, ...group.args }, ids: idsOf(group.ids), label: group.label }))
+  : [{ args: bulk.args, ids: idsOf(bulk.ids), label: undefined }];
 const batchSize = (step: BulkStep) => Math.max(1, Math.floor(step.batch ?? 1));
 const batchArgs = (idsArg: string, args: Record<string, unknown> | undefined, size: number, batch: Id[]) =>
   ({ ...args, [idsArg]: size === 1 ? batch[0] : batch });
 
-export function* bulkArguments(bulk: BulkStep & Pick<Bulk, "groups">): IterableIterator<Record<string, unknown>> {
+export function* bulkCalls(bulk: BulkStep & Pick<Bulk, "groups">) {
   const size = batchSize(bulk);
-  for (const { args, ids } of bulkParts(bulk)) {
-    for (let at = 0; at < ids.length; at += size) yield batchArgs(bulk.idsArg, args, size, ids.slice(at, at + size));
+  for (const { args, ids, label } of bulkParts(bulk)) {
+    for (let at = 0; at < ids.length; at += size) yield { args: batchArgs(bulk.idsArg, args, size, ids.slice(at, at + size)), label };
   }
+}
+
+export function* bulkArguments(bulk: BulkStep & Pick<Bulk, "groups">): IterableIterator<Record<string, unknown>> {
+  for (const { args } of bulkCalls(bulk)) yield args;
 }
 
 /** One-at-a-time changes stop after this many failures in a row, so a broken app isn't asked hundreds of times. */
@@ -205,44 +211,60 @@ const STREAK = 3;
  * many stops it, since the next would likely fail the same way; one item failing alone doesn't stop the others, short
  * of STREAK in a row. `refused` and `unsure` count the items whose change the app refused or didn't confirm.
  */
-async function batches(run: Execute, step: BulkStep, ids: Id[], options: { signal?: AbortSignal; progress?: (done: number, of: number) => void; offset?: number; of?: number; retry429?: boolean }) {
+/** Right before each dispatch and retry: the part of `batch` that is still safe to change, and each undo step's IDs for it; undefined when that can't be checked. */
+export type Prepare = (batch: Id[]) => Promise<{ ids: Id[]; steps: Id[][] } | undefined>;
+
+async function batches(run: Execute, step: BulkStep, ids: Id[], options: { signal?: AbortSignal; progress?: (done: number, of: number) => void; offset?: number; of?: number; retry429?: boolean; prepare?: Prepare; landed?: (steps: Id[][]) => void }) {
   const size = batchSize(step);
   const sent: Id[] = [];
   let done = 0;
   let refused = 0;
   let unsure = 0;
+  let skipped = 0;
   let streak = 0;
   let failure: unknown;
   for (let at = 0; at < ids.length; at += size) {
     if (options.signal?.aborted) break;
     options.progress?.((options.offset ?? 0) + at, options.of ?? ids.length);
-    const batch = ids.slice(at, at + size);
+    let batch = ids.slice(at, at + size);
     for (let attempt = 0; ; attempt++) {
+      let steps: Id[][] | undefined;
+      if (options.prepare) {
+        const checked = await options.prepare(batch).catch(() => undefined);
+        if (options.signal?.aborted) break;
+        if (!checked) return { done, sent, refused, unsure, skipped, unchecked: ids.length - at, failure: new Error("unchecked"), stopped: true };
+        skipped += batch.length - checked.ids.length;
+        batch = checked.ids;
+        steps = checked.steps;
+        if (!batch.length) break;
+      }
       try {
         await run(step.tool, batchArgs(step.idsArg, step.args, size, batch));
         sent.push(...batch);
         done += batch.length;
+        if (steps) options.landed?.(steps);
         streak = 0;
         break;
       } catch (error) {
+        if (error instanceof WithdrawnRecipient) break;
         if (options.retry429 && error instanceof ComposioError && error.status === 429 && attempt < RETRY_MS.length) {
           if (!options.signal?.aborted) await new Promise<void>((resolve) => setTimeout(resolve, RETRY_MS[attempt]));
-          if (options.signal?.aborted) return { done, sent, refused: refused + batch.length, unsure, failure: error, stopped: true };
+          if (options.signal?.aborted) return { done, sent, refused: refused + batch.length, unsure, skipped, unchecked: 0, failure: error, stopped: true };
           continue;
         }
         failure = error;
         if (unknownOutcome(error)) {
           unsure += batch.length;
           sent.push(...batch);
-          return { done, sent, refused, unsure, failure: error, stopped: true };
+          return { done, sent, refused, unsure, skipped, unchecked: 0, failure: error, stopped: true };
         }
         refused += batch.length;
-        if (size > 1 || ++streak >= STREAK) return { done, sent, refused, unsure, failure, stopped: true };
+        if (size > 1 || ++streak >= STREAK) return { done, sent, refused, unsure, skipped, unchecked: 0, failure, stopped: true };
         break;
       }
     }
   }
-  return { done, sent, refused, unsure, failure, stopped: false };
+  return { done, sent, refused, unsure, skipped, unchecked: 0, failure, stopped: false };
 }
 
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -251,47 +273,56 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
  * Runs a Bulk after the person's yes, stopping at the first failure or an abort. `restore` includes confirmed and
  * uncertain batches, but not ones the app refused.
  */
-export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: AbortSignal; progress?: (done: number, of: number) => void } = {}):
-  Promise<{ ok: boolean; unsure?: boolean; done: number; text: string; receipt: string; restore?: AppAction }> {
+export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: AbortSignal; progress?: (done: number, of: number) => void; prepare?: Prepare } = {}):
+  Promise<{ ok: boolean; unsure?: boolean; done: number; text: string; receipt: string; restore?: AppAction; skipped?: number; unchecked?: number }> {
   const ids = idsOf(bulk.ids);
   const parts = bulkParts(bulk);
   const sent: Id[] = [];
-  let [done, refused, unsure, offset, stopped] = [0, 0, 0, 0, false];
+  const uncertain = new Set<Id>();
+  const landed: Id[][] = (bulk.undo ?? []).map(() => []);
+  let [done, refused, unsure, skipped, unchecked, offset, stopped] = [0, 0, 0, 0, 0, 0, false];
   let failure: unknown;
   for (const part of parts) {
-    const result = await batches(run, { ...bulk, args: part.args }, part.ids, { ...options, offset, of: ids.length, retry429: Boolean(bulk.gmailCleanup) });
+    const result = await batches(run, { ...bulk, args: part.args }, part.ids, { ...options, offset, of: ids.length, retry429: Boolean(bulk.gmailCleanup),
+      landed: (steps) => steps.forEach((stepIds, i) => landed[i]?.push(...stepIds)) });
     sent.push(...result.sent);
+    if (result.unsure) for (const id of result.sent.slice(-result.unsure)) uncertain.add(id);
     done += result.done;
     refused += result.refused;
     unsure += result.unsure;
+    skipped += result.skipped;
+    unchecked += result.unchecked;
     offset += part.ids.length;
     if (result.failure !== undefined) failure = result.failure;
     if (result.stopped) { stopped = true; break; }
   }
   const receipt = `${capital(bulk.verb)} ${fmt(done)} ${bulk.noun}${unsure ? ` (${fmt(unsure)} more unconfirmed)` : ""}`;
-  const sentSet = new Set(sent);
-  const restore: AppAction | undefined = bulk.undo?.length && sent.length ? {
+  const undoable = options.prepare ? sent.filter((id) => !uncertain.has(id)) : sent;
+  const kept = new Set(undoable);
+  const restore: AppAction | undefined = bulk.undo?.length && undoable.length ? {
     tool: REMY_BULK_UNDO,
     arguments: {
       app: bulk.app, noun: bulk.noun, receipt, built: UNDO_BUILT,
       ...(bulk.gmailCleanup?.account ? { account: bulk.gmailCleanup.account } : {}),
-      steps: bulk.undo.map((step) => ({ ...step, ids: step.ids ? idsOf(step.ids).filter((id) => sentSet.has(id)) : sent })),
+      steps: bulk.undo.map((step, i) => ({ ...step, ids: step.ids ? (options.prepare ? landed[i] : idsOf(step.ids)).filter((id) => kept.has(id)) : undoable })),
     },
   } : undefined;
   const back = restore ? " Say undo to take it back." : "";
+  const extra = { ...(skipped ? { skipped } : {}), ...(unchecked ? { unchecked } : {}) };
   if (failure !== undefined) {
     console.error(JSON.stringify({ event: "bulk_failed", app: bulk.app, tool: bulk.tool, done, of: ids.length, unsure: unsure > 0, ...(refused ? { refused } : {}) }));
     const flag = unsure ? { unsure: true } : {};
-    const untried = ids.length - done - refused - unsure;
+    const untried = ids.length - done - refused - unsure - skipped - unchecked;
     const missed = [
       refused ? `the app refused ${fmt(refused)}` : "",
       unsure ? `${fmt(unsure)} didn't confirm, so ${unsure === 1 ? "it" : "they"} may have gone through` : "",
+      unchecked ? `I couldn't recheck the last ${fmt(unchecked)}, so I left ${unchecked === 1 ? "it" : "them"}` : "",
       untried ? `${stopped && !unsure && bulk.batch === 1 ? `I stopped after ${STREAK} failures in a row, so ` : ""}${fmt(untried)} weren't tried` : "",
     ].filter(Boolean);
-    return { ok: done > 0, ...flag, done, text: `I ${bulk.verb} ${fmt(done)} of ${fmt(ids.length)} ${bulk.noun}: ${missed.join("; ")}.${back}`, receipt, restore };
+    return { ok: done > 0, ...flag, done, text: `I ${bulk.verb} ${fmt(done)} of ${fmt(ids.length)} ${bulk.noun}: ${missed.join("; ")}.${back}`, receipt, restore, ...extra };
   }
-  if (done < ids.length) return { ok: done > 0, done, text: `I stopped after ${fmt(done)} of ${fmt(ids.length)} ${bulk.noun}.${back}`, receipt, restore };
-  return { ok: true, done, text: `${capital(bulk.verb)} ${fmt(done)} ${bulk.noun}.${back}`, receipt, restore };
+  if (done + skipped < ids.length) return { ok: done > 0, done, text: `I stopped after ${fmt(done)} of ${fmt(ids.length)} ${bulk.noun}.${back}`, receipt, restore, ...extra };
+  return { ok: true, done, text: `${capital(bulk.verb)} ${fmt(done)} ${bulk.noun}.${back}`, receipt, restore, ...extra };
 }
 
 /** Runs a REMY_BULK_UNDO's steps in order; throws at the first failure, and running it again is safe. */

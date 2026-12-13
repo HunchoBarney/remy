@@ -4,8 +4,9 @@ import { test } from "node:test";
 import { type NodeLink, Turn } from "../src/agent.ts";
 import { ComposioError } from "../src/apps.ts";
 import { type Bulk, REMY_BULK, REMY_BULK_UNDO, runBulk, SCAN_LIMITS, scanAll, type ScanRead, undoBulk } from "../src/bulk.ts";
-import { archive, cleanupPlan, isPerson, REMY_UNSUBSCRIBE, runUnsubscribe, scanInbox, site, type Unsubscribe, unsubscribeOf, unsubscribePlan, unsubscribeTargets } from "../src/cleanup.ts";
+import { archive, cleanupPlan, clutterEstimate, FULL_LIMITS, isPerson, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, site, type Unsubscribe, unsubscribeOf, unsubscribePlan, unsubscribeTargets } from "../src/cleanup.ts";
 import { inboxTool } from "../src/tools/inbox.ts";
+import { cleanupOffer } from "../src/suggest.ts";
 import { CASES } from "../evals/cases.ts";
 import { World } from "../evals/world.ts";
 import { memorySql } from "./sqlite.ts";
@@ -20,24 +21,57 @@ const { Home } = await import("../src/index.ts");
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 10, 26, 22);
+/** Whether a call is the full scan's search for this month's promotions, the one that pages through a fixture of fresh promotions. */
+const newestPromotions = (query: unknown) => /^in:inbox category:promotions after:\S+$/.test(String(query));
 
 /** One fake inbox message: metadata only, the way GMAIL_FETCH_EMAILS with verbose: false gives it. */
 const mail = (id: string, sender: string, labels: string[], daysAgo = 1) => ({
   messageId: id, threadId: `t${id}`, sender, subject: "(fake)", labelIds: ["INBOX", ...labels], messageTimestamp: new Date(NOW - daysAgo * DAY).toISOString(),
 });
 
-/** Gmail through Composio over \`messages\`, 500 a page; what ran is in \`executed\`. */
-function gmail(messages: ReturnType<typeof mail>[], options: { unread?: number; sent?: unknown[]; fail?: (tool: string, args: any) => unknown } = {}) {
+/** Gmail search over fake messages, for what a cleanup asks: in:, category:, is:, from:, after:, before: and {…} for any of them. */
+function searched(message: Record<string, any>, query: string): boolean {
+  const labels: string[] = message.labelIds ?? [];
+  const address = (/<([^>]+)>/.exec(String(message.sender ?? ""))?.[1] ?? String(message.sender ?? "")).toLowerCase();
+  const domain = address.split("@")[1] ?? "";
+  const at = Date.parse(String(message.messageTimestamp ?? ""));
+  const day = (value: string) => Date.parse(value.replaceAll("/", "-") + "T00:00:00Z");
+  const term = (text: string): boolean => {
+    if (text.startsWith("{")) return text.slice(1, -1).trim().split(/\s+/).some(term);
+    const [op, value] = [text.slice(0, text.indexOf(":")), text.slice(text.indexOf(":") + 1).toLowerCase()];
+    switch (op) {
+      case "in": return labels.includes(value.toUpperCase());
+      case "category": return value === "primary" ? labels.includes("CATEGORY_PERSONAL") || !labels.some((label) => label.startsWith("CATEGORY_")) : labels.includes(`CATEGORY_${value.toUpperCase()}`);
+      case "is": return value === "read" ? !labels.includes("UNREAD") : labels.includes(value.toUpperCase());
+      case "from": return address === value || domain === value || domain.endsWith(`.${value}`);
+      case "after": return at >= day(value);
+      case "before": return at < day(value);
+      default: throw new Error(`unexpected search ${text}`);
+    }
+  };
+  return (query.match(/\{[^}]*\}|\S+/g) ?? []).every(term);
+}
+
+/** Gmail through Composio over \`messages\` and \`sent\`, searched, up to 500 a page (IDs only when asked); what ran is in \`executed\`. */
+/** What a yes did in Gmail: its writes, and any read besides the ID-only recheck right before them. */
+const effects = (calls: { tool: string; args: any }[]) => ({
+  writes: calls.filter((call) => call.tool === "GMAIL_BATCH_MODIFY_MESSAGES").length,
+  rereads: calls.filter((call) => call.tool !== "GMAIL_BATCH_MODIFY_MESSAGES" && !(call.tool === "GMAIL_FETCH_EMAILS" && call.args.ids_only)).length,
+});
+
+function gmail(messages: ReturnType<typeof mail>[], options: { unread?: number; sent?: Record<string, unknown>[]; fail?: (tool: string, args: any) => unknown } = {}) {
   const executed: { tool: string; args: any }[] = [];
+  const sent = (options.sent ?? []).map((message, i) => ({ messageId: `sent-${i}`, threadId: `sent-thread-${i}`, labelIds: ["SENT"], messageTimestamp: new Date(NOW - DAY).toISOString(), ...message }));
   const run = async (tool: string, args: any): Promise<unknown> => {
     executed.push({ tool, args });
     const failure = options.fail?.(tool, args);
     if (failure) throw failure;
     if (tool === "GMAIL_GET_LABEL") return { id: "INBOX", messagesTotal: messages.length, messagesUnread: options.unread ?? messages.filter((m) => m.labelIds.includes("UNREAD")).length };
-    if (tool === "GMAIL_FETCH_EMAILS" && args.query === "in:sent") return { messages: options.sent ?? [] };
     if (tool === "GMAIL_FETCH_EMAILS") {
+      const found = [...messages, ...sent].filter((message) => searched(message, String(args.query ?? "")));
       const start = Number(args.page_token ?? 0);
-      return { messages: messages.slice(start, start + args.max_results), ...(start + args.max_results < messages.length ? { nextPageToken: String(start + args.max_results) } : {}) };
+      const page = found.slice(start, start + args.max_results).map((message) => args.ids_only ? { id: message.messageId, threadId: message.threadId } : message);
+      return { messages: page, resultSizeEstimate: found.length, ...(start + args.max_results < found.length ? { nextPageToken: String(start + args.max_results) } : {}) };
     }
     if (tool === "GMAIL_BATCH_MODIFY_MESSAGES") return {};
     throw new Error(`unexpected ${tool}`);
@@ -63,6 +97,17 @@ const SMALL = [
 ];
 const SENT = [{ to: "Priya Shah <priya@acme.com>, lee@example.com" }];
 
+test("a full scan whose ID lists come back without thread IDs can't tell which conversations he answered, so it offers nothing", async () => {
+  const fake = gmail(SMALL, { sent: SENT });
+  const threadless = async (tool: string, args: any) => {
+    const page = await fake.run(tool, args) as any;
+    return args?.ids_only ? { ...page, messages: page.messages.map(({ id }: { id: string }) => ({ id })) } : page;
+  };
+  const scan = await scanInbox(threadless, { now: NOW });
+  assert.equal(scan.sentIncomplete, true);
+  assert.equal((await scanInbox(fake.run, { now: NOW })).sentIncomplete, undefined);
+});
+
 test("people are who he wrote to or personal mailboxes that aren't machines; senders group by their domain", () => {
   const known = new Set(["priya@acme.com"]);
   assert.equal(isPerson("priya@acme.com", known), true);
@@ -82,16 +127,19 @@ test("the plan groups clutter by Gmail's category and sender and leaves people, 
   assert.deepEqual(scan.kinds.social.ids, ["s1"]);
   assert.deepEqual(scan.kinds.updates.ids, ["u2"]);
   assert.deepEqual(scan.kinds.forums.ids, ["f1"]);
-  assert.deepEqual(scan.kinds.old.ids, ["o1"]);
-  assert.deepEqual([scan.people, scan.marked], [3, 2]);
+  assert.deepEqual([scan.kinds.old.ids, scan.oldUnchecked], [[], 1]);
+  assert.deepEqual([scan.people, scan.marked, scan.sampled], [1, 2, false]);
   const plan = cleanupPlan(scan);
   assert.equal(plan.text, "Your inbox has 14 emails, 11 unread. Of those, 3 are promotions from 2 senders, 1 is a social notification, 1 is an update older than a month and 1 is a forum email. "
-    + "The biggest senders are Hulu (2), DoorDash (1) and Facebook (1). Mail from real people (3), starred and important mail and the rest of Primary stay put. "
-    + "Another automated email in Primary is over a year old; say if you want it cleared too. Archive those 6 and mark them read?");
+    + "The biggest senders are Hulu (2), DoorDash (1) and Facebook (1). Mail from real people (1), starred and important mail (2) and the rest of Primary stay put. "
+    + "Another email in Primary is over a year old; say if you want me to check it for automated mail. Archive those 6 and mark them read?");
   const ids = plan.bulk!.ids;
   for (const kept of ["p4", "p5", "p6", "h1", "h2", "u1", "o1", "o2"]) assert.equal(ids.includes(kept), false, kept);
   assert.deepEqual(plan.bulk!.undo![1].ids, ["p1", "p2", "s1", "f1"]);
-  assert.deepEqual(cleanupPlan(scan, ["promotions", "old"]).bulk!.ids, ["p1", "p2", "p3", "o1"]);
+  assert.ok(fake.executed.every((call) => call.tool === "GMAIL_GET_LABEL" || call.args.ids_only || call.args.query === "in:sent" || call.args.max_results <= 200), "only sent mail and a sample read metadata");
+  const old = await scanInbox(fake.run, { now: NOW, old: true });
+  assert.deepEqual(old.kinds.old.ids, ["o1"]);
+  assert.deepEqual(cleanupPlan(old, ["promotions", "old"]).bulk!.ids, ["p1", "p2", "p3", "o1"]);
   assert.equal(fake.executed.some((call) => call.tool === "GMAIL_BATCH_MODIFY_MESSAGES"), false);
 });
 
@@ -99,7 +147,7 @@ test("a clean inbox gets an answer, not a question", async () => {
   const scan = await scanInbox(gmail([mail("h1", "Mom <mom@icloud.com>", ["UNREAD"])]).run, { now: NOW });
   const plan = cleanupPlan(scan);
   assert.equal(plan.bulk, undefined);
-  assert.equal(plan.text, "Your inbox has 1 email, 1 unread. There's no clutter to clear. Mail from real people (1), starred and important mail and the rest of Primary stay put.");
+  assert.equal(plan.text, "Your inbox has 1 email, 1 unread. There's no clutter to clear. Mail from real people, starred and important mail and the rest of Primary stay put.");
 });
 
 test("scanAll pages to the end, skips repeats, retries a rate limit and keeps what it read when the app fails", async () => {
@@ -142,7 +190,7 @@ test("a full cleanup aborts the pending page at its deadline and only offers com
   const pending = Promise.withResolvers<AbortSignal | undefined>();
   const progress: string[] = [];
   const reading = scanInbox(async (tool, args, signal) => {
-    if (args.query === "in:inbox" && args.page_token) {
+    if (newestPromotions(args.query) && args.page_token) {
       pending.resolve(signal);
       if (signal) await new Promise<never>((_resolve, reject) =>
         signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
@@ -150,11 +198,13 @@ test("a full cleanup aborts the pending page at its deadline and only offers com
     return fake.run(tool, args);
   }, { now: NOW, scope: "full", progress: (step) => progress.push(step) });
   const signal = await pending.promise;
+  await new Promise<void>((resolve) => setImmediate(resolve));
   deadline.abort(new DOMException("Fixture deadline", "TimeoutError"));
   const scan = await reading;
   assert.equal(signal?.aborted, true);
-  assert.deepEqual([scan.scanned, scan.inboxPages, scan.stopped], [500, 1, "time"]);
-  assert.deepEqual(progress, ["Scanning your full inbox: 500 of 510"]);
+  assert.deepEqual([scan.scanned, scan.stopped, scan.keepIncomplete], [500, "time", undefined]);
+  assert.match(progress[0], /^Scanning your full inbox: 500( of 510)?$/);
+  assert.deepEqual(progress.slice(1), ["Found 500 promotions, social, updates and forum emails; checking which to keep", "Found 500 emails to clear in 510; naming the biggest senders"]);
   const plan = cleanupPlan(scan);
   assert.match(plan.text, /I read 500 before I ran out of time, so this only covers those/);
   assert.deepEqual(plan.bulk?.ids, Array.from({ length: 500 }, (_, i) => `m${i}`));
@@ -170,7 +220,7 @@ test("a full cleanup does not retry after its deadline or user cancellation duri
     const fake = gmail(Array.from({ length: 510 }, (_, i) => mail(`m${i}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS"])));
     let attempts = 0;
     const reading = scanInbox(async (tool, args) => {
-      if (args.query === "in:inbox" && args.page_token && ++attempts === 1) {
+      if (newestPromotions(args.query) && args.page_token && ++attempts === 1) {
         rejected.resolve();
         throw new ComposioError(429, "/execute", "fixture");
       }
@@ -250,8 +300,8 @@ test("inbox_cleanup reads a small inbox without asking, then asks once with the 
   turn.node.status = (status) => { if (status.state === "acting") steps.push(status.step); };
   const tool = inboxTool({ scan: (progress, signal, scope) => scanInbox(fake.run, { progress, signal, scope, now: NOW }), undo: async () => "" }, turn) as any;
   await tool.invoke({}, JSON.stringify({ action: "plan" }));
-  assert.deepEqual(fake.executed.map((call) => call.tool), ["GMAIL_GET_LABEL", "GMAIL_FETCH_EMAILS", "GMAIL_FETCH_EMAILS"]);
-  assert.deepEqual(steps, ["Checking the first page of your Gmail inbox", "Checked 14 inbox emails on the first page"]);
+  assert.ok(fake.executed.every((call) => call.tool === "GMAIL_GET_LABEL" || call.tool === "GMAIL_FETCH_EMAILS"));
+  assert.deepEqual([steps[0], steps.at(-1)], ["Scanning your full Gmail inbox", "Found 6 emails to clear in 14; naming the biggest senders"]);
   assert.match(turn.consent ?? "", /^Your inbox has 14 emails, 11 unread\. .* Archive those 6 and mark them read\? \(Gmail: batch modify messages, removeLabelIds INBOX,UNREAD, 6 emails\)$/);
   assert.equal(turn.consentApp, "Gmail");
   assert.equal(turn.consentAction?.tool, REMY_BULK);
@@ -266,12 +316,12 @@ test("a stopped run stops reading between pages, asks nothing and changes nothin
   const tool = inboxTool({ scan: (progress, signal, scope) => scanInbox(fake.run, { progress, signal, scope, now: NOW }), undo: async () => "" }, turn) as any;
   await tool.invoke({}, JSON.stringify({ action: "plan", scope: "full" })).catch(() => undefined);
   assert.equal(turn.consent, undefined);
-  assert.deepEqual(fake.executed.filter((call) => call.args.query === "in:inbox").map((call) => call.args.page_token), [undefined, "500", "1000"]);
+  assert.deepEqual(fake.executed.filter((call) => newestPromotions(call.args.query)).map((call) => call.args.page_token), [undefined, "500", "1000"]);
   assert.equal(fake.executed.some((call) => call.tool === "GMAIL_BATCH_MODIFY_MESSAGES"), false);
 });
 
 /** A realistic inbox of 15,000: mostly promotions from 120 senders, social and update notifications, some forums, and real people. */
-function realistic() {
+function realistic(count = 15_000) {
   let seed = 7;
   const random = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
   const brands = ["Hulu|hulumail.com", "DoorDash|doordash.com", "Uber Eats|uber.com", "Target|target.com", "Old Navy|oldnavy.com", "Nike|nike.com", "Best Buy|bestbuy.com",
@@ -284,7 +334,7 @@ function realistic() {
     if (random() < 0.04) marks.push("IMPORTANT");
     messages.push(mail(id, sender, [...labels, ...marks], days));
   };
-  for (let n = 0; n < 15_000; n++) {
+  for (let n = 0; n < count; n++) {
     const roll = random();
     const days = Math.floor(random() * 900);
     if (roll < 0.65) {
@@ -299,14 +349,104 @@ function realistic() {
   return messages;
 }
 
-test("the plan for a realistic 15,000-email inbox", async () => {
+test("the plan for a realistic 15,000-email inbox offers what reading every message would, from about 120 Gmail calls", async () => {
   const messages = realistic();
   const fake = gmail(messages, { sent: SENT });
   const scan = await scanInbox(fake.run, { now: NOW });
-  assert.equal(fake.executed.filter((call) => call.args.query === "in:inbox").length, 30);
   const plan = cleanupPlan(scan);
   assert.equal(plan.text, PLAN_15K);
   assert.equal(new Set(plan.bulk!.ids).size, plan.bulk!.ids.length);
+  const known = new Set(["priya@acme.com", "lee@example.com"]);
+  const everyMessage = messages.filter((message) => {
+    const labels = new Set(message.labelIds);
+    const kind = ["PROMOTIONS", "SOCIAL", "FORUMS", "UPDATES"].find((category) => labels.has(`CATEGORY_${category}`));
+    if (!kind || labels.has("STARRED") || labels.has("IMPORTANT") || isPerson(/<([^>]+)>/.exec(message.sender)?.[1], known)) return false;
+    return kind !== "UPDATES" || NOW - Date.parse(message.messageTimestamp) > 31 * DAY;
+  }).map((message) => message.messageId);
+  assert.deepEqual([...plan.bulk!.ids].sort(), everyMessage.sort());
+  const unread = new Set(messages.filter((message) => message.labelIds.includes("UNREAD")).map((message) => message.messageId));
+  assert.deepEqual([...plan.bulk!.undo![1].ids!].sort(), everyMessage.filter((id) => unread.has(id)).sort());
+  const metadata = fake.executed.filter((call) => call.tool === "GMAIL_FETCH_EMAILS" && !call.args.ids_only && call.args.query !== "in:sent");
+  assert.ok(fake.executed.length <= 130, `${fake.executed.length} Gmail calls`);
+  assert.ok(metadata.reduce((sum, call) => sum + call.args.max_results, 0) <= 400, "metadata only for sent mail and a sender sample");
+  assert.ok(fake.executed.filter((call) => call.args.query === "in:sent").length <= 4, "his newest 2,000 sent emails at most");
+  assert.ok(!fake.executed.some((call) => call.tool === "GMAIL_BATCH_MODIFY_MESSAGES"));
+});
+
+test("Home offers a cleanup from Gmail's own estimate, once a week, and its yes asks for the full scan", async () => {
+  const messages = realistic();
+  const fake = gmail(messages, { sent: SENT });
+  const estimate = await clutterEstimate(fake.run, NOW);
+  const clutter = messages.filter((message) => message.labelIds.some((label) => /^CATEGORY_(PROMOTIONS|SOCIAL|FORUMS|UPDATES)$/.test(label)));
+  assert.deepEqual(estimate, { total: clutter.length, month: clutter.filter((message) => Date.parse(message.messageTimestamp) >= Date.UTC(2026, 9, 27)).length });
+  assert.deepEqual(fake.executed.map((call) => [call.args.ids_only, call.args.max_results]), [[true, 1], [true, 1]]);
+  const offer = cleanupOffer(estimate, NOW, "America/Los_Angeles")!;
+  assert.equal(offer.suggestion.title, "About 14,000 promotions and updates in your inbox");
+  assert.match(offer.suggestion.detail ?? "", /^About [\d,]+ in the last 30 days$/);
+  assert.deepEqual(offer.suggestion.offer, { label: "Review cleanup", request: "Clean up my Gmail inbox" });
+  assert.notEqual(cleanupOffer(estimate, NOW + 7 * DAY, "America/Los_Angeles")!.suggestion.id, offer.suggestion.id);
+  assert.equal(cleanupOffer({ total: 40, month: 3 }, NOW, "America/Los_Angeles"), undefined);
+  assert.equal(cleanupOffer(await clutterEstimate(async () => { throw new ComposioError(500, "/execute", "fixture"); }, NOW), NOW, "America/Los_Angeles"), undefined);
+});
+
+/**
+ * Gmail behind Composio on a virtual clock. Each call takes `latency`, and Gmail's per-user quota of 250 units a
+ * second is spent in order: 5 for a list page, 5 more for each message whose metadata a page carries, 1 for a label.
+ * With 400 ms calls this model puts the shipped page-by-page metadata scan of 15,900 at 321 s, against the 375.8 s
+ * the KAR-328 run spent paging, so it errs fast, not slow.
+ */
+function quota(run: ScanRead, latency: number) {
+  let now = 0;
+  let free = 0;
+  const due: { at: number; resolve: () => void }[] = [];
+  let ticking = false;
+  const tick = () => {
+    if (!due.length) { ticking = false; return; }
+    due.sort((a, b) => a.at - b.at);
+    const next = due.shift()!;
+    now = next.at;
+    next.resolve();
+    setImmediate(tick);
+  };
+  const timed: ScanRead = async (tool, args, signal) => {
+    const result = await run(tool, args, signal) as { messages?: unknown[] };
+    const rows = tool === "GMAIL_FETCH_EMAILS" && !args.ids_only ? result?.messages?.length ?? 0 : 0;
+    free = Math.max(free, now) + (tool === "GMAIL_GET_LABEL" ? 1 : 5 + 5 * rows) * 4;
+    const at = Math.max(now + latency, free);
+    await new Promise<void>((resolve) => {
+      due.push({ at, resolve });
+      if (!ticking) { ticking = true; setImmediate(tick); }
+    });
+    return result;
+  };
+  return { run: timed, now: () => now };
+}
+
+test("KAR-328: a full scan of 15,900 emails takes seconds under Gmail's quota, where reading every message took minutes", async () => {
+  const messages = realistic(15_900);
+  const timings: Record<string, number> = {};
+  for (const latency of [400, 1_000]) {
+    const before = quota(gmail(messages, { sent: SENT }).run, latency);
+    const shipped = await scanAll(before.run, { tool: "GMAIL_FETCH_EMAILS", args: { query: "in:inbox", max_results: 500, include_payload: false, verbose: false }, cursor: "page_token",
+      items: (page: any) => page.messages, next: (page: any) => page.nextPageToken }, { limits: { items: 25_000, ms: 60 * 60_000 }, clock: before.now });
+    assert.deepEqual([shipped.scanned, shipped.pages], [15_900, 32]);
+    const fake = gmail(messages, { sent: SENT });
+    const after = quota(fake.run, latency);
+    let found: number | undefined;
+    let clear: number | undefined;
+    const scan = await scanInbox(after.run, { now: NOW, progress: (step) => {
+      if (step.startsWith("Found")) found ??= after.now();
+      if (/emails to clear/.test(step)) clear ??= after.now();
+    } });
+    assert.equal(scan.stopped, undefined);
+    assert.equal(cleanupPlan(scan).bulk!.ids.length, scan.kinds.promotions.ids.length + scan.kinds.social.ids.length + scan.kinds.updates.ids.length + scan.kinds.forums.ids.length);
+    Object.assign(timings, { [`shipped_${latency}ms_s`]: before.now() / 1000, [`full_${latency}ms_s`]: after.now() / 1000, [`first_result_${latency}ms_s`]: found! / 1000, [`plan_counts_${latency}ms_s`]: clear! / 1000, [`calls_${latency}ms`]: fake.executed.length });
+    assert.ok(before.now() > 300_000);
+    assert.ok(after.now() < (latency === 400 ? 20_000 : 40_000), `${after.now()} ms`);
+    assert.ok(found! < clear! && clear! < after.now());
+    assert.ok(found! < (latency === 400 ? 6_000 : 15_000), `first result at ${found} ms`);
+  }
+  console.log(JSON.stringify({ event: "kar328_timing", ...timings }));
 });
 
 test("a quick plan stops at the first inbox page even if Gmail skipped metadata, and only offers the returned IDs", async () => {
@@ -385,7 +525,7 @@ test("a slow preview returns an honest timeout without a confirm or a late progr
   turn.node.status = (status) => { if (status.state === "acting") steps.push(status.step); };
   let progress: ((step: string) => void) | undefined;
   const tool = inboxTool({ scan: (step, signal) => { progress = step; entered.resolve(signal); return late.promise; }, undo: async () => "" }, turn) as any;
-  const work = tool.invoke({}, JSON.stringify({ action: "plan" }));
+  const work = tool.invoke({}, JSON.stringify({ action: "plan", scope: "preview" }));
   const signal = await entered.promise;
   t.mock.timers.tick(20_000);
   await work;
@@ -397,10 +537,10 @@ test("a slow preview returns an honest timeout without a confirm or a late progr
   assert.equal(turn.consentAction, undefined);
 });
 
-const PLAN_15K = "Your inbox has 15,000 emails, 14,764 unread. Of those, 9,395 are promotions from 120 senders, 2,112 are social notifications, "
+const PLAN_15K = "Your inbox has 15,000 emails, 14,764 unread. Of those, 9,395 are promotions, 2,112 are social notifications, "
   + "1,273 are updates older than a month and 155 are forum emails. The biggest senders are Facebook (1,152), Hulu (969) and Chase (778). "
-  + "Mail from real people (1,017), starred and important mail and the rest of Primary stay put. "
-  + "Another 282 automated emails in Primary are over a year old; say if you want those cleared too. Archive those 12,935 and mark them read?";
+  + "Mail from real people, starred and important mail (585) and the rest of Primary stay put. "
+  + "Another 282 emails in Primary are over a year old; say if you want me to check those for automated mail. Archive those 12,935 and mark them read?";
 
 /** A Home over `fake` Gmail, with a model that plans on "clean up", approves on "yes" and undoes on "undo". */
 function cleanupHome(fake: { run: ScanRead }, options: { reask?: boolean; keyed?: boolean; requireKey?: boolean; remote?: boolean } = {}) {
@@ -417,6 +557,7 @@ function cleanupHome(fake: { run: ScanRead }, options: { reask?: boolean; keyed?
     const text = (text: string) => [{ type: "message", id: `m${++made}`, role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] }];
     const output = answered ? text("Done.")
       : /full inbox/.test(said) ? [call("inbox_cleanup", { action: "plan", scope: "full" })]
+      : /quick look/.test(said) ? [call("inbox_cleanup", { action: "plan", scope: "preview" })]
       : /clean (?:it )?up/.test(said) ? [call("inbox_cleanup", { action: "plan" })]
       : said.includes("yes") ? options.reask ? text("Just to confirm, should I archive the emails?") : [call("confirm_pending", {})]
       : [call("inbox_cleanup", { action: "undo" })];
@@ -505,7 +646,9 @@ test("a typed yes with a mistyped count approves the saved 12,974-email plan onc
   home.sent.length = 0;
   await home.say({ type: "request", id: "big-yes", text: "yes archive those 12,1974 emails", via: "typed" });
   assert.equal(home.modelCalls(), calls);
-  const batches = fake.executed.slice(reads);
+  const batches = fake.executed.slice(reads).filter((call) => call.tool === "GMAIL_BATCH_MODIFY_MESSAGES");
+  assert.deepEqual(effects(fake.executed.slice(reads)), { writes: 13, rereads: 0 });
+  const after = fake.executed.length;
   assert.deepEqual(batches.map((call) => [call.tool, call.args.messageIds.length]),
     [...Array(12).fill(["GMAIL_BATCH_MODIFY_MESSAGES", 1000]), ["GMAIL_BATCH_MODIFY_MESSAGES", 974]]);
   assert.deepEqual(batches.flatMap((call) => call.args.messageIds), eligible.map((item) => item.messageId));
@@ -515,7 +658,7 @@ test("a typed yes with a mistyped count approves the saved 12,974-email plan onc
   assert.equal(home.sent.filter((message) => message.type === "confirm").length, 0);
   home.restart();
   await home.say({ type: "confirm.answer", id: confirm.id, yes: true, source: "tap" });
-  assert.equal(fake.executed.length, reads + 13);
+  assert.equal(fake.executed.length, after);
 });
 
 test("an inbox preview asks to archive only first-page IDs, even when hidden clutter remains", async () => {
@@ -528,7 +671,7 @@ test("an inbox preview asks to archive only first-page IDs, even when hidden clu
   const fake = gmail(messages);
   const home = cleanupHome(fake);
   await home.say({ type: "hello", device: "mac", tools: [] });
-  await home.say({ type: "request", id: "preview", text: "clean up my Gmail", via: "typed" });
+  await home.say({ type: "request", id: "preview", text: "take a quick look at my Gmail", via: "typed" });
   const confirm = home.sent.find((message) => message.type === "confirm");
   assert.match(confirm.prompt, /first page.*100 emails.*rest of the inbox wasn't checked.*Archive those 2/);
   assert.deepEqual(fake.executed.filter((call) => call.args.query === "in:inbox").map((call) => call.args.max_results), [100]);
@@ -542,7 +685,7 @@ test("a full inbox follow-up doesn't reuse the preview or inherit its approval",
   const fake = gmail(Array.from({ length: 510 }, (_, i) => mail(`m-${i}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS"])));
   const home = cleanupHome(fake);
   await home.say({ type: "hello", device: "mac", tools: [] });
-  await home.say({ type: "request", id: "preview", text: "clean up my Gmail", via: "typed" });
+  await home.say({ type: "request", id: "preview", text: "take a quick look at my Gmail", via: "typed" });
   const first = home.sent.find((message) => message.type === "confirm");
   assert.match(first.prompt, /Archive those 100/);
   home.sent.length = 0;
@@ -550,9 +693,9 @@ test("a full inbox follow-up doesn't reuse the preview or inherit its approval",
   const full = home.sent.find((message) => message.type === "confirm");
   assert.notEqual(full.id, first.id);
   assert.match(full.prompt, /Archive those 510/);
-  assert.deepEqual(fake.executed.filter((call) => call.args.query === "in:inbox").map((call) => [call.args.max_results, call.args.page_token]),
-    [[100, undefined], [500, undefined], [500, "500"]]);
-  assert.ok(home.sent.some((message) => message.id === "full" && message.step === "Scanning your full inbox: 500 of 510"));
+  assert.deepEqual(fake.executed.filter((call) => call.args.query === "in:inbox").map((call) => [call.args.max_results, call.args.page_token]), [[100, undefined]]);
+  assert.deepEqual(fake.executed.filter((call) => newestPromotions(call.args.query)).map((call) => [call.args.ids_only, call.args.page_token]), [[true, undefined], [true, "500"]]);
+  assert.ok(home.sent.some((message) => message.id === "full" && /^Scanning your full inbox: 5\d\d( of 510)?$/.test(message.step ?? "")));
   await home.say({ type: "confirm.answer", id: first.id, yes: true, source: "tap" });
   assert.ok(!fake.executed.some((call) => call.args.removeLabelIds));
 });
@@ -560,13 +703,13 @@ test("a full inbox follow-up doesn't reuse the preview or inherit its approval",
 test("Home aborts the Gmail fetch at the full deadline and asks approval only for completed pages", { timeout: 5_000 }, async (t) => {
   const deadline = new AbortController();
   const timeout = AbortSignal.timeout.bind(AbortSignal);
-  t.mock.method(AbortSignal, "timeout", (ms: number) => ms === SCAN_LIMITS.ms ? deadline.signal : timeout(ms));
+  t.mock.method(AbortSignal, "timeout", (ms: number) => ms === FULL_LIMITS.ms ? deadline.signal : timeout(ms));
   const messages = Array.from({ length: 510 }, (_, i) => mail(`m-${i}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS"]));
   const fake = gmail(messages);
   const pending = Promise.withResolvers<AbortSignal | undefined>();
   const late = Promise.withResolvers<void>();
   const home = cleanupHome({ run: async (tool, args, signal) => {
-    if (args.query === "in:inbox" && args.page_token) {
+    if (newestPromotions(args.query) && args.page_token) {
       signal?.addEventListener("abort", () => late.reject(signal.reason), { once: true });
       pending.resolve(signal);
       await late.promise;
@@ -576,6 +719,7 @@ test("Home aborts the Gmail fetch at the full deadline and asks approval only fo
   await home.say({ type: "hello", device: "mac", tools: [] });
   const work = home.say({ type: "request", id: "full-deadline", text: "scan my full inbox", via: "typed" });
   const signal = await pending.promise;
+  await new Promise((resolve) => setTimeout(resolve, 200));
   deadline.abort(new DOMException("Fixture deadline", "TimeoutError"));
   late.resolve();
   await work;
@@ -588,9 +732,14 @@ test("Home aborts the Gmail fetch at the full deadline and asks approval only fo
     [messages.slice(0, 500).map((message) => message.messageId)]);
 });
 
-test("the promotional inbox eval exercises the production Home approval after eviction", async () => {
+test("the promotional inbox eval exercises the production Home approval after eviction", async (t) => {
   const scenario = CASES.find((item) => item.id === "gmail-cleanup-typed-yes")!;
-  const world = new World(Date.now());
+  const at = Date.parse("2026-11-26T01:30:00-08:00");
+  const now = Date.now;
+  const started = now();
+  Date.now = () => at + (now() - started);
+  t.after(() => { Date.now = now; });
+  const world = new World(at);
   const apps = world.apps();
   const home = cleanupHome({ run: apps.execute.bind(apps) }, { reask: true });
   await home.say({ type: "hello", device: "mac", tools: [] });
@@ -629,9 +778,27 @@ test("ambiguous and untrusted replies keep the question; a trusted spoken do it 
     { type: "request", id: "spoken-agree", text: "do it", via: "voice", quiet: true, final: true },
     { type: "confirm.answer", id: confirm.id, request: "tap-agree", yes: true, source: "tap" },
   );
-  assert.equal(fake.executed.length, reads + 1);
+  assert.deepEqual(effects(fake.executed.slice(reads)), { writes: 1, rereads: 0 });
   assert.equal(home.modelCalls(), calls);
   assert.equal(home.sent.filter((message) => message.type === "confirm.cleared" && message.outcome === "yes").length, 1);
+});
+
+test("KAR-532: an archive reply must identify this plan and still pass the quiet-room check", async () => {
+  const fake = gmail(SMALL);
+  const home = cleanupHome(fake);
+  await home.say({ type: "hello", device: "mac", tools: [], capabilities: ["voice.confirmation.v1"] });
+  await home.say({ type: "request", id: "plan", text: "clean up my Gmail", via: "typed" });
+  const card = home.sent.find((m) => m.type === "confirm");
+  const before = fake.executed.length;
+  const voice = { type: "request", via: "voice", final: true, quiet: true, text: "Go ahead and archive those" };
+  await home.say({ ...voice, id: "missing" });
+  await home.say({ ...voice, id: "wrong", voice_confirmation: "previous" });
+  await home.say({ ...voice, id: "room", voice_confirmation: card.id, quiet: false });
+  assert.match(home.sent.find((m) => m.type === "reply" && m.id === "room").text, /confirmation card/);
+  assert.equal(home.sent.some((m) => m.type === "confirm.cleared"), false);
+  assert.equal(fake.executed.length, before);
+  await home.say({ ...voice, id: "fresh", voice_confirmation: card.id });
+  assert.deepEqual(effects(fake.executed.slice(before)), { writes: 1, rereads: 0 });
 });
 
 test("existing affirmative replies approve the saved cleanup without asking the model", async () => {
@@ -644,7 +811,7 @@ test("existing affirmative replies approve the saved cleanup without asking the 
     const calls = home.modelCalls();
     await home.say({ type: "request", id: `phrase-yes-${i}`, text, via: "typed" });
     assert.equal(home.modelCalls(), calls);
-    assert.equal(fake.executed.length, reads + 1);
+    assert.deepEqual(effects(fake.executed.slice(reads)), { writes: 1, rereads: 0 });
   }
 });
 
@@ -664,7 +831,7 @@ test("a remote cleanup requires the signed card even for a clear typed approval"
     assert.equal(home.modelCalls(), calls);
     await home.say({ type: "confirm.answer", id: confirm.id, yes: true, source: "tap", action: confirm.action, ...(signed ? { signature: "fixture-signature" } : {}) });
     assert.ok(home.sent.some((message) => message.type === "confirm.cleared" && message.outcome === (signed ? "yes" : "refused")));
-    assert.equal(fake.executed.length, reads + Number(signed));
+    assert.deepEqual(effects(fake.executed.slice(reads)), { writes: Number(signed), rereads: 0 });
   }
 });
 
@@ -672,7 +839,7 @@ test("a remote first-page cleanup fits the signed card and archives only the pre
   const messages = Array.from({ length: 101 }, (_, i) => mail(`promo-${i}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS"]));
   const fake = gmail(messages);
   const home = cleanupHome(fake, { remote: true, requireKey: true, keyed: true });
-  await home.say({ type: "request", id: "remote-preview", text: "clean up my Gmail", via: "typed" });
+  await home.say({ type: "request", id: "remote-preview", text: "take a quick look at my Gmail", via: "typed" });
   const confirm = home.sent.find((message) => message.type === "confirm");
   assert.ok(confirm?.approval, home.sent.find((message) => message.type === "reply")?.text);
   assert.ok([...confirm.prompt].length <= 300);
@@ -743,6 +910,30 @@ test("only the requester's Stop cancels a saved cleanup and its stale card after
   await home.say({ type: "confirm.answer", id: confirm.id, yes: true, source: "tap" });
   assert.equal(home.sent.at(-1).outcome, "expired");
   assert.equal(fake.executed.length, reads);
+});
+
+test("KAR-531: stopping the original cleanup during a tap's recheck prevents the archive", async () => {
+  const fake = gmail(SMALL);
+  const checking = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  let approved = false;
+  const home = cleanupHome({ run: async (tool, args) => {
+    if (approved && tool === "GMAIL_FETCH_EMAILS" && args.ids_only) {
+      checking.resolve();
+      await ready.promise;
+    }
+    return fake.run(tool, args);
+  } });
+  await home.say({ type: "hello", device: "mac", tools: [] });
+  await home.say({ type: "request", id: "plan", text: "clean up my Gmail", via: "typed" });
+  const card = home.sent.find((message) => message.type === "confirm");
+  approved = true;
+  const answer = home.say({ type: "confirm.answer", id: card.id, request: "tap", yes: true, source: "tap" });
+  await checking.promise;
+  await home.say({ type: "stop", run: "plan" });
+  ready.resolve();
+  await answer;
+  assert.equal(effects(fake.executed).writes, 0);
 });
 
 test("switching Gmail accounts after planning refuses the old archive without touching either account", async () => {
@@ -829,6 +1020,8 @@ test("in a home: the plan is the confirm, one yes archives the batch, the run ca
     await say({ type: "request", id: "r1", text: "can you clean up my gmail, I have a bunch of spam" });
     const confirm = sent.find((message) => message.type === "confirm");
     assert.equal(confirm.app, "Gmail");
+    assert.deepEqual(confirm.breakdown.slice(0, 1), [{ label: "Hulu", count: 2 }]);
+    assert.ok(confirm.breakdown.length <= 5);
     assert.match(confirm.prompt, /^Your inbox has 14 emails, 11 unread\. Of those, 3 are promotions/);
     assert.equal(sent.find((message) => message.type === "reply" && message.id === "r1").state, "confirm");
     const reads = fake.executed.length;
@@ -836,7 +1029,8 @@ test("in a home: the plan is the confirm, one yes archives the batch, the run ca
 
     sent.length = 0;
     await say({ type: "request", id: "r2", text: "yes", via: "typed" });
-    const archived = fake.executed.slice(reads);
+    assert.deepEqual(effects(fake.executed.slice(reads)), { writes: 1, rereads: 0 });
+    const archived = fake.executed.slice(reads).filter((call) => call.tool === "GMAIL_BATCH_MODIFY_MESSAGES");
     assert.deepEqual(archived.map((call) => [call.tool, call.args.messageIds, call.args.removeLabelIds]),
       [["GMAIL_BATCH_MODIFY_MESSAGES", ["p1", "p2", "p3", "s1", "u2", "f1"], ["INBOX", "UNREAD"]]]);
     const card = sent.filter((message) => message.type === "status" && message.id === "r2").pop();
@@ -849,22 +1043,66 @@ test("in a home: the plan is the confirm, one yes archives the batch, the run ca
     assert.ok(instance.turn("r2")?.steps.some((step) => step.tool === "GMAIL_BATCH_MODIFY_MESSAGES" && step.app === "Gmail" && step.ok));
 
     sent.length = 0;
+    const undoAt = fake.executed.length;
     await say({ type: "run.review", id: "k1", run: "r2", keep: false });
     assert.deepEqual(sent.pop(), { type: "ok", id: "k1" });
-    assert.deepEqual(fake.executed.slice(reads + 1).map((call) => [call.args.addLabelIds, call.args.messageIds]),
+    assert.deepEqual(fake.executed.slice(undoAt).map((call) => [call.args.addLabelIds, call.args.messageIds]),
       [[["INBOX"], ["p1", "p2", "p3", "s1", "u2", "f1"]], [["UNREAD"], ["p1", "p2", "s1", "f1"]]]);
     assert.equal(sent.find((message) => message.type === "activity").item.undone, true);
 
     sent.length = 0;
     await say({ type: "request", id: "r3", text: "undo that" });
     assert.equal(sent.find((message) => message.type === "reply" && message.id === "r3").text, "There's nothing from the last week to undo.");
-    assert.equal(fake.executed.length, reads + 3);
+    assert.equal(fake.executed.length, undoAt + 2);
   } finally {
     console.log = log;
   }
   const events = logged.flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
   assert.ok(events.some((event) => event.event === "inbox_scanned" && event.scanned === 14 && event.promotions === 3));
   assert.doesNotMatch(logged.join("\n"), /Hulu|hulumail|priya/i);
+});
+
+test("in a home: the Activity entry's Undo takes the archive back through its run (run.review), every email back in the inbox and unread where it was, once", async () => {
+  const box = structuredClone(SMALL);
+  const before = new Map(box.map((message) => [message.messageId, [...message.labelIds].sort()]));
+  const fake = gmail(box, { sent: SENT });
+  const run: ScanRead = async (tool, args, signal) => {
+    const result = await fake.run(tool, args, signal);
+    if (tool === "GMAIL_BATCH_MODIFY_MESSAGES") {
+      for (const message of box.filter((message) => args.messageIds.includes(message.messageId))) {
+        message.labelIds = [...new Set([...message.labelIds.filter((label) => !(args.removeLabelIds ?? []).includes(label)), ...(args.addLabelIds ?? [])])];
+      }
+    }
+    return result;
+  };
+  const { sent, say } = cleanupHome({ run });
+  const log = console.log;
+  console.log = () => {};
+  try {
+    await say({ type: "hello", device: "mac", tools: [] });
+    await say({ type: "request", id: "r1", text: "clean up my gmail inbox" });
+    assert.ok(sent.some((message) => message.type === "confirm"));
+    await say({ type: "request", id: "r2", text: "yes", via: "typed" });
+    const archived = ["p1", "p2", "p3", "s1", "u2", "f1"];
+    assert.deepEqual(box.filter((message) => !message.labelIds.includes("INBOX")).map((message) => message.messageId), archived);
+    assert.ok(box.every((message) => message.labelIds.includes("INBOX") || !message.labelIds.includes("UNREAD")));
+    const receipt = sent.find((message) => message.type === "activity" && message.item.app === "gmail").item;
+    assert.deepEqual([receipt.text, receipt.undoable, receipt.run], ["Archived and marked read 6 emails", true, "r2"]);
+
+    sent.length = 0;
+    await say({ type: "run.review", id: "u1", run: receipt.run, keep: false });
+    assert.deepEqual(sent.pop(), { type: "ok", id: "u1" });
+    assert.deepEqual(sent.filter((message) => message.type === "activity").map(({ item }) => [item.id, item.undoable, item.undone]), [[receipt.id, false, true]]);
+    assert.deepEqual(new Map(box.map((message) => [message.messageId, [...message.labelIds].sort()])), before);
+
+    const calls = fake.executed.length;
+    sent.length = 0;
+    await say({ type: "run.review", id: "u2", run: receipt.run, keep: false });
+    assert.equal(sent.pop().type, "error");
+    assert.equal(fake.executed.length, calls);
+  } finally {
+    console.log = log;
+  }
 });
 
 test("in a home: a run card Undo whose app times out keeps the undo, so Undo again puts them back", async () => {
@@ -967,7 +1205,7 @@ test("mail in Primary from someone who isn't a machine, or a reply, counts as a 
     mail("c4", "Ana <ana@studio.io>", ["CATEGORY_UPDATES"], 90),
     { ...mail("c5", "Billing <billing@vendor.com>", ["CATEGORY_UPDATES"], 90), threadId: "sent-thread" },
   ];
-  const scan = await scanInbox(gmail(messages, { sent: [{ to: "x@y.com", threadId: "sent-thread" }] }).run, { now: NOW });
+  const scan = await scanInbox(gmail(messages, { sent: [{ to: "x@y.com", threadId: "sent-thread" }] }).run, { now: NOW, old: true });
   assert.equal(scan.people, 3);
   assert.deepEqual([scan.kinds.old.ids, scan.kinds.updates.ids], [["c3"], ["c4"]]);
 });
@@ -1034,3 +1272,325 @@ test("JARA-148-02: an undo kept before code built them runs nothing", async () =
   assert.deepEqual(ran, []);
 });
 
+
+test("a message Gmail lists in both a clutter category and Primary stays put, and a Primary list that didn't finish offers nothing", async () => {
+  const both = mail("x1", "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS", "CATEGORY_PERSONAL", "UNREAD"]);
+  const fake = gmail([...SMALL, both], { sent: SENT });
+  const plan = cleanupPlan(await scanInbox(fake.run, { now: NOW }));
+  assert.deepEqual(plan.bulk?.ids, ["p1", "p2", "p3", "s1", "u2", "f1"]);
+  const stuck = gmail(SMALL, { sent: SENT, fail: (tool, args) => /category:primary/.test(String(args.query ?? "")) ? new ComposioError(500, "/execute", "fixture") : undefined });
+  assert.equal((await scanInbox(stuck.run, { now: NOW })).keepIncomplete, true);
+});
+
+/** Gmail whose labels change: each batch modify lands on `box`, and `fail` can stop a write before or after it lands. */
+function mailbox(box: ReturnType<typeof mail>[], fail?: (args: any) => "before" | "after" | undefined) {
+  const fake = gmail(box, { sent: SENT });
+  const run: ScanRead = async (tool, args, signal) => {
+    const result = await fake.run(tool, args, signal);
+    if (tool !== "GMAIL_BATCH_MODIFY_MESSAGES") return result;
+    const when = fail?.(args);
+    if (when === "before") throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+    for (const message of box.filter((message) => args.messageIds.includes(message.messageId))) {
+      message.labelIds = [...new Set([...message.labelIds.filter((label) => !(args.removeLabelIds ?? []).includes(label)), ...(args.addLabelIds ?? [])])];
+    }
+    if (when === "after") throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+    return result;
+  };
+  return { run, executed: fake.executed };
+}
+const labelsOf = (box: ReturnType<typeof mail>[]) => new Map(box.map((message) => [message.messageId, [...message.labelIds].sort()]));
+const set = (box: ReturnType<typeof mail>[], id: string, change: (labels: string[]) => string[]) => {
+  const message = box.find((one) => one.messageId === id)!;
+  message.labelIds = change(message.labelIds);
+};
+
+test("right before the archive, mail he starred, archived, read or moved to Primary since the plan is left alone, and Undo restores only what the archive changed", async () => {
+  const box = structuredClone(SMALL);
+  const fake = mailbox(box);
+  const { sent, say } = cleanupHome(fake);
+  const log = console.log;
+  console.log = () => {};
+  try {
+    await say({ type: "hello", device: "mac", tools: [] });
+    await say({ type: "request", id: "r1", text: "clean up my gmail inbox" });
+    assert.match(sent.find((message) => message.type === "confirm").prompt, /Archive those 6 and mark them read\?/);
+    set(box, "p1", (labels) => [...labels, "STARRED"]);
+    set(box, "p2", (labels) => labels.filter((label) => label !== "INBOX"));
+    set(box, "s1", (labels) => labels.filter((label) => label !== "UNREAD"));
+    set(box, "u2", (labels) => [...labels.filter((label) => label !== "CATEGORY_UPDATES"), "CATEGORY_PERSONAL"]);
+    const before = labelsOf(box);
+    const reads = fake.executed.length;
+    await say({ type: "request", id: "r2", text: "yes", via: "typed" });
+    assert.deepEqual(effects(fake.executed.slice(reads)), { writes: 1, rereads: 0 });
+    assert.deepEqual(fake.executed.filter((call) => call.args.removeLabelIds).map((call) => call.args.messageIds), [["p3", "s1", "f1"]]);
+    assert.equal(sent.find((message) => message.type === "reply" && message.id === "r2").text,
+      "Archived and marked read 3 emails. Say undo to take it back. 3 emails had left your inbox, been starred or moved to Primary since the plan, so I left them.");
+    const receipt = sent.find((message) => message.type === "activity" && message.item.app === "gmail").item;
+    await say({ type: "run.review", id: "u1", run: receipt.run, keep: false });
+    assert.deepEqual(fake.executed.filter((call) => call.args.addLabelIds).map((call) => [call.args.addLabelIds, call.args.messageIds]),
+      [[["INBOX"], ["p3", "s1", "f1"]], [["UNREAD"], ["f1"]]]);
+    assert.deepEqual(labelsOf(box), before);
+  } finally {
+    console.log = log;
+  }
+});
+
+test("when Gmail can't recheck the inbox right before the archive, nothing is archived", async () => {
+  let yes = false;
+  const fake = gmail(SMALL, { sent: SENT, fail: (tool, args) => yes && tool === "GMAIL_FETCH_EMAILS" && /is:unread/.test(String(args.query)) ? new ComposioError(500, "/execute", "fixture") : undefined });
+  const { sent, say } = cleanupHome(fake);
+  const log = console.log;
+  console.log = () => {};
+  try {
+    await say({ type: "hello", device: "mac", tools: [] });
+    await say({ type: "request", id: "r1", text: "clean up my gmail inbox" });
+    yes = true;
+    await say({ type: "request", id: "r2", text: "yes", via: "typed" });
+    assert.equal(fake.executed.some((call) => call.args.removeLabelIds), false);
+    assert.equal(sent.find((message) => message.type === "reply" && message.id === "r2").text,
+      "Gmail couldn't recheck your inbox right before archiving, so I archived 0 emails. Try again in a minute.");
+    assert.equal(sent.some((message) => message.type === "activity" && message.item.app === "gmail"), false);
+  } finally {
+    console.log = log;
+  }
+});
+
+test("an archive that didn't confirm is never undone, since Remy can't tell it from a change he made himself", async () => {
+  for (const when of ["before", "after"] as const) {
+    const box = structuredClone(SMALL);
+    const fake = mailbox(box, (args) => args.removeLabelIds ? when : undefined);
+    const { sent, say } = cleanupHome(fake);
+    const log = console.log;
+    console.log = () => {};
+    try {
+      await say({ type: "hello", device: "mac", tools: [] });
+      await say({ type: "request", id: "r1", text: "clean up my gmail inbox" });
+      await say({ type: "request", id: "r2", text: "yes", via: "typed" });
+      const receipt = sent.find((message) => message.type === "activity" && message.item.app === "gmail")?.item;
+      assert.equal(receipt?.text, "Archived and marked read 0 emails (6 more unconfirmed)");
+      assert.equal(receipt.undoable, false, when);
+      assert.doesNotMatch(sent.find((message) => message.type === "reply" && message.id === "r2").text, /undo/i);
+    } finally {
+      console.log = log;
+    }
+  }
+});
+
+test("each 1,000-email batch is rechecked right before it is sent: mail starred or read during the run is left alone or left read, and a batch that can't be rechecked isn't sent", async () => {
+  const many = Array.from({ length: 1_500 }, (_, i) => mail(`b${i}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS", "UNREAD"]));
+  for (const broken of [false, true]) {
+    const box = structuredClone(many);
+    let writes = 0;
+    let rechecking = false;
+    const fake = mailbox(box, (args) => {
+      if (args.removeLabelIds && ++writes === 1) {
+        set(box, "b1200", (labels) => [...labels, "STARRED"]);
+        set(box, "b1300", (labels) => labels.filter((label) => label !== "UNREAD"));
+        rechecking = broken;
+      }
+      return undefined;
+    });
+    const run: ScanRead = async (tool, args, signal) => {
+      if (rechecking && tool === "GMAIL_FETCH_EMAILS" && /is:unread/.test(String(args.query))) throw new ComposioError(500, "/execute", "fixture");
+      return fake.run(tool, args, signal);
+    };
+    const { sent, say } = cleanupHome({ run });
+    const log = console.log;
+    console.log = () => {};
+    try {
+      await say({ type: "hello", device: "mac", tools: [] });
+      await say({ type: "request", id: "r1", text: "clean up my gmail inbox" });
+      await say({ type: "request", id: "r2", text: "yes", via: "typed" });
+      const archived = fake.executed.filter((call) => call.args.removeLabelIds).map((call) => call.args.messageIds);
+      const reply = sent.find((message) => message.type === "reply" && message.id === "r2").text;
+      if (broken) {
+        assert.deepEqual(archived.map((ids) => ids.length), [1_000]);
+        assert.equal(reply, "I archived and marked read 1,000 of 1,500 emails: I couldn't recheck the last 500, so I left them. Say undo to take it back.");
+        continue;
+      }
+      assert.deepEqual(archived.map((ids) => ids.length), [1_000, 499]);
+      assert.ok(!archived[1].includes("b1200") && archived[1].includes("b1300"));
+      const receipt = sent.find((message) => message.type === "activity" && message.item.app === "gmail").item;
+      const undoAt = fake.executed.length;
+      await say({ type: "run.review", id: "u1", run: receipt.run, keep: false });
+      const unread = fake.executed.slice(undoAt).filter((call) => call.args.addLabelIds?.includes("UNREAD")).flatMap((call) => call.args.messageIds);
+      assert.equal(unread.length, 1_498);
+      assert.ok(!unread.includes("b1300") && !unread.includes("b1200"));
+      assert.deepEqual(box.find((message) => message.messageId === "b1300")!.labelIds.includes("UNREAD"), false);
+    } finally {
+      console.log = log;
+    }
+  }
+});
+
+test("a typed yes with a count that isn't the plan's is a change, not approval", async () => {
+  const { archiveReply } = await import("../src/cleanup.ts");
+  assert.equal(archiveReply("yes archive those 12,1974 emails", 12_974), "yes");
+  assert.equal(archiveReply("archive those 12,974", 12_974), "yes");
+  assert.equal(archiveReply("yes archive those 500", 12_974), "clarify");
+  assert.equal(archiveReply("yes archive those 13,974", 12_974), "clarify");
+  assert.equal(archiveReply("yes", 12_974), "yes");
+  const fake = gmail(SMALL, { sent: SENT });
+  const { sent, say } = cleanupHome(fake);
+  const log = console.log;
+  console.log = () => {};
+  try {
+    await say({ type: "hello", device: "mac", tools: [] });
+    await say({ type: "request", id: "r1", text: "clean up my gmail inbox" });
+    await say({ type: "request", id: "r2", text: "yes archive those 2", via: "typed" });
+    assert.equal(fake.executed.some((call) => call.args.removeLabelIds), false);
+    assert.equal(sent.find((message) => message.type === "reply" && message.id === "r2")?.text, "Should I use the Gmail cleanup plan as shown, or change what it includes?");
+  } finally {
+    console.log = log;
+  }
+});
+
+test("a contact he last wrote to more than 200 sent emails ago, but within his newest 2,000, starting a new thread in Promotions stays put", async () => {
+  const sent = Array.from({ length: 1_200 }, (_, i) => ({ to: i === 900 ? "Dana Accountant <dana@firm-cpa.com>" : `Vendor ${i} <v${i}@vendor${i}.com>`, messageTimestamp: new Date(NOW - (i + 1) * 60 * 60 * 1000).toISOString() }));
+  const inbox = [...SMALL, mail("dana-new", "Dana Accountant <dana@firm-cpa.com>", ["CATEGORY_PROMOTIONS", "UNREAD"], 40)];
+  const plan = cleanupPlan(await scanInbox(gmail(inbox, { sent }).run, { now: NOW }));
+  assert.deepEqual(plan.bulk?.ids, ["p1", "p2", "p3", "s1", "u2", "f1"]);
+  assert.equal(plan.bulk?.ids.includes("dana-new"), false);
+});
+
+test("who he writes to is read once per account; a later scan reads only what he sent since, and nothing is offered until the first read finishes", async () => {
+  const { WrittenTo } = await import("../src/cleanup.ts");
+  const store = new WrittenTo(memorySql());
+  const first = gmail([], { sent: [{ to: "Dana <dana@firm-cpa.com>", messageTimestamp: new Date(NOW - 5 * DAY).toISOString() }] });
+  assert.deepEqual(await store.addresses("acct", first.run, { now: NOW }), ["dana@firm-cpa.com"]);
+  assert.deepEqual(first.executed.map((call) => call.args.query), ["in:sent"]);
+  const later = gmail([], { sent: [
+    { to: "Dana <dana@firm-cpa.com>", messageTimestamp: new Date(NOW - 5 * DAY).toISOString() },
+    { to: "Lee <lee@newco.com>", messageTimestamp: new Date(NOW + DAY).toISOString() },
+  ] });
+  assert.deepEqual(await store.addresses("acct", later.run, { now: NOW + 2 * DAY }), ["dana@firm-cpa.com", "lee@newco.com"]);
+  assert.deepEqual(later.executed.map((call) => call.args.query), [`in:sent after:${new Date(NOW - 6 * DAY).toISOString().slice(0, 10).replaceAll("-", "/")}`]);
+  assert.deepEqual(await store.addresses("acct", later.run, { now: NOW + 2 * DAY, fresh: 60_000 }), ["dana@firm-cpa.com", "lee@newco.com"]);
+  assert.equal(later.executed.length, 1);
+  const broken = gmail([], { fail: () => new ComposioError(500, "/execute", "fixture") });
+  assert.equal(await new WrittenTo(memorySql()).addresses("other", broken.run, { now: NOW }), undefined);
+
+  const fake = gmail(SMALL, { sent: SENT });
+  const turn = new Turn(node, "cleanup");
+  const tool = inboxTool({ scan: (progress, signal, scope) => scanInbox(fake.run, { progress, signal, scope, now: NOW, limits: { items: SCAN_LIMITS.items, ms: 300 }, people: new Promise(() => {}) }), undo: async () => "" }, turn) as any;
+  await tool.invoke({}, JSON.stringify({ action: "plan" }));
+  assert.equal(turn.finalText, "I found 6 promotions, social, updates and forum emails to clear. I'm still checking who you've written to, so I won't archive anything until that's done. Ask me again in a minute.");
+  assert.equal(turn.consentAction, undefined);
+});
+
+test("the recheck keeps old Primary mail only when he asked for it", async () => {
+  const { recheck } = await import("../src/cleanup.ts");
+  const fake = gmail(SMALL, { sent: SENT });
+  const asked = await recheck(fake.run, archive(["p1", "o1"], ["p1"], "acct", [], ["o1"]), { now: NOW });
+  assert.deepEqual([asked?.bulk.ids, asked?.changed], [["p1", "o1"], 0]);
+  const not = await recheck(fake.run, archive(["p1", "o1"], ["p1"], "acct"), { now: NOW });
+  assert.deepEqual([not?.bulk.ids, not?.changed], [["p1"], 1]);
+});
+
+test("a top-up that can't read everything he sent since the last read is refused and keeps its place, and disconnecting Gmail forgets who he writes to", async () => {
+  const { WrittenTo } = await import("../src/cleanup.ts");
+  const sql = memorySql();
+  const store = new WrittenTo(sql);
+  const first = gmail([], { sent: [{ to: "Dana <dana@firm-cpa.com>", messageTimestamp: new Date(NOW - 5 * DAY).toISOString() }] });
+  await store.addresses("acct", first.run, { now: NOW });
+  const before = store.read("acct");
+  const capped = { run: async (tool: string, args: any) => tool === "GMAIL_FETCH_EMAILS"
+    ? { messages: Array.from({ length: args.max_results }, (_, i) => ({ messageId: `n${args.page_token ?? 0}-${i}`, threadId: "t", to: "x@y.com", messageTimestamp: new Date(NOW).toISOString() })), nextPageToken: String(Number(args.page_token ?? 0) + 1) }
+    : {} };
+  assert.equal(await store.addresses("acct", capped.run as ScanRead, { now: NOW + DAY }), undefined);
+  assert.deepEqual(store.read("acct"), before);
+  store.forget();
+  assert.equal(store.read("acct"), undefined);
+});
+
+test("a Stop while a later batch is being rechecked keeps the Undo for the batches already archived", async () => {
+  const stop = new AbortController();
+  const ids = Array.from({ length: 3_000 }, (_, i) => `m${i}`);
+  const sent: string[][] = [];
+  let checks = 0;
+  const done = await runBulk(async (_tool, args) => { sent.push(args.messageIds); return {}; }, archive(ids, ids.slice(0, 10), "acct"), {
+    signal: stop.signal,
+    prepare: async (batch) => {
+      if (++checks === 2) {
+        stop.abort();
+        throw new DOMException("stopped", "AbortError");
+      }
+      return { ids: batch, steps: [[], batch.filter((id) => ids.slice(0, 10).includes(String(id)))] };
+    },
+  });
+  assert.deepEqual(sent.map((batch) => batch.length), [1_000]);
+  assert.equal(done.done, 1_000);
+  const steps = done.restore?.arguments.steps as { ids: string[] }[];
+  assert.deepEqual(steps.map((step) => step.ids.length), [1_000, 10]);
+  assert.match(done.text, /Say undo to take it back\.$/);
+});
+
+test("disconnecting Gmail while who he writes to is being read keeps nothing that read finds, and no read starts until the disconnect finishes", async () => {
+  const { WrittenTo } = await import("../src/cleanup.ts");
+  const sql = memorySql();
+  const store = new WrittenTo(sql);
+  const { run } = gmail([], { sent: [{ to: "Dana <dana@firm-cpa.com>", messageTimestamp: new Date(NOW - 5 * DAY).toISOString() }] });
+  let release!: () => void;
+  const page = new Promise<void>((resolve) => { release = resolve; });
+  let calls = 0;
+  const held = (async (tool: string, args: any) => { calls++; await page; return run(tool, args); }) as ScanRead;
+  const reading = store.addresses("acct", held, { now: NOW }).catch(() => undefined);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const unlinked = store.unlink();
+  release();
+  assert.equal(await reading, undefined);
+  const before = calls;
+  assert.equal(await store.addresses("acct", run, { now: NOW }), undefined);
+  assert.equal(calls, before);
+  const rows = () => ["written_to", "written_to_read"].map((table) => Number(sql.exec(`SELECT count(*) AS n FROM ${table}`).toArray()[0].n));
+  assert.deepEqual(rows(), [0, 0]);
+  unlinked();
+  assert.deepEqual(rows(), [0, 0]);
+  assert.deepEqual(await store.addresses("acct", run, { now: NOW }), ["dana@firm-cpa.com"]);
+});
+
+test("a newsletter is still looked at for an unsubscribe when more than a dozen social senders outnumber it", async () => {
+  const messages = [
+    ...Array.from({ length: 24 }, (_, n) => mail(`s${n}`, `Friend Feed ${n % 12} <notify@social${n % 12}.com>`, ["CATEGORY_SOCIAL", "UNREAD"])),
+    mail("letter", "Morning Brew <news@morningbrew.com>", ["CATEGORY_PROMOTIONS", "UNREAD"]),
+  ];
+  const fake = gmail(messages);
+  const run = async (tool: string, args: any) => tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID"
+    ? { payload: { headers: [{ name: "List-Unsubscribe", value: "<https://e.morningbrew.com/u/1>" }, { name: "List-Unsubscribe-Post", value: "List-Unsubscribe=One-Click" }] } }
+    : fake.run(tool, args);
+  const scan = await scanInbox(run, { now: NOW });
+  assert.equal(scan.kinds.social.ids.length, 24);
+  assert.deepEqual([...scan.kinds.promotions.senders.keys()], ["morningbrew.com"]);
+  const found = await unsubscribeTargets(run, scan);
+  assert.deepEqual(found.targets.map((target) => target.name), ["Morning Brew"]);
+});
+
+test("an unsubscribe reads the headers of a sender's newsletter, never of its social or update mail, and names that newsletter", async () => {
+  const messages = [
+    mail("brand-social", "Brand Community <community@brand.com>", ["CATEGORY_SOCIAL", "UNREAD"], 1),
+    mail("brand-promo", "Brand Deals <deals@brand.com>", ["CATEGORY_PROMOTIONS", "UNREAD"], 2),
+    mail("other-update", "Other <alerts@other.com>", ["CATEGORY_UPDATES", "UNREAD"], 30),
+  ];
+  const fake = gmail(messages);
+  const fetched: string[] = [];
+  const run = async (tool: string, args: any) => {
+    if (tool !== "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") return fake.run(tool, args);
+    fetched.push(args.message_id);
+    const list = args.message_id === "brand-promo" ? "<https://deals.brand.com/u/1>" : "<https://community.brand.com/leave>";
+    return { payload: { headers: [{ name: "List-Unsubscribe", value: list }, { name: "List-Unsubscribe-Post", value: "List-Unsubscribe=One-Click" }] } };
+  };
+  const scan = await scanInbox(run, { now: NOW });
+  assert.deepEqual(scan.kinds.promotions.senders.get("brand.com")?.sample, { id: "brand-promo", name: "Brand Deals" });
+  assert.deepEqual(scan.kinds.social.senders.get("brand.com")?.sample, { id: "brand-social", name: "Brand Community" });
+  const found = await unsubscribeTargets(run, scan);
+  assert.deepEqual(fetched, ["brand-promo"]);
+  assert.deepEqual(found.targets.map((target) => [target.name, JSON.stringify(target).match(/https:\/\/[a-z.]+brand\.com[^"]*/)?.[0]]), [["Brand Deals", "https://deals.brand.com/u/1"]]);
+  assert.doesNotMatch(JSON.stringify(found), /Brand Community|community\.brand\.com/);
+});
+
+test("a newsletter sender only search counted, with none of its emails read, isn't offered for an unsubscribe", async () => {
+  const scan = { kinds: { promotions: { ids: ["x"], unread: [], senders: new Map([["brand.com", { names: new Map([["Brand", 1]]), count: 40 }]]) }, forums: { ids: [], unread: [], senders: new Map() } }, scanned: 40 } as unknown as Scan;
+  const fetched: string[] = [];
+  const found = await unsubscribeTargets(async (_tool, args: any) => { fetched.push(args.message_id); return {}; }, scan);
+  assert.deepEqual([fetched, found.targets, found.without], [[], [], []]);
+});

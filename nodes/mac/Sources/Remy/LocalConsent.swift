@@ -1,7 +1,7 @@
 import Foundation
 
 enum SpeechTrust {
-    case final(quiet: Bool)
+    case final(quiet: Bool, confirmation: SpokenConfirmations.Capture?)
 }
 
 /// The consent questions this Mac asked, and the yes the Mac itself saw.

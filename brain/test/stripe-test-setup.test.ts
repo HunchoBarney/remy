@@ -106,6 +106,34 @@ test("refuses non-restricted or live keys before sending any request", async () 
   }
 });
 
+test("distinguishes a local key-type refusal from a Stripe rejection without echoing input", async () => {
+  let calls = 0;
+  const send = async () => { calls++; return new Response(null, { status: 401 }); };
+  for (const parts of [
+    ["pk", "test"], ["sk", "test"], ["rk", "live"], ["sk", "live"], ["whsec"], ["sk", "org", "test"],
+  ]) {
+    const candidate = [...parts, "syntheticOnly"].join("_");
+    await assert.rejects(provision(candidate, send), (error: Error) => {
+      assert.match(error.message, /before any Stripe request/);
+      assert.match(error.message, /Create secret key.*Custom permissions/);
+      assert.ok(!error.message.includes(candidate));
+      return true;
+    });
+  }
+  assert.equal(calls, 0);
+});
+
+test("reports the initial product lookup's actual HTTP status without Stripe response text or any writes", async () => {
+  for (const status of [401, 403, 429, 500]) {
+    const requests: string[] = [];
+    await assert.rejects(provision(key, async (_url: string, init: RequestInit) => {
+      requests.push(init.method!);
+      return new Response("synthetic response that must not appear", { status });
+    }), { message: `find-product-remy: Stripe returned HTTP ${status}.` });
+    assert.deepEqual(requests, ["GET"]);
+  }
+});
+
 test("refuses a reused Product with a different tax code", async () => {
   const { send, writes, products } = sandbox();
   await provision(key, send);

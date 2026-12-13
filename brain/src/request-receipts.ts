@@ -3,6 +3,10 @@ import type { Sql } from "./memory.ts";
 export const REQUEST_RECEIPTS_CAPABILITY = "request.receipts.v1";
 /** A Mac whose receipt profile was chosen before it connected: it sends nothing plain, so a socket that offers this but isn't under receipts takes no fresh request. */
 export const REQUEST_RECEIPTS_REQUIRED_CAPABILITY = "request.receipts.required.v1";
+/** Reserve and submit in one `request {reserve: true}` frame, saving the reserve round trip. The brain reserves and submits in one step,
+ *  handles a connection's receipt frames in the order they arrived, and starts the run only once the frames that connection sent before it
+ *  started are handled, so a Stop sent right behind that request applies before any model call or action. */
+export const REQUEST_RECEIPTS_PIPELINE_CAPABILITY = "request.receipts.pipeline.v1";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const RETAIN = 24 * 60 * 60_000;

@@ -22,12 +22,13 @@ import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { appOf, errorClass, type Step } from "./requests.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
-import { batchObservation, consequentialPress, MacScreenProof, screenWrite, type Write } from "./done.ts";
+import { batchObservation, type Check, consequentialPress, MacScreenProof, screenWrite, type Write } from "./done.ts";
 import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
 import type { Location } from "./location.ts";
 import { MAX_SEARCHES, SEARCH_SOURCES_INCLUDE, type Source } from "./sources.ts";
 import { isRemyViewAlias, REMY_SHOW_VIEW, REMY_VIEW_FALLBACK } from "./remy-views.ts";
 import { type OpenItem, openItemNote, type OpenRequest, sameOpenName } from "./open-item.ts";
+import type { MailMatches, RecipientLookup } from "./runs.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step, and `consent_token` the
  * node's one-time key for that step, which the brain sends back as `approval` only after the person's yes; `busy` names the app
@@ -44,7 +45,7 @@ export interface NodeResult {
   busy?: { app: string; run: string };
   /** cua-driver's own verdict on a write: "confirmed" when it read the change back. */
   effect?: string;
-  /** For focused typing on a Mac: what the readback showed when it wasn't the requested text ("typing_twice", "typing_altered"). */
+  /** Mac preflight refusals and focused typing readback codes. */
   result_code?: string;
   /** For focused typing on a Mac: the readback that confirmed the text, the field's accessibility value or the screen. */
   typing_verification?: string;
@@ -143,12 +144,18 @@ export interface ForgetTarget { ids: number[]; about?: string }
 /** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
 export class Turn {
   location?: Location;
+  /** Calendar events and reminders this email offer's press has added; the press is the one yes for them. */
+  mailWrites = 0;
+  /** Called when a calendar event or reminder this email offer's press asked for may have been saved, so the press can't add it again. */
+  onMailWrite?: () => void;
   consent?: string;
   /** The node's key for the step `consent` asks about. It never reaches the model. */
   consentToken?: string;
   consentTier?: NodeResult["consent_tier"];
   /** A cloud app action the consent question is about; the brain runs it itself once approved. */
   consentAction?: AppAction;
+  consentRecipient?: string;
+  consentMailBody?: string;
   /** The app the consent question is about, when it can't be read off the question's start. */
   consentApp?: string;
   /** The question the last turn stopped on, which confirm_pending turns into an approval. */
@@ -172,9 +179,13 @@ export class Turn {
   forgotAll = false;
   uncertain = false;
   unconfirmed?: string;
+  /** Where a step was already under way when the run was stopped ("in TextEdit"): a device can't call back a step it has started, and cua-driver 0.38 can't cancel a run_steps batch partway. */
+  midStep?: string;
   releasedMac?: { action: AppAction; result: NodeResult };
   recipient?: { args: Record<string, unknown>; question: string; final?: boolean };
   canDispatch?: () => boolean;
+  preparingConnector?: (action: AppAction) => void;
+  finishApproval?: (confirmed: boolean, data?: unknown) => Promise<string | undefined>;
   outlookSource?: { content: { subject: string; from?: string; text: string }; fingerprint: string; stillLinked: () => boolean };
   /** Remy asked the person, in the last few minutes, to confirm forgetting everything. */
   forgetAllAsked = false;
@@ -186,6 +197,7 @@ export class Turn {
   asksForget?: ForgetTarget;
   /** A direct tool's report that answers the whole request; the run ends on it without another model call. */
   finalText?: string;
+  onTool?: (name: string, final: boolean, draftForSend?: boolean, lookup?: RecipientLookup) => { finished?: () => void; matches?: MailMatches } | undefined;
   /** The app whose sign-in this turn opened so it could finish the request: the request runs again once that sign-in lands. */
   resume?: string;
   /** False when the request means something only with a note this turn carries (a task's buttons), so it's never kept to run again on its own. */
@@ -199,6 +211,11 @@ export class Turn {
   unverified?: Write;
   readonly macProof = new MacScreenProof();
   private openItemProof?: MacScreenProof;
+  get screenProof() {
+    return this.openItem && !this.macProof.write ? (this.openItemProof ??= new MacScreenProof()) : this.macProof;
+  }
+  private approvingBatchPress = false;
+  get singleUsePress() { return this.approvingBatchPress || this.screenProof.recovering; }
   private openItemBatch?: Write;
   private openItemCalls = 0;
   /** This turn ran a step he said yes to, or pressed a send, pay or delete control, so a failed done check never retries. */
@@ -215,6 +232,8 @@ export class Turn {
   openApps: string[] = [];
   opening?: OpenRequest;
   openItem?: OpenItem;
+  /** The run's done check (done.ts), which an open-item click's own end observation is judged by as soon as it lands. */
+  batchCheck?: Check;
   /** Told the app of each step that names one, for the dashboard's runs going now. */
   working?: (app: string) => void;
   /** Whether the home learns from conversations; while it doesn't, remember saves only what the person asked to keep. */
@@ -249,13 +268,21 @@ export class Turn {
   }
 
   async replayMac(action: AppAction, question: string, token?: string): Promise<NodeResult> {
-    const { tool, args, step, final } = action.arguments as { tool: string; args: Record<string, unknown>; step: string; final?: boolean };
+    const { tool, args, step, final, heldPress } = action.arguments as {
+      tool: string; args: Record<string, unknown>; step: string; final?: boolean; heldPress?: MacScreenProof["heldPress"];
+    };
     this.approved = question;
     this.approval = token;
+    this.approvingBatchPress = !!heldPress;
     try {
       return await this.call(tool, args, step, this.node, final);
     } finally {
       if (this.consent === question) this.consentAction = action;
+      if (heldPress) {
+        this.macProof.endBatchAfterApproval(heldPress);
+        if (this.consentAction) this.consentAction.arguments.heldPress = heldPress;
+      }
+      this.approvingBatchPress = false;
       this.approved = this.approval = undefined;
     }
   }
@@ -267,7 +294,7 @@ export class Turn {
     if ((proof.args.observe as Record<string, unknown>).query == null) return proof.observed;
   }
 
-  async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node, final = false): Promise<NodeResult> {
+  async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node, final = false, draftForSend?: boolean): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
     if (this.mailScope?.app === "outlook" && (!this.outlookSource?.stillLinked() || this.canDispatch?.() === false || tool === "new_event")) {
       return { ok: false, error: "That Outlook action is no longer available. Nothing was changed." };
@@ -284,6 +311,9 @@ export class Turn {
     args = stripReserved(args);
     const released = this.releasedMac;
     if (released?.action.arguments.tool === tool && jcs(released.action.arguments.args) === jcs(args)) return released.result;
+    const heldPress = tool === "click" ? this.screenProof.heldPress : undefined;
+    const finishProof = this.screenProof.begin(node, tool, args);
+    if (typeof finishProof === "object") return finishProof;
     this.node.status({ state: "acting", device: this.node.device, step });
     const started = Date.now();
     const phone = tool.startsWith("phone_");
@@ -302,11 +332,10 @@ export class Turn {
       }
     }
     if (this.unverified?.observed && tool !== "list_windows") this.unverified.observed = undefined;
-    const proof = item ? (this.openItemProof ??= new MacScreenProof()) : this.macProof;
-    const finishProof = proof.begin(node, tool, args);
     let result: NodeResult;
     this.openItemCalls++;
     try {
+      this.onTool?.(tool, final, draftForSend, tool === "mail_search" ? { query: args.query } : tool === "mail_read" ? { id: args.id } : undefined);
       result = await this.node.call(tool, {
         ...args,
         ...(this.approved ? { approved: this.approved, ...(this.approval ? { approval: this.approval } : {}) } : {}),
@@ -319,6 +348,7 @@ export class Turn {
       this.openItemCalls--;
     }
     finishProof?.(result);
+    if (this.mailScope && (tool === "new_event" || tool === "add_reminder") && (result.ok || result.unsure)) this.onMailWrite?.();
     if (item && result.ok && (result.text || result.image)) {
       if (tool === "list_windows") item.windows = result.text;
       if (tool === "get_window_state" || (tool === "computer" && (args.action as { type?: string } | undefined)?.type === "screenshot")) {
@@ -335,7 +365,8 @@ export class Turn {
       this.consent = result.consent;
       this.consentToken = result.consent_token;
       this.consentTier = result.consent_tier;
-      this.consentAction = macAction(tool, args, step, final);
+      this.consentAction = macAction(tool, args, step, final || !!heldPress);
+      if (heldPress) this.consentAction.arguments.heldPress = heldPress;
       if (tool === "messages_send") this.consentApp = "Messages";
       this.abort.abort();
       throw new Error("needs consent");
@@ -357,6 +388,11 @@ export class Turn {
       || (this.unverified.args.pid === args.pid && this.unverified.args.window_id === args.window_id))) this.unverified = undefined;
     const said = result.unsure ? "unconfirmed, it may have gone through" : result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`;
     this.did(`${step}: ${phone && !result.unsure ? (result.ok ? "done" : "failed") : this.private ? masked(said) : said}`, this.node);
+    if (item && item === this.openItem && item.write && tool === "run_steps" && result.ok && !result.unsure && !item.verified
+      && !this.uncertain && this.finalText === undefined && (await this.batchCheck?.(item.write, true))?.achieved) {
+      item.verified = true;
+      this.finalText = `Opened ${item.label}.`;
+    }
     return result;
   }
 
@@ -384,7 +420,8 @@ export class Turn {
     node.status({ state: "acting", device: node.device, step: where });
     const started = Date.now();
     args = stripReserved(args);
-    const finishProof = !this.openItem ? this.macProof.begin(node, tool, args) : undefined;
+    const finishProof = this.screenProof.begin(node, tool, args);
+    if (typeof finishProof === "object") return finishProof;
     let result: NodeResult;
     try {
       result = await node.call(tool, args);
@@ -534,7 +571,7 @@ ${screen
     : "- No Screen Recording: use list_windows and get_window_state for the outline, then act by element_token or use app keys."}
 - If a link, video, result or control is already on screen, find it in that window (query its words or look) and press it there. Don't open another tab or window and never guess a URL for a specific page. Don't relist a known window; use run_steps' end observation.
 - Prefer app shortcuts over hunting for controls. press_key with pid and window_id works in the background. YouTube: k play/pause, c captions on or off, f video full screen, m mute, j/l 10s back/forward, arrows 5s, shift+n next, t theater. Netflix: space, f, m. Labels can be stale; believe what he sees.
-- Use invoke_menu for menu commands and run_steps for known steps in one app (role/name targets don't need a prior read). In web-based apps or browser fields use type_text by element_token in its own call, not set_value. For "what's on my screen", look and describe what matters.
+- Use invoke_menu for menu commands. Use run_steps for navigation keys or one immediate click by a current element_token with an end observation. For successive presses or a batch refused before it started, continue in this request with separate calls: get_window_state with the original pid and window_id, no query or diff, before each click. Use only the next exact control's new element_token. If the original order, window or control is unclear, stop. Don't substitute a changed control or repeat a step that may have run. In web-based apps or browser fields use type_text by element_token in its own call, not set_value. For "what's on my screen", look and describe what matters.
 - For a typing request, type only the dictated text, not "type this" or directions naming the destination. If they name an app or draft, find that field first and use type_text with its exact element_token. Use type_focused, when offered, only if they mean the focused field in front. Otherwise use list_windows and get_window_state to find an exact writable element_token. Ask if the field is unclear. Use spaces instead of line breaks; don't send, submit, or press Return.
 
 Do the work; don't hand it to him. Try another route when one fails. For a step only he can do, say what you tried and why. Check known facts before asking what only he knows, then remember his answer.
@@ -574,7 +611,7 @@ export const FINAL = { type: "boolean", description: "True if this completes the
 const OPEN_AND_ARRANGE = new Set(["left", "right", "top", "bottom", "fill", "center", "move", "resize", "display", "full_screen"]);
 
 /** Runs one direct tool on the node and returns its report; with final: true the report is the answer. */
-export type Direct = (name: string, args: Record<string, unknown>, step: string) => Promise<string>;
+export type Direct = (name: string, args: Record<string, unknown>, step: string, draftForSend?: boolean) => Promise<string>;
 
 const COMPUTER_STEPS: Record<string, string> = {
   screenshot: "Looking at the screen", click: "Clicking", double_click: "Double-clicking", type: "Typing", keypress: "Pressing keys", scroll: "Scrolling", move: "Moving the pointer", drag: "Dragging",
@@ -606,7 +643,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     && ((name === "open_app" && isRemyViewAlias(args.name)) || (name === "window" && args.action === "show_app" && isRemyViewAlias(args.app)));
   const call = (name: string, args: Record<string, unknown>, step: string) => turn.call(name, args, step).then(report);
   const appMissing = (result: NodeResult) => !result.ok && !result.unsure && !result.busy && /\bno app (?:is )?called\b/i.test(result.error ?? "");
-  const direct: Direct = async (name, args, step) => {
+  const direct: Direct = async (name, args, step, draftForSend) => {
     const { final, ...rest } = args;
     if (remyAlias(turn.node, name, rest)) return REMY_VIEW_FALLBACK;
     const item = turn.openItem;
@@ -629,7 +666,8 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       } else if (appMissing(result)) item.inspected = true;
       return directReport(result, false);
     }
-    const result = await turn.call(name, rest, step, turn.node, final === true && !turn.openItem);
+    const last = final === true && !turn.openItem;
+    const result = await turn.call(name, rest, step, turn.node, last, draftForSend);
     if (name === "open_app" && turn.opening?.launch && !turn.openItem && appMissing(result)) {
       turn.openItem = { label: turn.opening.label };
       if (turn.node.tools.some((tool) => tool.name === "list_windows")) {
@@ -796,9 +834,10 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
           const result = await settle(ran);
           turn.consequential = true;
           turn.uncertain ||= result.unsure === true;
-          turn.actions.push(`${action.tool}: ${result.ok ? "done" : result.unsure ? "unconfirmed, it may have gone through" : `failed (${result.text.slice(0, 160)})`}`);
           const app = apps && !turn.receipted?.(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
           if (app) turn.node.activity?.({ id: crypto.randomUUID(), at: Date.now(), ...receipt(action, app, result) });
+          const stopped = turn.finishApproval && await turn.finishApproval(result.ok && !result.unsure, result.data);
+          turn.actions.push(`${action.tool}: ${stopped ?? (result.unsure ? "unconfirmed, it may have gone through" : result.ok ? "done" : `failed (${result.text.slice(0, 160)})`)}`);
           const name = app?.name ?? "the app";
           const source = app?.name ?? "app";
           answered = result.unsure && result.ok ? `Approved, but not every change confirmed. Say exactly this: ${untrusted(source, result.text)}`
@@ -841,7 +880,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   const core = [
     ...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")),
     webSearch(timeZone, turn.location), ...memoryTools(memory, turn),
-    ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct, turn)] : []),
+    ...(mac ? [shortcutTool(direct), calendarTool(direct, turn), remindersTool(direct, turn)] : []),
     ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []),
     ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []),
     ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []),
@@ -880,7 +919,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   return new Agent({
     name: "Remy",
     instructions: mail
-      ? `You are Remy. ${mailRead} Do only the selected email action, using the exact facts in the email. Use the calendar or reminders tool when available. For changes, let the tool ask for confirmation. Be brief.\n\n` + UNTRUSTED_GUIDE
+      ? `You are Remy. ${mailRead} Do only the selected email action, using the exact facts in the email. Use the calendar or reminders tool when available. His press of the action's button is his yes for that one change: make it with the tool and don't ask him again. Be brief.\n\n` + UNTRUSTED_GUIDE
       : [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {

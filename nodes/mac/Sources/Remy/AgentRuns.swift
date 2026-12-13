@@ -108,6 +108,52 @@ enum AppLocks {
     }
 }
 
+/// Steps that may paste, press ⌘V or read the clipboard take turns across every run and the Mac's own tools, so one
+/// agent never pastes another's text or reads its clipboard. A step waits for its turn, first come first served,
+/// instead of failing because another agent is mid-step. It gives up when its run ends, or after `patience`, which keeps
+/// the wait and the step inside the brain's 30 s call timeout, so a step the brain stopped waiting for never starts late.
+@MainActor
+final class InputTurns {
+    static let shared = InputTurns()
+    static let patience: Duration = .seconds(15)
+
+    private var busy = false
+    private var queue: [(id: Int, turn: CheckedContinuation<Bool, Never>)] = []
+    private var issued = 0
+
+    /// True once it is this step's turn, which `end()` hands on; false if `live` turns false or `patience` runs out first.
+    func take(patience: Duration = InputTurns.patience, live: @escaping @MainActor () -> Bool) async -> Bool {
+        guard live() else { return false }
+        if !busy, queue.isEmpty {
+            busy = true
+            return true
+        }
+        issued += 1
+        let id = issued
+        let deadline = ContinuousClock.now + patience
+        Task { [weak self] in
+            while ContinuousClock.now < deadline, live() {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard let self, self.queue.contains(where: { $0.id == id }) else { return }
+            }
+            self?.leave(id)
+        }
+        return await withCheckedContinuation { queue.append((id, $0)) }
+    }
+
+    /// The step whose turn it was is done: the next waiting step goes.
+    func end() {
+        if queue.isEmpty { busy = false } else { queue.removeFirst().turn.resume(returning: true) }
+    }
+
+    var waiting: Int { queue.count }
+
+    private func leave(_ id: Int) {
+        guard let index = queue.firstIndex(where: { $0.id == id }) else { return }
+        queue.remove(at: index).turn.resume(returning: false)
+    }
+}
+
 /// A call arrived for an agent run that has already ended.
 struct RunEnded: LocalizedError {
     var errorDescription: String? { "That agent run has ended." }
