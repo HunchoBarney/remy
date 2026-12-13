@@ -170,7 +170,7 @@ function capitalised(label: string): string {
 export interface TaskIdentity { subject: string[]; recipient?: string[]; batchRecipient?: string[] }
 
 /** A run as voice addresses it. */
-export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[]; pendingAction?: unknown }; sendHints?: string[]; chat?: string; editOf?: TaskIdentity; approval?: StopAction; approvalFor?: string; nonSendApproval?: boolean; asking?: boolean }
+export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[]; pendingAction?: unknown }; sendHints?: string[]; retiredSend?: boolean; chat?: string; editOf?: TaskIdentity; approval?: StopAction; approvalFor?: string; nonSendApproval?: boolean; asking?: boolean }
 
 /** What a request says about the runs already going. `runs` are ids, newest first. */
 export type Control =
@@ -494,9 +494,10 @@ function stopTask(run: Addressable, competing: boolean) {
   }
   const primary = run.editOf ? [...subject] : subjects(taskWords(run, true));
   if (primary.includes("text") || primary.includes("message")) primary.push("text", "message");
-  const addressed = recipient?.length ? recipient : undefined;
+  const settled = run.retiredSend && !run.chat;
+  const addressed = !settled && recipient?.length ? recipient : undefined;
   return { run, words: new Set([...stopTerms(run.label), ...primary]), subjects: new Set(primary),
-    recipients: [addressed ?? stopRecipient(run.request, undefined, run.turn?.openApps)], addressed };
+    recipients: settled ? [] : [addressed ?? stopRecipient(run.request, undefined, run.turn?.openApps)], addressed };
 }
 
 function references(targets: string, exclusions: string[], names: StopName[], competing: boolean) {

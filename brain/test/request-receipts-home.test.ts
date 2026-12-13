@@ -7564,3 +7564,54 @@ for (const route of ["click", "Return", "copies", "Ada only", "busy"]) for (cons
     }
   });
 }
+
+for (const tool of ["mail", "messages", "click"]) {
+  test(`KAR-537: naming a refused ${tool} send with a protected Gmail peer leaves the reminder live`, async (t) => {
+    const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
+    const { ws, ask, frame, hooks, models, holdDispatch, untilReply, drain, sent } = await mailFixture(t, undefined, capabilities);
+    if (tool === "click") await frame(ws, "hello", { device: "mac", runs: true, capabilities,
+      tools: [{ name: tool, input_schema: { type: "object" }, description: tool }] });
+    const id = await ask(), held = holdDispatch();
+    await frame(ws, "confirm.answer", { id, source: "tap", yes: true });
+    await held.preparing;
+    hooks.get = async () => {};
+    const next = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const send = ws.send.bind(ws), calls: string[] = [];
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      calls.push(call.tool);
+      const result = call.tool === "add_reminder" ? { ok: true, text: "Added milk." }
+        : { ok: false, error: tool === "mail" ? "There's no open draft 42 in Mail any more." : "That window is no longer open." };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    hooks.model = async () => {
+      const first = models() === 2;
+      if (!first) { next.resolve(); await resume.promise; }
+      const args = tool === "mail" ? { action: "send", draft_id: 42, final: false }
+        : tool === "messages" ? { action: "send", chat: "Bea", text: "Hi", final: false } : { pid: 1, window_id: 9, element_token: "s00000001:1" };
+      return modelReply([{ type: "function_call", id: `step${models()}`, call_id: `step${models()}`, status: "completed",
+        name: first ? tool : "reminders", arguments: JSON.stringify(first ? args : { action: "add", title: "milk", final: true }) }], models());
+    };
+    const noun = tool === "messages" ? "text" : "email";
+    try {
+      await frame(ws, "request", spokenAnswer("mac", undefined, `Send the ${noun} to Bea saying Hi and then remind me to get milk`));
+      await next.promise;
+      const reply = untilReply("stop");
+      await frame(ws, "request", spokenAnswer("stop", undefined, `Stop the ${noun} to Bea, not the email to Ada`));
+      await reply;
+      held.release();
+      resume.resolve();
+      await drain();
+      assert.deepEqual(sent, ["Ada@example.test"]);
+      assert.deepEqual(calls, [tool === "click" ? tool : `${tool}_send`, "add_reminder"]);
+      assert.equal(ws.last("run.stopped"), undefined);
+    } finally {
+      held.release();
+      resume.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}

@@ -5245,6 +5245,7 @@ export class Home extends DurableObject<Env> {
           && (!going.approval || going.approval.completed) && (tool === "messages_send" || tool === "mail_send" || sendPress(tool, args))) {
         const identity = macSendIdentity(going, tool, args);
         const known = tool === "messages_send" && identity.opaqueGroup;
+        going.retiredSend = false;
         proposal = going.proposing = known ? { identity } : {
           identity: resolvingSend(identity, tool, args),
           resolved: new Promise<StopAction | undefined>((resolve) => { resolveProposal = resolve; }),
@@ -5266,6 +5267,7 @@ export class Home extends DurableObject<Env> {
           if (result.busy) proposal.busy = tool === "messages_send" || tool === "mail_send" ? "send" : "press";
           resolveProposal?.(actual);
           if (going.proposing === proposal) {
+            going.retiredSend = proposal.retired && !result.consent && (!!role || sendRoles(going).includes("send"));
             going.proposing = actual && proposal.busy ? {
               identity: resolvingSend(actual, tool, args),
               resolved: Promise.resolve(actual), busy: proposal.busy,
@@ -6078,6 +6080,7 @@ export class Home extends DurableObject<Env> {
         : tool === "mail_draft" || tool === "mail_reply" || tool === "GMAIL_CREATE_EMAIL_DRAFT" ? ["message"] : undefined;
       if (hints) {
         run.interrupted = undefined;
+        run.retiredSend = false;
         run.sendHints = hints;
         return { finished: () => {
           if (run.sendHints !== hints) return;
