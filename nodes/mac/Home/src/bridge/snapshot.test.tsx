@@ -364,9 +364,15 @@ describe("stale rows on screen (KAR-525)", () => {
     expect(travel()).toMatchObject([{ event: event.id, place: "Studio 4", start: event.start }])
   })
 
-  it("holds a saved reminder if only the brain has sent tasks", async () => {
+  function reopenRemindersBrainFirst() {
     const first = open()
-    const mac = { type: "tasks", part: "mac", lists: [{ id: "mac:l", name: "Reminders", source: "mac", writable: true }], tasks: [{ id: "mac:m1", list: "mac:l", title: "Check schedule", done: false }] }
+    const mac = {
+      type: "tasks", part: "mac", lists: [{ id: "mac:l", name: "Reminders", source: "mac", writable: true }],
+      tasks: [
+        { id: "mac:m1", list: "mac:l", title: "Check schedule", done: false },
+        { id: "mac:m2", list: "mac:l", title: "Next thing", done: false },
+      ],
+    }
     const brain = { type: "tasks", part: "brain", lists: [], tasks: [] }
     first.push(mac)
     first.push(brain)
@@ -383,10 +389,30 @@ describe("stale rows on screen (KAR-525)", () => {
     expect(button()).toBeTruthy()
     push({ type: "connection", state: "online" })
     push(brain)
+    return { el, button, sent, push, mac }
+  }
+
+  it("holds a saved reminder if only the brain has sent tasks", async () => {
+    const { button, sent, push, mac } = reopenRemindersBrainFirst()
     await act(async () => button()!.click())
     expect(sent.filter((m) => m.type === "tasks.complete")).toEqual([])
     push(mac)
     await act(async () => button()!.click())
+    expect(sent.filter((m) => m.type === "tasks.complete")).toMatchObject([{ task: "mac:m1", done: true }])
+  })
+
+  it("does not release an obsolete saved reminder row when the new one moves to another group", async () => {
+    const { el, button, sent, push, mac } = reopenRemindersBrainFirst()
+    const oldButton = button()!
+    act(() => oldButton.focus())
+    expect(document.activeElement).toBe(oldButton)
+    push({ ...mac, tasks: [{ ...mac.tasks[0], title: "New urgent task", due: Date.now() }, mac.tasks[1]] })
+    expect(el.textContent).toContain("New urgent task")
+    expect(button()).toBe(oldButton)
+    await act(async () => oldButton.click())
+    expect(sent.filter((m) => m.type === "tasks.complete")).toEqual([])
+    expect(oldButton.closest("[inert]")).not.toBeNull()
+    await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label="Complete “New urgent task”"]')!.click())
     expect(sent.filter((m) => m.type === "tasks.complete")).toMatchObject([{ task: "mac:m1", done: true }])
   })
 
