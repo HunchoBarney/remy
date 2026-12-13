@@ -57,9 +57,11 @@ function Facts({ card }: { card: TypedCard }) {
 /** A typed card in From Remy: the facts for its kind, a preselected checklist, and one yes that adds the checked items, with Undo for a day. */
 export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: TypedCard; feedback: ReactNode }) {
   const client = useClient()
-  const { calendar, tasks, settings } = useRemyState()
+  const { calendar, tasks, settings, stale } = useRemyState()
   const account = settings?.epoch
   const [chosen, setChosen] = useState(() => new Set(card.steps.filter((step) => step.checked).map((step) => step.id)))
+  const waitingForDestination = card.steps.some((step) =>
+    chosen.has(step.id) && stale[step.kind === "event" ? "calendar" : "tasks"] !== undefined)
   const [applied, setApplied] = useState<Applied | undefined>(() => loadApplied()[s.id])
   const [busy, setBusy] = useState<"adding" | "undoing">()
   const [exact, setExact] = useState(false)
@@ -70,6 +72,7 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
   const canUndo = applied && Date.now() - applied.at < UNDO_MS && (applied.account === undefined || applied.account === account) && applied.steps.some((step) => step.made.some((m) => m.undo))
   const toggle = (id: string, on: boolean) => setChosen((was) => { const next = new Set(was); if (on) next.add(id); else next.delete(id); return next })
   const add = async () => {
+    if (waitingForDestination) return
     if (busy || !count) return
     setBusy("adding")
     const given = client.state.settings?.epoch
@@ -148,7 +151,7 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
               </>
             ) : (
               <>
-                <Button size="xs" variant="pill" className="rounded-full px-3" disabled={!count || Boolean(busy)} onClick={() => void add()}>
+                <Button key={waitingForDestination ? "saved" : "live"} size="xs" variant="pill" className="rounded-full px-3" disabled={!count || Boolean(busy) || waitingForDestination} onClick={() => void add()}>
                   {busy === "adding" && <Spinner />}{busy === "adding" ? "Adding…" : count ? "Add " + plural(count, "item") : "Nothing checked"}
                 </Button>
                 <span className="min-w-0 text-meta text-faint wrap-anywhere">{[places.length ? "To " + places.join(" and ") : "", "Undo for 24 hours"].filter(Boolean).join(" · ")}</span>
