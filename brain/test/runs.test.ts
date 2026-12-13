@@ -334,6 +334,30 @@ test("KAR-537: qualified draft selectors preserve mailbox identity in either dir
   }
 });
 
+test("KAR-537: draft roles keep the same scope with an unrelated waiting send", () => {
+  const card = stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true, mailbox: "dana@example.test" });
+  const make = (id: string, to: string) => ({ id, request: `Draft an email to ${to} and then remind me to get milk`, label: "Email", started: 1 });
+  for (const to of ["Bea", "bea.smith@example.test"]) {
+    const first = make("one", to), second = make("two", to), peer = make("peer", to === "Bea" ? "Ada" : "bea-smith@example.test");
+    const singular = `Stop the draft to ${to}`;
+    const plural = `Stop the drafts to ${to}`;
+    for (const jobs of [[first, peer], [peer, first]]) {
+      for (const text of [singular, plural]) {
+        assert.deepEqual(control(text, jobs), { kind: "stop", runs: ["one"] });
+        assert.deepEqual(pendingReply(text, jobs, card), { kind: "stop", runs: ["one"] });
+      }
+      const except = `Stop the drafts, not the draft to ${to}`;
+      assert.deepEqual(control(except, jobs), { kind: "stop", runs: ["peer"] });
+      assert.deepEqual(pendingReply(except, jobs, card), { kind: "stop", runs: ["peer"] });
+    }
+    const jobs = [first, second];
+    assert.deepEqual(control(singular, jobs), { kind: "clarify" });
+    assert.deepEqual(pendingReply(singular, jobs, card), { kind: "clarify" });
+    assert.deepEqual(control(plural, jobs), { kind: "stop", runs: ["one", "two"] });
+    assert.deepEqual(pendingReply(plural, jobs, card), { kind: "stop", runs: ["one", "two"] });
+  }
+});
+
 test("KAR-537: keep the requested draft addressee before and after the send channel is known", () => {
   for (const to of ["Bea", "Bea Green", "b42@example.test"]) {
     const request = `Send the draft to ${to} and then remind me to get milk`;

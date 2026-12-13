@@ -788,13 +788,26 @@ function sameRecipient(a: Reference, b: Reference) {
   return a.mailbox && b.mailbox ? a.mailbox === b.mailbox : a.recipient.join(" ") === b.recipient.join(" ");
 }
 
+function jobRole(word: string) {
+  return CHANNEL.has(word) || COMPOSING.has(word);
+}
+
+function namesJob(name: Reference) {
+  return name.recipient.length > 0 && (!!name.mailbox || name.terms.some(jobRole));
+}
+
 function resolveNames(phrase: string, runs: Addressable[], cards: StopName[]) {
   const [targets, ...exclusions] = stopParts(phrase, STOP_EXCLUSION);
   const target = stopName(targets);
-  const addressed = !!cards.length || !!phrase.match(MAILBOX_TOKEN) || (target.some((part) => part.person)
-    && target.some((part) => !part.person && CHANNEL.has(nameStem(part.word))));
+  const roles = target.filter(({ word, person }) => !person && jobRole(nameStem(word)));
+  const addressed = !!cards.length || !!phrase.match(MAILBOX_TOKEN) || (roles.length > 0 &&
+    (target.some((part) => part.person) || exclusions.some((part) => stopName(part).some((token) => token.person))));
   const names = runs.map((run) => stopTask(run, addressed));
-  return { targets, exclusions, names, ...references(targets, exclusions, [...names, ...cards], addressed) };
+  const refs = references(targets, exclusions, [...names, ...cards], addressed);
+  const addressedJob = refs.requested.some(namesJob);
+  const singular = addressedJob && refs.requested.length === 1 && !roles.some(({ word }) => word !== nameStem(word));
+  const qualified = addressedJob || (roles.length > 0 && refs.protectedNames.some(namesJob));
+  return { targets, exclusions, names, ...refs, addressedJob, singular, qualified };
 }
 
 function conversationLabel(requested: Reference[], exclusions: string[]) {
@@ -823,14 +836,11 @@ function excludedConversation({ requested, exclusions, names }: ReturnType<typeo
 }
 
 function namedStop(phrase: string, runs: Addressable[], answering: boolean, cards: StopName[] = [], resolved = resolveNames(phrase, runs, cards)): Extract<Control, { kind: "stop" | "clarify" }> | undefined {
-  const { targets, exclusions, names, requested, protectedNames } = resolved;
+  const { targets, exclusions, names, requested, protectedNames, addressedJob, singular } = resolved;
   const label = words(targets).join(" ");
   const exact = runs.filter((run) => words(run.label).join(" ") === label);
   const direct = new Set(names.filter((task) => requested.some((name) => matches(name, task))));
   const candidates = names.filter((task) => direct.has(task) || requested.some((name) => possibleJob(name, task)));
-  const addressedJob = requested.some((name) => name.recipient.length && (name.mailbox || name.terms.some((word) => CHANNEL.has(word))));
-  const singular = addressedJob && requested.length === 1
-    && !stopName(targets).some(({ word, person }) => !person && CHANNEL.has(word) && word !== nameStem(word));
   const specific = exact.length === 1 && !CHANNEL.has(label) ? candidates.find(({ run }) => run === exact[0]) : undefined;
   const excluded = new Set<string>();
   let clarifyExclusion: string | undefined;
@@ -1100,8 +1110,7 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
     const unresolvedExclusion = protectedNames.some(unassigned) || (action.unresolvedChat && protectedNames.some(relevant));
     return { card, action, index, targets, protectedCard, unresolvedExclusion };
   });
-  const namedSend = actions.some((action) => action.sending && !action.completed)
-    && requested.some((name) => name.recipient.length && name.terms.some((word) => CHANNEL.has(word)));
+  const namedSend = resolved.qualified && actions.some((action) => action.sending && !action.completed);
   const involved = declines.size || decisions.some(({ targets, protectedCard, unresolvedExclusion }) => targets.length || protectedCard || unresolvedExclusion);
   if (!involved && !namedSend) return;
   const steer = namedStop(phrase, runs, true, involved ? decisions.map(({ card }) => card) : [], resolved);

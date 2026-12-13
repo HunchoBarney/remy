@@ -7094,6 +7094,80 @@ for (const command of ["Cancel the message", "Don't send it", "Stop the email to
   });
 }
 
+for (const peer of [false, true]) for (const via of ["typed", "voice"])
+for (const variant of ["one", "singular", "plural"]) {
+  test(`KAR-537: addressed draft selection holds through admission (${variant}, peer: ${peer}, ${via})`, async (t) => {
+    const { ws, frame, access, hooks, models, holdAdmission, untilReply, drain, sent } =
+      await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+    const to = "bea@example.test";
+    const jobs = (variant === "one" ? ["milk"] : ["milk", "bread"]).map((id) => ({ id, ready: Promise.withResolvers<void>() }));
+    const release = Promise.withResolvers<void>();
+    const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
+    hooks.model = async (input) => {
+      const body = await input.clone().json() as { input: any[] };
+      const last = body.input.findLastIndex((entry) => entry.role === "user");
+      const job = jobs.find(({ id }) => JSON.stringify(body.input[last]?.content).includes(`get ${id}`));
+      if (!job) return model(input);
+      job.ready.resolve();
+      await release.promise;
+      const draft = !body.input.slice(last).some((entry) => entry.type === "function_call_output");
+      const args = draft ? { action: "draft", to, subject: "Work", body: job.id } : { action: "add", title: job.id, final: true };
+      return modelReply([{ type: "function_call", id: "m", call_id: "m", name: draft ? "mail" : "reminders",
+        status: "completed", arguments: JSON.stringify(args) }], models());
+    };
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      calls.push(`${call.tool}:${call.args.body ?? call.args.title}`);
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ok: true, text: "Done.", effect: "confirmed" }));
+    });
+    let admission: ReturnType<typeof holdAdmission> | undefined;
+    try {
+      for (const job of jobs) {
+        const request = `Draft an email to ${to} saying ${job.id} and then remind me to get ${job.id}`;
+        await frame(ws, "request", spokenAnswer(job.id, undefined, request));
+        await job.ready.promise;
+      }
+      if (peer) {
+        const asked = untilReply("peer");
+        await frame(ws, "request", spokenAnswer("peer", undefined, "Email Ada"));
+        await asked;
+      }
+      const card = ws.last("confirm")?.id;
+      if (peer) assert.ok(card);
+      const reply = untilReply("stop");
+      admission = holdAdmission();
+      const text = `Stop the ${variant === "plural" ? "drafts" : "draft"} to ${to}`;
+      const stopping = frame(ws, "request", { ...spokenAnswer("stop", undefined, text), via });
+      await admission.checking;
+      if (variant !== "singular") {
+        release.resolve();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.deepEqual(calls, []);
+      }
+      admission.release();
+      await Promise.all([stopping, reply]);
+      if (variant === "singular") assert.match(ws.last("reply")!.text, /I didn't stop anything/);
+      release.resolve();
+      await drain();
+      const stopped = ws.sent.filter((item) => item.type === "run.stopped").map((item) => item.id);
+      assert.deepEqual(stopped.sort(), variant === "singular" ? [] : jobs.map((job) => job.id).sort());
+      assert.deepEqual(calls.sort(), variant === "singular" ? ["add_reminder:bread", "add_reminder:milk", "mail_draft:bread", "mail_draft:milk"] : []);
+      assert.equal(access().pendingConfirm?.id, card);
+      assert.deepEqual(sent, []);
+      if (card) await frame(ws, "confirm.answer", { id: card, source: "tap", yes: true });
+      await drain();
+      assert.deepEqual(sent, card ? ["Ada@example.test"] : []);
+    } finally {
+      admission?.release();
+      release.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
 for (const calendar of [false, true]) for (const plural of [false, true]) {
   test(`KAR-537: a duplicate job finishing during Stop admission cannot resolve the target (plural: ${plural})${calendar ? " with calendar" : ""}`, async (t) => {
     const f = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
