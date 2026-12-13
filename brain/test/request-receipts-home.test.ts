@@ -7731,7 +7731,8 @@ const competingChats = [
   ...["Ada", "Bea"].flatMap((direct) => ["Team", "Ada & Bea", "Bea & Ada"]
     .map((title) => ({ second: title, bounded: "", direct, title }))),
 ];
-for (const phase of ["pending", "shown", "approving"]) for (const { second, bounded, direct, title } of competingChats) {
+for (const { second, bounded, direct, title } of competingChats) for (const phase of ["pending", "shown", "approving", "after reply"]) {
+  if (phase === "after reply" && direct !== "Bea") continue;
   const firstNamed = bounded === "first" || bounded === "both", secondNamed = bounded === "second" || bounded === "both";
   const scenario = direct ? `a title-only group competes with ${direct}`
     : bounded ? `bounded group label (${bounded}) competes with the original` : "a late conversation label competes with the original";
@@ -7761,7 +7762,7 @@ for (const phase of ["pending", "shown", "approving"]) for (const { second, boun
     await frame(ws, "request", spokenAnswer("two", undefined, `Text ${direct ? `the group ${title}` : secondNamed ? "Ada and Bea" : "this chat"} saying Second`));
     const b = await next.promise;
     const showFirst = () => show(a, "First", direct ? `${direct}, one-on-one,` : `the group ${title}`);
-    if (phase !== "pending") {
+    if (phase === "shown" || phase === "approving") {
       const asked = untilReply("one");
       await showFirst();
       await asked;
@@ -7779,7 +7780,13 @@ for (const phase of ["pending", "shown", "approving"]) for (const { second, boun
       const text = direct ? "Stop the text to Bea, not the text to Ada" : `Cancel the texts, not the text to ${title}`;
       const stopping = frame(ws, "request", spokenAnswer("stop", undefined, text));
       await admission.checking;
-      if (phase === "pending") await showFirst();
+      if (phase === "after reply") {
+        admission.release();
+        await replied;
+        assert.deepEqual(ws.sent.filter((row) => row.type === "run.stopped").map((row) => row.id), ["one"]);
+        assert.match(ws.last("reply")!.text, /Stopped/);
+      }
+      if (phase === "pending" || phase === "after reply") await showFirst();
       if (second === "failed") await frame(ws, "result", { id: b, ok: false, error: "No chat found." });
       else await show(b, "Second", second === "direct" ? "Sam Woods, one-on-one," : second === "other" ? "the group Alex Grey" : `the group ${title}`);
       admission.release();
@@ -7789,6 +7796,7 @@ for (const phase of ["pending", "shown", "approving"]) for (const { second, boun
       await yes;
       await drain();
       const card = ws.last("confirm");
+      if (phase === "after reply") assert.equal(ws.sent.filter((row) => row.type === "reply" && row.id === "stop").length, 1);
       const both = second === "same" || direct === "Bea";
       if (both) assert.equal(access().pendingConfirm, undefined);
       if (direct && !both && id && !yes) assert.equal(access().pendingConfirm?.id, id);

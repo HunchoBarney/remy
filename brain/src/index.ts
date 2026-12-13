@@ -5642,22 +5642,19 @@ export class Home extends DurableObject<Env> {
     return [...this.runs.values()].filter((run) => !run.stopped && (!run.turn.abort.signal.aborted || run.turn.consent !== undefined));
   }
 
-  private stopRuns(runs: Run[], stopped?: string) {
-    for (const run of runs) if (!run.stopped) this.stopRun(run);
-    const cut = runs.flatMap((run) => run.turn.midStep ? [{ name: named(run), place: run.turn.midStep }] : []);
-    const said = stopped ?? (runs.length === 1 && runs[0].afterSend ? runs[0].afterSend
-      : runs.length === 1 && runs[0].approval?.preparing ? "I stopped before the next send."
-      : runs.length > 1 && runs.length === this.runs.size && runs.every((run) => this.runs.get(run.id) === run)
-        ? `Stopped all ${runs.length}.` : `Stopped ${listed(runs.map(named))}.`);
-    return cut.length ? `${said} ${midStep(cut, runs.length === 1)}` : said;
-  }
-
   /** A spoken stop or progress question about the runs going now, answered from their state. */
-  private async steer(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, steer: Exclude<Control, { kind: "redirect" }>, prefix = ""): Promise<void> {
+  private async steer(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, steer: Exclude<Control, { kind: "redirect" }>, prefix = "", stopped?: string): Promise<void> {
     if (steer.kind === "keep") return this.say(ws, id, text, via, "I didn't stop anything.");
     if (steer.kind === "clarify") return this.say(ws, id, text, via, "I didn't stop anything. Say “stop” followed by the task name.");
     const runs = steer.runs.map((run) => this.runs.get(run)).filter((run): run is Run => run !== undefined);
-    if (steer.kind === "stop") return this.say(ws, id, text, via, prefix + this.stopRuns(runs));
+    if (steer.kind === "stop") {
+      for (const run of runs) this.stopRun(run);
+      const cut = runs.flatMap((run) => run.turn.midStep ? [{ name: named(run), place: run.turn.midStep }] : []);
+      const said = stopped ?? (runs.length === 1 && runs[0].afterSend ? runs[0].afterSend
+        : runs.length === 1 && runs[0].approval?.preparing ? "I stopped before the next send."
+        : runs.length > 1 && runs.length === this.runs.size ? `Stopped all ${runs.length}.` : `Stopped ${listed(runs.map(named))}.`);
+      return this.say(ws, id, text, via, prefix + (cut.length ? `${said} ${midStep(cut, runs.length === 1)}` : said));
+    }
     const now = Date.now();
     return this.say(ws, id, text, via, runs.map((run) => {
       const minutes = Math.floor((now - run.started) / 60_000);
@@ -5711,19 +5708,14 @@ export class Home extends DurableObject<Env> {
     const withdrawal = ingress?.withdrawal;
     if (withdrawal) {
       const { send, remotes = [], jobs, targets, proposals = [] } = withdrawal;
-      const stopped = new Set<Run>();
       const node = attached(ws).node;
-      const stale = () => !node || this.wiped || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws)
+      const stale = () => this.wiped || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws)
         || attached(ws).node !== node || (send && node !== send.node);
       if (!node || stale()) return;
-      if (!withdrawal.resolve && proposals.some(({ wait }) => wait)) {
-        for (const { target, proposal, wait } of proposals) {
-          if (wait || proposal.retired || !("turn" in target) || !target.chat || target.proposing !== proposal) continue;
-          if (target.node !== node || this.runs.get(target.id) !== target || target.stopped) continue;
-          this.stopRun(target);
-          stopped.add(target);
-        }
-      }
+      const direct = !withdrawal.resolve && !targets.length && !remotes.length && proposals.some(({ target, proposal, wait }) =>
+        !wait && !proposal.retired && "turn" in target && target.chat && target.node === node
+        && this.runs.get(target.id) === target && !target.stopped && target.proposing === proposal);
+      const withdrawn = (actual: StopAction) => stopTargets(text, [], [actual], actual, { bound: false })?.declines.has(actual);
       const excluded = new Set<Run | SendApproval>();
       const results = new Map<StopAction, StopAction | undefined>();
       for (const { target, proposal, wait } of proposals) {
@@ -5733,11 +5725,19 @@ export class Home extends DurableObject<Env> {
           continue;
         }
         if (!wait) continue;
+        if (direct && proposal.identity.resolvingChat && !proposal.busy && "turn" in target && target.proposing === proposal) {
+          excluded.add(target);
+          const release = pauseDispatch([target]);
+          this.ctx.waitUntil(wait.then((actual) => {
+            if (!actual || this.wiped || target.node !== node || this.runs.get(target.id) !== target || target.stopped) return;
+            if (withdrawn(actual)) this.stopRun(target);
+          }).finally(release));
+          continue;
+        }
         const actual = await wait;
         if (withdrawal.resolve) results.set(proposal.identity, actual);
         else {
-          const decision = actual && stopTargets(text, [], [actual], actual, { bound: false });
-          if (actual && decision?.declines.has(actual)) {
+          if (actual && withdrawn(actual)) {
             if (actual.unresolvedChat) withdrawal.unresolvedChat = true;
             if (actual.opaqueGroup) withdrawal.wholeSend = true;
           } else excluded.add(target);
@@ -5755,8 +5755,8 @@ export class Home extends DurableObject<Env> {
       const live = this.activeSends(node, ws, running);
       const waiting = (target: SendApproval) => target === this.pendingConfirm?.send && target.action === this.pendingAction && this.waiting(ws);
       const selected = targets.filter((target) => !excluded.has(target) && (live.includes(target) || waiting(target)));
-      for (const job of jobs) if (!excluded.has(job) && running.includes(job)
-        && !remotes.some((remote) => remote.job === job && !held.includes(remote))) stopped.add(job);
+      const stopped = new Set(jobs.filter((job) => !excluded.has(job) && running.includes(job)
+        && !remotes.some((remote) => remote.job === job && !held.includes(remote))));
       if (!stopped.size && !held.length && !selected.length && !excluded.size && (targets.length || remotes.length || (send && !live.includes(send) && !waiting(send)))) return void await confirmationChanged();
       let dispatched = false, declined = false;
       for (const target of selected) {
@@ -5786,7 +5786,7 @@ export class Home extends DurableObject<Env> {
         : withdrawal.wholeSend && !dispatched ? "I stopped the whole send before it went out." : undefined;
       if (stopped.size) {
         const prefix = dispatched ? warning + " " : declined ? "I declined the pending action. " : "";
-        return void await this.say(ws, id, text, via, prefix + this.stopRuns([...stopped], withheld));
+        return void await this.steer(ws, id, text, via, { kind: "stop", runs: [...stopped].map((run) => run.id) }, prefix, withheld);
       }
       if (!selected.length) return void await this.steer(ws, id, text, via, { kind: "clarify" });
       return void await this.say(ws, id, text, via, dispatched ? warning : withheld ?? "Okay, I won't do that.");
