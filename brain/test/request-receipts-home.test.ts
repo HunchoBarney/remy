@@ -9097,6 +9097,66 @@ for (const [names, body, target = "Bea", keep = "Ada"] of [["Ada May and Bea", "
   }
 }
 
+for (const phase of ["prepared", "waiting", "held"]) for (const edited of [false, true]) for (const to of ["Bea", "Zed"]) {
+  test(`KAR-537: Gmail keeps the requested draft role (${phase}, edited: ${edited}, ${to})`, async (t) => {
+    const { ws, frame, hooks, models, access, untilReply, holdDispatch, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+    const model = hooks.model;
+    const editing = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    hooks.model = async (input) => {
+      if (edited && models() === 1) {
+        editing.resolve();
+        await release.promise;
+        return model(input);
+      }
+      if (models() !== (edited ? 2 : 1)) return model(input);
+      return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "b42@example.test", body: "Hi" } });
+    };
+    const id = edited ? "edit" : "ask";
+    if (phase === "prepared") hooks.get = async (key) => {
+      if (key === "learning" && access().runs.get(id)?.turn.consent) {
+        ready.resolve();
+        await release.promise;
+      }
+    };
+    let held: ReturnType<typeof holdDispatch> | undefined;
+    try {
+      const asked = untilReply(id);
+      await frame(ws, "request", spokenAnswer("ask", undefined, "Send the draft to Bea"));
+      if (edited) {
+        await editing.promise;
+        await frame(ws, "request", spokenAnswer("edit", undefined, "No, make it shorter"));
+      }
+      await (phase === "prepared" ? ready.promise : asked);
+      const card = ws.last("confirm")?.id;
+      if (phase !== "prepared") assert.ok(card);
+      if (phase === "held") {
+        held = holdDispatch();
+        await frame(ws, "confirm.answer", { id: card, source: "tap", yes: true });
+        await held.preparing;
+        hooks.get = async () => {};
+      }
+      const reply = untilReply("stop");
+      await frame(ws, "request", spokenAnswer("stop", undefined, `Stop the draft to ${to}`));
+      await reply;
+      assert.deepEqual(sent, []);
+      held?.release();
+      release.resolve();
+      await drain();
+      const current = ws.last("confirm")?.id;
+      if (card) assert.equal(current, card);
+      if (phase === "prepared" && to === "Bea") assert.equal(current, undefined);
+      if (current) await frame(ws, "confirm.answer", { id: current, source: "tap", yes: true });
+      await drain();
+      assert.deepEqual(sent, to === "Bea" ? [] : ["b42@example.test"]);
+    } finally {
+      held?.release();
+      release.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
 for (const change of ["edit", "renew", "edit and renew", "continue and renew", "different envelope"])
 for (const to of ["Bea", "Zed"]) {
   test(`KAR-537: the requested draft role stays with the same Mail operation (${change}, ${to})`, async (t) => {

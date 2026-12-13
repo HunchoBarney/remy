@@ -688,6 +688,10 @@ function subjects(raw: string[]): string[] {
   return address && COMPOSING.has(first) ? [first, address.role] : subject;
 }
 
+export function composingRoles(run: Addressable) {
+  return (run.editOf?.subject ?? subjects(taskWords(run, true))).filter((word) => COMPOSING.has(word));
+}
+
 function taskAddressees(run: Addressable, original: string[]) {
   if (run.chat) return { recipients: [original] };
   const recipient = run.editOf ? run.editOf.batchRecipient ?? original : batchRecipient(run);

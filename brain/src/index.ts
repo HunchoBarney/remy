@@ -61,7 +61,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Addressable, type Control, control, declines, draftAddressees, editIdentity, followingSend, freeSlot, groupConversation, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, sendBody, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
+import { type Addressable, composingRoles, type Control, control, declines, draftAddressees, editIdentity, followingSend, freeSlot, groupConversation, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, sendBody, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, bulkCalls, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -4039,14 +4039,14 @@ export class Home extends DurableObject<Env> {
     return { mailbox: mailboxes.length > 1 ? mailboxes : mailboxes[0] ?? action?.arguments.recipient_email };
   }
 
-  private stopIdentity(card: NonNullable<Home["pendingConfirm"]>, action = this.pendingAction): StopAction {
+  private stopIdentity(card: NonNullable<Home["pendingConfirm"]>, action = this.pendingAction, requestSubject?: string[]): StopAction {
     if (card.stopAction) return card.stopAction;
     const mac = action?.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
     const request = card.continued ? undefined : card.mac?.request;
     const unsubscribe = unsubscribeMail(action).length > 0;
     return card.stopAction = stopAction({
       tool: mac?.tool ?? (action && connectorTool(action)), sending: this.messageSend(action, card.mac?.tier, card.sent?.prompt) || unsubscribe,
-      request, label: card.continued ? undefined : this.pendingRun?.label,
+      request, requestSubject, label: card.continued ? undefined : this.pendingRun?.label,
       contact: mac?.tool === "messages_send" && mac.args?.group !== true ? mac.args?.chat : card.requestedTo,
       recipient: card.recipient, display: card.display, group: card.group, possibleRecipients: card.possibleRecipients, editSpan: card.editSpan,
       ...(card.mailbox ? { mailbox: card.mailbox } : this.sendDestinations(action)),
@@ -4128,11 +4128,12 @@ export class Home extends DurableObject<Env> {
       const action = consent ? consentAction : answeringSend ? undefined : job.proposed;
       if (job.node !== node || !action || (!this.messageSend(action, consentTier, consent) && !unsubscribeMail(action).length)) continue;
       const mac = action.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
-      const request = steeringTask(job).request;
+      const task = steeringTask(job);
+      const request = task.request;
       const envelope = mac?.tool === "mail_send" ? mailEnvelope(consent) : undefined;
       const step = stopAction({ tool: mac?.tool ?? connectorTool(action), sending: true, request,
-        group: intendedGroup(steeringTask(job)), editSpan: job.editOf?.editSpan,
-        possibleRecipients: envelope && draftAddressees(steeringTask(job), job.turn.consentMailBody, envelope.mailbox),
+        requestSubject: job.editOf?.subject, group: intendedGroup(task), editSpan: job.editOf?.editSpan,
+        possibleRecipients: envelope && draftAddressees(task, job.turn.consentMailBody, envelope.mailbox),
         contact: mac?.tool === "messages_send" && mac.args.group !== true ? mac.args.chat : job.turn.consentRecipient,
         recipient: stopRecipient(request, envelope ? { recipient_email: envelope.mailbox, body: job.turn.consentMailBody } : mac?.args ?? action.arguments, job.turn.openApps, job.editOf),
         ...(envelope ?? this.sendDestinations(action)) });
@@ -6814,7 +6815,10 @@ export class Home extends DurableObject<Env> {
           ...(confirm.cloud.step.approval ? { approval: confirm.cloud.step.approval } : {}),
         } : {}),
       };
-      if (!confirm.mac && !confirm.continued && this.messageSend(this.pendingAction)) confirm.recipient = requestedRecipient(this.pendingAction?.arguments);
+      if (!confirm.mac && !confirm.continued && this.messageSend(this.pendingAction)) {
+        confirm.recipient = requestedRecipient(this.pendingAction?.arguments);
+        this.stopIdentity(confirm, this.pendingAction, composingRoles(steeringTask(run)));
+      }
       if (!confirm.continued && this.pendingAction?.tool === "GMAIL_CREATE_EMAIL_DRAFT") {
         confirm.draftRecipient = requestedRecipient(this.pendingAction.arguments);
         confirm.following = followingSend(steeringTask(run), this.pendingAction.arguments);
