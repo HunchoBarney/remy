@@ -661,6 +661,12 @@ export function followingSend(run: Pick<Addressable, "request" | "turn" | "editO
   const { after, clause, start, end, quoted, declared } = sendParts(raw, sendBody(args), true, undefined, source?.heading);
   if (after === undefined) return [];
   if (quoted && !end) return "unresolved";
+  if (source?.heading !== undefined && !quoted && !declared) {
+    const next = afterUnspecifiedBody(raw, after);
+    if (next === "unresolved") return next;
+    const boundary = raw.length - next.length - 1;
+    if (next.length && (start >= boundary || end <= boundary)) return next;
+  }
   if (start < 0) {
     const next = afterUnspecifiedBody(raw, after);
     if (!declared || afterUnspecifiedBody(raw.slice(0, declared), after).length) return next;

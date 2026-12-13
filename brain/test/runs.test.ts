@@ -472,6 +472,24 @@ test("KAR-537: edited prefixes need a body boundary before naming the next draft
   }
 });
 
+test("KAR-537: a repeated edit instruction is not a matching first-body fragment", () => {
+  const tail = " and then send the draft to Bea and then remind me to get milk";
+  const request = "Email Cara saying “Could you please send the draft?”" + tail;
+  const original = { id: "one", request, label: runLabel(request), started: 1 };
+  const expected = followingSend(original);
+  for (const heading of ["it", "the email", "the email to Cara"]) {
+    const edit = `No, make ${heading} shorter${tail}`;
+    const current = { ...original, request: edit, editOf: editIdentity(original, edit) };
+    for (const body of ["Send the draft", "the draft", "draft", "Bea", "Please send the draft", undefined]) {
+      assert.deepEqual(followingSend(current, { body }), expected);
+    }
+  }
+  const edit = `No, make the email to Cara saying Hi${tail}`;
+  const current = { ...original, request: edit, editOf: editIdentity(original, edit) };
+  assert.deepEqual(followingSend(current, { body: "Hi" + tail }), []);
+  assert.deepEqual(followingSend(current, { body: "Hi" }), expected);
+});
+
 test("KAR-537: a reminder after an address cannot become its last member or hide its copy", () => {
   const old = { id: "job", request: "Draft an email to Cara and Dana", label: "Email Cara", started: 1 };
   const copy = stopAction({ tool: "GMAIL_REPLY_TO_THREAD", sending: true, mailbox: ["ada@example.test", "b42@example.test"] });
